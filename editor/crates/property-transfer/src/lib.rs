@@ -8,7 +8,7 @@ use shrimply_project_document::project::{
     VideoItemContent, VisualModifier, ensure_alpha_mask_ids,
 };
 use shrimply_visual_modifiers::{
-    ModifierEffect, ModifierLifecycle, ModifierModel as _, ModifierState, VisualKind,
+    ModifierEffect, ModifierLifecycle, ModifierState, VisitTimelines, VisualKind,
 };
 use uuid::Uuid;
 
@@ -80,8 +80,16 @@ impl Clipboard {
 
     pub fn copy_item(&mut self, project: &Project, address: &ItemAddress) -> bool {
         self.payload = match address.kind() {
-            ItemKind::Video => project.video_item(address).cloned().map(Box::new).map(Payload::Video),
-            ItemKind::Audio => project.audio_item(address).cloned().map(Box::new).map(Payload::Audio),
+            ItemKind::Video => project
+                .video_item(address)
+                .cloned()
+                .map(Box::new)
+                .map(Payload::Video),
+            ItemKind::Audio => project
+                .audio_item(address)
+                .cloned()
+                .map(Box::new)
+                .map(Payload::Audio),
             ItemKind::Comment | ItemKind::Caption => None,
         };
         self.payload.is_some()
@@ -96,11 +104,13 @@ impl Clipboard {
     }
 
     pub fn can_replace_properties(&self, project: &Project, targets: &[ItemAddress]) -> bool {
-        targets.iter().any(|target| match (&self.payload, target.kind()) {
-            (Some(Payload::Video(_)), ItemKind::Video) => project.video_item(target).is_some(),
-            (Some(Payload::Audio(_)), ItemKind::Audio) => project.audio_item(target).is_some(),
-            _ => false,
-        })
+        targets
+            .iter()
+            .any(|target| match (&self.payload, target.kind()) {
+                (Some(Payload::Video(_)), ItemKind::Video) => project.video_item(target).is_some(),
+                (Some(Payload::Audio(_)), ItemKind::Audio) => project.audio_item(target).is_some(),
+                _ => false,
+            })
     }
 
     pub fn can_append_modifiers(&self, project: &Project, targets: &[ItemAddress]) -> bool {
@@ -114,9 +124,9 @@ impl Clipboard {
                     .and_then(|item| item.modifier_output_state().ok())
                     .is_some_and(|state| !adapt_visual_modifiers(state, modifiers).is_empty())
             }),
-            ItemKind::Audio => payload
-                .audio_modifiers()
-                .is_some_and(|modifiers| !modifiers.is_empty() && project.audio_item(target).is_some()),
+            ItemKind::Audio => payload.audio_modifiers().is_some_and(|modifiers| {
+                !modifiers.is_empty() && project.audio_item(target).is_some()
+            }),
             ItemKind::Comment | ItemKind::Caption => false,
         })
     }
@@ -186,9 +196,13 @@ impl Clipboard {
 
 fn replace_video_properties(source: &VideoItem, target: &mut VideoItem) {
     target.repeat_strategy = source.repeat_strategy;
-    if !matches!(source.content, VideoItemContent::Obj(_) | VideoItemContent::Gaussian(_))
-        && !matches!(target.content, VideoItemContent::Obj(_) | VideoItemContent::Gaussian(_))
-    {
+    if !matches!(
+        source.content,
+        VideoItemContent::Obj(_) | VideoItemContent::Gaussian(_)
+    ) && !matches!(
+        target.content,
+        VideoItemContent::Obj(_) | VideoItemContent::Gaussian(_)
+    ) {
         target.motion_blur = source.motion_blur;
     }
     clone_fields!(source => target; visibility, compositing);

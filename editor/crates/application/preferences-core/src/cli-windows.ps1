@@ -3,14 +3,6 @@ $ErrorActionPreference = 'Stop'
 try {
     $machinePath = [Environment]::GetEnvironmentVariable('Path', 'Machine')
     $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
-    $env:Path = "$machinePath;$userPath"
-    $existing = Get-Command shrimply -CommandType Application -ErrorAction SilentlyContinue |
-        Select-Object -First 1
-    if ($env:SHRIMPLY_CLI_ACTION -eq 'status') {
-        if ($existing) { Write-Output $existing.Source }
-        exit 0
-    }
-    if ($env:SHRIMPLY_CLI_ACTION -ne 'install') { throw 'Unknown CLI setup action' }
     $launcher = $env:SHRIMPLY_CLI_LAUNCHER
     if (!(Test-Path -LiteralPath $launcher -PathType Leaf)) {
         throw "Shrimply launcher not found: $launcher"

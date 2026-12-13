@@ -168,7 +168,7 @@ impl Recording {
         if self.has_video {
             draw::Command::visit(&self.commands, &|rec| rec.has_video, &mut |cmd| {
                 if let draw::Command::Draw(p) = cmd
-                    && let Some(draw::Image::NativeVideo(v)) = &p.image
+                    && let draw::Payload::Image(draw::Image::NativeVideo(v)) = &p.payload
                     && !frames.iter().any(|f| f.frame.id() == v.frame.id())
                 {
                     frames.push(v);
@@ -264,26 +264,38 @@ impl Default for Renderer {
 }
 
 impl Renderer {
-    pub fn record_overlay(
+    fn record_with(
         &mut self,
-        elements: &[Element],
         options: &Options,
+        has_video: bool,
+        draw: impl FnOnce(&mut draw::Drawing<'_>) -> Result<(), String>,
     ) -> Result<Recording, String> {
         let started = Instant::now();
-        options.validate_pixels()?;
-        let context = draw::Context::new(options)?;
         let mut drawing = draw::Drawing::new(self, options.max_work);
-        for element in elements {
-            drawing.element(&context, element, Reveal::default())?;
-        }
+        draw(&mut drawing)?;
         Ok(Recording::new(
             options.width,
             options.height,
             started,
             options.max_work - drawing.work,
             drawing.commands,
-            false,
+            has_video,
         ))
+    }
+
+    pub fn record_overlay(
+        &mut self,
+        elements: &[Element],
+        options: &Options,
+    ) -> Result<Recording, String> {
+        options.validate_pixels()?;
+        let context = draw::Context::new(options)?;
+        self.record_with(options, false, |drawing| {
+            for element in elements {
+                drawing.element(&context, element, Reveal::default())?;
+            }
+            Ok(())
+        })
     }
 
     pub fn with_cache_limits(limits: CacheLimits) -> Self {
@@ -615,19 +627,13 @@ fn state_key(
 }
 
 fn state_bytes(elements: &Vec<Element>, max_depth: usize) -> Result<usize, String> {
-    let (mut bytes, mut items) = (usize::MAX, usize::MAX);
-    let mut fonts = ebi_core::value_budget::Budget::default();
-    for element in elements {
-        ebi_core::value_budget::charge_with_budget(
-            &Value::Element(Arc::new(element.clone())),
-            &mut bytes,
-            &mut items,
-            max_depth,
-            &mut fonts,
-        )?;
-    }
-    Ok(
-        usize::MAX - bytes
-            + (elements.capacity() - elements.len()) * std::mem::size_of::<Element>(),
+    let slack = (elements.capacity() - elements.len()) * std::mem::size_of::<Element>();
+    ebi_core::value_budget::retained_bytes(
+        elements,
+        [],
+        slack,
+        usize::MAX,
+        max_depth,
+        "frame state byte size overflow",
     )
 }

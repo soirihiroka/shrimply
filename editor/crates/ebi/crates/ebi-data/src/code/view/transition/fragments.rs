@@ -11,8 +11,41 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 type Prepared = (Vector<Token>, Vector<Token>, Vec<Option<usize>>);
+
+fn apply_edits(tokens: &Vector<Token>, edits: Vec<(usize, Vec<Token>)>) -> Vector<Token> {
+    // Keep all untouched vector branches shared with the endpoint.
+    let mut expanded = tokens.clone();
+    for (index, fragments) in edits.into_iter().rev() {
+        expanded.remove(index);
+        for part in fragments.into_iter().rev() {
+            expanded.insert(index, part);
+        }
+    }
+    expanded
+}
+
+fn split_tokens(
+    tokens: &Vector<Token>,
+    work: &mut usize,
+    mut cuts_for: impl FnMut(&Token, &str) -> Result<Option<Vec<usize>>, String>,
+) -> Result<Vector<Token>, String> {
+    let mut edits = Vec::new();
+    for (index, token) in tokens.iter().enumerate() {
+        if let Some(word) = text(&token.element)
+            && let Some(cuts) = cuts_for(token, word)?
+        {
+            edits.push((index, parts(token, &cuts, work)?));
+        }
+    }
+    Ok(if edits.is_empty() {
+        tokens.clone()
+    } else {
+        apply_edits(tokens, edits)
+    })
+}
 
 pub(super) fn prepare(
     from: &Vector<Token>,
@@ -38,12 +71,11 @@ pub(super) fn prepare(
         return reflow(from, to, typing);
     }
     let mut retained = vec![false; from.len()];
-    for previous in matches.iter().flatten() {
-        retained[*previous] = true;
+    for &previous in matches.iter().flatten() {
+        retained[previous] = true;
     }
-    let mut replacements = vec![None; to.len()];
-    let mut cursor = 0;
-    let mut previous = None;
+    let (mut old_edits, mut new_edits) = (Vec::new(), Vec::new());
+    let (mut cursor, mut previous) = (0, None);
     while cursor < to.len() {
         if let Some(index) = matches[cursor] {
             previous = Some(index);
@@ -62,62 +94,56 @@ pub(super) fn prepare(
             continue;
         }
         for (new, old) in (start..cursor).zip(old_start..old_end) {
-            if !retained[old] {
-                replacements[new] = Some(old);
+            if retained[old] || token_tag(&from[old]) != token_tag(&to[new]) {
+                continue;
             }
+            let (Some(a), Some(b)) = (text(&from[old].element), text(&to[new].element)) else {
+                continue;
+            };
+            if a.chars().next() != b.chars().next()
+                && a.chars().next_back() != b.chars().next_back()
+            {
+                continue;
+            }
+            let (a_ends, b_ends) = (boundaries(a), boundaries(b));
+            let head = common_graphemes(a, b);
+            let tail = if typing {
+                0
+            } else {
+                a.graphemes(true)
+                    .rev()
+                    .zip(b.graphemes(true).rev())
+                    .take(a_ends.len().min(b_ends.len()) - head)
+                    .take_while(|(x, y)| x == y)
+                    .count()
+            };
+            if head == 0 && tail == 0 {
+                continue;
+            }
+            let cut = |ends: &[usize], k| if k == 0 { 0 } else { ends[k - 1] };
+            let old_cuts = [
+                0,
+                cut(&a_ends, head),
+                cut(&a_ends, a_ends.len() - tail),
+                a.len(),
+            ];
+            let new_cuts = [
+                0,
+                cut(&b_ends, head),
+                cut(&b_ends, b_ends.len() - tail),
+                b.len(),
+            ];
+            old_edits.push((old, parts(&from[old], &old_cuts, &mut work)?));
+            new_edits.push((new, parts(&to[new], &new_cuts, &mut work)?));
+            retained[old] = true;
         }
     }
-    let mut old_parts = vec![None; from.len()];
-    let mut new_parts = vec![None; to.len()];
-    let mut split = false;
-    for (new, old) in replacements.into_iter().enumerate() {
-        let Some(old) = old else {
-            continue;
-        };
-        if token_tag(&from[old]) != token_tag(&to[new]) {
-            continue;
-        }
-        // A shaped paragraph may wrap or run right-to-left. Keep its native
-        // run intact instead of placing fragments by one horizontal advance.
-        if from[old].key.as_ref() == super::PARAGRAPH {
-            continue;
-        }
-        let (Some(a), Some(b)) = (text(&from[old].element), text(&to[new].element)) else {
-            continue;
-        };
-        // Most replacements share no visible edge. Avoid native grapheme work
-        // for those whole-token substitutions.
-        if a.chars().next() != b.chars().next() && a.chars().next_back() != b.chars().next_back() {
-            continue;
-        }
-        let a_ends = boundaries(a);
-        let b_ends = boundaries(b);
-        let a_starts: Vec<_> = std::iter::once(0).chain(a_ends.iter().copied()).collect();
-        let b_starts: Vec<_> = std::iter::once(0).chain(b_ends.iter().copied()).collect();
-        let head = common_graphemes(a, b);
-        let mut tail = 0;
-        while !typing && tail < a_ends.len().min(b_ends.len()) - head {
-            let ai = a_ends.len() - 1 - tail;
-            let bi = b_ends.len() - 1 - tail;
-            if a[a_starts[ai]..a_ends[ai]] != b[b_starts[bi]..b_ends[bi]] {
-                break;
-            }
-            tail += 1;
-        }
-        if head == 0 && tail == 0 {
-            continue;
-        }
-        let old_cuts = [0, a_starts[head], a_starts[a_ends.len() - tail], a.len()];
-        let new_cuts = [0, b_starts[head], b_starts[b_ends.len() - tail], b.len()];
-        old_parts[old] = Some(parts(&from[old], &old_cuts, &mut work)?);
-        new_parts[new] = Some(parts(&to[new], &new_cuts, &mut work)?);
-        split = true;
-    }
-    if !split {
+    if old_edits.is_empty() {
         return Ok((from.clone(), to.clone(), matches));
     }
-    let from = expand(from, old_parts);
-    let to = expand(to, new_parts);
+    old_edits.sort_by_key(|(index, _)| *index);
+    let from = apply_edits(from, old_edits);
+    let to = apply_edits(to, new_edits);
     let matches = correspondence::matches(&from, &to, typing);
     Ok((from, to, matches))
 }
@@ -129,10 +155,7 @@ fn split_leading_prefix(
 ) -> Result<[Vector<Token>; 2], String> {
     fn source_tokens(tokens: &Vector<Token>) -> impl Iterator<Item = (usize, &Token, &str)> {
         tokens.iter().enumerate().filter_map(|(index, token)| {
-            if token.is_gutter() {
-                return None;
-            }
-            Some((index, token, text(&token.element)?))
+            (!token.is_gutter()).then(|| text(&token.element).map(|word| (index, token, word)))?
         })
     }
     for ((i, old, a), (j, new, b)) in source_tokens(from).zip(source_tokens(to)) {
@@ -144,49 +167,29 @@ fn split_leading_prefix(
         }
         let head = common_graphemes(a, b);
         if head != 0 {
-            let mut split = |tokens: &Vector<Token>, index, word: &str| {
+            let mut split_one = |tokens: &Vector<Token>, index, word: &str| {
                 let cut = boundaries(word)[head - 1];
-                let mut output = tokens.clone();
                 if cut < word.len() {
-                    let fragments = parts(&tokens[index], &[0, cut, word.len()], work)?;
-                    replace(&mut output, index, fragments);
+                    Ok(apply_edits(
+                        tokens,
+                        vec![(index, parts(&tokens[index], &[0, cut, word.len()], work)?)],
+                    ))
+                } else {
+                    Ok::<_, String>(tokens.clone())
                 }
-                Ok::<_, String>(output)
             };
-            return Ok([split(from, i, a)?, split(to, j, b)?]);
+            return Ok([split_one(from, i, a)?, split_one(to, j, b)?]);
         }
         break;
     }
     Ok([from.clone(), to.clone()])
 }
 
-fn expand(tokens: &Vector<Token>, fragments: Vec<Option<Vec<Token>>>) -> Vector<Token> {
-    // Keep all untouched vector branches shared with the endpoint; a one-
-    // word edit must not rebuild the entire token vector's storage.
-    let mut expanded = tokens.clone();
-    for (index, parts) in fragments.into_iter().enumerate().rev() {
-        if let Some(parts) = parts {
-            replace(&mut expanded, index, parts);
-        }
-    }
-    expanded
-}
-
-fn replace(tokens: &mut Vector<Token>, index: usize, parts: Vec<Token>) {
-    tokens.remove(index);
-    for part in parts.into_iter().rev() {
-        tokens.insert(index, part);
-    }
-}
-
 fn reflow(from: &Vector<Token>, to: &Vector<Token>, typing: bool) -> Result<Prepared, String> {
-    let mut boundaries: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
-    for token in from.iter().chain(to) {
-        if token_tag(token) != "token" {
-            continue;
-        }
+    let mut cols: BTreeMap<usize, BTreeSet<usize>> = BTreeMap::new();
+    for token in from.iter().chain(to).filter(|t| token_tag(t) == "token") {
         if let Some(word) = text(&token.element) {
-            let line = boundaries.entry(token.line).or_default();
+            let line = cols.entry(token.line).or_default();
             line.insert(token.column);
             line.insert(
                 token
@@ -197,40 +200,33 @@ fn reflow(from: &Vector<Token>, to: &Vector<Token>, typing: bool) -> Result<Prep
         }
     }
     let mut work = MAX_CACHE_ITEMS;
-    let mut split = |tokens: &Vector<Token>| -> Result<Vector<Token>, String> {
-        let mut replacements = vec![None; tokens.len()];
-        for (index, token) in tokens.iter().enumerate() {
-            if token_tag(token) != "token" {
-                continue;
-            }
-            let Some(word) = text(&token.element) else {
-                continue;
-            };
-            let offsets: Vec<_> = word
-                .char_indices()
-                .map(|(at, _)| at)
-                .chain(std::iter::once(word.len()))
-                .collect();
-            let end = token
-                .column
-                .checked_add(offsets.len() - 1)
-                .ok_or("code fragment column overflow")?;
-            let cuts = boundaries[&token.line].range((
-                std::ops::Bound::Excluded(token.column),
-                std::ops::Bound::Excluded(end),
-            ));
-            let mut bytes = vec![0];
-            bytes.extend(cuts.map(|column| offsets[column - token.column]));
-            if bytes.len() == 1 {
-                continue;
-            }
-            bytes.push(word.len());
-            replacements[index] = Some(parts(token, &bytes, &mut work)?);
+    let cuts_for = |token: &Token, word: &str| -> Result<Option<Vec<usize>>, String> {
+        if token_tag(token) != "token" {
+            return Ok(None);
         }
-        Ok(expand(tokens, replacements))
+        let offsets: Vec<_> = word
+            .char_indices()
+            .map(|(at, _)| at)
+            .chain(std::iter::once(word.len()))
+            .collect();
+        let end = token
+            .column
+            .checked_add(offsets.len() - 1)
+            .ok_or("code fragment column overflow")?;
+        let cuts = cols[&token.line].range((
+            std::ops::Bound::Excluded(token.column),
+            std::ops::Bound::Excluded(end),
+        ));
+        let mut bytes = vec![0];
+        bytes.extend(cuts.map(|column| offsets[column - token.column]));
+        if bytes.len() == 1 {
+            return Ok(None);
+        }
+        bytes.push(word.len());
+        Ok(Some(bytes))
     };
-    let from = split(from)?;
-    let to = split(to)?;
+    let from = split_tokens(from, &mut work, cuts_for)?;
+    let to = split_tokens(to, &mut work, cuts_for)?;
     let matches = correspondence::matches(&from, &to, typing);
     Ok((from, to, matches))
 }
@@ -242,7 +238,7 @@ fn parts(token: &Token, cuts: &[usize], work: &mut usize) -> Result<Vec<Token>, 
         .filter(|pair| pair[0] != pair[1])
         .try_fold(0usize, |total, pair| total.checked_add(pair[1]))
         .ok_or("code fragment preparation work overflow")?;
-    *work=work.checked_sub(cost).ok_or("code transition fragment preparation exceeds its shaping work budget; reduce the displayed source or the number of changed wrap boundaries")?;
+    *work = work.checked_sub(cost).ok_or("code transition fragment preparation exceeds its shaping work budget; reduce the displayed source or the number of changed wrap boundaries")?;
     let mut output = Vec::new();
     for range in cuts.windows(2) {
         let (start, end) = (range[0], range[1]);

@@ -41,6 +41,7 @@ pub(crate) struct Layers {
     waveform: WaveformLayer,
     inspector_header: Layer<Action, inspector::Header>,
     pub(crate) inspector: Layer<Action, (usize, f32, Option<u64>)>,
+    pub(crate) media_bin: nori_ui::RecycledList<Action, (usize, bool, u64)>,
     pub(crate) playback: PlaybackControls,
 }
 
@@ -60,6 +61,7 @@ impl Layers {
             inspector_header: mount.layer(),
             waveform: mount.layer(),
             inspector: mount.layer(),
+            media_bin: nori_ui::RecycledList::default(),
             tools: tools::toolbar(
                 &mount,
                 TimelineTools::new(prefs.clone()),
@@ -132,9 +134,7 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, mut ctx: Context<'_>) {
         }
         ctx.nodes.push(("scopes", "canvas", split.trailing));
     }
-    if !covered
-        && let Some(split) = &layout.scopes
-    {
+    if !covered && let Some(split) = &layout.scopes {
         if let Some(list) = editor.scope.measure_elements(split.trailing.height()) {
             nori_ui::ScrollView::new(split.trailing).overlay(ui, list);
         }
@@ -189,6 +189,9 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, mut ctx: Context<'_>) {
             canvas.clip_rect(ika_rect(tracks), ika::draw::Corners::Round(0.0));
             canvas.translate(tracks.min);
             timeline.draw_overlay(canvas, ui.theme.colors.accent_bg);
+            if let Some(at) = timeline.next_redraw() {
+                ui.controls.redraw_at(at);
+            }
             canvas.restore();
         }
     }

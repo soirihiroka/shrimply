@@ -40,11 +40,11 @@ impl Rate {
         while self.0.len() > 2 && now.duration_since(self.0[1].1) >= Duration::from_secs(1) {
             self.0.pop_front();
         }
-        let &(previous, started) = self.0.front().expect("progress rate sample");
+        let &(prev, started) = self.0.front().expect("progress rate sample");
         Count {
             current,
             total,
-            rate_milli: frames_per_second_milli(current - previous, now.duration_since(started)),
+            rate_milli: frames_per_second_milli(current - prev, now.duration_since(started)),
         }
     }
 }
@@ -57,8 +57,8 @@ pub struct Row {
 
 pub fn rows(event: ExportProgress) -> Vec<Row> {
     match event {
-        ExportProgress::SettingUp(message) => vec![Row {
-            text: text(message).into_owned(),
+        ExportProgress::SettingUp(msg) => vec![Row {
+            text: text(msg).into_owned(),
             fraction: None,
         }],
         ExportProgress::Finalizing => vec![Row {
@@ -78,18 +78,24 @@ pub fn rows(event: ExportProgress) -> Vec<Row> {
         ExportProgress::Jobs(jobs) => jobs
             .into_iter()
             .map(|job| {
-                let progress = match job.value {
-                    Some(Work::Video { encoded, .. }) => Some(video_progress(encoded)),
-                    Some(Work::Audio {
+                let progress = job.value.map(|w| match w {
+                    Work::Video { encoded, .. } => timed_progress(
+                        encoded,
+                        encoded.current.to_string(),
+                        encoded.total.to_string(),
+                        speed(encoded.rate_milli),
+                        "%{current}/%{total} frames (%{percent}%)",
+                        "%{current}/%{total} frames (%{percent}%) · %{speed} fps · %{eta} left",
+                    ),
+                    Work::Audio {
                         samples,
                         sample_rate,
-                    }) => Some(audio_progress(samples, sample_rate)),
-                    Some(Work::Items { current, total }) => {
-                        let fraction = completed_fraction(current, total);
-                        Some((format!("{:.0}%", fraction * 100.0), fraction))
+                    } => audio_progress(samples, sample_rate),
+                    Work::Items { current, total } => {
+                        let f = completed_fraction(current, total);
+                        (format!("{:.0}%", f * 100.0), f)
                     }
-                    None => None,
-                };
+                });
                 stage_row(job.label, job.status, &job.waiting_for, progress)
             })
             .collect(),
@@ -104,12 +110,9 @@ fn stage_row(
 ) -> Row {
     let (detail, fraction) = match status {
         Status::Complete => (text("Complete").into_owned(), Some(1.0)),
-        Status::Failed => (
-            text("Could not export").into_owned(),
-            progress.map(|(_, fraction)| fraction),
-        ),
+        Status::Failed => (text("Could not export").into_owned(), progress.map(|p| p.1)),
         Status::Waiting => {
-            let waiting = waiting_for.split_last().map_or_else(
+            let msg = waiting_for.split_last().map_or_else(
                 || text("Preparing").into_owned(),
                 |(last, earlier)| {
                     let last = text(last).into_owned();
@@ -118,7 +121,7 @@ fn stage_row(
                     } else {
                         let earlier = earlier
                             .iter()
-                            .map(|label| text(label))
+                            .map(|l| text(l))
                             .collect::<Vec<_>>()
                             .join(", ");
                         text_args(
@@ -129,11 +132,11 @@ fn stage_row(
                     text_args("Waiting for %{stages}", &[("stages", stages)])
                 },
             );
-            (waiting, Some(0.0))
+            (msg, Some(0.0))
         }
         Status::Running => match progress {
-            Some((_, fraction)) if fraction >= 1.0 => (text("Finishing").into_owned(), Some(1.0)),
-            Some((detail, fraction)) => (detail, Some(fraction)),
+            Some((_, f)) if f >= 1.0 => (text("Finishing").into_owned(), Some(1.0)),
+            Some((d, f)) => (d, Some(f)),
             None => (text("Preparing").into_owned(), None),
         },
     };
@@ -143,32 +146,21 @@ fn stage_row(
     }
 }
 
-fn video_progress(count: Count) -> (String, f64) {
-    timed_progress(
-        count,
-        count.current.to_string(),
-        count.total.to_string(),
-        speed(count.rate_milli),
-        "%{current}/%{total} frames (%{percent}%)",
-        "%{current}/%{total} frames (%{percent}%) · %{speed} fps · %{eta} left",
-    )
-}
-
 fn audio_progress(count: Count, sample_rate: u32) -> (String, f64) {
-    let sample_rate = u64::from(sample_rate);
-    let time = |frames| {
-        let duration = duration_for_frames_at_millifps(frames, sample_rate * 1_000);
-        if duration.as_secs() == 0 {
-            "0s".to_owned()
+    let sr = u64::from(sample_rate);
+    let fmt = |frames| {
+        let d = duration_for_frames_at_millifps(frames, sr * 1_000);
+        if d.as_secs() == 0 {
+            "0s".into()
         } else {
-            human_duration(duration)
+            human_duration(d)
         }
     };
     timed_progress(
         count,
-        time(count.current),
-        time(count.total),
-        speed(count.rate_milli / sample_rate),
+        fmt(count.current),
+        fmt(count.total),
+        speed(count.rate_milli / sr),
         "%{current}/%{total} (%{percent}%)",
         "%{current}/%{total} (%{percent}%) · %{speed}× realtime · %{eta} left",
     )
@@ -183,23 +175,20 @@ fn timed_progress(
     timed: &str,
 ) -> (String, f64) {
     let fraction = completed_fraction(count.current, count.total);
-    let arguments = [
+    let args = [
         ("current", current),
         ("total", total),
         ("percent", format!("{:.0}", fraction * 100.0)),
     ];
     let detail = if count.rate_milli == 0 {
-        text_args(untimed, &arguments)
+        text_args(untimed, &args)
     } else {
         let eta = human_duration(duration_for_frames_at_millifps(
             count.total.saturating_sub(count.current),
             count.rate_milli,
         ));
-        let [current, total, percent] = arguments;
-        text_args(
-            timed,
-            &[current, total, percent, ("speed", speed), ("eta", eta)],
-        )
+        let [c, t, p] = args;
+        text_args(timed, &[c, t, p, ("speed", speed), ("eta", eta)])
     };
     (detail, fraction)
 }

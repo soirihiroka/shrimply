@@ -1,15 +1,22 @@
 //! Native constructor and host-operation argument/type checking.
 use super::*;
 
+pub(super) fn constant_arg_count(
+    builtin: &prelude::Builtin,
+    ordered: &[Option<&Expr>],
+    name: &str,
+    default: Option<usize>,
+) -> Option<usize> {
+    crate::list_functions::constant_count(ordered[param_index(builtin, name)?], default)
+}
+
 impl Checker<'_> {
     pub(super) fn native(
         &mut self,
         expr: &Expr,
         name: &str,
         receiver: Option<&Expr>,
-        env: &Environment,
         expected: Option<&Type>,
-        variables: &BTreeMap<String, Type>,
     ) -> Result<Type, Diagnostic> {
         let ExprKind::Call {
             types,
@@ -20,22 +27,17 @@ impl Checker<'_> {
         else {
             unreachable!()
         };
-        let host_builtin = self
-            .interface
-            .and_then(|interface| interface.functions.get(name))
-            .cloned();
-        let builtin = host_builtin
-            .as_ref()
-            .or_else(|| prelude::builtin(name))
+        let builtin = self
+            .builtin(name)
             .ok_or_else(|| self.error("S120", format!("unknown function '{name}'"), expr.span))?;
         let lowered = if markup.is_some() {
-            let parameters = builtin
+            let params = builtin
                 .parameters
                 .iter()
                 .skip(usize::from(receiver.is_some()))
-                .map(|parameter| (parameter.name, parameter.ty.clone()))
+                .map(|p| (p.name, p.ty.clone()))
                 .collect();
-            self.lower_markup_arguments(expr, parameters)?
+            self.lower_markup_arguments(expr, params)?
         } else {
             None
         };
@@ -57,230 +59,18 @@ impl Checker<'_> {
         } else {
             args
         };
-        if self.interface.is_some() && !crate::expression::allows_builtin(builtin) {
+        if !(self.interface.is_none() || crate::expression::allows_builtin(builtin)) {
             return Err(self.error(
                 "S141",
                 format!("'{name}' is unavailable in expressions"),
                 expr.span,
             ));
         }
-        if matches!(builtin.execute, prelude::Execution::CellAnimation) {
-            let ordered = self.builtin_arguments(args, builtin, expr.span)?;
-            let target = ordered[0].expect("animation target");
-            let ExprKind::Name(binding) = &target.kind else {
-                return Err(self.error("S140","animate target must be a mutable binding name, such as animate(phase, to=360deg, duration=2s)",target.span));
-            };
-            if self
-                .lookup_binding(binding)
-                .is_none_or(|binding| binding.kind != BindingKind::Mut)
-            {
-                return Err(self.error("S140",format!("animate target '{binding}' must be declared with mut; animate the input of a sig instead"),target.span));
-            }
-            let ty = self.expression(target, env, None, variables)?;
-            let to = ordered[1];
-            let curve = ordered[4];
-            if to.is_some() == curve.is_some() {
-                return Err(self.error(
-                    "S140",
-                    "animate requires exactly one of to=... or curve=...",
-                    expr.span,
-                ));
-            }
-            if to.is_some() && ordered[2].is_none() {
-                return Err(self.error("S140","animate(to=...) requires duration=...; keyframed curves can infer their duration",expr.span));
-            }
-            if curve.is_some() && ordered[3].is_some() {
-                return Err(self.error(
-                    "S140",
-                    "animate(curve=...) uses the keyframe handles; remove ease=",
-                    expr.span,
-                ));
-            }
-            if let Some(value) = to {
-                self.check_and_expect(value, &ty, env, variables, Some(CastContext::Argument))?;
-            }
-            for (parameter, argument) in builtin.parameters.iter().zip(ordered).skip(2) {
-                if let Some(argument) = argument {
-                    let expected = if parameter.name == "curve" {
-                        Type::curve(ty.clone())
-                    } else {
-                        parameter.ty.clone()
-                    };
-                    self.check_and_expect(
-                        argument,
-                        &expected,
-                        env,
-                        variables,
-                        Some(CastContext::Argument),
-                    )?;
-                }
-            }
-            return Ok(Type::Animation);
-        }
-        if crate::dataframe::definition(name).is_some() {
-            if !types.is_empty() {
-                return Err(self.error("S123", "DataFrame operations infer their schema from the typed input; no explicit type arguments are needed", expr.span));
-            }
-            return self.frame_native(expr, builtin, args, env, variables);
-        }
-        if matches!(builtin.execute, prelude::Execution::List) {
-            if !types.is_empty() {
-                return Err(self.error(
-                    "S123",
-                    "List methods infer type arguments from the items and callback",
-                    expr.span,
-                ));
-            }
-            return self.list_function(expr, builtin, args, env, expected, variables);
-        }
-        if builtin.result == Type::Data && builtin.name == "Data" {
-            if !types.is_empty() {
-                return Err(self.error("S123", "Data does not take type arguments", expr.span));
-            }
-            let ordered = self.builtin_arguments(args, builtin, expr.span)?;
-            self.data_expression(ordered[0].expect("required data argument"), env, variables)?;
-            return Ok(Type::Data);
-        }
         if matches!(
             builtin.execute,
-            prelude::Execution::Decode | prelude::Execution::Query
+            prelude::Execution::Decode | prelude::Execution::Query | prelude::Execution::Read
         ) {
-            if matches!(builtin.execute, prelude::Execution::Decode)
-                && types.is_empty()
-                && expected.is_none()
-            {
-                return Err(self.error(
-                    "S125",
-                    "write decode<ResultType>(data) or annotate the binding",
-                    expr.span,
-                ));
-            }
-            let parameter = if matches!(builtin.execute, prelude::Execution::Query) {
-                "Row"
-            } else {
-                "T"
-            };
-            let slots = crate::ast::type_argument_slots(types, &[parameter])
-                .map_err(|message| self.error("S125", message, expr.span))?;
-            let result = if let Some(ty) = slots[0] {
-                self.resolve(ty, variables, 0, expr.span)?
-            } else {
-                let expected = expected.cloned().unwrap_or(Type::List(
-                    Box::new(Type::Dict),
-                    ebi_core::ListLength::Unknown,
-                ));
-                if matches!(builtin.execute, prelude::Execution::Query) {
-                    let Type::List(row, _) = expected else {
-                        return Err(self.error("S125", "query produces List<Row>", expr.span));
-                    };
-                    *row
-                } else {
-                    expected
-                }
-            };
-            if !result.readable() || result == Type::Font {
-                return Err(self.error(
-                    "S125",
-                    format!("{result} is not a data schema"),
-                    expr.span,
-                ));
-            }
-            let ordered = self.builtin_arguments(args, builtin, expr.span)?;
-            let empty_tables = ordered.get(1).is_some_and(|arg| matches!(arg, Some(Expr { kind: ExprKind::Dict(fields), .. }) if fields.is_empty()));
-            if matches!(builtin.execute, prelude::Execution::Query) {
-                self.sql_template(ordered[0].expect("required SQL input"), env, variables)?;
-            }
-            let mut actuals = vec![];
-            for (param, arg) in builtin.parameters.iter().zip(ordered) {
-                if let Some(arg) = arg {
-                    let actual = self.expression(arg, env, Some(&param.ty), variables)?;
-                    if param.name == "sql" && Type::String.accepts(&actual) {
-                        return Err(self.error("S125","query accepts structured Template or Sql, not an already rendered String. Pass the literal directly, use let statement:Template=\"...\", or construct Sql(\"...\"); string concatenation is not a safe SQL template",arg.span));
-                    }
-                    self.expect(&param.ty, &actual, arg.span)?;
-                    actuals.push(actual);
-                } else {
-                    actuals.push(Type::Unit);
-                }
-            }
-            if matches!(builtin.execute, prelude::Execution::Decode) {
-                if !matches!(actuals[0], Type::Data | Type::Dict) {
-                    return Err(self.error("S106", "decode<T> requires Data or Dict", expr.span));
-                }
-                self.result_types
-                    .insert((expr.span.start, expr.span.end), result.clone());
-                return Ok(result);
-            }
-            ebi_data::sqlite::validate_row_type(&result)
-                .map_err(|message| self.error("S125", message, expr.span))?;
-            let empty = BTreeMap::new();
-            let tables =
-                match &actuals[1] {
-                    Type::Record(tables) => tables,
-                    Type::Unit => &empty,
-                    Type::Dict if empty_tables => &empty,
-                    _ => return Err(self.error(
-                        "S106",
-                        "query inputs must be named lists, for example tables={samples=samples}",
-                        expr.span,
-                    )),
-                };
-            for (name, table) in tables {
-                let Type::List(row, _) = table else {
-                    return Err(self.error(
-                        "S106",
-                        format!("SQL input '{name}' must be a List<T>, found {table}"),
-                        expr.span,
-                    ));
-                };
-                ebi_data::sqlite::validate_row_type(row).map_err(|message| {
-                    self.error("S125", format!("SQL input '{name}': {message}"), expr.span)
-                })?;
-            }
-            let length = if let Some(Type::List(_, length)) = expected {
-                *length
-            } else {
-                ebi_core::ListLength::Unknown
-            };
-            let result = Type::List(Box::new(result), length);
-            self.result_types
-                .insert((expr.span.start, expr.span.end), result.clone());
-            return Ok(result);
-        }
-        if matches!(builtin.execute, prelude::Execution::Read) {
-            let slots = crate::ast::type_argument_slots(types, &["T"])
-                .map_err(|message| self.error("S125", message, expr.span))?;
-            let ty = if let Some(ty) = slots[0] {
-                self.resolve(ty, variables, 0, expr.span)?
-            } else {
-                expected.cloned().ok_or_else(||self.error("S125","cannot infer read result. Write read<List<Row>>(\"file.csv\") or annotate the binding.",expr.span))?
-            };
-            if ty == Type::Font {
-                return Err(self.error(
-                    "S125",
-                    r#"use Font("file.ttf") or Font(["Family", "sans-serif"])"#,
-                    expr.span,
-                ));
-            }
-            if !ty.readable() {
-                return Err(self.error(
-                    "S125",
-                    format!("{ty:?} is not a readable data type"),
-                    expr.span,
-                ));
-            }
-            let ordered = self.builtin_arguments(args, builtin, expr.span)?;
-            let path = ordered[0].ok_or_else(|| self.error("S125", "missing path", expr.span))?;
-            self.check_and_expect(
-                path,
-                &Type::String,
-                env,
-                variables,
-                Some(CastContext::Argument),
-            )?;
-            self.result_types
-                .insert((expr.span.start, expr.span.end), ty.clone());
-            return Ok(ty);
+            return self.check_schema_io(expr, builtin, types, args, expected);
         }
         if !types.is_empty() {
             return Err(self.error(
@@ -289,89 +79,88 @@ impl Checker<'_> {
                 expr.span,
             ));
         }
+        if matches!(builtin.execute, prelude::Execution::CellAnimation) {
+            return self.check_cell_animation(expr, builtin, args);
+        }
+        if crate::dataframe::definition(name).is_some() {
+            return self.frame_native(expr, builtin, args);
+        }
+        if matches!(builtin.execute, prelude::Execution::List) {
+            return self.list_function(expr, builtin, args, expected);
+        }
+        if builtin.result == Type::Data && builtin.name == "Data" {
+            let ordered = self.builtin_arguments(args, builtin, expr.span)?;
+            self.data_expression(ordered[0].expect("required data argument"))?;
+            return Ok(Type::Data);
+        }
         let ordered = self.builtin_arguments(args, builtin, expr.span)?;
-        let mut actuals = vec![];
+        let cast = ebi_core::math::cast::Cast::function(name).map(|(cast, _)| cast);
+        let mut actuals = Vec::with_capacity(ordered.len());
         for (parameter, value) in builtin.parameters.iter().zip(ordered.iter().copied()) {
-            if let Some(value) = value {
-                let expected = match (name, parameter.name, actuals.first()) {
-                    ("get", "index", Some(Type::Dict)) => &Type::String,
-                    ("get", "index", Some(Type::List(..) | Type::Array(_))) => {
-                        &Type::Numeric(Unit::Number)
-                    }
-                    ("unwrap", "default", Some(Type::Option(inner))) => inner,
-                    _ => &parameter.ty,
-                };
-                let mesh_stage =
-                    crate::textures::ShaderTarget::mesh_parameter(name, parameter.name);
-                let target = match builtin.execute {
-                    prelude::Execution::Shader { target } if parameter.name == "shader" => {
-                        Some(target)
-                    }
-                    _ => mesh_stage.map(crate::textures::ShaderTarget::Mesh),
-                };
-                if let Some(target) = target {
-                    let ty = self.expression(value, env, None, variables)?;
-                    let Type::Function(signature) = &ty else {
-                        return Err(self.error(
-                            "S106",
-                            "shader requires a declared function",
-                            value.span,
-                        ));
-                    };
-                    if !target.accepts(signature) {
-                        return Err(self.error(
-                            "S106",
-                            format!("expected a shader taking {} and returning {}, found {ty}; bind other parameters by name", target.context(), target.result()),
-                            value.span,
-                        ));
-                    }
-                    actuals.push(mesh_stage.map_or(ty, |stage| stage.ty()));
-                    continue;
-                }
-                let ty = self.expression(value, env, Some(expected), variables)?;
-                let cast = ebi_core::math::cast::Cast::function(name).map(|(cast, _)| cast);
-                let ty = if cast.is_none() {
-                    self.coerce_argument(expected, ty, value.span)?
-                } else {
-                    ty
-                };
-                if !cast.is_some_and(|cast| cast.accepts(&ty)) {
-                    self.expect(expected, &ty, value.span)?;
-                }
-                actuals.push(ty);
-            } else {
+            let Some(value) = value else {
                 actuals.push(Type::Unit);
+                continue;
+            };
+            let expected = match (name, parameter.name, actuals.first()) {
+                ("get", "index", Some(Type::Dict)) => &Type::String,
+                ("get", "index", Some(Type::List(..) | Type::Array(_))) => {
+                    &Type::Numeric(Unit::Number)
+                }
+                ("unwrap", "default", Some(Type::Option(inner))) => inner,
+                _ => &parameter.ty,
+            };
+            let mesh_stage = crate::textures::ShaderTarget::mesh_parameter(name, parameter.name);
+            let target = match builtin.execute {
+                prelude::Execution::Shader { target } if parameter.name == "shader" => Some(target),
+                _ => mesh_stage.map(crate::textures::ShaderTarget::Mesh),
+            };
+            if let Some(target) = target {
+                let ty = self.expression(value, None)?;
+                let Type::Function(signature) = &ty else {
+                    return Err(self.error(
+                        "S106",
+                        "shader requires a declared function",
+                        value.span,
+                    ));
+                };
+                if !target.accepts(signature) {
+                    return Err(self.error("S106", format!("expected a shader taking {} and returning {}, found {ty}; bind other parameters by name", target.context(), target.result()), value.span));
+                }
+                actuals.push(mesh_stage.map_or(ty, |stage| stage.ty()));
+                continue;
             }
+            let ty = self.expression(value, Some(expected))?;
+            let ty = if cast.is_none() {
+                self.coerce_argument(expected, ty, value.span)?
+            } else {
+                ty
+            };
+            if !cast.is_some_and(|cast| cast.accepts(&ty)) {
+                self.expect(expected, &ty, value.span)?;
+            }
+            actuals.push(ty);
         }
         if builtin.name == "Sql" {
-            self.sql_template(ordered[0].expect("required SQL template"), env, variables)?;
+            self.sql_template(ordered[0].expect("required SQL template"))?;
         }
         if builtin.name == "str" {
-            let argument = |name| param_index(builtin, name).and_then(|index| ordered[index]);
-            let format = argument("format");
-            let conversion = argument("conversion");
-            let known_conversion = conversion.map(|expression| match &expression.kind {
+            let arg = |name| param_index(builtin, name).and_then(|i| ordered[i]);
+            let known_conv = arg("conversion").map(|e| match &e.kind {
                 ExprKind::String(value) => value.as_str(),
-                // Every valid runtime conversion produces String; its actual
-                // label is checked when the dynamic value is evaluated.
                 _ => "s",
             });
-            if let Some(format) = format
-                && let ExprKind::String(specification) = &format.kind
+            if let Some(format) = arg("format")
+                && let ExprKind::String(spec) = &format.kind
             {
-                ebi_core::math::format::validate(specification, &actuals[0], known_conversion)
-                    .map_err(|message| {
-                        self.error("S106", format!("str: {message}"), format.span)
-                    })?;
+                ebi_core::math::format::validate(spec, &actuals[0], known_conv)
+                    .map_err(|m| self.error("S106", format!("str: {m}"), format.span))?;
             }
         }
         let mut result = (builtin.check)(builtin, &actuals)
             .map_err(|e| self.error("S106", format!("{name}: {e}"), expr.span))?;
         if matches!(builtin.execute, prelude::Execution::Assertion { .. }) {
             let condition = ordered[0].expect("checked assertion condition");
-            let condition_type = self.copy_type(&actuals[0], condition.span)?;
-            self.result_types
-                .insert((condition.span.start, condition.span.end), condition_type);
+            self.record_result(condition.span, &actuals[0])?;
             if builtin
                 .capabilities_for_arguments(actuals.iter())
                 .contains(ebi_core::FnCapability::Mut)
@@ -380,28 +169,194 @@ impl Checker<'_> {
                 self.mutations.insert(function.clone());
             }
         }
-
         if name == "range" {
-            let count = |name, default| {
-                crate::list_functions::constant_count(ordered[param_index(builtin, name)?], default)
-            };
             if let (Some(start), Some(end), Some(step)) = (
-                count("start", Some(0)),
-                count("end", None),
-                count("step", Some(1)),
+                constant_arg_count(builtin, &ordered, "start", Some(0)),
+                constant_arg_count(builtin, &ordered, "end", None),
+                constant_arg_count(builtin, &ordered, "step", Some(1)),
             ) {
-                let length = ebi_core::math::range_count(start, end, step)
-                    .map_err(|reason| self.error("S106", reason, expr.span))?;
-                result = Type::List(
-                    Box::new(Type::Numeric(Unit::Number)),
-                    ebi_core::ListLength::Exact(length),
-                );
+                let len = ebi_core::math::range_count(start, end, step)
+                    .map_err(self.err("S106", expr.span))?;
+                result = Type::vec(Type::number(), len);
             }
-            self.result_types.insert(
-                (expr.span.start, expr.span.end),
-                self.copy_type(&result, expr.span)?,
-            );
+            self.record_result(expr.span, &result)?;
         }
         Ok(result)
+    }
+
+    fn check_cell_animation(
+        &mut self,
+        expr: &Expr,
+        builtin: &prelude::Builtin,
+        args: &[(Option<String>, Expr)],
+    ) -> Result<Type, Diagnostic> {
+        let ordered = self.builtin_arguments(args, builtin, expr.span)?;
+        let target = ordered[0].expect("animation target");
+        let ExprKind::Name(binding) = &target.kind else {
+            return Err(self.error("S140", "animate target must be a mutable binding name, such as animate(phase, to=360deg, duration=2s)", target.span));
+        };
+        if self
+            .lookup_binding(binding)
+            .is_none_or(|b| b.kind != BindingKind::Mut)
+        {
+            return Err(self.error("S140", format!("animate target '{binding}' must be declared with mut; animate the input of a sig instead"), target.span));
+        }
+        let ty = self.expression(target, None)?;
+        let (to, curve) = (ordered[1], ordered[4]);
+        if to.is_some() == curve.is_some() {
+            return Err(self.error(
+                "S140",
+                "animate requires exactly one of to=... or curve=...",
+                expr.span,
+            ));
+        }
+        if to.is_some() && ordered[2].is_none() {
+            return Err(self.error(
+                "S140",
+                "animate(to=...) requires duration=...; keyframed curves can infer their duration",
+                expr.span,
+            ));
+        }
+        if curve.is_some() && ordered[3].is_some() {
+            return Err(self.error(
+                "S140",
+                "animate(curve=...) uses the keyframe handles; remove ease=",
+                expr.span,
+            ));
+        }
+        if let Some(value) = to {
+            self.check_and_expect(value, &ty, Some(CastContext::Argument))?;
+        }
+        for (param, arg) in builtin.parameters.iter().zip(ordered).skip(2) {
+            if let Some(arg) = arg {
+                let expected = if param.name == "curve" {
+                    Type::curve(ty.clone())
+                } else {
+                    param.ty.clone()
+                };
+                self.check_and_expect(arg, &expected, Some(CastContext::Argument))?;
+            }
+        }
+        Ok(Type::Animation)
+    }
+
+    fn check_schema_io(
+        &mut self,
+        expr: &Expr,
+        builtin: &prelude::Builtin,
+        types: &[TypeExpr],
+        args: &[(Option<String>, Expr)],
+        expected: Option<&Type>,
+    ) -> Result<Type, Diagnostic> {
+        use prelude::Execution::*;
+        let param = if matches!(builtin.execute, Query) {
+            "Row"
+        } else {
+            "T"
+        };
+        let slot = crate::ast::type_argument_slots(types, &[param])
+            .map_err(self.err("S125", expr.span))?[0];
+        let schema = match (builtin.execute, slot) {
+            (_, Some(ty)) => self.resolve(ty, expr.span)?,
+            (Decode, None) => expected.cloned().ok_or_else(|| {
+                self.error(
+                    "S125",
+                    "write decode<ResultType>(data) or annotate the binding",
+                    expr.span,
+                )
+            })?,
+            (Read, None) => expected.cloned().ok_or_else(|| {
+                self.error(
+                    "S125",
+                    "cannot infer read result. Write read<List<Row>>(\"file.csv\") or annotate the binding.",
+                    expr.span,
+                )
+            })?,
+            (Query, None) => match expected.cloned().unwrap_or_else(|| Type::list(Type::Dict)) {
+                Type::List(row, _) => *row,
+                _ => return Err(self.error("S125", "query produces List<Row>", expr.span)),
+            },
+            _ => unreachable!(),
+        };
+        if matches!(builtin.execute, Read) && schema == Type::Font {
+            return Err(self.error(
+                "S125",
+                r#"use Font("file.ttf") or Font(["Family", "sans-serif"])"#,
+                expr.span,
+            ));
+        }
+        if !(schema.readable() && schema != Type::Font) {
+            return Err(self.error("S125", format!("{schema} is not a data schema"), expr.span));
+        }
+        let ordered = self.builtin_arguments(args, builtin, expr.span)?;
+        let out = match builtin.execute {
+            Read => {
+                let path =
+                    ordered[0].ok_or_else(|| self.error("S125", "missing path", expr.span))?;
+                self.check_and_expect(path, &Type::String, Some(CastContext::Argument))?;
+                schema
+            }
+            Decode => {
+                let ty = self.check_and_expect(
+                    ordered[0].expect("required decode data"),
+                    &builtin.parameters[0].ty,
+                    None,
+                )?;
+                if !matches!(ty, Type::Data | Type::Dict) {
+                    return Err(self.error("S106", "decode<T> requires Data or Dict", expr.span));
+                }
+                schema
+            }
+            Query => {
+                let sql_arg = ordered[0].expect("required SQL input");
+                self.sql_template(sql_arg)?;
+                let sql_ty = self.expression(sql_arg, Some(&builtin.parameters[0].ty))?;
+                if Type::String.accepts(&sql_ty) {
+                    return Err(self.error("S125", "query accepts structured Template or Sql, not an already rendered String. Pass the literal directly, use let statement:Template=\"...\", or construct Sql(\"...\"); string concatenation is not a safe SQL template", sql_arg.span));
+                }
+                self.expect(&builtin.parameters[0].ty, &sql_ty, sql_arg.span)?;
+                let empty_tables = ordered.get(1).is_some_and(
+                    |arg| matches!(arg, Some(Expr { kind: ExprKind::Dict(f), .. }) if f.is_empty()),
+                );
+                let tables_ty = ordered
+                    .get(1)
+                    .copied()
+                    .flatten()
+                    .map(|arg| self.check_and_expect(arg, &builtin.parameters[1].ty, None))
+                    .transpose()?
+                    .unwrap_or(Type::Unit);
+                ebi_data::sqlite::validate_row_type(&schema)
+                    .map_err(self.err("S125", expr.span))?;
+                let empty = BTreeMap::new();
+                let tables = match &tables_ty {
+                    Type::Record(tables) => tables,
+                    Type::Unit => &empty,
+                    Type::Dict if empty_tables => &empty,
+                    _ => return Err(self.error("S106", format!("query inputs must be named lists, for example tables={{samples=samples}}"), expr.span)),
+                };
+                for (col, table) in tables {
+                    let Type::List(row, _) = table else {
+                        return Err(self.error(
+                            "S106",
+                            format!("SQL input '{col}' must be a List<T>, found {table}"),
+                            expr.span,
+                        ));
+                    };
+                    ebi_data::sqlite::validate_row_type(row).map_err(|m| {
+                        self.error("S125", format!("SQL input '{col}': {m}"), expr.span)
+                    })?;
+                }
+                let length = match expected {
+                    Some(Type::List(_, len)) => *len,
+                    _ => ebi_core::ListLength::Unknown,
+                };
+                Type::List(Box::new(schema), length)
+            }
+            _ => unreachable!(),
+        };
+        self.checked
+            .result_types
+            .insert(span_key(expr.span), out.clone());
+        Ok(out)
     }
 }

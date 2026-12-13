@@ -5,19 +5,20 @@ use shrimply_project_document::{
 };
 use std::fmt::Write;
 
-const DEFAULT_MARGIN: u32 = 10;
-const EDGE_WIDTH: u8 = 1;
-const BACKGROUND_PADDING: u8 = 2;
+const HEADER: &str = "[Script Info]\nScriptType: v4.00+\nPlayResX: ";
+const STYLES_HDR: &str = "\nWrapStyle: 0\nScaledBorderAndShadow: yes\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n";
+const EVENTS_HDR: &str =
+    "\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n";
 
 pub fn document(items: &[&CaptionItem], canvas: CanvasSize) -> Result<String, String> {
     if canvas.width == 0 || canvas.height == 0 {
         return Err("ASS export requires a nonzero project canvas size.".into());
     }
     let mut out = format!(
-        "[Script Info]\nScriptType: v4.00+\nPlayResX: {}\nPlayResY: {}\nWrapStyle: 0\nScaledBorderAndShadow: yes\n\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\n",
-        canvas.width, canvas.height,
+        "{HEADER}{}\nPlayResY: {}{STYLES_HDR}",
+        canvas.width, canvas.height
     );
-    for (index, item) in items.iter().enumerate() {
+    for (i, item) in items.iter().enumerate() {
         let (font, size, fg, bg, edge, effect) = if item.styling_enabled {
             (
                 font_name(item.font),
@@ -42,35 +43,30 @@ pub fn document(items: &[&CaptionItem], canvas: CanvasSize) -> Result<String, St
         } else {
             2
         };
-        let outline = if matches!(effect, CaptionEdgeStyle::Glow | CaptionEdgeStyle::Bevel) {
-            EDGE_WIDTH
-        } else {
-            0
-        };
-        let shadow = if matches!(
+        let outline = u8::from(matches!(
+            effect,
+            CaptionEdgeStyle::Glow | CaptionEdgeStyle::Bevel
+        ));
+        let shadow = u8::from(matches!(
             effect,
             CaptionEdgeStyle::HardShadow | CaptionEdgeStyle::SoftShadow
-        ) {
-            EDGE_WIDTH
-        } else {
-            0
-        };
-        // An opaque box uses the outline color as its fill in ASS. Edge effects
-        // are approximated by the remaining shadow when a background is present.
+        ));
         let (border, outline, outline_color) = if bg.a > 0 {
-            (3, BACKGROUND_PADDING, bg)
+            (3, 2, bg)
         } else {
             (1, outline, edge)
         };
-        writeln!(
+        let _ = writeln!(
             out,
-            "Style: Cue{index},{font},{size},{},{},{},{},0,0,0,0,100,100,0,0,{border},{outline},{shadow},{align},{DEFAULT_MARGIN},{DEFAULT_MARGIN},{DEFAULT_MARGIN},1",
-            color(fg), color(fg), color(outline_color), color(edge),
-        )
-        .unwrap();
+            "Style: Cue{i},{font},{size},{},{},{},{},0,0,0,0,100,100,0,0,{border},{outline},{shadow},{align},10,10,10,1",
+            color(fg),
+            color(fg),
+            color(outline_color),
+            color(edge),
+        );
     }
-    out.push_str("\n[Events]\nFormat: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text\n");
-    for (index, item) in items.iter().enumerate() {
+    out.push_str(EVENTS_HDR);
+    for (i, item) in items.iter().enumerate() {
         let (start, end) = math::cue_ticks(item, CENTIS_PER_SECOND)?;
         let spans = markup::parse(&item.text);
         let intervals = math::reveal_intervals(spans.iter().map(|s| s.start_millis), end - start);
@@ -80,25 +76,21 @@ pub fn document(items: &[&CaptionItem], canvas: CanvasSize) -> Result<String, St
                 item.id
             ));
         }
-        // Emit only text that has appeared in each interval. Unlike karaoke fill
-        // alpha, this also prevents future backgrounds, outlines and shadows.
-        for (visible_at, visible_until) in intervals {
-            write!(
+        for (vis_at, vis_until) in intervals {
+            let _ = write!(
                 out,
-                "Dialogue: 0,{},{},Cue{index},,0,0,0,,",
-                math::timestamp(start + visible_at, CENTIS_PER_SECOND, '.'),
-                math::timestamp(start + visible_until, CENTIS_PER_SECOND, '.'),
-            )
-            .unwrap();
+                "Dialogue: 0,{},{},Cue{i},,0,0,0,,",
+                math::timestamp(start + vis_at, CENTIS_PER_SECOND, '.'),
+                math::timestamp(start + vis_until, CENTIS_PER_SECOND, '.'),
+            );
             if item.layout_enabled {
-                write!(
+                let _ = write!(
                     out,
                     "{{\\an{}\\pos({},{})}}",
                     math::ass_alignment(item),
                     math::coordinate(item.position_x, canvas.width),
                     math::coordinate(item.position_y, canvas.height),
-                )
-                .unwrap();
+                );
                 match item.writing_direction {
                     CaptionWritingDirection::RotatedLeftToRight => out.push_str("{\\frz270}"),
                     CaptionWritingDirection::RotatedRightToLeft => out.push_str("{\\frz90}"),
@@ -110,47 +102,33 @@ pub fn document(items: &[&CaptionItem], canvas: CanvasSize) -> Result<String, St
             }
             for span in spans
                 .iter()
-                .filter(|s| u64::from(s.start_millis) / math::MILLIS_PER_CENTISECOND <= visible_at)
+                .filter(|s| u64::from(s.start_millis) / math::MILLIS_PER_CENTISECOND <= vis_at)
             {
-                write!(
+                let _ = write!(
                     out,
                     "{{\\b{}\\i{}\\u{}}}",
                     u8::from(span.bold),
                     u8::from(span.italic),
                     u8::from(span.underline),
-                )
-                .unwrap();
-                let visible = span.ruby.as_ref().map_or_else(
+                );
+                let text = span.ruby.as_ref().map_or_else(
                     || span.text.clone(),
                     |r| format!("{} ({})", r.base, r.annotation),
                 );
-                // ASS has no portable escape for a literal backslash immediately
-                // before N/n/h. A zero-width separator keeps it literal in libass.
-                write_ass_text(&mut out, &visible);
+                for c in crate::normalize_newlines(&text).chars() {
+                    match c {
+                        '\n' => out.push_str("\\N"),
+                        '\\' => out.push_str("\\\u{200b}"),
+                        '{' => out.push_str("\\{"),
+                        '}' => out.push_str("\\}"),
+                        _ => out.push(c),
+                    }
+                }
             }
             out.push('\n');
         }
     }
     Ok(out)
-}
-
-fn write_ass_text(out: &mut String, text: &str) {
-    let mut chars = text.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '\r' => {
-                if chars.peek() == Some(&'\n') {
-                    chars.next();
-                }
-                out.push_str("\\N");
-            }
-            '\n' => out.push_str("\\N"),
-            '\\' => out.push_str("\\\u{200b}"),
-            '{' => out.push_str("\\{"),
-            '}' => out.push_str("\\}"),
-            _ => out.push(c),
-        }
-    }
 }
 
 fn color(c: Color<u8>) -> String {

@@ -578,15 +578,14 @@ fn draw_sidebar_page(
     let liquid_glass = theme.style == Style::LiquidGlass;
     let page = &panel.pages[index];
     let selected = !compact && page.page == panel.category;
-    let mut button = Button::new(&page.label, Action::Choice(index)).radius(Radius::Fixed(
-        if grouped {
+    let mut button =
+        Button::new(&page.label, Action::Choice(index)).radius(Radius::Fixed(if grouped {
             0.
         } else if liquid_glass {
             9.
         } else {
             theme.radius.min(8.0)
-        },
-    ));
+        }));
     if !compact {
         button = button.selected(selected);
     }
@@ -1007,7 +1006,7 @@ fn draw_page(
                 continue;
             }
             let draft = group_draft_revision(&group.rows, fields, number_edit.as_ref());
-            let mut paint = |ui: &mut Ui<'_>| {
+            let mut paint = |ui: &mut Ui<'_>, bounds: Rect| {
                 let [title, card] = column(
                     bounds,
                     heading_gap,
@@ -1077,16 +1076,17 @@ fn draw_page(
                     },
                 );
             };
+            let inset = Vec2::splat(-group_gap / 2.);
             if stable && let Some(mount) = ui.controls.mount() {
-                group.layer.get_or_insert_with(|| mount.layer()).draw(
+                group.layer.get_or_insert_with(|| mount.layer()).draw_local(
                     ui,
                     ink,
                     &(appearance, draft),
-                    |ui, _| paint(ui),
+                    |ui, local_ink| paint(ui, local_ink.outset(inset)),
                 );
             } else {
                 group.layer = None;
-                paint(ui);
+                paint(ui, bounds);
             }
         }
     });

@@ -14,10 +14,9 @@ pub fn decode(_: Arc<Vec<u8>>, _: super::Limits) -> Result<Arc<Asset>, String> {
 mod portable {
     use super::{Arc, Asset};
     use crate::Limits;
-    use ebi_core::{
-        cache::Cache,
-        media::{Kind, Source},
-    };
+    #[cfg(target_arch = "wasm32")]
+    use ebi_core::cache::Cache;
+    use ebi_core::media::{Kind, Source};
     pub use usvg as svg;
 
     pub enum Prepared {
@@ -109,41 +108,40 @@ mod portable {
             limits.max_values,
             limits.max_depth,
         );
-        if let Some(prepared) = with_cache(|cache| cache.get(&key)) {
-            return Ok(prepared);
-        }
-        let (value, retained) = prepare()?;
-        let prepared = Arc::new(value);
-        if retained > limits.max_bytes {
-            return Err("prepared media exceeds its byte budget".into());
-        }
-        Ok(with_cache(|cache| {
-            if let Some(previous) = cache.get(&key) {
-                return previous;
+        let build = || {
+            let (value, retained) = prepare()?;
+            if retained > limits.max_bytes {
+                return Err("prepared media exceeds its byte budget".into());
             }
-            cache.insert(key, prepared.clone(), retained);
-            prepared
-        }))
+            Ok((Arc::new(value), retained))
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            static CACHE: ebi_core::cache::SharedCache<MediaKey, Prepared> =
+                ebi_core::cache::SharedCache::new(Limits::DEFAULT.max_bytes, 256);
+            CACHE.get_or_try_insert_with(key, build)
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            thread_local! {
+                static CACHE: std::cell::RefCell<Cache<MediaKey, Prepared>> =
+                    std::cell::RefCell::new(Cache::new(Limits::DEFAULT.max_bytes, 256));
+            }
+            if let Some(prepared) = CACHE.with_borrow_mut(|cache| cache.get(&key)) {
+                return Ok(prepared);
+            }
+            let (prepared, retained) = build()?;
+            Ok(CACHE.with_borrow_mut(|cache| {
+                if let Some(previous) = cache.get(&key) {
+                    return previous;
+                }
+                cache.insert(key, prepared.clone(), retained);
+                prepared
+            }))
+        }
     }
 
     type MediaKey = (String, usize, usize, usize);
-    type MediaCache = Cache<MediaKey, Prepared>;
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn with_cache<T>(use_cache: impl FnOnce(&mut MediaCache) -> T) -> T {
-        static CACHE: ebi_core::cache::SharedCache<MediaKey, Prepared> =
-            ebi_core::cache::SharedCache::new(Limits::DEFAULT.max_bytes, 256);
-        use_cache(&mut CACHE.lock())
-    }
-
-    #[cfg(target_arch = "wasm32")]
-    fn with_cache<T>(use_cache: impl FnOnce(&mut MediaCache) -> T) -> T {
-        thread_local! {
-            static CACHE: std::cell::RefCell<MediaCache> =
-                std::cell::RefCell::new(Cache::new(Limits::DEFAULT.max_bytes, 256));
-        }
-        CACHE.with(|cache| use_cache(&mut cache.borrow_mut()))
-    }
 
     fn prepare_svg(
         tree: Arc<svg::Tree>,

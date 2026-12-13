@@ -1,5 +1,6 @@
 //! Ordered native dispatch, shared asset caches, and bounded host work.
 use super::*;
+use resources::ResourceKind;
 
 impl Runtime<'_, '_> {
     pub(super) fn native(
@@ -12,17 +13,38 @@ impl Runtime<'_, '_> {
         if let Some(host) = &self.host
             && let Some(builtin) = host.interface.functions.get(name)
         {
-            let value = (host.call)(
-                name,
-                &order_values(&arguments, builtin.parameters.iter().map(|p| p.name)),
-            )
-            .map_err(|message| self.error("S305", message, span))?;
+            let ordered = order_values(&arguments, builtin.parameters.iter().map(|p| p.name));
+            let value = (host.call)(name, &ordered).map_err(self.err("S305", span))?;
             let expected = builtin.result.clone();
             self.retain_binding_value(&value, span)?;
-            ebi_core::validate_value(&expected, &value)
-                .map_err(|message| self.error("S140", message, span))?;
+            ebi_core::validate_value(&expected, &value).map_err(self.err("S140", span))?;
             return self.typed_value(&value, &expected, span);
         }
+        let builtin = prelude::builtin(name).expect("checked builtin");
+        let arguments = if name == "DataFrame.assign" {
+            let mut iter = arguments.into_iter();
+            let receiver = iter.next();
+            let mut normalized = crate::dataframe::named_assignments(iter.collect(), |cols| {
+                Value::Record(cols.into_iter().collect())
+            });
+            if let Some(r) = receiver {
+                normalized.insert(0, r);
+            }
+            normalized
+        } else {
+            arguments
+        };
+        let args = order_values(&arguments, builtin.parameters.iter().map(|v| v.name));
+        self.native_ordered(name, args, span)
+    }
+
+    pub(super) fn native_ordered(
+        &mut self,
+        name: &str,
+        args: Values,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        self.list_edit = None;
         let builtin = prelude::builtin(name).expect("checked builtin");
         if self.host.is_some() && !crate::expression::allows_builtin(builtin) {
             return Err(self.error(
@@ -31,53 +53,29 @@ impl Runtime<'_, '_> {
                 span,
             ));
         }
-        let duration = Fraction::from(0);
-        let easing = Easing::default();
-        let mut value = self.native_inner(builtin, arguments, duration, easing, span)?;
+        let mut value = self.native_inner(builtin, args, span)?;
         if let Value::Animation(plan) = &mut value {
             let binding = self
                 .named_constructor
                 .as_ref()
                 .filter(|(offset, _)| *offset == span.start)
                 .map(|(_, name)| name.as_str().into());
-            std::sync::Arc::make_mut(plan).origin = Some(ebi_core::plan::Origin {
-                checkpoint: self.root_statement,
-                location: self.source_location(span),
-                binding,
-            });
+            Arc::make_mut(plan).origin = Some(self.plan_origin(span, binding));
         }
         if builtin.result == Type::Element {
             self.record_element_source(&value, span)?;
         }
         Ok(value)
     }
-    fn native_inner(
+
+    fn inject_native_resources(
         &mut self,
         builtin: &prelude::Builtin,
-        arguments: Vec<(Option<String>, Value)>,
-        duration: Fraction,
-        easing: Easing,
+        args: &mut Values,
         span: Span,
-    ) -> Result<Value, Diagnostic> {
+    ) -> Result<(), Diagnostic> {
         let name = builtin.name;
-        if builtin.state_effect && !self.root_active {
-            return Err(self.error("S115","imported modules cannot mutate external state or register visual assertions while being imported; call a helper from the root script instead",span));
-        }
-        let arguments = if name == "DataFrame.assign" {
-            let mut arguments = arguments.into_iter();
-            let receiver = arguments.next();
-            let mut normalized =
-                crate::dataframe::named_assignments(arguments.collect(), |columns| {
-                    Value::Record(columns.into_iter().collect())
-                });
-            if let Some(receiver) = receiver {
-                normalized.insert(0, receiver)
-            }
-            normalized
-        } else {
-            arguments
-        };
-        let mut args = order_values(&arguments, builtin.parameters.iter().map(|v| v.name));
+        let is_code = name == crate::code_view::NAME;
         if name == "Mesh3D" {
             for stage in ebi_core::math::mesh_shader::Stage::ALL {
                 if let Some(callback) = args.remove(stage.parameter()) {
@@ -96,207 +94,191 @@ impl Runtime<'_, '_> {
                             work = cost.work as u64;
                             Ok(())
                         })
-                        .map_err(|error| self.error("S170", error, span))?;
+                        .map_err(self.err("S170", span))?;
                     self.charge_native_work(work, span)?;
                     args.insert(stage.parameter().into(), value);
                 }
             }
         }
-        if matches!(builtin.execute, prelude::Execution::List) {
-            return self.list_function(builtin, &args, span);
-        }
         if name == "Image"
-            && let Some(Value::String(src)) = args.get("src")
+            && let Some(Value::String(src)) = args.get("src").cloned()
         {
-            let value = self.read_media_resource(src, span)?;
+            let value = self.load_resource(&src, ResourceKind::Media, span)?;
             args.insert("asset".into(), value);
         }
         if name == "Video" {
-            let value = self.read_video_resource(&args, span)?;
+            let value = self.read_video_resource(args, span)?;
             args.insert("asset".into(), value);
         }
-        let is_code = name == crate::code_view::NAME;
         if matches!(
             name,
             crate::code_view::NAME | "Code.patch" | "CodeRange.edit"
-        ) && let Some(src) = args.get("src")
+        ) && args.contains_key("src")
         {
-            let language = if is_code {
-                let language = args
-                    .get("lang")
-                    .map(Value::string)
-                    .transpose()
-                    .map_err(|e| self.error("S305", e, span))?
-                    .unwrap_or("auto");
-                ebi_core::code::Language::parse(language)
-                    .map_err(|e| self.error("S305", e, span))?
-            } else {
-                ebi_core::code::Language::Auto
+            let (src, language) = {
+                let a = ebi_core::args::Args::new(args);
+                let src = a.str("src").map_err(self.err("S305", span))?.to_owned();
+                let lang = if is_code {
+                    let l = a.str_or("lang", "auto").map_err(self.err("S305", span))?;
+                    ebi_core::code::Language::parse(l).map_err(self.err("S305", span))?
+                } else {
+                    ebi_core::code::Language::Auto
+                };
+                (src, lang)
             };
-            let document = self.read_resource(
-                src.string().map_err(|e| self.error("S305", e, span))?,
-                &Type::Code(language),
-                span,
-            )?;
+            let document =
+                self.load_resource(&src, ResourceKind::Data(&Type::Code(language)), span)?;
             args.insert(if is_code { "document" } else { "to" }.into(), document);
         }
-        for parameter in builtin.parameters.iter().filter(|parameter| {
-            builtin.result == Type::Element
-                && !is_code
-                && parameter.name == "font"
-                && parameter.ty == Type::Font
-                && !parameter.required
-        }) {
-            args.entry(parameter.name.to_owned()).or_insert_with(|| {
+        if builtin.result == Type::Element && !args.contains_key("font") {
+            if is_code {
                 #[cfg(all(feature = "native-text", not(target_arch = "wasm32")))]
-                self.prepare_default_sans(span);
-                Value::Font(ebi_core::Font::default())
-            });
+                self.prepare_default_font(true, span);
+            } else if builtin
+                .parameters
+                .iter()
+                .any(|p| p.name == "font" && p.ty == Type::Font && !p.required)
+            {
+                #[cfg(all(feature = "native-text", not(target_arch = "wasm32")))]
+                self.prepare_default_font(false, span);
+                args.insert("font".into(), Value::Font(ebi_core::Font::default()));
+            }
         }
-        #[cfg(all(feature = "native-text", not(target_arch = "wasm32")))]
-        if is_code && !args.contains_key("font") {
-            self.prepare_default_monospace(span);
+        Ok(())
+    }
+
+    fn native_inner(
+        &mut self,
+        builtin: &prelude::Builtin,
+        mut args: Values,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        let name = builtin.name;
+        if builtin.state_effect && !self.root_active {
+            return Err(self.error("S115", "imported modules cannot mutate external state or register visual assertions while being imported; call a helper from the root script instead", span));
         }
-        if let Some(request) = crate::dataframe::materialization(name, &args)
-            .map_err(|message| self.error("S309", message, span))?
+        self.inject_native_resources(builtin, &mut args, span)?;
+        if let Some(request) =
+            crate::dataframe::materialization(name, &args).map_err(self.err("S309", span))?
         {
             return self.materialize_frame(request, span);
         }
-        if matches!(builtin.execute, prelude::Execution::Font) {
-            return self.font(&args["source"], span);
-        }
-        if matches!(builtin.execute, prelude::Execution::Read) {
-            let ty = self.checked_result_type(span, "missing read schema")?;
-            let path = args
-                .get("path")
-                .ok_or_else(|| self.error("S305", "missing path", span))?
-                .string()
-                .map_err(|e| self.error("S305", e, span))?;
-            return self.read_resource(path, &ty, span);
-        }
-        if matches!(
-            builtin.execute,
-            prelude::Execution::Decode | prelude::Execution::Query
-        ) {
-            let ty = self.checked_result_type(span, "missing prepared data schema")?;
-            return if matches!(builtin.execute, prelude::Execution::Decode) {
-                let resource = format!("{}:{}", self.module, span.line);
-                self.progress
-                    .emit(Phase::Decoding, None, None, Some(&resource));
-                let data =
-                    ebi_data::to_json(&args["value"]).map_err(|e| self.error("S306", e, span))?;
-                let value = ebi_data::validate(&data, &ty, self.limits.data)
-                    .map_err(|e| self.error("S306", format!("decode as {ty}: {e}"), span))?;
-                self.report_evaluation(Some(span));
-                Ok(value)
-            } else {
+        use prelude::Execution::*;
+        let evaluate = match builtin.execute {
+            List => return self.list_function(builtin, &args, span),
+            Font => return self.font(&args["source"], span),
+            Read => {
+                let ty = self.checked_result_type(span, "missing read schema")?;
+                let path = ebi_core::args::Args::new(&args)
+                    .str("path")
+                    .map_err(self.err("S305", span))?
+                    .to_owned();
+                return self.load_resource(&path, ResourceKind::Data(&ty), span);
+            }
+            Decode => {
+                let ty = self.checked_result_type(span, "missing prepared data schema")?;
+                return self.with_phase(Phase::Decoding, span, |rt| {
+                    let data = ebi_data::to_json(&args["value"]).map_err(rt.err("S306", span))?;
+                    ebi_data::validate(&data, &ty, rt.limits.data)
+                        .map_err(|e| rt.error("S306", format!("decode as {ty}: {e}"), span))
+                });
+            }
+            Query => {
+                let ty = self.checked_result_type(span, "missing prepared data schema")?;
                 let sql = self.sql(&args["sql"], span)?;
                 if !args.contains_key("tables")
-                    || matches!(args.get("tables"),Some(Value::Dict(tables)) if tables.is_empty())
+                    || matches!(args.get("tables"), Some(Value::Dict(t)) if t.is_empty())
                 {
                     args.insert("tables".into(), Value::Record(Default::default()));
                 }
-                let key = digest(
-                    &serde_json::to_vec(&(
-                        "sqlite",
-                        SEMANTICS_VERSION,
-                        &ty,
-                        self.limits.data,
-                        &sql.text,
-                        &sql.parameters,
-                        ebi_core::value_key::ValueKey(&args["tables"]),
-                    ))
-                    .map_err(|e| self.error("S301", e.to_string(), span))?,
-                );
-                self.query_cached(
-                    key,
-                    digest(
-                        &serde_json::to_vec(&(
-                            ebi_core::value_key::ValueKey(&args["tables"]),
-                            self.limits.data,
-                        ))
-                        .map_err(|error| self.error("S301", error.to_string(), span))?,
-                    ),
-                    ebi_data::sqlite::Request {
-                        result: &ty,
-                        sql: &sql.text,
-                        tables: &args["tables"],
-                        parameters: Some(&sql.parameters),
-                        limits: self.limits.data,
-                    },
-                    span,
-                )
-            };
-        }
-        if let prelude::Execution::Assertion { required } = builtin.execute {
-            let condition = args
-                .remove("condition")
-                .ok_or_else(|| self.error("S305", "missing assertion condition", span))?;
-            let message = args
-                .get("message")
-                .map(Value::string)
-                .transpose()
-                .map_err(|e| self.error("S305", e, span))?
-                .map(str::to_string);
-            let time = args
-                .get("at")
-                .map(|value| value.number().map(|number| number.value))
-                .transpose()
-                .and_then(|time| ebi_core::math::temporal::viewport(time.unwrap_or(self.cursor)))
-                .map_err(|message| self.error("S305", message, span))?;
-            match condition {
-                Value::Bool(value) => {
-                    if args.contains_key("at") {
-                        return Err(self.error("S305","at applies to visual relationships; boolean assertions validate immediately",span));
-                    }
-                    if required {
-                        return if value {
-                            Ok(Value::Unit)
-                        } else {
-                            Err(self.error(
-                                "S306",
-                                message.unwrap_or_else(|| "boolean assertion must be true".into()),
-                                span,
-                            ))
-                        };
-                    }
-                    let verification = Verification {
-                        evidence: if value {
-                            verify::Evidence::Proved
-                        } else {
-                            verify::Evidence::Refuted
+                let tables = &args["tables"];
+                let limits = self.limits.data;
+                let key = digest_json(&(
+                    "sqlite",
+                    SEMANTICS_VERSION,
+                    &ty,
+                    limits,
+                    &sql.text,
+                    &sql.parameters,
+                    ebi_core::value_key::ValueKey(tables),
+                ))
+                .map_err(self.err("S301", span))?;
+                let input_key = digest_json(&(ebi_core::value_key::ValueKey(tables), limits))
+                    .map_err(self.err("S301", span))?;
+                return self.query_cached(key, span, |databases| {
+                    databases.query(
+                        input_key,
+                        ebi_data::sqlite::Request {
+                            result: &ty,
+                            sql: &sql.text,
+                            tables,
+                            parameters: Some(&sql.parameters),
+                            limits,
                         },
-                        message: message.unwrap_or_else(|| "boolean assertion must be true".into()),
-                        time: Some(self.cursor),
-                    };
-                    self.checks.push_back(verification);
-                }
-                Value::Predicate(predicate) => self.assertions.push_back(Assertion {
-                    predicate,
-                    time,
-                    required,
-                    module: self.module.clone(),
-                    span,
-                    message,
-                }),
-                _ => {
-                    return Err(self.error(
-                        "S305",
-                        "assert/check requires a boolean or relationship",
-                        span,
-                    ));
-                }
+                    )
+                });
             }
-            return Ok(Value::Unit);
-        }
-        let evaluate = match builtin.execute {
-            prelude::Execution::Native(evaluate)
-            | prelude::Execution::Source(evaluate)
-            | prelude::Execution::Collection(evaluate)
-            | prelude::Execution::Access(evaluate) => evaluate,
-            prelude::Execution::Plot { cache_expressions } => {
+            Assertion { required } => {
+                let condition = args
+                    .remove("condition")
+                    .ok_or_else(|| self.error("S305", "missing assertion condition", span))?;
+                let a = ebi_core::args::Args::new(&args);
+                let message = a
+                    .opt_str("message")
+                    .map_err(self.err("S305", span))?
+                    .map(str::to_string);
+                let time = a
+                    .opt_number("at")
+                    .and_then(|n| {
+                        ebi_core::math::temporal::viewport(n.map_or(self.cursor, |n| n.value))
+                    })
+                    .map_err(self.err("S305", span))?;
+                match condition {
+                    Value::Bool(value) => {
+                        if args.contains_key("at") {
+                            return Err(self.error("S305", "at applies to visual relationships; boolean assertions validate immediately", span));
+                        }
+                        let msg =
+                            message.unwrap_or_else(|| "boolean assertion must be true".into());
+                        if required {
+                            return if value {
+                                Ok(Value::Unit)
+                            } else {
+                                Err(self.error("S306", msg, span))
+                            };
+                        }
+                        self.cp.checks.push_back(Verification {
+                            evidence: if value {
+                                verify::Evidence::Proved
+                            } else {
+                                verify::Evidence::Refuted
+                            },
+                            message: msg,
+                            time: Some(self.cursor),
+                        });
+                    }
+                    Value::Predicate(predicate) => self.cp.assertions.push_back(Assertion {
+                        predicate,
+                        time,
+                        required,
+                        module: self.module.clone(),
+                        span,
+                        message,
+                    }),
+                    _ => {
+                        return Err(self.error(
+                            "S305",
+                            "assert/check requires a boolean or relationship",
+                            span,
+                        ));
+                    }
+                }
+                return Ok(Value::Unit);
+            }
+            Native(eval) | Source(eval) | Collection(eval) | Access(eval) => eval,
+            Plot { cache_expressions } => {
                 let mut count = 0;
-                let previous = self.cache_expressions;
+                let prev = self.cache_expressions;
                 self.cache_expressions &= cache_expressions;
                 let sampled = crate::charts::sample(name, &args, |function, input| {
                     let Value::Function { key, .. } = function else {
@@ -306,27 +288,21 @@ impl Runtime<'_, '_> {
                         return Err("plot sampling exceeds the iteration budget".into());
                     }
                     count += 1;
-                    self.charge_native_work(1, span)
-                        .map_err(|error| error.message)?;
+                    self.charge_native_work(1, span).map_err(|e| e.message)?;
                     let values = input
                         .iter()
-                        .map(|&value| {
-                            Ok(Value::Number(Number {
-                                value: math::chart::coordinates::sample_fraction(value)?,
-                                unit: Unit::Number,
-                            }))
-                        })
+                        .map(|&v| Ok(Value::scalar(math::chart::coordinates::sample_fraction(v)?)))
                         .collect::<Result<Vec<_>, String>>()?;
                     self.invoke_sample(key, &values, span, "plot", count)
-                        .map_err(|error| format!("at {input:?}: {}", error.message))
+                        .map_err(|e| format!("at {input:?}: {}", e.message))
                 });
-                self.cache_expressions = previous;
-                let sampled = sampled
-                    .map_err(|error| self.error("S305", format!("{name}: {error}"), span))?;
+                self.cache_expressions = prev;
+                let sampled =
+                    sampled.map_err(|e| self.error("S305", format!("{name}: {e}"), span))?;
                 args.insert("sampled".into(), sampled);
                 crate::charts::evaluate_graph
             }
-            prelude::Execution::Shader { target } => {
+            Shader { target } => {
                 let callback = args.remove("shader").expect("checked shader callback");
                 let program = self.shader_program(&callback, span, target)?;
                 if target == crate::textures::ShaderTarget::Source {
@@ -335,17 +311,15 @@ impl Runtime<'_, '_> {
                 args.extend(self.shader_arguments(program, span)?);
                 crate::native::configuration
             }
-            _ => unreachable!("registered host operation was handled above"),
+            Host | CellAnimation => unreachable!("handled before native_inner"),
         };
         if name == "Text" {
             let resource = format!("{}:{}", self.module, span.line);
             self.progress
                 .emit(Phase::Shaping, None, None, Some(&resource));
         }
-        let native_started = Instant::now();
-        let mut list_edit = None;
-        let mut created = Vec::new();
-        let mut native_work = 0;
+        let started = Instant::now();
+        let (mut list_edit, mut created, mut native_work) = (None, Vec::new(), 0);
         let result = evaluate(
             name,
             &args,
@@ -356,9 +330,9 @@ impl Runtime<'_, '_> {
                 animation: &mut self.animation,
                 cursor: &mut self.cursor,
                 limits: self.limits,
-                retained_bytes: &mut self.retained_bytes,
-                duration,
-                easing,
+                retained_bytes: &mut self.cp.retained_bytes,
+                duration: Fraction::from(0),
+                easing: Easing::default(),
                 cycle: None,
                 clip: None,
                 list_edit: &mut list_edit,
@@ -367,10 +341,10 @@ impl Runtime<'_, '_> {
                 remaining_work: self
                     .limits
                     .max_native_work
-                    .saturating_sub(self.logical_native_work),
+                    .saturating_sub(self.cp.logical_native_work),
             },
         )
-        .map_err(|e| self.error("S305", e, span));
+        .map_err(self.err("S305", span));
         self.charge_native_work(native_work, span)?;
         if result.is_ok() {
             for value in created {
@@ -386,18 +360,15 @@ impl Runtime<'_, '_> {
                 delta,
             });
         }
-        let native_micros = native_started
-            .elapsed()
-            .as_micros()
-            .try_into()
-            .unwrap_or(u64::MAX);
-        self.statistics.native_micros = self.statistics.native_micros.saturating_add(native_micros);
-        if native_work > 0 && native_micros > self.limits.warn_prepare_micros {
-            self.performance.push(PerformanceWarning {
-                code: "P004".into(),
-                message: format!("native '{name}' took {native_micros}us (warning budget {}us), executing {native_work} native work units. Reduce samples/resolution or reuse this immutable result outside repeated calls.",self.limits.warn_prepare_micros),
-                source:self.module.clone(),span,operations:native_work,
-            });
+        let elapsed = crate::elapsed_micros(started);
+        self.statistics.native_micros = self.statistics.native_micros.saturating_add(elapsed);
+        if native_work > 0 && elapsed > self.limits.warn_prepare_micros {
+            self.warn_slow(
+                "P004",
+                span,
+                native_work,
+                format!("native '{name}' took {elapsed}us (warning budget {}us), executing {native_work} native work units. Reduce samples/resolution or reuse this immutable result outside repeated calls.", self.limits.warn_prepare_micros),
+            );
         }
         if name == "Text" && result.is_ok() {
             self.report_evaluation(Some(span));

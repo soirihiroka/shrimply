@@ -11,10 +11,10 @@ use shrimply_framegraph_nori::{
     FrameGraphInputResult as Input, FrameGraphKey as Key, FrameGraphModifiers,
     FrameGraphPointerButton as Button, FrameGraphScrollInput, view::position,
 };
+use shrimply_inspector_core::InspectorDocument;
 use shrimply_inspector_core::{
     ControlKind, InspectorGraphEdit, document::graph, keyframe_model, same_graph_control,
 };
-use shrimply_inspector_core::InspectorDocument;
 use std::rc::Weak;
 use uuid::Uuid;
 use winit::event::MouseButton;

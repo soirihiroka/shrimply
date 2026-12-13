@@ -1,14 +1,13 @@
 //! Conservative call-by-need for expensive, zero-time immutable data values.
 //! Timeline operations, reflected declarations, and element identity stay ordered.
 use super::*;
-use reactive::Node;
 
 impl Runtime<'_, '_> {
-    pub(super) fn should_defer(&self, expression: &Expr, env: &Env, span: Span) -> bool {
+    pub(super) fn should_defer(&self, expr: &Expr, env: &Env, span: Span) -> bool {
         // Measuring a temporal plan does not require materializing its visual
         // targets. Keep the real expression available if geometry is observed.
         if self.measure_only
-            && !self.expression_mutates(expression)
+            && !self.expression_mutates(expr)
             && self.binding_type(span).is_ok_and(|ty| {
                 ty == Type::Font
                     || ty.contains_element() && !ty.contains_animation() && !ty.contains_function()
@@ -17,66 +16,51 @@ impl Runtime<'_, '_> {
             return true;
         }
         if self.preparation != crate::Preparation::Demand
-            || self.expression_mutates(expression)
+            || self.expression_mutates(expr)
             || self.binding_type(span).is_ok_and(|ty| {
                 ty.contains_element() || ty.contains_function() || ty.contains_animation()
             })
         {
             return false;
         }
-        let Some(module) = self.current_module() else {
+        let Some(checked) = self.checked() else {
             return false;
         };
-        let mut pure = true;
-        let mut expensive = false;
-        expression.visit(&mut |node| match &node.kind {
+        let (mut pure, mut expensive) = (true, false);
+        expr.visit(&mut |node| match &node.kind {
             ExprKind::Reflect { .. } => pure = false,
-            ExprKind::Name(name) => {
-                if matches!(env.get(name), Some(Binding::Module(_))) {
-                    pure = false;
+            ExprKind::Name(name) => match env.get(name) {
+                Some(Binding::Module(_)) => pure = false,
+                Some(Binding::Deferred(_)) => expensive = true,
+                // Geometry getters observe scene tracks, including zero-time writes
+                // inserted later at the same timestamp. Keep those in source order.
+                Some(binding) => {
+                    pure &= self
+                        .binding_type_of(binding)
+                        .is_none_or(|t| !t.contains_element());
                 }
-                // Geometry getters observe scene tracks, including zero-time
-                // writes inserted later at the same timestamp. Keep those
-                // observations in source order rather than sampling them late.
-                if let Some(Binding::Value(value)) = env.get(name) {
-                    pure &= !value.ty().contains_element();
-                }
-                if let Some(Binding::Reactive(id)) = env.get(name) {
-                    pure &= self.reactive.nodes.get(id).is_none_or(|node| match node {
-                        Node::Cell(cell) => !cell.ty.contains_element(),
-                        Node::Signal(signal) => !signal.ty.contains_element(),
-                    });
-                }
-                expensive |= matches!(env.get(name), Some(Binding::Deferred(_)));
-            }
+                None => {}
+            },
             ExprKind::Call { callee, args, .. } => {
-                let args = module.checked.call_arguments(node.span, args);
-                let Some(call) =
-                    crate::timing::builtin_call(callee, args, &module.checked.native_methods)
+                let args = checked.call_arguments(node.span, args);
+                let Some(call) = crate::timing::builtin_call(callee, args, &checked.native_methods)
                 else {
                     pure = false;
                     return;
                 };
                 let builtin = call.builtin;
-
-                // Pure callback contracts forbid mutable/signal/resource captures.
-                // Explicit ref/mut/sig callbacks keep their declaration-time observations.
                 let callback_pure = crate::list_functions::callback_argument(&call).is_none()
-                    || crate::list_functions::callback_type(&call, module.checked.as_ref())
-                        .is_some_and(|ty| {
-                            let signatures = ty.signatures();
-                            !signatures.is_empty()
-                                && signatures
-                                    .iter()
-                                    .all(|signature| signature.capabilities.is_pure())
-                        });
+                    || crate::list_functions::callback_type(&call, checked).is_some_and(|ty| {
+                        let sigs = ty.signatures();
+                        !sigs.is_empty() && sigs.iter().all(|s| s.capabilities.is_pure())
+                    });
                 pure &= callback_pure
                     && !builtin.result.contains_element()
                     && !builtin.result.contains_animation()
                     && !matches!(builtin.execute, prelude::Execution::Assertion { .. });
                 expensive |= self
                     .checked_native_method(callee.span)
-                    .is_some_and(|method| method.materializes)
+                    .is_some_and(|m| m.materializes)
                     || matches!(
                         builtin.execute,
                         prelude::Execution::Read
@@ -93,25 +77,21 @@ impl Runtime<'_, '_> {
     pub(super) fn defer_binding(
         &mut self,
         name: &str,
-        expression: &Expr,
+        expr: &Expr,
         env: &Env,
         span: Span,
     ) -> Result<Binding, Diagnostic> {
-        if self.reactive.nodes.len() >= self.limits.data.max_values {
-            return Err(self.error(
-                "S303",
-                "deferred values exceed the configured live-value limit",
-                span,
-            ));
-        }
+        self.check_reactive_capacity(
+            "deferred values exceed the configured live-value limit",
+            span,
+        )?;
         let mut names = BTreeSet::new();
-        dependencies(expression, &mut names);
+        dependencies(expr, &mut names);
         let mut scope = Env::new();
         for name in names {
             if let Some(binding) = env.get(&name) {
                 let binding = if matches!(binding, Binding::Reactive(_)) {
-                    // Freeze the value at declaration. In particular, a later
-                    // assignment must never change an immutable let's meaning.
+                    // Freeze the value at declaration so later writes never alter an immutable let.
                     Binding::Value(self.binding_value(binding, span)?)
                 } else {
                     binding.clone()
@@ -120,7 +100,7 @@ impl Runtime<'_, '_> {
             }
         }
         let ty = self.binding_type(span)?;
-        let id = self.insert_signal(name, expression, scope, ty, Some(self.cursor), span)?;
+        let id = self.insert_signal(name, expr, scope, ty, Some(self.cursor), span)?;
         self.statistics.deferred_values += 1;
         Ok(Binding::Deferred(id))
     }
@@ -129,19 +109,10 @@ impl Runtime<'_, '_> {
     pub(super) fn available_bindings(&self, env: &Env) -> Values {
         env.iter()
             .filter_map(|(name, binding)| {
-                let value = match binding {
-                    Binding::Value(Value::Signal(signal)) => self
-                        .reactive
-                        .cached(signal.id, self.cursor, &self.animation.reactive)
-                        .cloned(),
-                    Binding::Value(value) => Some(value.clone()),
-                    Binding::Reactive(id) | Binding::Deferred(id) => self
-                        .reactive
-                        .cached(*id, self.cursor, &self.animation.reactive)
-                        .cloned(),
-                    Binding::Module(_) => None,
-                }?;
-                Some((name.clone(), value))
+                self.cp
+                    .reactive
+                    .cached_binding(binding, self.cursor, &self.animation.reactive)
+                    .map(|v| (name.clone(), v.clone()))
             })
             .collect()
     }
@@ -149,23 +120,16 @@ impl Runtime<'_, '_> {
     pub(super) fn deferred_bindings(&self, env: &Env) -> Vec<crate::DeferredBinding> {
         env.iter()
             .filter_map(|(name, binding)| {
-                let id = match binding {
-                    Binding::Reactive(id) | Binding::Deferred(id) => id,
-                    Binding::Value(Value::Signal(signal)) => &signal.id,
-                    _ => return None,
-                };
+                let id = binding.reactive_id()?;
                 if self
+                    .cp
                     .reactive
-                    .cached(*id, self.cursor, &self.animation.reactive)
+                    .cached(id, self.cursor, &self.animation.reactive)
                     .is_some()
                 {
                     return None;
                 }
-                let node = self.reactive.nodes.get(id)?;
-                let (ty, module, span) = match node {
-                    Node::Signal(signal) => (&signal.ty, &signal.module, signal.span),
-                    Node::Cell(cell) => (&cell.ty, &cell.module, cell.span),
-                };
+                let (ty, module, span) = self.cp.reactive.nodes.get(&id)?.meta();
                 Some(crate::DeferredBinding {
                     name: name.clone(),
                     ty: ty.as_ref().clone(),

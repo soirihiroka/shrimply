@@ -2,10 +2,9 @@ use shrimply_project_document::project::{
     CanvasSize, SHAPE_APPEARANCE_PREVIEW_FACET, SHAPE_CONTENT_PREVIEW_FACET, ShapeItem, ShapeKind,
     Time, VideoItem, VideoItemContent,
 };
-use shrimply_property_model::{Color, timeline_value::TimelineValue};
 
 use crate::present::{SectionBuilder, int_range, json, min_px, num};
-use crate::{InspectorRuntime, VideoCard};
+use crate::{InspectorItem, InspectorRuntime};
 
 pub(super) const SHAPE_PATH: &str = "/content/shape";
 pub(super) const STAR_POINTS_PATH: &str = "/content/star_points";
@@ -16,7 +15,11 @@ const INT_COMMITS: (&str, &str, &str) = (
     "edit-shape-points-expression",
 );
 
-pub fn cards(shape: &ShapeItem, canvas_size: CanvasSize, rt: InspectorRuntime) -> [VideoCard; 2] {
+pub fn cards(
+    shape: &ShapeItem,
+    canvas_size: CanvasSize,
+    rt: InspectorRuntime,
+) -> [InspectorItem; 2] {
     let VideoItemContent::Shape(default) =
         VideoItem::shape_item(canvas_size, Time::ZERO, Time::ZERO).content
     else {
@@ -34,7 +37,7 @@ fn builder(rt: InspectorRuntime) -> SectionBuilder {
         .scalar_width(9)
 }
 
-fn content_card(s: &ShapeItem, d: &ShapeItem, rt: InspectorRuntime) -> VideoCard {
+fn content_card(s: &ShapeItem, d: &ShapeItem, rt: InspectorRuntime) -> InspectorItem {
     let mut b = builder(rt);
     b.step("shape", "Shape", &s.shape, "edit-shape-kind", false)
         .vec2_prefixes("size", "Size", &s.size, min_px(1.0), ["W", "H"], false);
@@ -86,8 +89,8 @@ fn content_card(s: &ShapeItem, d: &ShapeItem, rt: InspectorRuntime) -> VideoCard
         }
         _ => {}
     }
-    VideoCard::new("shape", "Shape", b.finish(None))
-        .reset_fields(
+    InspectorItem::new("shape", "Shape", b.finish(None))
+        .reset_video_fields(
             [
                 (SHAPE_PATH, json(&d.shape)),
                 ("/content/size", json(&d.size)),
@@ -122,7 +125,7 @@ fn content_card(s: &ShapeItem, d: &ShapeItem, rt: InspectorRuntime) -> VideoCard
         .preview_facet(SHAPE_CONTENT_PREVIEW_FACET)
 }
 
-fn appearance_card(s: &ShapeItem, d: &ShapeItem, rt: InspectorRuntime) -> VideoCard {
+fn appearance_card(s: &ShapeItem, d: &ShapeItem, rt: InspectorRuntime) -> InspectorItem {
     let mut b = builder(rt);
     let px = min_px(0.0);
     b.color("fill", "Fill", &s.fill)
@@ -146,8 +149,8 @@ fn appearance_card(s: &ShapeItem, d: &ShapeItem, rt: InspectorRuntime) -> VideoC
         )
         .f32("shadow_width", "Shadow width", &s.shadow_width, px)
         .f32("shadow_blur", "Shadow blur", &s.shadow_blur, px);
-    VideoCard::new("shape-appearance", "Appearance", b.finish(None))
-        .reset_fields(
+    InspectorItem::new("shape-appearance", "Appearance", b.finish(None))
+        .reset_video_fields(
             [
                 (ROUNDING_PATH, json(&d.rounding_strategy)),
                 ("/content/fill", json(&d.fill)),
@@ -166,60 +169,4 @@ fn appearance_card(s: &ShapeItem, d: &ShapeItem, rt: InspectorRuntime) -> VideoC
             "reset-shape-appearance",
         )
         .preview_facet(SHAPE_APPEARANCE_PREVIEW_FACET)
-}
-
-pub(crate) fn integer_value<'a>(
-    item: &'a VideoItem,
-    path: &str,
-    id: uuid::Uuid,
-) -> Option<&'a TimelineValue<u32>> {
-    if path != STAR_POINTS_PATH {
-        return None;
-    }
-    let VideoItemContent::Shape(s) = &item.content else {
-        return None;
-    };
-    (s.star_points.id == id).then_some(&s.star_points)
-}
-
-pub fn is_timeline_path(path: &str) -> bool {
-    matches!(
-        path,
-        SHAPE_PATH
-            | "/content/size"
-            | STAR_POINTS_PATH
-            | ROUNDING_PATH
-            | "/content/star_inner_radius_percent"
-            | "/content/arrow_shaft_width_percent"
-            | "/content/arrow_head_length_percent"
-            | "/content/cross_arm_thickness_percent"
-            | "/content/ellipse_inner_radius_percent"
-            | "/content/ellipse_completion_degrees"
-            | "/content/fill"
-            | "/content/outline_color"
-            | "/content/outline_width"
-            | "/content/corner_radius"
-            | "/content/shadow_color"
-            | "/content/shadow_distance"
-            | "/content/shadow_direction_degrees"
-            | "/content/shadow_width"
-            | "/content/shadow_blur"
-    )
-}
-
-pub(crate) fn color_value<'a>(
-    item: &'a VideoItem,
-    path: &str,
-    id: uuid::Uuid,
-) -> Option<&'a TimelineValue<Color<u8>>> {
-    let VideoItemContent::Shape(s) = &item.content else {
-        return None;
-    };
-    let v = match path {
-        "/content/fill" => &s.fill,
-        "/content/outline_color" => &s.outline_color,
-        "/content/shadow_color" => &s.shadow_color,
-        _ => return None,
-    };
-    (v.id == id).then_some(v)
 }

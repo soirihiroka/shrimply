@@ -3,7 +3,6 @@ use crate::Value;
 use imbl::Vector;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{
-    io::{BufWriter, Write},
     ops::{Deref, DerefMut, RangeBounds},
     sync::{Arc, OnceLock},
 };
@@ -36,16 +35,7 @@ impl Values {
     /// Content identity is computed once per immutable version, without a second buffer.
     pub fn fingerprint(&self) -> &str {
         self.0.fingerprint.get_or_init(|| {
-            let mut hash = shrimply_resource_pipeline::fingerprint::Writer::default();
-            {
-                let mut writer = BufWriter::new(&mut hash);
-                serde_json::to_writer(&mut writer, &self.0.values)
-                    .expect("collection values serialize");
-                writer
-                    .flush()
-                    .expect("in-memory content fingerprint flushes");
-            }
-            hash.finish()
+            crate::digest_json(&self.0.values).expect("collection values serialize")
         })
     }
     /// Reserve lazy metadata before publishing a version, even if not yet forced.

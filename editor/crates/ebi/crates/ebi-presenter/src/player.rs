@@ -4,21 +4,16 @@ use ebi_render::{Frame, Options, Recording, Renderer, Scene, VideoMode};
 use panko_core::{Time, nonnegative_frame_index};
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::Instant};
 
-struct Playback {
-    started: Instant,
-    from: Fraction,
-    next_stop: usize,
-}
-
 pub struct Player {
     renderer: Renderer,
     scene: Scene,
     options: Options,
     stops: Vec<PageStop>,
     reached: Option<usize>,
-    playback: Option<Playback>,
+    playback: Option<(Instant, Fraction, usize)>,
     position: Fraction,
     displayed: Option<(Fraction, Arc<Recording>)>,
+    failure: Option<String>,
 }
 
 impl Player {
@@ -50,15 +45,9 @@ impl Player {
                 playback: None,
                 position: 0.into(),
                 displayed: None,
+                failure: None,
             },
         ))
-    }
-
-    pub fn playing(&self) -> bool {
-        self.playback.is_some()
-    }
-    pub fn needs_frames(&self) -> bool {
-        self.playing() || self.renderer.video_pending() || self.renderer.video_changed()
     }
 
     #[cfg(target_os = "macos")]
@@ -69,44 +58,71 @@ impl Player {
         .as_nonnegative_duration_ceil())
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn failed(&self) -> bool {
+        self.failure.is_some()
+    }
+
+    pub fn finish(&mut self) -> Result<(), String> {
+        self.failure.take().map_or(Ok(()), Err)
+    }
+
     pub fn next(&mut self, now: Instant) {
         let next_stop = self.reached.map_or(0, |i| i + 1);
-        if self.playing() || next_stop >= self.stops.len() {
-            return;
+        if self.playback.is_none() && next_stop < self.stops.len() {
+            let from = self.reached.map_or(self.position, |i| self.stops[i].resume);
+            self.playback = Some((now, from, next_stop));
         }
-        let from = self.reached.map_or(self.position, |i| self.stops[i].resume);
-        self.playback = Some(Playback {
-            started: now,
-            from,
-            next_stop,
-        });
     }
 
     pub fn previous(&mut self) {
-        if let Some(index) = self.reached {
-            let previous = if self.playback.take().is_some() {
-                index
+        if let Some(i) = self.reached {
+            let prev = if self.playback.take().is_some() {
+                i
             } else {
-                index.saturating_sub(1)
+                i.saturating_sub(1)
             };
-            self.reached = Some(previous);
-            self.position = self.stops[previous].at;
+            self.reached = Some(prev);
+            self.position = self.stops[prev].at;
         }
     }
 
-    pub fn frame(&mut self, now: Instant) -> Result<Option<Arc<Frame>>, String> {
-        if let Some(playback) = &self.playback {
-            let elapsed = Time::from_duration(now.saturating_duration_since(playback.started));
-            let stop = self.stops[playback.next_stop].at;
-            if math::temporal::end(playback.from, elapsed.seconds)? >= stop {
+    pub fn step(
+        &mut self,
+        now: Instant,
+        present: impl FnOnce(Arc<Frame>) -> Result<(), String>,
+        close: impl FnOnce(),
+    ) -> bool {
+        match self.frame(now).and_then(|frame| {
+            if let Some(frame) = frame {
+                present(frame)?;
+            }
+            Ok(self.playback.is_some()
+                || self.renderer.video_pending()
+                || self.renderer.video_changed())
+        }) {
+            Ok(more) => more,
+            Err(error) => {
+                self.failure = Some(error);
+                close();
+                false
+            }
+        }
+    }
+
+    fn frame(&mut self, now: Instant) -> Result<Option<Arc<Frame>>, String> {
+        if let Some((started, from, next_stop)) = self.playback {
+            let elapsed = Time::from_duration(now.saturating_duration_since(started));
+            let stop = self.stops[next_stop].at;
+            if math::temporal::end(from, elapsed.seconds)? >= stop {
                 self.position = stop;
-                self.reached = Some(playback.next_stop);
+                self.reached = Some(next_stop);
                 self.playback = None;
             } else {
                 let animation = self.scene.animation();
                 let frame = nonnegative_frame_index(elapsed, animation.rate)
                     .ok_or("Ebi playback frame is out of range")?;
-                self.position = math::temporal::end(playback.from, animation.frame_time(frame)?)?;
+                self.position = math::temporal::end(from, animation.frame_time(frame)?)?;
             }
         }
         if !self.renderer.video_pending()
@@ -118,7 +134,7 @@ impl Player {
         {
             return Ok(None);
         }
-        let mode = if self.playing() {
+        let mode = if self.playback.is_some() {
             VideoMode::Playback
         } else {
             VideoMode::Scrub
@@ -129,7 +145,7 @@ impl Player {
         let unchanged = self
             .displayed
             .as_ref()
-            .is_some_and(|(_, prev)| Arc::ptr_eq(prev, &recording));
+            .is_some_and(|(_, p)| Arc::ptr_eq(p, &recording));
         let frame = (!unchanged)
             .then(|| recording.rasterize_opaque().map(Arc::new))
             .transpose()?;

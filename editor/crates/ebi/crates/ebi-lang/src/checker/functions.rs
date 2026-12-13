@@ -17,47 +17,47 @@ impl Checker<'_> {
         )
     }
 
-    /// Inferred callable copies keep their lexical identity until transitive effects settle.
-    pub(super) fn refresh_callable_effects(
+    pub(super) fn record_callable_origins(
         &mut self,
-        env: &mut Environment,
+        span: Span,
+        origins: BTreeSet<String>,
     ) -> Result<(), Diagnostic> {
+        self.charge_callable_origins(&origins, span)?;
+        self.callable_origins.insert(span_key(span), origins);
+        Ok(())
+    }
+
+    /// Inferred callable copies keep their lexical identity until transitive effects settle.
+    pub(super) fn refresh_callable_effects(&mut self) -> Result<(), Diagnostic> {
         let facts: BTreeMap<_, _> =
-            env.iter()
+            self.env
+                .iter()
                 .filter(|(_, ty)| !ty.signatures().is_empty())
-                .map(|(name, ty)| {
-                    (
-                        name.to_string(),
-                        ty.signatures().iter().any(|signature| signature.mutates),
-                    )
-                })
-                .chain(self.anonymous_names.iter().map(|(name, location)| {
-                    (name.clone(), self.anonymous_functions[location].mutates)
+                .map(|(name, ty)| (name.to_string(), ty.signatures().iter().any(|s| s.mutates)))
+                .chain(self.anonymous_names.iter().map(|(name, loc)| {
+                    (name.clone(), self.checked.anonymous_functions[loc].mutates)
                 }))
                 .collect();
         let refresh = |ty: &mut Type, origins: &BTreeSet<String>| {
-            let mutates = origins
-                .iter()
-                .filter_map(|origin| facts.get(origin))
-                .any(|mutates| *mutates);
-            for signature in ty.signatures_mut() {
-                signature.mutates = mutates;
+            let mutates = origins.iter().filter_map(|o| facts.get(o)).any(|&m| m);
+            for sig in ty.signatures_mut() {
+                sig.mutates = mutates;
             }
         };
-        for (location, origin) in &self.callable_origins {
-            if let Some(ty) = self.result_types.get_mut(location) {
+        for (loc, origin) in &self.callable_origins {
+            if let Some(ty) = self.checked.result_types.get_mut(loc) {
                 refresh(ty, origin);
             }
         }
-        for (location, origin) in &self.callable_bindings {
-            if let Some(ty) = self.binding_types.get_mut(location) {
+        for (loc, origin) in &self.callable_bindings {
+            if let Some(ty) = self.checked.binding_types.get_mut(loc) {
                 refresh(ty, origin);
             }
         }
-        for (location, generics) in &self.callable_substitutions {
-            if let Some(substitutions) = self.call_types.get_mut(location) {
+        for (loc, generics) in &self.callable_substitutions {
+            if let Some(subs) = self.checked.call_types.get_mut(loc) {
                 for (generic, origin) in generics {
-                    if let Some(ty) = substitutions.get_mut(generic) {
+                    if let Some(ty) = subs.get_mut(generic) {
                         refresh(ty, origin);
                     }
                 }
@@ -65,14 +65,11 @@ impl Checker<'_> {
         }
         let exports: Vec<_> = self.binding_scopes[0]
             .iter()
-            .filter(|(_, binding)| !binding.callable.is_empty())
-            .map(|(name, binding)| (name.clone(), binding.callable.clone()))
+            .filter(|(_, b)| !b.callable.is_empty())
+            .map(|(n, b)| (n.clone(), b.callable.clone()))
             .collect();
         for (name, origin) in exports {
-            refresh(
-                self.mutate_environment(env, &name, Span::default())?,
-                &origin,
-            );
+            refresh(self.mutate_env(&name, Span::default())?, &origin);
         }
         Ok(())
     }
@@ -80,10 +77,8 @@ impl Checker<'_> {
     pub(super) fn check_function(
         &mut self,
         statement: &Statement,
-        env: &Environment,
         signature: &Signature,
         entry_guards: bool,
-        outer_variables: &BTreeMap<String, Type>,
     ) -> Result<(), Diagnostic> {
         let StatementKind::Function {
             name,
@@ -102,22 +97,19 @@ impl Checker<'_> {
                 statement.span,
             ));
         }
-        let previous = self.function.replace(name.clone());
-        let previous_capabilities = self.function_capabilities.replace(signature.capabilities);
+        let prev_fn = self.function.replace(name.clone());
+        let prev_caps = self.function_capabilities.replace(signature.capabilities);
+        let prev_vars = self.type_vars.clone();
+        let prev_ret = self.return_type.clone();
         let checked = (|| {
-            for parameter in parameters {
-                match parameter.kind {
-                    BindingKind::Mut => self.require_capability(
-                        ebi_core::FnCapability::Mut,
-                        parameter.name_span,
-                        "mutable parameters must be explicitly opted in",
-                    )?,
-                    BindingKind::Sig => self.require_capability(
-                        ebi_core::FnCapability::Sig,
-                        parameter.name_span,
-                        "live signal parameters must be explicitly opted in",
-                    )?,
-                    BindingKind::Let => {}
+            for p in parameters {
+                if let Some(cap) = capabilities::binding_capability(p.kind) {
+                    let msg = if p.kind == BindingKind::Mut {
+                        "mutable parameters must be explicitly opted in"
+                    } else {
+                        "live signal parameters must be explicitly opted in"
+                    };
+                    self.require_capability(cap, p.name_span, msg)?;
                 }
             }
             if signature.result.contains_signal() {
@@ -127,55 +119,41 @@ impl Checker<'_> {
                     "live signal return values must be explicitly opted in",
                 )?;
             }
-            let mut variables = outer_variables.clone();
-            variables.extend(generic_variables(&signature.generics));
+            self.type_vars
+                .extend(generic_variables(&signature.generics));
             let mut saw_default = false;
-            for parameter in parameters {
-                let ty = &parameter.ty;
-                let default = &parameter.default;
-                if let Some(default) = default {
+            for p in parameters {
+                if let Some(default) = &p.default {
                     saw_default = true;
-                    let expected = self.resolve(ty, &variables, 0, default.span)?;
-                    let actual = self.expression(default, env, Some(&expected), &variables)?;
-                    let actual =
-                        self.coerce_scalar(&expected, actual, default.span, CastContext::Units)?;
-                    self.expect(&expected, &actual, default.span)?;
-                } else if saw_default {
-                    return Err(self.error(
-                        "S124",
-                        "required parameters must precede parameters with defaults",
-                        statement.span,
-                    ));
+                    let expected = self.resolve(&p.ty, default.span)?;
+                    self.check_and_expect(default, &expected, Some(CastContext::Units))?;
+                } else {
+                    if saw_default {
+                        return Err(self.error(
+                            "S124",
+                            "required parameters must precede parameters with defaults",
+                            statement.span,
+                        ));
+                    }
                 }
             }
-            let signature = signature.clone();
-            let mut scope = self.fork_environment(env, statement.span)?;
+            self.return_type = Some((*signature.result).clone());
             // A single-clause signal accepts the complete source schema.
             // Overload guards prove only the sample used to dispatch.
-
-            for parameter in &signature.parameters {
-                let name = &parameter.name;
-                let ty = &parameter.ty;
-                self.fresh(name, &scope, statement.span)?;
-                self.insert_environment(
-                    &mut scope,
-                    name.clone(),
-                    if parameter.kind == BindingKind::Sig && entry_guards {
-                        ty.clone().signal_schema()
+            let returns = self.in_scope(statement.span, |c| {
+                for p in &signature.parameters {
+                    c.fresh(&p.name, statement.span)?;
+                    let ty = if p.kind == BindingKind::Sig && entry_guards {
+                        p.ty.clone().signal_schema()
                     } else {
-                        ty.clone()
-                    },
-                    statement.span,
-                )?;
-            }
-
-            self.binding_scopes.push(BTreeMap::new());
-            for parameter in &signature.parameters {
-                self.bind_kind(&parameter.name, parameter.kind);
-            }
-            let returns = self.block(body, &mut scope, Some(&signature.result), &variables)?;
-            self.binding_scopes.pop();
-            if *signature.result != Type::Unit && !returns {
+                        p.ty.clone()
+                    };
+                    c.insert_env(p.name.clone(), ty, statement.span)?;
+                    c.bind_kind(&p.name, p.kind);
+                }
+                c.block(body)
+            })?;
+            if !(*signature.result == Type::Unit || returns) {
                 return Err(self.error(
                     "S110",
                     format!(
@@ -185,142 +163,115 @@ impl Checker<'_> {
                     statement.span,
                 ));
             }
-
             Ok(())
         })();
-        self.function = previous;
-        self.function_capabilities = previous_capabilities;
+        self.function = prev_fn;
+        self.function_capabilities = prev_caps;
+        self.type_vars = prev_vars;
+        self.return_type = prev_ret;
         checked
     }
-}
 
-fn check_signal_capture(
-    checker: &Checker<'_>,
-    expression: &Expr,
-    env: &Environment,
-) -> Result<(), Diagnostic> {
-    if crate::analysis::returns_signal(expression, &(env, &checker.result_types)) {
-        return Ok(());
-    }
-    let mut invalid = None;
-    expression.visit(&mut |expr| {
-        if matches!(expr.kind, ExprKind::Reflect { .. }) || checker.call_state_effect(expr, env) {
-            invalid.get_or_insert(expr.span);
+    fn check_signal_capture(&self, expr: &Expr) -> Result<(), Diagnostic> {
+        if crate::analysis::returns_signal(expr, self) {
+            return Ok(());
         }
-    });
-    if let Some(span) = invalid {
-        return Err(checker.error("S131","sig captures must be pure: compute scheduling, mutation, assertions and reflected defaults into a let binding before capturing the result",span));
+        try_visit(
+            |f| expr.visit(f),
+            |node| {
+                if matches!(node.kind, ExprKind::Reflect { .. }) && !self.call_state_effect(node) {
+                    return Err(self.error("S131", "sig captures must be pure: compute scheduling, mutation, assertions and reflected defaults into a let binding before capturing the result", node.span));
+                }
+                Ok(())
+            },
+        )
     }
-    Ok(())
-}
-pub(super) fn check_signal_purity(
-    checker: &Checker<'_>,
-    statement: &Statement,
-    env: &Environment,
-) -> Result<(), Diagnostic> {
-    fn statements(
-        checker: &Checker<'_>,
-        body: &[Statement],
-        env: &Environment,
-        live_return: bool,
-    ) -> Result<(), Diagnostic> {
-        for statement in body {
-            let mut closure_error = None;
-            statement.visit_own_expressions(&mut |expr| {
-                if let ExprKind::Function(declaration) = &expr.kind
-                    && let Err(error) =
-                        statements(checker, std::slice::from_ref(declaration), env, false)
-                {
-                    closure_error.get_or_insert(error);
-                }
-            });
-            if let Some(error) = closure_error {
-                return Err(error);
-            }
-            match &statement.kind {
-                StatementKind::Bind {
-                    kind: BindingKind::Sig,
-                    value,
-                    ..
-                } => check_signal_capture(checker, value, env)?,
-                StatementKind::Return(Some(value)) if live_return => {
-                    check_signal_capture(checker, value, env)?
-                }
-                StatementKind::Function {
-                    parameters,
-                    name,
-                    body,
-                    ..
-                } => {
-                    for parameter in parameters.iter().filter(|p| p.kind == BindingKind::Sig) {
-                        if let Some(default) = &parameter.default {
-                            check_signal_capture(checker, default, env)?;
-                        }
+
+    pub(super) fn check_signal_purity(&self, statements: &[Statement]) -> Result<(), Diagnostic> {
+        fn walk(c: &Checker<'_>, body: &[Statement], live_return: bool) -> Result<(), Diagnostic> {
+            for stmt in body {
+                try_visit(
+                    |f| stmt.visit_own_expressions(f),
+                    |expr| match &expr.kind {
+                        ExprKind::Function(decl) => walk(c, std::slice::from_ref(decl), false),
+                        _ => Ok(()),
+                    },
+                )?;
+                match &stmt.kind {
+                    StatementKind::Bind {
+                        kind: BindingKind::Sig,
+                        value,
+                        ..
+                    } => c.check_signal_capture(value)?,
+                    StatementKind::Return(Some(value)) if live_return => {
+                        c.check_signal_capture(value)?;
                     }
-                    statements(
-                        checker,
+                    StatementKind::Function {
+                        parameters,
+                        name,
                         body,
-                        env,
-                        env.get(name.as_str())
-                            .map(|ty| ty.as_ref())
+                        ..
+                    } => {
+                        for p in parameters.iter().filter(|p| p.kind == BindingKind::Sig) {
+                            if let Some(default) = &p.default {
+                                c.check_signal_capture(default)?;
+                            }
+                        }
+                        let returns_sig = c
+                            .env
+                            .get(name.as_str())
+                            .map(Arc::as_ref)
                             .or_else(|| {
-                                checker
-                                    .anonymous_names
+                                c.anonymous_names
                                     .get(name)
-                                    .and_then(|location| checker.result_types.get(location))
+                                    .and_then(|loc| c.checked.result_types.get(loc))
                             })
                             .is_some_and(|ty| {
-                                ty.signatures().iter().any(|signature| {
-                                    matches!(signature.result.as_ref(), Type::Signal(_))
-                                })
-                            }),
-                    )?;
-                }
-                StatementKind::For { body, .. } | StatementKind::Repeat { body, .. } => {
-                    statements(checker, body, env, live_return)?
-                }
-                StatementKind::If { yes, no, .. } => {
-                    statements(checker, yes, env, live_return)?;
-                    statements(checker, no, env, live_return)?;
-                }
-                StatementKind::Match { cases, .. } => {
-                    for case in cases {
-                        statements(checker, &case.body, env, live_return)?;
+                                ty.signatures()
+                                    .iter()
+                                    .any(|s| matches!(s.result.as_ref(), Type::Signal(_)))
+                            });
+                        walk(c, body, returns_sig)?;
                     }
+                    _ => try_visit(
+                        |f| stmt.visit_child_blocks(f),
+                        |child| walk(c, child, live_return),
+                    )?,
                 }
-                _ => {}
             }
+            Ok(())
+        }
+        walk(self, statements, false)?;
+        for stmt in statements {
+            try_visit(
+                |f| stmt.visit_all_expressions(f),
+                |expr| {
+                    let ExprKind::Call { callee, args, .. } = &expr.kind else {
+                        return Ok(());
+                    };
+                    let Some(sig) = crate::analysis::lookup(callee, self)
+                        .and_then(|ty| ty.signatures().first())
+                    else {
+                        return Ok(());
+                    };
+                    let mut positional = 0;
+                    for (label, value) in self.checked.call_arguments(expr.span, args) {
+                        let param = match label {
+                            Some(label) => sig.parameters.iter().find(|p| &p.name == label),
+                            None => {
+                                let p = sig.parameters.get(positional);
+                                positional += 1;
+                                p
+                            }
+                        };
+                        if param.is_some_and(|p| p.kind == BindingKind::Sig) {
+                            self.check_signal_capture(value)?;
+                        }
+                    }
+                    Ok(())
+                },
+            )?;
         }
         Ok(())
     }
-    statements(checker, std::slice::from_ref(statement), env, false)?;
-    let mut invalid = None;
-    let mut visit = |expr: &Expr| {
-        let ExprKind::Call { callee, args, .. } = &expr.kind else {
-            return;
-        };
-        let scope = (env, &checker.result_types);
-        let Some(signature) =
-            crate::analysis::lookup(callee, &scope).and_then(|ty| ty.signatures().first())
-        else {
-            return;
-        };
-        let mut positional = 0;
-        for (label, value) in super::markup::arguments(&checker.markup_arguments, expr.span, args) {
-            let parameter = if let Some(label) = label {
-                signature.parameters.iter().find(|p| &p.name == label)
-            } else {
-                let parameter = signature.parameters.get(positional);
-                positional += 1;
-                parameter
-            };
-            if parameter.is_some_and(|p| p.kind == BindingKind::Sig)
-                && let Err(error) = check_signal_capture(checker, value, env)
-            {
-                invalid.get_or_insert(error);
-            }
-        }
-    };
-    statement.visit_all_expressions(&mut visit);
-    invalid.map_or(Ok(()), Err)
 }

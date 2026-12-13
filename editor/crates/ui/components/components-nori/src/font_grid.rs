@@ -18,9 +18,9 @@ use crate::{
     spinner,
 };
 
-const CELL_HEIGHT: f32 = 224.0;
-const OUTER_PADDING: f32 = 16.0;
-const CELL_GAP: f32 = 8.0;
+pub const CELL_HEIGHT: f32 = 224.0;
+pub const OUTER_PADDING: f32 = 16.0;
+pub const CELL_GAP: f32 = 8.0;
 const MIN_CELL_WIDTH: f32 = 240.0;
 pub const SPECIMEN_SIZE: f32 = 128.0;
 const LABEL_SIZE: f32 = 15.0;

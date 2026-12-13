@@ -80,7 +80,6 @@ pub fn same_graph_control(left: &crate::InspectorControl, right: &crate::Inspect
         && left.timeline_path == right.timeline_path
         && left.timeline_id == right.timeline_id
         && left.target_id == right.target_id
-        && left.audio_modifier == right.audio_modifier
 }
 
 pub struct InspectorEditTransaction {

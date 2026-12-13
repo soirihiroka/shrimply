@@ -1,10 +1,7 @@
-use super::layered::{owner, timeline};
-use crate::keyframe_graph::{
-    FrameGraphAction, FrameGraphKeyMove, KeyframeGraph, KeyframePoint, RawSegment, SpeedSegment,
-};
+use crate::keyframe_graph::{FrameGraphAction, FrameGraphKeyMove, KeyframeGraph, SpeedSegment};
 use crate::{
-    AudioModifierKeyframeMove, ControlKind, InspectorCommit, InspectorControl, InspectorController,
-    InspectorGraphKind, InspectorTarget, ScalarGraph, section::ScalarStorage,
+    ControlKind, InspectorCommit, InspectorControl, InspectorController, InspectorGraphKind,
+    InspectorTarget, ScalarGraph, model::AudioModifierKeyframeMove, section::ScalarStorage,
 };
 use panko::{Vec2, Vec3};
 use shrimply_project_document::project::{PaintDrawing, Time};
@@ -17,77 +14,68 @@ pub fn graph_model(
     control: &InspectorControl,
     graph: &ScalarGraph,
 ) -> Result<KeyframeGraph, String> {
-    let points = graph
-        .points
-        .iter()
-        .map(|p| KeyframePoint {
-            time: p.time,
-            value: p.value,
-        })
-        .collect();
     Ok(
         match InspectorGraphKind::for_control(control.kind).ok_or("control is not a timeline")? {
             InspectorGraphKind::Raw => KeyframeGraph::RawValue {
-                points,
-                segments: graph
-                    .segments
-                    .iter()
-                    .map(|s| {
-                        Ok(RawSegment {
-                            owner_id: s.owner_id,
-                            start: s.start,
-                            end: s.end,
-                            start_value: s.start_value,
-                            end_value: s.end_value,
-                            interpolation: crate::keyframe_model::interpolation(s.interpolation)?,
-                        })
-                    })
-                    .collect::<Result<_, String>>()?,
+                points: graph.points.clone(),
+                segments: graph.segments.clone(),
                 static_value: control.value.parse().unwrap_or_default(),
             },
-            InspectorGraphKind::Step => KeyframeGraph::Step { points },
+            InspectorGraphKind::Step => KeyframeGraph::Step {
+                points: graph.points.clone(),
+            },
             InspectorGraphKind::Speed => KeyframeGraph::Speed {
                 keys: graph.points.iter().map(|p| p.time).collect(),
                 segments: graph
                     .segments
                     .iter()
-                    .map(|s| {
-                        Ok(SpeedSegment {
-                            owner_id: s.owner_id,
-                            start: s.start,
-                            end: s.end,
-                            value: s.start_value,
-                            interpolation: crate::keyframe_model::interpolation(s.interpolation)?,
-                        })
+                    .map(|s| SpeedSegment {
+                        owner_id: s.owner_id,
+                        start: s.start,
+                        end: s.end,
+                        value: s.start_value,
+                        interpolation: s.interpolation,
                     })
-                    .collect::<Result<_, String>>()?,
+                    .collect(),
                 static_value: 0.0,
             },
         },
     )
 }
 
-fn kf_commit_name<'a>(
+fn kf_commit<'a>(
     control: &'a InspectorControl,
     pick: fn(crate::KeyframeCommits) -> &'static str,
+    drawing: &'static str,
     default: &'static str,
-) -> &'a str {
-    control.keyframe_commits.map_or_else(
-        || {
-            if control.keyframe_commit_name.is_empty() {
-                default
-            } else {
-                &control.keyframe_commit_name
-            }
+    coalesced: bool,
+) -> Result<InspectorCommit<'a>, String> {
+    let name: &str = match control.kind {
+        ControlKind::LayeredDrawing => drawing,
+        ControlKind::LayeredBoolean => crate::model::INSPECTOR_EDIT_COMMIT,
+        ControlKind::LayeredText => pick(
+            control
+                .keyframe_commits
+                .ok_or("text keyframe commits are unavailable")?,
+        ),
+        _ => control.keyframe_commits.map_or_else(
+            || {
+                if control.keyframe_commit_name.is_empty() {
+                    default
+                } else {
+                    &control.keyframe_commit_name
+                }
+            },
+            pick,
+        ),
+    };
+    Ok(
+        if coalesced && control.kind != ControlKind::LayeredDrawing {
+            InspectorCommit::Coalesced(name)
+        } else {
+            InspectorCommit::Immediate(name)
         },
-        pick,
     )
-}
-
-fn text_commits(control: &InspectorControl) -> Result<crate::TextKeyframeCommits, String> {
-    control
-        .text_keyframe_commits
-        .ok_or_else(|| "text keyframe commits are unavailable".into())
 }
 
 fn control_path(control: &InspectorControl) -> &str {
@@ -128,7 +116,12 @@ impl InspectorController {
             control_path(control),
             owner_id,
             selected,
-            InspectorCommit::Immediate(text_commits(control)?.text_interpolation),
+            InspectorCommit::Immediate(
+                control
+                    .keyframe_commits
+                    .ok_or("text keyframe commits are unavailable")?
+                    .text_interpolation,
+            ),
         )
     }
 
@@ -140,19 +133,20 @@ impl InspectorController {
     ) -> Result<Vec<Time>, String> {
         let path = control_path(control);
         self.ensure_control_timeline(target, control)?;
-        let times: Vec<_> = moves.iter().map(|m| (m.old_time, m.time)).collect();
-        let commit = InspectorCommit::Coalesced(kf_commit_name(
+        let commit = kf_commit(
             control,
             |c| c.move_keyframe,
+            "move-paint-drawing-keyframe",
             "inspector-keyframe-move",
-        ));
+            true,
+        )?;
         if control.kind == ControlKind::LayeredNumber {
             let changes: Vec<_> = moves
                 .iter()
                 .map(|m| AudioModifierKeyframeMove {
                     old_time: m.old_time,
                     time: m.time,
-                    displayed_value: if control.audio_modifier || control.background_integer() {
+                    displayed_value: if control.scalar_storage == ScalarStorage::UnsignedInteger {
                         control.store_number(if control.integer {
                             m.value.round()
                         } else {
@@ -164,14 +158,7 @@ impl InspectorController {
                     store_multiplier: 1.0,
                 })
                 .collect();
-            return if control.audio_modifier {
-                self.move_audio_modifier_keyframes(
-                    target,
-                    owner(control)?,
-                    timeline(control)?,
-                    &changes,
-                )
-            } else if control.scalar_storage == ScalarStorage::UnsignedInteger {
+            return if control.scalar_storage == ScalarStorage::UnsignedInteger {
                 self.move_u32_keyframes(target, path, &changes, commit)
             } else {
                 self.move_scalar_keyframes(
@@ -186,31 +173,16 @@ impl InspectorController {
                 )
             };
         }
-        match control.kind {
-            ControlKind::LayeredVector2 => self.move_json_keyframes::<Vec2>(target, path, &times, commit),
-            ControlKind::LayeredVector3 => self.move_json_keyframes::<Vec3>(target, path, &times, commit),
-            ControlKind::LayeredColor => self.move_json_keyframes::<Color<u8>>(target, path, &times, commit),
-            ControlKind::LayeredText => self.move_json_keyframes::<String>(
-                target,
-                path,
-                &times,
-                InspectorCommit::Coalesced(text_commits(control)?.move_keyframe),
-            ),
-            ControlKind::LayeredDrawing => self.move_json_keyframes::<PaintDrawing>(
-                target,
-                path,
-                &times,
-                InspectorCommit::Immediate("move-paint-drawing-keyframe"),
-            ),
-            ControlKind::LayeredBoolean => self.move_json_keyframes::<TimelineBool>(
-                target,
-                path,
-                &times,
-                InspectorCommit::Coalesced(crate::model::INSPECTOR_EDIT_COMMIT),
-            ),
-            ControlKind::LayeredSelector => self.move_step_keyframes(target, path, &times, commit),
-            _ => Err("control has no movable keyframes".into()),
-        }
+        let times: Vec<_> = moves.iter().map(|m| (m.old_time, m.time)).collect();
+        crate::timeline::dispatch_layered!(
+            self,
+            target,
+            path,
+            control,
+            T,
+            self.move_json_keyframes::<T>(target, path, &times, commit),
+            "control has no movable keyframes"
+        )
     }
 
     pub fn apply_control_graph_input(
@@ -225,9 +197,7 @@ impl InspectorController {
         }
         match action {
             FrameGraphAction::PlayheadChanged(time) => {
-                let address = if control.audio_modifier {
-                    crate::audio_modifiers::audio_item_address(target)?
-                } else if InspectorGraphKind::uses_discrete_seek(control.kind) {
+                let address = if InspectorGraphKind::uses_discrete_seek(control.kind) {
                     crate::timeline::video_item_address(target)?
                 } else {
                     crate::timeline::scalar_item_address(target)?
@@ -292,26 +262,65 @@ impl InspectorController {
     ) -> Result<(), String> {
         self.ensure_control_timeline(target, control)?;
         let path = control_path(control);
-        let commit = InspectorCommit::Immediate(kf_commit_name(control, |c| c.add, "inspector-keyframe-add"));
-        if control.audio_modifier {
-            return self.add_audio_modifier_keyframe(target, owner(control)?, timeline(control)?, time);
-        }
+        let commit = kf_commit(
+            control,
+            |c| c.add,
+            "add-paint-drawing-keyframe",
+            "inspector-keyframe-add",
+            false,
+        )?;
         if control.scalar_storage == ScalarStorage::UnsignedInteger {
             return self.add_u32_keyframe(target, path, time, commit);
         }
         match control.kind {
-            ControlKind::LayeredNumber => self.add_curve_json_keyframe::<f32>(target, path, time, commit, |v| control.number_constraint.clamp_f32(v), |_| {}),
-            ControlKind::LayeredVector2 => self.add_curve_json_keyframe::<Vec2>(target, path, time, commit, std::convert::identity, |tl| {
-                if let Some(field) = crate::transform::Vec2Field::from_path(path) {
-                    crate::transform::normalize_vector_timeline(tl, field);
-                }
-            }),
-            ControlKind::LayeredVector3 => self.add_curve_json_keyframe::<Vec3>(target, path, time, commit, std::convert::identity, |_| {}),
-            ControlKind::LayeredColor => self.add_curve_json_keyframe::<Color<u8>>(target, path, time, commit, std::convert::identity, |_| {}),
-            ControlKind::LayeredText => self.add_text_keyframe(target, path, time, InspectorCommit::Immediate(text_commits(control)?.add)),
+            ControlKind::LayeredNumber => self.add_curve_json_keyframe::<f32>(
+                target,
+                path,
+                time,
+                commit,
+                |v| control.number_constraint.clamp_f32(v),
+                |_| {},
+            ),
+            ControlKind::LayeredVector2 => self.add_curve_json_keyframe::<Vec2>(
+                target,
+                path,
+                time,
+                commit,
+                std::convert::identity,
+                |tl| {
+                    if let Some(field) = crate::transform::Vec2Field::from_path(path) {
+                        crate::transform::normalize_vector_timeline(tl, field);
+                    }
+                },
+            ),
+            ControlKind::LayeredVector3 => self.add_curve_json_keyframe::<Vec3>(
+                target,
+                path,
+                time,
+                commit,
+                std::convert::identity,
+                |_| {},
+            ),
+            ControlKind::LayeredColor => self.add_curve_json_keyframe::<Color<u8>>(
+                target,
+                path,
+                time,
+                commit,
+                std::convert::identity,
+                |_| {},
+            ),
+            ControlKind::LayeredText => self.add_text_keyframe(target, path, time, commit),
             ControlKind::LayeredDrawing => self.add_paint_drawing_keyframe(target, path, time),
-            ControlKind::LayeredBoolean => self.add_discrete_json_keyframe::<TimelineBool>(target, path, time, InspectorCommit::Immediate(crate::model::INSPECTOR_EDIT_COMMIT)),
-            ControlKind::LayeredSelector => self.add_step_keyframe(target, path, time, commit),
+            ControlKind::LayeredBoolean => {
+                self.add_discrete_json_keyframe::<TimelineBool>(target, path, time, commit)
+            }
+            ControlKind::LayeredSelector => crate::timeline::dispatch_step!(
+                self,
+                target,
+                path,
+                T,
+                self.add_discrete_json_keyframe::<T>(target, path, time, commit)
+            ),
             _ => Err("control does not support this keyframe operation".into()),
         }
     }
@@ -324,23 +333,46 @@ impl InspectorController {
     ) -> Result<(), String> {
         self.ensure_control_timeline(target, control)?;
         let path = control_path(control);
-        let commit = InspectorCommit::Immediate(kf_commit_name(control, |c| c.delete, "inspector-keyframe-delete"));
-        if control.audio_modifier {
-            return self.delete_audio_modifier_keyframes(target, owner(control)?, timeline(control)?, times);
-        }
+        let commit = kf_commit(
+            control,
+            |c| c.delete,
+            "delete-paint-drawing-keyframe",
+            "inspector-keyframe-delete",
+            false,
+        )?;
         if control.scalar_storage == ScalarStorage::UnsignedInteger {
-            return self.delete_discrete_json_keyframes::<u32>(target, path, times, false, commit);
+            return self
+                .delete_discrete_json_keyframes::<u32>(target, path, times, false, None, commit);
         }
         match control.kind {
-            ControlKind::LayeredNumber => self.delete_scalar_keyframes(target, path, times, commit),
-            ControlKind::LayeredVector2 => self.delete_eval_json_keyframes::<Vec2>(target, path, times, commit),
-            ControlKind::LayeredVector3 => self.delete_eval_json_keyframes::<Vec3>(target, path, times, commit),
-            ControlKind::LayeredColor => self.delete_discrete_json_keyframes::<Color<u8>>(target, path, times, false, commit),
-            ControlKind::LayeredText => self.delete_discrete_json_keyframes::<String>(target, path, times, true, InspectorCommit::Immediate(text_commits(control)?.delete)),
-            ControlKind::LayeredDrawing => self.delete_discrete_json_keyframes::<PaintDrawing>(target, path, times, true, InspectorCommit::Immediate("delete-paint-drawing-keyframe")),
-            ControlKind::LayeredBoolean => self.delete_discrete_json_keyframes::<TimelineBool>(target, path, times, true, InspectorCommit::Immediate(crate::model::INSPECTOR_EDIT_COMMIT)),
-            ControlKind::LayeredSelector => self.delete_step_keyframes(target, path, times, commit),
-            _ => Err("control does not support this keyframe operation".into()),
+            ControlKind::LayeredNumber => self.delete_discrete_json_keyframes::<f32>(
+                target,
+                path,
+                times,
+                false,
+                Some(0.0),
+                commit,
+            ),
+            ControlKind::LayeredVector2 => {
+                self.delete_eval_json_keyframes::<Vec2>(target, path, times, commit)
+            }
+            ControlKind::LayeredVector3 => {
+                self.delete_eval_json_keyframes::<Vec3>(target, path, times, commit)
+            }
+            _ => {
+                let use_step = control.kind != ControlKind::LayeredColor;
+                crate::timeline::dispatch_layered!(
+                    self,
+                    target,
+                    path,
+                    control,
+                    T,
+                    self.delete_discrete_json_keyframes::<T>(
+                        target, path, times, use_step, None, commit
+                    ),
+                    "control does not support this keyframe operation"
+                )
+            }
         }
     }
 
@@ -352,23 +384,15 @@ impl InspectorController {
     ) -> Result<usize, String> {
         self.ensure_control_timeline(target, control)?;
         let path = control_path(control);
-        if control.audio_modifier {
-            return self.copy_audio_modifier_keyframes(target, owner(control)?, timeline(control)?, times);
-        }
-        if control.scalar_storage == ScalarStorage::UnsignedInteger {
-            return self.copy_json_keyframes::<u32>(target, path, times);
-        }
-        match control.kind {
-            ControlKind::LayeredNumber => self.copy_json_keyframes::<f32>(target, path, times),
-            ControlKind::LayeredVector2 => self.copy_json_keyframes::<Vec2>(target, path, times),
-            ControlKind::LayeredVector3 => self.copy_json_keyframes::<Vec3>(target, path, times),
-            ControlKind::LayeredColor => self.copy_json_keyframes::<Color<u8>>(target, path, times),
-            ControlKind::LayeredText => self.copy_json_keyframes::<String>(target, path, times),
-            ControlKind::LayeredDrawing => self.copy_json_keyframes::<PaintDrawing>(target, path, times),
-            ControlKind::LayeredBoolean => self.copy_json_keyframes::<TimelineBool>(target, path, times),
-            ControlKind::LayeredSelector => self.copy_step_keyframes(target, path, times),
-            _ => Err("control does not support this keyframe operation".into()),
-        }
+        crate::timeline::dispatch_layered!(
+            self,
+            target,
+            path,
+            control,
+            T,
+            self.copy_json_keyframes::<T>(target, path, times),
+            "control does not support this keyframe operation"
+        )
     }
 
     pub fn paste_control_keyframes(
@@ -379,31 +403,47 @@ impl InspectorController {
     ) -> Result<usize, String> {
         self.ensure_control_timeline(target, control)?;
         let path = control_path(control);
-        let commit = InspectorCommit::Immediate(kf_commit_name(control, |c| c.paste, "inspector-keyframe-paste"));
-        if control.audio_modifier {
-            return self.paste_audio_modifier_keyframes(target, owner(control)?, timeline(control)?, time);
-        }
-        if control.scalar_storage == ScalarStorage::UnsignedInteger {
-            return self.paste_json_keyframes::<u32>(target, path, time, commit, |_, _| {});
-        }
+        let commit = kf_commit(
+            control,
+            |c| c.paste,
+            "paste-paint-drawing-keyframes",
+            "inspector-keyframe-paste",
+            false,
+        )?;
         match control.kind {
-            ControlKind::LayeredNumber => self.paste_json_keyframes::<f32>(target, path, time, commit, |v, pasted| {
-                crate::timeline_value::constrain_scalar_keyframes(v, pasted, control.number_constraint)
-            }),
-            ControlKind::LayeredVector2 => self.paste_json_keyframes::<Vec2>(target, path, time, commit, |_, _| {}),
-            ControlKind::LayeredVector3 => self.paste_json_keyframes::<Vec3>(target, path, time, commit, |_, _| {}),
-            ControlKind::LayeredColor => self.paste_json_keyframes::<Color<u8>>(target, path, time, commit, |_, _| {}),
-            ControlKind::LayeredText => self.paste_json_keyframes::<String>(target, path, time, InspectorCommit::Immediate(text_commits(control)?.paste), |_, _| {}),
-            ControlKind::LayeredDrawing => self.paste_json_keyframes::<PaintDrawing>(target, path, time, InspectorCommit::Immediate("paste-paint-drawing-keyframes"), |v, pasted| {
-                if let TimelineBase::Keyframes(keys) = &mut v.base {
-                    for k in keys.iter_mut().filter(|k| pasted.contains(&k.time)) {
-                        crate::paint::regenerate_drawing_edit_ids(&mut k.value);
+            ControlKind::LayeredNumber
+                if control.scalar_storage != ScalarStorage::UnsignedInteger =>
+            {
+                self.paste_json_keyframes::<f32>(target, path, time, commit, |v, pasted| {
+                    if let TimelineBase::Keyframes(ks) = &mut v.base {
+                        for k in ks.iter_mut().filter(|k| pasted.contains(&k.time)) {
+                            k.value = control.number_constraint.clamp_f32(k.value);
+                        }
                     }
-                }
-            }),
-            ControlKind::LayeredBoolean => self.paste_json_keyframes::<TimelineBool>(target, path, time, InspectorCommit::Immediate(crate::model::INSPECTOR_EDIT_COMMIT), |_, _| {}),
-            ControlKind::LayeredSelector => self.paste_step_keyframes(target, path, time, commit),
-            _ => Err("control does not support this keyframe operation".into()),
+                })
+            }
+            ControlKind::LayeredDrawing => self.paste_json_keyframes::<PaintDrawing>(
+                target,
+                path,
+                time,
+                commit,
+                |v, pasted| {
+                    if let TimelineBase::Keyframes(keys) = &mut v.base {
+                        for k in keys.iter_mut().filter(|k| pasted.contains(&k.time)) {
+                            crate::paint::regenerate_drawing_edit_ids(&mut k.value);
+                        }
+                    }
+                },
+            ),
+            _ => crate::timeline::dispatch_layered!(
+                self,
+                target,
+                path,
+                control,
+                T,
+                self.paste_json_keyframes::<T>(target, path, time, commit, |_, _| {}),
+                "control does not support this keyframe operation"
+            ),
         }
     }
 
@@ -416,22 +456,20 @@ impl InspectorController {
     ) -> Result<(), String> {
         self.ensure_control_timeline(target, control)?;
         let path = control_path(control);
-        let commit = InspectorCommit::Immediate(kf_commit_name(control, |c| c.interpolation, "inspector-keyframe-interpolation"));
-        if control.audio_modifier {
-            return self.set_audio_modifier_keyframe_interpolation(target, owner(control)?, timeline(control)?, owner_id, index);
-        }
-        if control.scalar_storage == ScalarStorage::UnsignedInteger {
-            return self.set_curve_json_interpolation::<u32>(target, path, owner_id, index, commit);
-        }
-        match control.kind {
-            ControlKind::LayeredNumber => self.set_curve_json_interpolation::<f32>(target, path, owner_id, index, commit),
-            ControlKind::LayeredVector2 => self.set_curve_json_interpolation::<Vec2>(target, path, owner_id, index, commit),
-            ControlKind::LayeredVector3 => self.set_curve_json_interpolation::<Vec3>(target, path, owner_id, index, commit),
-            ControlKind::LayeredColor => self.set_curve_json_interpolation::<Color<u8>>(target, path, owner_id, index, commit),
-            ControlKind::LayeredText => self.set_text_keyframe_interpolation(target, path, owner_id, index, InspectorCommit::Immediate(text_commits(control)?.interpolation)),
-            ControlKind::LayeredDrawing => self.set_curve_json_interpolation::<PaintDrawing>(target, path, owner_id, index, InspectorCommit::Immediate("paint-drawing-easing")),
-            _ => Err("control does not support this keyframe operation".into()),
-        }
+        let commit = kf_commit(
+            control,
+            |c| c.interpolation,
+            "paint-drawing-easing",
+            "inspector-keyframe-interpolation",
+            false,
+        )?;
+        crate::timeline::dispatch_layered!(
+            curve: self,
+            control,
+            T,
+            self.set_curve_json_interpolation::<T>(target, path, owner_id, index, commit),
+            "control does not support this keyframe operation"
+        )
     }
 }
 

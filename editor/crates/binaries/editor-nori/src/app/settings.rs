@@ -228,10 +228,9 @@ pub(super) enum NumberTarget {
 impl NumberTarget {
     fn command(&self, value: String) -> Command {
         match self {
-            Self::Preference(id) => Command::SettingsApply(SettingsCommand::SetNumber {
-                id: *id,
-                value,
-            }),
+            Self::Preference(id) => {
+                Command::SettingsApply(SettingsCommand::SetNumber { id: *id, value })
+            }
             Self::Export(key) => Command::ExportSet(key.clone(), serde_json::Value::String(value)),
             Self::Caption(i) => Command::Caption(caption::Edit::Value(*i, value)),
         }

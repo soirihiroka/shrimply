@@ -2,16 +2,16 @@ pub mod shape;
 pub mod text;
 
 use shrimply_project_document::project::{CanvasSize, VideoItem, VideoItemContent};
-use shrimply_property_model::{Color, FontFamily, timeline_value::TimelineValue};
+use shrimply_property_model::FontFamily;
 
-use crate::{ControlKind, InspectorControl, InspectorRuntime, VideoCard};
+use crate::{InspectorItem, InspectorRuntime};
 
 pub fn cards(
     item: &VideoItem,
     canvas_size: CanvasSize,
     runtime: InspectorRuntime,
     default_text_font: Option<&FontFamily>,
-) -> Option<[VideoCard; 2]> {
+) -> Option<[InspectorItem; 2]> {
     match &item.content {
         VideoItemContent::Shape(shape) => Some(shape::cards(shape, canvas_size, runtime)),
         VideoItemContent::Text(text) => {
@@ -25,46 +25,6 @@ pub fn set_field(item: &mut VideoItem, path: &str, value: &str) -> Option<Result
     matches!(&item.content, VideoItemContent::Text(_))
         .then(|| text::set_field(item, path, value))
         .flatten()
-}
-
-pub fn is_timeline_control(control: &InspectorControl) -> bool {
-    let path = control
-        .timeline_path
-        .as_deref()
-        .unwrap_or(control.path.as_str());
-    matches!(
-        control.kind,
-        ControlKind::LayeredNumber
-            | ControlKind::LayeredSelector
-            | ControlKind::LayeredVector2
-            | ControlKind::LayeredVector3
-            | ControlKind::LayeredColor
-            | ControlKind::LayeredText
-    ) && (shape::is_timeline_path(path) || text::is_timeline_path(path))
-}
-
-pub(crate) fn integer_value<'a>(
-    item: &'a VideoItem,
-    path: &str,
-    id: uuid::Uuid,
-) -> Option<&'a TimelineValue<u32>> {
-    shape::integer_value(item, path, id)
-}
-
-pub(crate) fn color_value<'a>(
-    item: &'a VideoItem,
-    path: &str,
-    id: uuid::Uuid,
-) -> Option<&'a TimelineValue<Color<u8>>> {
-    shape::color_value(item, path, id).or_else(|| text::color_value(item, path, id))
-}
-
-pub(crate) fn text_value<'a>(
-    item: &'a VideoItem,
-    path: &str,
-    id: uuid::Uuid,
-) -> Option<&'a TimelineValue<String>> {
-    text::text_value(item, path, id)
 }
 
 #[derive(Clone, Copy)]

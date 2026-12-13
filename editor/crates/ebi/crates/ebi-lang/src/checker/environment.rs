@@ -15,47 +15,36 @@ impl TypeScope for Checked {
         self.exports.get(name)
     }
     fn expression_type(&self, span: Span) -> Option<&Type> {
-        self.result_types.get(&(span.start, span.end))
+        self.result_types.get(&span_key(span))
     }
 }
-impl TypeScope for (&Environment, &BTreeMap<(usize, usize), Type>) {
+impl TypeScope for Checker<'_> {
     fn get_type(&self, name: &str) -> Option<&Type> {
-        self.0.get_type(name)
+        self.env.get(name).map(Arc::as_ref)
     }
     fn expression_type(&self, span: Span) -> Option<&Type> {
-        self.1.get(&(span.start, span.end))
-    }
-}
-impl TypeScope for Environment {
-    fn get_type(&self, name: &str) -> Option<&Type> {
-        self.get(name).map(Arc::as_ref)
-    }
-}
-impl TypeScope for BTreeMap<String, Type> {
-    fn get_type(&self, name: &str) -> Option<&Type> {
-        self.get(name)
+        self.checked.result_types.get(&span_key(span))
     }
 }
 
 impl Checker<'_> {
-    pub(super) fn environment_bytes(&self, bytes: usize, span: Span) -> Result<(), Diagnostic> {
-        self.type_budget
-            .set(self.type_budget.get().checked_sub(bytes).ok_or_else(|| {
-                self.error(
-                    "S105",
-                    "resolved type budget exceeded; simplify or split repeated nested schemas",
-                    span,
-                )
-            })?);
-        Ok(())
+    pub(super) fn charge_type(&self, ty: &Type, span: Span) -> Result<(), Diagnostic> {
+        crate::type_algebra::charge(ty, self.type_budget).map_err(self.err("S105", span))
     }
-    fn environment_path(&self, env: &Environment, span: Span) -> Result<(), Diagnostic> {
+    pub(super) fn environment_bytes(&self, bytes: usize, span: Span) -> Result<(), Diagnostic> {
+        self.charge_type_bytes(
+            bytes,
+            "resolved type budget exceeded; simplify or split repeated nested schemas",
+            span,
+        )
+    }
+    fn environment_path(&self, span: Span) -> Result<(), Diagnostic> {
         // imbl 7.0's ordered B+tree has 16 entry slots; non-root branches have
         // at least half as many children. Bound a write as if every path node is
         // shared and splits, plus a new root. Keys and payloads are Arc-shared.
         const NODE_SLOTS: usize = 16;
         const MIN_CHILDREN: usize = NODE_SLOTS / 2;
-        let height = 1 + env.len().checked_ilog(MIN_CHILDREN).unwrap_or(0) as usize;
+        let height = 1 + self.env.len().checked_ilog(MIN_CHILDREN).unwrap_or(0) as usize;
         let levels = 2 * height + 1;
         let entry = std::mem::size_of::<(Arc<str>, Arc<Type>, Arc<Environment>)>();
         self.environment_bytes(
@@ -63,45 +52,46 @@ impl Checker<'_> {
             span,
         )
     }
-    pub(super) fn insert_environment(
-        &self,
-        env: &mut Environment,
+    pub(super) fn insert_env(
+        &mut self,
         name: String,
         ty: Type,
         span: Span,
     ) -> Result<(), Diagnostic> {
-        self.environment_path(env, span)?;
+        self.environment_path(span)?;
         // New type and key allocations each retain two Arc reference counters.
         self.environment_bytes(
             std::mem::size_of::<Type>() + 4 * std::mem::size_of::<usize>() + name.len(),
             span,
         )?;
-        env.insert(Arc::from(name), Arc::new(ty));
+        self.env.insert(Arc::from(name), Arc::new(ty));
         Ok(())
     }
-    pub(super) fn mutate_environment<'a>(
-        &self,
-        env: &'a mut Environment,
-        name: &str,
-        span: Span,
-    ) -> Result<&'a mut Type, Diagnostic> {
-        self.environment_path(env, span)?;
-        let value = env.get_mut(name).expect("existing checked binding");
+    pub(super) fn mutate_env(&mut self, name: &str, span: Span) -> Result<&mut Type, Diagnostic> {
+        self.environment_path(span)?;
+        let value = self.env.get(name).expect("existing checked binding");
         if Arc::strong_count(value) > 1 {
-            let mut remaining = self.type_budget.get();
-            ebi_core::type_budget::charge(value, &mut remaining)
-                .map_err(|reason| self.error("S105", reason, span))?;
-            self.type_budget.set(remaining);
+            self.charge_type(value, span)?;
         }
-        Ok(Arc::make_mut(value))
+        Ok(Arc::make_mut(
+            self.env.get_mut(name).expect("existing checked binding"),
+        ))
     }
-    pub(super) fn fork_environment(
-        &self,
-        env: &Environment,
-        span: Span,
-    ) -> Result<Environment, Diagnostic> {
+    pub(super) fn fork_env(&self, span: Span) -> Result<Environment, Diagnostic> {
         self.environment_bytes(std::mem::size_of::<Environment>(), span)?;
-        Ok(env.clone())
+        Ok(self.env.clone())
+    }
+    pub(super) fn in_scope<T>(
+        &mut self,
+        span: Span,
+        f: impl FnOnce(&mut Self) -> Result<T, Diagnostic>,
+    ) -> Result<T, Diagnostic> {
+        let saved = self.fork_env(span)?;
+        self.binding_scopes.push(BTreeMap::new());
+        let result = f(self);
+        self.env = saved;
+        self.binding_scopes.pop();
+        result
     }
     pub(super) fn copy_substitutions(
         &self,
@@ -121,15 +111,12 @@ impl Checker<'_> {
     ) -> Result<Type, Diagnostic> {
         let mut remaining = self.type_budget.get();
         ebi_core::type_budget::charge_substitution(ty, bindings, &mut remaining)
-            .map_err(|e| self.error("S105", e, span))?;
+            .map_err(self.err("S105", span))?;
         self.type_budget.set(remaining);
         Ok(ty.substitute(bindings))
     }
     pub(super) fn copy_type(&self, ty: &Type, span: Span) -> Result<Type, Diagnostic> {
-        let mut remaining = self.type_budget.get();
-        ebi_core::type_budget::charge(ty, &mut remaining)
-            .map_err(|e| self.error("S105", e, span))?;
-        self.type_budget.set(remaining);
+        self.charge_type(ty, span)?;
         Ok(ty.clone())
     }
 }
@@ -141,23 +128,31 @@ impl Checked {
         alias: &str,
     ) -> Result<(), String> {
         let mut remaining = budget.get();
+        let mut charge = |bytes: usize, msg: &str| {
+            remaining = remaining.checked_sub(bytes).ok_or(msg)?;
+            Ok::<_, String>(())
+        };
+        let str_size = std::mem::size_of::<String>();
         // Imports clone only this interface. Private checked maps stay shared
         // with the defining module and are charged by that module's check.
         for name in &self.dynamic_exports {
-            remaining = remaining
-                .checked_sub(name.len() + std::mem::size_of::<String>())
-                .ok_or("resolved type budget exceeded while copying imported binding modes")?;
+            charge(
+                name.len() + str_size,
+                "resolved type budget exceeded while copying imported binding modes",
+            )?;
         }
         for (name, ty) in &self.exports {
-            remaining = remaining
-                .checked_sub(name.len() + std::mem::size_of::<String>())
-                .ok_or("resolved type budget exceeded while copying an imported interface")?;
+            charge(
+                name.len() + str_size,
+                "resolved type budget exceeded while copying an imported interface",
+            )?;
             ebi_core::type_budget::charge(ty, &mut remaining)?;
         }
         for (name, ty) in &self.schemas {
-            remaining = remaining
-                .checked_sub(alias.len() + 1 + name.len() + std::mem::size_of::<String>())
-                .ok_or("resolved type budget exceeded while qualifying an imported schema")?;
+            charge(
+                alias.len() + 1 + name.len() + str_size,
+                "resolved type budget exceeded while qualifying an imported schema",
+            )?;
             ebi_core::type_budget::charge(ty, &mut remaining)?;
         }
         budget.set(remaining);

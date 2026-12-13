@@ -33,7 +33,8 @@ pub(super) fn draw(
         search,
         toolbar_layer,
         sidebar_layer,
-        project_layer,
+        project_list: recycled_projects,
+        projects_rev,
         ..
     } = screen;
     sidebar_layer.draw(
@@ -59,14 +60,19 @@ pub(super) fn draw(
     projects.set_scroll_behavior(ui.theme.scroll_behavior());
     ui.controls.animating |= projects.advance_overscroll();
     let empty = search.text().is_empty();
-    project_layer.draw(
-        ui,
-        layout.projects,
-        &(projects.offset(), projects.overscroll(), empty, refreshing),
-        |ui, _| {
-            project_rows.with(|rows| project_list(ui, layout, projects, rows, empty, refreshing))
-        },
-    );
+    let rev = *projects_rev;
+    project_rows.with(|rows| {
+        project_list(
+            ui,
+            layout,
+            projects,
+            recycled_projects,
+            rows,
+            rev,
+            empty,
+            refreshing,
+        )
+    });
     nori_ui::ScrollView::new(layout.project_viewport).indicator(ui, projects);
 }
 
@@ -199,11 +205,14 @@ fn toolbar(ui: &mut Ui<'_>, layout: Layout, title: Rect, search: &mut TextField)
     );
 }
 
+#[allow(clippy::too_many_arguments)]
 fn project_list(
     ui: &mut Ui<'_>,
     layout: Layout,
     scroll: &mut VirtualList,
+    recycled: &mut nori_ui::RecycledList<Action, (usize, u64)>,
     projects: &[ProjectRow],
+    rev: u64,
     search_empty: bool,
     refreshing: bool,
 ) {
@@ -222,6 +231,7 @@ fn project_list(
         0.0
     };
     if pull == 0.0 && !refreshing && count == 0 {
+        scroll.set_extent(0.0, list.height());
         ui.painter.text(
             list.center(),
             Align2::CENTER_CENTER,
@@ -233,19 +243,29 @@ fn project_list(
             FontId::body(),
             ui.theme.colors.window_fg,
         );
-    }
-    for (index, card) in scroll.cells(list, count, layout.project_stride, CARD_GAP, pull_space) {
-        let project = &projects[index];
-        ui.draw(
-            ListItem::new(&project.title, Action::Project(index))
-                .subtitle(&project.subtitle)
-                .leading(Icon::new(project.icon))
-                .trailing(
-                    Button::new("Project Options", Action::ProjectOptions(index))
-                        .child(Icon::new("view-more-symbolic")),
-                )
-                .clip_to(list),
-            card,
+    } else {
+        recycled.show_uniform(
+            ui,
+            list,
+            scroll,
+            count,
+            layout.project_stride,
+            CARD_GAP,
+            pull_space,
+            |index| (index, rev),
+            |ui, index, card| {
+                let project = &projects[index];
+                ui.draw(
+                    ListItem::new(&project.title, Action::Project(index))
+                        .subtitle(&project.subtitle)
+                        .leading(Icon::new(project.icon))
+                        .trailing(
+                            Button::new("Project Options", Action::ProjectOptions(index))
+                                .child(Icon::new("view-more-symbolic")),
+                        ),
+                    card,
+                );
+            },
         );
     }
     if overscroll != 0.0 || refreshing {

@@ -1,8 +1,7 @@
 use crate::{InspectorController, InspectorRuntime, InspectorTarget, section::ControlKind};
 use shrimply_project_document::project::Time;
 use shrimply_property_model::timeline_value::{
-    Interpolation, TimelineBase, TimelineCurveKeyframe, TimelineStep, TimelineValue,
-    TimelineValueType,
+    TimelineBase, TimelineCurveKeyframe, TimelineStep, TimelineValue, TimelineValueType,
 };
 
 pub use shrimply_keyframe_graph_nori::*;
@@ -39,42 +38,19 @@ impl InspectorGraphKind {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GraphPoint {
-    pub time: Time,
-    pub value: f64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct GraphSegment {
-    pub owner_id: uuid::Uuid,
-    pub start: Time,
-    pub end: Time,
-    pub start_value: f64,
-    pub end_value: f64,
-    pub interpolation: usize,
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct ScalarGraph {
-    pub points: Vec<GraphPoint>,
-    pub segments: Vec<GraphSegment>,
+    pub points: Vec<KeyframePoint>,
+    pub segments: Vec<RawSegment>,
     pub range: (Time, Time),
     pub frame_step: Time,
     pub playhead: Time,
 }
 
-pub(crate) fn interpolation_index(interpolation: Interpolation) -> usize {
-    Interpolation::KEYFRAME
-        .iter()
-        .position(|candidate| *candidate == interpolation)
-        .expect("keyframe interpolation must be available")
-}
-
 pub(crate) fn graph_shell(
     runtime: InspectorRuntime,
-    points: Vec<GraphPoint>,
-    segments: Vec<GraphSegment>,
+    points: Vec<KeyframePoint>,
+    segments: Vec<RawSegment>,
 ) -> ScalarGraph {
     ScalarGraph {
         points,
@@ -100,20 +76,20 @@ where
         runtime,
         keyframes
             .iter()
-            .map(|k| GraphPoint {
+            .map(|k| KeyframePoint {
                 time: k.time,
                 value: display(&k.value),
             })
             .collect(),
         keyframes
             .windows(2)
-            .map(|p| GraphSegment {
+            .map(|p| RawSegment {
                 owner_id: p[0].id,
                 start: p[0].time,
                 end: p[1].time,
                 start_value: display(&p[0].value),
                 end_value: display(&p[1].value),
-                interpolation: interpolation_index(p[0].interpolation_to_next),
+                interpolation: p[0].interpolation_to_next,
             })
             .collect(),
     ))
@@ -136,6 +112,21 @@ where
     T: TimelineValueType,
     T::Keyframe: crate::keyframe_model::CurveKeyframe<T>,
 {
+    speed_graph_kf(timeline, runtime, |a, b| {
+        use crate::keyframe_model::CurveKeyframe;
+        distance(a.kf_value(), b.kf_value())
+    })
+}
+
+pub(crate) fn speed_graph_kf<T>(
+    timeline: &TimelineValue<T>,
+    runtime: InspectorRuntime,
+    distance: impl Fn(&T::Keyframe, &T::Keyframe) -> f64,
+) -> Option<ScalarGraph>
+where
+    T: TimelineValueType,
+    T::Keyframe: crate::keyframe_model::CurveKeyframe<T>,
+{
     use crate::keyframe_model::CurveKeyframe;
     let TimelineBase::Keyframes(keyframes) = &timeline.base else {
         return None;
@@ -144,7 +135,7 @@ where
         runtime,
         keyframes
             .iter()
-            .map(|k| GraphPoint {
+            .map(|k| KeyframePoint {
                 time: k.kf_time(),
                 value: 0.0,
             })
@@ -154,14 +145,14 @@ where
             .filter_map(|p| {
                 let seconds = p[1].kf_time().signed_sub(p[0].kf_time()).as_secs_f64();
                 (seconds > f64::EPSILON).then(|| {
-                    let speed = distance(p[0].kf_value(), p[1].kf_value()) / seconds;
-                    GraphSegment {
+                    let speed = distance(&p[0], &p[1]) / seconds;
+                    RawSegment {
                         owner_id: p[0].kf_id(),
                         start: p[0].kf_time(),
                         end: p[1].kf_time(),
                         start_value: speed,
                         end_value: speed,
-                        interpolation: interpolation_index(p[0].kf_interpolation()),
+                        interpolation: p[0].kf_interpolation(),
                     }
                 })
             })
@@ -180,7 +171,7 @@ pub(crate) fn step_graph<T: TimelineStep>(
         runtime,
         keyframes
             .iter()
-            .map(|k| GraphPoint {
+            .map(|k| KeyframePoint {
                 time: k.time,
                 value: T::variants()
                     .iter()
@@ -200,8 +191,7 @@ impl InspectorController {
     ) -> Result<(serde_json::Value, InspectorRuntime), String> {
         let project = self.project.borrow();
         let value = crate::model::target_value(&project, target)
-            .ok_or_else(|| "inspector target is no longer available".to_string())?
-            .1;
+            .ok_or_else(|| "inspector target is no longer available".to_string())?;
         let runtime = crate::model::target_runtime(&project, &self.player_state, target);
         Ok((value, runtime))
     }

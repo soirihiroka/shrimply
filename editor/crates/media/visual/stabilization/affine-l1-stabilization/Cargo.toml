@@ -16,4 +16,4 @@ tracing.workspace = true
 ika-video-render = { workspace = true, features = ["renderer"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
-highs-sys = { version = "1.15.0", default-features = false, features = ["discover"] }
+highs-sys = { version = "1", default-features = false, features = ["discover"] }

@@ -24,21 +24,21 @@ num-traits.workspace = true
 turso_core.workspace = true
 turso_parser.workspace = true
 # Turso’s branch hints need the standard-library abort implementation on nightly.
-branches = { version = "0.4.6", features = ["std"], default-features = false }
+branches = { version = "0.4", features = ["std"], default-features = false }
 unicode-segmentation = "1"
 
-tree-sitter = "0.27.2"
-tree-sitter-python = "0.25.0"
-tree-sitter-rust = "0.24.2"
-tree-sitter-javascript = "0.25.0"
-tree-sitter-typescript = "0.23.2"
-tree-sitter-json = "0.24.8"
-tree-sitter-bash = "0.25.1"
-tree-sitter-c = "0.24.2"
-tree-sitter-cpp = "0.23.4"
-tree-sitter-toml-ng = "0.7.0"
-tree-sitter-yaml = "0.7.2"
-tree-sitter-sequel = "0.3.13"
+tree-sitter = "0.27"
+tree-sitter-python = "0.25"
+tree-sitter-rust = "0.24"
+tree-sitter-javascript = "0.25"
+tree-sitter-typescript = "0.23"
+tree-sitter-json = "0.24"
+tree-sitter-bash = "0.25"
+tree-sitter-c = "0.24"
+tree-sitter-cpp = "0.23"
+tree-sitter-toml-ng = "0.7"
+tree-sitter-yaml = "0.7"
+tree-sitter-sequel = "0.3"
 
 [dev-dependencies]
 image.workspace = true

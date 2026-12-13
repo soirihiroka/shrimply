@@ -34,6 +34,7 @@ pub(crate) struct Fonts {
     destination: Option<Destination>,
     pub browser: Browser,
     pub loader: FontLoader<KeyFace>,
+    pub rows: nori_ui::RecycledList<Action, (usize, usize, u64, u64, u64, u64)>,
     pub selected: (String, bool),
     pub columns: usize,
     lookup: Option<(Instant, u64)>,
@@ -141,6 +142,7 @@ impl App {
         dialog.fonts = Some(Box::new(Fonts {
             browser,
             loader,
+            rows: nori_ui::RecycledList::default(),
             selected,
             destination,
             columns: 1,

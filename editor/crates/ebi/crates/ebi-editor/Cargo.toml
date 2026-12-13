@@ -6,15 +6,16 @@ license.workspace = true
 
 [features]
 surface = [
-    "dep:ebi-core", "dep:ika-fonts", "dep:nori", "dep:panko", "dep:panko-geometry", "dep:parley",
-    "dep:shrimply-cross-ui-theme", "dep:shrimply-resource-pipeline", "ika/draw", "ika/scene",
+    "dep:ika", "dep:ika-fonts", "dep:nori", "dep:panko", "dep:panko-geometry", "dep:parley",
+    "dep:shrimply-cross-ui-theme", "dep:shrimply-resource-pipeline", "dep:web-time",
+    "ika/draw", "ika/scene",
 ]
 
 [dependencies]
-ebi-core = { workspace = true, optional = true }
+ebi-core.workspace = true
 ebi-lang.workspace = true
-ika = { workspace = true, features = ["layout"] }
-web-time = "1"
+ika = { workspace = true, optional = true }
+web-time = { version = "1", optional = true }
 nori = { workspace = true, features = ["widgets"], optional = true }
 panko = { workspace = true, optional = true }
 panko-geometry = { workspace = true, optional = true }

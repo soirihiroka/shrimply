@@ -17,7 +17,8 @@ pub struct LauncherScreen {
     pub project_rows: ReadSignal<Vec<ProjectRow>>,
     pub toolbar_layer: Layer<Action, (Rect, u64)>,
     pub sidebar_layer: Layer<Action, (Rect, f32)>,
-    pub project_layer: Layer<Action, (f32, f32, bool, bool)>,
+    pub project_list: nori_ui::RecycledList<Action, (usize, u64)>,
+    pub projects_rev: u64,
     catalog_load: Option<nori_signals::Task<Result<launcher::ProjectCatalog, String>>>,
     set_sources: WriteSignal<Vec<SourceRow>>,
     set_projects: WriteSignal<Vec<ProjectRow>>,
@@ -84,7 +85,8 @@ impl LauncherScreen {
             set_projects,
             toolbar_layer: mount.layer(),
             sidebar_layer: mount.layer(),
-            project_layer: mount.layer(),
+            project_list: nori_ui::RecycledList::default(),
+            projects_rev: 0,
             catalog_load: None,
             #[cfg(not(target_arch = "wasm32"))]
             refresh_queued: false,
@@ -92,9 +94,10 @@ impl LauncherScreen {
         }
     }
 
-    fn refresh_rows(&self) {
+    fn refresh_rows(&mut self) {
         self.set_sources.set(source_rows(&self.model));
         self.set_projects.set(project_rows(&self.model));
+        self.projects_rev = self.projects_rev.wrapping_add(1);
     }
 
     pub fn refreshing(&self) -> bool {
@@ -109,6 +112,7 @@ impl LauncherScreen {
         self.search_deadline = None;
         self.model.set_search(self.search.text());
         self.set_projects.set(project_rows(&self.model));
+        self.projects_rev = self.projects_rev.wrapping_add(1);
         self.projects.reset();
     }
 

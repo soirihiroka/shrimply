@@ -1,72 +1,50 @@
 //! Source metadata and controls shared by native SVG and layered-image inspectors.
 mod layered;
 mod svg;
-use crate::{
-    ControlKind, InspectorControl, InspectorController, InspectorRuntime, InspectorSection,
-    InspectorTarget, VideoCard,
-};
+
+use std::{path::PathBuf, sync::Arc};
+
 use shrimply_project_document::{
     project::{AssetSnapshot, LayerVisibility, VideoItem, VideoItemContent},
     svg_color::SvgPaintColor,
 };
 use shrimply_property_model::timeline_value::{TimelineBool, TimelineValue};
-use std::sync::{Arc, mpsc};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+use crate::{
+    ControlKind, InspectorControl, InspectorController, InspectorItem, InspectorRuntime,
+    InspectorSection, InspectorTarget, model_catalog::AsyncAssetCache,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Kind {
     Svg,
     Layered,
 }
-#[derive(Clone, PartialEq, Eq)]
-struct Key {
-    snapshot: AssetSnapshot,
-    kind: Kind,
-}
+
 struct Layer {
     entry: shrimply_visual_core::layered_image::LayerEntry,
     default: LayerVisibility,
 }
+
 enum Data {
     Svg(Vec<SvgPaintColor>),
     Layered(Vec<Layer>),
 }
+
 enum State {
     Loading,
     Ready(AssetSnapshot, Arc<Data>),
     Failed(String),
 }
-type Response = (Key, Result<Arc<Data>, String>);
-pub(crate) struct Sources {
-    sender: mpsc::Sender<Response>,
-    receiver: mpsc::Receiver<Response>,
-    active: Option<Key>,
-    pending: Vec<Key>,
-    state: Option<Result<Arc<Data>, String>>,
-}
-impl Default for Sources {
-    fn default() -> Self {
-        let (sender, receiver) = mpsc::channel();
-        Self {
-            sender,
-            receiver,
-            active: None,
-            pending: Vec::new(),
-            state: None,
-        }
-    }
-}
+
+#[derive(Default)]
+pub(crate) struct Sources(AsyncAssetCache<(PathBuf, Kind), Result<Arc<Data>, String>>);
+
 impl Sources {
     pub fn poll(&mut self) -> bool {
-        let mut changed = false;
-        while let Ok((key, result)) = self.receiver.try_recv() {
-            self.pending.retain(|pending| pending != &key);
-            if self.active.as_ref() == Some(&key) {
-                self.state = Some(result);
-                changed = true;
-            }
-        }
-        changed
+        self.0.poll()
     }
+
     fn request(&mut self, item: &VideoItem) -> State {
         let kind = match item.content {
             VideoItemContent::Svg => Kind::Svg,
@@ -74,66 +52,61 @@ impl Sources {
             _ => unreachable!("source image metadata kind"),
         };
         let snapshot = match item.file.snapshot() {
-            Ok(snapshot) => snapshot,
+            Ok(s) => s,
             Err(error) => return State::Failed(error),
         };
-        let key = Key { snapshot, kind };
-        if self.active.as_ref() != Some(&key) {
-            self.active = Some(key.clone());
-            self.state = None;
-        }
-        if self.state.is_none() && !self.pending.contains(&key) {
-            self.pending.push(key.clone());
-            let sender = self.sender.clone();
-            let key = key.clone();
-            std::thread::spawn(move || {
-                let result = (|| {
-                    let data = match key.kind {
-                        Kind::Svg => Data::Svg(shrimply_project_document::svg_color::paint_colors(
-                            &key.snapshot.read_to_string()?,
-                        )),
-                        Kind::Layered => Data::Layered(
-                            shrimply_visual_core::layered_image::entries(
-                                key.snapshot.asset().clone(),
-                            )?
-                            .into_iter()
-                            .map(|entry| {
-                                let default = LayerVisibility {
-                                    id: uuid::Uuid::new_v4(),
-                                    path: entry.path.clone(),
-                                    visibility: Some(TimelineValue::<TimelineBool>::new_const(
-                                        entry.visible.into(),
-                                    )),
-                                };
-                                Layer { entry, default }
-                            })
-                            .collect(),
-                        ),
-                    };
-                    key.snapshot.verify_current()?;
-                    Ok(Arc::new(data))
-                })();
-                let _ = sender.send((key, result));
-            });
-        }
-        match &self.state {
+        let key = (snapshot.path().to_path_buf(), kind);
+        let loader = snapshot.clone();
+        match self.0.get_or_spawn(key, snapshot.clone(), move || {
+            let data = match kind {
+                Kind::Svg => Data::Svg(shrimply_project_document::svg_color::paint_colors(
+                    &loader.read_to_string()?,
+                )),
+                Kind::Layered => Data::Layered(
+                    shrimply_visual_core::layered_image::entries(loader.asset().clone())?
+                        .into_iter()
+                        .map(|entry| {
+                            let default = LayerVisibility {
+                                id: uuid::Uuid::new_v4(),
+                                path: entry.path.clone(),
+                                visibility: Some(TimelineValue::<TimelineBool>::new_const(
+                                    entry.visible.into(),
+                                )),
+                            };
+                            Layer { entry, default }
+                        })
+                        .collect(),
+                ),
+            };
+            loader.verify_current()?;
+            Ok(Arc::new(data))
+        }) {
             None => State::Loading,
-            Some(Ok(data)) => State::Ready(key.snapshot, data.clone()),
-            Some(Err(error)) => State::Failed(error.clone()),
+            Some(Ok(data)) => State::Ready(snapshot, data),
+            Some(Err(error)) => State::Failed(error),
         }
     }
 }
+
 impl InspectorController {
-    pub fn source_image_cards(
+    pub(crate) fn source_image_cards(
         &self,
         item: &VideoItem,
         runtime: InspectorRuntime,
-    ) -> Vec<VideoCard> {
-        let (key, title, reset) = match &item.content {
-            VideoItemContent::Svg => ("svg-colors", "SVG Colors", "/svg_color_overrides"),
-            VideoItemContent::LayeredImage(_) => {
-                ("layered-image-layers", "Layers", "/content/layers")
-            }
+    ) -> Vec<InspectorItem> {
+        let (key, title, reset, commit) = match &item.content {
+            VideoItemContent::Svg => (
+                "svg-colors",
+                "SVG Colors",
+                "/svg_color_overrides",
+                "reset-svg-colors",
+            ),
+            VideoItemContent::LayeredImage(_) => (
+                "layered-image-layers",
+                "Layers",
+                "/content/layers",
+                "reset-layered-image-layers",
+            ),
             _ => return Vec::new(),
         };
         let controls = match self.visual_sources.borrow_mut().request(item) {
@@ -142,27 +115,26 @@ impl InspectorController {
                 "source-image-loading",
                 "Loading source metadata…",
             )],
-            State::Failed(error) => vec![
-                InspectorControl::new(ControlKind::ReadOnly, "source-image-error", "Status")
-                    .value(error),
-            ],
+            State::Failed(error) => {
+                vec![
+                    InspectorControl::new(ControlKind::ReadOnly, "source-image-error", "Status")
+                        .value(error),
+                ]
+            }
             State::Ready(snapshot, data) => match &*data {
                 Data::Svg(colors) => svg::controls(item, &snapshot, colors),
                 Data::Layered(layers) => layered::controls(item, layers, runtime),
             },
         };
         vec![
-            VideoCard::new(key, title, InspectorSection { controls }).reset(
+            InspectorItem::new(key, title, InspectorSection { controls }).reset_video_field(
                 reset,
                 serde_json::json!([]),
-                if key == "svg-colors" {
-                    "reset-svg-colors"
-                } else {
-                    "reset-layered-image-layers"
-                },
+                commit,
             ),
         ]
     }
+
     pub(crate) fn ensure_image_layer_control(
         &self,
         target: &InspectorTarget,

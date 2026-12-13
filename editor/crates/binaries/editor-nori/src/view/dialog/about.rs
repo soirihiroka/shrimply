@@ -179,7 +179,10 @@ fn draw_page(dialog: &mut Dialog, page: About, ui: &mut Ui<'_>, panel: Rect) {
             for (&i, range) in group.layout(rows, |_| row_height) {
                 height = range.end;
                 let offset = y - origin;
-                dialog.push_focus(Action::Choice(i), Some(offset + range.start..offset + range.end));
+                dialog.push_focus(
+                    Action::Choice(i),
+                    Some(offset + range.start..offset + range.end),
+                );
             }
             group.show(
                 ui,

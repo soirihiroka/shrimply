@@ -41,23 +41,25 @@ pub fn is_google_font_resource(path: &str) -> bool {
 }
 
 #[cfg(any(feature = "native-text", target_arch = "wasm32"))]
+const GENERIC_FONTS: &[&str] = &[
+    "serif",
+    "sans-serif",
+    "monospace",
+    "system-ui",
+    "cursive",
+    "fantasy",
+    "math",
+    "emoji",
+    "fangsong",
+    "ui-serif",
+    "ui-sans-serif",
+    "ui-monospace",
+    "ui-rounded",
+];
+
+#[cfg(any(feature = "native-text", target_arch = "wasm32"))]
 pub(crate) fn generic_font(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "serif"
-            | "sans-serif"
-            | "monospace"
-            | "system-ui"
-            | "cursive"
-            | "fantasy"
-            | "math"
-            | "emoji"
-            | "fangsong"
-            | "ui-serif"
-            | "ui-sans-serif"
-            | "ui-monospace"
-            | "ui-rounded"
-    )
+    GENERIC_FONTS.iter().any(|f| f.eq_ignore_ascii_case(name))
 }
 
 pub const SOURCE_EXTENSION: &str = "ebi";
@@ -162,6 +164,10 @@ pub type VideoSource = shrimply_asset::AssetSnapshot;
 #[cfg(target_arch = "wasm32")]
 pub type VideoSource = ika::video::Source;
 
+fn unwrap_snapshot(snapshot: Result<SourceSnapshot, String>) -> Result<Vec<u8>, String> {
+    snapshot.map(|(bytes, _)| Arc::unwrap_or_clone(bytes))
+}
+
 /// Hosts supply bytes; Ebi itself has no network or ambient filesystem access.
 pub trait Sources {
     fn read(&self, path: &str) -> Result<Vec<u8>, String>;
@@ -209,23 +215,18 @@ impl Sources for TextSources {
     }
 
     fn read(&self, path: &str) -> Result<Vec<u8>, String> {
+        unwrap_snapshot(self.read_snapshot(path))
+    }
+
+    fn read_snapshot(&self, path: &str) -> Result<(Arc<Vec<u8>>, String), String> {
         if let Some(text) = self.0.get(path) {
-            return Ok(text.as_bytes().to_vec());
+            return Ok(snapshot_bytes(text.as_bytes().to_vec()));
         }
         #[cfg(not(target_arch = "wasm32"))]
         if is_google_font_resource(path) {
-            return load_remote(path, MAX_REMOTE_BYTES, None, remote::load)
-                .map(|(bytes, _)| Arc::unwrap_or_clone(bytes));
-        }
-        Err(format!("project text resource {path:?} does not exist"))
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn read_snapshot(&self, path: &str) -> Result<(Arc<Vec<u8>>, String), String> {
-        if is_google_font_resource(path) {
             return load_remote(path, MAX_REMOTE_BYTES, None, remote::load);
         }
-        Ok(snapshot_bytes(self.read(path)?))
+        Err(format!("project text resource {path:?} does not exist"))
     }
 }
 
@@ -242,24 +243,23 @@ impl Sources for shrimply_asset::ProjectSources {
     }
 
     fn read(&self, path: &str) -> Result<Vec<u8>, String> {
-        if let Some(text) = self.text.get(path) {
-            return Ok(text.as_bytes().to_vec());
-        }
-        if let Some(asset) = self.assets.get(path) {
-            return asset.snapshot()?.read_bounded(MAX_REMOTE_BYTES);
-        }
-        if is_remote(path) {
-            return load_remote(path, MAX_REMOTE_BYTES, self.http.as_ref(), remote::load)
-                .map(|(bytes, _)| Arc::unwrap_or_clone(bytes));
-        }
-        Err(format!("project resource {path:?} does not exist"))
+        unwrap_snapshot(self.read_snapshot(path))
     }
 
     fn read_snapshot(&self, path: &str) -> Result<(Arc<Vec<u8>>, String), String> {
-        if is_remote(path) && !self.text.contains_key(path) && !self.assets.contains_key(path) {
+        if let Some(text) = self.text.get(path) {
+            return Ok(snapshot_bytes(text.as_bytes().to_vec()));
+        }
+        if let Some(asset) = self.assets.get(path) {
+            return asset
+                .snapshot()?
+                .read_bounded(MAX_REMOTE_BYTES)
+                .map(snapshot_bytes);
+        }
+        if is_remote(path) {
             return load_remote(path, MAX_REMOTE_BYTES, self.http.as_ref(), remote::load);
         }
-        Ok(snapshot_bytes(self.read(path)?))
+        Err(format!("project resource {path:?} does not exist"))
     }
 }
 
@@ -401,7 +401,7 @@ impl Sources for FileSources {
 
     fn read(&self, path: &str) -> Result<Vec<u8>, String> {
         match self.pinned(path) {
-            Some(snapshot) => snapshot.map(|(bytes, _)| Arc::unwrap_or_clone(bytes)),
+            Some(snapshot) => unwrap_snapshot(snapshot),
             None => self.read_local(path),
         }
     }
@@ -457,46 +457,39 @@ pub(crate) fn resolve_module(module: &str, path: &str) -> Result<String, String>
 pub(crate) struct Snapshot<'a> {
     pub provider: &'a dyn Sources,
     pub reads: BTreeMap<String, Result<Arc<Vec<u8>>, String>>,
-    pub hashes: std::cell::RefCell<BTreeMap<String, String>>,
+    pub hashes: BTreeMap<String, String>,
 }
-impl Snapshot<'_> {
-    pub fn read(&mut self, path: &str) -> Result<Arc<Vec<u8>>, String> {
-        if !self.reads.contains_key(path) {
-            let read = resource_snapshot(self.provider, path).map(|(bytes, fingerprint)| {
-                self.hashes.borrow_mut().insert(path.into(), fingerprint);
-                bytes
-            });
-            self.reads.insert(path.into(), read);
+impl<'a> Snapshot<'a> {
+    pub fn empty(provider: &'a dyn Sources) -> Self {
+        Self {
+            provider,
+            reads: BTreeMap::new(),
+            hashes: BTreeMap::new(),
         }
-        self.reads[path].clone()
     }
-
-    pub fn track_video(&mut self, path: String, revision: &Result<String, String>) {
-        let (result, revision) = match revision {
-            Ok(revision) => (Ok(Arc::default()), revision.clone()),
+    fn record(&mut self, path: String, read: Result<(Arc<Vec<u8>>, String), String>) {
+        let (result, hash) = match read {
+            Ok((bytes, hash)) => (Ok(bytes), hash),
             Err(error) => (Err(error.clone()), format!("error:{error}")),
         };
         self.reads.insert(path.clone(), result);
-        self.hashes.borrow_mut().insert(path, revision);
+        self.hashes.insert(path, hash);
+    }
+    pub fn read(&mut self, path: &str) -> Result<Arc<Vec<u8>>, String> {
+        if !self.reads.contains_key(path) {
+            let entry = resource_snapshot(self.provider, path);
+            self.record(path.into(), entry);
+        }
+        self.reads[path].clone()
+    }
+    pub fn track_video(&mut self, path: String, revision: &Result<String, String>) {
+        self.record(path, revision.clone().map(|rev| (Arc::default(), rev)));
     }
     pub fn fingerprints(&self) -> BTreeMap<String, String> {
-        self.reads
-            .keys()
-            .map(|path| (path.clone(), self.fingerprint(path)))
-            .collect()
+        self.hashes.clone()
     }
     pub fn fingerprint(&self, path: &str) -> String {
-        if let Some(hash) = self.hashes.borrow().get(path) {
-            return hash.clone();
-        }
-        let hash = match &self.reads[path] {
-            Ok(bytes) => digest(bytes),
-            Err(error) => format!("error:{error}"),
-        };
-        self.hashes
-            .borrow_mut()
-            .insert(path.to_owned(), hash.clone());
-        hash
+        self.hashes[path].clone()
     }
 }
 
@@ -504,17 +497,14 @@ pub(crate) fn resource_snapshot(
     provider: &dyn Sources,
     path: &str,
 ) -> Result<(Arc<Vec<u8>>, String), String> {
-    #[cfg(not(target_arch = "wasm32"))]
     if let Some(path) = path.strip_prefix(VIDEO_DEPENDENCY) {
-        return provider
-            .open_video(path)
-            .map(|asset| (Arc::default(), asset.cache_key()));
-    }
-    #[cfg(target_arch = "wasm32")]
-    if let Some(path) = path.strip_prefix(VIDEO_DEPENDENCY) {
-        return provider
-            .open_video(path)
-            .map(|source| (Arc::default(), source.revision().to_owned()));
+        return provider.open_video(path).map(|video| {
+            #[cfg(not(target_arch = "wasm32"))]
+            let key = video.cache_key();
+            #[cfg(target_arch = "wasm32")]
+            let key = video.revision().to_owned();
+            (Arc::default(), key)
+        });
     }
     provider.read_snapshot(path)
 }

@@ -15,7 +15,7 @@ impl VoiceModels {
         let state = self.catalog.request(
             server_url,
             crate::audio_modifiers::cached_voice_change_model_catalog(server_url).map(Ok),
-            crate::voice_change_model_catalog,
+            crate::audio_modifiers::voice_change_model_catalog,
         );
         let mut models = match state {
             Some(Ok(models)) => models,

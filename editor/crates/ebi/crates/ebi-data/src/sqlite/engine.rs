@@ -120,39 +120,35 @@ fn row_values(
     match (ty, item) {
         (Type::Record(_), Value::Record(fields)) => columns
             .iter()
-            .map(|(column, _, _)| {
-                input(fields.get(column).ok_or_else(|| {
-                    format!("SQL input '{name}' row {index}: missing column '{column}'")
-                })?)
+            .map(|(col, _, _)| {
+                let val = fields.get(col).ok_or_else(|| {
+                    format!("SQL input '{name}' row {index}: missing column '{col}'")
+                })?;
+                input(val)
             })
             .collect(),
         (Type::Dict, Value::Dict(fields)) => columns
             .iter()
-            .map(|(column, _, _)| {
+            .map(|(col, _, _)| {
                 fields
-                    .get(column)
-                    .map_or(Ok(Sql::Null), |value| json_input(value))
-                    .map_err(|error| {
-                        format!("SQL input '{name}' row {index}, column '{column}': {error}")
-                    })
+                    .get(col)
+                    .map_or(Ok(Sql::Null), |v| json_input(v))
+                    .map_err(|e| format!("SQL input '{name}' row {index}, column '{col}': {e}"))
             })
             .collect(),
         (Type::Record(_) | Type::Dict, _) => Err(format!(
             "SQL input '{name}' row {index}: expected {ty}, found {}",
             item.ty()
         )),
-        _ => Ok(vec![input(item).map_err(|error| {
-            format!("SQL input '{name}' item {index}: {error}")
-        })?]),
+        _ => {
+            Ok(vec![input(item).map_err(|e| {
+                format!("SQL input '{name}' item {index}: {e}")
+            })?])
+        }
     }
 }
 
 fn output(value: &Sql, ty: &Type, limits: Limits) -> Result<Value, String> {
-    if let Type::RefinedNumeric(domain) = ty {
-        let value = output(value, &Type::Numeric(domain.unit), limits)?;
-        ebi_core::validate_value(ty, &value)?;
-        return Ok(value);
-    }
     if let Type::Option(inner) = ty {
         return if matches!(value, Sql::Null) {
             Ok(Value::None)
@@ -164,19 +160,20 @@ fn output(value: &Sql, ty: &Type, limits: Limits) -> Result<Value, String> {
         (_, Sql::Null) => Err(format!(
             "SQL returned NULL for {ty}; use Option<{ty}> for nullable columns"
         )),
-        (Type::Bool, Sql::Numeric(Numeric::Integer(v))) if matches!(v, 0 | 1) => {
-            Ok(Value::Bool(*v == 1))
-        }
+        (Type::Bool, Sql::Numeric(Numeric::Integer(v @ (0 | 1)))) => Ok(Value::Bool(*v == 1)),
         (ty, Sql::Text(v)) if Type::String.accepts(ty) => {
             let value = Value::String(v.as_str().into());
             ebi_core::validate_value(ty, &value)?;
             Ok(value)
         }
-        (Type::Numeric(unit), Sql::Numeric(Numeric::Integer(v))) => {
-            Ok(Value::num(Fraction::from(*v), *unit))
-        }
-        (Type::Numeric(unit), Sql::Numeric(Numeric::Float(v))) => {
-            Ok(Value::num(math::from_f64(f64::from(*v))?, *unit))
+        (ty, Sql::Numeric(n)) if let Some(unit) = ty.numeric_unit() => {
+            let frac = match n {
+                Numeric::Integer(v) => Fraction::from(*v),
+                Numeric::Float(v) => math::from_f64(f64::from(*v))?,
+            };
+            let value = Value::num(frac, unit);
+            ebi_core::validate_value(ty, &value)?;
+            Ok(value)
         }
         (Type::Fraction, Sql::Text(v)) => {
             validate(&serde_json::Value::String(v.as_str().into()), ty, limits)
@@ -529,11 +526,8 @@ impl Database {
                     columns.len() + 1,
                     "SQL result value budget exceeded",
                 )?;
-                let mut fields = BTreeMap::new();
-                let mut unstructured = ebi_core::Dict::new();
                 for (i, name) in columns.iter().enumerate() {
-                    let value = row.get_value(i);
-                    let length = match value {
+                    let length = match row.get_value(i) {
                         Sql::Text(v) => v.as_str().len(),
                         Sql::Blob(v) => v.len(),
                         _ => std::mem::size_of::<f64>(),
@@ -543,31 +537,34 @@ impl Database {
                         length.saturating_add(name.len()),
                         "SQL result byte budget exceeded",
                     )?;
-                    if *row_type.as_ref() == Type::Dict {
-                        unstructured.insert(name.clone(), dynamic(value)?.into());
-                    } else {
-                        let ty = match row_type.as_ref() {
-                            Type::Record(types) => &types[name],
-                            ty => ty,
-                        };
-                        fields.insert(
-                            name.clone(),
-                            output(value, ty, limits).map_err(|error| {
-                                format!("SQL row {}, column '{name}': {error}", rows.len())
-                            })?,
-                        );
-                    }
                 }
-                rows.push(if *row_type.as_ref() == Type::Dict {
-                    Value::Dict(unstructured)
-                } else if matches!(row_type.as_ref(), Type::Record(_)) {
-                    Value::record(fields)
-                } else {
-                    fields
-                        .pop_first()
-                        .expect("validated scalar SQL result column")
-                        .1
-                });
+                let row_index = rows.len();
+                let item = match row_type.as_ref() {
+                    Type::Dict => Value::Dict(
+                        columns
+                            .iter()
+                            .enumerate()
+                            .map(|(i, name)| Ok((name.clone(), Arc::new(dynamic(row.get_value(i))?))))
+                            .collect::<Result<_, String>>()?,
+                    ),
+                    Type::Record(types) => Value::record(
+                        columns
+                            .iter()
+                            .enumerate()
+                            .map(|(i, name)| {
+                                output(row.get_value(i), &types[name], limits)
+                                    .map(|v| (name.clone(), v))
+                                    .map_err(|e| {
+                                        format!("SQL row {row_index}, column '{name}': {e}")
+                                    })
+                            })
+                            .collect::<Result<Vec<_>, String>>()?,
+                    ),
+                    ty => output(row.get_value(0), ty, limits).map_err(|e| {
+                        format!("SQL row {row_index}, column '{}': {e}", columns[0])
+                    })?,
+                };
+                rows.push(item);
             }
             if let Type::List(_, length) = result
                 && !length.allows(rows.len())
@@ -605,14 +602,10 @@ pub fn query(
 #[derive(Default)]
 pub struct Databases {
     entries: ebi_core::cache::Cache<String, std::sync::Mutex<Database>>,
-    capacity: (usize, usize),
 }
 impl Databases {
     pub fn configure(&mut self, bytes: usize, entries: usize) {
-        if self.capacity != (bytes, entries) {
-            self.entries = ebi_core::cache::Cache::new(bytes, entries);
-            self.capacity = (bytes, entries);
-        }
+        self.entries.configure(bytes, entries);
     }
     pub fn clear(&mut self) {
         self.entries.clear();

@@ -1,3 +1,4 @@
+use crate::js_err;
 use ebi_core::{cache::Cache, digest};
 use ebi_data::font::WebFont;
 use ebi_runtime::ebi_lang::{
@@ -43,7 +44,6 @@ pub(super) struct WebSources {
     pub local: MemorySources,
     downloaded: RefCell<Cache<String, Result<ResourceSnapshot, String>>>,
     missing: RefCell<BTreeSet<String>>,
-    local_video: BTreeMap<String, web_sys::Blob>,
     video: RefCell<Cache<String, ika::video::Source>>,
     missing_video: RefCell<BTreeSet<String>>,
 }
@@ -57,7 +57,6 @@ impl Default for WebSources {
                 RESOURCE_CACHE_ENTRIES,
             )),
             missing: RefCell::new(BTreeSet::new()),
-            local_video: BTreeMap::new(),
             video: RefCell::new(Cache::new(16 * 1024, RESOURCE_CACHE_ENTRIES)),
             missing_video: RefCell::new(BTreeSet::new()),
         }
@@ -73,19 +72,10 @@ impl WebSources {
         std::mem::take(self.missing_video.get_mut())
     }
 
-    pub fn set_video(&mut self, path: String, source: web_sys::Blob) {
-        self.video.get_mut().remove(&path);
-        self.local_video.insert(path, source);
-    }
-
     pub async fn probe_video(&mut self, path: String) -> Result<(), JsError> {
-        let input = self.local_video.get(&path).map_or_else(
-            || JsValue::from_str(&path),
-            |source| JsValue::from(source.clone()),
-        );
-        let source = ika::video::Source::probe(input)
+        let source = ika::video::Source::probe(JsValue::from_str(&path))
             .await
-            .map_err(|error| JsError::new(&format!("video '{path}': {error}")))?;
+            .map_err(|e| JsError::new(&format!("video '{path}': {e}")))?;
         let retained = path.len() + std::mem::size_of::<ika::video::Source>();
         self.video
             .get_mut()
@@ -94,20 +84,18 @@ impl WebSources {
     }
 
     pub async fn fetch(&mut self, path: String, budget: usize) -> Result<usize, JsError> {
-        let window = web_sys::window()
-            .ok_or_else(|| JsError::new("Ebi resource downloads require a browser window"))?;
+        let window = browser_window()?;
         let overhead = path.len() + std::mem::size_of::<ResourceSnapshot>();
         let remaining = budget
             .checked_sub(overhead)
             .ok_or_else(|| JsError::new("Ebi resources exceed the browser download budget"))?;
-        let reply = JsFuture::from(request(&window, &path)?)
+        let reply: Response = JsFuture::from(request(&window, &path)?)
             .await
-            .map_err(|error| js_error(&format!("could not fetch '{path}'"), error))?;
-        let reply = reply
-            .dyn_into::<Response>()
-            .map_err(|error| js_error("invalid Ebi resource response", error))?;
+            .map_err(|e| js_error(&format!("could not fetch '{path}'"), e))?
+            .dyn_into()
+            .map_err(|e| js_error("invalid Ebi resource response", e))?;
         if reply.status() == 404 && is_google_font_resource(&path) {
-            if catalog(&path) && !reply.url().is_empty() {
+            if is_catalog(&path) && !reply.url().is_empty() {
                 let _ = save_font(&path, 404, &[]).await;
             }
             self.downloaded.get_mut().insert(
@@ -117,7 +105,7 @@ impl WebSources {
             );
             return Ok(overhead);
         }
-        let bytes = response(&path, reply, remaining).await?;
+        let bytes = read_response(&path, reply, remaining).await?;
         let size = bytes.len() + overhead;
         let fingerprint = digest(&bytes);
         self.downloaded
@@ -132,7 +120,7 @@ impl Sources for WebSources {
         if let Some(source) = self.video.borrow_mut().get(&path.to_owned()) {
             return Ok(source.as_ref().clone());
         }
-        if is_remote(path) || self.local_video.contains_key(path) {
+        if is_remote(path) {
             self.missing_video.borrow_mut().insert(path.into());
         }
         Err(format!("seekable video '{path}' has not been loaded"))
@@ -164,7 +152,7 @@ pub(super) async fn load_defaults() -> Result<(), JsError> {
         .collect();
     JsFuture::from(Promise::all(&fonts))
         .await
-        .map_err(|error| js_error("Could not load the Ebi fonts", error))?;
+        .map_err(|e| js_error("Could not load the Ebi fonts", e))?;
     Ok(())
 }
 
@@ -198,68 +186,49 @@ pub(super) fn font(face: WebFont) -> Promise {
 
 async fn load_font(face: WebFont) -> Result<(), JsError> {
     ebi_data::font::configure_web_fonts();
-    let window = web_sys::window()
-        .ok_or_else(|| JsError::new("Ebi resource downloads require a browser window"))?;
+    let window = browser_window()?;
     let urls = match face {
         WebFont::Sans => &URBANIST_FACES,
         WebFont::Monospace => &MONOSPACE_FACES,
         WebFont::Fallback => &FALLBACK_FACES,
     };
-    let mut budget = ebi_data::Limits::default().max_bytes;
-    let faces = read_faces(urls, request_faces(&window, urls)?, &mut budget).await?;
-    ebi_data::font::register_font_faces(&faces).map_err(|error| JsError::new(&error))?;
-    if face == WebFont::Monospace {
-        register_editor_font(&window, &faces[0]).await?;
-    }
-    Ok(())
-}
-
-async fn register_editor_font(window: &Window, bytes: &[u8]) -> Result<(), JsError> {
-    let editor = FontFace::new_with_u8_array(WebFont::Monospace.family(), bytes)
-        .map_err(|error| js_error("could not create the editor font", error))?;
-    JsFuture::from(
-        editor
-            .loaded()
-            .map_err(|error| js_error("could not load the editor font", error))?,
-    )
-    .await
-    .map_err(|error| js_error("could not load the editor font", error))?;
-    let document = window
-        .document()
-        .ok_or_else(|| JsError::new("Ebi needs a browser document"))?;
-    document
-        .fonts()
-        .add(&editor)
-        .map_err(|error| js_error("could not register the editor font", error))?;
-    Ok(())
-}
-
-fn request_faces(window: &Window, urls: &[&str]) -> Result<JsFuture, JsError> {
     let requests = urls
         .iter()
-        .map(|url| request(window, url))
+        .map(|url| request(&window, url))
         .collect::<Result<Array, _>>()?;
-    Ok(JsFuture::from(Promise::all(&requests)))
-}
-
-async fn read_faces(
-    urls: &[&str],
-    replies: JsFuture,
-    budget: &mut usize,
-) -> Result<Vec<Arc<Vec<u8>>>, JsError> {
-    let replies = replies
+    let replies = JsFuture::from(Promise::all(&requests))
         .await
-        .map_err(|error| js_error("could not fetch the default Google Fonts", error))?;
+        .map_err(|e| js_error("could not fetch the default Google Fonts", e))?;
+    let mut budget = ebi_data::Limits::default().max_bytes;
     let mut faces = Vec::with_capacity(urls.len());
     for (url, reply) in urls.iter().zip(Array::from(&replies).iter()) {
-        let reply = reply
-            .dyn_into::<Response>()
-            .map_err(|error| js_error("invalid Ebi font response", error))?;
-        let bytes = response(url, reply, *budget).await?;
-        *budget -= bytes.len();
+        let reply: Response = reply
+            .dyn_into()
+            .map_err(|e| js_error("invalid Ebi font response", e))?;
+        let bytes = read_response(url, reply, budget).await?;
+        budget -= bytes.len();
         faces.push(Arc::new(bytes));
     }
-    Ok(faces)
+    ebi_data::font::register_font_faces(&faces).map_err(js_err)?;
+    if face == WebFont::Monospace {
+        let err = |e| js_error("could not register the editor font", e);
+        let editor =
+            FontFace::new_with_u8_array(WebFont::Monospace.family(), &faces[0]).map_err(err)?;
+        JsFuture::from(editor.loaded().map_err(err)?)
+            .await
+            .map_err(err)?;
+        window
+            .document()
+            .ok_or_else(|| JsError::new("Ebi needs a browser document"))?
+            .fonts()
+            .add(&editor)
+            .map_err(err)?;
+    }
+    Ok(())
+}
+
+fn browser_window() -> Result<Window, JsError> {
+    web_sys::window().ok_or_else(|| JsError::new("Ebi resource downloads require a browser window"))
 }
 
 fn request(window: &Window, url: &str) -> Result<Promise, JsError> {
@@ -271,7 +240,7 @@ fn request(window: &Window, url: &str) -> Result<Promise, JsError> {
         options.set_cache(RequestCache::NoStore);
     }
     let request = Request::new_with_str_and_init(url, &options)
-        .map_err(|error| js_error("could not request an Ebi resource", error))?;
+        .map_err(|e| js_error("could not request an Ebi resource", e))?;
     if !google_font {
         return Ok(window.fetch_with_request(&request));
     }
@@ -281,7 +250,7 @@ fn request(window: &Window, url: &str) -> Result<Promise, JsError> {
             Some(cache) => JsFuture::from(cache.match_with_request(&request))
                 .await
                 .ok()
-                .and_then(|response| response.dyn_into::<Response>().ok()),
+                .and_then(|r| r.dyn_into::<Response>().ok()),
             None => None,
         };
         if let Some(response) = &cached
@@ -291,26 +260,25 @@ fn request(window: &Window, url: &str) -> Result<Promise, JsError> {
                     .get("X-Ebi-Retry-After")
                     .ok()
                     .flatten()
-                    .and_then(|value| value.parse::<f64>().ok())
+                    .and_then(|v| v.parse::<f64>().ok())
                     .is_some_and(|expiry| expiry > Date::now()))
         {
             return Ok(Clone::clone(response).into());
         }
         JsFuture::from(window.fetch_with_request(&request))
             .await
-            .or_else(|error| cached.map(Into::into).ok_or(error))
+            .or_else(|e| cached.map(Into::into).ok_or(e))
     }))
 }
 
-fn catalog(url: &str) -> bool {
+fn is_catalog(url: &str) -> bool {
     url.split(['?', '#'])
         .next()
-        .is_some_and(|path| path.ends_with("/METADATA.pb"))
+        .is_some_and(|p| p.ends_with("/METADATA.pb"))
 }
 
 async fn font_cache(window: &Window) -> Option<web_sys::Cache> {
-    let storage: JsValue = window.caches().ok()?.into();
-    let storage: web_sys::CacheStorage = storage.dyn_into().ok()?;
+    let storage: web_sys::CacheStorage = JsValue::from(window.caches().ok()?).dyn_into().ok()?;
     JsFuture::from(storage.open(FONT_CACHE))
         .await
         .ok()?
@@ -319,12 +287,12 @@ async fn font_cache(window: &Window) -> Option<web_sys::Cache> {
 }
 
 async fn save_font(url: &str, status: u16, bytes: &[u8]) -> Option<()> {
-    let window = web_sys::window()?;
-    let cache = font_cache(&window).await?;
-    let payload = Uint8Array::from(bytes);
+    let cache = font_cache(&web_sys::window()?).await?;
     let options = ResponseInit::new();
     options.set_status(status);
-    let entry = Response::new_with_opt_js_u8_array_and_init(Some(&payload), &options).ok()?;
+    let entry =
+        Response::new_with_opt_js_u8_array_and_init(Some(&Uint8Array::from(bytes)), &options)
+            .ok()?;
     let headers = entry.headers();
     headers.set("X-Ebi-Font-Url", url).ok()?;
     headers
@@ -339,7 +307,10 @@ async fn save_font(url: &str, status: u16, bytes: &[u8]) -> Option<()> {
             .ok()?;
     }
     JsFuture::from(cache.put_with_str(url, &entry)).await.ok()?;
+    evict_cache(&cache).await
+}
 
+async fn evict_cache(cache: &web_sys::Cache) -> Option<()> {
     let entries: Array = JsFuture::from(cache.match_all())
         .await
         .ok()?
@@ -347,14 +318,13 @@ async fn save_font(url: &str, status: u16, bytes: &[u8]) -> Option<()> {
         .ok()?;
     let mut remaining = ebi_data::Limits::default().max_bytes;
     for (index, cached) in entries.iter().rev().enumerate() {
-        let cached: Response = cached.dyn_into().ok()?;
-        let headers = cached.headers();
+        let headers = cached.dyn_into::<Response>().ok()?.headers();
         let length = headers
             .get("Content-Length")
             .ok()
             .flatten()
-            .and_then(|length| length.parse().ok());
-        if let Some(left) = length.and_then(|length| remaining.checked_sub(length))
+            .and_then(|l| l.parse().ok());
+        if let Some(left) = length.and_then(|l| remaining.checked_sub(l))
             && index < RESOURCE_CACHE_ENTRIES
         {
             remaining = left;
@@ -365,7 +335,7 @@ async fn save_font(url: &str, status: u16, bytes: &[u8]) -> Option<()> {
     Some(())
 }
 
-async fn response(url: &str, response: Response, budget: usize) -> Result<Vec<u8>, JsError> {
+async fn read_response(url: &str, response: Response, budget: usize) -> Result<Vec<u8>, JsError> {
     let context = format!("could not load resource '{url}'");
     if !response.ok() {
         return Err(JsError::new(&format!(
@@ -376,24 +346,19 @@ async fn response(url: &str, response: Response, budget: usize) -> Result<Vec<u8
     let Some(body) = response.body() else {
         return Ok(Vec::new());
     };
-    let reader = body
-        .get_reader()
-        .dyn_into::<ReadableStreamDefaultReader>()
-        .map_err(|error| js_error(&context, error))?;
+    let err = |e| js_error(&context, e);
+    let reader: ReadableStreamDefaultReader = body.get_reader().dyn_into().map_err(err)?;
     let mut bytes = Vec::new();
     loop {
-        let chunk = JsFuture::from(reader.read())
-            .await
-            .map_err(|error| js_error(&context, error))?;
+        let chunk = JsFuture::from(reader.read()).await.map_err(err)?;
         if Reflect::get(&chunk, &JsValue::from_str("done"))
-            .map_err(|error| js_error(&context, error))?
+            .map_err(err)?
             .as_bool()
             == Some(true)
         {
             break;
         }
-        let value = Reflect::get(&chunk, &JsValue::from_str("value"))
-            .map_err(|error| js_error(&context, error))?;
+        let value = Reflect::get(&chunk, &JsValue::from_str("value")).map_err(err)?;
         let chunk = Uint8Array::new(&value);
         let len = chunk.length() as usize;
         if len > budget.saturating_sub(bytes.len()) {
@@ -407,9 +372,8 @@ async fn response(url: &str, response: Response, budget: usize) -> Result<Vec<u8
         chunk.copy_to(&mut bytes[start..]);
     }
     if response.status() == 200 && !response.url().is_empty() && is_google_font_resource(url) {
-        let valid = if catalog(url) {
-            std::str::from_utf8(&bytes)
-                .is_ok_and(|text| text.lines().any(|line| line.starts_with("name: ")))
+        let valid = if is_catalog(url) {
+            std::str::from_utf8(&bytes).is_ok_and(|t| t.lines().any(|l| l.starts_with("name: ")))
         } else {
             ebi_data::font::validate(&bytes).is_ok()
         };

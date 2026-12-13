@@ -15,23 +15,10 @@ pub(super) fn attribute_len(text: &str) -> usize {
         .count()
 }
 
-fn call(name: &str, args: Vec<(Option<String>, Expr)>, span: Span) -> Expr {
-    Expr::new(
-        ExprKind::Call {
-            callee: Box::new(Expr::name(
-                name,
-                Span {
-                    end: span.start,
-                    ..span
-                },
-            )),
-            types: vec![],
-            args: args.into(),
-            markup: None,
-        },
-        span,
-    )
+fn has_arg(args: &[(Option<String>, Expr)], name: &str) -> bool {
+    args.iter().any(|(arg, _)| arg.as_deref() == Some(name))
 }
+
 struct MarkupCall {
     callee: Expr,
     types: Vec<TypeExpr>,
@@ -54,22 +41,18 @@ impl MarkupCall {
 
 /// Remove the enclosing markup indentation, preserving the code's relative indentation and EOLs.
 fn dedent_literal(text: &str) -> String {
-    let mut lines = Vec::new();
     let mut remaining = text;
-    while !remaining.is_empty() {
-        let end = remaining
-            .find(['\r', '\n'])
-            .map_or(remaining.len(), |offset| {
-                offset
-                    + if remaining[offset..].starts_with("\r\n") {
-                        2
-                    } else {
-                        1
-                    }
-            });
-        lines.push(&remaining[..end]);
-        remaining = &remaining[end..];
-    }
+    let lines: Vec<&str> = std::iter::from_fn(|| {
+        (!remaining.is_empty()).then(|| {
+            let end = remaining
+                .find(['\r', '\n'])
+                .map_or(remaining.len(), |i| i + Parser::eol_len(&remaining[i..]));
+            let (line, rest) = remaining.split_at(end);
+            remaining = rest;
+            line
+        })
+    })
+    .collect();
     let Some(first) = lines.iter().position(|line| !line.trim().is_empty()) else {
         return String::new();
     };
@@ -82,19 +65,13 @@ fn dedent_literal(text: &str) -> String {
         .iter()
         .filter(|line| !line.trim().is_empty())
         .map(|line| {
-            &line[..line
+            let len = line
                 .bytes()
-                .take_while(|byte| matches!(byte, b' ' | b'\t'))
-                .count()]
-        })
-        .reduce(|prefix, indent| {
-            let length = prefix
-                .bytes()
-                .zip(indent.bytes())
-                .take_while(|(a, b)| a == b)
+                .take_while(|b| matches!(b, b' ' | b'\t'))
                 .count();
-            &prefix[..length]
+            &line[..len]
         })
+        .reduce(|a, b| &a[..a.bytes().zip(b.bytes()).take_while(|(x, y)| x == y).count()])
         .unwrap_or("");
     lines
         .iter()
@@ -146,21 +123,20 @@ impl Parser<'_> {
         &mut self,
         options: Option<FormatOptions>,
     ) -> Result<(Expr, Option<Doc>), Diagnostic> {
-        self.depth += 1;
-        if self.depth > 96 {
-            return Err(self.error(
-                "native markup nesting exceeds 96 elements; split the component into functions",
-            ));
-        }
-        if let Some(openings) = &self.meta.markup {
-            self.markup_stack.push(openings.len());
-        }
-        let result = self.markup_element(options);
-        if self.meta.markup.is_some() {
-            self.markup_stack.pop();
-        }
-        self.depth -= 1;
-        result
+        self.with_depth(
+            96,
+            "native markup nesting exceeds 96 elements; split the component into functions",
+            |p| {
+                if let Some(openings) = &p.meta.markup {
+                    p.markup_stack.push(openings.len());
+                }
+                let result = p.markup_element(options);
+                if p.meta.markup.is_some() {
+                    p.markup_stack.pop();
+                }
+                result
+            },
+        )
     }
     fn markup_embedded(
         &mut self,
@@ -201,14 +177,27 @@ impl Parser<'_> {
         Ok((result?, doc))
     }
 
+    fn finish_markup(
+        &self,
+        call: MarkupCall,
+        args: Vec<(Option<String>, Expr)>,
+        span: Span,
+        layout: Option<Tag<'_>>,
+        opener_end: usize,
+        body: Option<(std::ops::Range<usize>, Body)>,
+    ) -> Result<(Expr, Option<Doc>), Diagnostic> {
+        let end = self.offset;
+        let doc = layout.map(|tag| tag.finish(opener_end, body, end));
+        Ok((call.finish(args, self.span_to(span, end)), doc))
+    }
+
     fn markup_element(
         &mut self,
         options: Option<FormatOptions>,
     ) -> Result<(Expr, Option<Doc>), Diagnostic> {
-        let mut span = self.span();
+        let span = self.span();
         self.charge();
-        self.highlight(self.offset, self.offset + 1, "punctuation");
-        self.advance(1);
+        self.consume_punct(1);
         let mut tag_span = self.span();
         tag_span.end = tag_span.start;
         let parent = self.markup_stack.iter().rev().nth(1).copied();
@@ -250,7 +239,7 @@ impl Parser<'_> {
             types,
             bare: Vec::new(),
         };
-        let constructor = tag.as_str();
+        let builtin = crate::prelude::builtin(tag.as_str());
         let mut layout = options.map(|_| Tag::new(self.text, &tag, head, head_end));
         self.with_opening(opening, |o| {
             o.name = tag.clone();
@@ -262,22 +251,18 @@ impl Parser<'_> {
             self.trivia();
             self.skip_lines();
             if self.rest().starts_with("/>") {
-                self.highlight(self.offset, self.offset + 2, "punctuation");
-                self.advance(2);
+                self.consume_punct(2);
                 let offset = self.offset;
-                span.end = offset;
                 self.with_opening(opening, |o| {
                     o.span.end = offset - 2;
                     o.opening_end = Some(offset);
                     o.element_span.end = offset;
                     o.self_closing = true;
                 });
-                let doc = layout.map(|tag| tag.finish(offset - 2, None, offset));
-                return Ok((markup_call.finish(args, span), doc));
+                return self.finish_markup(markup_call, args, span, layout, offset - 2, None);
             }
             if self.rest().starts_with('>') {
-                self.highlight(self.offset, self.offset + 1, "punctuation");
-                self.advance(1);
+                self.consume_punct(1);
                 let offset = self.offset;
                 self.with_opening(opening, |o| {
                     o.span.end = offset - 1;
@@ -302,7 +287,6 @@ impl Parser<'_> {
             attribute_span.end = self.offset;
             self.trivia();
             let assigned = self.rest().starts_with('=');
-            let builtin = crate::prelude::builtin(constructor);
             let boolean = builtin.is_some_and(|builtin| {
                 builtin.parameters.iter().any(|parameter| {
                     parameter.name == attribute && parameter.ty == ebi_core::Type::Bool
@@ -328,10 +312,7 @@ impl Parser<'_> {
                 });
                 continue;
             }
-            if args
-                .iter()
-                .any(|(name, _)| name.as_deref() == Some(attribute.as_str()))
-            {
+            if has_arg(&args, &attribute) {
                 return Err(self.error(format!("duplicate '{attribute}' attribute on <{tag}>")));
             }
             self.expect("=")?;
@@ -371,7 +352,7 @@ impl Parser<'_> {
             args.push((Some(attribute), value));
         };
         if let Some(crate::prelude::MarkupContent::Literal { parameter, dedent }) =
-            crate::prelude::builtin(constructor).map(|builtin| builtin.content)
+            builtin.map(|builtin| builtin.content)
         {
             let mut body_span = self.span();
             let closing = format!("</{tag}>");
@@ -406,16 +387,12 @@ impl Parser<'_> {
             self.highlight(self.offset, self.offset + count, "string");
             self.advance(count);
             body_span.end = self.offset;
-            if !body.trim().is_empty()
-                && args
-                    .iter()
-                    .any(|(name, _)| name.as_deref() == Some(parameter))
-            {
-                return Err(self.error(format!(
-                    "<{tag}> cannot specify both {parameter}= and a literal body"
-                )));
-            }
             if !body.trim().is_empty() {
+                if has_arg(&args, parameter) {
+                    return Err(self.error(format!(
+                        "<{tag}> cannot specify both {parameter}= and a literal body"
+                    )));
+                }
                 args.push((Some(parameter.into()), Expr::string(body, body_span)));
             }
             let offset = self.offset;
@@ -435,17 +412,16 @@ impl Parser<'_> {
                 o.element_span.end = offset + closing.len();
             });
             self.advance(closing.len());
-            span.end = self.offset;
-            let doc = layout.map(|tag| {
-                tag.finish(
-                    opener_end - 1,
-                    Some((opener_end..body_span.end, Body::Verbatim)),
-                    self.offset,
-                )
-            });
-            return Ok((markup_call.finish(args, span), doc));
+            return self.finish_markup(
+                markup_call,
+                args,
+                span,
+                layout,
+                opener_end - 1,
+                Some((opener_end..body_span.end, Body::Verbatim)),
+            );
         }
-        let text_element = crate::prelude::builtin(constructor).is_some_and(|builtin| {
+        let text_element = builtin.is_some_and(|builtin| {
             builtin.result == ebi_core::Type::Element
                 && builtin.parameters.iter().any(|parameter| {
                     parameter.name == "text" && parameter.ty == ebi_core::Type::String
@@ -460,8 +436,7 @@ impl Parser<'_> {
             }
             if self.rest().starts_with("</") {
                 body_span.end = self.offset;
-                self.highlight(self.offset, self.offset + 2, "punctuation");
-                self.advance(2);
+                self.consume_punct(2);
                 let start = self.offset;
                 self.with_opening(opening, |o| {
                     o.closing = Some(Span {
@@ -475,7 +450,6 @@ impl Parser<'_> {
                 self.with_opening(opening, |o| {
                     o.closing.as_mut().expect("closing tag metadata").end = offset;
                 });
-                self.highlight(start, start + closing.len(), "tag");
                 if closing != tag {
                     return Err(self.error(format!(
                         "closing </{closing}> does not match <{tag}>; expected </{tag}>"
@@ -484,8 +458,7 @@ impl Parser<'_> {
                 if !self.rest().starts_with('>') {
                     return Err(self.error(format!("expected '>' after </{tag}")));
                 }
-                self.highlight(self.offset, self.offset + 1, "punctuation");
-                self.advance(1);
+                self.consume_punct(1);
                 let offset = self.offset;
                 self.with_opening(opening, |o| o.element_span.end = offset);
                 break;
@@ -522,14 +495,9 @@ impl Parser<'_> {
             let mut literal = String::new();
             while !self.eof() && !self.rest().starts_with('<') {
                 self.charge();
-                if self.failure.is_some() {
-                    return Err(self.error("parser work limit exceeded"));
-                }
-                if self.rest().starts_with("{{") {
-                    literal.push('{');
-                    self.advance(2);
-                } else if self.rest().starts_with("}}") {
-                    literal.push('}');
+                self.check_failure()?;
+                if self.rest().starts_with("{{") || self.rest().starts_with("}}") {
+                    literal.push(self.rest().as_bytes()[0] as char);
                     self.advance(2);
                 } else if self.rest().starts_with('{') {
                     break;
@@ -551,30 +519,22 @@ impl Parser<'_> {
             if text_element {
                 text.push(ebi_core::TemplatePart::Text(literal.into()));
             } else if !literal.trim().is_empty() {
-                children.push(call(
-                    "Text",
-                    vec![(
-                        Some("text".into()),
-                        Expr::string(
-                            literal,
-                            Span {
-                                end: literal_span.start,
-                                ..literal_span
-                            },
-                        ),
-                    )],
+                let empty = self.span_to(literal_span, literal_span.start);
+                children.push(Expr::call(
+                    Expr::name("Text", empty),
+                    [(Some("text".into()), Expr::string(literal, empty))].into(),
                     literal_span,
                 ));
             }
         }
-        span.end = self.offset;
+        let full_span = self.span_now(span);
         if text_element {
-            if args.iter().any(|(name, _)| name.as_deref() == Some("text")) && !text.is_empty() {
-                return Err(self.error(format!(
-                    "<{tag}> cannot specify both text= and text children"
-                )));
-            }
             if !text.is_empty() {
+                if has_arg(&args, "text") {
+                    return Err(self.error(format!(
+                        "<{tag}> cannot specify both text= and text children"
+                    )));
+                }
                 let kind = if let [ebi_core::TemplatePart::Text(body)] = text.as_slice() {
                     if simple_text(body) {
                         let source = self.text;
@@ -594,28 +554,25 @@ impl Parser<'_> {
                 args.push((Some("text".into()), Expr::new(kind, body_span)));
             }
         } else if !children.is_empty() {
-            if args
-                .iter()
-                .any(|(name, _)| name.as_deref() == Some("children"))
-            {
+            if has_arg(&args, "children") {
                 return Err(self.error(format!(
                     "<{tag}> cannot specify both children= and nested children"
                 )));
             }
-            args.push((Some("children".into()), Expr::list(children, span)));
+            args.push((Some("children".into()), Expr::list(children, full_span)));
         }
         let body = if text_element {
             Body::Text
         } else {
             Body::Children
         };
-        let doc = layout.map(|tag| {
-            tag.finish(
-                opener_end - 1,
-                Some((opener_end..body_span.end, body)),
-                self.offset,
-            )
-        });
-        Ok((markup_call.finish(args, span), doc))
+        self.finish_markup(
+            markup_call,
+            args,
+            span,
+            layout,
+            opener_end - 1,
+            Some((opener_end..body_span.end, body)),
+        )
     }
 }

@@ -1,155 +1,140 @@
 use super::*;
-use crate::charts::plots::integer;
 use ebi_core::math::projection::{
     self, Series, points_type, read_points, read_vector, vector_list, vector_type,
 };
 
-const METHODS: &[(&str, &str)] = &[
-    (
-        "ThreeDAxes.frame",
-        "Draw three coordinate axes and their ticks.",
-    ),
-    ("ThreeDAxes.c2p", "Convert [x, y, z] into world lengths."),
-    (
-        "ThreeDAxes.coords_to_point",
-        "Convert [x, y, z] into world lengths.",
-    ),
-    ("ThreeDAxes.p2c", "Convert world lengths into [x, y, z]."),
-    (
-        "ThreeDAxes.point_to_coords",
-        "Convert world lengths into [x, y, z].",
-    ),
-    (
-        "ThreeDAxes.plot_surface",
-        "Sample z = f(x, y) on three-dimensional axes.",
-    ),
-    (
-        "ThreeDAxes.plot_parametric_surface",
-        "Sample [x(u,v), y(u,v), z(u,v)] on three-dimensional axes.",
-    ),
-    (
-        "ThreeDAxes.plot_parametric_curve",
-        "Sample a curve defined by [x(t), y(t), z(t)].",
-    ),
-    (
-        "ThreeDAxes.plot_line_graph",
-        "Connect a series of three-dimensional data points.",
-    ),
-    ("ThreeDAxes.scatter", "Mark three-dimensional data points."),
-    (
-        "ThreeDAxes.vector_field",
-        "Draw directional arrows from a three-dimensional vector field.",
-    ),
-    (
-        "ThreeDAxes.streamlines",
-        "Trace a three-dimensional vector field from the given seed points.",
-    ),
-    (
-        "ThreeDAxes.streamline",
-        "Trace a three-dimensional vector field from one seed point.",
-    ),
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Op3D {
+    Frame,
+    Transform,
+    SurfaceHeight,
+    ParamSurface,
+    Curve,
+    Line,
+    Scatter,
+    Field,
+    Streamlines,
+    Streamline,
+    Wireframe,
+}
+
+macro_rules! ops3d {
+    ($($name:literal => $op:ident, $doc:literal;)*) => {
+        const OPS: &[(&str, &str, Op3D)] = &[$(($name, $doc, Op3D::$op)),*];
+    };
+}
+
+ops3d! {
+    "ThreeDAxes.frame"                     => Frame,         "Draw three coordinate axes and their ticks.";
+    "ThreeDAxes.c2p"                       => Transform,     "Convert [x, y, z] into world lengths.";
+    "ThreeDAxes.coords_to_point"           => Transform,     "Convert [x, y, z] into world lengths.";
+    "ThreeDAxes.p2c"                       => Transform,     "Convert world lengths into [x, y, z].";
+    "ThreeDAxes.point_to_coords"           => Transform,     "Convert world lengths into [x, y, z].";
+    "ThreeDAxes.plot_surface"              => SurfaceHeight, "Sample z = f(x, y) on three-dimensional axes.";
+    "ThreeDAxes.plot_parametric_surface"   => ParamSurface,  "Sample [x(u,v), y(u,v), z(u,v)] on three-dimensional axes.";
+    "ThreeDAxes.plot_parametric_curve"     => Curve,         "Sample a curve defined by [x(t), y(t), z(t)].";
+    "ThreeDAxes.plot_line_graph"           => Line,          "Connect a series of three-dimensional data points.";
+    "ThreeDAxes.scatter"                   => Scatter,       "Mark three-dimensional data points.";
+    "ThreeDAxes.vector_field"              => Field,         "Draw directional arrows from a three-dimensional vector field.";
+    "ThreeDAxes.streamlines"               => Streamlines,   "Trace a three-dimensional vector field from the given seed points.";
+    "ThreeDAxes.streamline"                => Streamline,    "Trace a three-dimensional vector field from one seed point.";
+    "Surface"                              => ParamSurface,  "Sample a parametric surface defined by [x(u,v), y(u,v), z(u,v)] in plot coordinates.";
+    "ParametricCurve3D"                    => Curve,         "Sample a three-dimensional curve in plot coordinates.";
+    "Wireframe"                            => Wireframe,     "Draw the edges of a previously sampled surface.";
+}
+
+fn op3d(name: &str) -> Option<Op3D> {
+    OPS.iter().find_map(|&(n, _, op)| (n == name).then_some(op))
+}
+
+const AXIS_KEYS: [(&str, &str); 3] = [
+    ("x_range", "x_length"),
+    ("y_range", "y_length"),
+    ("z_range", "z_length"),
 ];
 
 pub(super) fn builtins() -> impl Iterator<Item = Builtin> {
     let axes = Builtin::pure(
         "ThreeDAxes",
         "Define a three-dimensional coordinate system.",
-        axis_parameters(),
-        axis_type(),
+        AXIS_KEYS
+            .into_iter()
+            .flat_map(|(r, l)| {
+                [
+                    crate::prelude::opt(r, range()),
+                    crate::prelude::opt(l, Type::length()),
+                ]
+            })
+            .collect(),
+        coordinates::axes_type(true),
         super::evaluate,
     );
-    let constructors = [
-        (
-            "Surface",
-            "Sample a parametric surface defined by [x(u,v), y(u,v), z(u,v)] in plot coordinates.",
-        ),
-        (
-            "ParametricCurve3D",
-            "Sample a three-dimensional curve in plot coordinates.",
-        ),
-        (
-            "Wireframe",
-            "Draw the edges of a previously sampled surface.",
-        ),
-    ];
-    std::iter::once(axes).chain(constructors.into_iter().map(operation))
+    std::iter::once(axes).chain(
+        OPS.iter()
+            .filter(|(n, _, _)| !n.contains('.'))
+            .map(operation),
+    )
 }
 
 pub(super) fn methods() -> impl Iterator<Item = Builtin> {
-    METHODS.iter().copied().map(operation)
+    OPS.iter()
+        .filter(|(n, _, _)| n.contains('.'))
+        .map(operation)
 }
 
-fn axis_parameters() -> Vec<Parameter> {
-    ["x", "y", "z"]
-        .into_iter()
-        .flat_map(|axis| {
-            let (range_name, length_name) = match axis {
-                "x" => ("x_range", "x_length"),
-                "y" => ("y_range", "y_length"),
-                _ => ("z_range", "z_length"),
-            };
-            [
-                parameter(range_name, range(), false),
-                parameter(length_name, LENGTH, false),
-            ]
-        })
-        .collect()
+impl Op3D {
+    fn callback(self) -> Option<(usize, Type)> {
+        let point = vector_type(Type::number(), 3);
+        match self {
+            Self::SurfaceHeight => Some((2, Type::number())),
+            Self::ParamSurface => Some((2, point)),
+            Self::Curve => Some((1, point)),
+            Self::Field | Self::Streamline | Self::Streamlines => Some((3, point)),
+            _ => None,
+        }
+    }
 }
 
-fn axis_type() -> Type {
-    coordinates::axes_type(true)
+pub(super) fn callback(name: &str) -> Option<(usize, Type)> {
+    op3d(name).and_then(Op3D::callback)
 }
 
-fn operation((name, doc): (&'static str, &'static str)) -> Builtin {
-    let p = |key, ty| parameter(key, ty, false);
-    let req = |key, ty| parameter(key, ty, true);
-    let mut params = Vec::new();
+pub(super) fn owns(name: &str) -> bool {
+    name == "ThreeDAxes" || op3d(name).is_some()
+}
+
+fn operation(&(name, doc, op): &(&'static str, &'static str, Op3D)) -> Builtin {
+    if let Some(builtin) = projection_builtin(name, doc) {
+        return builtin;
+    }
+    let (num, len) = (Type::number(), Type::length());
+    let mut ps = Vec::new();
     if name.contains('.') {
-        params.push(req("axes", axis_type()));
+        ps.extend(params!["axes": coordinates::axes_type(true)]);
     }
-    if callback(name).is_some() {
-        params.push(req("function", Type::Unknown));
+    if op.callback().is_some() {
+        ps.extend(params!["function": Type::Unknown]);
     }
-    match name {
-        "ThreeDAxes.c2p" | "ThreeDAxes.coords_to_point" => {
-            params.push(req("point", vector_type(NUMBER, 3)));
-            return visual(name, doc, params, vector_type(LENGTH, 3), false);
-        }
-        "ThreeDAxes.p2c" | "ThreeDAxes.point_to_coords" => {
-            params.push(req("point", vector_type(LENGTH, 3)));
-            return visual(name, doc, params, vector_type(NUMBER, 3), false);
-        }
-        "ThreeDAxes.plot_line_graph" | "ThreeDAxes.scatter" => {
-            params.push(req("points", points_type(3, Unit::Number)))
-        }
-        "ThreeDAxes.frame" => params.push(p("ticks", Type::Bool)),
-        "ThreeDAxes.plot_surface" => params.extend([p("x_range", range()), p("y_range", range())]),
-        "ThreeDAxes.plot_parametric_surface" | "Surface" => {
-            params.extend([p("u_range", range()), p("v_range", range())])
-        }
-        "ThreeDAxes.plot_parametric_curve" | "ParametricCurve3D" => {
-            params.push(p("t_range", range()))
-        }
-        "ThreeDAxes.vector_field" => params.extend([
-            p("x_range", range()),
-            p("y_range", range()),
-            p("z_range", range()),
-            p("vector_scale", NUMBER),
-            p("max_length", LENGTH),
+    match op {
+        Op3D::Line | Op3D::Scatter => ps.extend(params!["points": points_type(3, Unit::Number)]),
+        Op3D::Frame => ps.extend(params![?"ticks": Type::Bool]),
+        Op3D::SurfaceHeight => ps.extend(params![?"x_range": range(), ?"y_range": range()]),
+        Op3D::ParamSurface => ps.extend(params![?"u_range": range(), ?"v_range": range()]),
+        Op3D::Curve => ps.extend(params![?"t_range": range()]),
+        Op3D::Field => ps.extend(params![
+            ?"x_range": range(), ?"y_range": range(), ?"z_range": range(),
+            ?"vector_scale": num.clone(), ?"max_length": len.clone(),
         ]),
-        "ThreeDAxes.streamline" | "ThreeDAxes.streamlines" => {
-            let single = name == "ThreeDAxes.streamline";
-            params.extend([
-                if single {
-                    req("seed", vector_type(NUMBER, 3))
-                } else {
-                    req("seeds", points_type(3, Unit::Number))
-                },
-                p("dt", NUMBER),
-                p("steps", NUMBER),
-                p("stride", NUMBER),
-                p("fill", Paint::ty()),
-                p("stroke_width", LENGTH),
+        Op3D::Streamline | Op3D::Streamlines => {
+            let single = op == Op3D::Streamline;
+            if single {
+                ps.extend(params!["seed": vector_type(num.clone(), 3)]);
+            } else {
+                ps.extend(params!["seeds": points_type(3, Unit::Number)]);
+            }
+            ps.extend(params![
+                ?"dt": num.clone(), ?"steps": num.clone(), ?"stride": num,
+                ?"fill": Paint::ty(), ?"stroke_width": len,
             ]);
             let series = Series::ty();
             let result = if single {
@@ -157,7 +142,7 @@ fn operation((name, doc): (&'static str, &'static str)) -> Builtin {
             } else {
                 projection::list_type(series)
             };
-            let mut builtin = visual(name, doc, params, result, true);
+            let mut builtin = visual(name, doc, ps, result, true);
             // Integration advances to new coordinates at each step. Cache the plot
             // as a whole without hashing every intermediate expression value.
             builtin.execute = Execution::Plot {
@@ -165,200 +150,146 @@ fn operation((name, doc): (&'static str, &'static str)) -> Builtin {
             };
             return builtin;
         }
-        "Wireframe" => params.push(req("surface", Series::input_type())),
-        _ => unreachable!("registered 3D plot"),
+        Op3D::Wireframe => ps.extend(params!["surface": Series::input_type()]),
+        Op3D::Transform => unreachable!("handled by projection_builtin"),
     }
-    if callback(name).is_some() {
-        params.push(p("samples", NUMBER));
+    if op.callback().is_some() {
+        ps.extend(params![?"samples": num.clone()]);
     }
-    if matches!(
-        name,
-        "ThreeDAxes.plot_surface" | "ThreeDAxes.plot_parametric_surface" | "Surface"
-    ) {
-        params.extend([p("v_samples", NUMBER), p("alternate_fill", Paint::ty())]);
+    if matches!(op, Op3D::SurfaceHeight | Op3D::ParamSurface) {
+        ps.extend(params![?"v_samples": num, ?"alternate_fill": Paint::ty()]);
     }
-    params.extend([p("fill", Paint::ty()), p("stroke_width", LENGTH)]);
-    if name == "ThreeDAxes.scatter" {
-        params.push(p("radius", LENGTH));
+    ps.extend(params![?"fill": Paint::ty(), ?"stroke_width": len.clone()]);
+    if op == Op3D::Scatter {
+        ps.extend(params![?"radius": len]);
     }
-    visual(name, doc, params, Series::ty(), callback(name).is_some())
-}
-
-pub(super) fn callback(name: &str) -> Option<(usize, Type)> {
-    let point = vector_type(NUMBER, 3);
-    match name {
-        "ThreeDAxes.plot_surface" => Some((2, NUMBER)),
-        "ThreeDAxes.plot_parametric_surface" | "Surface" => Some((2, point)),
-        "ThreeDAxes.plot_parametric_curve" | "ParametricCurve3D" => Some((1, point)),
-        "ThreeDAxes.vector_field" | "ThreeDAxes.streamline" | "ThreeDAxes.streamlines" => {
-            Some((3, point))
-        }
-        _ => None,
-    }
-}
-
-pub(super) fn owns(name: &str) -> bool {
-    name.starts_with("ThreeDAxes.")
-        || matches!(
-            name,
-            "ThreeDAxes" | "Surface" | "ParametricCurve3D" | "Wireframe"
-        )
-}
-
-struct Axes([Axis; 3]);
-
-impl Axes {
-    fn read(args: &Values) -> Result<Self, String> {
-        let settings = match args.get("axes") {
-            Some(Value::Record(fields)) => fields,
-            Some(_) => return Err("expected ThreeDAxes".into()),
-            None => args,
-        };
-        Ok(Self([
-            coordinates::axis(settings, "x", [-3., 3.], 220., 1.)?,
-            coordinates::axis(settings, "y", [-3., 3.], 220., 1.)?,
-            coordinates::axis(settings, "z", [-3., 3.], 180., 1.)?,
-        ]))
-    }
-
-    fn transform(&self, data: [f64; 3]) -> Result<[f64; 3], String> {
-        let at = |index: usize| self.0[index].coordinate(data[index]);
-        Ok([at(0)?, at(1)?, at(2)?])
-    }
+    visual(name, doc, ps, Series::ty(), op.callback().is_some())
 }
 
 pub(super) fn sample(
     name: &str,
-    args: &Values,
+    args: &ArgMap,
     mut call: impl FnMut(&Value, &[f64]) -> Result<Value, String>,
 ) -> Result<Value, String> {
-    let axes = Axes::read(args)?;
-    let function = required(args, "function")?;
-    let curve = matches!(
-        name,
-        "ThreeDAxes.plot_parametric_curve" | "ParametricCurve3D"
-    );
-    if curve {
-        let ts = domain(args, "t_range", [0., std::f64::consts::TAU])?
-            .samples(integer(args, "samples", 128, 4096)?)?;
-        let points = ts
-            .into_iter()
-            .map(|t| axes.transform(read_vector(&call(function, &[t])?, Unit::Number)?))
-            .collect::<Result<Vec<_>, _>>()?;
-        return projection::native::series_value(
-            "path",
-            vector_list(&points, Unit::Length)?,
-            0,
-            args,
-        );
-    }
-    if name == "ThreeDAxes.vector_field" {
-        let count = integer(args, "samples", 4, 18)?;
-        let [xs, ys, zs] = [
-            domain(args, "x_range", axes.0[0].domain.ends)?.samples(count)?,
-            domain(args, "y_range", axes.0[1].domain.ends)?.samples(count)?,
-            domain(args, "z_range", axes.0[2].domain.ends)?.samples(count)?,
-        ];
-        if xs.len().saturating_mul(ys.len()).saturating_mul(zs.len()) > 4096 {
-            return Err("3D vector field exceeds 4096 vectors; increase grid spacing".into());
+    let a = Args::new(args);
+    let axes = Axes::read_3d(args)?;
+    let function = a.req("function")?;
+    match op3d(name).expect("registered 3D plot") {
+        Op3D::Curve => {
+            let ts = domain(args, "t_range", [0., std::f64::consts::TAU])?
+                .samples(a.usize_in("samples", 1, 4096, 128)?)?;
+            let points = ts
+                .into_iter()
+                .map(|t| axes.point(read_vector(&call(function, &[t])?, Unit::Number)?))
+                .collect::<Result<Vec<_>, _>>()?;
+            projection::native::series_value("path", vector_list(&points, Unit::Length)?, 0, args)
         }
-        let scale = positive(num(args, "vector_scale", 0.3)?, "vector_scale")?;
-        let mut spacing = f64::INFINITY;
-        for (axis, values) in axes.0.iter().zip([&xs, &ys, &zs]) {
-            if let [a, b, ..] = values.as_slice() {
-                spacing = spacing.min((axis.coordinate(*b)? - axis.coordinate(*a)?).abs());
+        Op3D::Field => {
+            let count = a.usize_in("samples", 1, 18, 4)?;
+            let [xs, ys, zs] = [
+                domain(args, "x_range", axes.0[0].domain.ends)?.samples(count)?,
+                domain(args, "y_range", axes.0[1].domain.ends)?.samples(count)?,
+                domain(args, "z_range", axes.0[2].domain.ends)?.samples(count)?,
+            ];
+            if xs.len().saturating_mul(ys.len()).saturating_mul(zs.len()) > 4096 {
+                return Err("3D vector field exceeds 4096 vectors; increase grid spacing".into());
             }
-        }
-        let limit = if args.contains_key("max_length") {
-            positive(num(args, "max_length", 0.)?, "max_length")?
-        } else {
-            0.8 * spacing
-        };
-        let mut pairs = Vec::new();
-        for z in zs {
-            for &y in &ys {
-                for &x in &xs {
-                    let at = [x, y, z];
-                    let delta: [f64; 3] = read_vector(&call(function, &at)?, Unit::Number)?;
-                    let start = axes.transform(at)?;
-                    let end = axes.transform(std::array::from_fn(|i| at[i] + scale * delta[i]))?;
-                    pairs.extend([start, math::spatial::limit_vector(start, end, limit)]);
+            let scale = a.positive_f64("vector_scale", 0.3)?;
+            let mut spacing = f64::INFINITY;
+            for (axis, values) in axes.0.iter().zip([&xs, &ys, &zs]) {
+                if let [p0, p1, ..] = values.as_slice() {
+                    spacing = spacing.min((axis.coordinate(*p1)? - axis.coordinate(*p0)?).abs());
                 }
             }
+            let limit = if args.contains_key("max_length") {
+                a.positive_f64("max_length", 0.)?
+            } else {
+                0.8 * spacing
+            };
+            let mut pairs = Vec::new();
+            for z in zs {
+                for &y in &ys {
+                    for &x in &xs {
+                        let at = [x, y, z];
+                        let delta: [f64; 3] = read_vector(&call(function, &at)?, Unit::Number)?;
+                        let start = axes.point(at)?;
+                        let end = axes.point(std::array::from_fn(|i| at[i] + scale * delta[i]))?;
+                        pairs.extend([start, math::spatial::limit_vector(start, end, limit)]);
+                    }
+                }
+            }
+            projection::native::series_value("arrows", vector_list(&pairs, Unit::Length)?, 0, args)
         }
-        return projection::native::series_value(
-            "arrows",
-            vector_list(&pairs, Unit::Length)?,
-            0,
-            args,
-        );
+        op @ (Op3D::Streamline | Op3D::Streamlines) => {
+            let single = op == Op3D::Streamline;
+            let seeds = if single {
+                vec![read_vector(a.req("seed")?, Unit::Number)?]
+            } else {
+                read_points(a.req("seeds")?, Unit::Number)?
+            };
+            let steps = a.usize_in("steps", 1, 4096, 96)?;
+            let stride = a.usize_in("stride", 1, steps, 1)?;
+            if seeds.len().saturating_mul(steps) > 8192 {
+                return Err(
+                    "3D streamlines exceed 8192 integration steps; use fewer seeds or steps".into(),
+                );
+            }
+            let dt = a.positive_f64("dt", 0.05)?;
+            let mut lines = Vec::with_capacity(seeds.len());
+            for seed in seeds {
+                let points = math::spatial::streamline(seed, dt, steps, stride, |point| {
+                    read_vector(&call(function, &point)?, Unit::Number)
+                })?
+                .into_iter()
+                .map(|point| axes.point(point))
+                .collect::<Result<Vec<_>, _>>()?;
+                lines.push(projection::native::series_value(
+                    "streamline",
+                    vector_list(&math::spatial::smooth_path(&points)?, Unit::Length)?,
+                    0,
+                    args,
+                )?);
+            }
+            if single {
+                Ok(lines.pop().expect("one path for one seed"))
+            } else {
+                Ok(Value::List(lines.into()))
+            }
+        }
+        op => {
+            let height = op == Op3D::SurfaceHeight;
+            let ranges = if height {
+                [
+                    domain(args, "x_range", axes.0[0].domain.ends)?,
+                    domain(args, "y_range", axes.0[1].domain.ends)?,
+                ]
+            } else {
+                [
+                    domain(args, "u_range", [0., 1.])?,
+                    domain(args, "v_range", [0., 1.])?,
+                ]
+            };
+            surface(args, ranges, |u, v| {
+                let result = call(function, &[u, v])?;
+                let point = if height {
+                    [u, v, math::to_f64(result.number()?.value)?]
+                } else {
+                    read_vector(&result, Unit::Number)?
+                };
+                axes.point(point)
+            })
+        }
     }
-    if matches!(name, "ThreeDAxes.streamline" | "ThreeDAxes.streamlines") {
-        let single = name == "ThreeDAxes.streamline";
-        let seeds = if single {
-            vec![read_vector(required(args, "seed")?, Unit::Number)?]
-        } else {
-            read_points(required(args, "seeds")?, Unit::Number)?
-        };
-        let steps = integer(args, "steps", 96, 4096)?;
-        let stride = integer(args, "stride", 1, steps)?;
-        if seeds.len().saturating_mul(steps) > 8192 {
-            return Err(
-                "3D streamlines exceed 8192 integration steps; use fewer seeds or steps".into(),
-            );
-        }
-        let dt = positive(num(args, "dt", 0.05)?, "dt")?;
-        let mut lines = Vec::with_capacity(seeds.len());
-        for seed in seeds {
-            let points = math::spatial::streamline(seed, dt, steps, stride, |point| {
-                read_vector(&call(function, &point)?, Unit::Number)
-            })?
-            .into_iter()
-            .map(|point| axes.transform(point))
-            .collect::<Result<Vec<_>, _>>()?;
-            lines.push(projection::native::series_value(
-                "streamline",
-                vector_list(&math::spatial::smooth_path(&points)?, Unit::Length)?,
-                0,
-                args,
-            )?);
-        }
-        return if single {
-            Ok(lines.pop().expect("one path for one seed"))
-        } else {
-            Ok(Value::List(lines.into()))
-        };
-    }
-    let height = name == "ThreeDAxes.plot_surface";
-    let ranges = if height {
-        [
-            domain(args, "x_range", axes.0[0].domain.ends)?,
-            domain(args, "y_range", axes.0[1].domain.ends)?,
-        ]
-    } else {
-        [
-            domain(args, "u_range", [0., 1.])?,
-            domain(args, "v_range", [0., 1.])?,
-        ]
-    };
-    surface(args, ranges, |u, v| {
-        let result = call(function, &[u, v])?;
-        let point = if height {
-            [u, v, math::to_f64(result.number()?.value)?]
-        } else {
-            read_vector(&result, Unit::Number)?
-        };
-        axes.transform(point)
-    })
 }
 
 fn surface(
-    args: &Values,
+    args: &ArgMap,
     [u, v]: [Domain; 2],
     mut point: impl FnMut(f64, f64) -> Result<[f64; 3], String>,
 ) -> Result<Value, String> {
-    let us = u.samples(integer(args, "samples", 20, 96)?)?;
-    let vs = v.samples(integer(args, "v_samples", us.len() - 1, 96)?)?;
+    let a = Args::new(args);
+    let us = u.samples(a.usize_in("samples", 1, 96, 20)?)?;
+    let vs = v.samples(a.usize_in("v_samples", 1, 96, us.len() - 1)?)?;
     if us.len().saturating_mul(vs.len()) > 9_409 {
         return Err("surface exceeds 9409 vertices; lower the resolution".into());
     }
@@ -370,10 +301,10 @@ fn surface(
     }
     let mut style = args.clone();
     if !style.contains_key("fill") {
-        style.insert("fill".into(), color(&Values::new(), "fill", "blue3")?);
+        style.insert("fill".into(), Value::Color(Color::parse("blue3")?));
         style
             .entry("alternate_fill".into())
-            .or_insert(color(&Values::new(), "fill", "blue4")?);
+            .or_insert(Value::Color(Color::parse("blue4")?));
     }
     projection::native::series_value(
         "surface",
@@ -385,15 +316,15 @@ fn surface(
 
 pub(super) fn evaluate(
     name: &str,
-    args: &Values,
+    args: &ArgMap,
     mut context: Context<'_>,
 ) -> Result<Value, String> {
     if let Some(sampled) = args.get("sampled") {
         return Ok(sampled.clone());
     }
+    let a = Args::new(args);
     if name == "Wireframe" {
-        let object = Series::read(required(args, "surface")?)?;
-        let edges = object.wireframe()?;
+        let edges = Series::read(a.req("surface")?)?.wireframe()?;
         context.charge_work(edges.len())?;
         return projection::native::series_value(
             "vectors",
@@ -402,56 +333,42 @@ pub(super) fn evaluate(
             args,
         );
     }
-    let axes = Axes::read(args)?;
-    match name {
-        "ThreeDAxes" => {
+    let axes = Axes::read_3d(args)?;
+    match op3d(name) {
+        None => {
             let mut fields = args.clone();
-            for (i, (range, length)) in [
-                ("x_range", "x_length"),
-                ("y_range", "y_length"),
-                ("z_range", "z_length"),
-            ]
-            .into_iter()
-            .enumerate()
-            {
-                let axis = axes.0[i];
-                fields
-                    .entry(range.into())
-                    .or_insert(Value::from_vector(axis.domain.ends.into(), Unit::Number)?);
-                fields
-                    .entry(length.into())
-                    .or_insert(scalar(2. * axis.span()[1], Unit::Length)?);
-            }
+            axes.fill_record(&mut fields, AXIS_KEYS, false)?;
             Ok(Value::Record(fields))
         }
-        "ThreeDAxes.plot_line_graph" | "ThreeDAxes.scatter" => {
-            let points = read_points(required(args, "points")?, Unit::Number)?;
+        Some(op @ (Op3D::Line | Op3D::Scatter)) => {
+            let points = read_points(a.req("points")?, Unit::Number)?;
             context.charge_work(points.len())?;
             let points = points
                 .into_iter()
-                .map(|p| axes.transform(p))
+                .map(|p| axes.point(p))
                 .collect::<Result<Vec<_>, _>>()?;
-            let kind = if name == "ThreeDAxes.scatter" {
+            let kind = if op == Op3D::Scatter {
                 "points"
             } else {
                 "path"
             };
             projection::native::series_value(kind, vector_list(&points, Unit::Length)?, 0, args)
         }
-        "ThreeDAxes.frame" => {
+        Some(Op3D::Frame) => {
             let origin = axes.0.map(Axis::baseline);
+            let ticks = a.bool_or("ticks", true)?;
             let mut points = Vec::new();
             for (i, axis) in axes.0.into_iter().enumerate() {
                 for end in axis.domain.ends {
                     let mut at = origin;
                     at[i] = end;
-                    points.push(axes.transform(at)?);
+                    points.push(axes.point(at)?);
                 }
-                if crate::charts::plots::boolean(args, "ticks", true)? {
+                if ticks {
                     for tick in axis.ticks()? {
                         let mut at = origin;
                         at[i] = tick;
-                        let mut p = axes.transform(at)?;
+                        let mut p = axes.point(at)?;
                         let across = (i + 1) % 3;
                         p[across] -= 2.;
                         points.push(p);
@@ -463,7 +380,7 @@ pub(super) fn evaluate(
             let mut style = args.clone();
             style
                 .entry("fill".into())
-                .or_insert(color(&Values::new(), "fill", "light3")?);
+                .or_insert(Value::Color(Color::parse("light3")?));
             projection::native::series_value(
                 "vectors",
                 vector_list(&points, Unit::Length)?,

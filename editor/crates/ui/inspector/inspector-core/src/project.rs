@@ -381,13 +381,17 @@ impl crate::InspectorController {
                     edit.project = candidate;
                     edit.project.asset_source_revision = project.asset_source_revision;
                 }
-                self.commit_bin_edit(edit, "Add to Media Bin", false)
+                self.apply_bin_edit(edit.commit("Add to Media Bin")?);
+                Ok(())
             });
             return Some(result);
         }
         let prepare = imports.queued.pop_front()?;
         let project = self.project.borrow().clone();
-        let duration = self.bin_default_duration();
+        let duration = self.preferences.as_ref().map_or(
+            shrimply_editor_state::preferences::DEFAULT_VISUAL_DURATION,
+            |v| shrimply_editor_state::preferences::snapshot(v).default_visual_duration,
+        );
         match ImportPreparation::start(move || {
             let edit = prepare(project.clone(), &path, duration)?;
             let changes = ProjectChanges::between(&project, &edit.project)
@@ -406,47 +410,19 @@ impl crate::InspectorController {
         let mut project = self.project.borrow().clone();
         shrimply_editing_api::ebi_files::create(&mut project)?;
         project::commit_edit_checked(&project, "New Ebi File")?;
-        self.apply_bin_edit(project, false);
+        self.apply_bin_edit(project);
         Ok(())
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    fn bin_default_duration(&self) -> Time {
-        use shrimply_editor_state::preferences;
-        self.preferences
-            .as_ref()
-            .map_or(preferences::DEFAULT_VISUAL_DURATION, |value| {
-                preferences::snapshot(value).default_visual_duration
-            })
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn commit_bin_edit(
-        &self,
-        edit: shrimply_editing_api::imports::PreparedEdit,
-        label: &str,
-        timeline: bool,
-    ) -> Result<(), String> {
-        self.apply_bin_edit(edit.commit(label)?, timeline);
-        Ok(())
-    }
-
-    fn apply_bin_edit(&self, project: Project, timeline: bool) {
-        let duration = timeline.then(|| project.duration());
-        let video = timeline
-            || project
-                .video_items()
-                .any(|clip| clip.project_text_path().is_some());
+    fn apply_bin_edit(&self, project: Project) {
+        let video = project
+            .video_items()
+            .any(|clip| clip.project_text_path().is_some());
         self.project.replace(project);
         shrimply_editor_state::player_state::refresh_project(
             &self.player_state,
             shrimply_editor_state::player_state::ProjectChange {
-                duration,
-                audio: timeline,
-                audio_beats: timeline,
-                audio_waveforms: timeline,
                 video,
-                captions: timeline,
                 inspector: true,
                 ..Default::default()
             },
@@ -456,93 +432,54 @@ impl crate::InspectorController {
 
 pub use shrimply_project_document::project::{MAX_CANVAS_DIMENSION, MIN_CANVAS_DIMENSION};
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ProjectPresentation {
-    pub name: String,
-    pub tags: Vec<String>,
-    pub canvas_size: CanvasSize,
-    pub frame_rate: panko_core::Fraction,
-    pub video_track_count: usize,
-    pub audio_track_count: usize,
-    pub caption_track_count: usize,
-    pub duration: Time,
-    pub location: ProjectLocation,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ProjectLocation {
-    File(PathBuf),
-    Host(String),
-}
-
-impl ProjectPresentation {
-    pub fn stats(&self) -> [crate::InspectorDetail; 2] {
-        [
-            crate::InspectorDetail {
-                label: "Tracks",
-                value: [
-                    (
-                        self.video_track_count,
-                        "1 video track",
-                        "%{count} video tracks",
-                    ),
-                    (
-                        self.audio_track_count,
-                        "1 audio track",
-                        "%{count} audio tracks",
-                    ),
-                    (
-                        self.caption_track_count,
-                        "1 caption track",
-                        "%{count} caption tracks",
-                    ),
-                ]
-                .map(|(count, singular, plural)| {
-                    if count == 1 {
-                        shrimply_i18n::text(singular).into_owned()
-                    } else {
-                        shrimply_i18n::text_args(plural, &[("count", count.to_string())])
-                    }
-                })
-                .join(", "),
-            },
-            crate::InspectorDetail {
-                label: "Duration",
-                value: shrimply_project_document::time_format::project_duration(self.duration),
-            },
-        ]
-    }
-
-    pub fn details(&self) -> Vec<crate::InspectorDetail> {
-        let (label, value) = match &self.location {
-            ProjectLocation::File(path) => ("Project File", path.to_string_lossy().into_owned()),
-            ProjectLocation::Host(host) => ("Host", host.clone()),
-        };
-        let [tracks, duration] = self.stats();
-        vec![tracks, duration, crate::InspectorDetail { label, value }]
-    }
-}
-
-pub fn presentation(project: &Project) -> ProjectPresentation {
+pub(crate) fn details(project: &Project) -> Vec<crate::InspectorDetail> {
     let path = project::active_project_path();
     #[cfg(target_arch = "wasm32")]
-    let location = ProjectLocation::File(path.clone());
+    let location = ("Project File", path.to_string_lossy().into_owned());
     #[cfg(not(target_arch = "wasm32"))]
     let location = match shrimply_project_service::SharedWorkspace::open(&path) {
-        Ok(Some(workspace)) => ProjectLocation::Host(workspace.link().server.clone()),
-        _ => ProjectLocation::File(path),
+        Ok(Some(workspace)) => ("Host", workspace.link().server.clone()),
+        _ => ("Project File", path.to_string_lossy().into_owned()),
     };
-    ProjectPresentation {
-        name: project.name.clone(),
-        tags: project.tags.clone(),
-        canvas_size: project.canvas_size,
-        frame_rate: project.fps,
-        video_track_count: project.video_tracks.len(),
-        audio_track_count: project.audio_tracks.len(),
-        caption_track_count: project.caption_tracks.len(),
-        duration: project.duration(),
-        location,
-    }
+    let tracks = [
+        (
+            project.video_tracks.len(),
+            "1 video track",
+            "%{count} video tracks",
+        ),
+        (
+            project.audio_tracks.len(),
+            "1 audio track",
+            "%{count} audio tracks",
+        ),
+        (
+            project.caption_tracks.len(),
+            "1 caption track",
+            "%{count} caption tracks",
+        ),
+    ]
+    .map(|(count, singular, plural)| {
+        if count == 1 {
+            shrimply_i18n::text(singular).into_owned()
+        } else {
+            shrimply_i18n::text_args(plural, &[("count", count.to_string())])
+        }
+    })
+    .join(", ");
+    vec![
+        crate::InspectorDetail {
+            label: "Tracks",
+            value: tracks,
+        },
+        crate::InspectorDetail {
+            label: "Duration",
+            value: shrimply_project_document::time_format::project_duration(project.duration()),
+        },
+        crate::InspectorDetail {
+            label: location.0,
+            value: location.1,
+        },
+    ]
 }
 
 pub use shrimply_components_core::project_settings::{

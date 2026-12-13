@@ -1,11 +1,7 @@
 mod form;
 pub use form::{Binding, Change, Part};
 pub(crate) mod editor;
-mod generation;
-pub use editor::{
-    ConfigurationKind, EditorActions, EditorPresentation, GenerationPresentation, Runtime,
-};
-pub use generation::{GenerationEvent, GenerationTask};
+pub use editor::{ConfigurationKind, EditorPresentation, Runtime};
 
 use std::{
     collections::{BTreeMap, HashMap},
@@ -17,65 +13,15 @@ use panko_core::{fraction_as_f64, fraction_denominator, fraction_numerator, frac
 use shrimply_audio_engine::GeneratedAudio;
 use shrimply_editor_state::player_state;
 use shrimply_project_document::project::{self, AudioSource, ItemAddress, Time, TrackRef};
-use shrimply_tts::{
-    Fraction, InputDefinition, TableColumn, TtsModel, TtsSettings, TtsValue, is_visible,
-};
+use shrimply_tts::{Fraction, InputDefinition, TtsModel, TtsSettings, TtsValue, is_visible};
 
 use crate::{InspectorController, InspectorTarget};
 
 static MODEL_CATALOGS: OnceLock<Mutex<HashMap<String, Vec<TtsModel>>>> = OnceLock::new();
 
-pub struct TtsGeneration {
-    audio: GeneratedAudio,
-    speed_factor: Fraction,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct TtsChoice {
-    pub value: String,
-    pub label: String,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub enum TtsEditorControl {
-    Text {
-        key: String,
-        label: String,
-        value: String,
-        multiline: bool,
-        max_length: usize,
-    },
-    Select {
-        key: String,
-        label: String,
-        value: String,
-        choices: Vec<TtsChoice>,
-    },
-    Audio {
-        key: String,
-        label: String,
-        path: Option<PathBuf>,
-    },
-    Toggle {
-        key: String,
-        label: String,
-        value: bool,
-    },
-    Number {
-        key: String,
-        label: String,
-        value: Fraction,
-        minimum: Fraction,
-        maximum: Fraction,
-        step: Fraction,
-        digits: usize,
-    },
-    Table {
-        key: String,
-        label: String,
-        columns: Vec<TableColumn>,
-        rows: Vec<BTreeMap<String, String>>,
-    },
+pub(crate) struct TtsGeneration {
+    pub(crate) audio: GeneratedAudio,
+    pub(crate) speed_factor: Fraction,
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -99,11 +45,11 @@ pub enum TtsInputEdit {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn available_models(server_url: &str) -> Result<Vec<TtsModel>, String> {
+pub(crate) fn available_models(server_url: &str) -> Result<Vec<TtsModel>, String> {
     let catalogs = MODEL_CATALOGS.get_or_init(Default::default);
     if let Some(models) = catalogs
         .lock()
-        .expect("TTS model catalog cache lock is poisoned")
+        .expect("TTS model catalog lock poisoned")
         .get(server_url)
         .cloned()
     {
@@ -113,13 +59,13 @@ pub fn available_models(server_url: &str) -> Result<Vec<TtsModel>, String> {
     let models = advertised_models(status, shrimply_tts::models(server_url)?)?;
     catalogs
         .lock()
-        .expect("TTS model catalog cache lock is poisoned")
+        .expect("TTS model catalog lock poisoned")
         .insert(server_url.to_string(), models.clone());
     Ok(models)
 }
 
 #[cfg(target_arch = "wasm32")]
-pub async fn available_models(server_url: &str) -> Result<Vec<TtsModel>, String> {
+pub(crate) async fn available_models(server_url: &str) -> Result<Vec<TtsModel>, String> {
     let status = shrimply_compute_client::server_status(server_url).await?;
     advertised_models(status, shrimply_tts::models(server_url).await?)
 }
@@ -128,11 +74,11 @@ fn advertised_models(
     status: shrimply_compute_client::ServerStatus,
     mut models: Vec<TtsModel>,
 ) -> Result<Vec<TtsModel>, String> {
-    let advertised = status
+    let advertised: Vec<_> = status
         .capabilities
         .into_iter()
-        .filter_map(|capability| capability.strip_prefix("tts:").map(str::to_string))
-        .collect::<Vec<_>>();
+        .filter_map(|c| c.strip_prefix("tts:").map(str::to_string))
+        .collect();
     if advertised.is_empty() {
         return Err("Server does not advertise text-to-speech support".to_string());
     }
@@ -140,7 +86,7 @@ fn advertised_models(
     Ok(models)
 }
 
-pub fn selected_model<'a>(
+pub(crate) fn selected_model<'a>(
     models: &'a [TtsModel],
     settings: &TtsSettings,
     remembered: &str,
@@ -148,124 +94,15 @@ pub fn selected_model<'a>(
     settings
         .model
         .as_ref()
-        .and_then(|id| models.iter().find(|model| model.id == *id))
-        .or_else(|| models.iter().find(|model| model.id == remembered))
+        .and_then(|id| models.iter().find(|m| m.id == *id))
+        .or_else(|| models.iter().find(|m| m.id == remembered))
         .or_else(|| models.first())
 }
 
-pub fn synchronized_settings(settings: &TtsSettings, model: &TtsModel) -> TtsSettings {
+pub(crate) fn synchronized_settings(settings: &TtsSettings, model: &TtsModel) -> TtsSettings {
     let mut settings = settings.clone();
     shrimply_tts::sync_settings(&mut settings, model);
     settings
-}
-
-pub fn editor_controls(settings: &TtsSettings, model: &TtsModel) -> Vec<TtsEditorControl> {
-    model
-        .inputs
-        .iter()
-        .filter(|definition| is_visible(definition, &settings.inputs))
-        .map(|definition| match definition {
-            InputDefinition::Text {
-                key,
-                label,
-                default,
-                multiline,
-                max_length,
-                ..
-            } => TtsEditorControl::Text {
-                key: key.clone(),
-                label: label.clone(),
-                value: match settings.inputs.get(key) {
-                    Some(TtsValue::Text { value }) => value.clone(),
-                    _ => default.clone(),
-                },
-                multiline: *multiline,
-                max_length: *max_length,
-            },
-            InputDefinition::Select {
-                key,
-                label,
-                options,
-                default,
-                ..
-            } => TtsEditorControl::Select {
-                key: key.clone(),
-                label: label.clone(),
-                value: match settings.inputs.get(key) {
-                    Some(TtsValue::Select { value }) => value.clone(),
-                    _ => default.clone(),
-                },
-                choices: options
-                    .iter()
-                    .map(|option| TtsChoice {
-                        value: option.value.clone(),
-                        label: option.label.clone(),
-                    })
-                    .collect(),
-            },
-            InputDefinition::Audio { key, label, .. } => TtsEditorControl::Audio {
-                key: key.clone(),
-                label: label.clone(),
-                path: match settings.inputs.get(key) {
-                    Some(TtsValue::Audio { value }) => Some(value.path().to_path_buf()),
-                    _ => None,
-                },
-            },
-            InputDefinition::Toggle {
-                key,
-                label,
-                default,
-                ..
-            } => TtsEditorControl::Toggle {
-                key: key.clone(),
-                label: label.clone(),
-                value: match settings.inputs.get(key) {
-                    Some(TtsValue::Toggle { value }) => *value,
-                    _ => *default,
-                },
-            },
-            InputDefinition::Number {
-                key,
-                label,
-                default,
-                minimum,
-                maximum,
-                step,
-                ..
-            } => TtsEditorControl::Number {
-                key: key.clone(),
-                label: label.clone(),
-                value: match settings.inputs.get(key) {
-                    Some(TtsValue::Number { value }) => *value,
-                    _ => *default,
-                },
-                minimum: *minimum,
-                maximum: *maximum,
-                step: *step,
-                digits: decimal_places(*step),
-            },
-            InputDefinition::Table {
-                key,
-                label,
-                columns,
-                ..
-            } => TtsEditorControl::Table {
-                key: key.clone(),
-                label: label.clone(),
-                columns: columns.clone(),
-                rows: match settings.inputs.get(key) {
-                    Some(TtsValue::Table { rows }) => rows.clone(),
-                    _ => Vec::new(),
-                },
-            },
-        })
-        .collect()
-}
-
-pub fn caption_editor_controls(settings: &TtsSettings, model: &TtsModel) -> Vec<TtsEditorControl> {
-    let mut model = model.clone();
-    model.inputs.retain(shrimply_tts::is_caption_input);
-    editor_controls(settings, &model)
 }
 
 pub fn edit_input(
@@ -280,8 +117,8 @@ pub fn edit_input(
     let definition = model
         .inputs
         .iter()
-        .find(|definition| definition.key() == key)
-        .ok_or_else(|| "TTS input is unavailable".to_string())?;
+        .find(|d| d.key() == key)
+        .ok_or("TTS input is unavailable")?;
     if !is_visible(definition, &settings.inputs) {
         return Err("Text-to-speech input is no longer visible".into());
     }
@@ -293,17 +130,14 @@ pub fn edit_input(
             (Some(TtsValue::Text { value }), true)
         }
         (InputDefinition::Select { options, .. }, TtsInputEdit::Select(value)) => {
-            if options.iter().all(|option| option.value != value) {
+            if options.iter().all(|o| o.value != value) {
                 return Err("Selected TTS option is unavailable".to_string());
             }
             (Some(TtsValue::Select { value }), false)
         }
-        (InputDefinition::Audio { .. }, TtsInputEdit::Audio(value)) => (
-            value.map(|value| TtsValue::Audio {
-                value: value.into(),
-            }),
-            false,
-        ),
+        (InputDefinition::Audio { .. }, TtsInputEdit::Audio(value)) => {
+            (value.map(|v| TtsValue::Audio { value: v.into() }), false)
+        }
         (InputDefinition::Toggle { .. }, TtsInputEdit::Toggle(value)) => {
             (Some(TtsValue::Toggle { value }), false)
         }
@@ -316,26 +150,29 @@ pub fn edit_input(
             },
             TtsInputEdit::Number(value),
         ) => {
-            let value = value.clamp(*minimum, *maximum);
-            let value = fraction_snapped(fraction_as_f64(value), *minimum, *step);
+            let value = fraction_snapped(
+                fraction_as_f64(value.clamp(*minimum, *maximum)),
+                *minimum,
+                *step,
+            );
             (Some(TtsValue::Number { value }), true)
         }
         (
             InputDefinition::Table { columns, .. },
             TtsInputEdit::TableCell { row, column, value },
         ) => {
-            let column = columns
+            let col = columns
                 .get(column)
-                .ok_or_else(|| "TTS table column is unavailable".to_string())?;
-            if value.chars().count() > column.max_length {
+                .ok_or("TTS table column is unavailable")?;
+            if value.chars().count() > col.max_length {
                 return Err("TTS table value exceeds the column limit".to_string());
             }
             let Some(TtsValue::Table { rows }) = settings.inputs.get_mut(key) else {
                 return Err("TTS table settings are invalid".to_string());
             };
             rows.get_mut(row)
-                .ok_or_else(|| "TTS table row is unavailable".to_string())?
-                .insert(column.key.clone(), value);
+                .ok_or("TTS table row is unavailable")?
+                .insert(col.key.clone(), value);
             return Ok(true);
         }
         (InputDefinition::Table { .. }, TtsInputEdit::AddTableRow) => {
@@ -358,8 +195,8 @@ pub fn edit_input(
         _ => return Err("TTS input edit does not match its model definition".to_string()),
     };
     match value {
-        Some(value) => {
-            settings.inputs.insert(key.to_string(), value);
+        Some(v) => {
+            settings.inputs.insert(key.to_string(), v);
         }
         None => {
             settings.inputs.remove(key);
@@ -368,7 +205,7 @@ pub fn edit_input(
     Ok(live)
 }
 
-pub fn decimal_places(step: Fraction) -> usize {
+pub(crate) fn decimal_places(step: Fraction) -> usize {
     let mut scaled = fraction_numerator(step).unsigned_abs();
     let denominator = fraction_denominator(step).unsigned_abs();
     for digits in 0..=6 {
@@ -378,23 +215,6 @@ pub fn decimal_places(step: Fraction) -> usize {
         scaled = scaled.saturating_mul(10);
     }
     6
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn generate_in(
-    directory: &std::path::Path,
-    server_url: &str,
-    cancellation: &shrimply_compute_client::CancellationToken,
-    model: &TtsModel,
-    settings: &TtsSettings,
-    progress: impl Fn(&str) -> bool,
-) -> Result<TtsGeneration, String> {
-    let request = shrimply_tts::speech_request(model, settings)?;
-    let speech = shrimply_tts::synthesize(server_url, cancellation, &request, progress)?;
-    Ok(TtsGeneration {
-        audio: GeneratedAudio::save(directory, &request.filename, &speech.wav)?,
-        speed_factor: speech.speed_factor,
-    })
 }
 
 fn commit_speech(project: &mut project::Project, message: &str, live: bool) -> Result<(), String> {
@@ -415,7 +235,7 @@ fn commit_speech(project: &mut project::Project, message: &str, live: bool) -> R
 }
 
 impl InspectorController {
-    pub fn set_tts_settings(
+    pub(crate) fn set_tts_settings(
         &self,
         target: &InspectorTarget,
         settings: TtsSettings,
@@ -438,7 +258,7 @@ impl InspectorController {
         result
     }
 
-    pub fn apply_tts_generation(
+    pub(crate) fn apply_tts_generation(
         &self,
         target: &InspectorTarget,
         audio_id: uuid::Uuid,
@@ -449,19 +269,16 @@ impl InspectorController {
             return Err("TTS generation target is no longer an audio item".to_string());
         };
         let mut project = self.project.borrow_mut();
-        let track_address = address.track();
         let item_id = address.item_id();
-        let Some(TrackRef::Audio(track)) = project.track(&track_address) else {
+        let Some(TrackRef::Audio(track)) = project.track(&address.track()) else {
             return Err("TTS generation track is no longer available".to_string());
         };
-        let Some(start) = track
+        let start = track
             .items
             .iter()
             .find(|item| item.id == item_id && item.id == audio_id)
             .map(|item| item.start)
-        else {
-            return Err("TTS generation item is no longer available".to_string());
-        };
+            .ok_or("TTS generation item is no longer available")?;
         let next_start = track
             .items
             .iter()
@@ -473,9 +290,9 @@ impl InspectorController {
         if generated_end <= start {
             return Err("TTS generation produced no usable audio".to_string());
         }
-        let Some(item) = project.audio_item_mut(address) else {
-            return Err("TTS generation item is no longer available".to_string());
-        };
+        let item = project
+            .audio_item_mut(address)
+            .ok_or("TTS generation item is no longer available")?;
         let previous = item.clone();
         let AudioSource::Tts(settings) = &mut item.source else {
             return Err("TTS generation item no longer uses text to speech".to_string());
@@ -491,11 +308,10 @@ impl InspectorController {
             generated_end,
             next_start,
         );
-        let result = commit_speech(&mut project, "generate-tts", false);
-        if let Err(error) = result {
+        if let Err(error) = commit_speech(&mut project, "generate-tts", false) {
             *project
                 .audio_item_mut(address)
-                .expect("generated speech still belongs to the edited item") = previous;
+                .expect("generated speech still belongs to edited item") = previous;
             return Err(error);
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -519,7 +335,6 @@ impl InspectorController {
 
 pub const MODEL_LABEL: &str = "Model";
 pub const RETRY_LABEL: &str = "Retry";
-pub const STATUS_LABEL: &str = "Status";
 pub const READY_STATUS: &str = "Ready";
 pub const GENERATE_LABEL: &str = "Generate";
 pub const REGENERATE_LABEL: &str = "Regenerate";
@@ -529,11 +344,6 @@ pub const CLEAR_AUDIO_LABEL: &str = "Clear";
 pub const REVEAL_AUDIO_LABEL: &str = "Show in Folder";
 pub const AUDIO_ACTIONS_LABEL: &str = "Reference audio actions";
 pub const AUDIO_EMPTY_LABEL: &str = "Choose an audio file";
-pub const AUDIO_REVEAL_ERROR: &str = "Could not show reference audio";
-pub const CLOSE_LABEL: &str = "Close";
 pub const ADD_ROW_LABEL: &str = "Add row";
 pub const REMOVE_ROW_LABEL: &str = "Remove row";
-
-pub const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100);
-
 pub const AUDIO_PICKER_TITLE: &str = "Choose reference audio";

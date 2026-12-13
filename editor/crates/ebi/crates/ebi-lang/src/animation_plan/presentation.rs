@@ -1,4 +1,4 @@
-use super::{Flow, Node, TimeDimension, layout, lower_layout, math, plan};
+use super::{Flow, Node, TimeDimension, error_at, layout, lower_layout, math, plan};
 use crate::{Diagnostic, Prepared, layout_diagnostic};
 use ebi_core::{Animation, Fraction};
 use std::sync::Arc;
@@ -68,13 +68,7 @@ fn prepare(prepared: &Prepared) -> Result<Presentation, plan::LayoutError> {
             None
         };
         if let Some(message) = message {
-            return Err(match &placement.animation.origin {
-                Some(origin) => plan::LayoutError::InvalidAt {
-                    location: origin.location.clone(),
-                    message: message.into(),
-                },
-                None => message.into(),
-            });
+            return Err(error_at(placement, message));
         }
         stops.push(PageStop { at, resume });
     }

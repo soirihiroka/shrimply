@@ -32,7 +32,10 @@ fn ready<T>(rx: &Receiver<T>) -> bool {
     !rx.is_empty() || rx.is_closed()
 }
 
-fn recv_result<T>(rx: &Receiver<Result<T, String>>, closed: impl FnOnce() -> String) -> Option<Result<T, String>> {
+fn recv_result<T>(
+    rx: &Receiver<Result<T, String>>,
+    closed: impl FnOnce() -> String,
+) -> Option<Result<T, String>> {
     match rx.try_recv() {
         Ok(result) => Some(result),
         Err(TryRecvError::Empty) => None,

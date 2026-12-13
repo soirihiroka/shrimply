@@ -5,212 +5,75 @@ use crate::{
 };
 use ebi_core::{args::Args, *};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Kind {
-    MoveTo,
-    Shift,
-    RotateTo,
-    ScaleTo,
-    FillTo,
-    FadeIn,
-    FadeOut,
-    Create,
-    Uncreate,
-    Write,
-    Unwrite,
-    GrowFromCenter,
-    ShrinkToCenter,
-    ExpandX,
-    StretchXTo,
-    Ripple,
+macro_rules! animations {
+    ($( $kind:ident => $name:literal, $doc:literal, $easing:ident $(, to: $to:expr)? $(, extra: [$($extra:expr),*])? $(, dur: $dur:expr)? $(, curve_ease: $ce:tt)?; )*) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        enum Kind { $($kind),* }
+
+        pub(crate) fn definitions() -> &'static [Definition] {
+            static DEFINITIONS: std::sync::OnceLock<Vec<Definition>> = std::sync::OnceLock::new();
+            DEFINITIONS.get_or_init(|| {
+                let target = Type::union_of([Type::Element, Type::list(Type::Element)]);
+                let position = Type::coordinates();
+                let _ = &position;
+                vec![$({
+                    let mut parameters = vec![req("element", target.clone())];
+                    $( parameters.push(req("to", $to)); )?
+                    let mut ease = easing_type();
+                    $( let _ = stringify!($ce); ease = Type::union_of([ease, Type::curve(Type::number())]); )?
+                    parameters.extend([
+                        opt("duration", crate::animation_plan::duration_type()),
+                        opt("ease", ease),
+                    ]);
+                    $( parameters.extend([$($extra),*]); )?
+                    let mut default = Fraction::new(3u64, 10u64);
+                    $( default = $dur; )?
+                    let mut builtin = Builtin::pure($name, $doc, parameters, Type::Animation, execute)
+                        .with_timing(crate::timing::Timing { default, easing: Easing::$easing });
+                    crate::prelude::finalize(&mut builtin);
+                    Definition { builtin, wrapper: stringify!($kind), kind: Kind::$kind }
+                }),*]
+            })
+        }
+    };
 }
+
 pub(crate) struct Definition {
     pub builtin: Builtin,
     wrapper: &'static str,
     kind: Kind,
 }
-pub(crate) fn definitions() -> &'static [Definition] {
-    static DEFINITIONS: std::sync::OnceLock<Vec<Definition>> = std::sync::OnceLock::new();
-    DEFINITIONS.get_or_init(|| {
-        let target = Type::union_of([Type::Element, Type::list(Type::Element)]);
-        let position = Type::coordinates();
-        [
-            (
-                Kind::MoveTo,
-                "Element.move_to",
-                "Animate this element to an absolute position or along a two-dimensional Curve.",
-            ),
-            (
-                Kind::Shift,
-                "Element.shift",
-                "Animate this element by a relative displacement.",
-            ),
-            (
-                Kind::RotateTo,
-                "Element.rotate_to",
-                "Animate this element to an absolute rotation.",
-            ),
-            (
-                Kind::ScaleTo,
-                "Element.scale_to",
-                "Animate this element to an absolute scale factor.",
-            ),
-            (
-                Kind::FillTo,
-                "Element.fill_to",
-                "Animate this element's fill to a new paint.",
-            ),
-            (
-                Kind::FadeIn,
-                "Element.fade_in",
-                "Bring this element into view by increasing its opacity.",
-            ),
-            (
-                Kind::FadeOut,
-                "Element.fade_out",
-                "Hide this element by reducing its opacity.",
-            ),
-            (
-                Kind::Create,
-                "Element.create",
-                "Reveal this element's outline or geometry over time.",
-            ),
-            (
-                Kind::Uncreate,
-                "Element.uncreate",
-                "Reverse the element's creation reveal.",
-            ),
-            (
-                Kind::Write,
-                "Element.write",
-                "Reveal the element progressively in writing order.",
-            ),
-            (
-                Kind::Unwrite,
-                "Element.unwrite",
-                "Reverse the element's writing reveal.",
-            ),
-            (
-                Kind::GrowFromCenter,
-                "Element.grow_from_center",
-                "Grow this element from its center to full size.",
-            ),
-            (
-                Kind::ShrinkToCenter,
-                "Element.shrink_to_center",
-                "Shrink this element toward its center.",
-            ),
-            (
-                Kind::ExpandX,
-                "Element.expand_x",
-                "Reveal this element horizontally from an origin.",
-            ),
-            (
-                Kind::StretchXTo,
-                "Element.stretch_x_to",
-                "Animate this element's horizontal stretch from a chosen origin.",
-            ),
-            (
-                Kind::Ripple,
-                "Element.ripple",
-                "Play a transient press ripple on this Box.",
-            ),
-        ]
-        .into_iter()
-        .map(|(kind, name, documentation)| {
-            let mut parameters = vec![req("element", target.clone())];
-            let to = match kind {
-                Kind::MoveTo => Some(Type::union_of([
-                    position.clone(),
-                    Type::curve(position.clone()),
-                ])),
-                Kind::Shift => Some(position.clone()),
-                Kind::RotateTo => Some(Type::angle()),
-                Kind::ScaleTo | Kind::StretchXTo => Some(Type::number()),
-                Kind::FillTo => Some(Type::Color),
-                _ => None,
-            };
-            if let Some(to) = to {
-                parameters.push(req("to", to));
-            }
-            let ease = if kind == Kind::Ripple {
-                Type::union_of([easing_type(), Type::curve(Type::number())])
-            } else {
-                easing_type()
-            };
-            parameters.extend([
-                opt("duration", crate::animation_plan::duration_type()),
-                opt("ease", ease),
-            ]);
-            if kind == Kind::Ripple {
-                parameters.extend([
-                    opt("tint", Type::Color),
-                    opt("origin", Type::vec(Type::number(), 2)),
-                    opt("grain", Type::number()),
-                ]);
-            } else if matches!(kind, Kind::ExpandX | Kind::StretchXTo) {
-                parameters.extend([
-                    opt("origin", Type::percent()),
-                    opt("offset", Type::length()),
-                ]);
-            }
-            let easing = match kind {
-                Kind::Ripple => Easing::Linear,
-                Kind::FadeIn
-                | Kind::FadeOut
-                | Kind::FillTo
-                | Kind::Create
-                | Kind::Uncreate
-                | Kind::Write
-                | Kind::Unwrite => Easing::Smootherstep,
-                _ => Easing::Spring,
-            };
-            let mut builtin =
-                Builtin::pure(name, documentation, parameters, Type::Animation, execute)
-                    .with_timing(crate::timing::Timing {
-                        default: if kind == Kind::Ripple {
-                            Fraction::new(math::RIPPLE_DURATION_MS, 1000u64)
-                        } else {
-                            Fraction::new(3u64, 10u64)
-                        },
-                        easing,
-                    });
-            crate::prelude::finalize(&mut builtin);
-            Definition {
-                builtin,
-                wrapper: Box::leak(format!("{kind:?}").into_boxed_str()),
-                kind,
-            }
-        })
-        .collect()
-    })
+
+animations! {
+    MoveTo => "Element.move_to", "Animate this element to an absolute position or along a two-dimensional Curve.", Spring,
+        to: Type::union_of([position.clone(), Type::curve(position.clone())]);
+    Shift => "Element.shift", "Animate this element by a relative displacement.", Spring, to: position.clone();
+    RotateTo => "Element.rotate_to", "Animate this element to an absolute rotation.", Spring, to: Type::angle();
+    ScaleTo => "Element.scale_to", "Animate this element to an absolute scale factor.", Spring, to: Type::number();
+    FillTo => "Element.fill_to", "Animate this element's fill to a new paint.", Smootherstep, to: Type::Color;
+    FadeIn => "Element.fade_in", "Bring this element into view by increasing its opacity.", Smootherstep;
+    FadeOut => "Element.fade_out", "Hide this element by reducing its opacity.", Smootherstep;
+    Create => "Element.create", "Reveal this element's outline or geometry over time.", Smootherstep;
+    Uncreate => "Element.uncreate", "Reverse the element's creation reveal.", Smootherstep;
+    Write => "Element.write", "Reveal the element progressively in writing order.", Smootherstep;
+    Unwrite => "Element.unwrite", "Reverse the element's writing reveal.", Smootherstep;
+    GrowFromCenter => "Element.grow_from_center", "Grow this element from its center to full size.", Spring;
+    ShrinkToCenter => "Element.shrink_to_center", "Shrink this element toward its center.", Spring;
+    ExpandX => "Element.expand_x", "Reveal this element horizontally from an origin.", Spring,
+        extra: [opt("origin", Type::percent()), opt("offset", Type::length())];
+    StretchXTo => "Element.stretch_x_to", "Animate this element's horizontal stretch from a chosen origin.", Spring,
+        to: Type::number(), extra: [opt("origin", Type::percent()), opt("offset", Type::length())];
+    Ripple => "Element.ripple", "Play a transient press ripple on this Box.", Linear,
+        extra: [opt("tint", Type::Color), opt("origin", Type::vec(Type::number(), 2)), opt("grain", Type::number())],
+        dur: Fraction::new(math::RIPPLE_DURATION_MS, 1000u64), curve_ease: true;
 }
+
 pub(crate) fn definition(name: &str) -> Option<&'static Definition> {
-    static INDEX: std::sync::OnceLock<
-        std::collections::BTreeMap<&'static str, &'static Definition>,
-    > = std::sync::OnceLock::new();
-    INDEX
-        .get_or_init(|| {
-            definitions()
-                .iter()
-                .flat_map(|d| {
-                    [
-                        (d.builtin.name, d),
-                        (
-                            d.builtin
-                                .name
-                                .rsplit('.')
-                                .next()
-                                .expect("animation method name"),
-                            d,
-                        ),
-                    ]
-                })
-                .collect()
-        })
-        .get(name)
-        .copied()
+    definitions()
+        .iter()
+        .find(|d| d.builtin.name == name || d.builtin.name.strip_prefix("Element.") == Some(name))
 }
+
 pub(crate) fn methods_for(receiver: &Type) -> impl Iterator<Item = &'static Builtin> {
     let eligible = definitions()[0].builtin.parameters[0].ty.accepts(receiver);
     definitions()
@@ -268,12 +131,14 @@ pub(crate) fn wrappers() -> impl Iterator<Item = Builtin> {
         builtin
     })
 }
+
 pub(crate) fn wrapper_operation(name: &str) -> Option<&'static str> {
     definitions()
         .iter()
         .find(|definition| definition.wrapper == name)
         .map(|definition| definition.builtin.name)
 }
+
 pub(crate) fn execute_effect(
     name: &str,
     args: &imbl::OrdMap<String, Value>,
@@ -305,6 +170,14 @@ pub(crate) fn execute_effect(
     Ok(Value::Unit)
 }
 
+fn enter_exit(property: Property, target: Value, enter: bool) -> (Property, Value, Option<Value>) {
+    if enter {
+        (property, target, Some(Value::scalar(0)))
+    } else {
+        (property, Value::scalar(0), None)
+    }
+}
+
 fn motion(
     definition: &Definition,
     args: &imbl::OrdMap<String, Value>,
@@ -316,6 +189,7 @@ fn motion(
     let (name, kind) = (definition.builtin.name, definition.kind);
     let (property, to, from) = match kind {
         Kind::MoveTo => (Property::Position, a.req("to")?.clone(), None),
+        Kind::RotateTo => (Property::Rotation, a.req("to")?.clone(), None),
         Kind::Shift => {
             let offset = a.vec2("to")?;
             let mut current = animation
@@ -341,31 +215,28 @@ fn motion(
                 None,
             )
         }
-        Kind::FadeIn => (
+        Kind::FadeIn | Kind::FadeOut => enter_exit(
             Property::Opacity,
             Value::scalar(element.opacity),
-            Some(Value::scalar(0)),
+            kind == Kind::FadeIn,
         ),
-        Kind::FadeOut => (Property::Opacity, Value::scalar(0), None),
-        Kind::Create | Kind::Write => (Property::Reveal, Value::scalar(1), Some(Value::scalar(0))),
-        Kind::Uncreate | Kind::Unwrite => (Property::Reveal, Value::scalar(0), None),
+        Kind::Create | Kind::Write | Kind::Uncreate | Kind::Unwrite => enter_exit(
+            Property::Reveal,
+            Value::scalar(1),
+            matches!(kind, Kind::Create | Kind::Write),
+        ),
         Kind::GrowFromCenter | Kind::ShrinkToCenter => {
             if element.layout.x_align != Align::Center || element.layout.y_align != Align::Center {
                 return Err(format!(
                     "{name} requires x_align: Align.Center and y_align: Align.Center; use scale_to for an edge-anchored element"
                 ));
             }
-            if kind == Kind::GrowFromCenter {
-                (
-                    Property::Scale,
-                    Value::scalar(element.scale),
-                    Some(Value::scalar(0)),
-                )
-            } else {
-                (Property::Scale, Value::scalar(0), None)
-            }
+            enter_exit(
+                Property::Scale,
+                Value::scalar(element.scale),
+                kind == Kind::GrowFromCenter,
+            )
         }
-        Kind::RotateTo => (Property::Rotation, a.req("to")?.clone(), None),
         Kind::ScaleTo => {
             let to = a.req("to")?;
             if to.number()?.value <= 0.into() {
@@ -373,7 +244,7 @@ fn motion(
             }
             (Property::Scale, to.clone(), None)
         }
-        Kind::ExpandX => (Property::StretchX, Value::scalar(1), Some(Value::scalar(0))),
+        Kind::ExpandX => enter_exit(Property::StretchX, Value::scalar(1), true),
         Kind::StretchXTo => {
             let to = a.req("to")?;
             let n = to.number()?;

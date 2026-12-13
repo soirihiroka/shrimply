@@ -126,6 +126,7 @@ impl TimeMap {
         let mut source_spans = BTreeMap::<String, BTreeMap<(usize, usize), Fraction>>::new();
         let mut event_index = panko_core::events::Builder::new(max_bytes);
         self.metadata_bytes = 0;
+        let mut entry_bytes = 0usize;
         for entry in &self.entries {
             event_index.boundaries([Some(entry.start), entry.end].into_iter().flatten().filter(
                 |time| *time >= Fraction::from(0) && duration.is_none_or(|end| *time <= end),
@@ -148,13 +149,14 @@ impl TimeMap {
                     event_index.boundaries([until])?;
                 }
             }
-            self.charge_metadata(entry.estimated_bytes(), max_bytes, "")?;
+            entry_bytes = entry_bytes.saturating_add(entry.estimated_bytes());
             let spans = source_spans.entry(entry.source.clone()).or_default();
             spans
                 .entry((entry.span.start, entry.span.end))
                 .and_modify(|time| *time = (*time).min(entry.start))
                 .or_insert(entry.start);
         }
+        self.charge_metadata(entry_bytes, max_bytes, "")?;
         let source_bytes = source_spans
             .iter()
             .map(|(source, spans)| {

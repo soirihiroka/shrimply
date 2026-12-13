@@ -15,7 +15,7 @@ if [ "$1" = status ]; then
     exit 0
 fi
 
-[ "$1" = install ] && { [ -n "$2" ] || [ -n "$3" ]; } || exit 1
+[ "$1" = install ] && [ -n "$2" ] || exit 1
 [ ! -d "$target" ] || { echo "$target is a directory; it cannot be replaced" >&2; exit 1; }
 if [ -e "$ebi" ] || [ -L "$ebi" ]; then
     [ -L "$ebi" ] && [ "$(readlink "$ebi")" = shrimply ] ||
@@ -23,21 +23,13 @@ if [ -e "$ebi" ] || [ -L "$ebi" ]; then
 fi
 mkdir -p "$bin"
 
-# If Shrimply itself is already installed here, keep the actual application.
-if [ -z "$3" ] || [ ! "$target" -ef "$3" ]; then
-    temporary=$(mktemp -d "$bin/.shrimply-cli.XXXXXX")
-    trap 'rm -f "$temporary/shrimply"; rmdir "$temporary"' EXIT HUP INT TERM
-    if [ -n "$3" ]; then
-        ln -s "$3" "$temporary/shrimply"
-    else
-        printf '#!/bin/sh\n# Shrimply CLI launcher\n%s\n' "$2" > "$temporary/shrimply"
-        chmod 755 "$temporary/shrimply"
-    fi
-    mv -f "$temporary/shrimply" "$target"
-fi
+temporary=$(mktemp -d "$bin/.shrimply-cli.XXXXXX")
+trap 'rm -f "$temporary/shrimply"; rmdir "$temporary"' EXIT HUP INT TERM
+printf '#!/bin/sh\n# Shrimply CLI launcher\n%s\n' "$2" > "$temporary/shrimply"
+chmod 755 "$temporary/shrimply"
+mv -f "$temporary/shrimply" "$target"
 [ -L "$ebi" ] || ln -s shrimply "$ebi"
 
-# Put our command first, including when another Shrimply distribution is installed.
 setup='\n# Shrimply CLI PATH\ncase "$PATH" in "$HOME/.local/bin"|"$HOME/.local/bin":*) ;; *) export PATH="$HOME/.local/bin:$PATH" ;; esac\n'
 add_path() {
     if ! grep -Fq '# Shrimply CLI PATH' "$1" 2>/dev/null; then

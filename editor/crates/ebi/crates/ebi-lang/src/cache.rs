@@ -1,5 +1,5 @@
 use ebi_core::{Font, Value, cache::Cache, value_budget};
-use std::{collections::BTreeMap, sync::Arc};
+use std::sync::Arc;
 pub(crate) mod checked;
 pub(crate) mod parsed;
 
@@ -65,20 +65,10 @@ impl ValueCache {
 
 /// Content hashes for shared immutable font assets. Holding each Arc prevents
 /// allocation-address reuse from turning a different font into a stale cache hit.
-pub(crate) struct FontCache {
-    values: BTreeMap<usize, (std::sync::Arc<Vec<u8>>, String)>,
-    bytes: usize,
-    max_bytes: usize,
-    max_entries: usize,
-}
+pub(crate) struct FontCache(Cache<usize, (Arc<Vec<u8>>, String)>);
 impl FontCache {
     pub fn new(max_bytes: usize, max_entries: usize) -> Self {
-        Self {
-            values: BTreeMap::new(),
-            bytes: 0,
-            max_bytes,
-            max_entries,
-        }
+        Self(Cache::new(max_bytes, max_entries))
     }
     pub fn key(&mut self, font: &Font) -> String {
         let Font::Asset(font) = font else {
@@ -88,22 +78,13 @@ impl FontCache {
                 ebi_data::font::system_font_epoch()
             );
         };
-        let identity = std::sync::Arc::as_ptr(font) as usize;
-        if let Some((_, key)) = self.values.get(&identity) {
-            return key.clone();
+        let identity = Arc::as_ptr(font) as usize;
+        if let Some(entry) = self.0.get(&identity) {
+            return entry.1.clone();
         }
         let key = format!("asset:{}", ebi_core::digest(font));
-        if self.max_entries == 0 || font.len() > self.max_bytes {
-            return key;
-        }
-        if self.values.len() >= self.max_entries
-            || self.bytes.saturating_add(font.len()) > self.max_bytes
-        {
-            self.values.clear();
-            self.bytes = 0;
-        }
-        self.bytes += font.len();
-        self.values.insert(identity, (font.clone(), key.clone()));
+        self.0
+            .insert(identity, Arc::new((font.clone(), key.clone())), font.len());
         key
     }
 }

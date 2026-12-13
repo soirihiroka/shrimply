@@ -1,4 +1,5 @@
 //! LSP UTF-16 positions and file URIs; the language AST continues to use byte spans.
+use ebi_lang::core::text::Utf16Index;
 use serde_json::{Value, json};
 use std::path::{Path, PathBuf};
 
@@ -6,31 +7,30 @@ use std::path::{Path, PathBuf};
 pub struct Document {
     pub text: String,
     pub version: i64,
-    starts: Vec<(usize, usize)>,
-    unicode: Vec<(usize, usize)>,
+    starts: Vec<usize>,
+    utf16: Utf16Index,
 }
 impl Document {
     pub fn new(text: String, version: i64) -> Self {
-        let (mut starts, mut unicode, mut adjustment) = (vec![(0, 0)], Vec::new(), 0);
-        let mut chars = text.char_indices().peekable();
-        while let Some((offset, ch)) = chars.next() {
-            if ch == '\r' || ch == '\n' {
-                let end = if ch == '\r' && chars.peek().is_some_and(|(_, c)| *c == '\n') {
-                    chars.next().expect("peeked LF").0 + 1
-                } else {
-                    offset + 1
-                };
-                starts.push((end, adjustment));
-            } else if ch.len_utf8() != ch.len_utf16() {
-                adjustment += ch.len_utf8() - ch.len_utf16();
-                unicode.push((offset + ch.len_utf8(), adjustment));
+        let mut starts = vec![0];
+        let (bytes, mut i) = (text.as_bytes(), 0);
+        while i < bytes.len() {
+            if bytes[i] == b'\r' {
+                i += 1 + usize::from(bytes.get(i + 1) == Some(&b'\n'));
+                starts.push(i);
+            } else if bytes[i] == b'\n' {
+                i += 1;
+                starts.push(i);
+            } else {
+                i += 1;
             }
         }
+        let utf16 = Utf16Index::new(&text);
         Self {
             text,
             version,
             starts,
-            unicode,
+            utf16,
         }
     }
 
@@ -42,27 +42,24 @@ impl Document {
         let character = position["character"]
             .as_u64()
             .ok_or("position.character must be a nonnegative UTF-16 offset")?;
-        let (start, line_adj) = *self
+        let &start = self
             .starts
             .get(line)
             .ok_or("position.line exceeds document")?;
         let end = self
             .starts
             .get(line + 1)
-            .map_or(self.text.len(), |(o, _)| *o);
-        let text = self.text[start..end].trim_end_matches(['\r', '\n']);
+            .copied()
+            .unwrap_or(self.text.len());
+        let line_len = self.text[start..end].trim_end_matches(['\r', '\n']).len();
         let character = usize::try_from(character)
             .ok()
-            .filter(|&c| c <= text.len())
+            .filter(|&c| c <= line_len)
             .ok_or("position.character exceeds line")?;
-        let absolute = start - line_adj + character;
-        let adjustment = self
-            .unicode
-            .partition_point(|(end, adj)| end - adj <= absolute)
-            .checked_sub(1)
-            .map_or(0, |i| self.unicode[i].1);
-        let offset = absolute + adjustment;
-        if offset > start + text.len() {
+        let offset = self
+            .utf16
+            .raw_byte_at_utf16(self.utf16.utf16_at_byte(start) + character);
+        if offset > start + line_len {
             Err("position.character exceeds line".into())
         } else if !self.text.is_char_boundary(offset) {
             Err("position splits a UTF-16 surrogate pair".into())
@@ -71,42 +68,46 @@ impl Document {
         }
     }
 
-    pub fn position(&self, offset: usize) -> Value {
+    pub(crate) fn position_coords(&self, offset: usize) -> (u64, u64) {
         let mut offset = self.text.floor_char_boundary(offset.min(self.text.len()));
-        if offset > 0
-            && self.text.as_bytes().get(offset - 1) == Some(&b'\r')
-            && self.text.as_bytes().get(offset) == Some(&b'\n')
-        {
+        if offset > 0 && self.text.as_bytes().get(offset - 1..offset + 1) == Some(b"\r\n") {
             offset -= 1;
         }
         let line = self
             .starts
-            .partition_point(|(s, _)| *s <= offset)
+            .partition_point(|&s| s <= offset)
             .saturating_sub(1);
-        let adjustment = self
-            .unicode
-            .partition_point(|(end, _)| *end <= offset)
-            .checked_sub(1)
-            .map_or(0, |i| self.unicode[i].1);
-        json!({"line":line,"character":offset - self.starts[line].0 - (adjustment - self.starts[line].1)})
+        let character =
+            self.utf16.utf16_at_byte(offset) - self.utf16.utf16_at_byte(self.starts[line]);
+        (line as u64, character as u64)
+    }
+
+    pub fn position(&self, offset: usize) -> Value {
+        let (line, character) = self.position_coords(offset);
+        json!({"line":line,"character":character})
+    }
+
+    pub(crate) fn utf16_len(&self, start: usize, end: usize) -> u64 {
+        (self.utf16.utf16_at_byte(end) - self.utf16.utf16_at_byte(start)) as u64
     }
 
     pub fn span_lines(&self, start: usize, end: usize) -> impl Iterator<Item = (usize, &str)> {
         let first = self
             .starts
-            .partition_point(|(o, _)| *o <= start)
+            .partition_point(|&o| o <= start)
             .saturating_sub(1);
         self.starts
             .iter()
             .enumerate()
             .skip(first)
-            .take_while(move |(_, (o, _))| *o < end)
-            .filter_map(move |(line, (o, _))| {
-                let begin = start.max(*o);
+            .take_while(move |(_, &o)| o < end)
+            .filter_map(move |(line, &o)| {
+                let begin = start.max(o);
                 let finish = end.min(
                     self.starts
                         .get(line + 1)
-                        .map_or(self.text.len(), |(o, _)| *o),
+                        .copied()
+                        .unwrap_or(self.text.len()),
                 );
                 let text = self.text[begin..finish].trim_end_matches(['\r', '\n']);
                 (!text.is_empty()).then_some((begin, text))
@@ -135,7 +136,7 @@ impl Document {
                     return Err("change range ends before it starts".into());
                 }
                 if let Some(length) = change.get("rangeLength").and_then(Value::as_u64)
-                    && document.text[start..end].encode_utf16().count() as u64 != length
+                    && document.utf16_len(start, end) != length
                 {
                     return Err("change rangeLength does not match its UTF-16 range".into());
                 }
@@ -161,15 +162,14 @@ pub(crate) fn path(uri: &str) -> Result<PathBuf, String> {
     } else {
         return Err("remote file URI hosts are unsupported".into());
     };
-    let (mut bytes, input, mut i) = (Vec::new(), encoded.as_bytes(), 0);
+    let (mut bytes, input, mut i) = (Vec::with_capacity(encoded.len()), encoded.as_bytes(), 0);
     while i < input.len() {
         if input[i] == b'%' {
             let pair = input
                 .get(i + 1..i + 3)
                 .ok_or("incomplete file URI percent escape")?;
-            let pair = std::str::from_utf8(pair).map_err(|_| "invalid file URI percent escape")?;
-            bytes
-                .push(u8::from_str_radix(pair, 16).map_err(|_| "invalid file URI percent escape")?);
+            let hex = std::str::from_utf8(pair).map_err(|_| "invalid file URI percent escape")?;
+            bytes.push(u8::from_str_radix(hex, 16).map_err(|_| "invalid file URI percent escape")?);
             i += 3;
         } else {
             bytes.push(input[i]);
@@ -190,22 +190,22 @@ pub(crate) fn path(uri: &str) -> Result<PathBuf, String> {
 }
 
 pub fn uri(path: &Path) -> Result<String, String> {
-    let absolute = std::path::absolute(path).map_err(|e| e.to_string())?;
-    let path = absolute
+    let path = std::path::absolute(path)
+        .map_err(|e| e.to_string())?
         .to_str()
         .ok_or("file path must be UTF-8")?
         .replace('\\', "/");
-    let mut uri = if path.starts_with('/') {
+    let mut uri = String::from(if path.starts_with('/') {
         "file://"
     } else {
         "file:///"
-    }
-    .to_owned();
+    });
     for byte in path.bytes() {
         if byte.is_ascii_alphanumeric() || matches!(byte, b'/' | b':' | b'-' | b'_' | b'.' | b'~') {
             uri.push(byte as char);
         } else {
-            uri.push_str(&format!("%{byte:02X}"));
+            use std::fmt::Write;
+            let _ = write!(uri, "%{byte:02X}");
         }
     }
     Ok(uri)
@@ -259,7 +259,7 @@ mod tests {
             .enumerate()
         {
             let mut character = 0;
-            let start = document.starts[line].0;
+            let start = document.starts[line];
             for (offset, ch) in text.char_indices() {
                 assert_eq!(
                     document

@@ -1,46 +1,77 @@
-use std::{collections::HashMap, path::PathBuf};
+use std::collections::HashMap;
 
 use shrimply_project_document::project::{self, AudioSource, ItemAddress};
 use shrimply_tts::{TtsModel, TtsSettings};
 
-use super::{GenerationEvent, GenerationTask, TtsChoice, TtsEditorControl, TtsInputEdit};
-use crate::{InspectorController, InspectorTarget, model_catalog::ModelCatalog};
+use super::{TtsGeneration, TtsInputEdit};
+use crate::{
+    InspectorController, InspectorTarget,
+    model_catalog::{GenerationJob, GenerationTask, ModelCatalog},
+};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct EditorPresentation {
-    pub server_url: String,
-    pub generation: GenerationPresentation,
-    pub models: Vec<TtsChoice>,
+    pub(super) server_url: String,
+    pub(super) running: bool,
+    pub(super) cancelling: bool,
+    pub(super) status: String,
+    pub(super) models: Vec<(String, String)>,
     pub model: Option<TtsModel>,
-    pub controls: Vec<TtsEditorControl>,
-    pub generated: bool,
-    pub loading: bool,
-    pub catalog_status: String,
-    pub can_retry: bool,
-}
-
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct GenerationPresentation {
-    pub running: bool,
-    pub cancelling: bool,
-    pub status: String,
-}
-
-struct Job {
-    task: Option<GenerationTask>,
-    model: TtsModel,
-    project_path: PathBuf,
-    presentation: GenerationPresentation,
+    pub(super) settings: TtsSettings,
+    pub(super) kind: ConfigurationKind,
+    pub(super) generated: bool,
+    pub(super) loading: bool,
+    pub(super) catalog_status: String,
+    pub(super) can_retry: bool,
 }
 
 #[derive(Default)]
 pub struct Runtime {
     catalog: ModelCatalog<TtsModel>,
-    jobs: HashMap<InspectorTarget, Job>,
+    jobs: HashMap<InspectorTarget, GenerationJob<TtsGeneration, TtsModel>>,
+}
+
+fn start_tts_task(
+    server_url: &str,
+    model: TtsModel,
+    settings: TtsSettings,
+) -> Result<GenerationTask<TtsGeneration>, String> {
+    let url = server_url.to_string();
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let dir = project::project_directory();
+        GenerationTask::spawn(server_url, "tts-generation", move |token, progress| {
+            let request = shrimply_tts::speech_request(&model, &settings)?;
+            let speech = shrimply_tts::synthesize(&url, &token, &request, |m| progress(m))?;
+            Ok(TtsGeneration {
+                audio: shrimply_audio_engine::GeneratedAudio::save(
+                    &dir,
+                    &request.filename,
+                    &speech.wav,
+                )?,
+                speed_factor: speech.speed_factor,
+            })
+        })
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        GenerationTask::spawn_local(server_url, move |token, progress| async move {
+            let request = shrimply_tts::speech_request(&model, &settings)?;
+            let speech =
+                shrimply_tts::synthesize_async(&url, &token, &request, |m| progress(m)).await?;
+            Ok(TtsGeneration {
+                audio: shrimply_audio_engine::GeneratedAudio::from_wav(
+                    &request.filename,
+                    speech.wav,
+                )?,
+                speed_factor: speech.speed_factor,
+            })
+        })
+    }
 }
 
 impl InspectorController {
-    pub fn tts_editor(
+    pub(crate) fn tts_editor(
         &self,
         target: &InspectorTarget,
         server_url: &str,
@@ -50,7 +81,7 @@ impl InspectorController {
         let mut runtime = self.tts_runtime.borrow_mut();
         runtime
             .jobs
-            .retain(|owner, job| owner == target || job.task.is_some());
+            .retain(|owner, job| owner == target || job.running());
         let mut configured = settings.clone();
         let mut presentation = runtime.configuration(
             &mut configured,
@@ -60,18 +91,13 @@ impl InspectorController {
         );
         presentation.generated = generated;
         if let Some(job) = runtime.jobs.get(target) {
-            presentation.generation = job.presentation.clone();
-            if job.task.is_some() {
-                // An active request keeps its original model when server preferences change.
-                presentation.models = vec![TtsChoice {
-                    value: job.model.id.clone(),
-                    label: job.model.label.clone(),
-                }];
-                presentation.controls = super::editor_controls(
-                    &super::synchronized_settings(&settings, &job.model),
-                    &job.model,
-                );
-                presentation.model = Some(job.model.clone());
+            presentation.running = job.running();
+            presentation.cancelling = job.cancelling;
+            presentation.status.clone_from(&job.status);
+            if job.running() {
+                presentation.models = vec![(job.meta.id.clone(), job.meta.label.clone())];
+                presentation.settings = super::synchronized_settings(&settings, &job.meta);
+                presentation.model = Some(job.meta.clone());
                 presentation.loading = false;
                 presentation.catalog_status.clear();
                 presentation.can_retry = false;
@@ -80,7 +106,7 @@ impl InspectorController {
         Ok(presentation)
     }
 
-    pub fn select_tts_model(
+    pub(crate) fn select_tts_model(
         &self,
         target: &InspectorTarget,
         server_url: &str,
@@ -97,7 +123,7 @@ impl InspectorController {
         self.set_tts_settings(target, settings, false)
     }
 
-    pub fn edit_tts_input(
+    pub(crate) fn edit_tts_input(
         &self,
         target: &InspectorTarget,
         model: &TtsModel,
@@ -111,74 +137,55 @@ impl InspectorController {
         Ok(live)
     }
 
-    pub fn retry_tts_models(&self, server_url: &str) {
+    pub(crate) fn retry_tts_models(&self, server_url: &str) {
         self.tts_runtime
             .borrow_mut()
             .catalog
             .retry_failed(server_url);
     }
 
-    pub fn tts_generation(&self, target: &InspectorTarget) -> GenerationPresentation {
+    pub(crate) fn tts_running(&self, target: &InspectorTarget) -> bool {
         self.tts_runtime
             .borrow()
             .jobs
             .get(target)
-            .map(|job| job.presentation.clone())
-            .unwrap_or_default()
+            .is_some_and(GenerationJob::running)
     }
 
-    pub fn cancel_tts_generation(&self, target: &InspectorTarget) -> Result<(), String> {
-        let mut runtime = self.tts_runtime.borrow_mut();
-        let job = runtime
+    pub(crate) fn cancel_tts_generation(&self, target: &InspectorTarget) -> Result<(), String> {
+        self.tts_runtime
+            .borrow_mut()
             .jobs
             .get_mut(target)
-            .filter(|job| job.task.is_some())
-            .ok_or("Text-to-speech generation is not running")?;
-        job.task.as_ref().expect("active generation").cancel();
-        job.presentation.cancelling = true;
-        job.presentation.status = "Cancelling…".to_string();
-        Ok(())
+            .ok_or("Text-to-speech generation is not running")?
+            .cancel("Text-to-speech generation is not running")
     }
 
-    pub fn toggle_tts_generation(
+    pub(crate) fn toggle_tts_generation(
         &self,
         target: &InspectorTarget,
         server_url: &str,
         model: &TtsModel,
     ) -> Result<(), String> {
-        let mut runtime = self.tts_runtime.borrow_mut();
-        if runtime
-            .jobs
-            .get(target)
-            .is_some_and(|job| job.task.is_some())
-        {
-            drop(runtime);
+        if self.tts_running(target) {
             return self.cancel_tts_generation(target);
         }
         let settings = self.tts_model_settings(target, model)?;
         #[cfg(not(target_arch = "wasm32"))]
-        if project::has_unpublished_edits() {
-            project::flush_history()?;
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(conflict) = project::attached_publication_conflict() {
-            return Err(conflict);
+        {
+            if project::has_unpublished_edits() {
+                project::flush_history()?;
+            }
+            if let Some(conflict) = project::attached_publication_conflict() {
+                return Err(conflict);
+            }
         }
         self.set_tts_settings(target, settings.clone(), false)?;
-        let task = GenerationTask::start(server_url, model.clone(), settings)?;
-        runtime.jobs.insert(
-            target.clone(),
-            Job {
-                task: Some(task),
-                model: model.clone(),
-                project_path: shrimply_project_document::project::active_project_path(),
-                presentation: GenerationPresentation {
-                    running: true,
-                    cancelling: false,
-                    status: "Sending request…".to_string(),
-                },
-            },
-        );
+        let task = start_tts_task(server_url, model.clone(), settings)?;
+        self.tts_runtime
+            .borrow_mut()
+            .jobs
+            .insert(target.clone(), GenerationJob::new(task, model.clone()));
         Ok(())
     }
 
@@ -186,59 +193,20 @@ impl InspectorController {
         let mut runtime = self.tts_runtime.borrow_mut();
         let mut changed = runtime.catalog.poll();
         for (target, job) in &mut runtime.jobs {
-            let Some(task) = &mut job.task else { continue };
-            while let Some(event) = task.poll() {
-                match event {
-                    GenerationEvent::Progress(status) => {
-                        if !job.presentation.cancelling {
-                            changed |= job.presentation.status != status;
-                            job.presentation.status = status;
-                        }
-                    }
-                    GenerationEvent::Done(result) => {
-                        let cancelled = task.is_cancelled();
-                        let result = result.and_then(|generation| {
-                            if job.project_path
-                                != shrimply_project_document::project::active_project_path()
-                            {
-                                return Err("Generation finished after the active project changed"
-                                    .to_string());
-                            }
-                            let InspectorTarget::Item(address) = target else {
-                                unreachable!("TTS generation target must be an item")
-                            };
-                            self.apply_tts_generation(
-                                target,
-                                address.item_id(),
-                                &job.model,
-                                generation,
-                            )
-                        });
-                        job.presentation = GenerationPresentation {
-                            running: false,
-                            cancelling: false,
-                            status: if cancelled {
-                                "Cancelled".to_string()
-                            } else {
-                                result.map_or_else(|error| error, |()| "Generated".to_string())
-                            },
-                        };
-                        changed = true;
-                    }
-                }
-            }
-            if !job.presentation.running {
-                job.task = None;
-            }
+            changed |= job.poll(|model, generation| {
+                let InspectorTarget::Item(address) = target else {
+                    unreachable!("TTS generation target must be an item")
+                };
+                self.apply_tts_generation(target, address.item_id(), model, generation)
+            });
         }
         changed
     }
 
     fn ensure_tts_editable(&self, target: &InspectorTarget) -> Result<(), String> {
-        if self.tts_generation(target).running {
-            return Err("Text-to-speech generation is running".into());
-        }
-        Ok(())
+        (!self.tts_running(target))
+            .then_some(())
+            .ok_or_else(|| "Text-to-speech generation is running".into())
     }
 
     fn tts_settings(&self, target: &InspectorTarget) -> Result<(TtsSettings, bool), String> {
@@ -248,7 +216,7 @@ impl InspectorController {
         let project = self.project.borrow();
         let item = project
             .audio_item(address)
-            .ok_or_else(|| "Text-to-speech item is no longer available".to_string())?;
+            .ok_or("Text-to-speech item is no longer available")?;
         let AudioSource::Tts(settings) = &item.source else {
             return Err("Audio item no longer uses text to speech".to_string());
         };
@@ -268,46 +236,10 @@ impl InspectorController {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ConfigurationKind {
     Regular,
     Caption,
-}
-
-pub struct EditorActions<'a> {
-    pub model_sensitive: bool,
-    pub inputs_sensitive: bool,
-    pub generate_sensitive: bool,
-    pub generate_visible: bool,
-    pub generate_label: &'static str,
-    pub status: &'a str,
-    pub busy: bool,
-}
-
-impl EditorPresentation {
-    pub fn actions(&self) -> EditorActions<'_> {
-        EditorActions {
-            model_sensitive: !self.generation.running && !self.models.is_empty(),
-            inputs_sensitive: !self.generation.running,
-            generate_sensitive: self.model.is_some() && !self.generation.cancelling,
-            generate_visible: self.model.is_some(),
-            generate_label: if self.generation.running {
-                super::CANCEL_LABEL
-            } else if self.generated {
-                super::REGENERATE_LABEL
-            } else {
-                super::GENERATE_LABEL
-            },
-            status: if !self.generation.status.is_empty() {
-                &self.generation.status
-            } else if !self.catalog_status.is_empty() {
-                &self.catalog_status
-            } else {
-                super::READY_STATUS
-            },
-            busy: self.loading || self.generation.running,
-        }
-    }
 }
 
 impl Runtime {
@@ -335,7 +267,7 @@ impl Runtime {
             Some(Err(error)) => (Vec::new(), error),
             Some(Ok(models)) => (models, String::new()),
         };
-        if matches!(kind, ConfigurationKind::Caption) {
+        if kind == ConfigurationKind::Caption {
             models.retain(shrimply_tts::is_caption_model);
         }
         if !loading && !can_retry && models.is_empty() {
@@ -348,7 +280,7 @@ impl Runtime {
             .to_string();
         }
         let model = match (&settings.model, kind) {
-            (Some(id), ConfigurationKind::Regular) => models.iter().find(|model| model.id == *id),
+            (Some(id), ConfigurationKind::Regular) => models.iter().find(|m| m.id == *id),
             _ => super::selected_model(&models, settings, remembered),
         }
         .cloned();
@@ -358,22 +290,18 @@ impl Runtime {
             catalog_status =
                 "Saved model is unavailable. Choose a text-to-speech model.".to_string();
         }
-        let controls = model.as_ref().map_or_else(Vec::new, |model| match kind {
-            ConfigurationKind::Regular => super::editor_controls(settings, model),
-            ConfigurationKind::Caption => super::caption_editor_controls(settings, model),
-        });
         EditorPresentation {
             server_url: server_url.to_owned(),
-            generation: Default::default(),
+            running: false,
+            cancelling: false,
+            status: String::new(),
             models: models
                 .iter()
-                .map(|model| TtsChoice {
-                    value: model.id.clone(),
-                    label: model.label.clone(),
-                })
+                .map(|m| (m.id.clone(), m.label.clone()))
                 .collect(),
             model,
-            controls,
+            settings: settings.clone(),
+            kind,
             generated: false,
             loading,
             catalog_status,
@@ -394,10 +322,9 @@ impl Runtime {
             .ok_or("Text-to-speech models are still loading")??;
         let model = models
             .iter()
-            .find(|model| {
-                model.id == id
-                    && (matches!(kind, ConfigurationKind::Regular)
-                        || shrimply_tts::is_caption_model(model))
+            .find(|m| {
+                m.id == id
+                    && (kind == ConfigurationKind::Regular || shrimply_tts::is_caption_model(m))
             })
             .ok_or("Selected text-to-speech model is unavailable")?;
         *settings = super::synchronized_settings(settings, model);

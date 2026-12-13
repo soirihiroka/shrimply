@@ -14,8 +14,9 @@ use crate::present::{
     num,
 };
 use crate::{
-    ControlKind, InspectorControl, InspectorControlAction, InspectorController, InspectorRuntime,
-    InspectorSection, InspectorTarget, LayeredState, NumberSpec, VideoCard,
+    BasicInspectorAction, ControlKind, InspectorControl, InspectorControlAction,
+    InspectorController, InspectorItem, InspectorRuntime, InspectorSection, InspectorTarget,
+    LayeredState, NumberSpec, VideoReset,
 };
 
 pub const DRAWING_PATH: &str = "/content/drawing";
@@ -30,7 +31,7 @@ pub fn cards(
     paint: &PaintItem,
     canvas_size: CanvasSize,
     runtime: InspectorRuntime,
-) -> Vec<VideoCard> {
+) -> Vec<InspectorItem> {
     [
         palette_card(paint, runtime),
         stroke_card(paint, runtime),
@@ -41,7 +42,7 @@ pub fn cards(
     .collect()
 }
 
-fn palette_card(paint: &PaintItem, rt: InspectorRuntime) -> VideoCard {
+fn palette_card(paint: &PaintItem, rt: InspectorRuntime) -> InspectorItem {
     let mut section = InspectorSection::default();
     for (index, entry) in paint.palette.iter().enumerate() {
         let mut color_ctrl = layered_color(
@@ -122,13 +123,14 @@ fn palette_card(paint: &PaintItem, rt: InspectorRuntime) -> VideoCard {
         "list-add-symbolic",
         InspectorControlAction::AddPaintPaletteColor,
     ));
-    VideoCard::new("paint-palette", "Textures", section)
-        .reset(
-            PALETTE_PATH,
-            json(&PaintItem::default().palette),
-            "reset-paint-palette",
-        )
-        .paint_palette_reset()
+    InspectorItem::new("paint-palette", "Textures", section).reset(
+        BasicInspectorAction::ResetVideo(VideoReset {
+            values: vec![(PALETTE_PATH.into(), json(&PaintItem::default().palette))],
+            commit_name: "reset-paint-palette",
+            paint_palette: true,
+            ..Default::default()
+        }),
+    )
 }
 
 pub(crate) fn drawing_summary(drawing: &PaintDrawing) -> String {
@@ -141,7 +143,7 @@ pub(crate) fn drawing_summary(drawing: &PaintDrawing) -> String {
     )
 }
 
-fn stroke_card(paint: &PaintItem, rt: InspectorRuntime) -> VideoCard {
+fn stroke_card(paint: &PaintItem, rt: InspectorRuntime) -> InspectorItem {
     let v = &paint.stroke;
     let mut section = InspectorSection::default();
     let drawing = paint.drawing.value_at(rt.local_time.unwrap_or(Time::ZERO));
@@ -251,7 +253,7 @@ fn stroke_card(paint: &PaintItem, rt: InspectorRuntime) -> VideoCard {
             ));
         }
     }
-    VideoCard::new("paint-strokes", "Strokes", section).reset(
+    InspectorItem::new("paint-strokes", "Strokes", section).reset_video_field(
         STROKE_PATH,
         json(&PaintStrokeOptions::default()),
         "reset-paint-strokes",
@@ -262,67 +264,32 @@ fn stroke_transform_card(
     paint: &PaintItem,
     canvas_size: CanvasSize,
     rt: InspectorRuntime,
-) -> VideoCard {
+) -> InspectorItem {
     let v = &paint.stroke_transform;
-    let scale_spec = num(0.0, 1_000_000.0, 0.01, 2, "x");
-    let mut section = InspectorSection::default();
-    for (field, label, tl, spec, lock) in [
-        ("position", "Position", &v.position, PX_INT, false),
-        ("anchor", "Anchor", &v.anchor, PX_INT, false),
-        ("scale", "Scale", &v.scale, scale_spec, true),
-    ] {
-        section.add(layered_vec2(
-            format!("{STROKE_TRANSFORM_PATH}/{field}"),
-            label,
-            tl,
-            rt,
-            spec,
-            (["X", "Y"], lock),
-            "paint-stroke-transform",
-        ));
-    }
-    section.add(layered_scalar(
-        format!("{STROKE_TRANSFORM_PATH}/rotation_degrees"),
-        "Rotation",
-        &v.rotation_degrees,
-        rt,
-        num(-1_000_000.0, 1_000_000.0, 0.1, 1, "°"),
-        9,
-        "paint-stroke-transform",
-    ));
-    VideoCard::new("paint-stroke-transform", "Stroke Transform", section).reset(
-        STROKE_TRANSFORM_PATH,
-        json(&PaintTransform::fill(canvas_size)),
-        "reset-paint-stroke-transform",
-    )
-}
-
-pub fn is_timeline_path(path: &str) -> bool {
-    path == DRAWING_PATH
-        || path.starts_with(STROKE_PATH)
-        || path.starts_with(STROKE_TRANSFORM_PATH)
-        || path.starts_with(PALETTE_PATH)
-}
-
-pub(crate) fn color_value<'a>(
-    item: &'a VideoItem,
-    path: &str,
-    timeline_id: uuid::Uuid,
-) -> Option<&'a TimelineValue<Color<u8>>> {
-    let VideoItemContent::Paint(paint) = &item.content else {
-        return None;
-    };
-    let index = path
-        .strip_prefix(PALETTE_PATH)?
-        .strip_prefix('/')?
-        .strip_suffix("/color")?
-        .parse::<usize>()
-        .ok()?;
-    paint
-        .palette
-        .get(index)
-        .map(|entry| &entry.color)
-        .filter(|value| value.id == timeline_id)
+    let mut b = crate::present::SectionBuilder::new(STROKE_TRANSFORM_PATH, rt)
+        .commits("paint-stroke-transform", "paint-stroke-transform", "")
+        .scalar_width(9);
+    b.vec2("position", "Position", &v.position, PX_INT, false)
+        .vec2("anchor", "Anchor", &v.anchor, PX_INT, false)
+        .vec2(
+            "scale",
+            "Scale",
+            &v.scale,
+            num(0.0, 1_000_000.0, 0.01, 2, "x"),
+            true,
+        )
+        .f32(
+            "rotation_degrees",
+            "Rotation",
+            &v.rotation_degrees,
+            num(-1_000_000.0, 1_000_000.0, 0.1, 1, "°"),
+        );
+    InspectorItem::new("paint-stroke-transform", "Stroke Transform", b.finish(None))
+        .reset_video_field(
+            STROKE_TRANSFORM_PATH,
+            json(&PaintTransform::fill(canvas_size)),
+            "reset-paint-stroke-transform",
+        )
 }
 
 pub(crate) fn paint_taper_path(path: &str) -> bool {
@@ -444,28 +411,22 @@ impl InspectorController {
         commit: &'static str,
         update: impl FnOnce(&mut PaintItem) -> bool,
     ) -> Result<(), String> {
-        let address = crate::timeline::video_item_address(target)?;
         if self.target() != *target {
-            return Err("paint inspector target is no longer active".to_string());
+            return Err("paint inspector target is no longer active".into());
         }
-        let mut project = self.project.borrow_mut();
-        let item = project
-            .video_item_mut(address)
-            .ok_or_else(|| "paint item is no longer available".to_string())?;
-        let VideoItemContent::Paint(paint) = &mut item.content else {
-            return Err("video item is not paint".to_string());
-        };
-        if !update(paint) {
-            return Ok(());
-        }
-        paint.revision = paint
-            .revision
-            .checked_add(1)
-            .ok_or("paint revision overflow")?;
-        shrimply_project_document::project::commit_edit(&project, commit);
-        drop(project);
-        self.refresh_analysis_output();
-        Ok(())
+        self.edit_video_item(target, commit, true, |item| {
+            let VideoItemContent::Paint(paint) = &mut item.content else {
+                return Err("video item is not paint".into());
+            };
+            if !update(paint) {
+                return Ok(false);
+            }
+            paint.revision = paint
+                .revision
+                .checked_add(1)
+                .ok_or("paint revision overflow")?;
+            Ok(true)
+        })
     }
 }
 

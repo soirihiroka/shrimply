@@ -1960,9 +1960,7 @@ dependencies = [
 name = "ebi-lsp"
 version = "0.1.0"
 dependencies = [
- "ebi-core",
  "ebi-lang",
- "serde",
  "serde_json",
 ]
 

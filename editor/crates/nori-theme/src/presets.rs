@@ -3,8 +3,8 @@ use super::math::{FAST_EFFECTS, FAST_SPATIAL, NAVIGATION, OVERSHOOT_MAX_DISTANCE
 use super::{
     ButtonAppearance, ButtonStyle, CaptionStyle, DismissPlacement, DropdownIndicator,
     DropdownPlacement, DropdownStyle, HeaderStyle, ModalStyle, ModalTransition, PlatformPalette,
-    Radius, ScrollBehavior, ScrollbarLayout, SheetButton, SheetFooter, SheetStyle, StepperStyle,
-    Style, Timing, Typography, math,
+    Radius, ScrollBehavior, ScrollbarFade, ScrollbarLayout, SheetButton, SheetFooter, SheetStyle,
+    StepperStyle, Style, Timing, Typography, math,
 };
 use ika_fonts::typography::{FontStack, FontWeight, HeadingLevel, TextStyle};
 use panko::{Color, Vec2, perceptual::material::Expressive};
@@ -320,11 +320,14 @@ pub(crate) const LIQUID_GLASS: StyleSpec = StyleSpec {
     },
     scrollbar_layout: ScrollbarLayout {
         thickness: [6., 10.],
-        edge_inset: [3., 2.],
+        edge_inset: [3., 4.],
         end_inset: 3.,
         min_thumb: 26.,
         max_thumb_fraction: 1.,
-        fade: None,
+        fade: Some(ScrollbarFade {
+            delay: Duration::from_millis(800),
+            duration: Duration::from_millis(250),
+        }),
     },
     dropdown: DropdownStyle {
         radius: 14.,

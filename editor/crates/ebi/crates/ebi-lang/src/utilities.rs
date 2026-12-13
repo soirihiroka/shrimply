@@ -1,6 +1,7 @@
 //! Bounded native design utilities. Explicit constructor arguments always win.
 mod gradient;
 use crate::{
+    ast::{Expr, ExprKind},
     native::Context,
     prelude::{Builtin, opt},
 };
@@ -69,100 +70,91 @@ fn gradient(
     ]);
     Paint::from_value(&value).map(|paint| paint.value())
 }
+
 #[derive(Clone, Copy)]
-enum Utility {
-    Radius(u32),
-    Pill,
-    Fill(&'static str),
-    Padding(u32),
-    Font(u32),
-    Row,
-    Column,
-    Position(PositionMode),
-    Align(Align),
-    Justify(Justify),
-    Wrap,
-    Grow(u32),
-    Shrink(u32),
-    Basis(u32),
-    Border(u32),
+enum Prop {
+    Pt(&'static str, u32),
+    Num(&'static str, u32),
+    Str(&'static str, &'static str),
+    Color(&'static str, &'static str),
+    Bool(&'static str),
+    Enum(&'static str, &'static str, &'static str),
 }
-const PRESETS: &[(&str, &[Utility])] = &[
-    (
-        "card",
-        &[
-            Utility::Radius(12),
-            Utility::Fill("card_bg_dark"),
-            Utility::Padding(12),
-        ],
-    ),
-    (
-        "raised",
-        &[
-            Utility::Radius(8),
-            Utility::Fill("dark3"),
-            Utility::Padding(8),
-        ],
-    ),
-    ("pill", &[Utility::Pill, Utility::Padding(8)]),
-    ("suggested", &[Utility::Fill("blue3")]),
-    ("destructive", &[Utility::Fill("red3")]),
-    ("rounded", &[Utility::Radius(8)]),
-    ("rounded-sm", &[Utility::Radius(4)]),
-    ("rounded-lg", &[Utility::Radius(12)]),
-    ("rounded-xl", &[Utility::Radius(18)]),
-    ("rounded-none", &[Utility::Radius(0)]),
-    ("rounded-full", &[Utility::Pill]),
-    ("flex", &[Utility::Row]),
-    ("flex-row", &[Utility::Row]),
-    ("flex-col", &[Utility::Column]),
-    ("relative", &[Utility::Position(PositionMode::Relative)]),
-    ("absolute", &[Utility::Position(PositionMode::Absolute)]),
-    ("items-start", &[Utility::Align(Align::Start)]),
-    ("items-center", &[Utility::Align(Align::Center)]),
-    ("items-end", &[Utility::Align(Align::End)]),
-    ("justify-start", &[Utility::Justify(Justify::Start)]),
-    ("justify-center", &[Utility::Justify(Justify::Center)]),
-    ("justify-end", &[Utility::Justify(Justify::End)]),
-    (
-        "justify-between",
-        &[Utility::Justify(Justify::SpaceBetween)],
-    ),
-    ("justify-around", &[Utility::Justify(Justify::SpaceAround)]),
-    ("flex-wrap", &[Utility::Wrap]),
-    ("text-sm", &[Utility::Font(12)]),
-    ("text-base", &[Utility::Font(16)]),
-    ("text-lg", &[Utility::Font(20)]),
-    ("text-xl", &[Utility::Font(24)]),
-    ("title", &[Utility::Font(32)]),
-    ("grow", &[Utility::Grow(1)]),
-    ("grow-0", &[Utility::Grow(0)]),
-    ("shrink", &[Utility::Shrink(1)]),
-    ("shrink-0", &[Utility::Shrink(0)]),
-    ("flex-none", &[Utility::Grow(0), Utility::Shrink(0)]),
-    (
-        "flex-1",
-        &[Utility::Grow(1), Utility::Shrink(1), Utility::Basis(0)],
-    ),
-    ("border", &[Utility::Border(1)]),
-];
+macro_rules! presets {
+    ($($name:literal => [$($variant:ident($($arg:literal),+)),* $(,)?];)*) => {
+        const PRESETS: &[(&str, &[Prop])] = &[$(($name, &[$(Prop::$variant($($arg),+)),*])),*];
+    };
+}
+presets! {
+    "card"            => [Pt("radius", 12), Color("fill", "card_bg_dark"), Pt("padding", 12)];
+    "raised"          => [Pt("radius", 8), Color("fill", "dark3"), Pt("padding", 8)];
+    "pill"            => [Str("radius", "full"), Pt("padding", 8)];
+    "suggested"       => [Color("fill", "blue3")];
+    "destructive"     => [Color("fill", "red3")];
+    "rounded"         => [Pt("radius", 8)];
+    "rounded-sm"      => [Pt("radius", 4)];
+    "rounded-lg"      => [Pt("radius", 12)];
+    "rounded-xl"      => [Pt("radius", 18)];
+    "rounded-none"    => [Pt("radius", 0)];
+    "rounded-full"    => [Str("radius", "full")];
+    "flex"            => [Str("flex_direction", "row")];
+    "flex-row"        => [Str("flex_direction", "row")];
+    "flex-col"        => [Str("flex_direction", "column")];
+    "relative"        => [Str("position_mode", "relative")];
+    "absolute"        => [Str("position_mode", "absolute")];
+    "items-start"     => [Enum("align", "Align", "Start")];
+    "items-center"    => [Enum("align", "Align", "Center")];
+    "items-end"       => [Enum("align", "Align", "End")];
+    "justify-start"   => [Enum("justify", "Justify", "Start")];
+    "justify-center"  => [Enum("justify", "Justify", "Center")];
+    "justify-end"     => [Enum("justify", "Justify", "End")];
+    "justify-between" => [Enum("justify", "Justify", "SpaceBetween")];
+    "justify-around"  => [Enum("justify", "Justify", "SpaceAround")];
+    "flex-wrap"       => [Bool("wrap")];
+    "text-sm"         => [Pt("font_size", 12)];
+    "text-base"       => [Pt("font_size", 16)];
+    "text-lg"         => [Pt("font_size", 20)];
+    "text-xl"         => [Pt("font_size", 24)];
+    "title"           => [Pt("font_size", 32)];
+    "grow"            => [Num("flex_grow", 1)];
+    "grow-0"          => [Num("flex_grow", 0)];
+    "shrink"          => [Num("flex_shrink", 1)];
+    "shrink-0"        => [Num("flex_shrink", 0)];
+    "flex-none"       => [Num("flex_grow", 0), Num("flex_shrink", 0)];
+    "flex-1"          => [Num("flex_grow", 1), Num("flex_shrink", 1), Pt("flex_basis", 0)];
+    "border"          => [Pt("border_width", 1)];
+}
 
 #[derive(Clone, Copy)]
 enum Values {
     Length { relative: bool },
     Color,
     Border,
-    Overflow,
-    WhiteSpace,
-    OverflowWrap,
+    Choices(fn() -> Vec<&'static str>, fn(&str) -> Result<(), String>),
+}
+macro_rules! choices {
+    ($ty:path) => {
+        Values::Choices(
+            || <$ty>::VALUES.iter().map(|(n, _)| *n).collect(),
+            |v| <$ty>::parse(v).map(|_| ()),
+        )
+    };
 }
 // Prefix order matters: axis policies precede the shorthand policy.
 const FAMILIES: &[(&str, &str, Values)] = &[
-    ("whitespace-", "white_space", Values::WhiteSpace),
-    ("wrap-", "overflow_wrap", Values::OverflowWrap),
-    ("overflow-x-", "overflow_x", Values::Overflow),
-    ("overflow-y-", "overflow_y", Values::Overflow),
-    ("overflow-", "overflow", Values::Overflow),
+    (
+        "whitespace-",
+        "white_space",
+        choices!(ebi_core::text::WhiteSpace),
+    ),
+    (
+        "wrap-",
+        "overflow_wrap",
+        choices!(ebi_core::text::OverflowWrap),
+    ),
+    ("overflow-x-", "overflow_x", choices!(Overflow)),
+    ("overflow-y-", "overflow_y", choices!(Overflow)),
+    ("overflow-", "overflow", choices!(Overflow)),
     ("w-", "width", Values::Length { relative: true }),
     ("h-", "height", Values::Length { relative: true }),
     ("basis-", "flex_basis", Values::Length { relative: true }),
@@ -218,8 +210,7 @@ pub fn describe(element: &str, token: &str) -> Result<Description, String> {
             note: Some(note),
         });
     }
-    fn literal(expression: &crate::ast::Expr) -> String {
-        use crate::ast::ExprKind;
+    fn literal(expression: &Expr) -> String {
         match &expression.kind {
             ExprKind::Number(value) | ExprKind::Name(value) => value.clone(),
             ExprKind::String(value) => format!("{value:?}"),
@@ -267,18 +258,7 @@ pub fn completions(element: &str, prefix: &str) -> Vec<Description> {
                 .map(ToString::to_string)
                 .collect(),
             Values::Color => vec![],
-            Values::WhiteSpace => ebi_core::text::WhiteSpace::VALUES
-                .iter()
-                .map(|(n, _)| (*n).to_owned())
-                .collect(),
-            Values::OverflowWrap => ebi_core::text::OverflowWrap::VALUES
-                .iter()
-                .map(|(n, _)| (*n).to_owned())
-                .collect(),
-            Values::Overflow => Overflow::VALUES
-                .iter()
-                .map(|(n, _)| (*n).to_owned())
-                .collect(),
+            Values::Choices(list, _) => list().into_iter().map(str::to_owned).collect(),
         };
         if matches!(kind, Values::Length { relative: true }) {
             values.extend(["full", "25%", "50%", "75%", "100%"].map(str::to_owned));
@@ -300,6 +280,14 @@ pub fn completions(element: &str, prefix: &str) -> Vec<Description> {
         .collect()
 }
 
+pub(super) fn ast_call(name: &str, args: Vec<(Option<String>, Expr)>, span: Span) -> Expr {
+    Expr::call(Expr::name(name, span), args.into(), span)
+}
+
+pub(super) fn ast_color(value: &str, span: Span) -> Expr {
+    ast_call("Color", vec![(None, Expr::string(value, span))], span)
+}
+
 /// Utilities lower to ordinary typed arguments before checking or evaluation.
 /// This keeps markup, constructors, reflection, and signals on one property path.
 pub(crate) fn lower(
@@ -307,49 +295,36 @@ pub(crate) fn lower(
     token: &str,
     span: Span,
     supports: impl Fn(&str) -> bool,
-) -> Result<Vec<(String, crate::ast::Expr)>, String> {
-    use crate::ast::{Expr, ExprKind};
-    let expression = |kind| Expr::new(kind, span);
-    let text = |value: &str| expression(ExprKind::String(value.into()));
-    let number = |value: String| expression(ExprKind::Number(value));
-    let color = |value: &str| -> Result<Expr, String> {
-        Color::parse(value)?;
-        Ok(expression(ExprKind::Call {
-            callee: Box::new(expression(ExprKind::Name("Color".into()))),
-            types: vec![],
-            args: [(None, text(value))].into(),
-            markup: None,
-        }))
+) -> Result<Vec<(String, Expr)>, String> {
+    let expr = |kind| Expr::new(kind, span);
+    let text = |v: &str| expr(ExprKind::String(v.into()));
+    let number = |v: String| expr(ExprKind::Number(v));
+    let color = |v: &str| -> Result<Expr, String> {
+        Color::parse(v)?;
+        Ok(ast_color(v, span))
     };
     let mut args = Vec::new();
-    let mut set = |key: &str, value: Expr| {
-        args.push((key.to_owned(), value));
-    };
-    if let Some((_, utilities)) = PRESETS.iter().find(|(name, _)| *name == token) {
-        for utility in *utilities {
-            match utility {
-                Utility::Radius(value) => set("radius", number(format!("{value}pt"))),
-                Utility::Pill => set("radius", text("full")),
-                Utility::Fill(value) => set("fill", color(value)?),
-                Utility::Padding(value) => set("padding", number(format!("{value}pt"))),
-                Utility::Font(value) => set("font_size", number(format!("{value}pt"))),
-                Utility::Row => set("flex_direction", text("row")),
-                Utility::Column => set("flex_direction", text("column")),
-                Utility::Position(mode) => set("position_mode", text(mode.name())),
-                Utility::Align(value) => set("align", enum_expression(value, span)),
-                Utility::Justify(value) => set("justify", enum_expression(value, span)),
-                Utility::Wrap => set("wrap", expression(ExprKind::Bool(true))),
-                Utility::Grow(value) => set("flex_grow", number(value.to_string())),
-                Utility::Shrink(value) => set("flex_shrink", number(value.to_string())),
-                Utility::Basis(value) => set("flex_basis", number(format!("{value}pt"))),
-                Utility::Border(value) => set("border_width", number(format!("{value}pt"))),
+    let mut set = |key: &str, value: Expr| args.push((key.to_owned(), value));
+    if let Some((_, props)) = PRESETS.iter().find(|(n, _)| *n == token) {
+        for &prop in *props {
+            match prop {
+                Prop::Pt(k, v) => set(k, number(format!("{v}pt"))),
+                Prop::Num(k, v) => set(k, number(v.to_string())),
+                Prop::Str(k, v) => set(k, text(v)),
+                Prop::Color(k, v) => set(k, color(v)?),
+                Prop::Bool(k) => set(k, expr(ExprKind::Bool(true))),
+                Prop::Enum(k, ty, case) => set(
+                    k,
+                    expr(ExprKind::Member(
+                        Box::new(expr(ExprKind::Name(ty.into()))),
+                        case.into(),
+                    )),
+                ),
             }
         }
     } else if let Some((property, kind, value)) =
         FAMILIES.iter().find_map(|&(prefix, property, kind)| {
-            token
-                .strip_prefix(prefix)
-                .map(|value| (property, kind, value))
+            token.strip_prefix(prefix).map(|v| (property, kind, v))
         })
     {
         match kind {
@@ -370,7 +345,7 @@ pub(crate) fn lower(
                 if value
                     .as_bytes()
                     .first()
-                    .is_some_and(|byte| byte.is_ascii_digit() || matches!(byte, b'-' | b'.'))
+                    .is_some_and(|b| b.is_ascii_digit() || matches!(b, b'-' | b'.'))
                 {
                     nonnegative(value, token)?;
                     set("border_width", number(format!("{value}pt")));
@@ -378,16 +353,8 @@ pub(crate) fn lower(
                     set("border_color", color(value)?);
                 }
             }
-            Values::WhiteSpace => {
-                ebi_core::text::WhiteSpace::parse(value)?;
-                set(property, text(value));
-            }
-            Values::OverflowWrap => {
-                ebi_core::text::OverflowWrap::parse(value)?;
-                set(property, text(value));
-            }
-            Values::Overflow => {
-                Overflow::parse(value)?;
+            Values::Choices(_, parse) => {
+                parse(value)?;
                 set(property, text(value));
             }
         }
@@ -403,21 +370,7 @@ pub(crate) fn lower(
     }
     Ok(args)
 }
-fn enum_expression<E: NativeEnum + PartialEq>(value: &E, span: Span) -> crate::ast::Expr {
-    use crate::ast::{Expr, ExprKind};
-    let case = E::VARIANTS
-        .iter()
-        .find(|(_, candidate)| candidate == value)
-        .expect("native enum case")
-        .0;
-    Expr::new(
-        ExprKind::Member(
-            Box::new(Expr::new(ExprKind::Name(E::NAME.into()), span)),
-            case.into(),
-        ),
-        span,
-    )
-}
+
 fn nonnegative(value: &str, token: &str) -> Result<Fraction, String> {
     let value = math::decimal(value)
         .map_err(|_| format!("utility '{token}' requires a nonnegative logical point value"))?;

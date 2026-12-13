@@ -9,24 +9,31 @@ mod nonfree;
 #[cfg(not(target_arch = "wasm32"))]
 mod trust;
 
+use std::{collections::HashMap, path::Path, sync::mpsc};
+
+use panko_core::{Fraction, Time, fraction_is_finite, fraction_scaled_integer};
+use shrimply_compute_client::{ServerStatus, set_compute_device as select_compute_device};
+use shrimply_i18n::{text, text_args};
+
 use crate::{
-    self as preferences, SharedPreferences,
+    self as preferences, GPU_MEMORY_SCALE, PreferenceId as Id, PreferencePage,
+    PreviewDownsampleMethod, PreviewUpsampleMethod, SharedPreferences, VISUAL_DURATION_SCALE,
     remote::{
-        ActionTarget, ControlKind, FormTarget, SearchResult, ServerConfigPanel, ServerKind,
-        SettingsAction, SettingsCommand, SettingsDocument, SettingsGroup, SettingsPage,
-        SettingsRow,
+        ActionTarget, ControlKind, FormField, FormSpec, FormSubmit, FormTarget, SearchResult,
+        ServerConfigPanel, ServerKind, SettingsAction, SettingsCommand, SettingsDocument,
+        SettingsGroup, SettingsListRow, SettingsPage, SettingsRow, preference_pages,
+        server_connection, server_info_row, server_url_row,
     },
 };
-use shrimply_i18n::text;
-use std::path::Path;
+
+const BYTES_PER_GIB: f64 = 1024.0 * 1024.0 * 1024.0;
 
 pub fn project_navigation(query: &str, location: &str, history: bool) -> SettingsDocument {
     let page = |id, label, icon, color, fields: &[(&str, &[&str])]| {
         let rows = fields
             .iter()
-            .map(|(label, keywords)| {
-                SettingsRow::text(text(label), "")
-                    .keywords(keywords.iter().map(|&k| k.to_owned()).collect())
+            .map(|(l, kw)| {
+                SettingsRow::text(text(l), "").keywords(kw.iter().map(|&k| k.to_owned()).collect())
             })
             .collect();
         SettingsPage::new(id, label, icon, color, vec![SettingsGroup::new("", rows)])
@@ -74,27 +81,98 @@ pub fn category_search(mut document: SettingsDocument, query: &str) -> SettingsD
 
 pub type ComputeProbe = async_channel::Receiver<Result<String, String>>;
 
+fn spawn_compute(
+    url: String,
+    device: Option<String>,
+    done: impl FnOnce(String, Result<ServerStatus, String>) + Send + 'static,
+) {
+    #[cfg(not(target_arch = "wasm32"))]
+    std::thread::spawn(move || {
+        let res = match device {
+            Some(d) => select_compute_device(&url, &d),
+            None => preferences::compute_server_status(&url),
+        };
+        done(url, res);
+    });
+    #[cfg(target_arch = "wasm32")]
+    wasm_bindgen_futures::spawn_local(async move {
+        let res = match device {
+            Some(d) => select_compute_device(&url, &d).await,
+            None => preferences::compute_server_status(&url).await,
+        };
+        done(url, res);
+    });
+}
+
+fn server_version(status: &ServerStatus) -> String {
+    if status.server.git_short_hash.is_empty() {
+        status.server.version.clone()
+    } else {
+        format!(
+            "{} ({})",
+            status.server.version, status.server.git_short_hash
+        )
+    }
+}
+
+fn server_summary(status: &ServerStatus) -> String {
+    let localized = text_args("Version %{version}", &[("version", server_version(status))]);
+    if status.status.eq_ignore_ascii_case("ok") {
+        localized
+    } else {
+        format!("{localized} · {}", status.status.to_uppercase())
+    }
+}
+
 pub fn probe_compute_server(input: &str) -> Result<ComputeProbe, String> {
     let url = preferences::normalize_server_url(input).map_err(str::to_owned)?;
     let (sender, receiver) = async_channel::bounded(1);
-    let done = move |result: Result<preferences::ServerStatus, String>| {
-        let _ = sender
-            .try_send(result.map(|status| preferences::present_compute_server(&status).summary));
-    };
-    #[cfg(not(target_arch = "wasm32"))]
-    std::thread::spawn(move || done(preferences::compute_server_status(&url)));
-    #[cfg(target_arch = "wasm32")]
-    wasm_bindgen_futures::spawn_local(async move {
-        done(preferences::compute_server_status(&url).await)
+    spawn_compute(url, None, move |_, result| {
+        let _ = sender.try_send(result.map(|s| server_summary(&s)));
     });
     Ok(receiver)
 }
 
-#[derive(Default)]
+fn compute_server_editor(label: &str, endpoint: Option<&str>) -> SettingsAction {
+    let title = text(label).into_owned();
+    SettingsAction::form(
+        title.clone(),
+        FormTarget::Editor(FormSpec {
+            title,
+            fields: vec![FormField {
+                label: text("Server URL").into_owned(),
+                value: endpoint.unwrap_or_default().to_owned(),
+                password: false,
+            }],
+            confirm_label: text(if endpoint.is_some() {
+                "Save"
+            } else {
+                "Add Server"
+            })
+            .into_owned(),
+            cancel_label: text("Cancel").into_owned(),
+            pending_label: None,
+            probe_server: true,
+            discover_project_servers: false,
+            submit: match endpoint {
+                Some(url) => FormSubmit::ComputeServerEdit(url.to_owned()),
+                None => FormSubmit::ComputeServerAdd,
+            },
+        }),
+    )
+}
+
+type ServerResult = Result<ServerStatus, String>;
+
 pub struct Preferences {
     pub extra_cache_bytes: u64,
     search_query: String,
-    preferences: preferences::remote::PreferencesUi,
+    sender: mpsc::Sender<(String, u64, ServerResult)>,
+    receiver: mpsc::Receiver<(String, u64, ServerResult)>,
+    servers: HashMap<String, ServerResult>,
+    requests: HashMap<String, (u64, bool)>,
+    device_errors: HashMap<String, String>,
+    next_request: u64,
     #[cfg(not(target_arch = "wasm32"))]
     trust: trust::Sources,
     inference_config: Option<String>,
@@ -102,9 +180,47 @@ pub struct Preferences {
     desktop: desktop::Settings,
 }
 
+impl Default for Preferences {
+    fn default() -> Self {
+        let (sender, receiver) = mpsc::channel();
+        Self {
+            extra_cache_bytes: 0,
+            search_query: String::new(),
+            sender,
+            receiver,
+            servers: HashMap::new(),
+            requests: HashMap::new(),
+            device_errors: HashMap::new(),
+            next_request: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            trust: Default::default(),
+            inference_config: None,
+            #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
+            desktop: Default::default(),
+        }
+    }
+}
+
 impl Preferences {
     pub fn poll_servers(&mut self) -> bool {
-        self.preferences.poll_servers()
+        let mut changed = false;
+        while let Ok((url, request, status)) = self.receiver.try_recv() {
+            if let Some(&(active, device)) = self.requests.get(&url)
+                && active == request
+            {
+                changed = true;
+                self.requests.remove(&url);
+                match status {
+                    Err(error) if device => {
+                        self.device_errors.insert(url, error);
+                    }
+                    result => {
+                        self.servers.insert(url, result);
+                    }
+                }
+            }
+        }
+        changed
     }
 
     pub fn has_pending_changes(&self) -> bool {
@@ -113,13 +229,238 @@ impl Preferences {
             return true;
         }
         #[cfg(target_arch = "wasm32")]
-        return self.preferences.pending();
+        return !self.requests.is_empty();
         #[cfg(not(target_arch = "wasm32"))]
         false
     }
 
-    pub fn snapshot(&mut self, store: &SharedPreferences) -> SettingsDocument {
-        self.snapshot_with(store, |_| {})
+    fn request_server(&mut self, url: String, device: Option<String>) {
+        self.next_request = self
+            .next_request
+            .checked_add(1)
+            .expect("Preference server request overflow");
+        let request = self.next_request;
+        self.requests
+            .insert(url.clone(), (request, device.is_some()));
+        self.device_errors.remove(&url);
+        let sender = self.sender.clone();
+        spawn_compute(url, device, move |url, status| {
+            let _ = sender.send((url, request, status));
+        });
+    }
+
+    fn compute_servers_group(&self, store: &SharedPreferences) -> SettingsGroup {
+        let settings = preferences::snapshot(store);
+        let rows = settings
+            .compute_server_urls
+            .iter()
+            .map(|endpoint| {
+                let subtitle = if self.requests.contains_key(endpoint) {
+                    text("Connecting…").into_owned()
+                } else {
+                    match self.servers.get(endpoint) {
+                        Some(Ok(status)) => server_summary(status),
+                        Some(Err(_)) => {
+                            text("Could not reach a Shrimply server at this URL").into_owned()
+                        }
+                        None => String::new(),
+                    }
+                };
+                SettingsListRow {
+                    label: endpoint.clone(),
+                    subtitle,
+                    enabled: true,
+                    selected: endpoint == &settings.compute_server_url,
+                    select: Some(SettingsCommand::ServerSelect {
+                        url: endpoint.clone(),
+                    }),
+                    actions: vec![
+                        SettingsAction::command(
+                            text("Config"),
+                            SettingsCommand::ServerConfig {
+                                kind: ServerKind::Inference,
+                                url: endpoint.clone(),
+                            },
+                        ),
+                        SettingsAction::command(
+                            text("Delete Server"),
+                            SettingsCommand::ServerRemove {
+                                url: endpoint.clone(),
+                            },
+                        ),
+                    ],
+                    ..Default::default()
+                }
+            })
+            .collect();
+        SettingsGroup::new(
+            "Inference Servers",
+            vec![SettingsRow::new(
+                "",
+                ControlKind::List {
+                    kind: "inference",
+                    radio: true,
+                    actions_label: text("Server actions").into_owned(),
+                    rows,
+                    add: Some(compute_server_editor("Add Server", None)),
+                },
+            )],
+        )
+    }
+
+    fn server_config(&self, url: &str) -> Vec<SettingsGroup> {
+        let status = self.servers.get(url);
+        let checking = self.requests.contains_key(url);
+        let mut connection = vec![server_url_row(
+            url,
+            compute_server_editor("Edit URL", Some(url)),
+        )];
+        if checking {
+            connection.push(SettingsRow::loading("Connecting…"));
+        } else if let Some(Err(error)) = status {
+            connection.push(server_info_row("Status", error));
+        }
+        let mut sections = Vec::new();
+        if let Some(Ok(s)) = status {
+            connection.extend([
+                server_info_row("Version", &server_version(s)),
+                server_info_row(
+                    "Protocol",
+                    &format!("{}.{}", s.protocol.major, s.protocol.minor),
+                ),
+            ]);
+            let cuda = match (&s.torch.cuda_runtime, s.torch.cuda_available) {
+                (Some(rt), true) => text_args("%{runtime} · Available", &[("runtime", rt.clone())]),
+                (None, true) => text("Available").into_owned(),
+                (_, false) => text("Unavailable").into_owned(),
+            };
+            let mut compute = vec![
+                server_info_row("PyTorch", &s.torch.version),
+                server_info_row("CUDA", &cuda),
+            ];
+            if !s.torch.devices.is_empty() {
+                let device_label = |d: &shrimply_compute_client::DeviceInfo| {
+                    d.total_memory_bytes.map_or_else(
+                        || d.name.clone(),
+                        |b| {
+                            format!(
+                                "{} · {} ({:.1} GiB)",
+                                d.id.to_uppercase().replace(':', " "),
+                                d.name,
+                                b as f64 / BYTES_PER_GIB
+                            )
+                        },
+                    )
+                };
+                let selected = s
+                    .torch
+                    .devices
+                    .iter()
+                    .position(|d| d.id == s.torch.selected_device);
+                let display = selected
+                    .and_then(|i| s.torch.devices.get(i))
+                    .map_or_else(|| "—".to_owned(), device_label);
+                let choices = s
+                    .torch
+                    .devices
+                    .iter()
+                    .map(|d| {
+                        SettingsAction::command(
+                            device_label(d),
+                            SettingsCommand::ServerDevice {
+                                url: url.to_owned(),
+                                device: d.id.clone(),
+                            },
+                        )
+                    })
+                    .collect();
+                compute.push(
+                    SettingsRow::new(
+                        text("Device"),
+                        ControlKind::Choice {
+                            display,
+                            selected,
+                            choices,
+                        },
+                    )
+                    .enabled(!checking),
+                );
+            }
+            if let Some(error) = self.device_errors.get(url) {
+                compute.push(server_info_row("Status", error));
+            }
+            let jobs = text_args(
+                "%{queued} queued · %{active} active",
+                &[
+                    ("queued", s.compute.queued_jobs.to_string()),
+                    ("active", s.compute.active_jobs.to_string()),
+                ],
+            );
+            let reservations = format!(
+                "RAM {:.1} GiB · VRAM {:.1} GiB",
+                s.compute.reserved_ram_bytes as f64 / BYTES_PER_GIB,
+                s.compute.reserved_vram_bytes as f64 / BYTES_PER_GIB
+            );
+            let workers: String = s
+                .compute
+                .workers
+                .iter()
+                .map(|w| {
+                    let cfg = w
+                        .configuration
+                        .iter()
+                        .map(|(k, v)| format!("{k}={v}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!(
+                        "{} · {}{} · {} ×{}",
+                        w.service,
+                        w.model,
+                        if cfg.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({cfg})")
+                        },
+                        w.state,
+                        w.copies
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join("\n");
+            compute.extend([
+                server_info_row("Jobs", &jobs),
+                server_info_row("Reserved memory", &reservations),
+                server_info_row(
+                    "Workers",
+                    if workers.is_empty() {
+                        &text("None")
+                    } else {
+                        &workers
+                    },
+                ),
+            ]);
+            let features = if s.capabilities.is_empty() {
+                text("None").into_owned()
+            } else {
+                s.capabilities.join(", ")
+            };
+            sections.push(SettingsGroup::new("Compute", compute));
+            sections.push(SettingsGroup::new(
+                "Features",
+                vec![server_info_row("Available", &features)],
+            ));
+        }
+        sections.insert(
+            0,
+            server_connection(
+                connection,
+                !checking,
+                SettingsCommand::ServerCheck {
+                    url: url.to_owned(),
+                },
+            ),
+        );
+        sections
     }
 
     pub fn snapshot_with(
@@ -127,16 +468,24 @@ impl Preferences {
         store: &SharedPreferences,
         decorate: impl FnOnce(&mut SettingsDocument),
     ) -> SettingsDocument {
-        let mut document = self.preferences.snapshot(store);
+        self.poll_servers();
+        let snap = preferences::snapshot(store);
+        for endpoint in &snap.compute_server_urls {
+            if !self.servers.contains_key(endpoint) && !self.requests.contains_key(endpoint) {
+                self.request_server(endpoint.clone(), None);
+            }
+        }
+        let mut document = SettingsDocument::new(preference_pages(
+            store,
+            PreferencePage::ALL,
+            Some(self.compute_servers_group(store)),
+        ));
         decorate(&mut document);
         if let Some(url) = &self.inference_config {
-            if preferences::snapshot(store)
-                .compute_server_urls
-                .contains(url)
-            {
+            if snap.compute_server_urls.contains(url) {
                 document.server_config = Some(ServerConfigPanel {
                     title: text("Inference Server Config").into_owned(),
-                    groups: self.preferences.server_config(url),
+                    groups: self.server_config(url),
                 });
             } else {
                 self.inference_config = None;
@@ -162,7 +511,7 @@ impl Preferences {
         *document
             .page_mut("preferences:cache")
             .expect("Cache settings page") = SettingsPage::for_preference(
-            preferences::PreferencePage::Cache,
+            PreferencePage::Cache,
             vec![
                 SettingsGroup::new(label, vec![SettingsRow::text(text("Cached"), display)])
                     .with_header_action(
@@ -190,14 +539,20 @@ impl Preferences {
         path: Option<&Path>,
     ) -> Result<(), String> {
         let _ = path;
-        if let SettingsCommand::CategorySearch { query } = command {
-            self.search_query = query.trim().to_lowercase();
-            return Ok(());
-        }
+        use SettingsCommand as C;
+        let require_server = |url: &str| {
+            preferences::snapshot(store)
+                .compute_server_urls
+                .iter()
+                .any(|i| i == url)
+                .then_some(())
+                .ok_or_else(|| "Server selection is no longer available".to_owned())
+        };
         match command {
+            C::CategorySearch { query } => self.search_query = query.trim().to_lowercase(),
             #[cfg(not(target_arch = "wasm32"))]
-            SettingsCommand::HttpCacheClear => shrimply_asset::remote::clear_cache(),
-            SettingsCommand::PreferencesClose => {
+            C::HttpCacheClear => shrimply_asset::remote::clear_cache(),
+            C::PreferencesClose => {
                 #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
                 self.desktop.close();
                 #[cfg(not(target_arch = "wasm32"))]
@@ -206,41 +561,18 @@ impl Preferences {
                 }
                 self.inference_config = None;
             }
-            SettingsCommand::ServerConfig {
+            C::ServerConfig {
                 kind: ServerKind::Inference,
                 url,
             } => {
-                if !preferences::snapshot(store)
-                    .compute_server_urls
-                    .iter()
-                    .any(|i| i == &url)
-                {
-                    return Err("Server selection is no longer available".into());
+                require_server(&url)?;
+                if !self.requests.contains_key(&url) {
+                    self.request_server(url.clone(), None);
                 }
-                self.preferences.check_server(&url);
                 self.inference_config = Some(url);
             }
-            SettingsCommand::ServerConfigClose => self.inference_config = None,
-            #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
-            command @ (SettingsCommand::DesktopBlenderPick
-            | SettingsCommand::DesktopBlenderCancel
-            | SettingsCommand::DesktopBlenderClear
-            | SettingsCommand::DesktopBlenderSet
-            | SettingsCommand::DesktopCliInstall
-            | SettingsCommand::DesktopCopilotInstall
-            | SettingsCommand::DesktopCopilotLogin
-            | SettingsCommand::DesktopCopilotLogout
-            | SettingsCommand::DesktopCopilotCancel { .. }
-            | SettingsCommand::DesktopCopilotBrowserOpened { .. }
-            | SettingsCommand::DesktopCopilotMessage { .. }
-            | SettingsCommand::DesktopCopilotSetInline { .. }
-            | SettingsCommand::DesktopCodecInstall { .. }
-            | SettingsCommand::DesktopCodecCancel
-            | SettingsCommand::DesktopCodecAccept
-            | SettingsCommand::DesktopCodecEnable { .. }) => {
-                self.desktop.apply(store, &command, path)?;
-            }
-            SettingsCommand::FontSelectNative { family } => {
+            C::ServerConfigClose => self.inference_config = None,
+            C::FontSelectNative { family } => {
                 if family.name().trim().is_empty() {
                     return Err("Font family is required".into());
                 }
@@ -249,36 +581,199 @@ impl Preferences {
                     return Err(text("Could not save the default text font").into_owned());
                 }
             }
-            #[cfg(not(target_arch = "wasm32"))]
-            command @ (SettingsCommand::TrustPick { .. }
-            | SettingsCommand::TrustCancel { .. }
-            | SettingsCommand::TrustAdd { .. }
-            | SettingsCommand::TrustRemove { .. }
-            | SettingsCommand::TrustInfo { .. }
-            | SettingsCommand::TrustShow { .. }
-            | SettingsCommand::DialogClose) => {
-                self.trust.apply(&command, path)?;
-            }
-            command => {
-                if let Some((previous, updated_url)) = self.preferences.apply(store, &command)?
-                    && let Some(url) = &mut self.inference_config
-                    && previous == *url
-                {
-                    *url = updated_url;
+            C::SetBool { id, value } => {
+                require_available(id)?;
+                match id {
+                    Id::PreviewControlsVisible => {
+                        preferences::set_preview_controls_visible(store, value)
+                    }
+                    Id::PreviewZoomPan => preferences::set_preview_zoom_pan_enabled(store, value),
+                    Id::PreviewVideoRecording => {
+                        preferences::set_preview_video_recording(store, value)
+                    }
+                    _ => return Err("Preference value has the wrong type".into()),
                 }
             }
+            C::SetChoice { id, value } => apply_integer_pref(store, id, value)?,
+            C::SetNumber { id, value } => {
+                let range = id
+                    .integer_range()
+                    .ok_or("Preference value has the wrong type")?;
+                let parsed: Fraction = value.parse().map_err(|_| "Invalid preference number")?;
+                if !fraction_is_finite(parsed) {
+                    return Err("Preference number must be finite".into());
+                }
+                apply_integer_pref(store, id, fraction_scaled_integer(parsed, range.scale))?;
+            }
+            C::SetText { id, value } => {
+                require_available(id)?;
+                if id != Id::BlenderBinary {
+                    return Err("Preference value has the wrong type".into());
+                }
+                preferences::set_blender_binary(
+                    store,
+                    (!value.is_empty()).then(|| Path::new(&value)),
+                );
+            }
+            C::SetColor { id, color } => {
+                require_available(id)?;
+                match id {
+                    Id::CaptionBackgroundColor => {
+                        preferences::set_caption_background_color(store, color)
+                    }
+                    Id::TextSelectionColor => preferences::set_text_selection_color(store, color),
+                    _ => return Err("Preference value has the wrong type".into()),
+                }
+            }
+            C::ServerAdd { url } | C::ServerEdit { url, .. } => {
+                let previous = match command {
+                    C::ServerEdit { previous, .. } => Some(previous),
+                    _ => None,
+                };
+                let updated = preferences::normalize_server_url(&url).map_err(str::to_owned)?;
+                let activate = previous
+                    .as_deref()
+                    .is_none_or(|p| preferences::snapshot(store).compute_server_url == p);
+                preferences::update_server_urls(
+                    store,
+                    preferences::KEY_COMPUTE_SERVER_URLS,
+                    |s| &mut s.compute_server_urls,
+                    previous.as_deref(),
+                    Some(updated.clone()),
+                )?;
+                if activate {
+                    preferences::set_compute_server_url(store, &updated);
+                }
+                if let Some(prev) = previous.as_deref() {
+                    self.forget_server(prev);
+                    if self.inference_config.as_deref() == Some(prev) {
+                        self.inference_config = Some(updated);
+                    }
+                }
+            }
+            C::ServerRemove { url } => {
+                let was_active = preferences::snapshot(store).compute_server_url == url;
+                preferences::update_server_urls(
+                    store,
+                    preferences::KEY_COMPUTE_SERVER_URLS,
+                    |s| &mut s.compute_server_urls,
+                    Some(&url),
+                    None,
+                )?;
+                if was_active {
+                    let next = preferences::snapshot(store)
+                        .compute_server_urls
+                        .into_iter()
+                        .next()
+                        .unwrap_or_default();
+                    preferences::set_compute_server_url(store, &next);
+                }
+                self.forget_server(&url);
+            }
+            C::ServerSelect { url } => {
+                require_server(&url)?;
+                preferences::set_compute_server_url(store, &url);
+                if !self.requests.contains_key(&url) {
+                    self.request_server(url, None);
+                }
+            }
+            C::ServerCheck { url } | C::ServerDevice { url, .. } => {
+                require_server(&url)?;
+                if self.requests.contains_key(&url) {
+                    return Err("Server request is already running".into());
+                }
+                let device = match command {
+                    C::ServerDevice { device, .. } => {
+                        let available = self
+                            .servers
+                            .get(&url)
+                            .and_then(|r| r.as_ref().ok())
+                            .is_some_and(|s| s.torch.devices.iter().any(|d| d.id == device));
+                        if !available {
+                            return Err("Compute device is no longer available".into());
+                        }
+                        Some(device)
+                    }
+                    _ => None,
+                };
+                self.request_server(url, device);
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            cmd @ (C::TrustPick { .. }
+            | C::TrustCancel { .. }
+            | C::TrustAdd { .. }
+            | C::TrustRemove { .. }
+            | C::TrustInfo { .. }
+            | C::TrustShow { .. }
+            | C::DialogClose) => {
+                self.trust.apply(&cmd, path)?;
+            }
+            #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
+            cmd => self.desktop.apply(store, &cmd, path)?,
+            #[cfg(any(target_os = "android", target_arch = "wasm32"))]
+            _ => return Err("Unknown preference action".into()),
         }
         Ok(())
     }
+
+    fn forget_server(&mut self, url: &str) {
+        self.servers.remove(url);
+        self.requests.remove(url);
+        self.device_errors.remove(url);
+    }
+}
+
+fn require_available(id: Id) -> Result<(), String> {
+    id.presentation()
+        .available
+        .then_some(())
+        .ok_or_else(|| "Preference is unavailable".into())
+}
+
+fn apply_integer_pref(store: &SharedPreferences, id: Id, v: i64) -> Result<(), String> {
+    require_available(id)?;
+    let range = id
+        .integer_range()
+        .ok_or("Preference value has the wrong type")?;
+    if v < range.minimum || v > range.maximum {
+        return Err("Preference number is outside its range".into());
+    }
+    match id {
+        Id::CaptionFontSize => preferences::set_caption_font_size(store, v as f32),
+        Id::DefaultVisualDuration => preferences::set_default_visual_duration(
+            store,
+            Time {
+                seconds: Fraction::new_raw(v.max(1) as u64, VISUAL_DURATION_SCALE as u64),
+            },
+        ),
+        Id::TimelineSnapRadius => preferences::set_timeline_snap_radius_px(store, v.max(0) as u32),
+        Id::PreviewPadding => preferences::set_preview_padding_px(store, v.max(0) as u32),
+        Id::PreviewShadowSize => preferences::set_preview_shadow_size_px(store, v.max(0) as u32),
+        Id::PreviewUpsampleMethod => preferences::set_preview_upsample_method(
+            store,
+            PreviewUpsampleMethod::from_index(v).ok_or("Unknown preview upsample method")?,
+        ),
+        Id::PreviewDownsampleMethod => preferences::set_preview_downsample_method(
+            store,
+            PreviewDownsampleMethod::from_index(v).ok_or("Unknown preview downsample method")?,
+        ),
+        Id::TemporalDecoderPoolSize => {
+            preferences::set_temporal_decoder_pool_size(store, v.max(0) as u32)
+        }
+        Id::GpuHostMemory => preferences::set_gpu_host_memory_gib(
+            store,
+            Fraction::new_raw(v.max(0) as u64, GPU_MEMORY_SCALE as u64),
+        ),
+        _ => return Err("Preference value has the wrong type".into()),
+    }
+    Ok(())
 }
 
 fn action_terms<'a>(action: &'a SettingsAction, words: &mut Vec<&'a str>) {
     words.push(&action.label);
     if let ActionTarget::Form(FormTarget::Confirm(prompt)) = &action.target {
         words.push(&prompt.title);
-        for choice in &prompt.choices {
-            action_terms(choice, words);
-        }
+        prompt.choices.iter().for_each(|c| action_terms(c, words));
     }
 }
 
@@ -286,27 +781,17 @@ fn row_terms<'a>(row: &'a SettingsRow, words: &mut Vec<&'a str>) {
     words.extend([row.label.as_str(), row.subtitle.as_str()]);
     words.extend(row.search_keywords.iter().map(String::as_str));
     match &row.kind {
-        ControlKind::Text(display)
-        | ControlKind::Font { display, .. }
-        | ControlKind::Shortcut { display, .. } => words.push(display),
+        ControlKind::Text(d)
+        | ControlKind::Font { display: d, .. }
+        | ControlKind::Shortcut { display: d, .. } => words.push(d),
         ControlKind::Choice {
             display, choices, ..
         } => {
             words.push(display);
-            for choice in choices {
-                action_terms(choice, words);
-            }
+            choices.iter().for_each(|c| action_terms(c, words));
         }
-        ControlKind::Actions(actions) => {
-            for action in actions {
-                action_terms(action, words);
-            }
-        }
-        ControlKind::Loading
-        | ControlKind::Toggle { .. }
-        | ControlKind::Number { .. }
-        | ControlKind::Color { .. }
-        | ControlKind::List { .. } => {}
+        ControlKind::Actions(actions) => actions.iter().for_each(|a| action_terms(a, words)),
+        _ => {}
     }
 }
 
@@ -355,7 +840,14 @@ fn register_search(document: &mut SettingsDocument, query: &str) {
                 && group.label != page.label
                 && matches_words(query, &[&page.label, &group.label])
             {
-                push(&page.id, &group.label, &page.label, &page.icon, section, None);
+                push(
+                    &page.id,
+                    &group.label,
+                    &page.label,
+                    &page.icon,
+                    section,
+                    None,
+                );
             }
             let context = if group.label.is_empty() || group.label == page.label {
                 page.label.clone()
@@ -378,7 +870,14 @@ fn register_search(document: &mut SettingsDocument, query: &str) {
                 let mut words = vec![page.label.as_str(), group.label.as_str()];
                 row_terms(row, &mut words);
                 if matches_words(query, &words) {
-                    push(&page.id, &row.label, &context, &page.icon, section, Some(index));
+                    push(
+                        &page.id,
+                        &row.label,
+                        &context,
+                        &page.icon,
+                        section,
+                        Some(index),
+                    );
                 }
             }
         }

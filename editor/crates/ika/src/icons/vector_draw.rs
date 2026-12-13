@@ -186,7 +186,7 @@ fn check_simple(group: &usvg::Group, art: Vec2) -> Result<(), &'static str> {
     {
         return Err("this icon contains SVG effects that require native SVG painting");
     }
-    for node in group.children().filter(|n| !outside_art(n, art)) {
+    for node in group.children().iter().filter(|n| !outside_art(n, art)) {
         match node {
             usvg::Node::Group(child) => check_simple(child, art)?,
             usvg::Node::Path(p) if p.is_visible() => {
@@ -208,7 +208,7 @@ fn check_simple(group: &usvg::Group, art: Vec2) -> Result<(), &'static str> {
 
 fn draw_group(canvas: &Canvas, group: &usvg::Group, art: Vec2, color: Color) {
     let [r, g, b] = color.to_rgb_array();
-    for node in group.children().filter(|n| !outside_art(n, art)) {
+    for node in group.children().iter().filter(|n| !outside_art(n, art)) {
         match node {
             usvg::Node::Group(child) => with_opacity(canvas, child.opacity().get(), || {
                 draw_group(canvas, child, art, color);

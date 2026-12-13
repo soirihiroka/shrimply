@@ -48,6 +48,8 @@ pub struct Lifecycle {
     last_value: Option<f64>,
     fade_at: Option<Instant>,
     was_over: bool,
+    fading: bool,
+    revealed: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -65,33 +67,38 @@ pub struct Drag {
 }
 
 impl Lifecycle {
+    pub fn reveal(&mut self) {
+        self.revealed = true;
+    }
+
     pub fn frame(&mut self, scrollbar: Option<Scrollbar>, pointer: Option<Vec2>) -> Frame {
         let active = self.drag.is_some();
         let over = active || scrollbar.is_some_and(|bar| pointer.is_some_and(|p| hit_test(bar, p)));
         let mut now = None;
         let mut clock = || *now.get_or_insert_with(Instant::now);
-        let mut fading = false;
+        self.fading = false;
         let opacity = if let Some((bar, fade)) =
             scrollbar.and_then(|bar| bar.layout.fade.map(|fade| (bar, fade)))
         {
             let now = clock();
-            let moved = self
-                .last_value
-                .replace(bar.value)
-                .is_some_and(|value| value != bar.value);
+            let moved = std::mem::take(&mut self.revealed)
+                || self
+                    .last_value
+                    .replace(bar.value)
+                    .is_some_and(|value| value != bar.value);
             if over || self.was_over || moved {
                 self.fade_at = Some(now + fade.delay);
             }
             self.was_over = over;
             self.fade_at.map_or(0.0, |start| {
-                let elapsed = now.saturating_duration_since(start);
-                if elapsed.is_zero() {
+                if now < start {
                     return 1.0;
                 }
-                let progress = elapsed.as_secs_f32() / fade.duration.as_secs_f32();
-                fading = progress < 1.0;
-                if fading {
-                    1.0 - panko_interpolation::cubic_bezier(progress, 0.4, 0.0, 0.2, 1.0)
+                let elapsed = now.saturating_duration_since(start);
+                let progress = elapsed.as_secs_f64() / fade.duration.as_secs_f64();
+                if progress < 1.0 {
+                    self.fading = true;
+                    1.0 - panko_interpolation::ease_out_cubic(progress) as f32
                 } else {
                     self.fade_at = None;
                     0.0
@@ -101,6 +108,7 @@ impl Lifecycle {
             self.fade_at = None;
             self.last_value = None;
             self.was_over = false;
+            self.revealed = false;
             1.0
         };
         let target = f64::from(u8::from(over));
@@ -115,13 +123,13 @@ impl Lifecycle {
         });
         Frame {
             scrollbar,
-            animating: resizing || fading,
+            animating: resizing || self.fading,
             opacity,
         }
     }
 
     pub fn fade_deadline(&self) -> Option<Instant> {
-        self.fade_at.filter(|_| !self.was_over)
+        self.fade_at.filter(|_| !self.was_over && !self.fading)
     }
 
     pub fn begin(
@@ -172,6 +180,9 @@ impl Lifecycle {
         if !pointer.is_some_and(|p| hit_test(scrollbar, p)) {
             return Event::default();
         }
+        if units != 0.0 {
+            self.reveal();
+        }
         Event {
             handled: true,
             animating: self.animate_by_units(scrollbar, units, on_value),
@@ -197,6 +208,9 @@ impl Lifecycle {
             ScrollInput::Surface => delta * SURFACE_SCROLL_FACTOR,
         };
         let scrollbar = interaction_scrollbar(scrollbar);
+        if units != 0.0 {
+            self.reveal();
+        }
         if pointer.is_some_and(|p| hit_test(scrollbar, p)) {
             return Event {
                 handled: true,
@@ -243,7 +257,7 @@ impl Lifecycle {
     }
 
     pub fn visual_animating(&self) -> bool {
-        self.resize.pending() || self.animation.is_some()
+        self.resize.pending() || self.animation.is_some() || self.fading
     }
 
     fn animate_by_units(

@@ -336,9 +336,12 @@ impl App {
                     !preferences::snapshot(prefs).preview_ocr_enabled,
                 );
             }
-            Action::Paint(PaintAction::Size) => {
-                self.open_dropdown(MenuAnchor::Control(action), Vec::new(), None, Default::default())
-            }
+            Action::Paint(PaintAction::Size) => self.open_dropdown(
+                MenuAnchor::Control(action),
+                Vec::new(),
+                None,
+                Default::default(),
+            ),
             Action::Paint(tool) => {
                 self.active_editor()?.paint_action(tool, None)?;
                 self.pane_focus = Some(Pane::Preview);

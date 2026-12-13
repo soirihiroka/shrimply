@@ -10,19 +10,13 @@ pub(super) const QUERY_KINDS: &[&str] = &["name", "level", "line", "character", 
 const MAX_EXAMPLES: usize = 8;
 
 pub(super) fn parameters(plural: bool) -> Vec<Parameter> {
-    let mut output = vec![
-        opt("name", Type::String),
-        opt("level", Type::number()),
-        opt("line", Type::number()),
-        opt("end_line", Type::number()),
-        opt("column", Type::number()),
-        opt("character", Type::number()),
-        opt("length", Type::number()),
-        opt("regex", Type::String),
-        opt("within", range_type()),
+    let mut output = params![
+        ?"name": Type::String, ?"level": Type::number(), ?"line": Type::number(),
+        ?"end_line": Type::number(), ?"column": Type::number(), ?"character": Type::number(),
+        ?"length": Type::number(), ?"regex": Type::String, ?"within": range_type(),
     ];
     if !plural {
-        output.push(opt("occurrence", Type::number()));
+        output.extend(params![?"occurrence": Type::number()]);
     }
     output
 }
@@ -90,41 +84,52 @@ pub(super) fn query(
         scope_id: None,
     });
     let a = Args::new(args);
-    let name = a.opt_str("name")?;
-    let level = argument(args, "level")?;
-    let line = argument(args, "line")?;
-    let column = argument(args, "column")?;
-    let end_line = argument(args, "end_line")?;
-    let character = argument(args, "character")?;
-    let length = argument(args, "length")?;
-    let pattern = a.opt_str("regex")?;
-    let occurrence = argument(args, "occurrence")?;
-    let ast = name.is_some()
-        || level.is_some()
-        || (plural && QUERY_KINDS.iter().all(|key| !args.contains_key(*key)));
-    if (ast
-        && (character.is_some()
-            || column.is_some()
-            || end_line.is_some()
-            || length.is_some()
-            || pattern.is_some()))
-        || (pattern.is_some()
-            && (line.is_some()
-                || character.is_some()
-                || column.is_some()
-                || end_line.is_some()
-                || length.is_some()))
-        || (character.is_some() && (line.is_some() || column.is_some() || end_line.is_some()))
-        || (end_line.is_some() && (column.is_some() || length.is_some()))
-    {
-        return Err("choose one range query: name/level (optionally filtered by line), line/end_line, line/column/length, character/length, or regex; within limits any query".into());
-    }
+    let (name, pattern) = (a.opt_str("name")?, a.opt_str("regex")?);
+    let [level, line, column, end_line, character, length, occurrence] = [
+        "level",
+        "line",
+        "column",
+        "end_line",
+        "character",
+        "length",
+        "occurrence",
+    ]
+    .map(|k| argument(args, k))
+    .into_iter()
+    .collect::<Result<Vec<_>, _>>()?
+    .try_into()
+    .unwrap();
     if column.is_some() && line.is_none()
         || length.is_some() && character.is_none() && column.is_none()
         || end_line.is_some() && line.is_none()
     {
         return Err("column requires line; length requires character or line+column; end_line requires line".into());
     }
+    enum QueryMode<'a> {
+        Ast,
+        Regex(&'a str),
+        Span(usize, Option<usize>),
+        Lines(usize, usize),
+    }
+    let ast = name.is_some()
+        || level.is_some()
+        || (plural && QUERY_KINDS.iter().all(|k| !args.contains_key(*k)));
+    let mode = match (ast, pattern, character, line, column, end_line, length) {
+        (true, None, None, _, None, None, None) => QueryMode::Ast,
+        (false, Some(pat), None, None, None, None, None) => QueryMode::Regex(pat),
+        (false, None, Some(ch), None, None, None, len) => {
+            let at = index.character(ch)?;
+            QueryMode::Span(at, len.or(Some(usize::from(at < index.text().len()))))
+        }
+        (false, None, None, Some(ln), Some(col), None, len) => {
+            QueryMode::Span(index.at(ln, col)?, len.or(Some(0)))
+        }
+        (false, None, None, Some(ln), None, end, None) => QueryMode::Lines(ln, end.unwrap_or(ln)),
+        (false, None, None, None, None, None, None) => {
+            return Err("range query needs name, level, line, character, or regex".into());
+        }
+        _ => return Err("choose one range query: name/level (optionally filtered by line), line/end_line, line/column/length, character/length, or regex; within limits any query".into()),
+    };
     let limit = context.limits.data.max_values;
     let mut found = Vec::new();
     let mut push = |range: Range| -> Result<bool, String> {
@@ -136,131 +141,123 @@ pub(super) fn query(
         found.push(range);
         Ok(!plural && found.len() >= occurrence.unwrap_or(2))
     };
-    if ast {
-        syntax_ready(&document)?;
-        if level == Some(0) {
-            return Err("syntax levels are 1-based; use level=1 for outermost syntax nodes".into());
-        }
-        if name.is_some_and(str::is_empty) {
-            return Err("range name cannot be empty; use a qualified declaration such as name=\"WorkQueue.push\"".into());
-        }
-        let scopes: BTreeMap<_, _> = document
-            .scopes
-            .iter()
-            .map(|scope| (scope.id.as_ref(), scope))
-            .collect();
-        if name.is_some() {
-            context.charge_work(document.scopes.iter().map(|scope| scope.id.len()).sum())?;
-        }
-        for scope in document.scopes.iter() {
-            if level.is_some_and(|level| level != scope.depth)
-                || line.is_some_and(|line| !(scope.start_line..=scope.end_line).contains(&line))
-            {
-                continue;
+    let scope_map = || -> BTreeMap<&str, &Scope> {
+        document.scopes.iter().map(|s| (s.id.as_ref(), s)).collect()
+    };
+    match mode {
+        QueryMode::Ast => {
+            syntax_ready(&document)?;
+            if level == Some(0) {
+                return Err(
+                    "syntax levels are 1-based; use level=1 for outermost syntax nodes".into(),
+                );
             }
-            if name.is_some_and(|name| {
-                scope.id.as_ref() != name
-                    && scope
-                        .label
-                        .split_once(':')
-                        .is_none_or(|(_, bare)| bare != name && qualified(scope, &scopes) != name)
-            }) {
-                continue;
+            if name.is_some_and(str::is_empty) {
+                return Err("range name cannot be empty; use a qualified declaration such as name=\"WorkQueue.push\"".into());
             }
-            if !contains(&bounds, &(scope.start_byte..scope.end_byte)) {
-                continue;
+            let scopes = scope_map();
+            if name.is_some() {
+                context.charge_work(document.scopes.iter().map(|s| s.id.len()).sum())?;
             }
-            if push(index.range(
-                scope.start_byte..scope.end_byte,
-                Some(Arc::new(RangeOrigin {
-                    scope_id: Some(scope.id.clone()),
-                    ..origin.as_ref().clone()
-                })),
-            )?)? {
-                break;
-            }
-        }
-    } else if let Some(pattern) = pattern {
-        context.charge_work(pattern.len())?;
-        let regex = regex::RegexBuilder::new(pattern)
-            .size_limit(context.limits.data.max_bytes)
-            .dfa_size_limit(context.limits.data.max_bytes)
-            .build()
-            .map_err(|error| format!("invalid range regex: {error}"))?;
-        let haystack = &index.text()[bounds.clone()];
-        let mut at = 0;
-        while at <= haystack.len() {
-            context.charge_work(
-                pattern
-                    .len()
-                    .max(1)
-                    .checked_mul(haystack.len() - at)
-                    .ok_or("regex search work budget overflow")?
-                    .max(1),
-            )?;
-            let Some(matched) = regex.find_at(haystack, at) else {
-                break;
-            };
-            if push(index.range(
-                (bounds.start + matched.start())..(bounds.start + matched.end()),
-                Some(origin.clone()),
-            )?)? {
-                break;
-            }
-            if matched.start() == matched.end() {
-                if matched.end() == haystack.len() {
+            for scope in document.scopes.iter() {
+                if level.is_some_and(|l| l != scope.depth)
+                    || line.is_some_and(|l| !(scope.start_line..=scope.end_line).contains(&l))
+                    || name.is_some_and(|n| {
+                        scope.id.as_ref() != n
+                            && scope
+                                .label
+                                .split_once(':')
+                                .is_none_or(|(_, bare)| bare != n && qualified(scope, &scopes) != n)
+                    })
+                    || !contains(&bounds, &(scope.start_byte..scope.end_byte))
+                {
+                    continue;
+                }
+                let range = index.range(
+                    scope.start_byte..scope.end_byte,
+                    Some(Arc::new(RangeOrigin {
+                        scope_id: Some(scope.id.clone()),
+                        ..origin.as_ref().clone()
+                    })),
+                )?;
+                if push(range)? {
                     break;
                 }
-                at = matched.end()
-                    + haystack[matched.end()..]
-                        .chars()
-                        .next()
-                        .expect("nonempty Unicode suffix")
-                        .len_utf8();
-                if haystack.as_bytes().get(at) == Some(&b'\n')
-                    && haystack.as_bytes().get(at - 1) == Some(&b'\r')
-                {
-                    at += 1;
-                }
-            } else {
-                at = matched.end();
             }
         }
-    } else if let Some(character) = character {
-        let at = index.character(character)?;
-        let end = index.advance(at, length.unwrap_or(usize::from(at < index.text().len())))?;
-        if contains(&bounds, &(at..end)) {
-            push(index.range(at..end, Some(origin.clone()))?)?;
+        QueryMode::Regex(pattern) => {
+            context.charge_work(pattern.len())?;
+            let regex = regex::RegexBuilder::new(pattern)
+                .size_limit(context.limits.data.max_bytes)
+                .dfa_size_limit(context.limits.data.max_bytes)
+                .build()
+                .map_err(|error| format!("invalid range regex: {error}"))?;
+            let haystack = &index.text()[bounds.clone()];
+            let mut at = 0;
+            while at <= haystack.len() {
+                context.charge_work(
+                    pattern
+                        .len()
+                        .max(1)
+                        .checked_mul(haystack.len() - at)
+                        .ok_or("regex search work budget overflow")?
+                        .max(1),
+                )?;
+                let Some(matched) = regex.find_at(haystack, at) else {
+                    break;
+                };
+                if push(index.range(
+                    (bounds.start + matched.start())..(bounds.start + matched.end()),
+                    Some(origin.clone()),
+                )?)? {
+                    break;
+                }
+                if matched.start() == matched.end() {
+                    if matched.end() == haystack.len() {
+                        break;
+                    }
+                    at = matched.end()
+                        + haystack[matched.end()..]
+                            .chars()
+                            .next()
+                            .expect("nonempty Unicode suffix")
+                            .len_utf8();
+                    if haystack.as_bytes().get(at) == Some(&b'\n')
+                        && haystack.as_bytes().get(at - 1) == Some(&b'\r')
+                    {
+                        at += 1;
+                    }
+                } else {
+                    at = matched.end();
+                }
+            }
         }
-    } else if let Some(line) = line {
-        if let Some(column) = column {
-            let at = index.at(line, column)?;
-            let end = index.advance(at, length.unwrap_or(0))?;
+        QueryMode::Span(at, len) => {
+            let end = index.advance(at, len.unwrap_or(0))?;
             if contains(&bounds, &(at..end)) {
                 push(index.range(at..end, Some(origin.clone()))?)?;
             }
-        } else {
-            let end = end_line.unwrap_or(line);
+        }
+        QueryMode::Lines(line, end) => {
             if end < line {
                 return Err("end_line must not precede line".into());
             }
             let start = index.line(line)?.start;
             index.line(end)?;
+            let next_line = end.checked_add(1).ok_or("line range overflow")?;
             let finish = index
-                .line(end.checked_add(1).ok_or("line range overflow")?)
-                .map_or(index.text().len(), |line| line.start);
+                .line(next_line)
+                .map_or(index.text().len(), |l| l.start);
             if contains(&bounds, &(start..finish)) {
                 push(Range {
                     start_line: line,
                     start_column: 1,
-                    end_line: end.checked_add(1).ok_or("line range overflow")?,
+                    end_line: next_line,
                     end_column: 1,
                     origin: Some(origin.clone()),
                 })?;
             }
         }
-    } else {
-        return Err("range query needs name, level, line, character, or regex".into());
     }
     context.charge_work(found.len())?;
     if plural {
@@ -270,18 +267,34 @@ pub(super) fn query(
         )));
     }
     if let Some(occurrence) = occurrence {
-        return found.into_iter().nth(occurrence.checked_sub(1).ok_or("range occurrence is 1-based")?).map(range_value).ok_or_else(|| format!("range query has no occurrence {occurrence}; use view.ranges(...) to inspect all matches"));
+        return found
+            .into_iter()
+            .nth(occurrence.checked_sub(1).ok_or("range occurrence is 1-based")?)
+            .map(range_value)
+            .ok_or_else(|| format!("range query has no occurrence {occurrence}; use view.ranges(...) to inspect all matches"));
     }
     match found.len() {
         1 => Ok(range_value(found.remove(0))),
         0 => Err("range query matched nothing; check the declaration name, source positions, regex, and within interval, or use view.ranges() to inspect syntax ranges".into()),
         _ => {
-            let scopes = document.scopes.iter().map(|scope| (scope.id.as_ref(), scope)).collect::<BTreeMap<_,_>>();
-            Err(format!("range query is ambiguous; matches include {}; qualify name, supply within=, or choose occurrence= (1-based)", found.iter().take(MAX_EXAMPLES).map(|range| {
-                let label = range.origin.as_ref().and_then(|origin| origin.scope_id.as_ref()).and_then(|id| scopes.get(id.as_ref())).map(|scope| qualified(scope, &scopes)).filter(|label| !label.is_empty()).unwrap_or_else(|| "text".into());
-                format!("{label} at {}:{}..{}:{}",range.start_line,range.start_column,range.end_line,range.end_column)
-            }).collect::<Vec<_>>().join(", ")))
-        },
+            let scopes = scope_map();
+            let examples: Vec<_> = found
+                .iter()
+                .take(MAX_EXAMPLES)
+                .map(|r| {
+                    let label = r
+                        .origin
+                        .as_ref()
+                        .and_then(|o| o.scope_id.as_ref())
+                        .and_then(|id| scopes.get(id.as_ref()))
+                        .map(|s| qualified(s, &scopes))
+                        .filter(|l| !l.is_empty())
+                        .unwrap_or_else(|| "text".into());
+                    format!("{label} at {}:{}..{}:{}", r.start_line, r.start_column, r.end_line, r.end_column)
+                })
+                .collect();
+            Err(format!("range query is ambiguous; matches include {}; qualify name, supply within=, or choose occurrence= (1-based)", examples.join(", ")))
+        }
     }
 }
 

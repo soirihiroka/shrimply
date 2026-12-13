@@ -38,28 +38,13 @@ static PATHS: SharedCache<(Language, Arc<str>), Parsed> =
 pub(super) fn previous(document: &Document) -> Option<Arc<Parsed>> {
     PATHS.get(&(document.language, document.path.clone()))
 }
-pub(super) fn bytes(document: &Document) -> usize {
-    document.text.len()
-        + document.path.len()
-        + document.syntax.retained_bytes
-        + std::mem::size_of_val(document.scopes.as_ref())
-        + document
-            .scopes
-            .iter()
-            .map(|scope| scope.id.len() + scope.label.len())
-            .sum::<usize>()
-        + std::mem::size_of_val(document.highlights.as_ref())
-        + document
-            .highlights
-            .iter()
-            .map(|span| span.kind.len())
-            .sum::<usize>()
-        + std::mem::size_of_val(document.diagnostics.as_ref())
-        + document
-            .diagnostics
-            .iter()
-            .map(|issue| issue.message.len())
-            .sum::<usize>()
+impl Parsed {
+    pub(super) fn new(document: Document) -> Arc<Self> {
+        let document = Arc::new(document);
+        let bytes = ebi_core::value_budget::measure(&ebi_core::Value::Code(document.clone()), 4)
+            .map_or(MAX_SYNTAX_CACHE_BYTES, |(bytes, _)| bytes);
+        Arc::new(Self { document, bytes })
+    }
 }
 pub(super) fn memo(
     mut document: Document,
@@ -71,20 +56,13 @@ pub(super) fn memo(
         parser,
         source: ebi_core::digest_bytes(document.text.as_bytes()),
     };
-    let flight = {
-        let mut cache = CONTENTS.lock();
-        if let Some(flight) = cache.get(&key) {
-            flight
-        } else {
-            let flight = Arc::new(OnceLock::new());
-            cache.insert(
-                key.clone(),
-                flight.clone(),
-                document.text.len() + std::mem::size_of::<Flight>(),
-            );
-            flight
-        }
-    };
+    let flight = CONTENTS.get(&key).unwrap_or_else(|| {
+        CONTENTS.insert(
+            key.clone(),
+            Arc::new(OnceLock::new()),
+            document.text.len() + std::mem::size_of::<Flight>(),
+        )
+    });
     // Separate keys can compute concurrently; the same revision is parsed once.
     let parsed = flight.get_or_init(|| compute(document.clone())).clone()?;
     CONTENTS.lock().insert(key, flight, parsed.bytes);

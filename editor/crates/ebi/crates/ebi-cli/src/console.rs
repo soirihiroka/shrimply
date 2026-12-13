@@ -1,4 +1,4 @@
-use crate::{Args, diagnostic, progress_observer, read_bounded};
+use crate::{Args, diagnostic, read_bounded};
 use ebi_core::{Diagnostic, Value};
 use ebi_data::inspect::{Node, inspect};
 use ebi_lang::{
@@ -15,9 +15,7 @@ use std::{
 mod terminal;
 
 pub(crate) fn run(args: &Args, entry: &str, mut sources: FileSources) -> Result<u8, String> {
-    let mut engine = Engine::new(args.viewport()).with_result();
-    args.configure(&mut engine);
-    engine.set_progress_observer(progress_observer(args.progress));
+    let mut engine = args.engine().with_result();
     if args.path.as_os_str() == "-" {
         let bytes = read_bounded(io::stdin(), engine.limits.max_source_bytes)
             .map_err(|e| format!("cannot read Ebi source from stdin: {e}"))?;
@@ -47,39 +45,38 @@ pub(crate) fn repl() -> Result<u8, String> {
     let (mut editor, mut source, mut pending) =
         (terminal::Editor::default(), String::new(), String::new());
     let (mut incomplete, mut failed) = (None::<Diagnostic>, false);
-    let source_limit = engine.limits.max_source_bytes;
+    let limit = engine.limits.max_source_bytes;
     let line_io = |e: io::Error| format!("Ebi REPL: {e}");
 
     loop {
-        let line = if interactive {
+        let read = if interactive {
             let prompt = if pending.is_empty() { "> " } else { "... " };
             editor.read_line(&mut input, &mut output, prompt, |line, cursor| {
-                let prefix_len = source.len() + pending.len();
-                if prefix_len + line.len() >= source_limit {
+                let prefix = source.len() + pending.len();
+                if prefix + line.len() >= limit {
                     return None;
                 }
                 let text = format!("{source}{pending}{line}");
-                let mut completion = expression_completion(
+                let mut c = expression_completion(
                     &text,
-                    prefix_len + cursor,
+                    prefix + cursor,
                     std::iter::empty(),
                     false,
                     CompletionScope::Script,
                     None,
                 )?;
-                completion.replacement.start =
-                    completion.replacement.start.checked_sub(prefix_len)?;
-                completion.replacement.end -= prefix_len;
-                Some(completion)
+                c.replacement.start = c.replacement.start.checked_sub(prefix)?;
+                c.replacement.end -= prefix;
+                Some(c)
             })
         } else {
             let mut line = String::new();
             input
                 .by_ref()
-                .take(source_limit as u64 + 1)
+                .take(limit as u64 + 1)
                 .read_line(&mut line)
-                .map(|bytes| {
-                    if bytes == 0 {
+                .map(|n| {
+                    if n == 0 {
                         terminal::Input::Eof
                     } else {
                         line.truncate(line.trim_end_matches(['\r', '\n']).len());
@@ -88,7 +85,7 @@ pub(crate) fn repl() -> Result<u8, String> {
                 })
         }
         .map_err(line_io)?;
-        let line = match line {
+        let line = match read {
             terminal::Input::Line(line) => line,
             terminal::Input::Eof => {
                 if let Some(error) = incomplete {
@@ -115,7 +112,7 @@ pub(crate) fn repl() -> Result<u8, String> {
                 _ => {}
             }
         }
-        if source.len() + pending.len() + line.len() >= source_limit {
+        if source.len() + pending.len() + line.len() >= limit {
             eprintln!("{ENTRY}: source byte limit exceeded; use .reset to clear the session");
             pending.clear();
             incomplete = None;
@@ -191,10 +188,12 @@ impl Display for Printable<'_> {
             } => {
                 write!(f, "{label} {{")?;
                 for (i, (key, value)) in entries.iter().enumerate() {
-                    if i != 0 {
-                        f.write_str(", ")?;
-                    }
-                    write!(f, "{key:?}: {}", Printable(value))?;
+                    write!(
+                        f,
+                        "{}{key:?}: {}",
+                        if i == 0 { "" } else { ", " },
+                        Printable(value)
+                    )?;
                 }
                 if *omitted != 0 {
                     write!(f, ", … {omitted} more")?;
@@ -206,24 +205,16 @@ impl Display for Printable<'_> {
                 rows,
                 truncated,
             } => {
-                writeln!(
-                    f,
-                    "{}",
-                    columns
-                        .iter()
-                        .map(|n| format!("{n:?}"))
-                        .collect::<Vec<_>>()
-                        .join("\t")
-                )?;
-                for (i, row) in rows.iter().enumerate() {
-                    if i != 0 {
+                for (i, name) in columns.iter().enumerate() {
+                    write!(f, "{}{name:?}", if i == 0 { "" } else { "\t" })?;
+                }
+                writeln!(f)?;
+                for (r, row) in rows.iter().enumerate() {
+                    if r != 0 {
                         writeln!(f)?;
                     }
-                    for (col, cell) in row.iter().enumerate() {
-                        if col != 0 {
-                            f.write_str("\t")?;
-                        }
-                        write!(f, "{}", Printable(cell))?;
+                    for (i, cell) in row.iter().enumerate() {
+                        write!(f, "{}{}", if i == 0 { "" } else { "\t" }, Printable(cell))?;
                     }
                 }
                 if *truncated {

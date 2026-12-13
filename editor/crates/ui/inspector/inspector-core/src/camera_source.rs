@@ -17,26 +17,17 @@ use crate::{
     InspectorControlAction, InspectorController, InspectorSection, InspectorTarget, NumberSpec,
 };
 
-pub const SOURCE_PATH: &str = "/content/camera/source";
 pub const MODEL_PATH: &str = "/content/camera/source/tracking/settings/model";
-pub const QUALITY_PATH: &str = "/content/camera/source/tracking/settings/quality";
-pub const ANALYSIS_FPS_PATH: &str = "/content/camera/source/tracking/settings/analysis_fps";
-pub const CAMERA_MODEL_PATH: &str = "/content/camera/source/tracking/settings/camera_model";
-pub const ANALYSIS_STATUS_PATH: &str = "/content/camera/source/tracking/analysis/status";
-pub const ANALYZE_PATH: &str = "/content/camera/source/tracking/analysis/action";
-
-const SOURCE_COMMIT: &str = "edit-camera-source";
-const MODEL_COMMIT: &str = "edit-3d-tracking-model";
-const QUALITY_COMMIT: &str = "edit-colmap-quality";
-const ANALYSIS_FPS_COMMIT: &str = "edit-colmap-analysis-fps";
-const CAMERA_MODEL_COMMIT: &str = "edit-colmap-camera-model";
+const SOURCE_PATH: &str = "/content/camera/source";
+const QUALITY_PATH: &str = "/content/camera/source/tracking/settings/quality";
+const ANALYSIS_FPS_PATH: &str = "/content/camera/source/tracking/settings/analysis_fps";
+const CAMERA_MODEL_PATH: &str = "/content/camera/source/tracking/settings/camera_model";
+const ANALYSIS_STATUS_PATH: &str = "/content/camera/source/tracking/analysis/status";
+const ANALYZE_PATH: &str = "/content/camera/source/tracking/analysis/action";
 
 pub type TrackingModels = Result<Vec<String>, String>;
-type TrackingModelCatalogs = HashMap<String, TrackingModels>;
+static MODEL_CATALOGS: OnceLock<Mutex<HashMap<String, TrackingModels>>> = OnceLock::new();
 
-static MODEL_CATALOGS: OnceLock<Mutex<TrackingModelCatalogs>> = OnceLock::new();
-
-#[derive(Clone, Debug, PartialEq)]
 pub struct CameraSourcePresentation {
     pub custom: bool,
     pub section: InspectorSection,
@@ -51,35 +42,35 @@ pub fn presentation(
     #[cfg(target_arch = "wasm32")]
     let running = false;
     #[cfg(not(target_arch = "wasm32"))]
-    let status = tracking_status(project, address, source);
+    let status = match source {
+        CameraSource::Tracking(t) => Some(project_status(project, address, t)),
+        CameraSource::Custom => None,
+    };
     #[cfg(not(target_arch = "wasm32"))]
     let running = status.as_ref().is_some_and(analysis_running);
     let mut section = InspectorSection::default();
 
-    let mut source_values = vec!["custom".to_string()];
-    let mut source_labels = vec!["Custom".to_string()];
+    let mut source_choices = vec![("custom".to_string(), "Custom".to_string())];
     for (index, track) in project
         .video_tracks_for_path(address.sequence_path())
         .into_iter()
-        .flat_map(|tracks| tracks.iter())
+        .flatten()
         .enumerate()
-        .filter(|(_, track)| track.id != address.track_id())
+        .filter(|(_, t)| t.id != address.track_id())
     {
-        source_values.push(track.id.to_string());
-        source_labels.push(shrimply_i18n::text_args(
-            "Visual track %{number}",
-            &[("number", index.to_string())],
+        source_choices.push((
+            track.id.to_string(),
+            shrimply_i18n::text_args("Visual track %{number}", &[("number", index.to_string())]),
         ));
     }
     let selected_source = match source {
         CameraSource::Custom => "custom".to_string(),
-        CameraSource::Tracking(source) => source.track_id.to_string(),
+        CameraSource::Tracking(t) => t.track_id.to_string(),
     };
-    if !source_values.contains(&selected_source) {
-        source_values.push(selected_source.clone());
-        source_labels.push(shrimply_i18n::text_args(
-            "Unavailable (%{id})",
-            &[("id", selected_source.clone())],
+    if !source_choices.iter().any(|(v, _)| v == &selected_source) {
+        source_choices.push((
+            selected_source.clone(),
+            shrimply_i18n::text_args("Unavailable (%{id})", &[("id", selected_source.clone())]),
         ));
     }
     section.add(
@@ -87,10 +78,10 @@ pub fn presentation(
             SOURCE_PATH,
             "Camera source",
             selected_source,
-            source_values.into_iter().zip(source_labels),
+            source_choices,
         )
         .sensitive(!running)
-        .immediate_commit(SOURCE_COMMIT),
+        .immediate_commit("edit-camera-source"),
     );
 
     let CameraSource::Tracking(source) = source else {
@@ -100,37 +91,35 @@ pub fn presentation(
         };
     };
 
-    let available = models.and_then(|models| models.as_ref().ok());
+    let available = models.and_then(|m| m.as_ref().ok());
     let mut model_values = available
         .cloned()
         .unwrap_or_else(|| vec![source.settings.model.clone()]);
     if !model_values.contains(&source.settings.model) {
         model_values.push(source.settings.model.clone());
     }
-    let model_labels = model_values
-        .iter()
-        .map(|model| {
-            let label = match model.as_str() {
-                COLMAP_TRACKING_MODEL => "COLMAP".to_string(),
-                VGGT_SLAM_TRACKING_MODEL => "VGGT-SLAM".to_string(),
-                _ => model.clone(),
-            };
-            if available.is_some_and(|available| !available.contains(model)) {
-                shrimply_i18n::text_args("%{label} (Unavailable)", &[("label", label)])
-            } else {
-                label
-            }
-        })
-        .collect::<Vec<_>>();
+    let model_choices = model_values.into_iter().map(|model| {
+        let label = match model.as_str() {
+            COLMAP_TRACKING_MODEL => "COLMAP".to_string(),
+            VGGT_SLAM_TRACKING_MODEL => "VGGT-SLAM".to_string(),
+            _ => model.clone(),
+        };
+        let label = if available.is_some_and(|a| !a.contains(&model)) {
+            shrimply_i18n::text_args("%{label} (Unavailable)", &[("label", label)])
+        } else {
+            label
+        };
+        (model, label)
+    });
     section.add(
         crate::selector::selector(
             MODEL_PATH,
             "Tracking method",
-            source.settings.model.clone(),
-            model_values.into_iter().zip(model_labels),
+            &source.settings.model,
+            model_choices,
         )
-        .sensitive(!running && available.is_some_and(|models| !models.is_empty()))
-        .immediate_commit(MODEL_COMMIT),
+        .sensitive(!running && available.is_some_and(|m| !m.is_empty()))
+        .immediate_commit("edit-3d-tracking-model"),
     );
 
     if source.settings.model == COLMAP_TRACKING_MODEL {
@@ -139,53 +128,45 @@ pub fn presentation(
                 QUALITY_PATH,
                 "Quality",
                 crate::present::enum_text(source.settings.quality),
-                enum_choices::<ColmapQuality>(),
+                ColmapQuality::iter().map(|v| (crate::present::enum_text(v), v.to_string())),
             )
             .sensitive(!running)
-            .immediate_commit(QUALITY_COMMIT),
+            .immediate_commit("edit-colmap-quality"),
         );
         section.add(
             crate::selector::selector(
                 CAMERA_MODEL_PATH,
                 "Camera model",
                 crate::present::enum_text(source.settings.camera_model),
-                enum_choices::<ColmapCameraModel>(),
+                ColmapCameraModel::iter().map(|v| (crate::present::enum_text(v), v.to_string())),
             )
             .sensitive(!running)
-            .immediate_commit(CAMERA_MODEL_COMMIT),
+            .immediate_commit("edit-colmap-camera-model"),
         );
     }
 
     section.add(
         InspectorControl::new(ControlKind::Number, ANALYSIS_FPS_PATH, "Analysis FPS")
             .value(source.settings.analysis_fps.to_string())
-            .number(NumberSpec {
-                minimum: 1.0,
-                maximum: 60.0,
-                drag_step: 1.0,
-                digits: 0,
-                unit: "",
-            })
+            .number(crate::present::int_range(1.0, 60.0, ""))
             .integer()
             .sensitive(!running)
-            .immediate_commit(ANALYSIS_FPS_COMMIT),
+            .immediate_commit("edit-colmap-analysis-fps"),
     );
 
     #[cfg(not(target_arch = "wasm32"))]
-    let status_text = match models {
-        None => "Checking compute server...".to_string(),
-        Some(Err(error)) => format!("Server unavailable: {error}"),
-        Some(Ok(models)) if !models.contains(&source.settings.model) => {
-            "Selected tracking method is unavailable".to_string()
-        }
-        _ => status_label(
-            status
-                .as_ref()
-                .expect("tracked camera must have analysis status"),
-        ),
-    };
-    #[cfg(not(target_arch = "wasm32"))]
     {
+        let status = status
+            .as_ref()
+            .expect("tracked camera must have analysis status");
+        let status_text = match models {
+            None => "Checking compute server...".to_string(),
+            Some(Err(error)) => format!("Server unavailable: {error}"),
+            Some(Ok(models)) if !models.contains(&source.settings.model) => {
+                "Selected tracking method is unavailable".to_string()
+            }
+            _ => status_label(status),
+        };
         section.add(
             InspectorControl::new(
                 ControlKind::ReadOnly,
@@ -195,13 +176,18 @@ pub fn presentation(
             .value(status_text)
             .busy(running),
         );
-        let can_analyze = available.is_some_and(|models| models.contains(&source.settings.model));
-        section.add(analysis_control(
-            status
-                .as_ref()
-                .expect("tracked camera must have analysis status"),
-            camera_reconstruction::has_matching_cache(selected_item_id(project, address), source),
-            can_analyze,
+        let can_analyze = available.is_some_and(|m| m.contains(&source.settings.model));
+        section.add(crate::visual_modifiers::modifier_analysis_control(
+            ANALYZE_PATH.to_string(),
+            analysis_presentation(
+                status,
+                camera_reconstruction::has_matching_cache(
+                    selected_item_id(project, address),
+                    source,
+                ),
+                can_analyze,
+            ),
+            InspectorControlAction::ToggleCameraAnalysis,
         ));
     }
     CameraSourcePresentation {
@@ -225,11 +211,11 @@ pub fn tracking_models(server_url: &str) -> TrackingModels {
         return models;
     }
     let models = shrimply_compute_client::server_status(server_url).and_then(|status| {
-        let models = status
+        let models: Vec<_> = status
             .capabilities
             .into_iter()
-            .filter_map(|capability| capability.strip_prefix("3dtracking:").map(str::to_string))
-            .collect::<Vec<_>>();
+            .filter_map(|c| c.strip_prefix("3dtracking:").map(str::to_string))
+            .collect();
         (!models.is_empty())
             .then_some(models)
             .ok_or_else(|| "server does not advertise 3D tracking".to_string())
@@ -244,11 +230,12 @@ pub fn tracking_models(server_url: &str) -> TrackingModels {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn status_label(status: &AnalysisStatus) -> String {
+    let t = |s| shrimply_i18n::text(s).into_owned();
     match status {
-        AnalysisStatus::NotAnalyzed => shrimply_i18n::text("Not analyzed").into_owned(),
-        AnalysisStatus::OutOfDate => shrimply_i18n::text("Out of date").into_owned(),
-        AnalysisStatus::Queued => shrimply_i18n::text("Queued").into_owned(),
-        AnalysisStatus::Loading => shrimply_i18n::text("Loading tracking model").into_owned(),
+        AnalysisStatus::NotAnalyzed => t("Not analyzed"),
+        AnalysisStatus::OutOfDate => t("Out of date"),
+        AnalysisStatus::Queued => t("Queued"),
+        AnalysisStatus::Loading => t("Loading tracking model"),
         AnalysisStatus::Analyzing {
             message,
             completed_frames,
@@ -256,25 +243,21 @@ pub fn status_label(status: &AnalysisStatus) -> String {
         } if *total_frames != 0 => shrimply_i18n::text_args(
             "%{message} %{completed}/%{total}",
             &[
-                ("message", shrimply_i18n::text(message).into_owned()),
+                ("message", t(message)),
                 ("completed", completed_frames.to_string()),
                 ("total", total_frames.to_string()),
             ],
         ),
-        AnalysisStatus::Analyzing { message, .. } => shrimply_i18n::text(message).into_owned(),
-        AnalysisStatus::Cancelling => shrimply_i18n::text("Cancelling").into_owned(),
-        AnalysisStatus::Cancelled => shrimply_i18n::text("Cancelled").into_owned(),
+        AnalysisStatus::Analyzing { message, .. } => t(message),
+        AnalysisStatus::Cancelling => t("Cancelling"),
+        AnalysisStatus::Cancelled => t("Cancelled"),
         AnalysisStatus::Ready { sample_count } => shrimply_i18n::text_args(
             "Ready (%{count} samples)",
             &[("count", sample_count.to_string())],
         ),
         AnalysisStatus::Failed { error } => format!("Failed: {error}"),
-        AnalysisStatus::MissingSourceTrack => {
-            shrimply_i18n::text("Source track unavailable").into_owned()
-        }
-        AnalysisStatus::EmptySourceTrack => {
-            shrimply_i18n::text("Source track is empty").into_owned()
-        }
+        AnalysisStatus::MissingSourceTrack => t("Source track unavailable"),
+        AnalysisStatus::EmptySourceTrack => t("Source track is empty"),
     }
 }
 
@@ -284,14 +267,12 @@ impl InspectorController {
         let changed = {
             let project = self.project.borrow();
             let mut active = self.camera_analysis_transitions.borrow_mut();
-            let previous_count = active.len();
+            let prev = active.len();
             active.retain(|address| {
-                selected_source(&project, address)
-                    .ok()
-                    .and_then(|source| tracking_status(&project, address, source))
-                    .is_some_and(|status| analysis_running(&status))
+                matches!(selected_source(&project, address), Ok(CameraSource::Tracking(s))
+                    if analysis_running(&project_status(&project, address, s)))
             });
-            previous_count != active.len()
+            prev != active.len()
         };
         if changed {
             self.refresh_analysis_output();
@@ -305,51 +286,53 @@ impl InspectorController {
         path: &str,
         text: &str,
     ) -> Option<Result<(), String>> {
-        let commit_name = match path {
-            SOURCE_PATH => SOURCE_COMMIT,
-            MODEL_PATH => MODEL_COMMIT,
-            QUALITY_PATH => QUALITY_COMMIT,
-            ANALYSIS_FPS_PATH => ANALYSIS_FPS_COMMIT,
-            CAMERA_MODEL_PATH => CAMERA_MODEL_COMMIT,
+        let commit = match path {
+            SOURCE_PATH => "edit-camera-source",
+            MODEL_PATH => "edit-3d-tracking-model",
+            QUALITY_PATH => "edit-colmap-quality",
+            ANALYSIS_FPS_PATH => "edit-colmap-analysis-fps",
+            CAMERA_MODEL_PATH => "edit-colmap-camera-model",
             _ => return None,
         };
-        Some(self.update_camera_source(target, commit_name, |source| {
+        Some(self.update_camera_source(target, commit, |source| {
+            if path == SOURCE_PATH {
+                let settings = match source {
+                    CameraSource::Custom => TrackingSettings::default(),
+                    CameraSource::Tracking(s) => s.settings.clone(),
+                };
+                *source = if text == "custom" {
+                    CameraSource::Custom
+                } else {
+                    CameraSource::Tracking(TrackingCameraSource {
+                        track_id: text
+                            .parse()
+                            .map_err(|_| format!("invalid camera source track: {text}"))?,
+                        settings,
+                    })
+                };
+                return Ok(());
+            }
+            let CameraSource::Tracking(tracked) = source else {
+                return Err("camera tracking settings are no longer available".to_string());
+            };
             match path {
-                SOURCE_PATH => {
-                    let settings = match source {
-                        CameraSource::Custom => TrackingSettings::default(),
-                        CameraSource::Tracking(source) => source.settings.clone(),
-                    };
-                    *source = if text == "custom" {
-                        CameraSource::Custom
-                    } else {
-                        CameraSource::Tracking(TrackingCameraSource {
-                            track_id: text
-                                .parse()
-                                .map_err(|_| format!("invalid camera source track: {text}"))?,
-                            settings,
-                        })
-                    };
-                    Ok(())
+                MODEL_PATH => tracked.settings.model = text.to_string(),
+                QUALITY_PATH => {
+                    tracked.settings.quality = crate::present::parse_enum(text, "camera setting")?
                 }
-                MODEL_PATH => {
-                    tracking_settings(source).map(|settings| settings.model = text.to_string())
+                CAMERA_MODEL_PATH => {
+                    tracked.settings.camera_model =
+                        crate::present::parse_enum(text, "camera setting")?
                 }
-                QUALITY_PATH => parse_enum(text).and_then(|value| {
-                    tracking_settings(source).map(|settings| settings.quality = value)
-                }),
-                CAMERA_MODEL_PATH => parse_enum(text).and_then(|value| {
-                    tracking_settings(source).map(|settings| settings.camera_model = value)
-                }),
-                ANALYSIS_FPS_PATH => text
-                    .parse::<u32>()
-                    .map_err(|_| format!("invalid camera analysis FPS: {text}"))
-                    .and_then(|fps| {
-                        tracking_settings(source)
-                            .map(|settings| settings.analysis_fps = fps.clamp(1, 60))
-                    }),
+                ANALYSIS_FPS_PATH => {
+                    let fps = text
+                        .parse::<u32>()
+                        .map_err(|_| format!("invalid camera analysis FPS: {text}"))?;
+                    tracked.settings.analysis_fps = fps.clamp(1, 60);
+                }
                 _ => unreachable!(),
             }
+            Ok(())
         }))
     }
 
@@ -366,12 +349,11 @@ impl InspectorController {
         let CameraSource::Tracking(source) = selected_source(&project, address)? else {
             return Err("custom camera has no tracking analysis".to_string());
         };
-        let status = project_status(&project, address, source);
         let can_analyze = cached_tracking_models(server_url)
             .and_then(Result::ok)
-            .is_some_and(|models| models.contains(&source.settings.model));
+            .is_some_and(|m| m.contains(&source.settings.model));
         Ok(analysis_presentation(
-            &status,
+            &project_status(&project, address, source),
             camera_reconstruction::has_matching_cache(selected_item_id(&project, address), source),
             can_analyze,
         ))
@@ -387,23 +369,21 @@ impl InspectorController {
             return Err("camera source target is not an item".to_string());
         };
         let project = self.project.borrow();
-        let source = selected_source(&project, address)?;
-        let CameraSource::Tracking(source) = source else {
+        let CameraSource::Tracking(source) = selected_source(&project, address)? else {
             return Err("custom camera has no tracking analysis".to_string());
         };
         let source = source.clone();
         let item_id = selected_item_id(&project, address);
-        let active = matches!(
+        if matches!(
             camera_reconstruction::status(item_id, &source),
             AnalysisStatus::Queued | AnalysisStatus::Loading | AnalysisStatus::Analyzing { .. }
-        );
-        if active {
+        ) {
             camera_reconstruction::cancel(item_id, &source);
         } else {
             let analyze = self
                 .analysis_backend
                 .camera
-                .ok_or_else(|| "camera analysis is unavailable on this renderer".to_string())?;
+                .ok_or("camera analysis is unavailable on this renderer")?;
             analyze(
                 (*project).clone(),
                 address.clone(),
@@ -412,7 +392,6 @@ impl InspectorController {
             );
         }
         drop(project);
-        // Register the active job before a frontend rebuild can replace its controls.
         let presentation = analysis_presentation(
             &camera_reconstruction::status(item_id, &source),
             camera_reconstruction::has_matching_cache(item_id, &source),
@@ -437,7 +416,14 @@ impl InspectorController {
             return Err("camera source target is not an item".to_string());
         };
         let mut project = self.project.borrow_mut();
-        let source = selected_source_mut(&mut project, address)?;
+        let item = project
+            .video_item_mut(address)
+            .ok_or("camera source item is no longer available")?;
+        let source = match &mut item.content {
+            VideoItemContent::Obj(scene) => &mut scene.camera.source,
+            VideoItemContent::Gaussian(scene) => &mut scene.camera.source,
+            _ => return Err("camera source item is not a 3D scene".to_string()),
+        };
         let previous = source.clone();
         update(source)?;
         if *source == previous {
@@ -448,19 +434,6 @@ impl InspectorController {
         self.refresh_analysis_output();
         Ok(())
     }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn analysis_control(
-    status: &AnalysisStatus,
-    matching: bool,
-    can_analyze: bool,
-) -> InspectorControl {
-    crate::visual_modifiers::modifier_analysis_control(
-        ANALYZE_PATH.to_string(),
-        analysis_presentation(status, matching, can_analyze),
-        InspectorControlAction::ToggleCameraAnalysis,
-    )
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -482,22 +455,22 @@ fn analysis_presentation(
         } if *total_frames != 0 => *completed_frames as f64 / *total_frames as f64,
         _ => -1.0,
     };
+    let label = if cancellable {
+        "Cancel"
+    } else if matches!(status, AnalysisStatus::Cancelling) {
+        "Cancelling…"
+    } else if matching
+        || matches!(
+            status,
+            AnalysisStatus::OutOfDate | AnalysisStatus::Ready { .. }
+        )
+    {
+        "Analyze Again"
+    } else {
+        "Analyze"
+    };
     AnalysisControlPresentation {
-        label: if cancellable {
-            "Cancel"
-        } else if matches!(status, AnalysisStatus::Cancelling) {
-            "Cancelling…"
-        } else if matching
-            || matches!(
-                status,
-                AnalysisStatus::OutOfDate | AnalysisStatus::Ready { .. }
-            )
-        {
-            "Analyze Again"
-        } else {
-            "Analyze"
-        }
-        .to_string(),
+        label: label.to_string(),
         progress,
         tooltip: AnalysisTooltip::MessageKey(""),
         sensitive: cancellable || (!running && can_analyze),
@@ -509,18 +482,6 @@ fn analysis_presentation(
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn tracking_status(
-    project: &Project,
-    address: &ItemAddress,
-    source: &CameraSource,
-) -> Option<AnalysisStatus> {
-    let CameraSource::Tracking(source) = source else {
-        return None;
-    };
-    Some(project_status(project, address, source))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 fn project_status(
     project: &Project,
     address: &ItemAddress,
@@ -529,8 +490,8 @@ fn project_status(
     let Some(track) = project
         .video_tracks_for_path(address.sequence_path())
         .into_iter()
-        .flat_map(|tracks| tracks.iter())
-        .find(|track| track.id == source.track_id)
+        .flatten()
+        .find(|t| t.id == source.track_id)
     else {
         return AnalysisStatus::MissingSourceTrack;
     };
@@ -569,41 +530,10 @@ fn selected_source<'a>(
 ) -> Result<&'a CameraSource, String> {
     let item = project
         .video_item(address)
-        .ok_or_else(|| "camera source item is no longer available".to_string())?;
+        .ok_or("camera source item is no longer available")?;
     match &item.content {
         VideoItemContent::Obj(scene) => Ok(&scene.camera.source),
         VideoItemContent::Gaussian(scene) => Ok(&scene.camera.source),
         _ => Err("camera source item is not a 3D scene".to_string()),
     }
-}
-
-fn selected_source_mut<'a>(
-    project: &'a mut Project,
-    address: &ItemAddress,
-) -> Result<&'a mut CameraSource, String> {
-    let item = project
-        .video_item_mut(address)
-        .ok_or_else(|| "camera source item is no longer available".to_string())?;
-    match &mut item.content {
-        VideoItemContent::Obj(scene) => Ok(&mut scene.camera.source),
-        VideoItemContent::Gaussian(scene) => Ok(&mut scene.camera.source),
-        _ => Err("camera source item is not a 3D scene".to_string()),
-    }
-}
-
-fn tracking_settings(source: &mut CameraSource) -> Result<&mut TrackingSettings, String> {
-    let CameraSource::Tracking(source) = source else {
-        return Err("camera tracking settings are no longer available".to_string());
-    };
-    Ok(&mut source.settings)
-}
-
-fn enum_choices<T: IntoEnumIterator + serde::Serialize + ToString>()
--> impl Iterator<Item = (String, String)> {
-    T::iter().map(|value| (crate::present::enum_text(value), value.to_string()))
-}
-
-fn parse_enum<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, String> {
-    serde_json::from_value(serde_json::Value::String(text.to_string()))
-        .map_err(|error| format!("invalid camera setting {text}: {error}"))
 }

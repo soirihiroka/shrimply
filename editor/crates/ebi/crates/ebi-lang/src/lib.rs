@@ -282,7 +282,7 @@ impl Prepared {
     }
     /// Infinite and parent-sized sources keep their own clock while the host crops a window.
     pub fn source_extent(&self) -> Option<ebi_core::Fraction> {
-        bounded_source_extent(&self.temporal_layout, self.animation.duration)
+        self.natural_duration().map(|_| self.animation.duration)
     }
     /// Reuse the immutable built plan; no source read, parsing or language evaluation.
     pub fn relayout(
@@ -373,13 +373,6 @@ fn validate_contract(
     Ok(verification)
 }
 
-fn bounded_source_extent(
-    layout: &[ebi_core::plan::Receipt],
-    duration: ebi_core::Fraction,
-) -> Option<ebi_core::Fraction> {
-    natural_duration(layout).map(|_| duration)
-}
-
 fn natural_duration(layout: &[ebi_core::plan::Receipt]) -> Option<ebi_core::Fraction> {
     let root = layout
         .first()
@@ -401,7 +394,7 @@ fn layout_time_map(
     frames: bool,
 ) -> Result<ebi_core::TimeMap, String> {
     let mut map = ebi_core::TimeMap::default();
-    let source_end = bounded_source_extent(layout, animation.duration);
+    let source_end = natural_duration(layout).map(|_| animation.duration);
     for (index, receipt) in layout.iter().enumerate() {
         let Some(origin) = &receipt.origin else {
             continue;
@@ -568,11 +561,8 @@ impl Engine {
         sources: &dyn Sources,
         overrides: Overrides<'_>,
     ) -> Result<DurationReport, Diagnostic> {
-        self.with_progress(entry, |engine, reporter| {
-            engine
-                .prepare_inputs(entry, sources, overrides, true, reporter)
-                .and_then(DurationReport::from_prepared)
-        })
+        self.prepare_with(entry, sources, overrides, true)
+            .and_then(DurationReport::from_prepared)
     }
     pub fn prepare(
         &mut self,
@@ -627,11 +617,7 @@ impl Engine {
             .configure(self.limits.max_cache_bytes, self.limits.max_cache_entries);
         self.databases
             .configure(self.limits.max_cache_bytes, self.limits.max_cache_entries);
-        let mut snapshot = Snapshot {
-            provider: sources,
-            reads: BTreeMap::new(),
-            hashes: Default::default(),
-        };
+        let mut snapshot = Snapshot::empty(sources);
         let mut statistics = Statistics::default();
         self.viewport
             .validate()
@@ -792,13 +778,6 @@ impl Engine {
     ) -> Result<(), Diagnostic> {
         if loaded.iter().any(|v| v.id == id) {
             return Ok(());
-        }
-        if active.iter().any(|v| v == id) {
-            return Err(diag(
-                "S202",
-                format!("cyclic module import: {} -> {id}", active.join(" -> ")),
-                id,
-            ));
         }
         if loaded.len() + active.len() >= self.limits.max_modules {
             return Err(diag("S202", "module count limit exceeded", id));

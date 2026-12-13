@@ -175,9 +175,7 @@ impl App {
                 return false;
             }
             let store = self.preferences.clone();
-            let Some(mut snapshot) =
-                self.settings
-                    .poll_server_form(&store, pending, discovering)
+            let Some(mut snapshot) = self.settings.poll_server_form(&store, pending, discovering)
             else {
                 return false;
             };

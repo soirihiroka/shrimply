@@ -5,7 +5,7 @@ use shrimply_property_model::{Color, FontFamily, FontVariation, timeline_value::
 
 use crate::present::{SectionBuilder, json, layered_scalar, layered_text, min_px, num};
 use crate::{
-    ControlKind, InspectorControl, InspectorRuntime, NumberSpec, TextKeyframeCommits, VideoCard,
+    ControlKind, InspectorControl, InspectorItem, InspectorRuntime, KeyframeCommits, NumberSpec,
 };
 
 pub const FONT_EDIT_COMMIT: &str = "edit-text-font";
@@ -17,7 +17,7 @@ pub const VERTICAL_ALIGN_PATH: &str = "/content/v_align";
 pub const DIRECTION_PATH: &str = "/content/direction";
 pub const FONT_STYLE_PATH: &str = "/content/font_style";
 
-const TEXT_KEYFRAME_COMMITS: TextKeyframeCommits = TextKeyframeCommits {
+const TEXT_KEYFRAME_COMMITS: KeyframeCommits = KeyframeCommits {
     toggle: "text-keyframes",
     add: "add-text-keyframe",
     delete: "delete-text-keyframe",
@@ -32,7 +32,7 @@ pub fn cards(
     canvas_size: CanvasSize,
     rt: InspectorRuntime,
     default_font: Option<&FontFamily>,
-) -> [VideoCard; 2] {
+) -> [InspectorItem; 2] {
     let VideoItemContent::Text(mut default) =
         VideoItem::text_item(canvas_size, Time::ZERO, Time::ZERO).content
     else {
@@ -57,7 +57,7 @@ fn builder(rt: InspectorRuntime) -> SectionBuilder {
         .scalar_width(9)
 }
 
-fn content_card(t: &TextItem, d: &TextItem, rt: InspectorRuntime) -> VideoCard {
+fn content_card(t: &TextItem, d: &TextItem, rt: InspectorRuntime) -> InspectorItem {
     let mut b = builder(rt);
     b.add(layered_text(
         TEXT_PATH,
@@ -96,7 +96,7 @@ fn content_card(t: &TextItem, d: &TextItem, rt: InspectorRuntime) -> VideoCard {
         "edit-text-direction",
         false,
     );
-    VideoCard::new("text", "Text", b.finish(None)).reset_fields(
+    InspectorItem::new("text", "Text", b.finish(None)).reset_video_fields(
         [
             (FONT_FAMILIES_PATH, json(&d.font_families)),
             (HORIZONTAL_ALIGN_PATH, json(&d.h_align)),
@@ -107,7 +107,7 @@ fn content_card(t: &TextItem, d: &TextItem, rt: InspectorRuntime) -> VideoCard {
     )
 }
 
-fn appearance_card(t: &TextItem, d: &TextItem, rt: InspectorRuntime) -> VideoCard {
+fn appearance_card(t: &TextItem, d: &TextItem, rt: InspectorRuntime) -> InspectorItem {
     let mut b = builder(rt);
     let px0 = min_px(0.0);
     b.f32("font_size", "Font size", &t.font_size, min_px(1.0))
@@ -181,8 +181,8 @@ fn appearance_card(t: &TextItem, d: &TextItem, rt: InspectorRuntime) -> VideoCar
         )
         .f32("shadow_width", "Shadow width", &t.shadow_width, px0)
         .f32("shadow_blur", "Shadow blur", &t.shadow_blur, px0);
-    VideoCard::new("text-appearance", "Appearance", b.finish(None))
-        .reset_fields(
+    InspectorItem::new("text-appearance", "Appearance", b.finish(None))
+        .reset_video_fields(
             [
                 ("/content/font_size", json(&d.font_size)),
                 ("/content/font_weight", json(&d.font_weight)),
@@ -255,61 +255,6 @@ pub(crate) fn add_font_variation_controls(
         }
         b.add(control);
     }
-}
-
-pub fn is_timeline_path(path: &str) -> bool {
-    matches!(
-        path,
-        TEXT_PATH
-            | HORIZONTAL_ALIGN_PATH
-            | VERTICAL_ALIGN_PATH
-            | DIRECTION_PATH
-            | FONT_STYLE_PATH
-            | "/content/font_size"
-            | "/content/font_weight"
-            | "/content/tracking"
-            | "/content/line_height"
-            | "/content/color"
-            | "/content/background_color"
-            | "/content/background_roundness"
-            | "/content/background_padding"
-            | "/content/outline_color"
-            | "/content/outline_width"
-            | "/content/shadow_color"
-            | "/content/shadow_distance"
-            | "/content/shadow_direction_degrees"
-            | "/content/shadow_width"
-            | "/content/shadow_blur"
-    )
-}
-
-pub(crate) fn text_value<'a>(
-    item: &'a VideoItem,
-    path: &str,
-    id: uuid::Uuid,
-) -> Option<&'a TimelineValue<String>> {
-    let VideoItemContent::Text(t) = &item.content else {
-        return None;
-    };
-    (path == TEXT_PATH && t.text.id == id).then_some(&t.text)
-}
-
-pub(crate) fn color_value<'a>(
-    item: &'a VideoItem,
-    path: &str,
-    id: uuid::Uuid,
-) -> Option<&'a TimelineValue<Color<u8>>> {
-    let VideoItemContent::Text(t) = &item.content else {
-        return None;
-    };
-    let v = match path {
-        "/content/color" => &t.color,
-        "/content/background_color" => &t.background_color,
-        "/content/outline_color" => &t.outline_color,
-        "/content/shadow_color" => &t.shadow_color,
-        _ => return None,
-    };
-    (v.id == id).then_some(v)
 }
 
 pub fn set_field(item: &mut VideoItem, path: &str, value: &str) -> Option<Result<bool, String>> {
@@ -571,7 +516,7 @@ mod tests {
         };
 
         controller
-            .reset_video(&target, &reset)
+            .apply_basic_action(&target, &reset)
             .expect("resetting appearance card must succeed");
         assert_eq!(current_font_weight(&project, &target), 400.0);
 

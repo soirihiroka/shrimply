@@ -18,8 +18,6 @@ pub enum RailSlot {
     TextSelection,
 }
 
-/// Shared preview rail structure and logical sizes. Profiles retain each
-/// host's existing control footprint, including Android's touch targets.
 #[derive(Clone, Copy, serde::Serialize)]
 pub struct SideRail {
     pub width: i32,
@@ -56,24 +54,6 @@ impl SideRail {
             RailSlot::TextSelection,
         ],
     };
-    pub const QT: Self = Self {
-        padding: 4,
-        spacing: 5,
-        content_padding: 0,
-        ..Self::GTK
-    };
-    pub const APPKIT: Self = Self {
-        content_padding: 0,
-        ..Self::GTK
-    };
-    pub const ANDROID: Self = Self {
-        width: 48,
-        slot_size: 48,
-        compact_slot_size: 40,
-        padding: 0,
-        spacing: 0,
-        ..Self::GTK
-    };
 
     pub const fn content_size(self) -> i32 {
         self.slot_size - 2 * self.content_padding
@@ -90,9 +70,6 @@ pub const FULLSCREEN_ICON: &str = "view-fullscreen-symbolic";
 pub const RESTORE_ICON: &str = "view-restore-symbolic";
 pub const TEXT_SELECTION_ICON: &str = "scanner-symbolic";
 pub const TEXT_SELECTION_LABEL: &str = "Text Selection";
-pub const COPY_TEXT_LABEL: &str = "Copy";
-pub const CREATE_SELECTION_LABEL: &str = "Create Selection";
-pub const RECOGNIZING_TEXT_LABEL: &str = "Recognizing preview text…";
 
 #[derive(Clone, Copy, Default, Eq, PartialEq)]
 pub struct TextSelection {
@@ -104,7 +81,7 @@ pub struct TextSelection {
 #[derive(Default)]
 pub struct Toolbar {
     indicator: LoadingIndicator,
-    pub(super) render_loading: bool,
+    render_loading: bool,
     loading: bool,
     frame_rate: Option<String>,
 }
@@ -165,13 +142,7 @@ impl Toolbar {
 
 impl Default for Presentation {
     fn default() -> Self {
-        Self::idle(Fraction::from(1_u64))
-    }
-}
-
-impl Presentation {
-    pub fn idle(speed: Fraction) -> Self {
-        Toolbar::default().presentation(speed)
+        Toolbar::default().presentation(Fraction::from(1_u64))
     }
 }
 
@@ -225,7 +196,7 @@ pub fn context_menu(
     preferences: &shrimply_preferences_core::SharedPreferences,
     image_services: bool,
 ) -> Vec<ContextItem> {
-    let mut items = Vec::new();
+    let mut items = Vec::with_capacity(3);
     if image_services {
         items.extend([
             ContextItem {

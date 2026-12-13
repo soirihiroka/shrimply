@@ -1,7 +1,7 @@
-use ika::gpu::waveform::Mode as RgbMode;
 use ika::gpu::{
     audio_scope::{AudioScope, FLOOR_DB, LOW_HZ, Plot},
     canvas::{Canvas, ImageSampling},
+    waveform::Mode as RgbMode,
     wgpu::{Device, Queue, TextureView},
 };
 #[cfg(not(target_arch = "wasm32"))]
@@ -11,29 +11,30 @@ use panko_core::{Time, time_from_frame, time_ratio_f64};
 use shrimply_audio_engine::spectrogram::{self, Window};
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_components_nori::canvas::Stroke;
-use shrimply_components_nori::{VirtualList, tree::Row};
 use shrimply_components_nori::{
+    VirtualList,
     canvas::{FontId, Rect, TimelinePainter, ika_rect, vec2},
-    tree::ROW_HEIGHT,
+    tree::{ROW_HEIGHT, Row},
 };
 use shrimply_editor_state::player_state::Snapshot;
 use shrimply_i18n::text;
-use shrimply_project_document::project::VideoItemContent;
 use shrimply_project_document::{
-    project::{AudioItem, ItemAddress, Project},
+    project::{AudioItem, ItemAddress, Project, VideoItemContent},
     time_format::playback_time,
 };
 use shrimply_timeline_edit::selection_state::{self, SharedSelectionState};
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_visual_core::ebi::inspection::FrameSources;
 use shrimply_visual_core::ebi::inspection::{FrameSource, RenderedElement};
-use std::collections::HashSet;
-use std::sync::{
-    Arc,
-    atomic::{AtomicU64, Ordering},
-};
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::{atomic::AtomicBool, mpsc};
+use std::{
+    collections::HashSet,
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Context {
@@ -69,10 +70,6 @@ impl Mode {
         Self::Parade,
     ];
 
-    pub fn from_tag(tag: i32) -> Option<Self> {
-        Self::ALL.into_iter().find(|mode| *mode as i32 == tag)
-    }
-
     pub fn label(self, context: Option<Context>) -> Option<&'static str> {
         match self {
             Self::Selection => context.map(Context::label),
@@ -89,9 +86,9 @@ impl Mode {
 
     pub fn rgb(self) -> Option<RgbMode> {
         match self {
-            Self::Selection | Self::Spectrum | Self::StereoWaveform => None,
             Self::Waveform => Some(RgbMode::Waveform),
             Self::Parade => Some(RgbMode::Parade),
+            _ => None,
         }
     }
 
@@ -145,6 +142,10 @@ impl Default for Pane {
 }
 
 impl Pane {
+    fn is_ebi(&self) -> bool {
+        self.menu() == (Some(Context::Ebi), Mode::Selection)
+    }
+
     pub fn menu(&self) -> (Option<Context>, Mode) {
         (
             self.context,
@@ -163,9 +164,7 @@ impl Pane {
             self.tree.hover = None;
         }
     }
-}
 
-impl Pane {
     pub fn sync(
         &mut self,
         project: &Project,
@@ -181,15 +180,12 @@ impl Pane {
         #[cfg(target_arch = "wasm32")] samples: impl FnOnce(&AudioItem, Window) -> spectrogram::Samples,
     ) -> bool {
         let focus = selection_state::focused_item_address(selection, project);
-        let audio = focus
-            .as_ref()
-            .and_then(|address| project.audio_item(address));
-        let context = audio.map(|_| Context::Audio);
-        let context = context.or_else(|| {
+        let audio = focus.as_ref().and_then(|a| project.audio_item(a));
+        let context = audio.map(|_| Context::Audio).or_else(|| {
             focus
                 .as_ref()
-                .and_then(|address| project.video_item(address))
-                .is_some_and(|item| matches!(&item.content, VideoItemContent::Ebi(_)))
+                .and_then(|a| project.video_item(a))
+                .is_some_and(|i| matches!(&i.content, VideoItemContent::Ebi(_)))
                 .then_some(Context::Ebi)
         });
         let selection_changed = (self.focus.as_ref(), self.context) != (focus.as_ref(), context);
@@ -202,15 +198,14 @@ impl Pane {
         let contextual = self.menu().1.rgb().is_none();
         let mut changed = selection_changed;
         if let Some(item) = audio.filter(|_| contextual) {
-            let address = self.focus.as_ref().expect("focused audio clip");
-            let track = address.track();
+            let track = self.focus.as_ref().expect("focused audio clip").track();
             let frame = player.position.as_frame(player.frame_rate);
             let position = project
                 .timeline_time_to_sequence(&track, player.position)
                 .unwrap_or(item.start);
-            let interval = [frame.saturating_sub(1), frame.saturating_add(2)].map(|frame| {
-                time_from_frame(frame, player.frame_rate)
-                    .and_then(|time| project.timeline_time_to_sequence(&track, time))
+            let interval = [frame.saturating_sub(1), frame.saturating_add(2)].map(|f| {
+                time_from_frame(f, player.frame_rate)
+                    .and_then(|t| project.timeline_time_to_sequence(&track, t))
                     .unwrap_or(position)
             });
             changed |= self.audio.update(
@@ -237,17 +232,17 @@ impl Pane {
             });
             let (source, elements) = source.unzip();
             changed |= match (&self.tree.source, &source) {
-                (Some(previous), Some(next)) => !previous.same_description(next),
+                (Some(prev), Some(next)) => !prev.same_description(next),
                 (None, None) => false,
                 _ => true,
             };
             self.tree.source = source;
             let rebuild = match (&self.tree.elements, &elements) {
-                (Some(previous), Some(next)) => {
-                    !Arc::ptr_eq(previous, next)
-                        && (previous.len() != next.len()
-                            || previous.iter().zip(next.iter()).any(|(old, new)| {
-                                old.id != new.id || old.depth != new.depth || old.kind != new.kind
+                (Some(prev), Some(next)) => {
+                    !Arc::ptr_eq(prev, next)
+                        && (prev.len() != next.len()
+                            || prev.iter().zip(next.iter()).any(|(a, b)| {
+                                a.id != b.id || a.depth != b.depth || a.kind != b.kind
                             }))
                 }
                 (None, None) => false,
@@ -266,10 +261,9 @@ impl Pane {
         self.audio.clear();
         self.tree.hover = None;
     }
-}
-impl Pane {
+
     pub fn hover(&mut self, y: Option<f32>, height: f32) -> bool {
-        if self.menu() != (Some(Context::Ebi), Mode::Selection) {
+        if !self.is_ebi() {
             return false;
         }
         let before = self.tree.hovered_row(height);
@@ -279,7 +273,7 @@ impl Pane {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn highlight(&self, sources: Option<&FrameSources>, height: f32) -> Option<[[f32; 2]; 4]> {
-        if self.menu() != (Some(Context::Ebi), Mode::Selection) {
+        if !self.is_ebi() {
             return None;
         }
         let frame = sources?.element_tree(self.focus.as_ref()?)?;
@@ -287,10 +281,10 @@ impl Pane {
             return None;
         }
         let (element, _) = self.tree.row(self.tree.hovered_row(height)?)?;
-        Some(element.quad.map(|point| {
+        Some(element.quad.map(|p| {
             frame
                 .transform
-                .transform_point2(Vec2::from_array(point))
+                .transform_point2(Vec2::from_array(p))
                 .to_array()
         }))
     }
@@ -303,7 +297,7 @@ impl Pane {
     }
 
     pub fn element_list(&mut self) -> Option<&mut VirtualList> {
-        (self.menu() == (Some(Context::Ebi), Mode::Selection)).then_some(&mut self.tree.list)
+        self.is_ebi().then_some(&mut self.tree.list)
     }
 
     pub fn measure_elements(&mut self, height: f32) -> Option<&mut VirtualList> {
@@ -319,13 +313,10 @@ impl Pane {
     }
 
     pub fn toggle(&mut self, y: f32, height: f32) -> bool {
-        if self.menu() != (Some(Context::Ebi), Mode::Selection) {
+        if !self.is_ebi() {
             return false;
         }
-        let Some((element, true)) = self
-            .tree
-            .row_at(y, height)
-            .and_then(|row| self.tree.row(row))
+        let Some((element, true)) = self.tree.row_at(y, height).and_then(|r| self.tree.row(r))
         else {
             return false;
         };
@@ -337,8 +328,7 @@ impl Pane {
         self.measure_elements(height);
         true
     }
-}
-impl Pane {
+
     pub fn canvas(
         &self,
         viewport: Viewport,
@@ -349,7 +339,7 @@ impl Pane {
         let canvas = Canvas::new(viewport.size);
         let scale = viewport.scale.max(1.0);
         canvas.transform(Affine2::from_scale(Vec2::splat(scale)));
-        let [width, height] = viewport.size.map(|side| side as f32 / scale);
+        let [width, height] = viewport.size.map(|s| s as f32 / scale);
         let foreground = if viewport.dark {
             Color::WHITE
         } else {
@@ -365,7 +355,7 @@ impl Pane {
                     .audio
                     .plot
                     .as_ref()
-                    .and_then(|(_, result)| result.as_ref().ok()?.as_ref())
+                    .and_then(|(_, r)| r.as_ref().ok()?.as_ref())
                     .zip(mode.audio())
                     .map(|(input, plot)| {
                         gpu_audio
@@ -392,14 +382,13 @@ impl Pane {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn draw_highlight(canvas: &Canvas, quad: Option<[[f32; 2]; 4]>, canvas_to_screen: Mat3) {
     let Some(quad) = quad else { return };
-    let points = quad.map(|point| canvas_to_screen.transform_point2(Vec2::from_array(point)));
-    if points.iter().any(|point| !point.is_finite()) {
+    let points = quad.map(|p| canvas_to_screen.transform_point2(Vec2::from_array(p)));
+    if points.iter().any(|p| !p.is_finite()) {
         return;
     }
     let accent = shrimply_preview_provider_nori::selection_color();
-    let painter = TimelinePainter::new(canvas);
     let [r, g, b, _] = accent.to_array();
-    painter.convex_polygon(&points, Color::new(r, g, b, 0.22), Stroke::none());
+    TimelinePainter::new(canvas).convex_polygon(&points, Color::new(r, g, b, 0.22), Stroke::none());
     shrimply_preview_provider_nori::draw_control_polyline(canvas, &points, true, accent);
 }
 
@@ -439,12 +428,10 @@ impl Tree {
         let elements = self.elements.as_deref()?;
         let index = *self.visible.get(index)?;
         let element = &elements[index];
-        Some((
-            element,
-            elements
-                .get(index + 1)
-                .is_some_and(|next| next.depth > element.depth),
-        ))
+        let expandable = elements
+            .get(index + 1)
+            .is_some_and(|n| n.depth > element.depth);
+        Some((element, expandable))
     }
 
     fn offset(&self, height: f32) -> f32 {
@@ -456,11 +443,10 @@ impl Tree {
     }
 
     fn row_at(&self, y: f32, height: f32) -> Option<usize> {
-        if !(0.0..height).contains(&y) {
-            return None;
-        }
-        let index = ((y + self.offset(height)) / ROW_HEIGHT) as usize;
-        (index < self.visible.len()).then_some(index)
+        (0.0..height)
+            .contains(&y)
+            .then(|| ((y + self.offset(height)) / ROW_HEIGHT) as usize)
+            .filter(|&i| i < self.visible.len())
     }
 
     fn hovered_row(&self, height: f32) -> Option<usize> {
@@ -468,13 +454,6 @@ impl Tree {
     }
 
     fn draw(&self, painter: &TimelinePainter<'_>, bounds: Rect, color: Color) {
-        let rows = VirtualList::cells_at(
-            bounds,
-            self.visible.len(),
-            ROW_HEIGHT,
-            0.,
-            self.offset(bounds.height()),
-        );
         if self.visible.is_empty() {
             painter.system_text_ellipsized(
                 bounds,
@@ -484,29 +463,31 @@ impl Tree {
             );
             return;
         }
+        let rows = VirtualList::cells_at(
+            bounds,
+            self.visible.len(),
+            ROW_HEIGHT,
+            0.,
+            self.offset(bounds.height()),
+        );
+        let hovered = self.hovered_row(bounds.height());
         for (index, rect) in rows {
             let (element, expandable) = self.row(index).expect("visible tree row");
             let kind = element.kind.unwrap_or("Group");
             let utilities = self
                 .source
                 .as_ref()
-                .and_then(|source| source.element_utilities(&element.id));
-            let label = if let Some(utilities) = utilities {
-                format!("<{kind} class=\"{utilities}\">")
-            } else {
-                format!("<{kind}>")
+                .and_then(|s| s.element_utilities(&element.id));
+            let label = match utilities {
+                Some(u) => format!("<{kind} class=\"{u}\">"),
+                None => format!("<{kind}>"),
             };
             Row {
                 label: &label,
                 depth: element.depth,
                 expanded: expandable.then(|| !self.collapsed.contains(&element.id)),
             }
-            .draw(
-                painter,
-                rect,
-                color,
-                self.hovered_row(bounds.height()) == Some(index),
-            );
+            .draw(painter, rect, color, hovered == Some(index));
         }
     }
 }
@@ -548,17 +529,15 @@ impl Audio {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn pending(&self) -> bool {
-        self.running.is_some() && self.requested != self.plot.as_ref().map(|(window, _)| *window)
+        self.running.is_some() && self.requested != self.plot.as_ref().map(|(w, _)| *w)
     }
 
     fn set_plot(&mut self, window: Window, samples: spectrogram::Samples) {
-        let samples = samples.map(|samples| {
-            samples.map(|samples| {
-                static NEXT_INPUT: AtomicU64 = AtomicU64::new(0);
-                AudioInput {
-                    id: NEXT_INPUT.fetch_add(1, Ordering::Relaxed),
-                    samples,
-                }
+        static NEXT_INPUT: AtomicU64 = AtomicU64::new(0);
+        let samples = samples.map(|s| {
+            s.map(|samples| AudioInput {
+                id: NEXT_INPUT.fetch_add(1, Ordering::Relaxed),
+                samples,
             })
         });
         self.plot = Some((window, samples));
@@ -646,14 +625,14 @@ impl Audio {
             painter.system_text_ellipsized(bounds, message, font, color);
             return;
         };
-        let high_frequency = format!("{} kHz", spectrogram::SAMPLE_RATE / 2000);
-        let low_frequency = format!("{LOW_HZ} Hz");
+        let high_freq = format!("{} kHz", spectrogram::SAMPLE_RATE / 2000);
+        let low_freq = format!("{LOW_HZ} Hz");
         let (high, low, start, end) = match mode {
             Mode::Spectrum => (
                 "0 dB".to_owned(),
                 format!("{FLOOR_DB} dB"),
-                low_frequency,
-                high_frequency,
+                low_freq,
+                high_freq,
             ),
             Mode::StereoWaveform => (
                 text("Left").into_owned(),
@@ -662,8 +641,8 @@ impl Audio {
                 playback_time(window.end),
             ),
             _ => (
-                high_frequency,
-                low_frequency,
+                high_freq,
+                low_freq,
                 playback_time(window.start),
                 playback_time(window.end),
             ),

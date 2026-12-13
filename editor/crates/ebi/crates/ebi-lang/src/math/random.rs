@@ -1,8 +1,8 @@
 use crate::{
-    native::{self, required},
-    prelude::{Builtin, Execution, parameter},
+    native,
+    prelude::{Builtin, Execution, opt, parameter, req},
 };
-use ebi_core::{Fraction, ListLength, Number, Type, TypeBound, Unit, Value, math};
+use ebi_core::{Fraction, Number, Type, TypeBound, Unit, Value, args::Args, math};
 use imbl::OrdMap;
 use std::sync::OnceLock;
 
@@ -10,7 +10,7 @@ pub(crate) fn register(out: &mut Vec<Builtin>) {
     out.push(Builtin::pure(
         "Random",
         "Construct an indexed random source. The same seed and index always give the same sample.",
-        vec![parameter("seed", Type::Numeric(Unit::Number), false)],
+        vec![opt("seed", Type::number())],
         Type::Random,
         |_, args, _| Ok(Value::Random(seed(args, "seed")?)),
     ));
@@ -19,49 +19,32 @@ pub(crate) fn register(out: &mut Vec<Builtin>) {
 pub(crate) fn methods() -> &'static [Builtin] {
     static METHODS: OnceLock<[Builtin; 4]> = OnceLock::new();
     METHODS.get_or_init(|| {
-        let number = Type::Numeric(Unit::Number);
+        let number = Type::number();
         let numeric = math::functions::Domain::Numeric.argument_type();
         let method = |name, documentation, parameters: Vec<_>, result| {
-            let mut inputs = vec![
-                parameter("random", Type::Random, true),
-                parameter("index", number.clone(), true),
-            ];
+            let mut inputs = vec![req("random", Type::Random), req("index", number.clone())];
             inputs.extend(parameters);
             Builtin::pure(name, documentation, inputs, result, execute)
         };
-        let bounds = |ty: Type, required| {
-            vec![
-                parameter("min", ty.clone(), required),
-                parameter("max", ty, required),
-            ]
-        };
-        let mut sample = method(
+        let bounds = |ty: Type, required| vec![parameter("min", ty.clone(), required), parameter("max", ty, required)];
+        let sample = method(
             "Random.number",
             "Sample a number in [min, max). Defaults to [0, 1). Bounds with matching units preserve that unit.",
             bounds(numeric.clone(), false),
             numeric,
-        );
-        sample.check = |_, actuals| {
-            match (bound_unit(&actuals[2]), bound_unit(&actuals[3])) {
-                (Some(min), Some(max)) if min == max => Ok(Type::Numeric(min)),
-                _ => Err("random bounds must have matching numeric units".into()),
-            }
-        };
+        )
+        .with_check(|_, actuals| match (bound_unit(&actuals[2]), bound_unit(&actuals[3])) {
+            (Some(min), Some(max)) if min == max => Ok(Type::Numeric(min)),
+            _ => Err("random bounds must have matching numeric units".into()),
+        });
         let mut choose = method(
             "Random.choose",
             "Pick an item from a nonempty List or Array at the given random index.",
-            vec![parameter(
-                "items",
-                Type::Union(vec![
-                    Type::List(Box::new(Type::Unknown), ListLength::Unknown),
-                    Type::Array(Box::new(Type::Unknown)),
-                ]),
-                true,
-            )],
+            vec![req("items", Type::union_of([Type::list(Type::Unknown), Type::Array(Box::new(Type::Unknown))]))],
             Type::Unknown,
-        );
+        )
+        .with_check(|_, actuals| item_type(&actuals[2]));
         choose.execute = Execution::Access(execute);
-        choose.check = |_, actuals| item_type(&actuals[2]);
         [
             sample,
             method(
@@ -73,7 +56,7 @@ pub(crate) fn methods() -> &'static [Builtin] {
             method(
                 "Random.chance",
                 "Sample a Boolean with the given probability of true, from 0 to 1.",
-                vec![parameter("probability", number.clone(), true)],
+                vec![req("probability", number)],
                 Type::Bool,
             ),
             choose,
@@ -122,28 +105,24 @@ fn execute(
     args: &OrdMap<String, Value>,
     _: native::Context<'_>,
 ) -> Result<Value, String> {
-    let Value::Random(seed) = required(args, "random")? else {
+    let a = Args::new(args);
+    let Value::Random(seed) = a.req("random")? else {
         return Err("random receiver requires Random(seed=...)".into());
     };
-    let sample = sample(*seed, required(args, "index")?.number()?.u64()?);
-    let bound = |name, default| {
-        args.get(name)
-            .map(Value::number)
-            .unwrap_or_else(|| Ok(Number::scalar(default)))
-    };
+    let sample = sample(*seed, a.number("index")?.u64()?);
     match name {
-        "Random.number" => number(sample, bound("min", 0)?, bound("max", 1)?).map(Value::Number),
-        "Random.integer" => integer(
+        "Random.number" => number(
             sample,
-            required(args, "min")?.number()?.value,
-            required(args, "max")?.number()?.value,
+            a.opt_number("min")?.unwrap_or_else(|| Number::scalar(0)),
+            a.opt_number("max")?.unwrap_or_else(|| Number::scalar(1)),
         )
         .map(Value::Number),
-        "Random.chance" => {
-            chance(sample, required(args, "probability")?.number()?.value).map(Value::Bool)
+        "Random.integer" => {
+            integer(sample, a.number("min")?.value, a.number("max")?.value).map(Value::Number)
         }
+        "Random.chance" => chance(sample, a.number("probability")?.value).map(Value::Bool),
         "Random.choose" => {
-            let items = required(args, "items")?.list()?;
+            let items = a.list("items")?;
             let index = index(sample, items.len() as u64) as usize;
             items
                 .get(index)

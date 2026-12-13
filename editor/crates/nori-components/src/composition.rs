@@ -459,25 +459,35 @@ impl<A: Copy + Eq + Hash> Controls<A> {
         {
             button.ripple(Some(position));
         }
-        if let Dispatch::Activate(action) = result
-            && let Some(target) = self.hit_targets.iter().rev().find(|t| t.action == action)
-        {
-            if target.role == crate::Role::RadioButton && target.selected {
-                return Dispatch::Handled;
-            }
-            let center = target.bounds.center();
-            let handler = target.on_activate.clone();
-            if matches!(
-                event,
-                ControlEvent::Activate(_) | ControlEvent::GroupNext { .. }
-            ) && let Some(button) = self.button_mut(self.depth, action)
-            {
-                button.ripple(Some(center));
-                button.ripple(None);
-            }
-            if let Some(handler) = handler {
-                handler();
-                return Dispatch::Handled;
+        if let Dispatch::Activate(action) = result {
+            let activated = self
+                .hit_targets
+                .iter()
+                .rev()
+                .find(|t| t.action == action)
+                .map(|target| {
+                    (
+                        target.role == crate::Role::RadioButton && target.selected,
+                        target.bounds.center(),
+                        target.on_activate.clone(),
+                    )
+                });
+            if let Some((is_selected_radio, center, handler)) = activated {
+                if is_selected_radio {
+                    return Dispatch::Handled;
+                }
+                if matches!(
+                    event,
+                    ControlEvent::Activate(_) | ControlEvent::GroupNext { .. }
+                ) && let Some(button) = self.button_mut(self.depth, action)
+                {
+                    button.ripple(Some(center));
+                    button.ripple(None);
+                }
+                if let Some(handler) = handler {
+                    handler();
+                    return Dispatch::Handled;
+                }
             }
         }
         result

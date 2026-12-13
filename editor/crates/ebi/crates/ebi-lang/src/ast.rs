@@ -261,6 +261,17 @@ impl Expr {
     pub(crate) fn list(items: Vec<Expr>, span: Span) -> Self {
         Self::new(ExprKind::List(items), span)
     }
+    pub(crate) fn call(callee: Expr, args: CallArguments, span: Span) -> Self {
+        Self::new(
+            ExprKind::Call {
+                callee: Box::new(callee),
+                types: Vec::new(),
+                args,
+                markup: None,
+            },
+            span,
+        )
+    }
     pub fn visit<'a>(&'a self, visitor: &mut impl FnMut(&'a Expr)) {
         self.visit_while(&mut |expr| {
             visitor(expr);
@@ -319,10 +330,6 @@ impl Expr {
             _ => {}
         }
     }
-    /// Visit syntax inside function values as well as executable expressions.
-    pub fn visit_all<'a>(&'a self, visitor: &mut dyn FnMut(&'a Expr)) {
-        self.visit_mode(visitor, true);
-    }
     fn visit_mode<'a>(&'a self, visitor: &mut dyn FnMut(&'a Expr), definitions: bool) {
         self.visit_while(&mut |expr| {
             visitor(expr);
@@ -339,22 +346,6 @@ impl Expr {
             _ => None,
         }
     }
-}
-/// Value dependencies preserve member paths across imported module boundaries.
-pub fn value_references(expr: &Expr, names: &mut std::collections::BTreeSet<String>) {
-    expr.visit_while(&mut |node| {
-        if let ExprKind::Function(declaration) = &node.kind {
-            function_references(declaration, names);
-            return false;
-        }
-        if matches!(node.kind, ExprKind::Name(_) | ExprKind::Member(..))
-            && let Some(name) = node.qualified_name()
-        {
-            names.insert(name);
-            return false;
-        }
-        true
-    });
 }
 pub fn referenced_names(expr: &Expr, names: &mut std::collections::BTreeSet<String>) {
     expr.visit(&mut |node| {
@@ -459,13 +450,7 @@ pub fn function_references(
                 names.insert(name.clone());
             }
         });
-        statement.visit_expressions(&mut |expr| {
-            if let ExprKind::Function(declaration) = &expr.kind {
-                function_references(declaration, names);
-            } else if let ExprKind::Name(name) = &expr.kind {
-                names.insert(name.clone());
-            }
-        });
+        statement.visit_expressions(&mut |expr| referenced_names(expr, names));
     }
     for parameter in parameters {
         names.remove(&parameter.name);

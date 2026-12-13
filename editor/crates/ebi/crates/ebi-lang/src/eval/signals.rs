@@ -3,85 +3,72 @@ use super::*;
 use reactive::{Cell, Node as Stored, Signal};
 
 impl Runtime<'_, '_> {
-    pub(super) fn charge_signal_metadata(
+    fn charge_signal_metadata(
         &mut self,
         name: &str,
-        expression: &Expr,
+        expr: &Expr,
         scope: &Env,
         ty: &Type,
         span: Span,
     ) -> Result<(), Diagnostic> {
+        use std::mem::size_of;
         self.charge_capture_types(span)?;
-        let mut remaining = self.retained_bytes;
-        ebi_core::type_budget::charge(ty, &mut remaining)
-            .map_err(|message| self.error("S303", message, span))?;
-        let metadata = serde_json::to_vec(expression)
-            .map_err(|error| self.error("S303", error.to_string(), span))?
+        self.charge_type(ty, span)?;
+        let metadata = serde_json::to_vec(expr)
+            .map_err(|e| self.error("S303", e.to_string(), span))?
             .len()
             .saturating_add(
                 scope
                     .len()
-                    .saturating_mul(std::mem::size_of::<Binding>() + std::mem::size_of::<String>()),
+                    .saturating_mul(size_of::<Binding>() + size_of::<String>()),
             )
             .saturating_add(scope.keys().map(String::len).sum::<usize>())
             .saturating_add(
                 self.identity
                     .iter()
-                    .map(|part| part.len() + std::mem::size_of::<String>())
+                    .map(|p| p.len() + size_of::<String>())
                     .sum::<usize>(),
             )
             .saturating_add(name.len() + self.module.len())
-            .saturating_add(self.source_calls.len() * std::mem::size_of::<crate::SourceLocation>())
-            .saturating_add(std::mem::size_of::<Signal>());
-        self.retained_bytes = remaining.checked_sub(metadata).ok_or_else(|| {
-            self.error(
-                "S303",
-                "signal metadata exceeds the configured retained-data budget",
-                span,
-            )
-        })?;
-        self.retained_items = self.retained_items.checked_sub(1).ok_or_else(|| {
-            self.error(
-                "S303",
-                "signal metadata exceeds the configured retained-value budget",
-                span,
-            )
-        })?;
-        Ok(())
+            .saturating_add(self.source_calls.len() * size_of::<crate::SourceLocation>())
+            .saturating_add(size_of::<Signal>());
+        self.charge_retained_bytes(
+            metadata,
+            "signal metadata exceeds the configured retained-data budget",
+            span,
+        )?;
+        self.charge_retained_items(
+            1,
+            "signal metadata exceeds the configured retained-value budget",
+            span,
+        )
     }
     pub(super) fn observed_signal(&self, expr: &Expr) -> Option<ebi_core::SignalRef> {
-        let (capturing, observations) = self.signal_observations.last()?;
-        if *capturing {
+        let (false, observed) = self.signal_observations.last()? else {
             return None;
-        }
-        observations
+        };
+        observed
             .returned
             .get(&(self.module.clone(), expr.span.start, expr.span.end))
             .cloned()
     }
     pub(super) fn observe_bound_signals(&mut self, bound: &Values) {
         if let Some((true, observed)) = self.signal_observations.last_mut() {
-            observed.bound |= bound
-                .values()
-                .any(|value| matches!(value, Value::Signal(_)));
+            observed.bound |= bound.values().any(|v| matches!(v, Value::Signal(_)));
         }
     }
-
     pub(super) fn observe_signal_sample(&mut self) {
         if let Some((true, observed)) = self.signal_observations.last_mut() {
             observed.sampled += 1;
         }
     }
-
     pub(super) fn has_live_observation(&self, expr: &Expr) -> bool {
         let mut live = false;
         expr.visit_while(&mut |expr| {
             if let Some(signal) = self.observed_signal(expr) {
-                live |= match self.reactive.nodes.get(&signal.id) {
-                    Some(Stored::Signal(signal)) => {
-                        signal.temporal
-                            || !signal.dependencies.is_empty()
-                            || signal.cached.is_none()
+                live |= match self.cp.reactive.nodes.get(&signal.id) {
+                    Some(Stored::Signal(s)) => {
+                        s.temporal || !s.dependencies.is_empty() || s.cached.is_none()
                     }
                     _ => true,
                 };
@@ -109,10 +96,9 @@ impl Runtime<'_, '_> {
         ))
     }
     pub(super) fn expression(&mut self, expr: &Expr, env: &Env) -> Result<Value, Diagnostic> {
-        let value = if let Some(signal) = self.observed_signal(expr) {
-            Value::Signal(signal)
-        } else {
-            self.expression_raw(expr, env)?
+        let value = match self.observed_signal(expr) {
+            Some(signal) => Value::Signal(signal),
+            None => self.expression_raw(expr, env)?,
         };
         let value = self.sample_signal(value, expr.span)?;
         self.contextual_value(value, expr.span)
@@ -126,40 +112,32 @@ impl Runtime<'_, '_> {
         let group = self
             .function_group(key)
             .ok_or_else(|| self.error("S140", "unknown signal helper", span))?;
-        let substitutions = self.call_type_bindings(span, &group.types);
+        let subs = self.call_type_bindings(span, &group.types);
         let types = group
             .clauses
             .iter()
-            .filter_map(|function| self.function_signature(function))
-            .filter_map(|signature| {
-                signature
-                    .parameters
+            .filter_map(|f| self.function_signature(f))
+            .filter_map(|s| {
+                s.parameters
                     .iter()
-                    .find(|parameter| parameter.name == name)
-                    .map(|parameter| parameter.ty.substitute(&substitutions))
+                    .find(|p| p.name == name)
+                    .map(|p| p.ty.substitute(&subs))
             });
-        let ty = Type::union(types).map_err(|error| self.error("S140", error, span))?;
+        let ty = Type::union(types).map_err(self.err("S140", span))?;
         Ok(if group.clauses.len() > 1 {
             ty.widen_literals()
         } else {
             ty
         })
     }
-
     fn reserve_signal(&mut self, node: Stored, span: Span) -> Result<u64, Diagnostic> {
-        if self.reactive.nodes.len() >= self.limits.data.max_values {
-            return Err(self.error(
-                "S303",
-                "live signals exceed the configured data-value limit",
-                span,
-            ));
-        }
-        let id = self.reactive.next;
-        self.reactive.next = id
+        self.check_reactive_capacity("live signals exceed the configured data-value limit", span)?;
+        let id = self.cp.reactive.next;
+        self.cp.reactive.next = id
             .checked_add(1)
             .ok_or_else(|| self.error("S303", "reactive identity counter overflow", span))?;
-        self.reactive.nodes.insert(id, node);
-        self.reactive.touch();
+        self.cp.reactive.nodes.insert(id, node);
+        self.cp.reactive.touch();
         Ok(id)
     }
     pub(super) fn insert_cell(
@@ -214,10 +192,9 @@ impl Runtime<'_, '_> {
         )
     }
     pub(super) fn call_returns_signal(&self, expr: &Expr) -> bool {
-        self.current_module()
-            .is_some_and(|module| crate::analysis::returns_signal(expr, module.checked.as_ref()))
+        self.checked()
+            .is_some_and(|c| crate::analysis::returns_signal(expr, c))
     }
-
     pub(super) fn capture_signal(
         &mut self,
         expr: &Expr,
@@ -229,42 +206,38 @@ impl Runtime<'_, '_> {
             self.expression_context(expr.span),
             Some(crate::checker::ExpressionContext::Coerce(..))
         );
-        if !convert && let ExprKind::Name(name) = &expr.kind {
-            let id = match env.get(name) {
-                Some(Binding::Reactive(id)) => Some(*id),
-                Some(Binding::Value(Value::Signal(signal))) => Some(signal.id),
-                _ => None,
-            };
-            if let Some(id) = id {
-                let actual = match self.reactive.nodes.get(&id) {
-                    Some(Stored::Cell(cell)) => cell.ty.as_ref(),
-                    Some(Stored::Signal(signal)) => signal.ty.as_ref(),
-                    None => {
-                        return Err(self.error(
-                            "S140",
-                            "signal input has no live runtime state",
-                            expr.span,
-                        ));
-                    }
-                };
-                if !ty.accepts(actual) {
-                    return Err(self.error(
-                        "S140",
-                        format!("expected signal of {ty}, found {actual}"),
-                        expr.span,
-                    ));
-                }
-                return Ok(Value::Signal(ebi_core::SignalRef {
-                    id,
-                    ty: Arc::new(ty.clone()),
-                }));
+        if !convert
+            && let ExprKind::Name(name) = &expr.kind
+            && let Some(id) = env
+                .get(name)
+                .filter(|b| !matches!(b, Binding::Deferred(_)))
+                .and_then(Binding::reactive_id)
+        {
+            let actual = self
+                .cp
+                .reactive
+                .nodes
+                .get(&id)
+                .ok_or_else(|| {
+                    self.error("S140", "signal input has no live runtime state", expr.span)
+                })?
+                .ty()
+                .as_ref();
+            if !ty.accepts(actual) {
+                return Err(self.error(
+                    "S140",
+                    format!("expected signal of {ty}, found {actual}"),
+                    expr.span,
+                ));
             }
+            return Ok(Value::Signal(ebi_core::SignalRef {
+                id,
+                ty: Arc::new(ty.clone()),
+            }));
         }
         if !convert && self.call_returns_signal(expr) {
-            return self
-                .expression_raw(expr, env)?
-                .with_type(&Type::Signal(Box::new(ty.clone())))
-                .map_err(|message| self.error("S140", message, expr.span));
+            let value = self.expression_raw(expr, env)?;
+            return self.typed_value(&value, &Type::signal(ty.clone()), expr.span);
         }
         if self.expression_mutates(expr) {
             return Err(self.error("S140", "sig arguments and returns require pure expressions; evaluate effects into a let binding first", expr.span));
@@ -283,6 +256,6 @@ pub(super) fn capture_scope(expr: &Expr, env: &Env) -> Env {
     dependencies(expr, &mut names);
     env.iter()
         .filter(|(name, _)| names.contains(*name))
-        .map(|(name, value)| (name.clone(), value.clone()))
+        .map(|(n, v)| (n.clone(), v.clone()))
         .collect()
 }

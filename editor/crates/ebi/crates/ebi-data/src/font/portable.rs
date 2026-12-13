@@ -6,15 +6,14 @@ use ika_fonts::portable::{self, LayoutOptions, first_baseline, outlines};
 use parley::{FontStyle, FontWeight, Layout, StyleProperty, style::OverflowWrap};
 use std::sync::Arc;
 
-pub use portable::family_available;
-pub(super) use portable::validate;
+pub use portable::{family_available, validate};
 
-pub(super) fn system_font_epoch() -> Option<FontEpoch> {
+pub fn system_font_epoch() -> Option<FontEpoch> {
     Some(portable::epoch())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(super) fn register_application_font(path: impl AsRef<std::path::Path>) -> Result<(), String> {
+pub fn register_application_font(path: impl AsRef<std::path::Path>) -> Result<(), String> {
     register_font_faces(&[Arc::new(
         std::fs::read(path).map_err(|error| error.to_string())?,
     )])
@@ -119,6 +118,19 @@ struct ShapeKey {
     recipe: Option<Recipe>,
 }
 
+fn shape_outlines(
+    font: &Font,
+    layout: &Layout<()>,
+    max_bytes: usize,
+) -> Result<Arc<ShapedText>, String> {
+    let shape = outlines(layout, max_bytes);
+    #[cfg(target_arch = "wasm32")]
+    let shape = shape.map_err(|error| require_web_fallback(font, error));
+    #[cfg(not(target_arch = "wasm32"))]
+    let _ = font;
+    shape
+}
+
 pub(super) fn shape(
     font: &Font,
     text: &str,
@@ -145,10 +157,7 @@ pub(super) fn shape(
     CACHE
         .get_or_try_insert_with(key, || {
             let layout = paragraph_layout(font, text, size, weight, italic, recipe, &mut [])?;
-            let shape = outlines(&layout, max_bytes);
-            #[cfg(target_arch = "wasm32")]
-            let shape = shape.map_err(|error| require_web_fallback(font, error));
-            let shape = shape?;
+            let shape = shape_outlines(font, &layout, max_bytes)?;
             let retained = text.len()
                 + std::mem::size_of_val(shape.outline.as_slice())
                 + match font {
@@ -419,7 +428,7 @@ pub(crate) fn resolve_text(element: &mut Element) -> Result<f64, String> {
             })
             .collect::<Result<_, _>>()?;
         (
-            outlines(&layout, crate::Limits::default().max_bytes)?,
+            shape_outlines(font, &layout, crate::Limits::DEFAULT.max_bytes)?,
             cursors,
         )
     };

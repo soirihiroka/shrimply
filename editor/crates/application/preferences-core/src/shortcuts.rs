@@ -9,11 +9,10 @@ const SETTINGS_KEY: &str = "keyboard_shortcuts";
 pub enum Platform {
     AppKit,
     Nori,
-    Android,
 }
 
 impl Platform {
-    const ALL: [Self; 3] = [Self::AppKit, Self::Nori, Self::Android];
+    const ALL: [Self; 2] = [Self::AppKit, Self::Nori];
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -27,28 +26,33 @@ pub enum Scope {
 impl Scope {
     pub const ALL: [Self; 4] = [Self::Editor, Self::Playback, Self::Timeline, Self::Preview];
 
-    pub fn id(self) -> &'static str {
+    const fn meta(self) -> (&'static str, &'static str, &'static str, &'static str) {
         match self {
-            Self::Editor => "editor",
-            Self::Playback => "playback",
-            Self::Timeline => "timeline",
-            Self::Preview => "preview",
+            Self::Editor => (
+                "editor",
+                "General",
+                "preferences-desktop-keyboard-shortcuts-symbolic",
+                "#7651A6",
+            ),
+            Self::Playback => (
+                "playback",
+                "Playback",
+                "media-playback-start-symbolic",
+                "#218051",
+            ),
+            Self::Timeline => ("timeline", "Timeline", "view-list-symbolic", "#B95728"),
+            Self::Preview => ("preview", "Preview", "view-fullscreen-symbolic", "#336AC6"),
         }
     }
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Editor => "General",
-            Self::Playback => "Playback",
-            Self::Timeline => "Timeline",
-            Self::Preview => "Preview",
-        }
+    pub fn id(self) -> &'static str {
+        self.meta().0
     }
 
     fn overlaps(self, other: Self) -> bool {
-        Focus::ALL
+        [Focus::Editor, Focus::Timeline, Focus::Preview]
             .into_iter()
-            .any(|focus| focus.accepts(self) && focus.accepts(other))
+            .any(|focus| focus.scopes().contains(&self) && focus.scopes().contains(&other))
     }
 }
 
@@ -61,16 +65,6 @@ pub enum Focus {
 }
 
 impl Focus {
-    pub const ALL: [Self; 3] = [Self::Editor, Self::Timeline, Self::Preview];
-
-    pub fn id(self) -> &'static str {
-        match self {
-            Self::Editor => Scope::Editor.id(),
-            Self::Timeline => Scope::Timeline.id(),
-            Self::Preview => Scope::Preview.id(),
-        }
-    }
-
     fn scopes(self) -> &'static [Scope] {
         match self {
             Self::Editor => &[Scope::Editor],
@@ -78,88 +72,92 @@ impl Focus {
             Self::Preview => &[Scope::Preview, Scope::Playback, Scope::Editor],
         }
     }
-
-    pub fn accepts(self, scope: Scope) -> bool {
-        self.scopes().contains(&scope)
-    }
 }
 
 macro_rules! commands {
-    ($($name:ident $scope:ident $id:literal $label:literal [$($default:literal),*] $($platform:ident)*;)+) => {
+    ($($name:ident $scope:ident $id:literal $label:literal [$($default:literal),*];)+) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum Command { $($name,)+ }
 
         impl Command {
-            pub const ALL: &'static [Self] = &[$(Self::$name,)+];
+            const ALL: &'static [Self] = &[$(Self::$name,)+];
 
-            pub const fn id(self) -> &'static str {
-                match self { $(Self::$name => $id,)+ }
-            }
-
-            pub const fn label(self) -> &'static str {
-                match self { $(Self::$name => $label,)+ }
-            }
-
-            pub const fn scope(self) -> Scope {
-                match self { $(Self::$name => Scope::$scope,)+ }
-            }
-
-            pub fn available(self, platform: Platform) -> bool {
-                match self { $(Self::$name => matches!(platform, $(Platform::$platform)|+),)+ }
-            }
-
-            fn defaults(self, platform: Platform) -> impl Iterator<Item = Chord> {
-                let defaults: &[&str] = match self { $(Self::$name => &[$($default),*],)+ };
-                let alias = match (self, platform) {
-                    (Self::Redo, Platform::Nori | Platform::Android) => Some("Primary+Y"),
-                    (Self::Shortcuts, Platform::AppKit) => Some("Primary+Alt+/"),
-                    (Self::Shortcuts, Platform::Nori) => Some("Primary+?"),
-                    (Self::Fullscreen, Platform::AppKit) => Some("Primary+Secondary+F"),
-                    (Self::Fullscreen, Platform::Nori) => Some("F11"),
-                    _ => None,
-                };
-                defaults.iter().copied().chain(alias).map(|key| key.parse().expect("valid shortcut default"))
+            const fn meta(self) -> (&'static str, &'static str, Scope, &'static [&'static str]) {
+                match self { $(Self::$name => ($id, $label, Scope::$scope, &[$($default),*]),)+ }
             }
         }
     };
 }
 
 commands! {
-    NewProject Editor "new-project" "New Project" ["Primary+N"] AppKit Nori;
-    OpenProject Editor "open-project" "Open Project…" ["Primary+O"] AppKit Nori;
-    Save Editor "save" "Save" ["Primary+S"] AppKit Nori;
-    SaveAs Editor "save-as" "Save As…" ["Primary+Shift+S"] AppKit Nori;
-    Import Editor "import" "Import" ["Primary+I"] AppKit;
-    Export Editor "export" "Export media" ["Primary+E"] AppKit Nori;
-    Undo Editor "undo" "Undo" ["Primary+Z"] AppKit Nori Android;
-    Redo Editor "redo" "Redo" ["Primary+Shift+Z"] AppKit Nori Android;
-    Preferences Editor "preferences" "Settings" ["Primary+,"] AppKit Nori;
-    Shortcuts Editor "show-shortcuts" "Shortcuts" [] AppKit Nori;
-    Inspector Editor "toggle-inspector" "Toggle Inspector" ["Primary+1"] AppKit Nori;
-    Timeline Editor "toggle-timeline" "Toggle Timeline" ["Primary+2"] AppKit Nori;
-    Fullscreen Editor "fullscreen-preview" "Fullscreen Preview" [] AppKit Nori;
-    Close Editor "close" "Close Window" ["Primary+W"] AppKit Nori;
-    Quit Editor "quit" "Quit Shrimply" ["Primary+Q"] AppKit Nori;
-    PlayPause Playback "play-pause" "Play / Pause" ["Space"] AppKit Nori Android;
-    StepPlayback Playback "step-playback" "Step playback" ["L"] AppKit Nori Android;
-    PreviousFrame Playback "previous-frame" "Previous Frame" ["Left"] AppKit Nori Android;
-    NextFrame Playback "next-frame" "Next Frame" ["Right"] AppKit Nori Android;
-    Copy Timeline "timeline-copy" "Copy selection" ["Primary+C"] AppKit Nori Android;
-    Cut Timeline "timeline-cut" "Cut selection" ["Primary+X"] AppKit Nori Android;
-    Paste Timeline "timeline-paste" "Paste" ["Primary+V"] AppKit Nori Android;
-    ReplaceProperties Timeline "timeline-replace-properties" "Replace selected item properties" ["Primary+Shift+V"] AppKit Nori Android;
-    Group Timeline "timeline-group" "Group selection" ["Primary+G"] AppKit Nori Android;
-    Ungroup Timeline "timeline-ungroup" "Ungroup selection" ["Primary+Shift+G"] AppKit Nori Android;
-    Split Timeline "timeline-split" "Split all clips at playhead" ["S"] AppKit Nori Android;
-    SplitLeft Timeline "timeline-split-left" "Split all clips and select left" ["Shift+S"] AppKit Nori Android;
-    RippleTrim Timeline "timeline-ripple-trim" "Ripple trim selected clip to playhead" ["Q"] AppKit Nori Android;
-    Delete Timeline "timeline-delete" "Delete selection" ["D", "Delete", "Backspace"] AppKit Nori Android;
-    RippleCut Timeline "timeline-ripple-cut" "Ripple cut" ["Shift+D", "Shift+Delete", "Shift+Backspace"] AppKit Nori Android;
-    Zoom Timeline "timeline-zoom" "Toggle timeline zoom" ["Z"] AppKit Nori Android;
-    CopyPreviewText Preview "preview-copy-text" "Copy preview text" ["Primary+C"] AppKit Nori Android;
+    NewProject Editor "new-project" "New Project" ["Primary+N"];
+    OpenProject Editor "open-project" "Open Project…" ["Primary+O"];
+    Save Editor "save" "Save" ["Primary+S"];
+    SaveAs Editor "save-as" "Save As…" ["Primary+Shift+S"];
+    Import Editor "import" "Import" ["Primary+I"];
+    Export Editor "export" "Export media" ["Primary+E"];
+    Undo Editor "undo" "Undo" ["Primary+Z"];
+    Redo Editor "redo" "Redo" ["Primary+Shift+Z"];
+    Preferences Editor "preferences" "Settings" ["Primary+,"];
+    Shortcuts Editor "show-shortcuts" "Shortcuts" [];
+    Inspector Editor "toggle-inspector" "Toggle Inspector" ["Primary+1"];
+    Timeline Editor "toggle-timeline" "Toggle Timeline" ["Primary+2"];
+    Fullscreen Editor "fullscreen-preview" "Fullscreen Preview" [];
+    Close Editor "close" "Close Window" ["Primary+W"];
+    Quit Editor "quit" "Quit Shrimply" ["Primary+Q"];
+    PlayPause Playback "play-pause" "Play / Pause" ["Space"];
+    StepPlayback Playback "step-playback" "Step playback" ["L"];
+    PreviousFrame Playback "previous-frame" "Previous Frame" ["Left"];
+    NextFrame Playback "next-frame" "Next Frame" ["Right"];
+    Copy Timeline "timeline-copy" "Copy selection" ["Primary+C"];
+    Cut Timeline "timeline-cut" "Cut selection" ["Primary+X"];
+    Paste Timeline "timeline-paste" "Paste" ["Primary+V"];
+    ReplaceProperties Timeline "timeline-replace-properties" "Replace selected item properties" ["Primary+Shift+V"];
+    Group Timeline "timeline-group" "Group selection" ["Primary+G"];
+    Ungroup Timeline "timeline-ungroup" "Ungroup selection" ["Primary+Shift+G"];
+    Split Timeline "timeline-split" "Split all clips at playhead" ["S"];
+    SplitLeft Timeline "timeline-split-left" "Split all clips and select left" ["Shift+S"];
+    RippleTrim Timeline "timeline-ripple-trim" "Ripple trim selected clip to playhead" ["Q"];
+    Delete Timeline "timeline-delete" "Delete selection" ["D", "Delete", "Backspace"];
+    RippleCut Timeline "timeline-ripple-cut" "Ripple cut" ["Shift+D", "Shift+Delete", "Shift+Backspace"];
+    Zoom Timeline "timeline-zoom" "Toggle timeline zoom" ["Z"];
+    CopyPreviewText Preview "preview-copy-text" "Copy preview text" ["Primary+C"];
 }
 
 impl Command {
+    const fn id(self) -> &'static str {
+        self.meta().0
+    }
+
+    const fn label(self) -> &'static str {
+        self.meta().1
+    }
+
+    const fn scope(self) -> Scope {
+        self.meta().2
+    }
+
+    const fn available(self, platform: Platform) -> bool {
+        !matches!((self, platform), (Self::Import, Platform::Nori))
+    }
+
+    fn defaults(self, platform: Platform) -> impl Iterator<Item = Chord> {
+        let alias = match (self, platform) {
+            (Self::Redo, Platform::Nori) => Some("Primary+Y"),
+            (Self::Shortcuts, Platform::AppKit) => Some("Primary+Alt+/"),
+            (Self::Shortcuts, Platform::Nori) => Some("Primary+?"),
+            (Self::Fullscreen, Platform::AppKit) => Some("Primary+Secondary+F"),
+            (Self::Fullscreen, Platform::Nori) => Some("F11"),
+            _ => None,
+        };
+        self.meta()
+            .3
+            .iter()
+            .copied()
+            .chain(alias)
+            .map(|key| key.parse().expect("valid shortcut default"))
+    }
+
     pub fn from_id(id: &str) -> Option<Self> {
         Self::ALL.iter().copied().find(|command| command.id() == id)
     }
@@ -191,6 +189,31 @@ pub const END: char = '\u{f72b}';
 pub const PAGE_UP: char = '\u{f72c}';
 pub const PAGE_DOWN: char = '\u{f72d}';
 
+const NAMED_KEYS: &[(char, &str)] = &[
+    (' ', "Space"),
+    ('\u{8}', "Backspace"),
+    ('\u{7f}', "Delete"),
+    (UP, "Up"),
+    (DOWN, "Down"),
+    (LEFT, "Left"),
+    (RIGHT, "Right"),
+    (HOME, "Home"),
+    (END, "End"),
+    (PAGE_UP, "Page Up"),
+    (PAGE_DOWN, "Page Down"),
+];
+
+fn named_key(key: char) -> Option<String> {
+    NAMED_KEYS
+        .iter()
+        .find_map(|&(c, name)| (c == key).then(|| name.to_owned()))
+        .or_else(|| {
+            (F1..=F24)
+                .contains(&key)
+                .then(|| format!("F{}", key as u32 - F1 as u32 + 1))
+        })
+}
+
 impl Chord {
     pub fn new(key: char, mut modifiers: Modifiers) -> Option<Self> {
         // Layouts produce punctuation directly, including symbols that require Shift.
@@ -199,38 +222,14 @@ impl Chord {
             modifiers.shift = false;
         }
         let key = key.to_lowercase().next()?;
-        (matches!(
-            key,
-            '\u{8}' | '\u{7f}' | UP..=F24 | HOME | END | PAGE_UP | PAGE_DOWN
-        ) || (!key.is_control() && !(('\u{e000}'..='\u{f8ff}').contains(&key))))
+        (named_key(key).is_some()
+            || (!key.is_control() && !('\u{e000}'..='\u{f8ff}').contains(&key)))
         .then_some(Self { key, modifiers })
-    }
-
-    pub fn key_label(self) -> String {
-        match self.key {
-            ' ' => "Space".into(),
-            '\u{8}' => "Backspace".into(),
-            '\u{7f}' => "Delete".into(),
-            UP => "Up".into(),
-            DOWN => "Down".into(),
-            LEFT => "Left".into(),
-            RIGHT => "Right".into(),
-            HOME => "Home".into(),
-            END => "End".into(),
-            PAGE_UP => "Page Up".into(),
-            PAGE_DOWN => "Page Down".into(),
-            F1..=F24 => format!("F{}", self.key as u32 - F1 as u32 + 1),
-            key => {
-                let mut uppercase = key.to_uppercase();
-                let first = uppercase.next().expect("one uppercase key");
-                uppercase.next().map_or(first, |_| key).to_string()
-            }
-        }
     }
 
     pub fn label(self, platform: Platform) -> String {
         let m = self.modifiers;
-        let (names, separator) = match platform {
+        let (names, sep) = match platform {
             Platform::AppKit => (
                 [
                     (m.secondary, "⌃"),
@@ -240,7 +239,7 @@ impl Chord {
                 ],
                 "",
             ),
-            _ => (
+            Platform::Nori => (
                 [
                     (m.primary, "Ctrl"),
                     (m.alt, "Alt"),
@@ -250,13 +249,17 @@ impl Chord {
                 "+",
             ),
         };
-        let key = self.key_label();
+        let key = named_key(self.key).unwrap_or_else(|| {
+            let mut upper = self.key.to_uppercase();
+            let first = upper.next().expect("one uppercase key");
+            upper.next().map_or(first, |_| self.key).to_string()
+        });
         names
             .into_iter()
             .filter_map(|(active, name)| active.then_some(name))
             .chain([key.as_str()])
             .collect::<Vec<_>>()
-            .join(separator)
+            .join(sep)
     }
 
     fn is_native_editing(self) -> bool {
@@ -278,11 +281,9 @@ impl fmt::Display for Chord {
                 f.write_str(name)?;
             }
         }
-        match self.key {
-            ' ' | '\u{8}' | '\u{7f}' | UP..=F24 | HOME | END | PAGE_UP | PAGE_DOWN => {
-                f.write_str(&self.key_label())
-            }
-            key => write!(f, "{key}"),
+        match named_key(self.key) {
+            Some(name) => f.write_str(&name),
+            None => write!(f, "{}", self.key),
         }
     }
 }
@@ -302,42 +303,24 @@ impl FromStr for Chord {
             }
             value = remaining;
         }
-        let key = match value {
-            "Space" => ' ',
-            "Backspace" => '\u{8}',
-            "Delete" => '\u{7f}',
-            "Up" => UP,
-            "Down" => DOWN,
-            "Left" => LEFT,
-            "Right" => RIGHT,
-            "Home" => HOME,
-            "End" => END,
-            "Page Up" => PAGE_UP,
-            "Page Down" => PAGE_DOWN,
-            other => {
-                let mut chars = other.chars();
-                let key = chars.next().ok_or(())?;
-                if chars.next().is_none() {
-                    key
-                } else {
-                    let number: u32 = other.strip_prefix('F').ok_or(())?.parse().map_err(|_| ())?;
-                    if !(1..=24).contains(&number) {
-                        return Err(());
-                    }
-                    char::from_u32(F1 as u32 + number - 1).ok_or(())?
-                }
+        let key = if let Some(&(ch, _)) = NAMED_KEYS.iter().find(|&&(_, name)| name == value) {
+            ch
+        } else {
+            let mut chars = value.chars();
+            let key = chars.next().ok_or(())?;
+            if chars.next().is_none() {
+                key
+            } else {
+                let n: u32 = value.strip_prefix('F').ok_or(())?.parse().map_err(|_| ())?;
+                (1..=24)
+                    .contains(&n)
+                    .then(|| char::from_u32(F1 as u32 + n - 1))
+                    .flatten()
+                    .ok_or(())?
             }
         };
         Self::new(key, modifiers).ok_or(())
     }
-}
-
-#[derive(Clone, Copy)]
-pub enum Change {
-    Set(Command, Chord),
-    Disable(Command),
-    Reset(Command),
-    ResetAll,
 }
 
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -346,8 +329,8 @@ pub struct Keymap(BTreeMap<String, Option<String>>);
 impl Keymap {
     pub(crate) fn load(conn: Option<&crate::Connection>) -> Self {
         Self(conn.map_or_else(BTreeMap::new, |conn| {
-            serde_json::from_str(&read_string_or_default(conn, SETTINGS_KEY, "{}", |value| {
-                serde_json::from_str::<BTreeMap<String, Option<String>>>(value).is_ok()
+            serde_json::from_str(&read_string_or_default(conn, SETTINGS_KEY, "{}", |v| {
+                serde_json::from_str::<BTreeMap<String, Option<String>>>(v).is_ok()
             }))
             .expect("validated shortcut settings")
         }))
@@ -362,36 +345,17 @@ impl Keymap {
             .filter(move |_| command.available(platform))
     }
 
-    pub fn customized(&self, command: Command) -> bool {
-        self.0.contains_key(command.id())
-    }
-
-    pub fn matches(&self, command: Command, platform: Platform, chord: Chord) -> bool {
-        self.bindings(command, platform)
-            .any(|binding| binding == chord)
-    }
-
-    pub fn find(&self, scope: Scope, platform: Platform, chord: Chord) -> Option<Command> {
-        Command::ALL
-            .iter()
-            .copied()
-            .find(|&command| command.scope() == scope && self.matches(command, platform, chord))
-    }
-
-    pub fn find_in_focus(&self, focus: Focus, platform: Platform, chord: Chord) -> Option<Command> {
-        focus
-            .scopes()
-            .iter()
-            .find_map(|scope| self.find(*scope, platform, chord))
+    fn matches(&self, command: Command, platform: Platform, chord: Chord) -> bool {
+        self.bindings(command, platform).any(|b| b == chord)
     }
 
     fn conflict(&self, command: Command, chord: Chord) -> Option<Command> {
         Command::ALL.iter().copied().find(|&other| {
             other != command
                 && other.scope().overlaps(command.scope())
-                && Platform::ALL.into_iter().any(|platform| {
-                    command.available(platform) && self.matches(other, platform, chord)
-                })
+                && Platform::ALL
+                    .into_iter()
+                    .any(|p| command.available(p) && self.matches(other, p, chord))
         })
     }
 }
@@ -400,126 +364,23 @@ pub fn keymap(store: &SharedPreferences) -> Keymap {
     store.borrow().snapshot.shortcuts.clone()
 }
 
-pub fn resolve(
-    store: &SharedPreferences,
-    scope: Scope,
-    platform: Platform,
-    chord: Chord,
-) -> Option<Command> {
-    store
-        .borrow()
-        .snapshot
-        .shortcuts
-        .find(scope, platform, chord)
-}
-
 pub fn resolve_in_focus(
     store: &SharedPreferences,
     focus: Focus,
     platform: Platform,
     chord: Chord,
 ) -> Option<Command> {
-    store
-        .borrow()
-        .snapshot
-        .shortcuts
-        .find_in_focus(focus, platform, chord)
-}
-
-pub fn change(store: &SharedPreferences, change: Change) -> Result<(), String> {
-    let mut state = store.borrow_mut();
-    let conn = state
-        .conn
-        .as_mut()
-        .ok_or_else(|| text("Shortcut settings are unavailable.").into_owned())?;
-    #[cfg(target_arch = "wasm32")]
-    let transaction = conn;
-    #[cfg(not(target_arch = "wasm32"))]
-    let transaction = conn
-        .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-        .map_err(save_error)?;
-    let mut next = Keymap::load(Some(&transaction));
-    match change {
-        Change::Set(command, chord) => {
-            if command.scope() == Scope::Editor {
-                let m = chord.modifiers;
-                if !m.primary && !m.secondary && !m.alt && !matches!(chord.key, F1..=F24) {
-                    return Err(
-                        text("Use a modifier or function key for a general shortcut.").into_owned(),
-                    );
-                }
-                if chord.is_native_editing() {
-                    return Err(text("This shortcut is reserved for text editing.").into_owned());
-                }
-            }
-            if let Some(other) = next.conflict(command, chord) {
-                return Err(conflict_error(other));
-            }
-            next.0.insert(command.id().into(), Some(chord.to_string()));
-        }
-        Change::Disable(command) => {
-            next.0.insert(command.id().into(), None);
-        }
-        Change::Reset(command) => {
-            next.0.remove(command.id());
-            for platform in Platform::ALL {
-                for chord in next.bindings(command, platform) {
-                    if let Some(other) = next.conflict(command, chord) {
-                        return Err(conflict_error(other));
-                    }
-                }
-            }
-        }
-        Change::ResetAll => next.0.clear(),
-    }
-    write_string(
-        &transaction,
-        SETTINGS_KEY,
-        &serde_json::to_string(&next.0).expect("serialize shortcut settings"),
-    )
-    .map_err(save_error)?;
-    #[cfg(not(target_arch = "wasm32"))]
-    transaction.commit().map_err(save_error)?;
-    if next == state.snapshot.shortcuts {
-        return Ok(());
-    }
-    state.snapshot.shortcuts = next;
-    crate::notify_listeners(state);
-    Ok(())
-}
-
-fn conflict_error(command: Command) -> String {
-    text_args(
-        "This shortcut is already assigned to %{command}.",
-        &[("command", text(command.label()).into_owned())],
-    )
-}
-
-fn save_error(error: impl std::fmt::Display) -> String {
-    text_args(
-        "Could not save shortcuts: %{error}",
-        &[("error", error.to_string())],
-    )
+    let shortcuts = &store.borrow().snapshot.shortcuts;
+    focus.scopes().iter().find_map(|&scope| {
+        Command::ALL
+            .iter()
+            .copied()
+            .find(|&cmd| cmd.scope() == scope && shortcuts.matches(cmd, platform, chord))
+    })
 }
 
 pub struct ShortcutSettings {
     platform: Platform,
-}
-
-fn search_keywords(command: Command, bindings: &[Chord]) -> Vec<String> {
-    std::iter::once(command.id().to_owned())
-        .chain(bindings.is_empty().then(|| text("Unassigned").into_owned()))
-        .chain(bindings.iter().flat_map(|chord| {
-            let ctrl = chord.label(Platform::Nori);
-            [
-                chord.to_string(),
-                chord.label(Platform::AppKit),
-                ctrl.replace("Ctrl", "Cmd"),
-                ctrl.replace("Ctrl", "Command"),
-                ctrl,
-            ]
-        }))
-        .collect()
 }
 
 impl ShortcutSettings {
@@ -535,9 +396,9 @@ impl ShortcutSettings {
             let rows = Command::ALL
                 .iter()
                 .copied()
-                .filter(|&command| command.scope() == scope && command.available(platform))
-                .map(|command| {
-                    let bindings = keymap.bindings(command, platform).collect::<Vec<_>>();
+                .filter(|&cmd| cmd.scope() == scope && cmd.available(platform))
+                .map(|cmd| {
+                    let bindings: Vec<_> = keymap.bindings(cmd, platform).collect();
                     let display = if bindings.is_empty() {
                         text("Unassigned").into_owned()
                     } else {
@@ -547,36 +408,49 @@ impl ShortcutSettings {
                             .collect::<Vec<_>>()
                             .join(" / ")
                     };
-                    let key = command.id().to_owned();
-                    let label = text(command.label()).into_owned();
-                    let prompt = ShortcutPrompt {
-                        title: label.clone(),
-                        instruction: text("Press the keys you want to assign.").into_owned(),
-                        confirm_label: text("Apply").into_owned(),
-                        command_key: key.clone(),
-                        clear: SettingsAction::command(
-                            text("Clear Shortcut"),
-                            SettingsCommand::ShortcutClear { key: key.clone() },
-                        )
-                        .enabled(!bindings.is_empty()),
-                        reset: SettingsAction::command(
-                            text("Restore Default"),
-                            SettingsCommand::ShortcutReset { key },
-                        )
-                        .enabled(keymap.customized(command)),
-                    };
+                    let key = cmd.id().to_owned();
+                    let label = text(cmd.label()).into_owned();
+                    let keywords = std::iter::once(key.clone())
+                        .chain(bindings.is_empty().then(|| text("Unassigned").into_owned()))
+                        .chain(bindings.iter().flat_map(|chord| {
+                            let ctrl = chord.label(Platform::Nori);
+                            [
+                                chord.to_string(),
+                                chord.label(Platform::AppKit),
+                                ctrl.replace("Ctrl", "Cmd"),
+                                ctrl.replace("Ctrl", "Command"),
+                                ctrl,
+                            ]
+                        }))
+                        .collect();
                     SettingsRow::new(
-                        label,
+                        label.clone(),
                         ControlKind::Shortcut {
                             display,
-                            prompt: Box::new(prompt),
+                            prompt: Box::new(ShortcutPrompt {
+                                title: label,
+                                instruction: text("Press the keys you want to assign.")
+                                    .into_owned(),
+                                confirm_label: text("Apply").into_owned(),
+                                command_key: key.clone(),
+                                clear: SettingsAction::command(
+                                    text("Clear Shortcut"),
+                                    SettingsCommand::ShortcutClear { key: key.clone() },
+                                )
+                                .enabled(!bindings.is_empty()),
+                                reset: SettingsAction::command(
+                                    text("Restore Default"),
+                                    SettingsCommand::ShortcutReset { key },
+                                )
+                                .enabled(keymap.0.contains_key(cmd.id())),
+                            }),
                         },
                     )
-                    .selector(command.id())
-                    .keywords(search_keywords(command, &bindings))
+                    .selector(cmd.id())
+                    .keywords(keywords)
                 })
                 .collect();
-            SettingsGroup::new(scope.label(), rows)
+            SettingsGroup::new(scope.meta().1, rows)
         });
         let mut all = SettingsPage::new(
             "shortcuts:all",
@@ -587,19 +461,8 @@ impl ShortcutSettings {
         );
         all.searchable = false;
         let categories = Scope::ALL.into_iter().zip(groups).map(|(scope, group)| {
-            let (icon, color) = match scope {
-                Scope::Editor => ("preferences-desktop-keyboard-shortcuts-symbolic", "#7651A6"),
-                Scope::Playback => ("media-playback-start-symbolic", "#218051"),
-                Scope::Timeline => ("view-list-symbolic", "#B95728"),
-                Scope::Preview => ("view-fullscreen-symbolic", "#336AC6"),
-            };
-            SettingsPage::new(
-                format!("shortcuts:{}", scope.id()),
-                scope.label(),
-                icon,
-                color,
-                vec![group],
-            )
+            let (id, label, icon, color) = scope.meta();
+            SettingsPage::new(format!("shortcuts:{id}"), label, icon, color, vec![group])
         });
         let mut document = SettingsDocument::new(std::iter::once(all).chain(categories));
         document.header_action = Some(HeaderAction {
@@ -615,7 +478,7 @@ impl ShortcutSettings {
                     )],
                 }),
             )
-            .enabled(Command::ALL.iter().copied().any(|c| keymap.customized(c))),
+            .enabled(Command::ALL.iter().any(|c| keymap.0.contains_key(c.id()))),
         });
         document
     }
@@ -625,25 +488,91 @@ impl ShortcutSettings {
         store: &SharedPreferences,
         command: &crate::remote::SettingsCommand,
     ) -> Result<(), String> {
-        use crate::remote::SettingsCommand;
+        use crate::remote::SettingsCommand as C;
         let lookup = |key: &str| {
             Command::from_id(key)
-                .filter(|&command| command.available(self.platform))
+                .filter(|&cmd| cmd.available(self.platform))
                 .ok_or_else(|| text("Unknown shortcut command").into_owned())
         };
-        let change = match command {
-            SettingsCommand::ShortcutSet { key, chord } => Change::Set(
-                lookup(key)?,
-                chord
+        let conflict_err = |cmd: Command| {
+            text_args(
+                "This shortcut is already assigned to %{command}.",
+                &[("command", text(cmd.label()).into_owned())],
+            )
+        };
+        let save_err = |e: &dyn fmt::Display| {
+            text_args(
+                "Could not save shortcuts: %{error}",
+                &[("error", e.to_string())],
+            )
+        };
+        let mut state = store.borrow_mut();
+        let conn = state
+            .conn
+            .as_mut()
+            .ok_or_else(|| text("Shortcut settings are unavailable.").into_owned())?;
+        #[cfg(target_arch = "wasm32")]
+        let tx = conn;
+        #[cfg(not(target_arch = "wasm32"))]
+        let tx = conn
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| save_err(&e))?;
+        let mut next = Keymap::load(Some(&tx));
+        match command {
+            C::ShortcutSet { key, chord } => {
+                let cmd = lookup(key)?;
+                let chord: Chord = chord
                     .as_deref()
                     .and_then(|c| c.parse().ok())
-                    .ok_or_else(|| text("Press a supported key combination.").into_owned())?,
-            ),
-            SettingsCommand::ShortcutClear { key } => Change::Disable(lookup(key)?),
-            SettingsCommand::ShortcutReset { key } => Change::Reset(lookup(key)?),
-            SettingsCommand::ShortcutResetAll => Change::ResetAll,
+                    .ok_or_else(|| text("Press a supported key combination.").into_owned())?;
+                if cmd.scope() == Scope::Editor {
+                    let m = chord.modifiers;
+                    if !m.primary && !m.secondary && !m.alt && !(F1..=F24).contains(&chord.key) {
+                        return Err(
+                            text("Use a modifier or function key for a general shortcut.")
+                                .into_owned(),
+                        );
+                    }
+                    if chord.is_native_editing() {
+                        return Err(
+                            text("This shortcut is reserved for text editing.").into_owned()
+                        );
+                    }
+                }
+                if let Some(other) = next.conflict(cmd, chord) {
+                    return Err(conflict_err(other));
+                }
+                next.0.insert(cmd.id().into(), Some(chord.to_string()));
+            }
+            C::ShortcutClear { key } => {
+                next.0.insert(lookup(key)?.id().into(), None);
+            }
+            C::ShortcutReset { key } => {
+                let cmd = lookup(key)?;
+                next.0.remove(cmd.id());
+                for p in Platform::ALL {
+                    for chord in next.bindings(cmd, p) {
+                        if let Some(other) = next.conflict(cmd, chord) {
+                            return Err(conflict_err(other));
+                        }
+                    }
+                }
+            }
+            C::ShortcutResetAll => next.0.clear(),
             _ => return Err(text("Unknown shortcut command").into_owned()),
-        };
-        self::change(store, change)
+        }
+        write_string(
+            &tx,
+            SETTINGS_KEY,
+            &serde_json::to_string(&next.0).expect("serialize shortcut settings"),
+        )
+        .map_err(|e| save_err(&e))?;
+        #[cfg(not(target_arch = "wasm32"))]
+        tx.commit().map_err(|e| save_err(&e))?;
+        if next != state.snapshot.shortcuts {
+            state.snapshot.shortcuts = next;
+            crate::notify_listeners(state);
+        }
+        Ok(())
     }
 }

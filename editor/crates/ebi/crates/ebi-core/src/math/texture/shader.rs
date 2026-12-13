@@ -10,32 +10,25 @@ static BACKEND: OnceLock<Backend> = OnceLock::new();
 pub fn install(backend: Backend) {
     BACKEND.get_or_init(|| backend);
 }
-
 pub fn output_type(sized: bool) -> Type {
     if sized { Type::Texture } else { Type::Shader }
 }
-
 pub fn workgroups(size: [u32; 2]) -> [u32; 2] {
     size.map(|side| side.div_ceil(WORKGROUP))
 }
 
 pub(crate) fn cost(args: &Arguments) -> Result<Cost, String> {
-    sized_cost(pair(required(args, "size")?)?, instructions(args)?)
+    let a = Args::named(args, "shader");
+    sized_cost(pair(a.req("size")?)?, a.usize("work")?)
 }
 
-fn instructions(args: &Arguments) -> Result<usize, String> {
-    required(args, "work")?.number()?.usize()
-}
-
-fn sized_cost(size @ [width, height]: [u32; 2], instructions: usize) -> Result<Cost, String> {
-    let output_bytes = super::texture_bytes(width, height)?;
-    // WebGPU dispatches groups of texels that execute the same shader in parallel.
-    let [columns, rows] = workgroups(size);
-    let groups = checked_product(columns as usize, rows as usize)?;
+fn sized_cost(size @ [w, h]: [u32; 2], instructions: usize) -> Result<Cost, String> {
+    let output_bytes = texture_bytes(w, h)?;
+    let [cols, rows] = workgroups(size);
+    let groups = checked_product(cols as usize, rows as usize)?;
     Ok(Cost {
         work: checked_product(groups, instructions.max(1))?,
-        // GPU output, padded readback, and CPU pixels before and after publication.
-        bytes: checked_product(output_bytes, 4)? + 255 * height as usize,
+        bytes: checked_product(output_bytes, 4)? + 255 * h as usize,
         output_bytes,
     })
 }
@@ -59,7 +52,7 @@ impl Kernel {
         let mut key = self.wgsl.as_bytes().to_vec();
         key.extend(size.into_iter().flat_map(u32::to_le_bytes));
         key.extend(self.work.to_le_bytes());
-        key.extend(self.inputs.iter().flat_map(|value| value.to_le_bytes()));
+        key.extend(self.inputs.iter().flat_map(|v| v.to_le_bytes()));
         crate::digest(&key)
     }
 
@@ -91,54 +84,7 @@ impl Image {
     pub fn work(&self) -> usize {
         self.work
     }
-}
 
-pub(crate) fn image(args: &Arguments) -> Result<Image, String> {
-    let size = pair(required(args, "size")?)?;
-    Arc::new(kernel(args)?).image(size)
-}
-
-pub(crate) fn kernel(args: &Arguments) -> Result<Kernel, String> {
-    let Value::String(wgsl) = required(args, "wgsl")? else {
-        return Err("shader source must be a String".into());
-    };
-    Ok(Kernel {
-        wgsl: wgsl.clone(),
-        inputs: packed_inputs(args, MAX_INPUT_COMPONENTS)?,
-        work: instructions(args)?,
-    })
-}
-
-pub(crate) fn packed_inputs(args: &Arguments, limit: usize) -> Result<Vec<f32>, String> {
-    let mut inputs = vec![scalar(required(args, "dpi")?.number()?)?];
-    if let Some(value) = args.get("inputs") {
-        let Value::Record(fields) = value else {
-            return Err("shader inputs must be a record".into());
-        };
-        for value in fields.values() {
-            match value {
-                Value::Number(_) | Value::Fraction(_) => inputs.push(scalar(value.number()?)?),
-                Value::Bool(value) => inputs.push(u8::from(*value).into()),
-                Value::Color(color) => inputs.extend(color.srgba()?),
-                Value::List(list) => {
-                    if list.len() > limit.saturating_sub(inputs.len()) {
-                        return Err("shader inputs exceed the GPU input component limit".into());
-                    }
-                    for value in list.iter() {
-                        inputs.push(scalar(value.number()?)?);
-                    }
-                }
-                _ => return Err("unsupported shader input value".into()),
-            }
-            if inputs.len() > limit {
-                return Err("shader inputs exceed the GPU input component limit".into());
-            }
-        }
-    }
-    Ok(inputs)
-}
-
-impl Image {
     fn readback(&self, key: &str) -> Result<Value, String> {
         let backend = BACKEND
             .get()
@@ -151,14 +97,58 @@ impl Image {
 
     pub fn pixels(&self) -> Result<Arc<Texture>, String> {
         let key = self.kernel.fingerprint(self.size);
-        if let Some(texture) = super::cache::get(&key) {
-            return Ok(texture);
+        if let Some(tex) = cache::get(&key) {
+            return Ok(tex);
         }
-        let Value::Texture(texture) = self.readback(&key)? else {
+        let Value::Texture(tex) = self.readback(&key)? else {
             unreachable!("shader readback publishes a texture")
         };
-        Ok(super::cache::publish(key, texture))
+        Ok(cache::publish(key, tex))
     }
+}
+
+pub(crate) fn image(args: &Arguments) -> Result<Image, String> {
+    let size = pair(Args::named(args, "shader").req("size")?)?;
+    Arc::new(kernel(args)?).image(size)
+}
+
+pub(crate) fn kernel(args: &Arguments) -> Result<Kernel, String> {
+    let a = Args::named(args, "shader");
+    Ok(Kernel {
+        wgsl: a.arc_str("wgsl")?,
+        inputs: packed_inputs(args, MAX_INPUT_COMPONENTS)?,
+        work: a.usize("work")?,
+    })
+}
+
+pub(crate) fn packed_inputs(args: &Arguments, limit: usize) -> Result<Vec<f32>, String> {
+    let a = Args::named(args, "shader");
+    let mut inputs = vec![scalar(a.number("dpi")?)?];
+    if let Some(value) = args.get("inputs") {
+        let fields = value
+            .fields()
+            .map_err(|_| "shader inputs must be a record")?;
+        for v in fields.values() {
+            match v {
+                Value::Number(_) | Value::Fraction(_) => inputs.push(scalar(v.number()?)?),
+                Value::Bool(b) => inputs.push(u8::from(*b).into()),
+                Value::Color(c) => inputs.extend(c.srgba()?),
+                Value::List(list) => {
+                    if list.len() > limit.saturating_sub(inputs.len()) {
+                        return Err("shader inputs exceed the GPU input component limit".into());
+                    }
+                    for item in list.iter() {
+                        inputs.push(scalar(item.number()?)?);
+                    }
+                }
+                _ => return Err("unsupported shader input value".into()),
+            }
+            if inputs.len() > limit {
+                return Err("shader inputs exceed the GPU input component limit".into());
+            }
+        }
+    }
+    Ok(inputs)
 }
 
 pub(super) fn execute(args: &Arguments, key: &str) -> Result<Value, String> {
@@ -169,9 +159,9 @@ pub fn scalar(number: crate::Number) -> Result<f32, String> {
     if number.unit != Unit::Number {
         return Err("shader scalars must be unitless Numbers".into());
     }
-    let value = math::to_f64(number.value)? as f32;
-    if !value.is_finite() {
+    let v = math::to_f64(number.value)? as f32;
+    if !v.is_finite() {
         return Err("shader scalar is outside the finite f32 range".into());
     }
-    Ok(value)
+    Ok(v)
 }

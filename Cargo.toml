@@ -122,14 +122,14 @@ futures-util = "0.3"
 hyper-util = "0.1"
 http = "1"
 mdns-sd = { version = "0.22", default-features = false }
-tonic = "0.14.9"
+tonic = "0.14"
 tower = "0.5"
 rustls = "0.23"
-rustls-platform-verifier = "0.7.1"
+rustls-platform-verifier = "0.7"
 tokio-util = "0.7"
-jxl-oxide = { version = "0.12.6", features = ["moxcms"] }
-imgalifier-heif = { version = "0.1.0", default-features = false, features = ["hevc"] }
-imgalifier-avif = "0.1.0"
+jxl-oxide = { version = "0.12", features = ["moxcms"] }
+imgalifier-heif = { version = "0.1", default-features = false, features = ["hevc"] }
+imgalifier-avif = "0.1"
 ebi-cli = { path = "editor/crates/ebi/crates/ebi-cli" }
 ebi-lsp = { path = "editor/crates/ebi/crates/ebi-lsp" }
 ika-fonts = { path = "core/crates/ika-fonts" }
@@ -142,7 +142,7 @@ ebi-lang = { path = "editor/crates/ebi/crates/ebi-lang", default-features = fals
 ebi-runtime = { path = "editor/crates/ebi/crates/ebi-runtime" }
 shrimply-editing-runtime = { path = "editor/crates/application/editing-runtime" }
 shrimply-media-import = { path = "editor/crates/media/media-import" }
-clap = { version = "4.6", default-features = false, features = ["std", "help", "usage", "error-context", "suggestions", "string"] }
+clap = { version = "4", default-features = false, features = ["std", "help", "usage", "error-context", "suggestions", "string"] }
 regex = "1"
 shrimply-cli = { path = "editor/crates/application/cli" }
 shrimply-trust-core = { path = "core/crates/trust-core" }
@@ -240,14 +240,14 @@ base64 = "0.23"
 async-channel = "2"
 cached = { version = "4", default-features = false, features = ["ahash"] }
 cairo = { package = "cairo-rs", version = "0.22" }
-cpal = { version = "0.18.2", features = ["pipewire", "pulseaudio"] }
+cpal = { version = "0.18", features = ["pipewire", "pulseaudio"] }
 shrimply-pocketsphinx = { path = "vendor/pocketsphinx" }
 shrimply-rhubarb-lip-sync = { path = "vendor/rhubarb-lip-sync" }
 cc = "1"
 deep_filter = { path = "vendor/deepfilternet/libDF" }
 earshot = "2"
 easyfft = "0.4"
-ffmpeg-next = "9.1"
+ffmpeg-next = "9"
 flate2 = "1"
 fraction = "0.17"
 imbl = "7"

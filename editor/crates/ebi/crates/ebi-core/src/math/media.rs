@@ -1,43 +1,34 @@
 //! Intrinsic image sizing uses the language's existing CSS-pixel unit definition.
 use super::{Fraction, Number, arithmetic};
+
 pub fn element_size(
     source: [u32; 2],
     width: Option<Number>,
     height: Option<Number>,
 ) -> Result<[Fraction; 2], String> {
+    let fixed = |n: Option<Number>| n.filter(|n| n.unit == crate::Unit::Length).map(|n| n.value);
     if source == [0, 0] {
-        let (Some(width), Some(height)) = (width, height) else {
+        let (Some(w), Some(h)) = (width, height) else {
             return Err("Image with a layout-sized shader requires width and height".into());
         };
-        return Ok([width, height].map(|dimension| {
-            if dimension.unit == crate::Unit::Length {
-                dimension.value
-            } else {
-                Fraction::from(0)
-            }
-        }));
+        return Ok([w, h].map(|d| fixed(Some(d)).unwrap_or_else(|| 0.into())));
     }
-    let fixed_width = width
-        .filter(|number| number.unit == crate::Unit::Length)
-        .map(|number| number.value);
-    let fixed_height = height
-        .filter(|number| number.unit == crate::Unit::Length)
-        .map(|number| number.value);
-    match (fixed_width, fixed_height) {
-        (Some(length), None) if height.is_none() => aspect_size(source, 0, length),
-        (None, Some(length)) if width.is_none() => aspect_size(source, 1, length),
-        _ => {
+    match (fixed(width), fixed(height)) {
+        (Some(len), None) if height.is_none() => aspect_size(source, 0, len),
+        (None, Some(len)) if width.is_none() => aspect_size(source, 1, len),
+        (fw, fh) => {
             let mut size = intrinsic_size(source)?;
-            if let Some(width) = fixed_width {
-                size[0] = width;
+            if let Some(w) = fw {
+                size[0] = w;
             }
-            if let Some(height) = fixed_height {
-                size[1] = height;
+            if let Some(h) = fh {
+                size[1] = h;
             }
             Ok(size)
         }
     }
 }
+
 pub fn intrinsic_size(source: [u32; 2]) -> Result<[Fraction; 2], String> {
     Ok([
         Number::parse(&format!("{}px", source[0]))?.value,
@@ -46,8 +37,8 @@ pub fn intrinsic_size(source: [u32; 2]) -> Result<[Fraction; 2], String> {
 }
 
 pub fn svg_dimensions(tree: &usvg::Tree) -> [u32; 2] {
-    let size = tree.size();
-    [size.width(), size.height()].map(|length| length.round().max(1.) as u32)
+    let s = tree.size();
+    [s.width(), s.height()].map(|l| l.round().max(1.) as u32)
 }
 
 pub fn aspect_size(
@@ -69,13 +60,12 @@ pub fn aspect_size(
     Ok(size)
 }
 
-pub fn fit_size(fit: crate::media::Fit, source: [f32; 2], frame: [f32; 2]) -> [f32; 2] {
-    let [width, height] = frame;
+pub fn fit_size(fit: crate::media::Fit, source: [f32; 2], frame @ [w, h]: [f32; 2]) -> [f32; 2] {
     let aspect = source[0] / source[1];
     match fit {
         crate::media::Fit::Fill => frame,
-        crate::media::Fit::Cover => [width.max(height * aspect), height.max(width / aspect)],
-        crate::media::Fit::Contain => [width.min(height * aspect), height.min(width / aspect)],
+        crate::media::Fit::Cover => [w.max(h * aspect), h.max(w / aspect)],
+        crate::media::Fit::Contain => [w.min(h * aspect), h.min(w / aspect)],
     }
 }
 
@@ -84,7 +74,6 @@ pub fn orient_video(
     size: panko::Vec2,
 ) -> Result<(panko::Affine2, panko::Vec2), String> {
     use panko::{Affine2, Vec2};
-
     Ok(match rotation.rem_euclid(360) {
         0 => (Affine2::IDENTITY, size),
         90 => (
@@ -100,17 +89,10 @@ pub fn orient_video(
     })
 }
 
-pub fn video_time(
-    elapsed: crate::Fraction,
-    video: &crate::media::Video,
-) -> Result<crate::Fraction, String> {
-    let time = super::arithmetic(
-        "+",
-        video.offset,
-        super::arithmetic("*", elapsed, video.rate)?,
-    )?;
+pub fn video_time(elapsed: Fraction, video: &crate::media::Video) -> Result<Fraction, String> {
+    let time = arithmetic("+", video.offset, arithmetic("*", elapsed, video.rate)?)?;
     if video.repeat {
-        super::arithmetic("%", time, video.duration)
+        arithmetic("%", time, video.duration)
     } else {
         Ok(time.min(video.duration))
     }

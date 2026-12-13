@@ -1,5 +1,6 @@
 //! Higher-order list calls are checked against declared callable signatures, not sampled values.
 use super::clauses::{accepts_argument, candidates, overlaps_argument, ranked_candidates};
+use super::native::constant_arg_count;
 use super::*;
 use crate::list_functions::{Operation, ordered};
 use ebi_core::ListLength;
@@ -10,34 +11,33 @@ impl Checker<'_> {
         expr: &Expr,
         builtin: &prelude::Builtin,
         args: &[(Option<String>, Expr)],
-        env: &Environment,
         expected: Option<&Type>,
-        variables: &BTreeMap<String, Type>,
     ) -> Result<Type, Diagnostic> {
-        let definition =
-            crate::list_functions::definition(builtin.name).expect("registered list operation");
+        let def = crate::list_functions::definition(builtin.name).expect("registered list op");
         let ordered_args = self.builtin_arguments(args, builtin, expr.span)?;
         let mut actuals = Vec::with_capacity(ordered_args.len());
-        for (parameter, value) in builtin.parameters.iter().zip(&ordered_args) {
-            actuals.push(if let Some(value)=value {
-                let ty=self.expression(value,env,None,variables)?;
-                let expected = match (definition.operation, parameter.name, actuals.first()) {
-                    (Operation::BisectLeft | Operation::BisectRight, "value", Some(Type::List(inner, _))) => inner,
-                    _ => &parameter.ty,
+        for (param, value) in builtin.parameters.iter().zip(&ordered_args) {
+            actuals.push(if let Some(value) = value {
+                let ty = self.expression(value, None)?;
+                let expected = match (def.operation, param.name, actuals.first()) {
+                    (Operation::BisectLeft | Operation::BisectRight, "value", Some(Type::List(i, _))) => i,
+                    _ => &param.ty,
                 };
-                let ty=self.coerce_argument(expected,ty,value.span)?;
-                if definition.callback.is_none_or(|callback|callback.name!=parameter.name) {
-                    self.expect(expected,&ty,value.span)?;
-                } else if ty.signatures().is_empty() {
-                    return Err(self.error("S106",format!("{} requires a function, such as items.map(fn(value:Number):Number {{ return value * 2 }}); found {ty}",parameter.name),value.span));
+                let ty = self.coerce_argument(expected, ty, value.span)?;
+                if def.callback.is_none_or(|cb| cb.name != param.name) {
+                    self.expect(expected, &ty, value.span)?;
+                } else {
+                    if ty.signatures().is_empty() { return Err(self.error("S106", format!("{} requires a function, such as items.map(fn(value:Number):Number {{ return value * 2 }}); found {ty}", param.name), value.span)); }
                 }
                 ty
-            } else { Type::Unit });
+            } else {
+                Type::Unit
+            });
         }
-        if definition.operation == Operation::Slice {
-            let bounds = std::array::from_fn(|index| {
-                ordered_args[index + 1].map_or(Some(None), |argument| {
-                    crate::list_functions::constant_slice_bound(argument).map(Some)
+        if def.operation == Operation::Slice {
+            let bounds = std::array::from_fn(|i| {
+                ordered_args[i + 1].map_or(Some(None), |a| {
+                    crate::list_functions::constant_slice_bound(a).map(Some)
                 })
             });
             if bounds[2] == Some(Some(0)) {
@@ -45,297 +45,253 @@ impl Checker<'_> {
             }
             return match &actuals[0] {
                 ty @ Type::Array(_) => Ok(ty.clone()),
-                Type::List(inner, length) => {
-                    let output = match (*length, bounds) {
-                        (_, [Some(None), Some(None), Some(None | Some(-1 | 1))]) => *length,
-                        (ListLength::Exact(length), [Some(start), Some(end), Some(step)]) => {
-                            let slice =
-                                ebi_core::math::slice::Slice::new(length, [start, end, step])
-                                    .map_err(|reason| self.error("S106", reason, expr.span))?;
+                Type::List(inner, len) => {
+                    let out = match (*len, bounds) {
+                        (_, [Some(None), Some(None), Some(None | Some(-1 | 1))]) => *len,
+                        (ListLength::Exact(len), [Some(s), Some(e), Some(st)]) => {
+                            let slice = ebi_core::math::slice::Slice::new(len, [s, e, st])
+                                .map_err(self.err("S106", expr.span))?;
                             ListLength::Exact(slice.count())
                         }
                         (ListLength::Exact(0), _) => ListLength::Exact(0),
-                        (_, [_, Some(Some(0)), Some(step)]) if step.unwrap_or(1) > 0 => {
+                        (_, [_, Some(Some(0)), Some(st)]) if st.unwrap_or(1) > 0 => {
                             ListLength::Exact(0)
                         }
-                        (_, [Some(Some(start)), Some(Some(end)), Some(step)])
-                            if start == end
-                                || start >= end && end >= 0 && step.unwrap_or(1) > 0 =>
+                        (_, [Some(Some(s)), Some(Some(e)), Some(st)])
+                            if s == e || s >= e && e >= 0 && st.unwrap_or(1) > 0 =>
                         {
                             ListLength::Exact(0)
                         }
                         _ => ListLength::Unknown,
                     };
-                    Ok(Type::List(inner.clone(), output))
+                    Ok(Type::List(inner.clone(), out))
                 }
-                ty => Err(self.error(
-                    "S106",
-                    format!("slicing requires List or Array, found {ty}"),
-                    expr.span,
-                )),
+                ty => {
+                    return Err(self.error(
+                        "S106",
+                        format!("slicing requires List or Array, found {ty}"),
+                        expr.span,
+                    ));
+                }
             };
         }
         let Type::List(inner, input_length) = &actuals[0] else {
             return Err(self.error("S106", "List method receiver must be List<T>", expr.span));
         };
-        let input_length = *input_length;
-        let inner = inner.as_ref().clone();
-        let argument = |name| param_index(builtin, name).map(|index| &actuals[index]);
-        let initial = argument("initial")
-            .cloned()
-            .unwrap_or_else(|| inner.clone());
+        let (input_length, inner) = (*input_length, inner.as_ref().clone());
+        let arg = |name| param_index(builtin, name).map(|i| &actuals[i]);
+        let initial = arg("initial").cloned().unwrap_or_else(|| inner.clone());
         let seed = param_index(builtin, "initial")
-            .and_then(|index| ordered_args[index])
-            .and_then(|value| match &value.kind {
-                ExprKind::String(value) => Some(Type::StringLiteral(value.clone().into())),
-                _ => super::clauses::literal_number(value).map(|number| {
-                    Type::RefinedNumeric(ebi_core::math::domain::NumericDomain::singleton(number))
-                }),
-            })
+            .and_then(|i| ordered_args[i])
+            .and_then(clauses::literal_type)
             .unwrap_or_else(|| initial.clone());
         let accumulating = matches!(
-            definition.operation,
+            def.operation,
             Operation::Reduce | Operation::Fold | Operation::Scan
         );
         let mut accumulator_types = Vec::new();
-        let callback = if let Some(callback) = definition
-            .callback
-            .filter(|callback| ordered_args[callback.index].is_some())
+        let callback = if let Some(cb) = def.callback.filter(|cb| ordered_args[cb.index].is_some())
         {
-            let expression = ordered_args[callback.index].expect("present callback");
-            if expression
+            let cb_expr = ordered_args[cb.index].expect("present callback");
+            if cb_expr
                 .qualified_name()
-                .is_some_and(|name| crate::analysis::constructor_name(&name, &self.schemas))
+                .is_some_and(|n| crate::analysis::constructor_name(&n, &self.checked.schemas))
             {
-                return Err(self.error("S106","List callbacks must be declared fn helpers; wrap the type constructor in a function",expression.span));
+                return Err(self.error("S106", "List callbacks must be declared fn helpers; wrap the type constructor in a function", cb_expr.span));
             }
-            let arguments = if callback.arity == 1 {
+            let arguments = if cb.arity == 1 {
                 vec![inner.clone()]
             } else {
                 vec![seed.clone(), inner.clone()]
             };
-            let expected_result = match definition.operation {
+            let expected_result = match def.operation {
                 Operation::Filter
                 | Operation::Any
                 | Operation::All
                 | Operation::Find
                 | Operation::Position => Some(Type::Bool),
-                Operation::Reduce | Operation::Fold | Operation::Scan => None,
-                Operation::Map => expected.and_then(|ty| {
-                    if let Type::List(inner, _) = ty {
-                        Some(inner.as_ref().clone())
-                    } else {
-                        None
-                    }
+                Operation::Map => expected.and_then(|ty| match ty {
+                    Type::List(inner, _) => Some(inner.as_ref().clone()),
+                    _ => None,
                 }),
                 Operation::FlatMap => expected.cloned(),
                 _ => None,
             };
-            let mut results = Vec::new();
-            let mut substitutions = None;
-            let mut reasons = Vec::new();
-            let mut mutates = false;
-            let mut actual_arguments = arguments.iter().cloned().map(Some).collect::<Vec<_>>();
+            let mut actual_args: Vec<_> = arguments.iter().cloned().map(Some).collect();
             if accumulating {
-                actual_arguments[0] = None;
+                actual_args[0] = None;
             }
-            let mut checked_clauses = Vec::new();
-            let signatures = actuals[callback.index].signatures();
+            let sigs = actuals[cb.index].signatures();
             let matching = if accumulating {
-                candidates(signatures.iter(), &actual_arguments, true)
+                candidates(sigs.iter(), &actual_args, true)
             } else {
-                ranked_candidates(signatures.iter(), &actual_arguments)
+                ranked_candidates(sigs.iter(), &actual_args)
             };
-            for signature in matching {
+            let (mut checked_clauses, mut reasons) = (Vec::new(), Vec::new());
+            for sig in matching {
                 let checked = (|| -> Result<(Type, BTreeMap<String, Type>), Diagnostic> {
                     let mut bindings = BTreeMap::new();
-                    for (index, (parameter, actual)) in
-                        signature.parameters.iter().zip(&arguments).enumerate()
+                    for (index, (param, actual)) in
+                        sig.parameters.iter().zip(&arguments).enumerate()
                     {
-                        if parameter.kind == BindingKind::Sig {
-                            return Err(self.error("S106","List callbacks receive snapshot values; use a let or mut parameter instead of sig",expression.span));
+                        if param.kind == BindingKind::Sig {
+                            return Err(self.error("S106", "List callbacks receive snapshot values; use a let or mut parameter instead of sig", cb_expr.span));
                         }
-                        let wanted = self.substitute(&parameter.ty, &bindings, expression.span)?;
-                        let converted = if wanted.accepts(actual) {
-                            None
-                        } else {
-                            coerce_type(&wanted, actual, CastContext::Argument)
-                        };
+                        let wanted = self.substitute(&param.ty, &bindings, cb_expr.span)?;
+                        let converted = (!wanted.accepts(actual))
+                            .then(|| coerce_type(&wanted, actual, CastContext::Argument))
+                            .flatten();
                         let actual = converted.as_ref().map_or(actual, |(ty, _)| ty);
-                        infer(&parameter.ty, actual, &mut bindings, self.type_budget)
-                            .map_err(|reason| self.error("S106", reason, expression.span))?;
-                        let wanted = self.substitute(&parameter.ty, &bindings, expression.span)?;
+                        infer(&param.ty, actual, &mut bindings, self.type_budget)
+                            .map_err(self.err("S106", cb_expr.span))?;
+                        let wanted = self.substitute(&param.ty, &bindings, cb_expr.span)?;
                         if !(accumulating && index == 0
                             || *actual == Type::Unknown && input_length == ListLength::Exact(0)
-                            || actuals[callback.index].signatures().len() > 1
-                                && overlaps_argument(&wanted, actual))
+                            || sigs.len() > 1 && overlaps_argument(&wanted, actual))
                         {
-                            self.expect(&wanted, actual, expression.span)?;
+                            self.expect(&wanted, actual, cb_expr.span)?;
                         }
                     }
                     if let Some(expected) = &expected_result {
-                        infer(&signature.result, expected, &mut bindings, self.type_budget)
-                            .map_err(|reason| self.error("S106", reason, expression.span))?;
+                        infer(&sig.result, expected, &mut bindings, self.type_budget)
+                            .map_err(self.err("S106", cb_expr.span))?;
                     }
-                    self.complete_generics(signature, &mut bindings, expression.span)?;
-                    let result = self.substitute(&signature.result, &bindings, expression.span)?;
+                    self.complete_generics(sig, &mut bindings, cb_expr.span)?;
+                    let result = self.substitute(&sig.result, &bindings, cb_expr.span)?;
                     if let Some(expected) = &expected_result {
-                        self.expect(expected, &result, expression.span)?;
+                        self.expect(expected, &result, cb_expr.span)?;
                     }
                     Ok((result, bindings))
                 })();
                 match checked {
                     Ok((result, bindings)) => {
-                        let domains = signature
+                        let domains = sig
                             .parameters
                             .iter()
                             .take(arguments.len())
-                            .map(|parameter| {
-                                self.substitute(&parameter.ty, &bindings, expression.span)
-                            })
+                            .map(|p| self.substitute(&p.ty, &bindings, cb_expr.span))
                             .collect::<Result<Vec<_>, _>>()?;
-                        checked_clauses.push((signature, result, bindings, domains));
+                        checked_clauses.push((sig, result, bindings, domains));
                     }
                     Err(error) => reasons.push(error.message),
                 }
             }
-            // Follow accumulator transitions without evaluating callbacks. A clause can
-            // return another clause's input domain; only their combined contract must close.
+            let (mut results, mut domains, mut substitutions, mut mutates) =
+                (Vec::new(), Vec::new(), None, false);
             let mut reachable = seed.clone();
-            let mut domains = Vec::new();
-            let valid = checked_clauses
-                .iter()
-                .map(|(signature, _, _, _)| *signature)
-                .collect::<Vec<_>>();
-            loop {
-                let eligible = accumulating.then(|| {
-                    actual_arguments[0] = Some(reachable.clone());
-                    ranked_candidates(valid.iter().copied(), &actual_arguments)
-                        .into_iter()
-                        .map(std::ptr::from_ref)
-                        .collect::<BTreeSet<_>>()
-                });
-                let mut progressed = false;
-                let mut pending = Vec::new();
-                for (signature, result, bindings, parameters) in checked_clauses {
-                    if eligible
-                        .as_ref()
-                        .is_some_and(|eligible| !eligible.contains(&std::ptr::from_ref(signature)))
-                    {
-                        pending.push((signature, result, bindings, parameters));
-                        continue;
-                    }
-                    if let Some(previous) = &substitutions
-                        && previous != &bindings
-                    {
-                        return Err(self.error("S106","callback clauses infer conflicting generic substitutions; use one compatible generic schema across clauses",expression.span));
-                    }
-                    substitutions = Some(bindings);
-                    if accumulating {
-                        accumulator_types.push(parameters[0].clone());
-                        reachable = Type::union([reachable, result.clone()])
-                            .map_err(|reason| self.error("S106", reason, expression.span))?;
-                    }
-                    domains.push(parameters);
-                    results.push(result);
-                    mutates |= signature.mutates;
-                    progressed = true;
+            let mut accept_clause = |sig: &Signature,
+                                     result: Type,
+                                     bindings: BTreeMap<String, Type>,
+                                     params: Vec<Type>|
+             -> Result<(), Diagnostic> {
+                if substitutions.as_ref().is_some_and(|prev| prev != &bindings) {
+                    return Err(self.error("S106", "callback clauses infer conflicting generic substitutions; use one compatible generic schema across clauses", cb_expr.span));
                 }
-                checked_clauses = pending;
-                if !accumulating || !progressed || checked_clauses.is_empty() {
-                    break;
+                substitutions = Some(bindings);
+                if accumulating {
+                    accumulator_types.push(params[0].clone());
+                    reachable = self.union_types(
+                        [reachable.clone(), result.clone()],
+                        "S106",
+                        cb_expr.span,
+                    )?;
+                }
+                domains.push(params);
+                results.push(result);
+                mutates |= sig.mutates;
+                Ok(())
+            };
+            if accumulating {
+                // Follow accumulator transitions without evaluating callbacks.
+                let valid: Vec<_> = checked_clauses.iter().map(|(s, ..)| *s).collect();
+                loop {
+                    actual_args[0] = Some(reachable.clone());
+                    let eligible: BTreeSet<_> =
+                        ranked_candidates(valid.iter().copied(), &actual_args)
+                            .into_iter()
+                            .map(std::ptr::from_ref)
+                            .collect();
+                    let (mut progressed, mut pending) = (false, Vec::new());
+                    for (sig, result, bindings, params) in checked_clauses {
+                        if !eligible.contains(&std::ptr::from_ref(sig)) {
+                            pending.push((sig, result, bindings, params));
+                            continue;
+                        }
+                        accept_clause(sig, result, bindings, params)?;
+                        progressed = true;
+                    }
+                    checked_clauses = pending;
+                    if !progressed || checked_clauses.is_empty() {
+                        break;
+                    }
+                }
+            } else {
+                for (sig, result, bindings, params) in checked_clauses {
+                    accept_clause(sig, result, bindings, params)?;
                 }
             }
             if results.is_empty() {
-                return Err(self.error(
-                    "S106",
+                return Err(self.error("S106", format!("{} callback does not accept the list's {} arguments: {}", builtin.name, join_types(&arguments), if reasons.is_empty() {
                     format!(
-                        "{} callback does not accept the list's {} arguments: {}",
-                        builtin.name,
-                        arguments
-                            .iter()
-                            .map(ToString::to_string)
-                            .collect::<Vec<_>>()
-                            .join(", "),
-                        if reasons.is_empty() {format!("expected a declared callback accepting {} positional arguments; found {}",arguments.len(),actuals[callback.index])} else {reasons.join("; ")}
-                    ),
-                    expression.span,
-                ));
+                        "expected a declared callback accepting {} positional arguments; found {}",
+                        arguments.len(),
+                        actuals[cb.index]
+                    )
+                } else {
+                    reasons.join("; ")
+                }), cb_expr.span));
             }
             if input_length != ListLength::Exact(0) {
-                let mut covered_arguments = arguments.clone();
+                let mut covered = arguments.clone();
                 if accumulating {
-                    let contract = Type::union(accumulator_types.iter().cloned())
-                        .map_err(|reason| self.error("S106", reason, expression.span))?;
+                    let contract =
+                        self.union_types(accumulator_types.iter().cloned(), "S106", cb_expr.span)?;
                     if !accepts_argument(&contract, &reachable) {
-                        return Err(self.error("S106", format!("{} accumulator contract is not closed: reachable values {reachable} must all be accepted by {contract}",builtin.name),expression.span));
+                        return Err(self.error("S106", format!("{} accumulator contract is not closed: reachable values {reachable} must all be accepted by {contract}", builtin.name), cb_expr.span));
                     }
-                    covered_arguments[0] = reachable;
+                    covered[0] = reachable;
                 }
-                if !callback_coverage(&domains, &covered_arguments, self.type_budget)
-                    .map_err(|reason| self.error("S106", reason, expression.span))?
+                if !callback_coverage(&domains, &covered, self.type_budget)
+                    .map_err(self.err("S106", cb_expr.span))?
                 {
-                    return Err(self.error("S106",format!("{} callback clauses do not cover every combination of argument types {}; add clauses accepting the missing cases or use one helper with a complete input contract",builtin.name,covered_arguments.iter().map(ToString::to_string).collect::<Vec<_>>().join(", ")),expression.span));
+                    return Err(self.error("S106", format!("{} callback clauses do not cover every combination of argument types {}; add clauses accepting the missing cases or use one helper with a complete input contract", builtin.name, join_types(&covered)), cb_expr.span));
                 }
             }
-            self.call_types.insert(
-                (expr.span.start, expr.span.end),
-                self.copy_substitutions(&substitutions.unwrap_or_default(), expr.span)?,
-            );
+            let stored = self.copy_substitutions(&substitutions.unwrap_or_default(), expr.span)?;
+            self.checked.call_types.insert(span_key(expr.span), stored);
             if let Some(function) = &self.function {
                 if mutates {
                     self.mutations.insert(function.clone());
                 }
-                if let ExprKind::Name(name) = &expression.kind {
+                if let ExprKind::Name(name) = &cb_expr.kind {
                     self.calls
                         .entry(function.clone())
                         .or_default()
                         .insert(name.clone());
                 }
             }
-            Some(
-                Type::union(results)
-                    .map_err(|reason| self.error("S106", reason, expression.span))?,
-            )
+            Some(self.union_types(results, "S106", cb_expr.span)?)
         } else {
             None
         };
         use Operation::*;
-        let count = |name, default: Option<usize>| {
-            crate::list_functions::constant_count(
-                ordered_args[param_index(builtin, name)?],
-                default,
-            )
-        };
-        let length = match definition.operation {
+        let length = match def.operation {
             Map | Scan | Enumerate | Reverse | Sort => input_length,
-            Filter => {
-                if input_length == ListLength::Exact(0) {
-                    input_length
-                } else {
-                    ListLength::Unknown
-                }
-            }
-            Unique => {
-                if matches!(input_length, ListLength::Exact(0 | 1)) {
-                    input_length
-                } else {
-                    ListLength::Unknown
-                }
-            }
-            Zip => {
-                if let Type::List(_, other) = argument("other").expect("zip schema") {
-                    input_length.min(*other)
-                } else {
-                    unreachable!("checked zip list")
-                }
-            }
-            Take => input_length
-                .min(count("count", None).map_or(ListLength::Unknown, ListLength::Exact)),
-            Drop => match (input_length, count("count", None)) {
-                (ListLength::Exact(length), Some(count)) => {
-                    ListLength::Exact(length.saturating_sub(count))
-                }
+            Filter if input_length == ListLength::Exact(0) => input_length,
+            Unique if matches!(input_length, ListLength::Exact(0 | 1)) => input_length,
+            Zip => match arg("other").expect("zip schema") {
+                Type::List(_, other) => input_length.min(*other),
+                _ => unreachable!("checked zip list"),
+            },
+            Take => input_length.min(
+                constant_arg_count(builtin, &ordered_args, "count", None)
+                    .map_or(ListLength::Unknown, ListLength::Exact),
+            ),
+            Drop => match (
+                input_length,
+                constant_arg_count(builtin, &ordered_args, "count", None),
+            ) {
+                (ListLength::Exact(len), Some(n)) => ListLength::Exact(len.saturating_sub(n)),
                 (ListLength::Exact(0), _) => ListLength::Exact(0),
                 _ => ListLength::Unknown,
             },
@@ -345,11 +301,10 @@ impl Checker<'_> {
         let mut accumulator = if accumulator_types.is_empty() {
             initial.clone()
         } else {
-            Type::union(accumulator_types)
-                .map_err(|reason| self.error("S106", reason, expr.span))?
+            self.union_types(accumulator_types, "S106", expr.span)?
         };
         // Fold and reduce can return an unconverted seed when no callback runs.
-        let uncalled = match definition.operation {
+        let uncalled = match def.operation {
             Fold => matches!(input_length, ListLength::Exact(0) | ListLength::Unknown),
             Reduce => matches!(input_length, ListLength::Exact(1) | ListLength::Unknown),
             _ => false,
@@ -360,96 +315,82 @@ impl Checker<'_> {
             .chain(uncalled.then_some(&initial))
         {
             if !accumulator.accepts(ty) {
-                accumulator = Type::union([accumulator, ty.clone()])
-                    .map_err(|reason| self.error("S106", reason, expr.span))?;
+                accumulator = self.union_types([accumulator, ty.clone()], "S106", expr.span)?;
             }
         }
-        let result = match definition.operation {
+        let result = match def.operation {
             Map => list(callback.expect("required callback")),
             FlatMap => {
                 let alternatives = match callback.expect("required callback") {
                     Type::Union(types) => types,
                     ty => vec![ty],
                 };
-                let mut elements = Vec::with_capacity(alternatives.len());
-                let mut each = None;
-                for alternative in alternatives {
-                    let Type::List(inner, length) = alternative else {
-                        return Err(self.error(
-                            "S106",
-                            format!("flat_map callback must return List<U>, found {alternative}"),
-                            expr.span,
-                        ));
-                    };
-                    each = Some(each.map_or(length, |previous| {
-                        if previous == length {
-                            length
-                        } else {
-                            ListLength::Unknown
-                        }
-                    }));
-                    elements.push(*inner);
-                }
+                let (elements, each) =
+                    alternatives.into_iter().try_fold(
+                        (Vec::new(), None::<ListLength>),
+                        |(mut elems, each), alt| {
+                            let Type::List(inner, len) = alt else {
+                                return Err(self.error(
+                                    "S106",
+                                    format!("flat_map callback must return List<U>, found {alt}"),
+                                    expr.span,
+                                ));
+                            };
+                            elems.push(*inner);
+                            Ok((
+                                elems,
+                                Some(each.map_or(len, |p| {
+                                    if p == len { len } else { ListLength::Unknown }
+                                })),
+                            ))
+                        },
+                    )?;
                 Type::List(
-                    Box::new(
-                        Type::union(elements)
-                            .map_err(|reason| self.error("S106", reason, expr.span))?,
-                    ),
+                    Box::new(self.union_types(elements, "S106", expr.span)?),
                     input_length
                         .checked_mul(each.unwrap_or(ListLength::Unknown))
-                        .map_err(|reason| self.error("S106", reason, expr.span))?,
+                        .map_err(self.err("S106", expr.span))?,
                 )
             }
-            Filter | Take | Drop | Reverse => list(inner.clone()),
+            Filter | Take | Drop | Reverse => list(inner),
             Slice => unreachable!("checked above"),
             Reduce => accumulator,
-            Fold => {
-                if input_length == ListLength::Exact(0) {
-                    if let (Type::List(_, length), Type::List(inner, _)) = (&initial, &accumulator)
-                    {
-                        Type::List(inner.clone(), *length)
-                    } else {
-                        initial
-                    }
-                } else {
-                    accumulator
+            Fold => match (input_length, &initial, &accumulator) {
+                (ListLength::Exact(0), Type::List(_, len), Type::List(i, _)) => {
+                    Type::List(i.clone(), *len)
                 }
-            }
+                (ListLength::Exact(0), _, _) => initial,
+                _ => accumulator,
+            },
             Scan => list(accumulator),
             Any | All => Type::Bool,
-            Find => Type::opt(inner.clone()),
+            Find => Type::opt(inner),
             Position => Type::opt(Type::number()),
-            Enumerate => list(Type::record([
-                ("index", Type::number()),
-                ("value", inner.clone()),
-            ])),
+            Enumerate => list(Type::record([("index", Type::number()), ("value", inner)])),
             Zip => {
-                let Type::List(other, _) = argument("other").expect("required other") else {
+                let Type::List(other, _) = arg("other").expect("required other") else {
                     unreachable!("checked list argument")
                 };
                 list(Type::record([
-                    ("left", inner.clone()),
+                    ("left", inner),
                     ("right", other.as_ref().clone()),
                 ]))
             }
             Sort | Unique => {
                 let key = callback.as_ref().unwrap_or(&inner);
                 if !ordered(key) {
-                    return Err(self.error("S106",format!("{} needs ordered numeric or String keys, found {key}; use key= a declared projection function for records",builtin.name),expr.span));
+                    return Err(self.error("S106", format!("{} needs ordered numeric or String keys, found {key}; use key= a declared projection function for records", builtin.name), expr.span));
                 }
-                list(inner.clone())
+                list(inner)
             }
             BisectLeft | BisectRight => {
                 if !ordered(&inner) {
-                    return Err(self.error("S106",format!("{} requires an ascending list of ordered numeric or String values; found {inner}",builtin.name),expr.span));
+                    return Err(self.error("S106", format!("{} requires an ascending list of ordered numeric or String values; found {inner}", builtin.name), expr.span));
                 }
-                Type::Numeric(Unit::Number)
+                Type::number()
             }
         };
-        self.result_types.insert(
-            (expr.span.start, expr.span.end),
-            self.copy_type(&result, expr.span)?,
-        );
+        self.record_result(expr.span, &result)?;
         Ok(result)
     }
 }
@@ -461,33 +402,30 @@ fn callback_coverage(
     actual: &[Type],
     budget: &std::cell::Cell<usize>,
 ) -> Result<bool, String> {
-    let remaining = budget
-        .get()
-        .checked_sub(1)
-        .ok_or("callback coverage exceeds the type complexity budget")?;
-    budget.set(remaining);
-    if domains.iter().any(|domain| {
-        domain
-            .iter()
+    budget.set(
+        budget
+            .get()
+            .checked_sub(1)
+            .ok_or("callback coverage exceeds the type complexity budget")?,
+    );
+    if domains.iter().any(|d| {
+        d.iter()
             .zip(actual)
-            .all(|(expected, actual)| accepts_argument(expected, actual))
+            .all(|(exp, act)| accepts_argument(exp, act))
     }) {
         return Ok(true);
     }
-    if let Some((index, Type::Union(alternatives))) = actual
+    if let Some((index, Type::Union(alts))) = actual
         .iter()
         .enumerate()
         .find(|(_, ty)| matches!(ty, Type::Union(_)))
     {
-        for alternative in alternatives {
-            let mut remaining = budget.get();
-            for ty in actual {
-                ebi_core::type_budget::charge(ty, &mut remaining)?;
+        for alt in alts {
+            for ty in actual.iter().chain(std::iter::once(alt)) {
+                crate::type_algebra::charge(ty, budget)?;
             }
-            ebi_core::type_budget::charge(alternative, &mut remaining)?;
-            budget.set(remaining);
             let mut branch = actual.to_vec();
-            branch[index] = alternative.clone();
+            branch[index] = alt.clone();
             if !callback_coverage(domains, &branch, budget)? {
                 return Ok(false);
             }
@@ -496,22 +434,16 @@ fn callback_coverage(
     }
     for index in 0..actual.len() {
         let mut merged = Vec::new();
-        for domain in domains.iter().filter(|domain| {
-            domain
-                .iter()
+        for domain in domains.iter().filter(|d| {
+            d.iter()
                 .zip(actual)
                 .enumerate()
-                .all(|(other, (expected, actual))| {
-                    other == index || accepts_argument(expected, actual)
-                })
+                .all(|(o, (exp, act))| o == index || accepts_argument(exp, act))
         }) {
-            let mut remaining = budget.get();
-            ebi_core::type_budget::charge(&domain[index], &mut remaining)?;
-            budget.set(remaining);
+            crate::type_algebra::charge(&domain[index], budget)?;
             merged.push(domain[index].clone());
         }
-        let domains = merged;
-        if !domains.is_empty() && accepts_argument(&Type::union(domains)?, &actual[index]) {
+        if !merged.is_empty() && accepts_argument(&Type::union(merged)?, &actual[index]) {
             return Ok(true);
         }
     }

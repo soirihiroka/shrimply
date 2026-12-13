@@ -41,7 +41,10 @@ impl FunctionGroup {
 
 impl Runtime<'_, '_> {
     pub(super) fn function_group(&self, key: &str) -> Option<&Arc<FunctionGroup>> {
-        self.closures.get(key).or_else(|| self.functions.get(key))
+        self.cp
+            .closures
+            .get(key)
+            .or_else(|| self.functions.get(key))
     }
     pub(super) fn closure(
         &mut self,
@@ -53,7 +56,7 @@ impl Runtime<'_, '_> {
             unreachable!("anonymous function AST");
         };
         let location = (self.module.clone(), span.start, span.end);
-        let definition = if let Some(definition) = self.anonymous_definitions.get(&location) {
+        let definition = if let Some(definition) = self.cp.anonymous_definitions.get(&location) {
             definition.clone()
         } else {
             let definition = Arc::new(Function::from_statement(self.module.clone(), statement, 0));
@@ -70,21 +73,17 @@ impl Runtime<'_, '_> {
                         .map(|name| name.len() + std::mem::size_of::<String>() * 2)
                         .sum::<usize>(),
                 );
-            self.retained_bytes =
-                self.retained_bytes
-                    .checked_sub(syntax_bytes)
-                    .ok_or_else(|| {
-                        self.error(
-                            "S303",
-                            "anonymous function definition exceeds the retained-data budget",
-                            span,
-                        )
-                    })?;
+            self.charge_retained_bytes(
+                syntax_bytes,
+                "anonymous function definition exceeds the retained-data budget",
+                span,
+            )?;
             let definition = Arc::new(ClosureDefinition {
                 function: definition,
                 fingerprint,
             });
-            self.anonymous_definitions
+            self.cp
+                .anonymous_definitions
                 .insert(location, definition.clone());
             definition
         };
@@ -101,12 +100,8 @@ impl Runtime<'_, '_> {
         let capture_bytes = captures.len()
             * (std::mem::size_of::<Binding>() + std::mem::size_of::<String>() * 2)
             + captures.keys().map(String::len).sum::<usize>();
-        for binding in captures.values() {
-            match binding {
-                Binding::Reactive(id) | Binding::Deferred(id) => self.reactive.retain(*id),
-                Binding::Value(Value::Signal(signal)) => self.reactive.retain(signal.id),
-                _ => {}
-            }
+        for id in captures.values().filter_map(Binding::reactive_id) {
+            self.cp.reactive.retain(id);
         }
         self.store_closure(
             name,
@@ -130,29 +125,27 @@ impl Runtime<'_, '_> {
         capture_bytes: usize,
         span: Span,
     ) -> Result<Value, Diagnostic> {
-        self.retained_resources
-            .charge_types(&group.types, &mut self.retained_bytes)
-            .map_err(|error| self.error("S303", error, span))?;
-        let key = format!("{}::{}#{}", self.module, name, self.next_closure);
+        self.cp
+            .retained_resources
+            .charge_types(&group.types, &mut self.cp.retained_bytes)
+            .map_err(self.err("S303", span))?;
+        let key = format!("{}::{}#{}", self.module, name, self.cp.next_closure);
         let overhead = std::mem::size_of::<FunctionGroup>()
             + capture_bytes
             + key.len() * 2
             + group.fingerprint.len();
-        self.retained_bytes = self.retained_bytes.checked_sub(overhead).ok_or_else(|| {
-            self.error(
-                "S303",
-                "function captures exceed the preparation byte budget",
-                span,
-            )
-        })?;
-        self.retained_items = self.retained_items.checked_sub(1).ok_or_else(|| {
-            self.error(
-                "S303",
-                "function closures exceed the preparation value budget",
-                span,
-            )
-        })?;
-        self.next_closure = self
+        self.charge_retained_bytes(
+            overhead,
+            "function captures exceed the preparation byte budget",
+            span,
+        )?;
+        self.charge_retained_items(
+            1,
+            "function closures exceed the preparation value budget",
+            span,
+        )?;
+        self.cp.next_closure = self
+            .cp
             .next_closure
             .checked_add(1)
             .expect("bounded closure identity overflow");
@@ -164,9 +157,8 @@ impl Runtime<'_, '_> {
             )
         })?;
         let ty = Arc::new(Type::Function(signature));
-        ebi_core::type_budget::charge(&ty, &mut self.retained_bytes)
-            .map_err(|error| self.error("S303", error, span))?;
-        self.closures.insert(key.clone(), Arc::new(group));
+        self.charge_type(&ty, span)?;
+        self.cp.closures.insert(key.clone(), Arc::new(group));
         Ok(Value::Function { key, ty })
     }
 
@@ -196,14 +188,6 @@ impl Runtime<'_, '_> {
 
     pub(super) fn callable_signature(&self, group: &FunctionGroup) -> Option<Signature> {
         let signature = self.function_signature(group.clauses.first()?)?;
-        if group.bound.is_empty() {
-            let Type::Function(signature) =
-                Type::Function(signature.clone()).substitute(&group.types)
-            else {
-                unreachable!()
-            };
-            return Some(signature);
-        }
         Some(crate::analysis::remaining_signature(
             signature,
             &group.types,
@@ -212,27 +196,23 @@ impl Runtime<'_, '_> {
     }
 
     pub(super) fn function_signature(&self, function: &Function) -> Option<&Signature> {
-        self.loaded
-            .iter()
-            .find(|module| module.id == function.module)
-            .and_then(|module| {
+        let module = self.module_by_id(&function.module)?;
+        module
+            .checked
+            .anonymous_functions
+            .get(&(function.span.start, function.span.end))
+            .or_else(|| {
                 module
                     .checked
-                    .anonymous_functions
-                    .get(&(function.span.start, function.span.end))
-                    .or_else(|| {
-                        module
-                            .checked
-                            .exports
-                            .get(&function.name)
-                            .and_then(|ty| ty.signatures().get(function.clause))
-                    })
+                    .exports
+                    .get(&function.name)
+                    .and_then(|ty| ty.signatures().get(function.clause))
             })
     }
     pub(super) fn record_function(&mut self, key: &str, group: &FunctionGroup) {
         let key = group.definition.as_deref().unwrap_or(key);
-        if !self.used_functions.contains_key(key) {
-            self.used_functions.insert(
+        if !self.cp.used_functions.contains_key(key) {
+            self.cp.used_functions.insert(
                 key.to_owned(),
                 (group.fingerprint.clone(), self.root_statement),
             );
@@ -240,36 +220,38 @@ impl Runtime<'_, '_> {
     }
     pub(super) fn call_type_bindings(&self, span: Span, captured: &TypeBindings) -> TypeBindings {
         let inferred = self
-            .loaded
-            .iter()
-            .find(|module| module.id == self.module)
-            .and_then(|module| module.checked.call_types.get(&(span.start, span.end)));
-        if inferred.is_none_or(BTreeMap::is_empty) && captured.is_empty() {
-            return self.type_bindings.clone();
-        }
-        if inferred.is_none_or(BTreeMap::is_empty) && self.type_bindings.is_empty() {
-            return captured.clone();
+            .checked()
+            .and_then(|c| c.call_types.get(&span_key(span)))
+            .filter(|map| !map.is_empty());
+        if inferred.is_none() {
+            if captured.is_empty() {
+                return self.type_bindings.clone();
+            }
+            if self.type_bindings.is_empty() {
+                return captured.clone();
+            }
         }
         let mut bindings = captured.as_ref().clone();
         if let Some(inferred) = inferred {
             bindings.extend(
                 inferred
                     .iter()
-                    .map(|(name, ty)| (name.clone(), ty.substitute(&self.type_bindings))),
+                    .map(|(n, ty)| (n.clone(), ty.substitute(&self.type_bindings))),
             );
         } else {
             bindings.extend(
                 self.type_bindings
                     .iter()
-                    .map(|(name, ty)| (name.clone(), ty.clone())),
+                    .map(|(n, ty)| (n.clone(), ty.clone())),
             );
         }
         Arc::new(bindings)
     }
     pub(super) fn charge_capture_types(&mut self, span: Span) -> Result<(), Diagnostic> {
-        self.retained_resources
-            .charge_types(&self.type_bindings, &mut self.retained_bytes)
-            .map_err(|error| self.error("S303", error, span))
+        self.cp
+            .retained_resources
+            .charge_types(&self.type_bindings, &mut self.cp.retained_bytes)
+            .map_err(self.err("S303", span))
     }
     pub(super) fn typed_value(
         &self,
@@ -277,9 +259,42 @@ impl Runtime<'_, '_> {
         expected: &Type,
         span: Span,
     ) -> Result<Value, Diagnostic> {
-        value
-            .with_type(expected)
-            .map_err(|error| self.error("S140", error, span))
+        value.with_type(expected).map_err(self.err("S140", span))
+    }
+    fn validate_clause_arg(
+        &mut self,
+        ty: &Type,
+        value: &Value,
+        span: Span,
+    ) -> Result<bool, Diagnostic> {
+        let available = self
+            .limits
+            .max_operations
+            .saturating_sub(self.cp.logical_operations);
+        let (mut remaining, mut exhausted) = (available, false);
+        let result = ebi_core::validation::validate_typed_value(ty, value, &mut |v| {
+            let work = match v {
+                Value::String(text) => text.len().max(1) as u64,
+                _ => 1,
+            };
+            remaining = remaining.checked_sub(work).ok_or_else(|| {
+                exhausted = true;
+                "function clause validation exceeded the operation budget".to_string()
+            })?;
+            Ok(())
+        });
+        self.charge_work(
+            if exhausted {
+                available
+            } else {
+                available - remaining
+            },
+            span,
+        )?;
+        if exhausted {
+            return Err(self.error("S303", "function clause validation exceeded the operation budget; narrow the input schema to avoid repeated data scans", span));
+        }
+        Ok(result.is_ok())
     }
     pub(super) fn select_function(
         &mut self,
@@ -332,37 +347,7 @@ impl Runtime<'_, '_> {
                     let Some(value) = arguments.get(&name) else {
                         continue;
                     };
-                    let available = self
-                        .limits
-                        .max_operations
-                        .saturating_sub(self.logical_operations);
-                    let mut remaining = available;
-                    let mut exhausted = false;
-                    let result =
-                        ebi_core::validation::validate_typed_value(&ty, value, &mut |value| {
-                            let work = match value {
-                                Value::String(text) => text.len().max(1) as u64,
-                                _ => 1,
-                            };
-                            remaining = remaining.checked_sub(work).ok_or_else(|| {
-                                exhausted = true;
-                                "function clause validation exceeded the operation budget"
-                                    .to_string()
-                            })?;
-                            Ok(())
-                        });
-                    self.charge_work(
-                        if exhausted {
-                            available
-                        } else {
-                            available - remaining
-                        },
-                        span,
-                    )?;
-                    if exhausted {
-                        return Err(self.error("S303", "function clause validation exceeded the operation budget; narrow the input schema to avoid repeated data scans", span));
-                    }
-                    if result.is_err() {
+                    if !self.validate_clause_arg(&ty, value, span)? {
                         if !allow_conversion || kind == BindingKind::Sig {
                             continue 'clause;
                         }

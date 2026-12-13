@@ -10,7 +10,7 @@ pub(super) fn check(args: &std::collections::BTreeMap<String, Type>) -> Result<(
 }
 pub(super) fn cost(args: &Arguments) -> Result<Cost, String> {
     mode(|name| args.contains_key(name))?;
-    let size = pair(required(args, "size")?)?;
+    let size = pair(crate::args::Args::new(args).req("size")?)?;
     let bytes = texture_bytes(size[0], size[1])?;
     let count = bytes / 4;
     if let Some(values) = args.get("pixels") {
@@ -30,7 +30,7 @@ pub(super) fn cost(args: &Arguments) -> Result<Cost, String> {
 }
 
 pub(super) fn execute(args: &Arguments) -> Result<Value, String> {
-    let [width, height] = pair(required(args, "size")?)?;
+    let [width, height] = pair(crate::args::Args::new(args).req("size")?)?;
     let bytes = texture_bytes(width, height)?;
     let mut pixels = Vec::with_capacity(bytes);
     if let Some(values) = args.get("pixels") {

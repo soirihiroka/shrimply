@@ -1,4 +1,4 @@
-use crate::{Color, Value, Vec2, math};
+use crate::{Color, Value, Vec2, math, timeline_diff};
 use fraction::Fraction;
 use imbl::{OrdMap, OrdSet, Vector};
 use num_traits::Zero;
@@ -7,13 +7,14 @@ use std::sync::Arc;
 
 pub(crate) fn flow_position_error(id: &str, reactive: &crate::reactive::ReactiveGraph) -> String {
     if reactive.binding(id, Property::PositionMode).is_some() {
-        return format!(
+        format!(
             "flow layout controls '{id}.position' because its position_mode signal may become relative; use a constant absolute position_mode for manual position animation, or animate the containing Box or its layout properties instead"
-        );
+        )
+    } else {
+        format!(
+            "flow layout controls '{id}.position'; animate the containing Box or change its layout properties instead"
+        )
     }
-    format!(
-        "flow layout controls '{id}.position'; animate the containing Box or change its layout properties instead"
-    )
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -88,7 +89,7 @@ pub enum CornerRadius {
 }
 impl Default for CornerRadius {
     fn default() -> Self {
-        Self::Fixed(Fraction::from(0))
+        Self::Fixed(0.into())
     }
 }
 impl From<Fraction> for CornerRadius {
@@ -108,24 +109,23 @@ impl CornerRadius {
         checked_number(
             value,
             crate::Unit::Length,
-            Some(Fraction::zero()),
+            Some(0.into()),
             None,
             "radius requires a finite nonnegative Length",
         )
         .map(Self::Fixed)
     }
-
     pub fn is_zero(&self) -> bool {
-        matches!(self, Self::Fixed(radius) if radius.is_zero())
+        matches!(self, Self::Fixed(r) if r.is_zero())
     }
-
     pub fn resolve(&self, width: Fraction, height: Fraction) -> Fraction {
         match self {
-            Self::Fixed(radius) => *radius,
+            Self::Fixed(r) => *r,
             Self::Pill => width.min(height) / Fraction::from(2),
         }
     }
 }
+
 impl Geometry {
     pub fn stroke_width(&self) -> Option<Fraction> {
         match self {
@@ -134,7 +134,6 @@ impl Geometry {
             _ => None,
         }
     }
-
     pub fn children(&self) -> Option<&Vector<Element>> {
         match self {
             Self::Box { children, .. } | Self::Code { children, .. } => Some(children),
@@ -179,12 +178,12 @@ pub struct HorizontalTransform {
 impl Default for HorizontalTransform {
     fn default() -> Self {
         Self {
-            scale: Fraction::from(1),
+            scale: 1.into(),
             origin: crate::Number {
-                value: Fraction::from(0),
+                value: 0.into(),
                 unit: crate::Unit::Length,
             },
-            offset: Fraction::from(0),
+            offset: 0.into(),
         }
     }
 }
@@ -198,11 +197,12 @@ pub struct Reveal {
 impl Default for Reveal {
     fn default() -> Self {
         Self {
-            progress: Fraction::from(1),
+            progress: 1.into(),
             kind: RevealKind::Create,
         }
     }
 }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum RevealKind {
     Create,
@@ -276,31 +276,23 @@ pub struct Layout {
     #[serde(default, skip_serializing_if = "crate::paint::StrokeStyle::is_default")]
     pub stroke_style: crate::paint::StrokeStyle,
 }
+
 define_string_enum! {
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
     #[serde(rename_all = "lowercase")]
-    pub enum PositionMode ("position_mode") {
-        #[default]
-        Relative => "relative",
-        Absolute => "absolute",
-    }
+    pub enum PositionMode ("position_mode") { #[default] Relative => "relative", Absolute => "absolute" }
 }
 define_string_enum! {
     #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
     #[serde(rename_all = "lowercase")]
-    pub enum Overflow ("overflow") {
-        #[default]
-        Visible => "visible",
-        Hidden => "hidden",
-        Auto => "auto",
-        Scroll => "scroll",
-    }
+    pub enum Overflow ("overflow") { #[default] Visible => "visible", Hidden => "hidden", Auto => "auto", Scroll => "scroll" }
 }
 impl Overflow {
     pub fn clips(self) -> bool {
         self != Self::Visible
     }
 }
+
 impl Layout {
     pub fn clips(&self) -> bool {
         self.overflow_x.clips() || self.overflow_y.clips()
@@ -328,6 +320,7 @@ impl Layout {
         crate::Type::union_of([crate::Type::length(), crate::Type::percent()])
     }
 }
+
 macro_rules! native_enum {
     ($name:ident, $documentation:literal, {$($(#[$attribute:meta])* $variant:ident => $description:literal),* $(,)?}) => {
         #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
@@ -336,8 +329,7 @@ macro_rules! native_enum {
             const NAME: &'static str = stringify!($name);
             const VARIANTS: &'static [(&'static str, Self)] = &[$((stringify!($variant), Self::$variant)),*];
             const DOCUMENTATION: &'static str = $documentation;
-            const VARIANT_DOCUMENTATION: &'static [(&'static str, &'static str)] =
-                &[$((stringify!($variant), $description)),*];
+            const VARIANT_DOCUMENTATION: &'static [(&'static str, &'static str)] = &[$((stringify!($variant), $description)),*];
         }
     };
 }
@@ -363,148 +355,66 @@ native_enum! {
 impl Align {
     pub fn fraction(self) -> Fraction {
         match self {
-            Self::Start => Fraction::from(0),
+            Self::Start => 0.into(),
             Self::Center => Fraction::new(1u64, 2u64),
-            Self::End => Fraction::from(1),
+            Self::End => 1.into(),
         }
     }
 }
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub enum Direction {
     Row,
     Column,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-pub enum Property {
-    Texture,
-    PlotCamera,
-    PlotDepth,
-    PlotSeries,
-    PlotPoints,
-    PlotPaint,
-    PlotRadius,
-    PlotStrokeWidth,
-    Position,
-    PositionMode,
-    Overflow,
-    OverflowX,
-    OverflowY,
-    Scroll,
-    Rotation,
-    Scale,
-    StretchX,
-    Opacity,
-    Fill,
-    Reveal,
-    Latex,
-    Radius,
-    Width,
-    Height,
-    Text,
-    WhiteSpace,
-    OverflowWrap,
-    Font,
-    FontSize,
-    XAlign,
-    YAlign,
-    Code,
-    CodeLanguage,
-    CodeTheme,
-    CodeSpans,
-    CodeLineHeight,
-    CodeTabSize,
-    CodeLineNumbers,
-    CodeScopeIndicators,
-    FontWeight,
-    TextCursors,
-    Material,
-    Ripple,
-    CornerStyle,
-    Effects,
-    PathSegments,
-}
-
-impl Property {
-    pub const fn is_plot(self) -> bool {
-        matches!(
-            self,
-            Self::PlotCamera
-                | Self::PlotDepth
-                | Self::PlotSeries
-                | Self::PlotPoints
-                | Self::PlotPaint
-                | Self::PlotRadius
-                | Self::PlotStrokeWidth
-        )
-    }
-
-    pub const fn is_code(self) -> bool {
-        matches!(
-            self,
-            Self::Code
-                | Self::CodeLanguage
-                | Self::CodeTheme
-                | Self::CodeSpans
-                | Self::CodeLineHeight
-                | Self::CodeTabSize
-                | Self::CodeLineNumbers
-                | Self::CodeScopeIndicators
-        )
-    }
-    pub(crate) fn is_bounded(self) -> bool {
-        matches!(
-            self,
-            Self::Opacity
-                | Self::Scale
-                | Self::StretchX
-                | Self::Reveal
-                | Self::Radius
-                | Self::Width
-                | Self::Height
-                | Self::FontSize
-                | Self::FontWeight
-                | Self::Latex
-                | Self::Fill
-        )
-    }
-    pub fn from_name(name: &str) -> Option<Self> {
-        if let Some((_, property)) = crate::code::view::INPUTS
-            .iter()
-            .find(|(input, _)| *input == name)
-        {
-            return Some(*property);
-        }
-        Some(match name {
-            "position" => Self::Position,
-            "position_mode" => Self::PositionMode,
-            "scroll" => Self::Scroll,
-            "white_space" => Self::WhiteSpace,
-            "overflow_wrap" => Self::OverflowWrap,
-            "overflow" => Self::Overflow,
-            "overflow_x" => Self::OverflowX,
-            "overflow_y" => Self::OverflowY,
-            "rotation" => Self::Rotation,
-            "segments" => Self::PathSegments,
-            "scale" => Self::Scale,
-            "opacity" => Self::Opacity,
-            "fill" => Self::Fill,
-            "radius" => Self::Radius,
-            "material" => Self::Material,
-            "corner_style" => Self::CornerStyle,
-            "effects" => Self::Effects,
-            "width" => Self::Width,
-            "height" => Self::Height,
-            "text" => Self::Text,
-            "cursors" => Self::TextCursors,
-            "font" => Self::Font,
-            "font_size" => Self::FontSize,
-            "font_weight" => Self::FontWeight,
-            "x_align" => Self::XAlign,
-            "y_align" => Self::YAlign,
-            _ => return None,
-        })
-    }
+define_properties! {
+    Texture             => (other,      false, _,                  ty(crate::Type::union_of([crate::Type::Texture, crate::Type::Shader]))),
+    PlotCamera          => (plot,       false, _,                  plot()),
+    PlotDepth           => (plot,       false, _,                  plot()),
+    PlotSeries          => (plot,       false, _,                  plot()),
+    PlotPoints          => (plot,       false, _,                  plot()),
+    PlotPaint           => (plot,       false, _,                  plot()),
+    PlotRadius          => (plot,       false, _,                  plot()),
+    PlotStrokeWidth     => (plot,       false, _,                  plot()),
+    Position            => (other,      false, "position",         ty(crate::Type::coordinates())),
+    PositionMode        => (other,      false, "position_mode",    ty(PositionMode::ty())),
+    Overflow            => (other,      false, "overflow",         ty(Overflow::ty())),
+    OverflowX           => (other,      false, "overflow_x",       ty(Overflow::ty())),
+    OverflowY           => (other,      false, "overflow_y",       ty(Overflow::ty())),
+    Scroll              => (other,      false, "scroll",           ty(crate::Type::coordinates())),
+    Rotation            => (other,      false, "rotation",         scalar(crate::Unit::Angle)),
+    Scale               => (other,      true,  "scale",            scalar(crate::Unit::Number)),
+    StretchX            => (other,      true,  _,                  scalar(crate::Unit::Number)),
+    Opacity             => (other,      true,  "opacity",          scalar(crate::Unit::Number)),
+    Fill                => (other,      true,  "fill",             ty(crate::Paint::ty())),
+    Reveal              => (other,      true,  _,                  scalar(crate::Unit::Number)),
+    Latex               => (other,      true,  _,                  exact(crate::Type::Element)),
+    Radius              => (other,      true,  "radius",           scalar(crate::Unit::Length)),
+    Width               => (other,      true,  "width",            scalar(crate::Unit::Length | crate::Unit::Percent)),
+    Height              => (other,      true,  "height",           scalar(crate::Unit::Length | crate::Unit::Percent)),
+    Text                => (other,      false, "text",             ty(crate::Type::String)),
+    WhiteSpace          => (other,      false, "white_space",      ty(crate::text::WhiteSpace::ty())),
+    OverflowWrap        => (other,      false, "overflow_wrap",    ty(crate::text::OverflowWrap::ty())),
+    Font                => (code_input, false, "font",             ty(crate::Type::Font)),
+    FontSize            => (code_input, true,  "font_size",        ty(crate::Type::length())),
+    XAlign              => (other,      false, "x_align",          exact(<Align as crate::NativeEnum>::ty())),
+    YAlign              => (other,      false, "y_align",          exact(<Align as crate::NativeEnum>::ty())),
+    Code                => (code,       false, "code",             ty(crate::Type::String)),
+    CodeLanguage        => (code,       false, "lang",             ty(crate::code::Language::ty())),
+    CodeTheme           => (code,       false, "theme",            ty(crate::code::values::theme_type())),
+    CodeSpans           => (code,       false, "spans",            ty(crate::Type::list(crate::code::values::span_type()))),
+    CodeLineHeight      => (code,       false, "line_height",      ty(crate::Type::length())),
+    CodeTabSize         => (code,       false, "tab_size",         ty(crate::Type::number())),
+    CodeLineNumbers     => (code,       false, "line_numbers",     ty(crate::Type::Bool)),
+    CodeScopeIndicators => (code,       false, "scope_indicators", ty(crate::Type::Bool)),
+    FontWeight          => (other,      true,  "font_weight",      scalar(crate::Unit::Number)),
+    TextCursors         => (other,      false, "cursors",          ty(crate::text::Cursor::list_type())),
+    Material            => (other,      false, "material",         ty(crate::Material::ty())),
+    Ripple              => (other,      false, _,                  reject()),
+    CornerStyle         => (other,      false, "corner_style",     ty(crate::CornerStyle::ty())),
+    Effects             => (other,      false, "effects",          ty(crate::effect::list_type())),
+    PathSegments        => (other,      false, "segments",         ty(math::path::segments_type())),
 }
 
 fn checked_number(
@@ -517,8 +427,8 @@ fn checked_number(
     let n = value.number()?;
     if n.unit != unit
         || !math::finite(&n.value)
-        || min.is_some_and(|min| n.value < min)
-        || max.is_some_and(|max| n.value > max)
+        || min.is_some_and(|m| n.value < m)
+        || max.is_some_and(|m| n.value > m)
     {
         return Err(msg.into());
     }
@@ -552,7 +462,7 @@ pub fn easing_type() -> crate::Type {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Track {
     #[serde(default)]
-    pub curve: Option<std::sync::Arc<crate::curve::Curve>>,
+    pub curve: Option<Arc<crate::curve::Curve>>,
     /// Original interpolation extent when a temporal viewport clips the writer.
     #[serde(default)]
     pub interpolation: Option<(Fraction, Fraction)>,
@@ -572,6 +482,18 @@ pub struct Track {
     pub horizontal: Option<HorizontalTransform>,
 }
 
+impl timeline_diff::TimedEvent for Track {
+    fn start(&self) -> Fraction {
+        self.start
+    }
+    fn end(&self) -> Fraction {
+        self.end
+    }
+    fn cycle(&self) -> Option<crate::math::cycle::Cycle> {
+        self.cycle
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Layer {
     #[serde(default)]
@@ -579,10 +501,9 @@ pub struct Layer {
     pub birth: Fraction,
     pub element: Element,
 }
-
 impl Layer {
     pub fn visible_at(&self, time: Fraction) -> Result<bool, String> {
-        Ok(self.birth <= self.cycle.map_or(Ok(time), |cycle| cycle.time(time))?)
+        Ok(self.birth <= self.cycle.map_or(Ok(time), |c| c.time(time))?)
     }
 }
 
@@ -599,7 +520,7 @@ impl Default for Viewport {
         Self {
             width: 1920,
             height: 1080,
-            rate: Fraction::from(30),
+            rate: 30.into(),
             dpi: 96,
         }
     }
@@ -671,8 +592,8 @@ impl Animation {
             background: Color::parse("window_bg_dark").expect("shared Adwaita background color"),
             layers: Vector::new(),
             tracks: OrdMap::new(),
-            reactive: crate::reactive::ReactiveGraph::default(),
-            list_views: crate::list_views::ListViews::default(),
+            reactive: Default::default(),
+            list_views: Default::default(),
             code_views: OrdMap::new(),
             element_index: OrdMap::new(),
             flow_controlled: OrdSet::new(),
@@ -691,26 +612,24 @@ impl Element {
     }
 
     fn set_image_asset(&mut self, asset: Arc<crate::media::Asset>) -> Result<(), String> {
-        let [width, height] = math::media::element_size(
+        let [w, h] = math::media::element_size(
             [asset.width, asset.height],
             self.layout.width,
             self.layout.height,
         )?;
         let Geometry::Media {
-            asset: current,
-            width: current_width,
-            height: current_height,
+            asset: cur,
+            width,
+            height,
             ..
         } = Arc::make_mut(&mut self.geometry)
         else {
             return Err(format!("{} is not an Image", self.id));
         };
-        if matches!(current.source(), crate::media::Source::Icon(_)) {
+        if matches!(cur.source(), crate::media::Source::Icon(_)) {
             return Err("Icon artwork is set by its name when constructed".into());
         }
-        *current = asset;
-        *current_width = width;
-        *current_height = height;
+        (*cur, *width, *height) = (asset, w, h);
         Ok(())
     }
 
@@ -724,7 +643,7 @@ impl Element {
     pub fn set_corner_radius(&mut self, value: CornerRadius) {
         if matches!(self.geometry.as_ref(), Geometry::Box { .. }) {
             let Geometry::Box { radius, .. } = Arc::make_mut(&mut self.geometry) else {
-                unreachable!("checked Box geometry")
+                unreachable!()
             };
             *radius = value;
         } else {
@@ -734,12 +653,11 @@ impl Element {
 
     pub fn resolved_corner_radius(&self) -> Result<Fraction, String> {
         let radius = self.corner_radius();
-        if let CornerRadius::Fixed(value) = radius {
-            return Ok(*value);
+        if let CornerRadius::Fixed(v) = radius {
+            return Ok(*v);
         }
-        let dimension = |value: Option<crate::Number>| {
-            value
-                .filter(|n| n.unit == crate::Unit::Length)
+        let dim = |v: Option<crate::Number>| {
+            v.filter(|n| n.unit == crate::Unit::Length)
                 .map(|n| n.value)
                 .ok_or("a pill radius needs resolved dimensions")
         };
@@ -750,14 +668,11 @@ impl Element {
         {
             return Err("a relative pill's radius depends on its parent and is resolved during layout; provide an explicit fixed radius when reading .radius in source".into());
         }
-        let (width, height) = match self.geometry.as_ref() {
+        let (w, h) = match self.geometry.as_ref() {
             Geometry::Media { width, height, .. } => (*width, *height),
-            _ => (
-                dimension(self.layout.width)?,
-                dimension(self.layout.height)?,
-            ),
+            _ => (dim(self.layout.width)?, dim(self.layout.height)?),
         };
-        Ok(radius.resolve(width, height))
+        Ok(radius.resolve(w, h))
     }
 
     fn update_text(
@@ -782,7 +697,7 @@ impl Element {
 
     pub fn property(&self, property: Property) -> Result<Value, String> {
         if matches!(self.geometry.as_ref(), Geometry::Code { .. })
-            && crate::code::view::input_type(property).is_some()
+            && property.code_input_type().is_some()
         {
             return crate::code::view::property(self.geometry.as_ref(), property);
         }
@@ -792,12 +707,12 @@ impl Element {
         if property.is_code() {
             return Err(format!("{} is not a Code", self.id));
         }
-        if let Some(number) = match property {
+        if let Some(n) = match property {
             Property::Width => self.layout.width,
             Property::Height => self.layout.height,
             _ => None,
         } {
-            return Ok(Value::Number(number));
+            return Ok(Value::Number(n));
         }
         Ok(match property {
             Property::Latex => Value::Element(Arc::new(math::latex::content(self)?.clone())),
@@ -812,7 +727,7 @@ impl Element {
                 .layout
                 .ripple
                 .as_ref()
-                .map_or(Value::None, |ripple| ripple.value()),
+                .map_or(Value::None, |r| r.value()),
             Property::CornerStyle => Value::String(self.layout.corner_style.name().into()),
             Property::Effects => crate::effect::list_value(
                 self.layout.effects.as_deref().map_or(&[], Vec::as_slice),
@@ -849,27 +764,28 @@ impl Element {
                         "overflow axes differ; read overflow_x or overflow_y separately".into(),
                     );
                 }
-                let mode = if property == Property::OverflowY {
-                    self.layout.overflow_y
-                } else {
-                    self.layout.overflow_x
-                };
-                Value::String(mode.name().into())
+                Value::String(
+                    (if property == Property::OverflowY {
+                        self.layout.overflow_y
+                    } else {
+                        self.layout.overflow_x
+                    })
+                    .name()
+                    .into(),
+                )
             }
             Property::Scroll => {
-                let scroll = self
+                let s = self
                     .layout
                     .scroll
                     .unwrap_or(Vec2::zero(crate::Unit::Length));
-                Value::from_vector(scroll.values.to_vec(), scroll.unit)?
+                Value::from_vector(s.values.to_vec(), s.unit)?
             }
             Property::Rotation => Value::num(self.rotation, crate::Unit::Angle),
-            Property::PathSegments => {
-                let Geometry::Path { segments, .. } = self.geometry.as_ref() else {
-                    return Err(format!("{} has no path geometry", self.id));
-                };
-                math::path::value(segments)?
-            }
+            Property::PathSegments => match self.geometry.as_ref() {
+                Geometry::Path { segments, .. } => math::path::value(segments)?,
+                _ => return Err(format!("{} has no path geometry", self.id)),
+            },
             Property::Scale => Value::scalar(self.scale),
             Property::StretchX => Value::scalar(self.horizontal.scale),
             Property::Opacity => Value::scalar(self.opacity),
@@ -879,16 +795,14 @@ impl Element {
             Property::YAlign => crate::NativeEnum::variant_value(self.layout.y_align),
             Property::Texture => match self.geometry.as_ref() {
                 Geometry::Media { asset, .. } => match asset.source() {
-                    crate::media::Source::Texture(texture) => Value::Texture(texture.clone()),
+                    crate::media::Source::Texture(t) => Value::Texture(t.clone()),
                     crate::media::Source::Icon(_) => {
                         return Err("Icon uses bundled vector artwork".into());
                     }
-                    _ => {
-                        return Err(
-                            "this Image has an encoded source; read<Texture> to access editable pixels"
-                                .into(),
-                        );
-                    }
+                    _ => return Err(
+                        "this Image has an encoded source; read<Texture> to access editable pixels"
+                            .into(),
+                    ),
                 },
                 _ => return Err(format!("{} is not an Image", self.id)),
             },
@@ -913,24 +827,51 @@ impl Element {
                 }
             }
             Property::Radius | Property::Width | Property::Height => {
-                let value = match (property, self.geometry.as_ref()) {
+                Value::length(match (property, self.geometry.as_ref()) {
                     (Property::Radius, Geometry::Circle { radius }) => *radius,
-                    (Property::Radius, Geometry::Box { .. } | Geometry::Media { .. } | Geometry::Code { .. }) => self.resolved_corner_radius()?,
-                    (Property::Width, Geometry::Media { width, .. }) => *width,
-                    (Property::Width, Geometry::Line { width, .. } | Geometry::Polyline { width, .. } | Geometry::Path { width: Some(width), .. }) => *width,
+                    (
+                        Property::Radius,
+                        Geometry::Box { .. } | Geometry::Media { .. } | Geometry::Code { .. },
+                    ) => self.resolved_corner_radius()?,
+                    (
+                        Property::Width,
+                        Geometry::Media { width, .. }
+                        | Geometry::Line { width, .. }
+                        | Geometry::Polyline { width, .. }
+                        | Geometry::Path {
+                            width: Some(width), ..
+                        },
+                    ) => *width,
                     (Property::Height, Geometry::Media { height, .. }) => *height,
-                    (Property::Width, Geometry::Box { .. } | Geometry::Code { .. }) => self.layout.width.map(|n| n.value).ok_or_else(|| format!("{}.width is automatic; provide an explicit width before reading it", self.id))?,
-                    (Property::Height, Geometry::Box { .. } | Geometry::Code { .. }) => self.layout.height.map(|n| n.value).ok_or_else(|| format!("{}.height is automatic; provide an explicit height before reading it", self.id))?,
-                    _ => return Err(format!("{} does not have a {property:?} geometry property", self.id)),
-                };
-                Value::length(value)
+                    (
+                        Property::Width | Property::Height,
+                        Geometry::Box { .. } | Geometry::Code { .. },
+                    ) => {
+                        let axis = if property == Property::Width {
+                            "width"
+                        } else {
+                            "height"
+                        };
+                        return Err(format!(
+                            "{}.{axis} is automatic; provide an explicit {axis} before reading it",
+                            self.id
+                        ));
+                    }
+                    _ => {
+                        return Err(format!(
+                            "{} does not have a {property:?} geometry property",
+                            self.id
+                        ));
+                    }
+                })
             }
             _ => unreachable!("plot/code properties handled above"),
         })
     }
+
     pub fn set(&mut self, property: Property, value: Value) -> Result<(), String> {
         if matches!(self.geometry.as_ref(), Geometry::Code { .. })
-            && crate::code::view::input_type(property).is_some()
+            && property.code_input_type().is_some()
         {
             return crate::code::view::set(Arc::make_mut(&mut self.geometry), property, value);
         }
@@ -950,10 +891,10 @@ impl Element {
                     Property::Ripple => {
                         self.layout.ripple = (value != Value::None)
                             .then(|| crate::ripple::Ripple::from_value(&value).map(Arc::new))
-                            .transpose()?;
+                            .transpose()?
                     }
                     Property::Material => {
-                        self.layout.material = Some(Arc::new(crate::Material::from_value(&value)?));
+                        self.layout.material = Some(Arc::new(crate::Material::from_value(&value)?))
                     }
                     _ => self.layout.corner_style = crate::CornerStyle::parse(value.string()?)?,
                 }
@@ -983,30 +924,30 @@ impl Element {
                 if *ty != Align::ty() || !fields.is_empty() {
                     return Err("alignment requires an Align enum value".into());
                 }
-                let alignment = Align::from_name(&tag)?;
+                let align = Align::from_name(&tag)?;
                 if property == Property::XAlign {
-                    self.layout.x_align = alignment;
+                    self.layout.x_align = align;
                 } else {
-                    self.layout.y_align = alignment;
+                    self.layout.y_align = align;
                 }
             }
             Property::WhiteSpace => {
                 self.layout.text.white_space =
-                    Some(crate::text::WhiteSpace::parse(value.string()?)?);
+                    Some(crate::text::WhiteSpace::parse(value.string()?)?)
             }
             Property::OverflowWrap => {
                 self.layout.text.overflow_wrap =
-                    Some(crate::text::OverflowWrap::parse(value.string()?)?);
+                    Some(crate::text::OverflowWrap::parse(value.string()?)?)
             }
             Property::Texture => {
                 let asset = match value {
-                    Value::Shader(kernel) => crate::media::Asset::from_kernel(kernel),
-                    Value::Texture(texture) => {
-                        if matches!(self.geometry.as_ref(), Geometry::Media { asset, .. } if matches!(asset.source(), crate::media::Source::Texture(current) if Arc::ptr_eq(current, &texture)))
+                    Value::Shader(k) => crate::media::Asset::from_kernel(k),
+                    Value::Texture(t) => {
+                        if matches!(self.geometry.as_ref(), Geometry::Media { asset, .. } if matches!(asset.source(), crate::media::Source::Texture(cur) if Arc::ptr_eq(cur, &t)))
                         {
                             return Ok(());
                         }
-                        crate::media::Asset::from_texture(texture)
+                        crate::media::Asset::from_texture(t)
                     }
                     _ => {
                         return Err(
@@ -1091,16 +1032,16 @@ impl Element {
                         .scroll
                         .filter(|_| x.clips() || y.clips())
                         .map(|mut offset| {
-                            for (axis, mode) in [x, y].into_iter().enumerate() {
-                                if !mode.clips() {
+                            for (axis, m) in [x, y].into_iter().enumerate() {
+                                if !m.clips() {
                                     offset.values[axis] = 0.;
                                 }
                             }
                             offset
                         });
                 self.layout.configure_overflow(x, y, scroll)?;
-                for (axis, mode) in [x, y].into_iter().enumerate() {
-                    if !mode.clips() {
+                for (axis, m) in [x, y].into_iter().enumerate() {
+                    if !m.clips() {
                         self.layout.scroll_range[axis] = 0.;
                     }
                 }
@@ -1135,7 +1076,7 @@ impl Element {
                     None,
                     None,
                     "rotation requires a finite Angle",
-                )?;
+                )?
             }
             Property::Scale => {
                 self.scale = checked_number(
@@ -1144,7 +1085,7 @@ impl Element {
                     Some(0.into()),
                     None,
                     "scale requires a finite nonnegative Number",
-                )?;
+                )?
             }
             Property::StretchX => {
                 self.horizontal.scale = checked_number(
@@ -1153,7 +1094,7 @@ impl Element {
                     Some(0.into()),
                     None,
                     "horizontal scale must be a finite nonnegative Number",
-                )?;
+                )?
             }
             Property::Opacity => {
                 self.opacity = checked_number(
@@ -1162,7 +1103,7 @@ impl Element {
                     Some(0.into()),
                     Some(1.into()),
                     "opacity requires a finite Number in [0,1]",
-                )?;
+                )?
             }
             Property::Reveal => {
                 self.reveal.progress = checked_number(
@@ -1171,7 +1112,7 @@ impl Element {
                     Some(0.into()),
                     Some(1.into()),
                     "reveal progress must be a finite Number in [0,1]",
-                )?;
+                )?
             }
             Property::Fill => self.fill = crate::Paint::from_value(&value)?,
             Property::Radius
@@ -1200,9 +1141,9 @@ impl Element {
                     || number.value < Fraction::zero()
                     || positive && number.value.is_zero()
                 {
-                    let requirement = if positive { "positive" } else { "nonnegative" };
                     return Err(format!(
-                        "{property:?} requires a finite {requirement} Length"
+                        "{property:?} requires a finite {} Length",
+                        if positive { "positive" } else { "nonnegative" }
                     ));
                 }
                 if property == Property::Radius && !radial {
@@ -1212,10 +1153,10 @@ impl Element {
                     ));
                 }
                 if relative {
-                    match property {
-                        Property::Width => self.layout.width = Some(number),
-                        Property::Height => self.layout.height = Some(number),
-                        _ => unreachable!("layout dimension"),
+                    if property == Property::Width {
+                        self.layout.width = Some(number);
+                    } else {
+                        self.layout.height = Some(number);
                     }
                     if !matches!(self.geometry.as_ref(), Geometry::Media { .. }) {
                         return Ok(());
@@ -1232,25 +1173,22 @@ impl Element {
                             ..
                         },
                     ) => {
-                        let (primary, secondary, other_set, ratio) = if property == Property::Width
-                        {
-                            (
-                                width,
-                                height,
-                                self.layout.height.is_some(),
-                                Fraction::new(u64::from(asset.height), u64::from(asset.width)),
-                            )
+                        let axis = usize::from(property == Property::Height);
+                        let other_set = if axis == 0 {
+                            self.layout.height.is_some()
                         } else {
-                            (
-                                height,
-                                width,
-                                self.layout.width.is_some(),
-                                Fraction::new(u64::from(asset.width), u64::from(asset.height)),
-                            )
+                            self.layout.width.is_some()
                         };
-                        *primary = number.value;
                         if !other_set {
-                            *secondary = math::arithmetic("*", *primary, ratio)?;
+                            [*width, *height] = math::media::aspect_size(
+                                [asset.width, asset.height],
+                                axis,
+                                number.value,
+                            )?;
+                        } else if axis == 0 {
+                            *width = number.value;
+                        } else {
+                            *height = number.value;
                         }
                     }
                     (
@@ -1265,22 +1203,29 @@ impl Element {
         }
         Ok(())
     }
+
     pub fn find(&self, id: &str) -> Option<&Element> {
         if self.id == id {
             return Some(self);
         }
-        if let Some(children) = self.geometry.children() {
-            children.iter().find_map(|v| v.find(id))
-        } else {
-            None
-        }
+        self.geometry.children()?.iter().find_map(|v| v.find(id))
     }
+
     pub fn ids(&self, ids: &mut Vec<String>) {
         self.visit_ids(&mut |id| ids.push(id.to_owned()));
     }
 }
 
 impl Animation {
+    pub(crate) fn check_flow_positions(&self, flow: &OrdSet<String>) -> Result<(), String> {
+        for id in flow {
+            if self.reactive.binding(id, Property::Position).is_some() {
+                return Err(flow_position_error(id, &self.reactive));
+            }
+        }
+        Ok(())
+    }
+
     pub fn logical_size(&self) -> (Fraction, Fraction) {
         Viewport {
             width: self.width,
@@ -1290,6 +1235,7 @@ impl Animation {
         }
         .logical_size()
     }
+
     pub fn sample(&self, time: Fraction) -> Result<Vec<Element>, String> {
         self.sample_with(time, |_, _| Ok(()))
     }
@@ -1298,10 +1244,10 @@ impl Animation {
         let Some(node) = self.reactive.background else {
             return Ok(self.background.clone());
         };
-        let Value::Color(color) = self.reactive.sampler(time)?.value(node)? else {
-            return Err("retained background must sample a Color".into());
-        };
-        Ok(color)
+        match self.reactive.sampler(time)?.value(node)? {
+            Value::Color(c) => Ok(c),
+            _ => Err("retained background must sample a Color".into()),
+        }
     }
 
     /// Sample the canonical state once, resolving native descriptors in the same traversal.
@@ -1310,9 +1256,7 @@ impl Animation {
         time: Fraction,
         mut native: impl FnMut(&mut Element, Fraction) -> Result<(), String>,
     ) -> Result<Vec<Element>, String> {
-        if !math::finite(&time) || time < Fraction::zero() {
-            return Err("sample time must be finite and nonnegative".into());
-        }
+        timeline_diff::check_sample_time(time, "sample time")?;
         let mut sampler = self.reactive.sampler(time)?;
         let mut elements = Vec::new();
         for layer in &self.layers {
@@ -1324,9 +1268,11 @@ impl Animation {
         }
         Ok(elements)
     }
+
     pub fn sample_element(&self, element: &Element, time: Fraction) -> Result<Element, String> {
         self.sample_element_with(element, time, |_, _| Ok(()))
     }
+
     pub fn sample_element_with(
         &self,
         element: &Element,
@@ -1338,9 +1284,11 @@ impl Animation {
         self.sample_in_place(&mut out, time, &mut sampler, &mut native)?;
         Ok(out)
     }
+
     fn property_tracks(&self, id: &str, property: Property) -> Option<&Vector<Track>> {
         self.tracks.get(id)?.get(&property)
     }
+
     pub fn sample_property(
         &self,
         element: &Element,
@@ -1362,12 +1310,13 @@ impl Animation {
         if matches!(property, Property::Text | Property::Font)
             && matches!(element.geometry.as_ref(), Geometry::Text { .. })
             && let Some(state) = self.code_views.get(&element.id)
-            && let Some(presentation) = state.presentation(time)?
+            && let Some(pres) = state.presentation(time)?
         {
-            let snapshot = presentation.current();
-            return Ok(match property {
-                Property::Text => Value::String(snapshot.document.text.clone()),
-                _ => Value::Font(snapshot.options.font.clone()),
+            let snap = pres.current();
+            return Ok(if property == Property::Text {
+                Value::String(snap.document.text.clone())
+            } else {
+                Value::Font(snap.options.font.clone())
             });
         }
         self.property_tracks(&element.id, property)
@@ -1379,6 +1328,7 @@ impl Animation {
                 |track| track.sample_visual(property, time),
             )
     }
+
     pub(crate) fn sample_in_place(
         &self,
         out: &mut Element,
@@ -1390,13 +1340,10 @@ impl Animation {
             && let Some(value) = state.presentation(time)?
         {
             if matches!(out.geometry.as_ref(), Geometry::Text { .. }) {
-                let snapshot = value.current();
-                out.set(
-                    Property::Text,
-                    Value::String(snapshot.document.text.clone()),
-                )?;
+                let snap = value.current();
+                out.set(Property::Text, Value::String(snap.document.text.clone()))?;
                 if self.reactive.binding(&out.id, Property::Font).is_none() {
-                    out.set(Property::Font, Value::Font(snapshot.options.font.clone()))?;
+                    out.set(Property::Font, Value::Font(snap.options.font.clone()))?;
                 }
                 if value.raw_progress > 0.into()
                     && value.raw_progress < 1.into()
@@ -1421,17 +1368,17 @@ impl Animation {
         use math::projection::Plot;
         if let Some(properties) = self.reactive.properties(&out.id) {
             let mut pending_plot = None;
-            for (property, node) in properties {
-                if *property == Property::Position && self.flow_controlled.contains(&out.id) {
+            for (&property, &node) in properties {
+                if property == Property::Position && self.flow_controlled.contains(&out.id) {
                     return Err(flow_position_error(&out.id, &self.reactive));
                 }
-                if self.property_tracks(&out.id, *property).is_some() {
+                if self.property_tracks(&out.id, property).is_some() {
                     return Err(format!(
                         "retained property {}.{property:?} also has a motion writer",
                         out.id
                     ));
                 }
-                if Plot::property_type(*property).is_some() {
+                if Plot::property_type(property).is_some() {
                     let plot = out
                         .layout
                         .plot
@@ -1439,34 +1386,28 @@ impl Animation {
                         .ok_or("plot property requires projected geometry")?;
                     pending_plot
                         .get_or_insert_with(|| plot.clone())
-                        .apply(*property, sampler.value(*node)?)?;
-                } else if *property == Property::Texture
-                    && let Some(image) = sampler.shader_image(*node)?
+                        .apply(property, sampler.value(node)?)?;
+                } else if property == Property::Texture
+                    && let Some(image) = sampler.shader_image(node)?
                 {
                     out.set_image_asset(image)?;
                 } else {
-                    out.set(*property, sampler.value(*node)?)?;
+                    out.set(property, sampler.value(node)?)?;
                 }
             }
             if let Some(plot) = pending_plot {
                 Plot::update(out, plot)?;
             }
         }
-        if let Some(plot) = out
-            .layout
-            .plot
-            .as_ref()
-            .filter(|plot| plot.needs_depth(out))
-        {
+        if let Some(plot) = out.layout.plot.as_ref().filter(|p| p.needs_depth(out)) {
             Plot::update(out, plot.as_ref().clone())?;
         }
         if let Some(properties) = self.tracks.get(&out.id) {
-            for (property, tracks) in properties {
+            for (&property, tracks) in properties {
                 if let Some(track) = Track::at(tracks, time)? {
-                    out.set(*property, track.sample_visual(*property, time)?)?;
-                    if let Some(horizontal) = track.horizontal {
-                        out.horizontal.origin = horizontal.origin;
-                        out.horizontal.offset = horizontal.offset;
+                    out.set(property, track.sample_visual(property, time)?)?;
+                    if let Some(h) = track.horizontal {
+                        (out.horizontal.origin, out.horizontal.offset) = (h.origin, h.offset);
                     }
                     if let Some(kind) = track.reveal {
                         out.reveal.kind = kind;
@@ -1484,10 +1425,7 @@ impl Animation {
             *current = children;
         }
         native(out, time)?;
-        if out
-            .geometry
-            .children()
-            .is_some_and(|children| !children.is_empty())
+        if out.geometry.children().is_some_and(|c| !c.is_empty())
             && let Some(children) = Arc::make_mut(&mut out.geometry).children_mut()
         {
             for child in children {
@@ -1496,31 +1434,27 @@ impl Animation {
         }
         Ok(())
     }
+
     pub fn find(&self, id: &str) -> Option<&Element> {
-        let Some(path) = self.element_index.get(id) else {
+        let path = self.element_index.get(id).filter(|p| !p.is_empty());
+        let Some(path) = path else {
             return self.list_views.find(id);
         };
-        if path.is_empty() {
-            return self.list_views.find(id);
+        let mut el = &self.layers.get(*path.front()?)?.element;
+        for &index in path.iter().skip(1) {
+            el = el.geometry.children()?.get(index)?;
         }
-        let mut element = &self.layers.get(*path.front()?)?.element;
-        for index in path.iter().skip(1) {
-            let children = element.geometry.children()?;
-            element = children.get(*index)?;
-        }
-        Some(element)
+        Some(el)
     }
+
     pub fn element_count(&self) -> usize {
         self.element_index.len()
     }
+
     pub fn add(&mut self, element: Element, birth: Fraction) -> Result<(), String> {
         let mut flow = OrdSet::new();
         collect_flow_positions(&element, &self.reactive, &mut flow);
-        for id in &flow {
-            if self.reactive.binding(id, Property::Position).is_some() {
-                return Err(flow_position_error(id, &self.reactive));
-            }
-        }
+        self.check_flow_positions(&flow)?;
         let mut unique = std::collections::BTreeSet::new();
         let mut duplicate = None;
         element.visit_ids(&mut |id| {
@@ -1532,10 +1466,7 @@ impl Animation {
                     || self.list_views.views_in(&element, cell)
             });
             if !unique.insert(id)
-                || self
-                    .element_index
-                    .get(id)
-                    .is_some_and(|path| !path.is_empty())
+                || self.element_index.get(id).is_some_and(|p| !p.is_empty())
                 || self.list_views.find(id).is_some() && !owned_here
             {
                 duplicate = Some(id.to_owned());
@@ -1544,13 +1475,9 @@ impl Animation {
         if let Some(id) = duplicate {
             return Err(format!("duplicate element identity '{id}'"));
         }
-        fn index(
-            element: &Element,
-            path: &mut Vec<usize>,
-            map: &mut OrdMap<String, Vector<usize>>,
-        ) {
-            map.insert(element.id.clone(), path.iter().copied().collect());
-            if let Some(children) = element.geometry.children() {
+        fn index(el: &Element, path: &mut Vec<usize>, map: &mut OrdMap<String, Vector<usize>>) {
+            map.insert(el.id.clone(), path.iter().copied().collect());
+            if let Some(children) = el.geometry.children() {
                 for (i, child) in children.iter().enumerate() {
                     path.push(i);
                     index(child, path, map);
@@ -1571,6 +1498,7 @@ impl Animation {
         });
         Ok(())
     }
+
     pub fn schedule(
         &mut self,
         motions: &[Motion],
@@ -1580,6 +1508,7 @@ impl Animation {
     ) -> Result<(), String> {
         self.schedule_in_window(motions, start, duration, easing, Default::default())
     }
+
     /// All writer validation is shared; a matching cycle permits its own successive actions.
     pub fn schedule_in_window(
         &mut self,
@@ -1592,20 +1521,19 @@ impl Animation {
         if !math::finite(&duration) || duration < Fraction::zero() {
             return Err("animation duration must be nonnegative".into());
         }
-        crate::math::temporal::writer_end(natural_start, duration)?;
+        math::temporal::writer_end(natural_start, duration)?;
         let Some(interval) = window.interval(natural_start, duration)? else {
             return Ok(());
         };
-        let start = interval.start;
-        let end = interval.end;
-        let cycle = interval.cycle;
+        let (start, end, cycle) = (interval.start, interval.end, interval.cycle);
         // Validate a small write set before committing; do not clone the whole scene.
-        let mut additions: Vec<Element> = vec![];
-        let mut writes = vec![];
-        let mut targets = std::collections::BTreeSet::new();
-        let mut new_ids = std::collections::BTreeSet::new();
+        let (mut additions, mut writes) = (Vec::<Element>::new(), Vec::new());
+        let (mut targets, mut new_ids, mut descendants) = (
+            std::collections::BTreeSet::new(),
+            std::collections::BTreeSet::new(),
+            std::collections::BTreeSet::new(),
+        );
         let mut pending_flow = OrdSet::new();
-        let mut descendants = std::collections::BTreeSet::new();
         for motion in motions {
             collect_flow_positions(&motion.element, &self.reactive, &mut pending_flow);
             if let Some(children) = motion.element.geometry.children() {
@@ -1621,9 +1549,7 @@ impl Animation {
         for motion in motions {
             if descendants.contains(motion.element.id.as_str())
                 || self.find(&motion.element.id).is_some()
-                || additions
-                    .iter()
-                    .any(|element| element.id == motion.element.id)
+                || additions.iter().any(|e| e.id == motion.element.id)
             {
                 continue;
             }
@@ -1638,11 +1564,7 @@ impl Animation {
             }
             additions.push(motion.element.clone());
         }
-        for id in &pending_flow {
-            if self.reactive.binding(id, Property::Position).is_some() {
-                return Err(flow_position_error(id, &self.reactive));
-            }
-        }
+        self.check_flow_positions(&pending_flow)?;
         for motion in motions {
             if self
                 .reactive
@@ -1668,30 +1590,27 @@ impl Animation {
                     motion.element.id
                 ));
             }
-            let existing = self
+            match self
                 .find(&motion.element.id)
-                .or_else(|| additions.iter().find_map(|v| v.find(&motion.element.id)));
-            if let Some(existing) = existing {
-                if existing != &motion.element {
+                .or_else(|| additions.iter().find_map(|v| v.find(&motion.element.id)))
+            {
+                Some(existing) if existing != &motion.element => {
                     return Err(format!(
                         "element id '{}' is used by different element definitions",
                         motion.element.id
                     ));
                 }
-            } else {
-                return Err(format!(
-                    "duplicate or cyclic element identity '{}' in pending visual roots",
-                    motion.element.id
-                ));
+                None => {
+                    return Err(format!(
+                        "duplicate or cyclic element identity '{}' in pending visual roots",
+                        motion.element.id
+                    ));
+                }
+                Some(_) => {}
             }
             if self
                 .property_tracks(&motion.element.id, motion.property)
-                .and_then(Vector::back)
-                .is_some_and(|track| {
-                    track.cycle.is_some_and(|previous| {
-                        Some(previous) != cycle && previous.until().is_none_or(|end| end > start)
-                    })
-                })
+                .is_some_and(|tracks| timeline_diff::has_cycle_conflict(tracks, start, cycle))
             {
                 return Err(format!(
                     "{}.{:?} has a repeating animation that owns this property until its cropped end; end or crop the repeat first, or use a separate element",
@@ -1712,12 +1631,12 @@ impl Animation {
                 };
                 let pending = motions
                     .iter()
-                    .any(|other| other.property == Property::Reveal && related(&other.element));
+                    .any(|o| o.property == Property::Reveal && related(&o.element));
                 let existing = writer_overlap(
                     self.tracks
                         .iter()
                         .filter(|(id, _)| self.find(id).is_some_and(related))
-                        .filter_map(|(_, properties)| properties.get(&Property::Reveal))
+                        .filter_map(|(_, p)| p.get(&Property::Reveal))
                         .flatten(),
                     interval,
                 )?;
@@ -1727,9 +1646,9 @@ impl Animation {
                         motion.element.id
                     ));
                 }
-                for value in std::iter::once(&motion.to).chain(motion.from.iter()) {
+                for v in std::iter::once(&motion.to).chain(motion.from.iter()) {
                     checked_number(
-                        value,
+                        v,
                         crate::Unit::Number,
                         Some(0.into()),
                         Some(1.into()),
@@ -1738,86 +1657,47 @@ impl Animation {
                 }
             }
             if motion.property == Property::StretchX {
-                for value in std::iter::once(&motion.to).chain(motion.from.iter()) {
+                for v in std::iter::once(&motion.to).chain(motion.from.iter()) {
                     checked_number(
-                        value,
+                        v,
                         crate::Unit::Number,
                         Some(0.into()),
                         None,
                         "horizontal scale endpoints must be finite nonnegative Numbers",
                     )?;
                 }
-                if let Some(horizontal) = motion.horizontal
-                    && (!matches!(
-                        horizontal.origin.unit,
-                        crate::Unit::Length | crate::Unit::Percent
-                    ) || !math::finite(&horizontal.origin.value)
-                        || !math::finite(&horizontal.offset))
+                if let Some(h) = motion.horizontal
+                    && (!matches!(h.origin.unit, crate::Unit::Length | crate::Unit::Percent)
+                        || !math::finite(&h.origin.value)
+                        || !math::finite(&h.offset))
                 {
                     return Err("horizontal stretch origin requires a finite pt or % value and finite pt offset".into());
                 }
             }
             let element = self.find(&motion.element.id).unwrap_or(&motion.element);
             let current = self.sample_property(element, motion.property, natural_start)?;
-            if motion.property == Property::Rotation && !motion.to.number()?.value.is_zero() {
-                let scale_tracks = self.property_tracks(&motion.element.id, Property::Scale);
-                if scale_tracks.is_some_and(|tracks| {
-                    tracks.iter().any(|track| {
-                        track
-                            .cycle
-                            .is_some_and(|clock| clock.until().is_none_or(|end| end > start))
-                            && (is_zero_value(&track.from) || is_zero_value(&track.to))
-                    })
-                }) {
-                    return Err("rotation must remain zero until the repeating centered growth ends; crop the repeat first or use scale_to without a zero endpoint".into());
-                }
-                if writer_overlap(
-                    scale_tracks
-                        .into_iter()
-                        .flatten()
-                        .filter(|track| is_zero_value(&track.from) || is_zero_value(&track.to)),
-                    interval,
-                )? {
-                    return Err("GrowFromCenter/ShrinkToCenter require zero rotation throughout the motion; sequence rotation outside the centered growth interval".into());
-                }
-            }
-            if centered_growth
-                && (!self
-                    .sample_property(element, Property::Rotation, start)?
-                    .number()?
-                    .value
-                    .is_zero()
-                    || motions.iter().any(|other| {
-                        other.element.id == motion.element.id
-                            && other.property == Property::Rotation
-                    })
-                    || writer_overlap(
-                        self.property_tracks(&motion.element.id, Property::Rotation)
-                            .into_iter()
-                            .flatten(),
-                        interval,
-                    )?)
-            {
-                return Err("GrowFromCenter/ShrinkToCenter require zero rotation throughout the motion; use ScaleTo for rotated geometry, or reset rotation in an earlier animation call".into());
-            }
+            self.validate_centered_growth_rotation(
+                motion,
+                element,
+                motions,
+                centered_growth,
+                interval,
+            )?;
             let (mut from, mut to, curve) = match &motion.to {
-                Value::Curve(curve) if motion.property == Property::Position => (
-                    curve.at(0.into())?,
-                    curve.at(1.into())?,
-                    Some(curve.clone()),
-                ),
+                Value::Curve(c) if motion.property == Property::Position => {
+                    (c.at(0.into())?, c.at(1.into())?, Some(c.clone()))
+                }
                 to => (motion.from.clone().unwrap_or(current), to.clone(), None),
             };
-            if motion.property == Property::Position || motion.property == Property::Scroll {
-                let mut a = from.vec2()?;
-                let mut b = to.vec2()?;
+            if matches!(motion.property, Property::Position | Property::Scroll) {
+                let (mut a, mut b) = (from.vec2()?, to.vec2()?);
                 if !matches!(b.unit, crate::Unit::Length | crate::Unit::Percent) {
                     return Err("position motion requires a List of two pt or % components".into());
                 }
                 if a.unit != b.unit {
-                    if a.values.iter().all(|value| *value == 0.) {
+                    if a.values.iter().all(|v| *v == 0.) {
                         a.unit = b.unit;
-                    } else if b.values.iter().all(|value| *value == 0.) {
+                    } else if b.values.iter().all(|v| *v == 0.) {
                         b.unit = a.unit;
                     } else {
                         return Err(
@@ -1830,15 +1710,15 @@ impl Animation {
             }
             let tracks = self.property_tracks(&motion.element.id, motion.property);
             if tracks
-                .and_then(|values| values.back())
+                .and_then(|v| v.back())
                 .is_some_and(|last| last.start > start)
             {
                 return Err("compiled property writers must be chronological; compose them inside Animation to order them".into());
             }
             if writer_overlap(
                 tracks
-                    .and_then(|values| values.back())
-                    .filter(|last| last.end != last.start || last.start != start),
+                    .and_then(|v| v.back())
+                    .filter(|l| l.end != l.start || l.start != start),
                 interval,
             )? {
                 return Err(format!(
@@ -1888,6 +1768,57 @@ impl Animation {
         self.duration = self.duration.max(end);
         Ok(())
     }
+
+    fn validate_centered_growth_rotation(
+        &self,
+        motion: &Motion,
+        element: &Element,
+        motions: &[Motion],
+        centered_growth: bool,
+        interval: math::temporal::Interval,
+    ) -> Result<(), String> {
+        if motion.property == Property::Rotation && !motion.to.number()?.value.is_zero() {
+            let scale_tracks = self.property_tracks(&motion.element.id, Property::Scale);
+            if scale_tracks.is_some_and(|tracks| {
+                tracks.iter().any(|t| {
+                    t.cycle
+                        .is_some_and(|c| c.until().is_none_or(|e| e > interval.start))
+                        && (is_zero_value(&t.from) || is_zero_value(&t.to))
+                })
+            }) {
+                return Err("rotation must remain zero until the repeating centered growth ends; crop the repeat first or use scale_to without a zero endpoint".into());
+            }
+            if writer_overlap(
+                scale_tracks
+                    .into_iter()
+                    .flatten()
+                    .filter(|t| is_zero_value(&t.from) || is_zero_value(&t.to)),
+                interval,
+            )? {
+                return Err("GrowFromCenter/ShrinkToCenter require zero rotation throughout the motion; sequence rotation outside the centered growth interval".into());
+            }
+        }
+        if centered_growth
+            && (!self
+                .sample_property(element, Property::Rotation, interval.start)?
+                .number()?
+                .value
+                .is_zero()
+                || motions
+                    .iter()
+                    .any(|o| o.element.id == motion.element.id && o.property == Property::Rotation)
+                || writer_overlap(
+                    self.property_tracks(&motion.element.id, Property::Rotation)
+                        .into_iter()
+                        .flatten(),
+                    interval,
+                )?)
+        {
+            return Err("GrowFromCenter/ShrinkToCenter require zero rotation throughout the motion; use ScaleTo for rotated geometry, or reset rotation in an earlier animation call".into());
+        }
+        Ok(())
+    }
+
     pub fn frame_time(&self, index: u64) -> Result<Fraction, String> {
         use num_traits::CheckedDiv;
         Fraction::from(index)
@@ -1917,8 +1848,8 @@ pub(crate) fn collect_flow_positions(
             ids.extend(
                 children
                     .iter()
-                    .filter(|child| flow_controls_position(child, reactive))
-                    .map(|child| child.id.clone()),
+                    .filter(|c| flow_controls_position(c, reactive))
+                    .map(|c| c.id.clone()),
             );
         }
         for child in children {
@@ -1929,14 +1860,14 @@ pub(crate) fn collect_flow_positions(
 
 fn writer_overlap<'a>(
     tracks: impl IntoIterator<Item = &'a Track>,
-    interval: crate::math::temporal::Interval,
+    interval: math::temporal::Interval,
 ) -> Result<bool, String> {
-    for track in tracks {
-        if (crate::math::temporal::Interval {
-            start: track.start,
-            end: track.end,
-            cycle: track.cycle,
-            interpolation: track.interpolation,
+    for t in tracks {
+        if (math::temporal::Interval {
+            start: t.start,
+            end: t.end,
+            cycle: t.cycle,
+            interpolation: t.interpolation,
         })
         .overlaps(interval)?
         {
@@ -1953,57 +1884,44 @@ impl Track {
             return None;
         }
         let fallback = self.start.min(next.start);
-        if self.start == next.start
-            && self.end == next.end
-            && self.interpolation == next.interpolation
-            && self.cycle == next.cycle
-            && self.easing == next.easing
-            && self.bounded == next.bounded
-            && self.reveal == next.reveal
-            && self.horizontal == next.horizontal
-            && let Some((a, b)) = self.curve.as_ref().zip(next.curve.as_ref())
+        if (
+            self.start,
+            self.end,
+            self.interpolation,
+            self.cycle,
+            self.easing,
+            self.bounded,
+            self.reveal,
+            self.horizontal,
+        ) == (
+            next.start,
+            next.end,
+            next.interpolation,
+            next.cycle,
+            next.easing,
+            next.bounded,
+            next.reveal,
+            next.horizontal,
+        ) && let Some((a, b)) = self.curve.as_ref().zip(next.curve.as_ref())
         {
             let progress = a.changed_progress(b)?;
             let (start, end) = self.interpolation.unwrap_or((self.start, self.end));
             let time = math::lerp(start, end, progress)
                 .unwrap_or(fallback)
                 .max(self.start);
-            return (time <= self.end).then_some(self.cycle.map_or(time, |cycle| cycle.start()));
+            return (time <= self.end).then_some(self.cycle.map_or(time, |c| c.start()));
         }
         Some(fallback)
     }
+
     pub fn is_changing(&self) -> bool {
-        self.from != self.to
-            || self
-                .curve
-                .as_ref()
-                .is_some_and(|curve| !curve.is_constant())
+        self.from != self.to || self.curve.as_ref().is_some_and(|c| !c.is_constant())
     }
-    pub(crate) fn insert_index(tracks: &Vector<Self>, time: Fraction) -> usize {
-        tracks
-            .binary_search_by(|track| {
-                if track.start <= time {
-                    std::cmp::Ordering::Less
-                } else {
-                    std::cmp::Ordering::Greater
-                }
-            })
-            .unwrap_err()
-    }
+
     pub fn at(tracks: &Vector<Self>, time: Fraction) -> Result<Option<&Self>, String> {
-        let find = |t| {
-            Self::insert_index(tracks, t)
-                .checked_sub(1)
-                .map(|i| &tracks[i])
-        };
-        let Some(candidate) = find(time) else {
-            return Ok(None);
-        };
-        match candidate.cycle {
-            Some(cycle) => Ok(find(cycle.time(time)?)),
-            None => Ok(Some(candidate)),
-        }
+        timeline_diff::at(tracks, time)
     }
+
     pub fn progress(&self, time: Fraction) -> Result<Fraction, String> {
         ika::animation::Timing {
             start: self.start,
@@ -2013,12 +1931,14 @@ impl Track {
         }
         .progress(time)
     }
+
     pub fn sample(&self, time: Fraction) -> Result<Value, String> {
-        if matches!(&self.from, Value::Number(value) if value.unit == crate::Unit::Number) {
-            self.sample_with(time, math::signal_lerp)
+        let lerp = if matches!(&self.from, Value::Number(v) if v.unit == crate::Unit::Number) {
+            math::signal_lerp
         } else {
-            self.sample_with(time, math::lerp)
-        }
+            math::lerp
+        };
+        self.sample_with(time, lerp)
     }
 
     fn sample_visual(&self, property: Property, time: Fraction) -> Result<Value, String> {
@@ -2042,100 +1962,95 @@ impl Track {
             };
             return curve.at(p);
         }
-        if p >= Fraction::from(1) {
+        if p >= 1.into() {
             return Ok(self.to.clone());
         }
-        let one = Fraction::from(1);
         let p = self.easing.apply(p)?;
-        let bounded_progress = p.max(Fraction::zero()).min(one);
-        let scalar_progress = if self.bounded || self.easing == Easing::Overshoot {
-            bounded_progress
+        let bounded_p = p.max(0.into()).min(1.into());
+        let scalar_p = if self.bounded || self.easing == Easing::Overshoot {
+            bounded_p
         } else {
             p
         };
-        let use_visual_lerp = matches!(
+        let num_lerp = if matches!(
             self.easing,
             Easing::Overshoot | Easing::Spring | Easing::SpringBouncy | Easing::Interpolation(_)
-        );
-        let numeric_lerp = |from, to, progress| {
-            if use_visual_lerp {
-                math::visual_lerp(from, to, progress)
-            } else {
-                lerp(from, to, progress)
-            }
+        ) {
+            math::visual_lerp
+        } else {
+            lerp
         };
-        match (&self.from, &self.to) {
-            (Value::Element(from), Value::Element(to))
-                if from.layout.latex.is_some() && to.layout.latex.is_some() =>
-            {
-                math::latex::transition(from, to, bounded_progress).map(Value::Element)
-            }
-            (Value::Number(a), Value::Number(b)) if a.unit == b.unit => {
-                Ok(Value::Number(crate::Number {
-                    value: numeric_lerp(a.value, b.value, scalar_progress)?,
-                    unit: a.unit,
-                }))
-            }
-            (Value::Fraction(a), Value::Fraction(b)) => {
-                Ok(Value::Fraction(numeric_lerp(*a, *b, scalar_progress)?))
-            }
-            (Value::List(a), Value::List(b))
-                if a.len() == b.len()
-                    && math::operations::scalar_unit(&a.element_type).is_some()
-                    && math::operations::scalar_unit(&a.element_type)
-                        == math::operations::scalar_unit(&b.element_type) =>
-            {
-                let fraction = a.element_type.as_ref() == &crate::Type::Fraction
-                    && b.element_type.as_ref() == &crate::Type::Fraction;
-                let inner = if fraction {
-                    crate::Type::Fraction
-                } else {
-                    crate::Type::Numeric(
-                        math::operations::scalar_unit(&a.element_type)
-                            .expect("checked numeric List"),
-                    )
-                };
-                let mut values = a.values.clone();
-                for (index, (from, to)) in a.values.iter().zip(&b.values).enumerate() {
-                    let from = from.number()?;
-                    let to = to.number()?;
-                    let value = numeric_lerp(from.value, to.value, p)?;
-                    let changed = if fraction {
-                        Value::Fraction(value)
-                    } else {
-                        Value::Number(crate::Number {
-                            value,
-                            unit: from.unit,
-                        })
-                    };
-                    if changed != a[index] {
-                        values.set(index, changed);
-                    }
-                }
-                let inner = if inner == *a.element_type {
-                    a.element_type.clone()
-                } else {
-                    std::sync::Arc::new(inner)
-                };
-                Ok(Value::List(crate::List::from_values(inner, values)))
-            }
-            (Value::List(a), Value::List(b))
-                if a.element_type.accepts(&b.element_type)
-                    || b.element_type.accepts(&a.element_type) =>
-            {
-                // Variable-length data channels commit atomically at their endpoint.
-                // Equal-length numeric lists were interpolated by the branch above.
-                Ok(self.from.clone())
-            }
-            (Value::Color(a), Value::Color(b)) => Ok(Value::Color(math::paint::color_lerp(
-                a,
-                b,
-                bounded_progress,
-            )?)),
-            (from, to) if from.ty().accepts(&to.ty()) || to.ty().accepts(&from.ty()) => {
-                Ok(from.clone())
-            }
-            _ => Err("incompatible track endpoints".into()),
+        lerp_value(&self.from, &self.to, p, scalar_p, bounded_p, num_lerp)
+    }
+}
+
+fn lerp_value(
+    from: &Value,
+    to: &Value,
+    p: Fraction,
+    scalar_p: Fraction,
+    bounded_p: Fraction,
+    num_lerp: fn(Fraction, Fraction, Fraction) -> Result<Fraction, String>,
+) -> Result<Value, String> {
+    match (from, to) {
+        (Value::Element(a), Value::Element(b))
+            if a.layout.latex.is_some() && b.layout.latex.is_some() =>
+        {
+            math::latex::transition(a, b, bounded_p).map(Value::Element)
         }
+        (Value::Number(a), Value::Number(b)) if a.unit == b.unit => {
+            Ok(Value::num(num_lerp(a.value, b.value, scalar_p)?, a.unit))
+        }
+        (Value::Fraction(a), Value::Fraction(b)) => {
+            Ok(Value::Fraction(num_lerp(*a, *b, scalar_p)?))
+        }
+        (Value::List(a), Value::List(b))
+            if a.len() == b.len()
+                && math::operations::scalar_unit(&a.element_type).is_some()
+                && math::operations::scalar_unit(&a.element_type)
+                    == math::operations::scalar_unit(&b.element_type) =>
+        {
+            let fraction = *a.element_type == crate::Type::Fraction
+                && *b.element_type == crate::Type::Fraction;
+            let inner = if fraction {
+                crate::Type::Fraction
+            } else {
+                crate::Type::Numeric(
+                    math::operations::scalar_unit(&a.element_type).expect("checked numeric List"),
+                )
+            };
+            let mut values = a.values.clone();
+            for (i, (f, t)) in a.values.iter().zip(&b.values).enumerate() {
+                let (fn_, tn) = (f.number()?, t.number()?);
+                let v = num_lerp(fn_.value, tn.value, p)?;
+                let changed = if fraction {
+                    Value::Fraction(v)
+                } else {
+                    Value::num(v, fn_.unit)
+                };
+                if changed != a[i] {
+                    values.set(i, changed);
+                }
+            }
+            let inner = if inner == *a.element_type {
+                a.element_type.clone()
+            } else {
+                Arc::new(inner)
+            };
+            Ok(Value::List(crate::List::from_values(inner, values)))
+        }
+        // Variable-length data channels commit atomically at their endpoint;
+        // equal-length numeric lists were interpolated by the branch above.
+        (Value::List(a), Value::List(b))
+            if a.element_type.accepts(&b.element_type)
+                || b.element_type.accepts(&a.element_type) =>
+        {
+            Ok(from.clone())
+        }
+        (Value::Color(a), Value::Color(b)) => {
+            Ok(Value::Color(math::paint::color_lerp(a, b, bounded_p)?))
+        }
+        (a, b) if a.ty().accepts(&b.ty()) || b.ty().accepts(&a.ty()) => Ok(from.clone()),
+        _ => Err("incompatible track endpoints".into()),
     }
 }

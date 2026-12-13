@@ -99,9 +99,17 @@ pub use template::{Template, TemplatePart};
 pub mod sql;
 
 pub fn digest_json(value: &impl Serialize) -> Result<String, String> {
-    serde_json::to_vec(value)
-        .map(|bytes| digest(&bytes))
-        .map_err(|error| format!("serialization digest failed: {error}"))
+    use std::io::Write;
+    let mut hash = shrimply_resource_pipeline::fingerprint::Writer::default();
+    {
+        let mut writer = std::io::BufWriter::new(&mut hash);
+        serde_json::to_writer(&mut writer, value)
+            .map_err(|error| format!("serialization digest failed: {error}"))?;
+        writer
+            .flush()
+            .map_err(|error| format!("serialization digest failed: {error}"))?;
+    }
+    Ok(hash.finish())
 }
 
 pub fn earlier(a: Option<Fraction>, b: Option<Fraction>) -> Option<Fraction> {

@@ -1,6 +1,5 @@
 use std::path::Path;
 
-use serde::de::DeserializeOwned;
 use shrimply_scene_3d::{MAX_IOR, MIN_IOR, MIN_ROUGHNESS, PbrMaterial, Transform3d};
 use shrimply_visual_modifiers::{
     ModifierEffect,
@@ -10,7 +9,7 @@ use shrimply_visual_modifiers::{
 use crate::{
     ControlKind, InspectorControl, InspectorControlAction, InspectorController, InspectorRuntime,
     InspectorSection, InspectorTarget, NumberSpec,
-    present::{DEG_SYM, POS_3D, SectionBuilder, UNIT, enum_text, range},
+    present::{DEG_SYM, POS_3D, SectionBuilder, UNIT, action_button, enum_text, range},
 };
 
 pub(super) const NORMAL_MODES: &[(&str, &str)] = &[
@@ -30,15 +29,20 @@ pub(super) fn add_transform_and_material(
         minimum: 0.0,
         ..POS_3D
     };
-    b.vec3("transform/position", "Position", &transform.position, POS_3D)
-        .vec3("transform/anchor", "Anchor", &transform.anchor, POS_3D)
-        .vec3(
-            "transform/rotation_degrees",
-            "Rotation",
-            &transform.rotation_degrees,
-            DEG_SYM,
-        )
-        .vec3_locked("transform/scale", "Scale", &transform.scale, scale, true)
+    b.vec3(
+        "transform/position",
+        "Position",
+        &transform.position,
+        POS_3D,
+    )
+    .vec3("transform/anchor", "Anchor", &transform.anchor, POS_3D)
+    .vec3(
+        "transform/rotation_degrees",
+        "Rotation",
+        &transform.rotation_degrees,
+        DEG_SYM,
+    )
+    .vec3_locked("transform/scale", "Scale", &transform.scale, scale, true)
     .color("material/base_color", "Base color", &material.base_color);
     for (field, label, tl, spec) in [
         ("metallic", "Metallic", &material.metallic, UNIT),
@@ -70,23 +74,6 @@ pub(super) fn add_transform_and_material(
     );
 }
 
-pub(super) fn set_field_value<T: PartialEq>(
-    field: &mut T,
-    next: Result<T, String>,
-) -> Result<bool, String> {
-    let next = next?;
-    if *field == next {
-        return Ok(false);
-    }
-    *field = next;
-    Ok(true)
-}
-
-pub(super) fn enum_value<T: DeserializeOwned>(text: &str) -> Result<T, String> {
-    serde_json::from_value(serde_json::Value::String(text.to_string()))
-        .map_err(|error| error.to_string())
-}
-
 pub(super) fn presentation(
     value: &Object3dModifier,
     index: usize,
@@ -109,23 +96,29 @@ pub(super) fn presentation(
         InspectorControl::new(ControlKind::ReadOnly, b.path("file"), "Model")
             .value(&filename)
             .tooltip(filename),
-    );
-    let mut select = InspectorControl::new(ControlKind::Action, b.path("file/select"), "")
-        .value(if value.file.is_some() {
+    )
+    .add(action_button(
+        b.path("file/select"),
+        "",
+        if value.file.is_some() {
             "Replace model"
         } else {
             "Select model"
-        })
-        .action(InspectorControlAction::SelectObject3dModel { modifier_id });
-    select.prefix_icon = "folder-open-symbolic".to_string();
-    b.add(select);
-    let mut clear = InspectorControl::new(ControlKind::Action, b.path("file/clear"), "")
-        .value("Clear model")
+        },
+        "folder-open-symbolic",
+        InspectorControlAction::SelectObject3dModel { modifier_id },
+    ))
+    .add(
+        action_button(
+            b.path("file/clear"),
+            "",
+            "Clear model",
+            "window-close-symbolic",
+            InspectorControlAction::ClearObject3dModel { modifier_id },
+        )
         .tooltip("Clear model")
-        .sensitive(value.file.is_some())
-        .action(InspectorControlAction::ClearObject3dModel { modifier_id });
-    clear.prefix_icon = "window-close-symbolic".to_string();
-    b.add(clear);
+        .sensitive(value.file.is_some()),
+    );
     add_transform_and_material(
         &mut b,
         &value.transform,
@@ -133,6 +126,16 @@ pub(super) fn presentation(
         "edit-3d-object-normals",
     );
     b.finish(Some(modifier_id))
+}
+
+fn extract_object(effect: &mut ModifierEffect) -> Option<&mut Object3dModifier> {
+    match effect {
+        ModifierEffect::Scene3d(e) => match &mut **e {
+            Scene3dModifierEffect::Object(v) => Some(&mut **v),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 impl InspectorController {
@@ -144,12 +147,17 @@ impl InspectorController {
     ) -> Result<(), String> {
         let asset = shrimply_project_document::project::Asset::new(path);
         shrimply_scene_3d::load_model(&asset.snapshot()?)?;
-        let mut project = self.project.borrow_mut();
-        object_mut(&mut project, target, modifier_id)?.file = Some(asset);
-        shrimply_project_document::project::commit_edit(&project, "edit-3d-object-file");
-        drop(project);
-        super::refresh(&self.player_state);
-        Ok(())
+        self.edit_visual_modifier(
+            target,
+            modifier_id,
+            "edit-3d-object-file",
+            "3D object modifier is no longer available",
+            extract_object,
+            |v| {
+                v.file = Some(asset);
+                Ok(true)
+            },
+        )
     }
 
     pub fn clear_object_3d_model(
@@ -157,29 +165,16 @@ impl InspectorController {
         target: &InspectorTarget,
         modifier_id: uuid::Uuid,
     ) -> Result<(), String> {
-        let mut project = self.project.borrow_mut();
-        object_mut(&mut project, target, modifier_id)?.file = None;
-        shrimply_project_document::project::commit_edit(&project, "clear-3d-object-file");
-        drop(project);
-        super::refresh(&self.player_state);
-        Ok(())
-    }
-}
-
-fn object_mut<'a>(
-    project: &'a mut shrimply_project_document::project::Project,
-    target: &InspectorTarget,
-    modifier_id: uuid::Uuid,
-) -> Result<&'a mut Object3dModifier, String> {
-    project
-        .video_item_mut(super::video_address(target)?)
-        .and_then(|item| item.modifiers.iter_mut().find(|m| m.id == modifier_id))
-        .and_then(|modifier| match &mut modifier.effect {
-            ModifierEffect::Scene3d(effect) => match &mut **effect {
-                Scene3dModifierEffect::Object(value) => Some(&mut **value),
-                _ => None,
+        self.edit_visual_modifier(
+            target,
+            modifier_id,
+            "clear-3d-object-file",
+            "3D object modifier is no longer available",
+            extract_object,
+            |v| {
+                v.file = None;
+                Ok(true)
             },
-            _ => None,
-        })
-        .ok_or_else(|| "3D object modifier is no longer available".to_string())
+        )
+    }
 }

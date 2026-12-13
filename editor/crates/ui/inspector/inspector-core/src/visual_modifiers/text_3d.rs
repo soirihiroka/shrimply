@@ -4,7 +4,7 @@ use shrimply_visual_modifiers::{
     scene_3d::{Scene3dModifierEffect, Text3dModifier},
 };
 
-use super::object_3d::{add_transform_and_material, enum_value, set_field_value};
+use super::object_3d::add_transform_and_material;
 use crate::{
     ControlKind, InspectorControl, InspectorRuntime, InspectorSection, NumberSpec,
     present::{SectionBuilder, enum_text, int_range, range},
@@ -118,16 +118,8 @@ pub(super) fn set_field(
     text: &str,
 ) -> Option<Result<bool, String>> {
     let (index, field) = path.strip_prefix("/modifiers/")?.split_once('/')?;
-    if !matches!(
-        field,
-        "effect/effect/config/font_families"
-            | "effect/effect/config/font_style"
-            | "effect/effect/config/h_align"
-            | "effect/effect/config/v_align"
-            | "effect/effect/config/direction"
-            | "effect/effect/config/material/normal_mode"
-    ) && !field.starts_with("effect/effect/config/font_variations/")
-    {
+    let rest = field.strip_prefix("effect/effect/config/")?;
+    if rest != "font_families" && !rest.starts_with("font_variations/") {
         return None;
     }
     let Some(modifier) = index
@@ -143,26 +135,15 @@ pub(super) fn set_field(
     let Scene3dModifierEffect::Text(value) = &mut **effect else {
         return None;
     };
-    Some(match field {
-        "effect/effect/config/font_families" => {
-            crate::generated::text::set_font_families(&mut value.font_families, text)
-        }
-        "effect/effect/config/font_style" => {
-            set_field_value(&mut value.font_style, enum_value(text))
-        }
-        "effect/effect/config/h_align" => set_field_value(&mut value.h_align, enum_value(text)),
-        "effect/effect/config/v_align" => set_field_value(&mut value.v_align, enum_value(text)),
-        "effect/effect/config/direction" => set_field_value(&mut value.direction, enum_value(text)),
-        "effect/effect/config/material/normal_mode" => {
-            set_field_value(&mut value.material.normal_mode, enum_value(text))
-        }
-        field => crate::generated::text::set_font_variation(
+    Some(if rest == "font_families" {
+        crate::generated::text::set_font_families(&mut value.font_families, text)
+    } else {
+        crate::generated::text::set_font_variation(
             &value.font_families,
             &mut value.font_variations,
-            field
-                .strip_prefix("effect/effect/config/font_variations/")
-                .expect("validated font variation path must have an axis"),
+            rest.strip_prefix("font_variations/")
+                .expect("font variation axis"),
             text,
-        ),
+        )
     })
 }

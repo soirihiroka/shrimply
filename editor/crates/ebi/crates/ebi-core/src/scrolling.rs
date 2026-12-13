@@ -6,11 +6,9 @@ use ika::layout::scroll::{self, Content, Offset};
 pub fn validate(element: &Element, offset: Vec2) -> Result<(), String> {
     scroll::validate(element, offset.into())
 }
-
 pub fn viewport(element: &Element) -> Result<[f64; 4], String> {
     scroll::viewport(element)
 }
-
 pub fn range(element: &Element) -> Result<[f64; 2], String> {
     scroll::range(element)
 }
@@ -32,7 +30,6 @@ impl Content for Element {
     fn scroll_offset(&self) -> Option<Offset> {
         self.layout.scroll.map(Offset::from)
     }
-
     fn set_scroll(&mut self, range: [f64; 2], offset: [f64; 2]) {
         self.layout.scroll_range = range;
         self.layout.scroll = Some(Vec2 {
@@ -40,7 +37,6 @@ impl Content for Element {
             unit: Unit::Length,
         });
     }
-
     fn clipped_axes(&self) -> [bool; 2] {
         [
             self.layout.overflow_x.clips(),
@@ -58,18 +54,14 @@ impl Content for Element {
         else {
             return Ok(None);
         };
-        let height = if let Some(event) = presentation {
+        let height = if let Some(ev) = presentation {
             let from = code_height(
-                &event.from.document,
-                &event.from.folded,
-                event.from.options.line_height,
+                &ev.from.document,
+                &ev.from.folded,
+                ev.from.options.line_height,
             )?;
-            let to = code_height(
-                &event.to.document,
-                &event.to.folded,
-                event.to.options.line_height,
-            )?;
-            math::motion_lerp(from, to, event.progress, true)?.max(0.)
+            let to = code_height(&ev.to.document, &ev.to.folded, ev.to.options.line_height)?;
+            math::motion_lerp(from, to, ev.progress, true)?.max(0.)
         } else {
             code_height(document, &Default::default(), options.line_height)?
         };
@@ -82,12 +74,12 @@ impl Content for Element {
         local.rotation = 0.into();
         local.scale = 1.into();
         local.horizontal = Default::default();
-        let bounds = verify::bounds(&local)?;
+        let b = verify::bounds(&local)?;
         Ok([
-            bounds.min.values[0],
-            bounds.min.values[1],
-            bounds.max.values[0],
-            bounds.max.values[1],
+            b.min.values[0],
+            b.min.values[1],
+            b.max.values[0],
+            b.max.values[1],
         ])
     }
 
@@ -100,7 +92,7 @@ impl Content for Element {
 pub fn visible_row(
     document: &crate::code::Document,
     folded: &imbl::OrdSet<std::sync::Arc<str>>,
-    line: usize,
+    mut line: usize,
 ) -> Result<usize, String> {
     let count = document.text.lines().count().max(1);
     if line == 0 || line > count + 1 {
@@ -108,12 +100,11 @@ pub fn visible_row(
             "Code line {line} is outside its 1..={count} source lines"
         ));
     }
-    let mut line = line;
     let mut ranges: Vec<_> = document
         .scopes
         .iter()
-        .filter(|scope| folded.contains(&scope.id))
-        .map(|scope| Ok((scope.start_line, scope.hidden_end_line(&document.text)?)))
+        .filter(|s| folded.contains(&s.id))
+        .map(|s| Ok((s.start_line, s.hidden_end_line(&document.text)?)))
         .collect::<Result<_, String>>()?;
     ranges.sort_unstable();
     for &(first, last) in &ranges {
@@ -121,15 +112,16 @@ pub fn visible_row(
             line = first;
         }
     }
-    let mut hidden = 0;
-    let mut previous_end = 0;
+    let (mut hidden, mut prev_end) = (0, 0);
     for (first, last) in ranges {
-        let low = (first + 1).max(previous_end + 1);
-        let high = last.min(line.saturating_sub(1));
+        let (low, high) = (
+            (first + 1).max(prev_end + 1),
+            last.min(line.saturating_sub(1)),
+        );
         if high >= low {
             hidden += high - low + 1;
         }
-        previous_end = previous_end.max(last);
+        prev_end = prev_end.max(last);
     }
     Ok(line.saturating_sub(1 + hidden))
 }

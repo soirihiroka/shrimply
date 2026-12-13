@@ -87,37 +87,25 @@ impl InspectorController {
         target: &InspectorTarget,
         modifier_id: uuid::Uuid,
     ) -> Result<(), String> {
-        let mut project = self.project.borrow_mut();
-        let mask = mask_modifier_mut(&mut project, target, modifier_id)?;
-        if mask.item_id.is_none() {
-            return Ok(());
-        }
-        mask.item_id = None;
-        shrimply_project_document::project::commit_edit(&project, "edit-mask");
-        drop(project);
-        super::refresh(&self.player_state);
-        Ok(())
-    }
-}
-
-fn mask_modifier_mut<'a>(
-    project: &'a mut Project,
-    target: &InspectorTarget,
-    modifier_id: uuid::Uuid,
-) -> Result<&'a mut MaskModifier, String> {
-    project
-        .video_item_mut(super::video_address(target)?)
-        .and_then(|item| {
-            item.modifiers
-                .iter_mut()
-                .find(|modifier| modifier.id == modifier_id)
-        })
-        .and_then(|modifier| match &mut modifier.effect {
-            ModifierEffect::Raster(effect) => match &mut **effect {
-                RasterModifierEffect::Mask(value) => Some(value),
+        self.edit_visual_modifier(
+            target,
+            modifier_id,
+            "edit-mask",
+            "mask modifier is no longer available",
+            |e| match e {
+                ModifierEffect::Raster(e) => match &mut **e {
+                    RasterModifierEffect::Mask(v) => Some(v),
+                    _ => None,
+                },
                 _ => None,
             },
-            _ => None,
-        })
-        .ok_or_else(|| "mask modifier is no longer available".to_string())
+            |mask| {
+                if mask.item_id.is_none() {
+                    return Ok(false);
+                }
+                mask.item_id = None;
+                Ok(true)
+            },
+        )
+    }
 }

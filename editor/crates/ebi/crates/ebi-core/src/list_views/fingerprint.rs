@@ -15,11 +15,13 @@ struct Signatures {
     options: Memo,
     fonts: Memo,
 }
+
 #[derive(Serialize)]
 enum FontKey {
     Asset(String),
     Family(Arc<[String]>),
 }
+
 impl Signatures {
     fn memo<T>(
         cache: &Memo,
@@ -43,29 +45,21 @@ impl Signatures {
             ),
         }
     }
-    fn document(&self, document: &Arc<crate::code::Document>) -> Result<String, String> {
-        Self::memo(&self.documents, document, || {
-            crate::digest_json(&document.visual_recipe())
-        })
-    }
-    fn options(&self, options: &Arc<crate::code::view::Options>) -> Result<String, String> {
-        Self::memo(&self.options, options, || {
-            crate::digest_json(&options.visual_recipe(self.font(&options.font)))
-        })
-    }
     fn code(
         &self,
         document: &Arc<crate::code::Document>,
         options: &Arc<crate::code::view::Options>,
     ) -> Result<String, String> {
-        crate::digest_json(&(self.document(document)?, self.options(options)?))
+        let doc = Self::memo(&self.documents, document, || {
+            crate::digest_json(&document.visual_recipe())
+        })?;
+        let opt = Self::memo(&self.options, options, || {
+            crate::digest_json(&options.visual_recipe(self.font(&options.font)))
+        })?;
+        crate::digest_json(&(doc, opt))
     }
-    fn snapshot(&self, snapshot: &crate::code::view::Snapshot) -> Result<String, String> {
-        crate::digest_json(&(
-            self.code(&snapshot.document, &snapshot.options)?,
-            &snapshot.folded,
-            &snapshot.selection,
-        ))
+    fn snapshot(&self, s: &crate::code::view::Snapshot) -> Result<String, String> {
+        crate::digest_json(&(self.code(&s.document, &s.options)?, &s.folded, &s.selection))
     }
 }
 
@@ -132,11 +126,11 @@ impl<'a, const RECURSIVE: bool> Serialize for ElementKey<'a, RECURSIVE> {
         let map_children = |children: &'a Vector<Element>| -> Vec<ChildKey<'a>> {
             children
                 .iter()
-                .map(|child| {
+                .map(|c| {
                     if RECURSIVE {
-                        ChildKey::Element(ElementKey(child, self.1))
+                        ChildKey::Element(ElementKey(c, self.1))
                     } else {
-                        ChildKey::Id(child.id.as_str())
+                        ChildKey::Id(c.id.as_str())
                     }
                 })
                 .collect()
@@ -172,28 +166,28 @@ impl<'a, const RECURSIVE: bool> Serialize for ElementKey<'a, RECURSIVE> {
 }
 
 fn ids(items: &List) -> Result<Vec<&str>, String> {
-    Ok(elements(items)?
-        .map(|element| element.id.as_str())
-        .collect())
+    Ok(elements(items)?.map(|e| e.id.as_str()).collect())
 }
+
 fn descriptor(edit: &crate::ListEdit) -> (&'static str, usize, usize, Option<&str>) {
-    fn identity(value: &Value) -> Option<&str> {
-        match value {
-            Value::Element(element) => Some(element.id.as_str()),
+    fn id(v: &Value) -> Option<&str> {
+        match v {
+            Value::Element(e) => Some(e.id.as_str()),
             _ => None,
         }
     }
     match edit {
-        crate::ListEdit::Append(value) => ("append", 0, 0, identity(value)),
-        crate::ListEdit::Insert { index, value } => ("insert", *index, 0, identity(value)),
+        crate::ListEdit::Append(v) => ("append", 0, 0, id(v)),
+        crate::ListEdit::Insert { index, value } => ("insert", *index, 0, id(value)),
         crate::ListEdit::RemoveAt(index) => ("remove_at", *index, 0, None),
-        crate::ListEdit::ReplaceAt { index, value } => ("replace_at", *index, 0, identity(value)),
+        crate::ListEdit::ReplaceAt { index, value } => ("replace_at", *index, 0, id(value)),
         crate::ListEdit::Move {
             from_index,
             to_index,
         } => ("move_item", *from_index, *to_index, None),
     }
 }
+
 struct Catalog<'a> {
     lists: &'a ListViews,
     cells: &'a BTreeSet<u64>,
@@ -202,42 +196,38 @@ struct Catalog<'a> {
 impl Serialize for Catalog<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(None)?;
-        for (id, element) in &self.lists.catalog {
+        for (id, el) in &self.lists.catalog {
             if self
                 .lists
                 .owners
                 .get(id)
-                .is_some_and(|cell| self.cells.contains(cell))
+                .is_some_and(|c| self.cells.contains(c))
             {
-                map.serialize_entry(id, &ElementKey::<false>(element, self.signatures))?;
+                map.serialize_entry(id, &ElementKey::<false>(el, self.signatures))?;
             }
         }
         map.end()
     }
 }
+
 struct Transitions<'a>(&'a Vector<Transition>);
 impl Serialize for Transitions<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let mut sequence = serializer.serialize_seq(Some(self.0.len()))?;
-        for event in self.0 {
-            let (operation, items) = match &event.operation {
-                Some(operation) => (Some(descriptor(operation)), None),
+        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
+        for e in self.0 {
+            let (op, items) = match &e.operation {
+                Some(op) => (Some(descriptor(op)), None),
                 None => (
                     None,
-                    Some(ids(&event.to.items).map_err(serde::ser::Error::custom)?),
+                    Some(ids(&e.to.items).map_err(serde::ser::Error::custom)?),
                 ),
             };
-            sequence.serialize_element(&(
-                event.start,
-                event.end,
-                event.easing,
-                operation,
-                items,
-            ))?;
+            seq.serialize_element(&(e.start, e.end, e.easing, op, items))?;
         }
-        sequence.end()
+        seq.end()
     }
 }
+
 struct Channels<'a> {
     lists: &'a ListViews,
     cells: &'a BTreeSet<u64>,
@@ -246,12 +236,12 @@ impl Serialize for Channels<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut map = serializer.serialize_map(Some(self.cells.len()))?;
         for cell in self.cells {
-            let channel =
+            let ch =
                 self.lists.channels.get(cell).ok_or_else(|| {
                     serde::ser::Error::custom("live view references missing channel")
                 })?;
-            let initial = ids(&channel.initial.items).map_err(serde::ser::Error::custom)?;
-            map.serialize_entry(cell, &(initial, Transitions(&channel.transitions)))?;
+            let initial = ids(&ch.initial.items).map_err(serde::ser::Error::custom)?;
+            map.serialize_entry(cell, &(initial, Transitions(&ch.transitions)))?;
         }
         map.end()
     }
@@ -268,16 +258,16 @@ impl Serialize for CodeEvents<'_> {
             let events: Result<Vec<_>, String> = state
                 .events
                 .values()
-                .map(|event| {
+                .map(|e| {
                     Ok((
-                        event.start,
-                        event.end,
-                        event.cycle,
-                        event.interpolation,
-                        event.easing,
-                        event.animation,
-                        self.1.snapshot(&event.from)?,
-                        self.1.snapshot(&event.to)?,
+                        e.start,
+                        e.end,
+                        e.cycle,
+                        e.interpolation,
+                        e.easing,
+                        e.animation,
+                        self.1.snapshot(&e.from)?,
+                        self.1.snapshot(&e.to)?,
                     ))
                 })
                 .collect();
@@ -292,7 +282,7 @@ impl Animation {
         let signatures = Signatures::default();
         let visible = self
             .list_views
-            .reachable_views(self.layers.iter().map(|layer| &layer.element));
+            .reachable_views(self.layers.iter().map(|l| &l.element));
         let views: BTreeMap<_, _> = visible
             .iter()
             .map(|id| (*id, self.list_views.views[*id]))
@@ -325,11 +315,11 @@ impl Animation {
             background,
             layers
                 .iter()
-                .map(|layer| {
+                .map(|l| {
                     (
-                        &layer.birth,
-                        &layer.cycle,
-                        ElementKey::<true>(&layer.element, &signatures),
+                        &l.birth,
+                        &l.cycle,
+                        ElementKey::<true>(&l.element, &signatures),
                     )
                 })
                 .collect::<Vec<_>>(),
@@ -351,6 +341,6 @@ impl Animation {
             flow_controlled,
             CodeEvents(self, &signatures),
         ))
-        .map_err(|error| error.to_string())
+        .map_err(|e| e.to_string())
     }
 }

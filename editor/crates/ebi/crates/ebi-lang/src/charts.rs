@@ -4,7 +4,7 @@ mod plots;
 
 use crate::{
     native::{self, Context},
-    prelude::{Builtin, Parameter, opt, req},
+    prelude::{Builtin, Parameter, builtins, params},
 };
 use ebi_core::{
     args::Args,
@@ -14,9 +14,7 @@ use ebi_core::{
     },
     *,
 };
-pub(crate) use graph::{
-    evaluate as evaluate_graph, methods, methods_for, retained_property, sample,
-};
+pub(crate) use graph::{evaluate as evaluate_graph, methods, retained_property, sample};
 use ika::layout::graph::Axis as PlotAxis;
 use imbl::OrdMap;
 use std::{collections::BTreeSet, sync::Arc};
@@ -50,112 +48,24 @@ pub(super) fn chart_params(
 pub(crate) fn builtins(common: Vec<Parameter>) -> Vec<Builtin> {
     let (num, len) = (Type::number(), Type::length());
     let nums = Type::list(num.clone());
-    let axis_shared = || {
-        vec![
-            req("scale", scale_type()),
-            opt("ticks", nums.clone()),
-            opt("tick_count", num.clone()),
-            opt("vertical", Type::Bool),
-            opt("width", len.clone()),
-        ]
-    };
-    let mut out = vec![
-        Builtin::pure(
-            "LinearScale",
-            "Map a numeric input domain onto an output range, with optional clamping.",
-            vec![
-                req("domain", Type::vec(num.clone(), 2)),
-                req("range", Type::vec(len.clone(), 2)),
-                opt("clamp", Type::Bool),
-            ],
-            scale_type(),
-            evaluate,
-        ),
-        Builtin::pure(
-            "scale_value",
-            "Apply a numeric scale to one value.",
-            vec![req("scale", scale_type()), req("value", num.clone())],
-            len.clone(),
-            evaluate,
-        ),
-        Builtin::pure(
-            "BoxSummary",
-            "Calculate quartiles, whiskers, and outliers for a box plot.",
-            vec![req("values", nums.clone())],
-            summary_type(),
-            evaluate,
-        ),
-        Builtin::pure(
-            "Axis",
-            "Draw a quantitative axis with ticks and labels from a scale.",
-            chart_params(
-                &common,
-                axis_shared().into_iter().chain([
-                    opt("font", Type::Font),
-                    opt("show_labels", Type::Bool),
-                    opt("font_size", len.clone()),
-                    opt("labels", Type::list(Type::String)),
-                    opt("format", Type::String),
-                    opt("tick_length", len.clone()),
-                    opt("label_gap", len.clone()),
-                    opt("title", Type::String),
-                ]),
-            ),
-            Type::Element,
-            evaluate,
-        ),
-        Builtin::pure(
-            "Grid",
-            "Draw plot grid lines from a numeric scale.",
-            chart_params(
-                &common,
-                axis_shared().into_iter().chain([
-                    req("spans", Type::list(Type::vec(len.clone(), 2))),
-                    opt("highlight", nums.clone()),
-                    opt("grid_opacity", num.clone()),
-                    opt("highlight_opacity", num.clone()),
-                ]),
-            ),
-            Type::Element,
-            evaluate,
-        ),
-        Builtin::pure(
-            "Scatter",
-            "Plot observations as individual markers.",
-            chart_params(
-                &common,
-                [
-                    req(
-                        "data",
-                        Type::list(Type::record([("x", num.clone()), ("y", num.clone())])),
-                    ),
-                    req("x_scale", scale_type()),
-                    req("y_scale", scale_type()),
-                    opt("radius", len.clone()),
-                    opt("point_opacity", num.clone()),
-                    opt("keys", Type::list(Type::String)),
-                ],
-            ),
-            Type::Element,
-            evaluate,
-        ),
-        Builtin::pure(
-            "BoxPlot",
-            "Draw a box-and-whisker representation of a distribution.",
-            chart_params(
-                &common,
-                [
-                    req("scale", scale_type()),
-                    req("summary", summary_type()),
-                    opt("height", len.clone()),
-                    opt("width", len),
-                    opt("median_color", Type::Color),
-                ],
-            ),
-            Type::Element,
-            evaluate,
-        ),
-    ];
+    let axis_shared = || params!["scale": scale_type(), ?"ticks": nums.clone(), ?"tick_count": num.clone(), ?"vertical": Type::Bool, ?"width": len.clone()];
+    let mut out = Vec::new();
+    builtins! { out;
+        pure "LinearScale"("domain": Type::vec(num.clone(), 2), "range": Type::vec(len.clone(), 2), ?"clamp": Type::Bool)
+            -> scale_type(), evaluate, "Map a numeric input domain onto an output range, with optional clamping.";
+        pure "scale_value"("scale": scale_type(), "value": num.clone())
+            -> len.clone(), evaluate, "Apply a numeric scale to one value.";
+        pure "BoxSummary"("values": nums.clone())
+            -> summary_type(), evaluate, "Calculate quartiles, whiskers, and outliers for a box plot.";
+        pure "Axis"(..chart_params(&common, axis_shared()), ?"font": Type::Font, ?"show_labels": Type::Bool, ?"font_size": len.clone(), ?"labels": Type::list(Type::String), ?"format": Type::String, ?"tick_length": len.clone(), ?"label_gap": len.clone(), ?"title": Type::String)
+            -> Type::Element, evaluate, "Draw a quantitative axis with ticks and labels from a scale.";
+        pure "Grid"(..chart_params(&common, axis_shared()), "spans": Type::list(Type::vec(len.clone(), 2)), ?"highlight": nums.clone(), ?"grid_opacity": num.clone(), ?"highlight_opacity": num.clone())
+            -> Type::Element, evaluate, "Draw plot grid lines from a numeric scale.";
+        pure "Scatter"(..chart_params(&common, []), "data": Type::list(Type::record([("x", num.clone()), ("y", num.clone())])), "x_scale": scale_type(), "y_scale": scale_type(), ?"radius": len.clone(), ?"point_opacity": num.clone(), ?"keys": Type::list(Type::String))
+            -> Type::Element, evaluate, "Plot observations as individual markers.";
+        pure "BoxPlot"(..chart_params(&common, []), "scale": scale_type(), "summary": summary_type(), ?"height": len.clone(), ?"width": len, ?"median_color": Type::Color)
+            -> Type::Element, evaluate, "Draw a box-and-whisker representation of a distribution.";
+    }
     out.extend(plots::builtins(&common));
     out.extend(graph::builtins());
     out
@@ -215,17 +125,9 @@ fn vec2(x: f64, y: f64) -> Result<Value, String> {
 }
 
 fn number_label(value: f64, percent: bool) -> String {
-    let value = if percent { value * 100. } else { value };
-    let mut text = format!("{value:.6}");
-    while text.ends_with('0') {
-        text.pop();
-    }
-    if text.ends_with('.') {
-        text.pop();
-    }
-    if text == "-0" {
-        text = "0".into();
-    }
+    let raw = format!("{:.6}", if percent { value * 100. } else { value });
+    let trimmed = raw.trim_end_matches('0').trim_end_matches('.');
+    let mut text = if trimmed == "-0" { "0" } else { trimmed }.to_owned();
     if percent {
         text.push('%');
     }
@@ -249,17 +151,12 @@ impl<'a> Chart<'a> {
         args: &'a OrdMap<String, Value>,
         context: &Context<'a>,
     ) -> Result<Self, String> {
-        let id = Args::new(args)
-            .opt_str("id")?
-            .map(str::to_owned)
-            .unwrap_or_else(|| {
-                format!(
-                    "{}:{}:{}",
-                    context.module,
-                    context.span.start,
-                    context.identity.join("/")
-                )
-            });
+        let id = native::default_element_id(
+            Args::new(args),
+            context.module,
+            context.identity,
+            context.span,
+        )?;
         Ok(Self {
             module: context.module,
             identity: context.identity,
@@ -452,24 +349,14 @@ impl<'a> Chart<'a> {
     fn text(
         &mut self,
         key: &str,
-        [x, y]: [f64; 2],
+        pos: [f64; 2],
         text: Value,
         font: &Value,
         size: f64,
         ink: &Value,
     ) -> Result<(), String> {
-        self.shape(
-            "Text",
-            key,
-            [
-                ("position", vec2(x, y)?),
-                ("text", text),
-                ("font", font.clone()),
-                ("font_size", Value::approx(size, Unit::Length)?),
-                ("fill", ink.clone()),
-            ],
-            None,
-        )
+        self.text_measured(key, text, font, size, ink, |_| pos)?;
+        Ok(())
     }
 
     fn text_measured(
@@ -801,21 +688,19 @@ pub(crate) fn evaluate(
         "BoxPlot" => {
             let scale = parse_scale(a.req("scale")?)?;
             let s = Args::new(a.fields("summary")?);
-            let values = SUMMARY_FIELDS
-                .into_iter()
-                .map(|k| s.f64(k))
-                .collect::<Result<Vec<_>, _>>()?;
+            let mut values = [0.; 5];
+            for (slot, k) in values.iter_mut().zip(SUMMARY_FIELDS) {
+                *slot = s.f64(k)?;
+            }
             if values.windows(2).any(|v| v[0] > v[1]) {
                 return Err("BoxPlot summary requires low <= q1 <= middle <= q3 <= high".into());
             }
-            let mapped = values
-                .into_iter()
-                .map(|v| scale.map(v))
-                .collect::<Result<Vec<_>, _>>()?;
+            for v in &mut values {
+                *v = scale.map(*v)?;
+            }
+            let [low, q1, middle, q3, high] = values;
             let height = a.positive_f64("height", 16.)?;
             let width = a.positive_f64("width", 1.8)?;
-            let [low, q1, middle, q3, high]: [f64; 5] =
-                mapped.try_into().expect("five summary fields");
             for (key, p, q) in [
                 ("lower_whisker", [low, 0.], [q1, 0.]),
                 ("upper_whisker", [q3, 0.], [high, 0.]),

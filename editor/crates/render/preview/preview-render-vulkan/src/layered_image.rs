@@ -1,18 +1,19 @@
+use crate::effects::{composite_into, rgba_counts};
 use crate::gpu::{Buffer, Renderer, Submission};
+use crate::sources::FrameCache;
 use shrimply_project_document::project::CanvasSize;
 use shrimply_visual_core::{
     generated::GeneratedFrame,
     layered_image::{self, LayerContent, Prepared},
 };
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
-pub type SourceCache = HashMap<String, HashMap<usize, (Buffer, u64)>>;
+pub(crate) type SourceCache = FrameCache<String, HashMap<usize, (Buffer, u64)>>;
 
-pub fn composite(
+pub(crate) fn composite(
     renderer: &mut Renderer,
     plan: &Prepared,
     sources: &mut SourceCache,
-    used_sources: &mut HashSet<String>,
     submissions: &mut Vec<Submission>,
     mut render_svg: impl FnMut(
         &mut Renderer,
@@ -22,30 +23,15 @@ pub fn composite(
 ) -> Result<Buffer, String> {
     let width = plan.document.width.max(1);
     let height = plan.document.height.max(1);
-    let pixel_count = usize::try_from(u64::from(width) * u64::from(height))
-        .map_err(|_| "Layered image dimensions overflow GPU address space")?;
-    let byte_count = pixel_count
-        .checked_mul(size_of::<u32>())
-        .ok_or("Layered image byte size overflow")?;
-    let pitch = u64::from(width)
-        .checked_mul(size_of::<u32>() as u64)
-        .ok_or("Layered image row pitch overflow")?;
-    let output_count = u64::try_from(pixel_count)
-        .map_err(|_| "Layered image pixel count exceeds the shared Slang ABI")?;
+    let (pixel_count, output_count, byte_count) = rgba_counts((width, height), "Layered image")?;
+    let pitch = u64::from(width) * size_of::<u32>() as u64;
 
-    if !used_sources.contains(&plan.source_key) {
-        used_sources.insert(plan.source_key.clone());
-    }
-    let cache = if let Some(existing) = sources.get_mut(&plan.source_key) {
-        existing
-    } else {
-        sources.entry(plan.source_key.clone()).or_default()
-    };
-    let indices = plan
+    let cache = sources.get_or_try_insert(plan.source_key.clone(), || Ok(HashMap::new()))?;
+    for index in plan
         .layers
         .iter()
-        .flat_map(|layer| std::iter::once(layer.source).chain(layer.clipping_base.map(|(i, _)| i)));
-    for index in indices {
+        .flat_map(|layer| std::iter::once(layer.source).chain(layer.clipping_base.map(|(i, _)| i)))
+    {
         if let std::collections::hash_map::Entry::Vacant(entry) = cache.entry(index) {
             let layer = plan
                 .document
@@ -73,38 +59,33 @@ pub fn composite(
         }
     }
 
-    let (output, clear) = renderer
-        .composite_buffers(&[], width, height, 0)?
-        .into_parts();
-    submissions.push(clear);
+    let output = composite_into(renderer, &[], (width, height), 0, submissions)?;
     for layer in &plan.layers {
         let (source, source_pitch) = cache
             .get(&layer.source)
-            .cloned()
             .ok_or("Shared LayeredImage plan references a missing source layer")?;
         let clipping = layer
             .clipping_base
             .map(|(index, opacity)| {
                 cache
                     .get(&index)
-                    .cloned()
-                    .map(|(buffer, pitch)| (buffer, pitch, opacity))
+                    .map(|(buffer, pitch)| (buffer, *pitch, opacity))
                     .ok_or("Shared LayeredImage plan references a missing clipping base")
             })
             .transpose()?;
         let mut args = renderer.arguments("composite_layered_image_layer")?;
-        args.set_buffer("source_buf", &source)?
-            .set_opt_buffer("clipping_base_buf", clipping.as_ref().map(|(b, _, _)| b))?
-            .set_val("params.source_pitch", source_pitch as u32)?
+        args.set_buffer("source_buf", source)?
+            .set_opt_buffer("clipping_base_buf", clipping.map(|(b, _, _)| b))?
+            .set_val("params.source_pitch", *source_pitch as u32)?
             .set_val(
                 "params.clipping_base_pitch",
-                clipping.as_ref().map_or(0u32, |(_, p, _)| *p as u32),
+                clipping.map_or(0u32, |(_, p, _)| p as u32),
             )?
             .set_val("params.width", width)?
             .set_val("params.opacity", layer.opacity)?
             .set_val(
                 "params.clipping_base_opacity",
-                clipping.as_ref().map_or(1.0f32, |(_, _, o)| *o),
+                clipping.map_or(1.0f32, |(_, _, o)| o),
             )?
             .set_val("params.noise_seed", layer.noise_seed)?
             .set_val("params.mode", layer.mode as u32)?

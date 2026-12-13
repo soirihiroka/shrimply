@@ -32,88 +32,82 @@ pub fn archive(bytes: &[u8], ty: &Type, limits: Limits) -> Result<Value, String>
 }
 
 pub fn decode(bytes: &[u8], ty: &Type, limits: Limits) -> Result<Value, String> {
-    let (element, array) = if let Type::Array(inner) = ty {
-        (inner.as_ref(), true)
-    } else {
-        (ty, false)
+    let (element, array) = match ty {
+        Type::Array(inner) => (inner.as_ref(), true),
+        other => (other, false),
     };
     let parsed = parse(bytes, limits)?;
-    if matches!(element, Type::List(_, _) | Type::Fraction) {
-        let mut shape = parsed.shape.clone();
-        let mut scalar = element;
-        let mut lengths = vec![];
-        while let Type::List(inner, length) = scalar {
-            lengths.push(*length);
-            scalar = inner;
-        }
-        if ebi_core::math::operations::scalar_unit(scalar) != Some(Unit::Number) {
-            return Err(
-                "NPY numeric Lists require dimensionless Number or Fraction elements".into(),
-            );
-        }
-        let split = shape
-            .len()
-            .checked_sub(lengths.len())
-            .ok_or("NPY shape has fewer dimensions than the nested List schema")?;
-        let dimensions = shape.split_off(split);
-        for (length, actual) in lengths.iter().zip(&dimensions) {
-            if !length.allows(*actual) {
-                return Err(format!(
-                    "NPY dimension {actual} does not match nested List schema {element}"
-                ));
-            }
-        }
-        if !array && !shape.is_empty() {
+    let nested = matches!(element, Type::List(_, _) | Type::Fraction);
+    if !array && !nested {
+        return Err("NPY requires Array<Number>, Array<Bool>, or nested numeric Lists".into());
+    }
+    let mut shape = parsed.shape.clone();
+    let mut scalar = element;
+    let mut lengths = vec![];
+    while let Type::List(inner, length) = scalar {
+        lengths.push(*length);
+        scalar = inner;
+    }
+    if !lengths.is_empty() && ebi_core::math::operations::scalar_unit(scalar) != Some(Unit::Number)
+    {
+        return Err("NPY numeric Lists require dimensionless Number or Fraction elements".into());
+    }
+    let split = shape
+        .len()
+        .checked_sub(lengths.len())
+        .ok_or("NPY shape has fewer dimensions than the nested List schema")?;
+    let dimensions = shape.split_off(split);
+    for (length, actual) in lengths.iter().zip(&dimensions) {
+        if !length.allows(*actual) {
             return Err(format!(
-                "NPY shape has extra array dimensions; use Array<{element}>"
+                "NPY dimension {actual} does not match nested List schema {element}"
             ));
         }
+    }
+    if !array && !shape.is_empty() {
+        return Err(format!(
+            "NPY shape has extra array dimensions; use Array<{element}>"
+        ));
+    }
+    let mut values = parsed.values(scalar)?;
+    let converted = if dimensions.is_empty() {
+        values.collect::<Result<Vec<_>, _>>()?
+    } else {
         let count = shape
             .iter()
-            .try_fold(1usize, |count, axis| count.checked_mul(*axis))
+            .try_fold(1usize, |n, &d| n.checked_mul(d))
             .ok_or("NPY shape overflow")?;
-        let mut level = count;
-        let mut nested_values = count;
-        for dimension in &dimensions {
+        let (mut level, mut total) = (count, count);
+        for &d in &dimensions {
             level = level
-                .checked_mul(*dimension)
+                .checked_mul(d)
                 .ok_or("NPY nested value count overflow")?;
-            nested_values = nested_values
+            total = total
                 .checked_add(level)
                 .ok_or("NPY nested value count overflow")?;
         }
-        if nested_values > limits.max_values {
+        if total > limits.max_values {
             return Err("NPY nested List value limit exceeded".into());
         }
         if dimensions.len() > limits.max_depth {
             return Err("NPY nested List depth limit exceeded".into());
         }
-        let mut values = parsed.values(scalar)?;
-        let converted = (0..count)
+        (0..count)
             .map(|_| numeric_list(element, &dimensions, &mut values))
-            .collect::<Result<Vec<_>, _>>()?;
-        return if array {
-            Ok(Value::Array {
-                element_type: element.clone().into(),
-                shape,
-                values: converted.into(),
-            })
-        } else {
-            converted
-                .into_iter()
-                .next()
-                .ok_or("NPY scalar value is missing".into())
-        };
-    }
-    let Type::Array(inner) = ty else {
-        return Err("NPY requires Array<Number>, Array<Bool>, or nested numeric Lists".into());
+            .collect::<Result<Vec<_>, _>>()?
     };
-    let values = parsed.values(inner)?.collect::<Result<Vec<_>, _>>()?;
-    Ok(Value::Array {
-        element_type: inner.clone().into(),
-        shape: parsed.shape,
-        values: values.into(),
-    })
+    if array {
+        Ok(Value::Array {
+            element_type: element.clone().into(),
+            shape,
+            values: converted.into(),
+        })
+    } else {
+        converted
+            .into_iter()
+            .next()
+            .ok_or_else(|| "NPY scalar value is missing".into())
+    }
 }
 
 fn numeric_list(
@@ -274,61 +268,58 @@ impl Parsed<'_> {
             width,
             little,
             ..
-        } = self;
-        let (kind, width, little) = (*kind, *width, *little);
+        } = *self;
         if kind == b'b' {
-            if chunk[0] > 1 {
-                return Err("invalid NPY boolean".into());
-            }
-            return Ok(Value::Bool(chunk[0] != 0));
+            return match chunk[0] {
+                0 | 1 => Ok(Value::Bool(chunk[0] != 0)),
+                _ => Err("invalid NPY boolean".into()),
+            };
         }
         let mut padded = [0u8; 8];
         if little {
             padded[..width].copy_from_slice(chunk);
         } else {
-            for (i, v) in chunk.iter().rev().enumerate() {
-                padded[i] = *v;
+            for (slot, &b) in padded.iter_mut().zip(chunk.iter().rev()) {
+                *slot = b;
             }
         }
         let bits = u64::from_le_bytes(padded);
-        enum RawScalar {
-            Unsigned(u64),
-            Signed(i64),
-            Float(f64),
-        }
-        let raw = match kind {
-            b'u' => RawScalar::Unsigned(bits),
+        let as_data = *inner == Type::Data;
+        let value = match kind {
+            b'u' => {
+                if as_data {
+                    return Ok(Value::Data(serde_json::Value::from(bits).into()));
+                }
+                Fraction::from(bits)
+            }
             b'i' => {
                 let shift = 64 - width * 8;
-                RawScalar::Signed(((bits << shift) as i64) >> shift)
+                let signed = ((bits << shift) as i64) >> shift;
+                if as_data {
+                    return Ok(Value::Data(serde_json::Value::from(signed).into()));
+                }
+                Fraction::from(signed)
             }
             b'f' => {
-                let value = if width == 4 {
+                let float = if width == 4 {
                     f32::from_bits(bits as u32) as f64
                 } else {
                     f64::from_bits(bits)
                 };
-                if !value.is_finite() {
+                if !float.is_finite() {
                     return Err("NPY contains non-finite value".into());
                 }
-                RawScalar::Float(value)
+                if as_data {
+                    return Ok(Value::Data(
+                        serde_json::Number::from_f64(float)
+                            .map(serde_json::Value::Number)
+                            .ok_or("NPY contains non-finite value")?
+                            .into(),
+                    ));
+                }
+                ebi_core::math::from_f64(float)?
             }
             _ => return Err("unsupported NPY kind".into()),
-        };
-        if *inner == Type::Data {
-            let number = match raw {
-                RawScalar::Unsigned(v) => serde_json::Value::from(v),
-                RawScalar::Signed(v) => serde_json::Value::from(v),
-                RawScalar::Float(v) => serde_json::Number::from_f64(v)
-                    .map(serde_json::Value::Number)
-                    .ok_or("NPY contains non-finite value")?,
-            };
-            return Ok(Value::Data(number.into()));
-        }
-        let value = match raw {
-            RawScalar::Unsigned(v) => Fraction::from(v),
-            RawScalar::Signed(v) => Fraction::from(v),
-            RawScalar::Float(v) => ebi_core::math::from_f64(v)?,
         };
         let decoded = if *inner == Type::Fraction {
             Value::Fraction(value)

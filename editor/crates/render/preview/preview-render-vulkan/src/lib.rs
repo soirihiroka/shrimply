@@ -1,46 +1,30 @@
 #![recursion_limit = "256"]
 
 use ika_video_render as gpu;
-#[path = "../../preview-render-core/src/gpu_alpha_mask.rs"]
-mod alpha_mask;
 pub mod analysis;
+mod compositor;
 mod ebi;
-#[path = "../../preview-render-core/src/gpu_effects.rs"]
 mod effects;
-#[path = "../../preview-render-core/src/gpu_compositor.rs"]
-mod gpu_compositor;
-#[path = "../../preview-render-core/src/gpu_layered_image.rs"]
 mod layered_image;
 #[cfg(not(target_os = "android"))]
 mod manim;
 pub mod modifier_cache;
 mod morph;
 mod sam2;
-#[path = "../../preview-render-core/src/gpu_sources.rs"]
 mod sources;
 pub mod worker;
 pub use sam2::Sam2ProxyFrameSource;
 
 use gpu::{Buffer, ImportedFrame, Renderer, Submission};
-use gpu_compositor::{
-    Backend, ExternalMasks, GeneratedOutput, RasterLayer, Shared, render_external_masks,
-    render_layers,
-};
 use panko_core::Time;
 use shrimply_preview_render_core::{
-    CaptureTarget, CompositeAccuracy, FrameAudioAnalysis, FrameContent, FramePlan, ManimFrame,
-    MorphCacheKey, RasterMorph, Scene, Source, capture::RgbaFrame,
+    CaptureTarget, CompositeAccuracy, FrameAudioAnalysis, FrameContent, FramePlan, MorphCacheKey,
+    Scene, Source, capture::RgbaFrame,
 };
 use shrimply_project_document::project::Project;
-use shrimply_visual_core::{
-    gaussian::Prepared as GaussianPlan,
-    generated::{CanvasExtent, GeneratedFrame},
-    layered_image::Prepared as LayeredImagePlan,
-    obj::Prepared as ObjPlan,
-    sam2::analysis::AnalysisTarget,
-};
+use shrimply_visual_core::sam2::analysis::AnalysisTarget;
+use sources::FrameCache;
 use std::{
-    collections::{HashMap, HashSet},
     rc::Rc,
     sync::{
         Arc,
@@ -89,154 +73,44 @@ impl PreviewFrame {
 
 pub struct Compositor {
     scene: Scene,
-    morphs: HashMap<MorphCacheKey, morph::Cached>,
-    used_morphs: HashSet<MorphCacheKey>,
+    morphs: FrameCache<MorphCacheKey, morph::Cached>,
     pub renderer: Renderer,
     sources: sources::Sources,
+    layered_sources: layered_image::SourceCache,
+    sam2_proxy: Option<Buffer>,
+    sam2_target: Option<AnalysisTarget>,
     ebi_gpu: Option<ebi::Output>,
     #[cfg(not(target_os = "android"))]
-    manim: Option<shrimply_manim_wgpu::Renderer>,
-    #[cfg(not(target_os = "android"))]
-    manim_slots: HashMap<uuid::Uuid, manim::Slot>,
-    #[cfg(not(target_os = "android"))]
-    used_manim: HashSet<uuid::Uuid>,
-    #[cfg(not(target_os = "android"))]
-    next_manim_slot: usize,
+    manim: manim::Cache,
     manim_updates: Vec<shrimply_manim_state::Update>,
-}
-
-impl Backend for Compositor {
-    fn shared(&mut self) -> Shared<'_> {
-        Shared {
-            renderer: &mut self.renderer,
-            sources: &mut self.sources,
-            sam2_target: self.sam2_target.as_ref(),
-            sam2_proxy: &mut self.sam2_proxy,
-        }
-    }
-
-    fn mark_opaque_native(&self) -> bool {
-        true
-    }
-
-    fn render_generated(
-        &mut self,
-        frame: &GeneratedFrame,
-        extent: CanvasExtent,
-        submissions: &mut Vec<Submission>,
-    ) -> Result<GeneratedOutput, String> {
-        let (buffer, region, sampling) = ebi::render_generated(
-            &mut self.renderer,
-            &mut self.ebi_gpu,
-            frame,
-            extent,
-            submissions,
-        )?;
-        Ok(GeneratedOutput {
-            buffer,
-            pitch: None,
-            region,
-            sampling,
-        })
-    }
-
-    fn render_layered_image(
-        &mut self,
-        plan: &LayeredImagePlan,
-        submissions: &mut Vec<Submission>,
-    ) -> Result<Buffer, String> {
-        layered_image::composite(
-            &mut self.renderer,
-            plan,
-            &mut self.layered_sources,
-            &mut self.used_layered_sources,
-            submissions,
-            |renderer, frame, submissions| {
-                let (buffer, region, _) = ebi::render_generated(
-                    renderer,
-                    &mut self.ebi_gpu,
-                    frame,
-                    CanvasExtent::Full,
-                    submissions,
-                )?;
-                Ok((buffer, region.size[0] as usize * size_of::<u32>()))
-            },
-        )
-    }
-
-    fn render_gaussian(
-        &mut self,
-        plan: &GaussianPlan,
-        _submissions: &mut Vec<Submission>,
-    ) -> Result<(Buffer, Option<usize>), String> {
-        Ok((
-            self.renderer
-                .gaussian(&plan.session, (plan.width, plan.height), &plan.params)?,
-            None,
-        ))
-    }
-
-    fn render_obj(
-        &mut self,
-        plan: &ObjPlan,
-        background: Option<&Buffer>,
-        size: (u32, u32),
-        submissions: &mut Vec<Submission>,
-    ) -> Result<(Buffer, Option<usize>), String> {
-        Ok((
-            self.renderer
-                .object(plan, background.map(|b| (b, size)), submissions)?,
-            None,
-        ))
-    }
-
-    fn render_manim(&mut self, frame: &ManimFrame) -> Result<(Buffer, Option<usize>), String> {
-        #[cfg(not(target_os = "android"))]
-        {
-            Ok((self.manim_frame(frame)?, None))
-        }
-        #[cfg(target_os = "android")]
-        {
-            let _ = frame;
-            Err("Manim rendering is not available on Android".into())
-        }
-    }
-
-    fn render_raster_morph(
-        &mut self,
-        morph: &RasterMorph,
-        size: (u32, u32),
-        external_masks: &ExternalMasks,
-        submissions: &mut Vec<Submission>,
-    ) -> Result<Option<Vec<RasterLayer>>, String> {
-        self.raster_morph(morph, size, external_masks, submissions)
-            .map(Some)
-    }
 }
 
 impl Compositor {
     pub fn new() -> Result<Self, String> {
         Ok(Self {
             scene: ebi::scene(),
-            morphs: HashMap::new(),
-            used_morphs: HashSet::new(),
+            morphs: FrameCache::default(),
             renderer: Renderer::new()?,
             sources: sources::Sources::default(),
-            layered_sources: HashMap::new(),
-            used_layered_sources: HashSet::new(),
+            layered_sources: FrameCache::default(),
             sam2_proxy: None,
             sam2_target: None,
             ebi_gpu: None,
             #[cfg(not(target_os = "android"))]
-            manim: None,
-            #[cfg(not(target_os = "android"))]
-            manim_slots: HashMap::new(),
-            #[cfg(not(target_os = "android"))]
-            used_manim: HashSet::new(),
-            #[cfg(not(target_os = "android"))]
-            next_manim_slot: 0,
+            manim: manim::Cache::default(),
             manim_updates: Vec::new(),
         })
+    }
+
+    #[cfg(not(target_os = "android"))]
+    pub(super) fn manim_frame(
+        &mut self,
+        frame: &shrimply_preview_render_core::ManimFrame,
+    ) -> Result<Buffer, String> {
+        let result = self.manim.render(&mut self.renderer, frame);
+        self.manim_updates
+            .push(frame.source.error(result.as_ref().err().cloned()));
+        result
     }
 
     pub fn set_decoder_limit(&mut self, maximum: usize) {
@@ -264,13 +138,7 @@ impl Compositor {
         self.sources = sources::Sources::default();
         self.layered_sources.clear();
         #[cfg(not(target_os = "android"))]
-        {
-            self.manim_slots.clear();
-            if let Some(manim) = &mut self.manim {
-                manim.release_render_surfaces();
-                manim.release_gpu_animation_resources();
-            }
-        }
+        self.manim.invalidate();
     }
 
     pub fn take_manim_updates(&mut self) -> Vec<shrimply_manim_state::Update> {
@@ -288,12 +156,30 @@ impl Compositor {
         self.scene.prepare(project, time, accuracy)
     }
 
+    pub(super) fn prepare_strict(
+        &mut self,
+        project: &Project,
+        position: Time,
+        require_ready: bool,
+    ) -> Result<Option<FramePlan>, String> {
+        self.scene.set_strict_sources(true);
+        self.scene.request_frame();
+        let plan = self.prepare(project, position, CompositeAccuracy::FULLY_ACCURATE);
+        self.scene.set_strict_sources(false);
+        let plan = plan?;
+        shrimply_manim_state::validate_render_updates(self.take_manim_updates())?;
+        Ok(if require_ready {
+            plan.filter(|p| !p.loading && p.accuracy.content_accurate())
+        } else {
+            plan
+        })
+    }
+
     pub fn render(&mut self, plan: FramePlan) -> Result<PreviewFrame, String> {
-        let rendered = {
-            let _measurement = shrimply_profiling::measure("Vulkan rendering / Compose layers");
-            self.render_gpu(plan, 0)?
-        };
-        Ok(PreviewFrame { rendered })
+        let _measurement = shrimply_profiling::measure("Vulkan rendering / Compose layers");
+        Ok(PreviewFrame {
+            rendered: self.render_gpu(plan, 0)?,
+        })
     }
 
     pub fn render_rgba(
@@ -319,21 +205,13 @@ impl Compositor {
         position: Time,
         target: CaptureTarget,
     ) -> Result<Option<Vec<u8>>, String> {
-        self.scene.set_strict_sources(true);
-        let result = (|| {
-            self.scene.set_capture_target(Some(target));
-            self.scene.request_frame();
-            let plan = self.prepare(project, position, CompositeAccuracy::FULLY_ACCURATE)?;
-            shrimply_manim_state::validate_render_updates(self.take_manim_updates())?;
-            let Some(plan) = plan.filter(|p| !p.loading && p.accuracy.content_accurate()) else {
-                return Ok(None);
-            };
-            let rendered = self.render_gpu(plan, 0)?;
-            rendered.wait()?;
-            self.renderer.readback(&rendered.buffer).map(Some)
-        })();
-        self.scene.set_strict_sources(false);
-        result
+        self.scene.set_capture_target(Some(target));
+        let Some(plan) = self.prepare_strict(project, position, true)? else {
+            return Ok(None);
+        };
+        let rendered = self.render_gpu(plan, 0)?;
+        rendered.wait()?;
+        self.renderer.readback(&rendered.buffer).map(Some)
     }
 
     pub fn render_accurate(
@@ -353,24 +231,15 @@ impl Compositor {
         position: Time,
         cancelled: &AtomicBool,
     ) -> Result<FramePlan, String> {
-        self.scene.set_strict_sources(true);
-        self.scene.request_frame();
-        let result = (|| loop {
+        loop {
             if cancelled.load(Ordering::Acquire) {
                 return Err("Export cancelled".into());
             }
-            let plan = self.prepare(project, position, CompositeAccuracy::FULLY_ACCURATE)?;
-            shrimply_manim_state::validate_render_updates(self.take_manim_updates())?;
-            if let Some(plan) = plan
-                && !plan.loading
-                && plan.accuracy.content_accurate()
-            {
+            if let Some(plan) = self.prepare_strict(project, position, true)? {
                 return Ok(plan);
             }
             std::thread::sleep(std::time::Duration::from_millis(1));
-        })();
-        self.scene.set_strict_sources(false);
-        result
+        }
     }
 
     pub fn render_gpu(&mut self, mut plan: FramePlan, background: u32) -> Result<Rendered, String> {
@@ -382,9 +251,6 @@ impl Compositor {
             && shrimply_preview_render_core::math::can_use_layer_buffer(&plan, background);
         let mut submissions = Vec::new();
         self.begin_frame();
-        let external_masks =
-            render_external_masks(self, &plan.external_layers, size, &mut submissions)?
-                .expect("Vulkan external masks always complete");
         let viewport_canvases: Option<Vec<bool>> = scaled_preview.then(|| {
             plan.layers
                 .iter_mut()
@@ -393,17 +259,14 @@ impl Compositor {
                 })
                 .collect()
         });
-        let mut scope = None;
-        let mut layers = render_layers(
+        let (mut layers, scope) = compositor::render_plan_dag(
             self,
+            &plan.external_layers,
             &plan.layers,
             size,
-            &external_masks,
             &mut submissions,
-            Some(&mut scope),
             viewport_canvases.as_deref(),
-        )?
-        .expect("Vulkan layers always complete");
+        )?;
         if let Some(viewport_canvases) = viewport_canvases {
             shrimply_profiling::increment("Vulkan rendering / Viewport-sized compositions");
             let scale = shrimply_render_core::math::Mat3::from_scale(
@@ -432,12 +295,13 @@ impl Compositor {
                     &mut submissions,
                 )?;
             }
-            let (buffer, composite) = self
-                .renderer
-                .composite_buffers(&layers, output.0, output.1, background)?
-                .into_parts();
-            submissions.push(composite);
-            buffer
+            effects::composite_into(
+                &mut self.renderer,
+                &layers,
+                output,
+                background,
+                &mut submissions,
+            )?
         };
         let video_producer = match plan.layers.first().map(|layer| &layer.source) {
             Some(Source::Video(video)) if direct => Some(self.sources.video_import(video)),
@@ -470,26 +334,17 @@ impl Compositor {
 
     fn begin_frame(&mut self) {
         self.sources.begin_frame();
-        self.used_morphs.clear();
-        self.used_layered_sources.clear();
+        self.morphs.begin_frame();
+        self.layered_sources.begin_frame();
         #[cfg(not(target_os = "android"))]
-        self.used_manim.clear();
+        self.manim.begin_frame();
     }
 
     fn retain_used_sources(&mut self) {
-        self.morphs.retain(|key, _| self.used_morphs.contains(key));
+        self.morphs.retain_used();
         self.sources.retain_used();
-        self.layered_sources
-            .retain(|source, _| self.used_layered_sources.contains(source));
+        self.layered_sources.retain_used();
         #[cfg(not(target_os = "android"))]
-        self.manim_slots.retain(|key, slot| {
-            if self.used_manim.contains(key) {
-                return true;
-            }
-            if let Some(manim) = &mut self.manim {
-                manim.remove_target(slot.id);
-            }
-            false
-        });
+        self.manim.retain_used();
     }
 }

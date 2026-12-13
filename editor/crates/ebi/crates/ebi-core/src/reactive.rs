@@ -1,8 +1,9 @@
 //! Bounded, typed expressions and exact cell tracks retained by scene properties.
 //! Playback evaluates this DAG, never source-language syntax or user functions.
-use crate::{Easing, Fraction, Property, Track, Type, Unit, Value, math};
+use crate::{Easing, Fraction, Property, Track, Type, Value, math, timeline_diff};
 use imbl::{OrdMap, Vector};
 use serde::{Deserialize, Serialize};
+use std::{collections::BTreeMap, mem::size_of, sync::Arc};
 
 pub type CellId = u64;
 pub type NodeId = usize;
@@ -35,7 +36,7 @@ pub enum Node {
         args: Vec<NodeId>,
     },
     Template {
-        parts: std::sync::Arc<[crate::TemplatePart<NodeId>]>,
+        parts: Arc<[crate::TemplatePart<NodeId>]>,
     },
     Index {
         list: NodeId,
@@ -49,11 +50,11 @@ pub enum Node {
         values: Vec<NodeId>,
     },
     Record {
-        fields: std::collections::BTreeMap<String, NodeId>,
+        fields: BTreeMap<String, NodeId>,
     },
     NativeConfig {
         operation: crate::code::values::Native,
-        arguments: std::collections::BTreeMap<String, NodeId>,
+        arguments: BTreeMap<String, NodeId>,
     },
     Seconds(NodeId),
     Coerce {
@@ -62,6 +63,7 @@ pub enum Node {
         context: math::cast::CastContext,
     },
 }
+
 impl Node {
     fn visit_children(&self, mut visit: impl FnMut(NodeId)) {
         match self {
@@ -81,24 +83,18 @@ impl Node {
                 visit(*no);
             }
             Self::Math { args, .. } | Self::List { values: args } => {
-                for &id in args {
-                    visit(id);
-                }
+                args.iter().copied().for_each(visit)
             }
             Self::Record { fields }
             | Self::NativeConfig {
                 arguments: fields, ..
-            } => {
-                for &id in fields.values() {
-                    visit(id);
-                }
-            }
+            } => fields.values().copied().for_each(visit),
             Self::Template { parts } => {
                 for part in parts.iter() {
                     if let crate::TemplatePart::Hole { value, format, .. } = part {
                         visit(*value);
-                        if let Some(format) = format {
-                            visit(*format);
+                        if let Some(f) = format {
+                            visit(*f);
                         }
                     }
                 }
@@ -144,7 +140,7 @@ impl Node {
             ) => a == b && x.keys().eq(y.keys()),
             (Self::Template { parts: a }, Self::Template { parts: b }) => {
                 a.len() == b.len()
-                    && a.iter().zip(b.iter()).all(|(a, b)| match (a, b) {
+                    && a.iter().zip(b.iter()).all(|pair| match pair {
                         (Text(a), Text(b)) => a == b,
                         (
                             Hole {
@@ -165,15 +161,17 @@ impl Node {
         }
     }
 }
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Expression {
     operation: Node,
     ty: Type,
     depth: usize,
 }
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct CellChannel {
-    pub ty: std::sync::Arc<Type>,
+    pub ty: Arc<Type>,
     pub initial: Value,
     pub tracks: Vector<Track>,
 }
@@ -193,6 +191,7 @@ pub struct ReactiveGraph {
     metadata_bytes: usize,
     native_byte_limit: usize,
 }
+
 impl Default for ReactiveGraph {
     fn default() -> Self {
         Self {
@@ -207,6 +206,7 @@ impl Default for ReactiveGraph {
         }
     }
 }
+
 #[derive(Deserialize)]
 struct GraphData {
     nodes: Vector<Expression>,
@@ -216,6 +216,7 @@ struct GraphData {
     background: Option<NodeId>,
     native_byte_limit: Option<usize>,
 }
+
 impl TryFrom<GraphData> for ReactiveGraph {
     type Error = String;
     fn try_from(data: GraphData) -> Result<Self, String> {
@@ -227,11 +228,7 @@ impl TryFrom<GraphData> for ReactiveGraph {
             nodes: data.nodes,
             cells: data.cells,
             bindings: data.bindings,
-            background: None,
-            track_count: 0,
-            binding_count: 0,
-            metadata_bytes: 0,
-            native_byte_limit: MAX_REACTIVE_BYTES,
+            ..Default::default()
         };
         graph.set_native_byte_limit(native_byte_limit)?;
         graph.set_background(data.background)?;
@@ -240,29 +237,23 @@ impl TryFrom<GraphData> for ReactiveGraph {
         Ok(graph)
     }
 }
+
 impl ReactiveGraph {
     pub fn set_native_byte_limit(&mut self, bytes: usize) -> Result<(), String> {
         let limit = bytes.min(MAX_REACTIVE_BYTES);
         // Restored prefixes can have been prepared under a larger host budget.
         // Scan only when reducing the ceiling, not on every node insertion.
         if limit < self.native_byte_limit {
-            let constants =
-                self.nodes
-                    .iter()
-                    .filter_map(|expression| match &expression.operation {
-                        Node::Constant(value) => Some(value),
-                        _ => None,
-                    });
-            let cells = self.cells.values().flat_map(|cell| {
-                std::iter::once(&cell.initial).chain(
-                    cell.tracks
-                        .iter()
-                        .flat_map(|track| [&track.from, &track.to]),
-                )
+            let constants = self.nodes.iter().filter_map(|e| match &e.operation {
+                Node::Constant(v) => Some(v),
+                _ => None,
+            });
+            let cells = self.cells.values().flat_map(|c| {
+                std::iter::once(&c.initial).chain(c.tracks.iter().flat_map(|t| [&t.from, &t.to]))
             });
             for value in constants.chain(cells) {
-                if let Value::Texture(texture) = value
-                    && texture.retained_bytes() > limit
+                if let Value::Texture(t) = value
+                    && t.retained_bytes() > limit
                 {
                     return Err("retained texture exceeds the host byte budget".into());
                 }
@@ -271,6 +262,7 @@ impl ReactiveGraph {
         self.native_byte_limit = limit;
         Ok(())
     }
+
     pub fn has_cell(&self, id: CellId) -> bool {
         self.cells.contains_key(&id)
     }
@@ -281,20 +273,32 @@ impl ReactiveGraph {
         self.nodes.len()
     }
     pub fn node_type(&self, id: NodeId) -> Option<&Type> {
-        self.nodes.get(id).map(|node| &node.ty)
+        self.nodes.get(id).map(|n| &n.ty)
     }
+    pub fn metadata_bytes(&self) -> usize {
+        self.metadata_bytes
+    }
+    pub fn binding(&self, element: &str, property: Property) -> Option<NodeId> {
+        self.bindings.get(element)?.get(&property).copied()
+    }
+    pub fn properties(&self, element: &str) -> Option<&OrdMap<Property, NodeId>> {
+        self.bindings.get(element)
+    }
+
     pub fn set_background(&mut self, node: Option<NodeId>) -> Result<(), String> {
-        if node.is_some_and(|node| self.node_type(node) != Some(&Type::Color)) {
+        if node.is_some_and(|n| self.node_type(n) != Some(&Type::Color)) {
             return Err("retained background requires a Color expression".into());
         }
         self.background = node;
         Ok(())
     }
+
     /// Conservative leaf-cell dependencies for preparation-time property getters.
     /// A bounded walk avoids duplicating dependency sets on every retained node.
     pub fn cell_dependencies(&self, root: NodeId) -> Result<imbl::OrdSet<CellId>, String> {
         self.dependency_cells(vec![root])
     }
+
     pub(crate) fn dependency_cells(
         &self,
         mut pending: Vec<NodeId>,
@@ -305,11 +309,11 @@ impl ReactiveGraph {
             if !visited.insert(id) {
                 continue;
             }
-            let expression = self
+            let expr = self
                 .nodes
                 .get(id)
                 .ok_or("retained dependency lookup references a missing node")?;
-            match &expression.operation {
+            match &expr.operation {
                 Node::Cell(id) => {
                     cells.insert(*id);
                 }
@@ -318,9 +322,7 @@ impl ReactiveGraph {
         }
         Ok(cells)
     }
-    pub fn metadata_bytes(&self) -> usize {
-        self.metadata_bytes
-    }
+
     fn reserve(&self, additional: usize) -> Result<usize, String> {
         let bytes = self
             .metadata_bytes
@@ -332,19 +334,12 @@ impl ReactiveGraph {
             Ok(bytes)
         }
     }
-    pub fn binding(&self, element: &str, property: Property) -> Option<NodeId> {
-        self.bindings.get(element)?.get(&property).copied()
-    }
-    pub fn properties(&self, element: &str) -> Option<&OrdMap<Property, NodeId>> {
-        self.bindings.get(element)
-    }
-    pub fn element_bindings(&self) -> &OrdMap<String, OrdMap<Property, NodeId>> {
-        &self.bindings
-    }
+
     /// Register the initial value once. Later program writes are exact timed events.
     pub fn set_cell(&mut self, id: CellId, value: Value) -> Result<(), String> {
         self.set_typed_cell(id, value.ty(), value)
     }
+
     /// Retain the declared schema, including union alternatives and empty Option/List element types.
     pub fn set_typed_cell(&mut self, id: CellId, ty: Type, value: Value) -> Result<(), String> {
         let schema_bytes = state_schema_bytes(&ty)?;
@@ -355,16 +350,12 @@ impl ReactiveGraph {
         if self.cells.len() >= MAX_REACTIVE_NODES {
             return Err("retained reactive cell limit exceeded".into());
         }
-        let bytes = self.reserve(
-            std::mem::size_of::<CellChannel>()
-                + std::mem::size_of::<CellId>()
-                + schema_bytes
-                + value_bytes,
-        )?;
+        let bytes = self
+            .reserve(size_of::<CellChannel>() + size_of::<CellId>() + schema_bytes + value_bytes)?;
         self.cells.insert(
             id,
             CellChannel {
-                ty: std::sync::Arc::new(ty),
+                ty: Arc::new(ty),
                 initial: value,
                 tracks: Vector::new(),
             },
@@ -372,6 +363,7 @@ impl ReactiveGraph {
         self.metadata_bytes = bytes;
         Ok(())
     }
+
     pub fn sample_cell(&self, id: CellId, time: Fraction) -> Result<Value, String> {
         check_time(time)?;
         self.sample_cell_at(id, time)
@@ -382,12 +374,12 @@ impl ReactiveGraph {
             .cells
             .get(&id)
             .ok_or_else(|| format!("unknown reactive cell {id}"))?;
-        Track::at(&cell.tracks, time)?.map_or_else(
+        timeline_diff::at(&cell.tracks, time)?.map_or_else(
             || Ok(cell.initial.clone()),
             |track| {
                 if track.curve.is_some() || interpolated_type(&cell.ty) {
                     track.sample(time)
-                } else if track.progress(time)? >= Fraction::from(1) {
+                } else if track.progress(time)? >= 1.into() {
                     Ok(track.to.clone())
                 } else {
                     Ok(track.from.clone())
@@ -395,6 +387,7 @@ impl ReactiveGraph {
             },
         )
     }
+
     pub fn write_cell(&mut self, id: CellId, time: Fraction, value: Value) -> Result<(), String> {
         self.write_cell_in_window(
             id,
@@ -405,6 +398,7 @@ impl ReactiveGraph {
             Default::default(),
         )
     }
+
     pub fn animate_cell(
         &mut self,
         id: CellId,
@@ -425,6 +419,7 @@ impl ReactiveGraph {
             Default::default(),
         )
     }
+
     pub fn write_cell_in_window(
         &mut self,
         id: CellId,
@@ -436,12 +431,13 @@ impl ReactiveGraph {
     ) -> Result<(), String> {
         self.write_cell_track(id, start, duration, (to, None), easing, window)
     }
+
     pub fn write_curve_cell_in_window(
         &mut self,
         id: CellId,
         start: Fraction,
         duration: Fraction,
-        curve: std::sync::Arc<crate::curve::Curve>,
+        curve: Arc<crate::curve::Curve>,
         window: crate::math::temporal::Window,
     ) -> Result<(), String> {
         curve
@@ -457,28 +453,26 @@ impl ReactiveGraph {
             window,
         )
     }
+
     fn write_cell_track(
         &mut self,
         id: CellId,
         start: Fraction,
         duration: Fraction,
-        target: (Value, Option<std::sync::Arc<crate::curve::Curve>>),
+        (mut to, curve): (Value, Option<Arc<crate::curve::Curve>>),
         easing: Easing,
         window: crate::math::temporal::Window,
     ) -> Result<(), String> {
-        let (mut to, curve) = target;
         math::temporal::writer_end(start, duration)?;
         let Some(interval) = window.interval(start, duration)? else {
             return Ok(());
         };
-        let start = interval.start;
-        let end = interval.end;
-        let cycle = interval.cycle;
+        let (start, end, cycle) = (interval.start, interval.end, interval.cycle);
         check_track_timing(start, end)?;
         if let Some(curve) = &curve
-            && let Some((natural_start, natural_end)) = interval.interpolation
+            && let Some((ns, ne)) = interval.interpolation
         {
-            to = curve.at(math::progress(end, natural_start, natural_end)?)?;
+            to = curve.at(math::progress(end, ns, ne)?)?;
         }
         let cell = self
             .cells
@@ -503,16 +497,8 @@ impl ReactiveGraph {
             0
         };
         // Insert after equal-time events: the last source write wins at an instant.
-        let index = Track::insert_index(&cell.tracks, start);
-        let previous = index.checked_sub(1).and_then(|i| cell.tracks.get(i));
-        let next = cell.tracks.get(index);
-        if cell.tracks.back().is_some_and(|track| {
-            track.cycle.is_some_and(|previous| {
-                Some(previous) != cycle && previous.until().is_none_or(|until| until > start)
-            })
-        }) || previous.is_some_and(|track| track.end > start)
-            || next.is_some_and(|track| track.start < end)
-        {
+        let index = timeline_diff::slot(&cell.tracks, start);
+        if timeline_diff::overlaps_at(&cell.tracks, index, start, end, cycle) {
             return Err(format!(
                 "overlapping writes for reactive cell {id}; schedule each writer outside the other animation's interval"
             ));
@@ -536,7 +522,7 @@ impl ReactiveGraph {
         };
         // An animation's implicit starting value comes from its chronological
         // predecessor, even when that earlier write was prepared later in source order.
-        let successor = next.map(|next| {
+        let successor = cell.tracks.get(index).map(|next| {
             let mut next = next.clone();
             next.from = track.to.clone();
             next
@@ -544,7 +530,7 @@ impl ReactiveGraph {
         for candidate in std::iter::once(&track).chain(successor.as_ref()) {
             check_track_midpoint(&cell.ty, candidate)?;
         }
-        let bytes = self.reserve(2 * std::mem::size_of::<Track>() + value_bytes + curve_bytes)?;
+        let bytes = self.reserve(2 * size_of::<Track>() + value_bytes + curve_bytes)?;
         let mut tracks = cell.tracks.clone();
         tracks.insert(index, track);
         if let Some(successor) = successor {
@@ -558,9 +544,11 @@ impl ReactiveGraph {
         self.metadata_bytes = bytes;
         Ok(())
     }
+
     pub fn insert_node(&mut self, operation: Node, limit: usize) -> Result<NodeId, String> {
         self.insert_node_budgeted(operation, limit, &mut 0, u64::MAX)
     }
+
     /// Static immediate inputs become immutable constants; sampling never rebuilds them.
     pub fn insert_node_budgeted(
         &mut self,
@@ -589,8 +577,13 @@ impl ReactiveGraph {
             return Err("retained expression dependency depth exceeded".into());
         }
         let constant = |id: &NodeId| match &self.nodes[*id].operation {
-            Node::Constant(value) => Some(value.clone()),
+            Node::Constant(v) => Some(v.clone()),
             _ => None,
+        };
+        let const_map = |m: &BTreeMap<String, NodeId>| {
+            m.iter()
+                .map(|(n, id)| constant(id).map(|v| (n.clone(), v)))
+                .collect::<Option<OrdMap<_, _>>>()
         };
         let folded = match &operation {
             Node::List { values } => {
@@ -598,50 +591,43 @@ impl ReactiveGraph {
                     .iter()
                     .map(constant)
                     .collect::<Option<Vec<_>>>()
-                    .map(|values| {
+                    .map(|vs| {
                         let Type::List(inner, _) = &ty else {
                             unreachable!("checked List")
                         };
-                        Value::List(crate::List::typed(inner.as_ref().clone(), values))
+                        Value::List(crate::List::typed(inner.as_ref().clone(), vs))
                     })
             }
-            Node::Record { fields } => fields
-                .iter()
-                .map(|(name, id)| constant(id).map(|value| (name.clone(), value)))
-                .collect::<Option<OrdMap<_, _>>>()
-                .map(Value::Record),
-            Node::Field { record, name } => constant(record).and_then(|value| {
-                if let Value::Record(fields) = value {
-                    fields.get(name).cloned()
-                } else {
-                    None
-                }
-            }),
+            Node::Record { fields } => const_map(fields).map(Value::Record),
+            Node::Field { record, name } => {
+                constant(record).and_then(|v| v.fields().ok()?.get(name).cloned())
+            }
             Node::NativeConfig {
                 operation,
                 arguments,
             } => {
-                if let Some(arguments) = arguments
-                    .iter()
-                    .map(|(name, id)| constant(id).map(|value| (name.clone(), value)))
-                    .collect::<Option<OrdMap<_, _>>>()
-                {
+                if let Some(arguments) = const_map(arguments) {
                     let mut reservation_error = None;
                     // Folding is optional: a failing pure call must stay lazy when its
                     // parent short-circuits, rather than becoming a preparation error.
-                    let value=operation.evaluate(&arguments,|cost|{
-                        if cost.bytes.max(cost.output_bytes)>self.native_byte_limit{
-                            let message="constant native folding exceeds the host byte budget".to_string();reservation_error=Some(message.clone());return Err(message);
+                    let value = operation.evaluate(&arguments, |cost| {
+                        if cost.bytes.max(cost.output_bytes) > self.native_byte_limit {
+                            let msg = "constant native folding exceeds the host byte budget".to_string();
+                            reservation_error = Some(msg.clone());
+                            return Err(msg);
                         }
-                        let required=u64::try_from(cost.work).map_err(|_|"native folding work count overflow")?;
-                        let total=native_work.checked_add(required).ok_or("native folding work count overflow")?;
-                        if total>native_limit {
-                            let message="constant native folding exceeds the remaining native preparation work budget".to_string();reservation_error=Some(message.clone());return Err(message);
+                        let req = u64::try_from(cost.work).map_err(|_| "native folding work count overflow")?;
+                        let total = native_work.checked_add(req).ok_or("native folding work count overflow")?;
+                        if total > native_limit {
+                            let msg = "constant native folding exceeds the remaining native preparation work budget".to_string();
+                            reservation_error = Some(msg.clone());
+                            return Err(msg);
                         }
-                        *native_work=total;Ok(())
+                        *native_work = total;
+                        Ok(())
                     });
-                    if let Some(error) = reservation_error {
-                        return Err(error);
+                    if let Some(err) = reservation_error {
+                        return Err(err);
                     }
                     value.ok()
                 } else {
@@ -658,8 +644,8 @@ impl ReactiveGraph {
         } else {
             operation
         };
-        if let Node::Constant(Value::Texture(texture)) = &operation
-            && texture.retained_bytes() > self.native_byte_limit
+        if let Node::Constant(Value::Texture(t)) = &operation
+            && t.retained_bytes() > self.native_byte_limit
         {
             return Err("retained texture exceeds the host byte budget".into());
         }
@@ -672,6 +658,7 @@ impl ReactiveGraph {
         self.metadata_bytes = bytes;
         Ok(id)
     }
+
     pub fn bind(
         &mut self,
         element: String,
@@ -681,11 +668,11 @@ impl ReactiveGraph {
         if element.is_empty() {
             return Err("retained properties require a nonempty element identity".into());
         }
-        let expression = self
+        let expr = self
             .nodes
             .get(node)
             .ok_or("retained property references a missing expression")?;
-        property_type(property, &expression.ty)?;
+        property.check_type(&expr.ty)?;
         if let Some(previous) = self.binding(&element, property) {
             return if previous == node {
                 Ok(())
@@ -701,8 +688,8 @@ impl ReactiveGraph {
         let additional = if self.bindings.contains_key(&element) {
             0
         } else {
-            element.len() + std::mem::size_of::<String>()
-        } + 2 * (std::mem::size_of::<Property>() + std::mem::size_of::<NodeId>());
+            element.len() + size_of::<String>()
+        } + 2 * (size_of::<Property>() + size_of::<NodeId>());
         let bytes = self.reserve(additional)?;
         self.bindings
             .entry(element)
@@ -712,10 +699,8 @@ impl ReactiveGraph {
         self.metadata_bytes = bytes;
         Ok(())
     }
-    fn shader_arguments(
-        &self,
-        node: NodeId,
-    ) -> Option<&std::collections::BTreeMap<String, NodeId>> {
+
+    fn shader_arguments(&self, node: NodeId) -> Option<&BTreeMap<String, NodeId>> {
         match &self.nodes.get(node)?.operation {
             Node::NativeConfig {
                 operation: crate::code::values::Native::Texture(crate::math::texture::Op::Shader),
@@ -728,7 +713,7 @@ impl ReactiveGraph {
     pub fn has_shader_images(&self) -> bool {
         self.bindings
             .values()
-            .filter_map(|properties| properties.get(&Property::Texture))
+            .filter_map(|p| p.get(&Property::Texture))
             .any(|&node| {
                 self.shader_arguments(node)
                     .is_some_and(|args| args.contains_key("size"))
@@ -750,6 +735,7 @@ impl ReactiveGraph {
             shader_images: Default::default(),
         })
     }
+
     fn describe(&self, operation: &Node, before: usize) -> Result<(Type, usize), String> {
         let child = |id: NodeId| -> Result<&Expression, String> {
             if id >= before {
@@ -759,62 +745,22 @@ impl ReactiveGraph {
                 .get(id)
                 .ok_or_else(|| "retained expression references a missing node".into())
         };
-        match operation {
-            Node::NativeConfig {
-                operation,
-                arguments,
-            } => {
-                let mut depth = 0;
-                let actuals = arguments
-                    .iter()
-                    .map(|(name, id)| {
-                        let value = child(*id)?;
-                        depth = depth.max(value.depth);
-                        Ok((name.clone(), value.ty.clone()))
-                    })
-                    .collect::<Result<std::collections::BTreeMap<_, _>, String>>()?;
-                Ok((operation.check(&actuals)?, depth + 1))
-            }
-            Node::Constant(value) => Ok((leaf_type(value)?, 1)),
-            Node::Seconds(value) => {
-                let child = child(*value)?;
-                Ok((math::cast::seconds_type(&child.ty), child.depth + 1))
-            }
-            Node::Coerce {
-                value,
-                expected,
-                context,
-            } => {
-                let child = child(*value)?;
-                let (ty, _) = math::cast::coerce_type(expected, &child.ty, *context)
-                    .ok_or_else(|| format!("cannot convert {} to {expected}", child.ty))?;
-                Ok((ty, child.depth + 1))
-            }
-            Node::List { values } => {
-                let mut depth = 0;
-                let mut types = Vec::with_capacity(values.len());
-                for id in values {
-                    let child = child(*id)?;
-                    depth = depth.max(child.depth);
-                    types.push(child.ty.clone());
+        let mut child_depth = 0usize;
+        let mut child_err = None;
+        operation.visit_children(|id| {
+            if child_err.is_none() {
+                match child(id) {
+                    Ok(c) => child_depth = child_depth.max(c.depth),
+                    Err(e) => child_err = Some(e),
                 }
-                let element = if types.is_empty() {
-                    Type::Unknown
-                } else {
-                    Type::union(types)?
-                };
-                Ok((Type::vec(element, values.len()), depth + 1))
             }
-            Node::Record { fields } => {
-                let mut depth = 0;
-                let mut types = std::collections::BTreeMap::new();
-                for (name, id) in fields {
-                    let child = child(*id)?;
-                    depth = depth.max(child.depth);
-                    types.insert(name.clone(), child.ty.clone());
-                }
-                Ok((Type::Record(types), depth + 1))
-            }
+        });
+        if let Some(err) = child_err {
+            return Err(err);
+        }
+        let depth = child_depth + 1;
+        let ty = match operation {
+            Node::Constant(value) => leaf_type(value)?,
             Node::Cell(id) => {
                 let cell = self
                     .cells
@@ -842,83 +788,80 @@ impl ReactiveGraph {
                         cell.ty
                     ));
                 }
-                Ok((cell.ty.as_ref().clone(), 1))
+                cell.ty.as_ref().clone()
             }
-            Node::Unary { op, value } => {
-                let value = child(*value)?;
-                Ok((
-                    math::operations::unary_type(op, &value.ty)?,
-                    value.depth + 1,
-                ))
+            Node::NativeConfig {
+                operation,
+                arguments,
+            } => {
+                let actuals = arguments
+                    .iter()
+                    .map(|(n, id)| (n.clone(), self.nodes[*id].ty.clone()))
+                    .collect();
+                operation.check(&actuals)?
             }
+            Node::Seconds(id) => math::cast::seconds_type(&self.nodes[*id].ty),
+            Node::Coerce {
+                value,
+                expected,
+                context,
+            } => {
+                let actual = &self.nodes[*value].ty;
+                math::cast::coerce_type(expected, actual, *context)
+                    .ok_or_else(|| format!("cannot convert {actual} to {expected}"))?
+                    .0
+            }
+            Node::List { values } => {
+                let element = if values.is_empty() {
+                    Type::Unknown
+                } else {
+                    Type::union(values.iter().map(|id| self.nodes[*id].ty.clone()))?
+                };
+                Type::vec(element, values.len())
+            }
+            Node::Record { fields } => Type::Record(
+                fields
+                    .iter()
+                    .map(|(n, id)| (n.clone(), self.nodes[*id].ty.clone()))
+                    .collect(),
+            ),
+            Node::Unary { op, value } => math::operations::unary_type(op, &self.nodes[*value].ty)?,
             Node::Binary { op, left, right } => {
-                let left = child(*left)?;
-                let right = child(*right)?;
-                Ok((
-                    math::operations::binary_type(op, &left.ty, &right.ty)?,
-                    left.depth.max(right.depth) + 1,
-                ))
+                math::operations::binary_type(op, &self.nodes[*left].ty, &self.nodes[*right].ty)?
             }
             Node::Conditional { condition, yes, no } => {
-                let condition = child(*condition)?;
-                if !Type::Bool.accepts(&condition.ty) {
+                if !Type::Bool.accepts(&self.nodes[*condition].ty) {
                     return Err("retained conditional requires a Bool condition".into());
                 }
-                let yes = child(*yes)?;
-                let no = child(*no)?;
-                Ok((
-                    Type::union([yes.ty.clone(), no.ty.clone()])?,
-                    condition.depth.max(yes.depth).max(no.depth) + 1,
-                ))
+                Type::union([self.nodes[*yes].ty.clone(), self.nodes[*no].ty.clone()])?
             }
-            Node::Index { list, index } => {
-                let list = child(*list)?;
-                let inner = list
-                    .ty
-                    .fixed_index(*index)?
-                    .ok_or("retained indexing requires a List with a known fixed length")?;
-                Ok((inner, list.depth + 1))
-            }
-            Node::Field { record, name } => {
-                let record = child(*record)?;
-                Ok((record.ty.record_field(name)?, record.depth + 1))
-            }
+            Node::Index { list, index } => self.nodes[*list]
+                .ty
+                .fixed_index(*index)?
+                .ok_or("retained indexing requires a List with a known fixed length")?,
+            Node::Field { record, name } => self.nodes[*record].ty.record_field(name)?,
             Node::Template { parts } => {
-                let mut depth = 0;
                 for part in parts.iter() {
                     if let crate::TemplatePart::Hole {
-                        value,
-                        format,
-                        conversion,
+                        format, conversion, ..
                     } = part
                     {
-                        depth = depth.max(child(*value)?.depth);
-                        if let Some(format) = format {
-                            let format = child(*format)?;
-                            if !Type::String.accepts(&format.ty) {
-                                return Err("retained template format requires a String".into());
-                            }
-                            depth = depth.max(format.depth);
+                        if let Some(f) = format
+                            && !Type::String.accepts(&self.nodes[*f].ty)
+                        {
+                            return Err("retained template format requires a String".into());
                         }
-                        if conversion.is_some_and(|value| !matches!(value, 's' | 'r' | 'a')) {
+                        if conversion.is_some_and(|v| !matches!(v, 's' | 'r' | 'a')) {
                             return Err("retained template conversion requires s, r or a".into());
                         }
                     }
                 }
-                Ok((Type::String, depth + 1))
+                Type::String
             }
             Node::Math { name, args } => {
-                let mut depth = 0;
-                let actuals = args
-                    .iter()
-                    .map(|id| {
-                        let node = child(*id)?;
-                        depth = depth.max(node.depth);
-                        Ok(node.ty.clone())
-                    })
-                    .collect::<Result<Vec<_>, String>>()?;
-                let ty = if let Some(function) = math::linear::list_function(name) {
-                    function.result_type(&actuals)?
+                let actuals: Vec<_> = args.iter().map(|id| self.nodes[*id].ty.clone()).collect();
+                if let Some(f) = math::linear::list_function(name) {
+                    f.result_type(&actuals)?
                 } else if let Some((cast, fallible)) = math::cast::Cast::function(name) {
                     if !matches!(actuals.as_slice(), [value] if cast.accepts(value)) {
                         return Err(format!("invalid retained {name} argument"));
@@ -928,24 +871,24 @@ impl ReactiveGraph {
                     math::functions::function(name)
                         .ok_or_else(|| format!("'{name}' is not a retained math function"))?
                         .result_type(&actuals)?
-                };
-                Ok((ty, depth + 1))
+                }
             }
-        }
+        };
+        Ok((ty, depth))
     }
+
     pub fn validate(&self) -> Result<(), String> {
-        let counts = self.validated_counts()?;
-        if counts != (self.track_count, self.binding_count, self.metadata_bytes) {
+        if self.validated_counts()? != (self.track_count, self.binding_count, self.metadata_bytes) {
             return Err("invalid retained metadata accounting".into());
         }
         Ok(())
     }
+
     fn validated_counts(&self) -> Result<(usize, usize, usize), String> {
         if self.nodes.len() > MAX_REACTIVE_NODES || self.cells.len() > MAX_REACTIVE_NODES {
             return Err("retained reactive node/cell limit exceeded".into());
         }
-        let mut tracks = 0usize;
-        let mut state_bytes = 0usize;
+        let (mut tracks, mut state_bytes) = (0usize, 0usize);
         let mut add_state = |amount: usize| -> Result<(), String> {
             state_bytes = state_bytes
                 .checked_add(amount)
@@ -958,17 +901,11 @@ impl ReactiveGraph {
         for cell in self.cells.values() {
             add_state(state_schema_bytes(&cell.ty)?)?;
             add_state(state_value_bytes(&cell.ty, &cell.initial)?)?;
-            let mut previous: Option<Fraction> = None;
-            let mut previous_value = &cell.initial;
+            let (mut prev_end, mut prev_val) = (None, &cell.initial);
             for track in &cell.tracks {
-                add_state(validate_cell_track(
-                    &cell.ty,
-                    track,
-                    previous,
-                    previous_value,
-                )?)?;
-                previous = Some(track.end);
-                previous_value = &track.to;
+                add_state(validate_cell_track(&cell.ty, track, prev_end, prev_val)?)?;
+                prev_end = Some(track.end);
+                prev_val = &track.to;
                 tracks = tracks
                     .checked_add(1)
                     .ok_or("retained track count overflow")?;
@@ -988,12 +925,11 @@ impl ReactiveGraph {
             if id.is_empty() {
                 return Err("retained element identity is empty".into());
             }
-            for (property, node) in properties {
-                property_type(
-                    *property,
+            for (&property, &node) in properties {
+                property.check_type(
                     &self
                         .nodes
-                        .get(*node)
+                        .get(node)
                         .ok_or("retained property references a missing node")?
                         .ty,
                 )?;
@@ -1003,25 +939,24 @@ impl ReactiveGraph {
                 }
             }
         }
-        let bytes = self.nodes.iter().try_fold(0usize, |bytes, node| {
-            bytes
-                .checked_add(node_bytes(&node.operation)?)
+        let bytes = self.nodes.iter().try_fold(0usize, |b, n| {
+            b.checked_add(node_bytes(&n.operation)?)
                 .ok_or_else(|| "retained metadata accounting overflow".to_owned())
-        })? + self.cells.len()
-            * (std::mem::size_of::<CellChannel>() + std::mem::size_of::<CellId>())
-            + tracks * 2 * std::mem::size_of::<Track>()
+        })? + self.cells.len() * (size_of::<CellChannel>() + size_of::<CellId>())
+            + tracks * 2 * size_of::<Track>()
             + state_bytes
             + self
                 .bindings
                 .keys()
-                .map(|id| id.len() + std::mem::size_of::<String>())
+                .map(|id| id.len() + size_of::<String>())
                 .sum::<usize>()
-            + bindings * 2 * (std::mem::size_of::<Property>() + std::mem::size_of::<NodeId>());
+            + bindings * 2 * (size_of::<Property>() + size_of::<NodeId>());
         if bytes > MAX_REACTIVE_BYTES {
             return Err("invalid or oversized retained metadata accounting".into());
         }
         Ok((tracks, bindings, bytes))
     }
+
     /// Visit changed property bindings reachable from the supplied scene roots.
     /// Shared expression pairs are compared once, with bounded diff metadata.
     /// Times are clamped to the element's birth, including future live-list items.
@@ -1032,58 +967,32 @@ impl ReactiveGraph {
         mut visit: impl FnMut(&str, Property, Fraction),
     ) {
         let mut memo = std::collections::HashMap::new();
-        let mut compare = |id: &str,
-                           a: Option<&OrdMap<Property, NodeId>>,
-                           b: Option<&OrdMap<Property, NodeId>>| {
-            let Some(birth) = birth(id) else { return };
-            for property in a
-                .into_iter()
-                .flat_map(|properties| properties.keys())
-                .chain(
-                    b.into_iter()
-                        .flat_map(|properties| properties.keys())
-                        .filter(|property| {
-                            a.is_none_or(|properties| !properties.contains_key(*property))
-                        }),
-                )
-            {
+        for id in self.bindings.keys().chain(
+            next.bindings
+                .keys()
+                .filter(|k| !self.bindings.contains_key(*k)),
+        ) {
+            let Some(birth) = birth(id) else { continue };
+            let (a, b) = (self.bindings.get(id), next.bindings.get(id));
+            for property in a.into_iter().flat_map(|p| p.keys()).chain(
+                b.into_iter()
+                    .flat_map(|p| p.keys())
+                    .filter(|p| a.is_none_or(|m| !m.contains_key(*p))),
+            ) {
                 let changed = match (
-                    a.and_then(|properties| properties.get(property)),
-                    b.and_then(|properties| properties.get(property)),
+                    a.and_then(|p| p.get(property)),
+                    b.and_then(|p| p.get(property)),
                 ) {
                     (Some(&a), Some(&b)) => self.node_changed_from(next, a, b, &mut memo),
-                    _ => Some(Fraction::from(0)),
+                    _ => Some(0.into()),
                 };
                 if let Some(time) = changed {
                     visit(id, *property, time.max(birth));
                 }
             }
-        };
-        // Both maps are ordered: merge once rather than looking up every
-        // binding in the opposite tree (and visiting shared IDs twice).
-        let mut old = self.bindings.iter().peekable();
-        let mut new = next.bindings.iter().peekable();
-        while old.peek().is_some() || new.peek().is_some() {
-            match (old.peek(), new.peek()) {
-                (Some((a, _)), Some((b, _))) if a == b => {
-                    let (id, a) = old.next().expect("peeked");
-                    compare(id, Some(a), Some(new.next().expect("peeked").1));
-                }
-                (Some((a, _)), Some((b, _))) if a < b => {
-                    let (id, a) = old.next().expect("peeked");
-                    compare(id, Some(a), None);
-                }
-                (Some(_), None) => {
-                    let (id, a) = old.next().expect("peeked");
-                    compare(id, Some(a), None);
-                }
-                _ => {
-                    let (id, b) = new.next().expect("peeked");
-                    compare(id, None, Some(b));
-                }
-            }
         }
     }
+
     /// Compare only expression trees reachable from visible properties. A changed
     /// value cannot invalidate a frame before the element using it exists.
     pub(crate) fn changed_from(
@@ -1094,13 +1003,14 @@ impl ReactiveGraph {
         let mut earliest = match (self.background, next.background) {
             (Some(a), Some(b)) => self.node_changed_from(next, a, b, &mut Default::default()),
             (None, None) => None,
-            _ => Some(Fraction::from(0)),
+            _ => Some(0.into()),
         };
         self.visit_changed_bindings(next, birth, |_, _, time| {
             earliest = crate::earlier(earliest, Some(time))
         });
         earliest
     }
+
     fn node_changed_from(
         &self,
         next: &Self,
@@ -1108,20 +1018,18 @@ impl ReactiveGraph {
         b: NodeId,
         memo: &mut std::collections::HashMap<(NodeId, NodeId), Option<Fraction>>,
     ) -> Option<Fraction> {
-        if let Some(result) = memo.get(&(a, b)) {
-            return *result;
+        if let Some(&result) = memo.get(&(a, b)) {
+            return result;
         }
         // Adversarial DAG rewiring can produce more pairs than either graph
         // has nodes. Cap diff metadata and conservatively invalidate uncertain
         // bindings rather than letting a patch allocate quadratic memory.
         if memo.len() >= MAX_REACTIVE_NODES {
-            return Some(Fraction::from(0));
+            return Some(0.into());
         }
         // Validated nodes refer only to earlier nodes, so this recursion is bounded
         // by MAX_REACTIVE_DEPTH and memoized once per shared pair of subexpressions.
-        let left = &self.nodes[a];
-        let right = &next.nodes[b];
-        let zero = Some(Fraction::from(0));
+        let (left, right, zero) = (&self.nodes[a], &next.nodes[b], Some(Fraction::from(0)));
         let changed = if left.ty != right.ty {
             zero
         } else {
@@ -1132,21 +1040,7 @@ impl ReactiveGraph {
                     if a.ty != b.ty || a.initial != b.initial {
                         zero
                     } else {
-                        let common = a
-                            .tracks
-                            .iter()
-                            .zip(&b.tracks)
-                            .take_while(|(a, b)| a == b)
-                            .count();
-                        a.tracks
-                            .iter()
-                            .skip(common)
-                            .zip(b.tracks.iter().skip(common))
-                            .find_map(|(a, b)| a.changed_from(b))
-                            .into_iter()
-                            .chain(a.tracks.iter().skip(b.tracks.len()).map(|t| t.start))
-                            .chain(b.tracks.iter().skip(a.tracks.len()).map(|t| t.start))
-                            .min()
+                        timeline_diff::first_change(&a.tracks, &b.tracks, Track::changed_from)
                     }
                 }
                 (a_op, b_op) if a_op.same_shape(b_op) => {
@@ -1166,29 +1060,30 @@ impl ReactiveGraph {
         changed
     }
 }
+
 fn node_bytes(node: &Node) -> Result<usize, String> {
-    Ok(std::mem::size_of::<Expression>()
+    Ok(size_of::<Expression>()
         + match node {
-            Node::Constant(value) => state_value_bytes(&value.ty(), value)?,
+            Node::Constant(v) => state_value_bytes(&v.ty(), v)?,
             Node::Unary { op, .. } | Node::Binary { op, .. } => op.len(),
-            Node::Math { name, args } => name.len() + args.len() * std::mem::size_of::<NodeId>(),
+            Node::Math { name, args } => name.len() + args.len() * size_of::<NodeId>(),
             Node::Coerce { expected, .. } => state_schema_bytes(expected)?,
             Node::Field { name, .. } => name.len(),
-            Node::List { values } => values.len() * std::mem::size_of::<NodeId>(),
+            Node::List { values } => values.len() * size_of::<NodeId>(),
             Node::Record { fields }
             | Node::NativeConfig {
                 arguments: fields, ..
             } => fields
                 .keys()
-                .map(|name| name.len() + std::mem::size_of::<(String, NodeId)>())
+                .map(|n| n.len() + size_of::<(String, NodeId)>())
                 .sum(),
             Node::Template { parts } => {
                 std::mem::size_of_val(parts.as_ref())
                     + parts
                         .iter()
-                        .map(|part| match part {
-                            crate::TemplatePart::Text(text) => text.len(),
-                            crate::TemplatePart::Hole { .. } => 0,
+                        .map(|p| match p {
+                            crate::TemplatePart::Text(t) => t.len(),
+                            _ => 0,
                         })
                         .sum::<usize>()
             }
@@ -1207,7 +1102,7 @@ pub struct Sampler<'a> {
     texture_items: usize,
     texture_budget: crate::value_budget::Budget,
     pub(crate) use_shader_images: bool,
-    shader_images: std::collections::BTreeMap<NodeId, std::sync::Arc<crate::media::Asset>>,
+    shader_images: BTreeMap<NodeId, Arc<crate::media::Asset>>,
 }
 const SAMPLE_PAGE_SIZE: usize = 64;
 
@@ -1218,11 +1113,11 @@ impl Sampler<'_> {
 
     fn native_arguments(
         &mut self,
-        arguments: &std::collections::BTreeMap<String, NodeId>,
+        arguments: &BTreeMap<String, NodeId>,
     ) -> Result<OrdMap<String, Value>, String> {
         arguments
             .iter()
-            .map(|(name, id)| self.value(*id).map(|value| (name.clone(), value)))
+            .map(|(n, id)| self.value(*id).map(|v| (n.clone(), v)))
             .collect()
     }
 
@@ -1243,7 +1138,7 @@ impl Sampler<'_> {
     pub(crate) fn shader_image(
         &mut self,
         id: NodeId,
-    ) -> Result<Option<std::sync::Arc<crate::media::Asset>>, String> {
+    ) -> Result<Option<Arc<crate::media::Asset>>, String> {
         use crate::math::texture::shader;
         if !self.use_shader_images {
             return Ok(None);
@@ -1254,7 +1149,7 @@ impl Sampler<'_> {
         let Some(arguments) = self
             .graph
             .shader_arguments(id)
-            .filter(|args| args.contains_key("size"))
+            .filter(|a| a.contains_key("size"))
         else {
             return Ok(None);
         };
@@ -1263,18 +1158,21 @@ impl Sampler<'_> {
         cost.bytes = cost.output_bytes;
         self.reserve_native(cost)?;
         self.texture_bytes -= cost.output_bytes;
-        let asset = std::sync::Arc::new(crate::media::Asset::from_shader(std::sync::Arc::new(
-            shader::image(&args)?,
-        )));
+        let asset = Arc::new(crate::media::Asset::from_shader(Arc::new(shader::image(
+            &args,
+        )?)));
         self.shader_images.insert(id, asset.clone());
         self.evaluated += 1;
         Ok(Some(asset))
     }
+
     pub fn value(&mut self, id: NodeId) -> Result<Value, String> {
-        let page = id / SAMPLE_PAGE_SIZE;
-        let slot = id % SAMPLE_PAGE_SIZE;
-        if let Some(values) = self.values.get(page).and_then(Option::as_deref)
-            && let Some(Some(value)) = values.get(slot)
+        let (page, slot) = (id / SAMPLE_PAGE_SIZE, id % SAMPLE_PAGE_SIZE);
+        if let Some(Some(value)) = self
+            .values
+            .get(page)
+            .and_then(Option::as_deref)
+            .and_then(|v| v.get(slot))
         {
             return Ok(value.clone());
         }
@@ -1297,34 +1195,30 @@ impl Sampler<'_> {
                 let Type::List(ty, _) = &graph.nodes[id].ty else {
                     unreachable!("validated retained list")
                 };
-                Value::List(crate::List::typed(
-                    ty.as_ref().clone(),
-                    values
-                        .iter()
-                        .map(|id| self.value(*id))
-                        .collect::<Result<Vec<_>, _>>()?,
-                ))
+                let items = values
+                    .iter()
+                    .map(|id| self.value(*id))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Value::List(crate::List::typed(ty.as_ref().clone(), items))
             }
             Node::Record { fields } => Value::Record(self.native_arguments(fields)?),
             Node::Cell(cell) => self.graph.sample_cell_at(*cell, self.time)?,
             Node::Unary { op, value } => math::operations::unary(op, self.value(*value)?)?,
             Node::Binary { op, left, right } => {
                 let left = self.value(*left)?;
-                if matches!(op.as_str(), "and" | "or")
-                    && (op == "and" && !left.boolean()? || op == "or" && left.boolean()?)
-                {
+                if op == "and" && !left.boolean()? || op == "or" && left.boolean()? {
                     left
                 } else {
                     math::operations::binary(op, left, self.value(*right)?)?
                 }
             }
             Node::Conditional { condition, yes, no } => {
-                let selected = if self.value(*condition)?.boolean()? {
-                    yes
+                let branch = if self.value(*condition)?.boolean()? {
+                    *yes
                 } else {
-                    no
+                    *no
                 };
-                self.value(*selected)?
+                self.value(branch)?
             }
             Node::Template { parts } => Value::String(
                 crate::template::render_with(
@@ -1336,15 +1230,13 @@ impl Sampler<'_> {
             ),
             Node::Math { name, args } => {
                 let mut values = args.iter().map(|id| self.value(*id));
-                if let Some(function) = math::linear::list_function(name) {
-                    function.evaluate(&values.collect::<Result<Vec<_>, _>>()?)?
+                if let Some(f) = math::linear::list_function(name) {
+                    f.evaluate(&values.collect::<Result<Vec<_>, _>>()?)?
                 } else if let Some((cast, fallible)) = math::cast::Cast::function(name) {
                     cast.call(&values.next().expect("checked cast argument")?, fallible)?
                 } else {
-                    let numbers = values
-                        .map(|value| value?.number())
-                        .collect::<Result<Vec<_>, _>>()?;
-                    Value::Number(math::functions::evaluate(name, &numbers)?)
+                    let nums = values.map(|v| v?.number()).collect::<Result<Vec<_>, _>>()?;
+                    Value::Number(math::functions::evaluate(name, &nums)?)
                 }
             }
             Node::Seconds(value) => math::cast::seconds(self.value(*value)?)?,
@@ -1389,27 +1281,26 @@ impl Sampler<'_> {
         }
         // A seek only allocates slots for the parts of the graph it visits.
         let values = self.values[page].get_or_insert_with(|| {
-            let count = (graph.nodes.len() - page * SAMPLE_PAGE_SIZE).min(SAMPLE_PAGE_SIZE);
-            vec![None; count].into_boxed_slice()
+            vec![None; (graph.nodes.len() - page * SAMPLE_PAGE_SIZE).min(SAMPLE_PAGE_SIZE)]
+                .into_boxed_slice()
         });
         values[slot] = Some(value.clone());
         self.evaluated += 1;
         Ok(value)
     }
 }
+
 fn check_time(time: Fraction) -> Result<(), String> {
-    if !math::finite(&time) || time < Fraction::from(0) {
-        Err("retained sample time must be finite and nonnegative".into())
-    } else {
-        Ok(())
-    }
+    timeline_diff::check_sample_time(time, "retained sample time")
 }
+
 fn check_track_timing(start: Fraction, end: Fraction) -> Result<(), String> {
     check_time(start)?;
     check_time(end)?;
     math::temporal::writer_end(start, math::arithmetic("-", end, start)?)?;
     Ok(())
 }
+
 fn check_track_midpoint(ty: &Type, track: &Track) -> Result<(), String> {
     if interpolated_type(ty) && track.end > track.start {
         track.sample(math::lerp(
@@ -1420,6 +1311,7 @@ fn check_track_midpoint(ty: &Type, track: &Track) -> Result<(), String> {
     }
     Ok(())
 }
+
 fn validate_cell_track(
     ty: &Type,
     track: &Track,
@@ -1427,7 +1319,7 @@ fn validate_cell_track(
     previous_value: &Value,
 ) -> Result<usize, String> {
     check_track_timing(track.start, track.end)?;
-    if previous_end.is_some_and(|end| end > track.start)
+    if previous_end.is_some_and(|e| e > track.start)
         || track.reveal.is_some()
         || track.horizontal.is_some()
         || track.bounded
@@ -1455,6 +1347,7 @@ fn validate_cell_track(
     check_track_midpoint(ty, track)?;
     Ok(target)
 }
+
 fn state_schema_bytes(ty: &Type) -> Result<usize, String> {
     let mut remaining = MAX_REACTIVE_BYTES;
     crate::type_budget::charge(ty, &mut remaining)?;
@@ -1463,30 +1356,30 @@ fn state_schema_bytes(ty: &Type) -> Result<usize, String> {
     }
     Ok(MAX_REACTIVE_BYTES - remaining)
 }
+
 fn state_value_bytes(ty: &Type, value: &Value) -> Result<usize, String> {
-    let mut remaining = MAX_REACTIVE_BYTES;
-    let mut values = MAX_REACTIVE_BYTES / std::mem::size_of::<Value>();
+    let (mut remaining, mut values) = (MAX_REACTIVE_BYTES, MAX_REACTIVE_BYTES / size_of::<Value>());
     crate::value_budget::charge(value, &mut remaining, &mut values, MAX_REACTIVE_DEPTH)?;
     crate::validate_value(ty, value)?;
     Ok(MAX_REACTIVE_BYTES - remaining)
 }
+
 fn interpolated_type(ty: &Type) -> bool {
     matches!(
         ty,
         Type::Numeric(_) | Type::RefinedNumeric(_) | Type::Fraction | Type::Color
     ) || matches!(ty, Type::List(inner, _) if math::operations::scalar_unit(inner).is_some())
 }
+
 fn leaf_type(value: &Value) -> Result<Type, String> {
     match value {
-        Value::Number(number) if math::finite(&number.value) => {}
-        Value::Fraction(value) if math::finite(value) => {}
+        Value::Number(n) if math::finite(&n.value) => {}
+        Value::Fraction(v) if math::finite(v) => {}
         Value::Bool(_) => {}
         Value::String(text) if text.len() <= math::format::MAX_OUTPUT_BYTES => {
             return Ok(Type::StringLiteral(text.clone()));
         }
-        Value::Font(font) => {
-            font.validate()?;
-        }
+        Value::Font(font) => font.validate()?,
         Value::Element(_)
         | Value::Code(_)
         | Value::Curve(_)
@@ -1499,12 +1392,11 @@ fn leaf_type(value: &Value) -> Result<Type, String> {
         | Value::Some(_)
         | Value::None
         | Value::Variant { .. } => {
-            let mut bytes = MAX_REACTIVE_BYTES;
-            let mut items = MAX_REACTIVE_NODES;
+            let (mut bytes, mut items) = (MAX_REACTIVE_BYTES, MAX_REACTIVE_NODES);
             crate::value_budget::charge(value, &mut bytes, &mut items, MAX_REACTIVE_DEPTH)?;
             crate::validate_value(&value.ty(), value)?;
         }
-        Value::Color(color) if color.has_valid_channels() => {}
+        Value::Color(c) if c.has_valid_channels() => {}
         _ => {
             return Err(format!(
                 "a value of type {} cannot be retained as a native animated argument; use finite scalar, font, code, enum or structured configuration values",
@@ -1514,83 +1406,17 @@ fn leaf_type(value: &Value) -> Result<Type, String> {
     }
     Ok(constant_schema(value))
 }
+
 // Constants cannot change their discriminants. Keep record string literals without
 // walking persistent list payloads; lists already carry their checked element schema.
 fn constant_schema(value: &Value) -> Type {
     match value {
-        Value::String(text) => Type::StringLiteral(text.clone()),
-        Value::Record(fields) => Type::Record(
-            fields
-                .iter()
-                .map(|(name, value)| (name.clone(), constant_schema(value)))
+        Value::String(t) => Type::StringLiteral(t.clone()),
+        Value::Record(fs) => Type::Record(
+            fs.iter()
+                .map(|(n, v)| (n.clone(), constant_schema(v)))
                 .collect(),
         ),
         _ => value.ty(),
-    }
-}
-
-fn property_type(property: Property, ty: &Type) -> Result<(), String> {
-    if let Type::Union(alternatives) = ty {
-        return alternatives
-            .iter()
-            .try_for_each(|ty| property_type(property, ty));
-    }
-    if let Some(expected) = crate::code::view::input_type(property) {
-        return if expected.accepts(ty) {
-            Ok(())
-        } else {
-            Err(format!(
-                "retained {property:?} requires {expected}, found {ty}"
-            ))
-        };
-    }
-    let valid = if property.is_plot() {
-        math::projection::Plot::property_type(property).is_some_and(|expected| expected.accepts(ty))
-    } else if property.is_code() {
-        unreachable!("Code properties validated above")
-    } else {
-        match property {
-            Property::Position | Property::Scroll => Type::coordinates().accepts(ty),
-            Property::PathSegments => math::path::segments_type().accepts(ty),
-            Property::Rotation => math::operations::scalar_unit(ty) == Some(Unit::Angle),
-            Property::Scale
-            | Property::StretchX
-            | Property::Opacity
-            | Property::Reveal
-            | Property::FontWeight => math::operations::scalar_unit(ty) == Some(Unit::Number),
-            Property::Radius | Property::FontSize => {
-                math::operations::scalar_unit(ty) == Some(Unit::Length)
-            }
-            Property::Width | Property::Height => matches!(
-                math::operations::scalar_unit(ty),
-                Some(Unit::Length | Unit::Percent)
-            ),
-            Property::Fill => crate::Paint::ty().accepts(ty),
-            Property::Material => crate::Material::ty().accepts(ty),
-            Property::Ripple => false,
-            Property::CornerStyle => crate::CornerStyle::ty().accepts(ty),
-            Property::Effects => crate::effect::list_type().accepts(ty),
-            Property::Latex => *ty == Type::Element,
-            Property::Texture => Type::union_of([Type::Texture, Type::Shader]).accepts(ty),
-            Property::Overflow | Property::OverflowX | Property::OverflowY => {
-                crate::Overflow::ty().accepts(ty)
-            }
-            Property::PositionMode => crate::PositionMode::ty().accepts(ty),
-            Property::Text => Type::String.accepts(ty),
-            Property::TextCursors => crate::text::Cursor::list_type().accepts(ty),
-            Property::WhiteSpace => crate::text::WhiteSpace::ty().accepts(ty),
-            Property::OverflowWrap => crate::text::OverflowWrap::ty().accepts(ty),
-            Property::Font => *ty == Type::Font,
-            Property::XAlign | Property::YAlign => {
-                use crate::NativeEnum;
-                *ty == crate::Align::ty()
-            }
-            _ => unreachable!("plot/code properties handled above"),
-        }
-    };
-    if valid {
-        Ok(())
-    } else {
-        Err(format!("retained {property:?} has incompatible type {ty}"))
     }
 }

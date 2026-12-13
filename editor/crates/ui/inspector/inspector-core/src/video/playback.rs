@@ -8,11 +8,14 @@ use shrimply_project_document::project::{
     frame_rate_choices, native_playback_fps,
 };
 
-use crate::{ControlKind, InspectorControl, InspectorSection, NumberSpec};
+use crate::{
+    BasicInspectorAction, ControlKind, InspectorControl, InspectorItem, InspectorSection,
+    NumberSpec,
+};
 
-use super::{VideoCard, VideoReset};
+use super::VideoReset;
 
-pub(super) fn card(item: &VideoItem) -> VideoCard {
+pub(crate) fn card(item: &VideoItem) -> InspectorItem {
     let mut section = InspectorSection::default();
     let mut fractions = Vec::new();
     let mut values = Vec::new();
@@ -29,15 +32,14 @@ pub(super) fn card(item: &VideoItem) -> VideoCard {
         section.add(repeat_control(item.repeat_strategy).immediate_commit("video-repeat"));
         values.push(("/repeat_strategy".into(), json!(RepeatStrategy::default())));
     }
-    let mut card = VideoCard::new("playback", "Playback", section);
-    card.reset = Some(VideoReset {
-        values,
-        fractions,
-        commit_name: "reset-video-playback",
-        cancel_stabilization: false,
-        paint_palette: false,
-    });
-    card
+    InspectorItem::new("playback", "Playback", section).reset(BasicInspectorAction::ResetVideo(
+        VideoReset {
+            values,
+            fractions,
+            commit_name: "reset-video-playback",
+            ..Default::default()
+        },
+    ))
 }
 
 pub fn speed_control(value: Fraction) -> InspectorControl {
@@ -112,76 +114,69 @@ fn frame_rate(path: &str, fps: Fraction) -> InspectorControl {
 }
 
 pub fn repeat_control(strategy: RepeatStrategy) -> InspectorControl {
-    crate::selector::selector(
+    crate::present::choice(
         "/repeat_strategy",
         "Repeat",
-        json!(strategy)
-            .as_str()
-            .expect("repeat strategy must serialize as text"),
-        [
-            ("repeat".to_string(), "Repeat".to_string()),
-            ("ping_pong".to_string(), "Ping Pong".to_string()),
-            ("hold".to_string(), "Hold".to_string()),
-            ("empty".to_string(), "Empty".to_string()),
+        crate::present::enum_text(strategy),
+        &[
+            ("repeat", "Repeat"),
+            ("ping_pong", "Ping Pong"),
+            ("hold", "Hold"),
+            ("empty", "Empty"),
         ],
+        "",
     )
 }
 
-pub fn motion_blur(item: &VideoItem) -> VideoCard {
-    let enabled = item.motion_blur.enabled;
+pub fn motion_blur(item: &VideoItem) -> InspectorItem {
+    let mb = &item.motion_blur;
     let mut section = InspectorSection::default();
-    section.add(
-        InspectorControl::new(ControlKind::Boolean, "/motion_blur/enabled", "Enabled")
-            .value(enabled.to_string())
-            .immediate_commit("motion-blur-enabled"),
-    );
-    section.add(
-        number(
+    section.add(crate::present::toggle(
+        "/motion_blur/enabled",
+        "Enabled",
+        mb.enabled,
+        "motion-blur-enabled",
+    ));
+    for (path, label, value, min, max, unit, commit) in [
+        (
             "/motion_blur/shutter_angle_degrees",
             "Angle",
-            item.motion_blur.shutter_angle_degrees,
-        )
-        .number(NumberSpec {
-            minimum: f64::from(MIN_MOTION_BLUR_SHUTTER_ANGLE_DEGREES),
-            maximum: f64::from(MAX_MOTION_BLUR_SHUTTER_ANGLE_DEGREES),
-            digits: 0,
-            unit: "°",
-            ..NumberSpec::default()
-        })
-        .sensitive(enabled)
-        .immediate_commit("motion-blur-angle"),
-    );
-    section.add(
-        number(
+            mb.shutter_angle_degrees.to_string(),
+            f64::from(MIN_MOTION_BLUR_SHUTTER_ANGLE_DEGREES),
+            f64::from(MAX_MOTION_BLUR_SHUTTER_ANGLE_DEGREES),
+            "°",
+            "motion-blur-angle",
+        ),
+        (
             "/motion_blur/shutter_phase_degrees",
             "Phase",
-            item.motion_blur.shutter_phase_degrees,
-        )
-        .number(NumberSpec {
-            minimum: f64::from(MIN_MOTION_BLUR_SHUTTER_PHASE_DEGREES),
-            maximum: f64::from(MAX_MOTION_BLUR_SHUTTER_PHASE_DEGREES),
-            digits: 0,
-            unit: "°",
-            ..NumberSpec::default()
-        })
-        .sensitive(enabled)
-        .immediate_commit("motion-blur-phase"),
-    );
-    section.add(
-        number("/motion_blur/samples", "Samples", item.motion_blur.samples)
-            .number(NumberSpec {
-                minimum: f64::from(MIN_MOTION_BLUR_SAMPLES),
-                maximum: f64::from(MAX_MOTION_BLUR_SAMPLES),
-                digits: 0,
-                ..NumberSpec::default()
-            })
-            .sensitive(enabled)
-            .immediate_commit("motion-blur-samples"),
-    );
-    VideoCard::new("motion-blur", "Motion blur", section).reset(
+            mb.shutter_phase_degrees.to_string(),
+            f64::from(MIN_MOTION_BLUR_SHUTTER_PHASE_DEGREES),
+            f64::from(MAX_MOTION_BLUR_SHUTTER_PHASE_DEGREES),
+            "°",
+            "motion-blur-phase",
+        ),
+        (
+            "/motion_blur/samples",
+            "Samples",
+            mb.samples.to_string(),
+            f64::from(MIN_MOTION_BLUR_SAMPLES),
+            f64::from(MAX_MOTION_BLUR_SAMPLES),
+            "",
+            "motion-blur-samples",
+        ),
+    ] {
+        section.add(
+            InspectorControl::new(ControlKind::Number, path, label)
+                .value(value)
+                .number(crate::present::int_range(min, max, unit))
+                .sensitive(mb.enabled)
+                .immediate_commit(commit),
+        );
+    }
+    InspectorItem::new("motion-blur", "Motion blur", section).reset_video_field(
         "/motion_blur",
-        serde_json::to_value(VisualMotionBlur::default())
-            .expect("default motion blur must serialize"),
+        crate::present::json(&VisualMotionBlur::default()),
         "reset-motion-blur",
     )
 }
@@ -263,10 +258,6 @@ fn replace<T: PartialEq>(current: &mut T, value: T) -> bool {
         *current = value;
         true
     }
-}
-
-fn number(path: &str, label: &str, value: impl ToString) -> InspectorControl {
-    InspectorControl::new(ControlKind::Number, path, label).value(value.to_string())
 }
 
 fn fraction_text(value: panko_core::Fraction) -> String {

@@ -1,5 +1,4 @@
 use super::*;
-use crate::charts::plots::{integer, numbers, text};
 
 type Callback<'a> = dyn FnMut(&Value, &[f64]) -> Result<Value, String> + 'a;
 
@@ -14,6 +13,7 @@ pub(super) fn check(builtin: &Builtin, actual: &[Type]) -> Result<Type, String> 
         .zip(actual)
         .any(|(param, ty)| param.name == "parameter" && *ty != Type::Unit);
     let arity = arity + usize::from(has_parameter);
+    let num = Type::number();
     for (parameter, actual) in builtin.parameters.iter().zip(actual) {
         if !matches!(parameter.name, "function" | "bounded_function") || *actual == Type::Unit {
             continue;
@@ -27,7 +27,7 @@ pub(super) fn check(builtin: &Builtin, actual: &[Type]) -> Result<Type, String> 
                     && signature
                         .parameters
                         .iter()
-                        .all(|p| p.kind == BindingKind::Let && p.ty.accepts(&NUMBER))
+                        .all(|p| p.kind == BindingKind::Let && p.ty.accepts(&num))
                     && result.accepts(&signature.result)
             })
         {
@@ -40,21 +40,28 @@ pub(super) fn check(builtin: &Builtin, actual: &[Type]) -> Result<Type, String> 
     Ok(builtin.result.clone())
 }
 
+fn sample_domain(args: &ArgMap, key: &str, ends: [f64; 2]) -> Result<Domain, String> {
+    let mut range = domain(args, key, ends)?;
+    // The axis step belongs to its ticks. An explicit plot range may set a sampling step.
+    if !args.contains_key(key) {
+        range.step = None;
+    }
+    Ok(range)
+}
+
 pub(crate) fn sample(
     name: &str,
-    args: &Values,
+    args: &ArgMap,
     mut call: impl FnMut(&Value, &[f64]) -> Result<Value, String>,
 ) -> Result<Value, String> {
     if spatial::owns(name) {
         return spatial::sample(name, args, call);
     }
+    let a = Args::new(args);
     let op = op(name).expect("sampled graph");
-    let axes = Coordinates::read(args)?;
-    let function = required(args, "function")?;
-    let parameter = args
-        .get("parameter")
-        .map(|value| math::to_f64(value.number()?.value))
-        .transpose()?;
+    let axes = Axes::read_2d(args)?;
+    let function = a.req("function")?;
+    let parameter = a.opt_f64("parameter")?;
     let mut evaluate = |input: &[f64]| match parameter {
         Some(parameter) => call(function, &[input[0], parameter]),
         None => call(function, input),
@@ -68,20 +75,14 @@ pub(crate) fn sample(
         | Op::GraphPoint
         | Op::GraphCoords
         | Op::VerticalToGraph
-        | Op::HorizontalToGraph => {
-            vec![fetch(&mut evaluate, num(args, "x", 0.)?)?.to_vec()]
-        }
+        | Op::HorizontalToGraph => vec![fetch(&mut evaluate, a.f64_or("x", 0.)?)?.to_vec()],
         Op::Secant | Op::Tangent | Op::Angle | Op::TangentLine => {
-            let x = num(args, "x", 0.)?;
-            let dx = positive(
-                num(args, "dx", if op == Op::Secant { 0.5 } else { 0.0001 })?,
-                "dx",
-            )?;
-            let left = if op == Op::Secant { x } else { x - dx / 2. };
-            let right = if op == Op::Secant {
-                x + dx
+            let x = a.f64_or("x", 0.)?;
+            let dx = a.positive_f64("dx", if op == Op::Secant { 0.5 } else { 0.0001 })?;
+            let (left, right) = if op == Op::Secant {
+                (x, x + dx)
             } else {
-                x + dx / 2.
+                (x - dx / 2., x + dx / 2.)
             };
             if left >= right {
                 return Err("dx is too small for x".into());
@@ -95,33 +96,21 @@ pub(crate) fn sample(
             }
             points
         }
-        Op::VerticalLines => {
-            let mut range = domain(args, "x_range", axes.x.domain.ends)?;
-            if !args.contains_key("x_range") {
-                range.step = None;
-            }
-            range
-                .samples(integer(args, "samples", 11, 512)?)?
-                .into_iter()
-                .map(|x| Ok(fetch(&mut evaluate, x)?.to_vec()))
-                .collect::<Result<Vec<_>, String>>()?
-        }
+        Op::VerticalLines => sample_domain(args, "x_range", axes.x().domain.ends)?
+            .samples(a.usize_in("samples", 1, 512, 11)?)?
+            .into_iter()
+            .map(|x| Ok(fetch(&mut evaluate, x)?.to_vec()))
+            .collect::<Result<Vec<_>, String>>()?,
         Op::Streamlines => {
-            let mut x = domain(args, "x_range", axes.x.domain.ends)?;
-            let mut y = domain(args, "y_range", axes.y.domain.ends)?;
-            if !args.contains_key("x_range") {
-                x.step = None;
-            }
-            if !args.contains_key("y_range") {
-                y.step = None;
-            }
-            let xs = x.samples(integer(args, "samples", 8, 24)?)?;
-            let ys = y.samples(integer(args, "y_samples", 6, 24)?)?;
-            let steps = integer(args, "steps", 48, 256)?;
+            let x = sample_domain(args, "x_range", axes.x().domain.ends)?;
+            let y = sample_domain(args, "y_range", axes.y().domain.ends)?;
+            let xs = x.samples(a.usize_in("samples", 1, 24, 8)?)?;
+            let ys = y.samples(a.usize_in("y_samples", 1, 24, 6)?)?;
+            let steps = a.usize_in("steps", 1, 256, 48)?;
             if xs.len().saturating_mul(ys.len()).saturating_mul(steps) > 16_384 {
                 return Err("streamline resolution exceeds 16384 integration steps".into());
             }
-            let step = positive(num(args, "dt", 0.075)?, "dt")?;
+            let step = a.positive_f64("dt", 0.075)?;
             let seeds = ys
                 .into_iter()
                 .flat_map(|y| xs.iter().copied().map(move |x| [x, y]));
@@ -135,13 +124,13 @@ pub(crate) fn sample(
         }
         Op::Implicit | Op::Field => {
             let default = if op == Op::Implicit { 36 } else { 10 };
-            let xs = domain(args, "x_range", axes.x.domain.ends)?
-                .samples(integer(args, "samples", default, 120)?)?;
-            let ys = domain(args, "y_range", axes.y.domain.ends)?.samples(integer(
-                args,
+            let xs = domain(args, "x_range", axes.x().domain.ends)?
+                .samples(a.usize_in("samples", 1, 120, default)?)?;
+            let ys = domain(args, "y_range", axes.y().domain.ends)?.samples(a.usize_in(
                 "y_samples",
-                default,
+                1,
                 120,
+                default,
             )?)?;
             if xs.len().saturating_mul(ys.len()) > 16_384 {
                 return Err("plot grid exceeds 16,384 samples; reduce its resolution".into());
@@ -160,34 +149,30 @@ pub(crate) fn sample(
             }
             if op == Op::Implicit {
                 let heights = values.into_iter().map(|v| v[0]).collect::<Vec<_>>();
-                let level = num(args, "level", 0.)?;
-                coordinates::contour(&xs, &ys, &heights, level)
+                coordinates::contour(&xs, &ys, &heights, a.f64_or("level", 0.)?)
                     .into_iter()
-                    .map(|[a, b]| [a, b].concat())
+                    .map(|[p0, p1]| [p0, p1].concat())
                     .collect()
             } else {
                 values
             }
         }
         Op::Area | Op::Riemann => {
-            let mut range = domain(args, "x_range", axes.x.domain.ends)?;
+            let mut range = domain(args, "x_range", axes.x().domain.ends)?;
             let mut upper = Vec::new();
             let lower = |call: &mut Callback<'_>, x| {
                 if let Some(function) = args.get("bounded_function") {
                     numeric(call(function, &[x])?)
                 } else {
-                    num(args, "baseline", axes.y.baseline())
+                    a.f64_or("baseline", axes.y().baseline())
                 }
             };
             if op == Op::Riemann {
-                range.step = Some(positive(
-                    num(args, "dx", range.step.unwrap_or(0.25))?,
-                    "dx",
-                )?);
+                range.step = Some(a.positive_f64("dx", range.step.unwrap_or(0.25))?);
             }
-            let xs = range.samples(integer(args, "samples", 128, 4096)?)?;
+            let xs = range.samples(a.usize_in("samples", 1, 4096, 128)?)?;
             if op == Op::Riemann {
-                let sample = text(args, "input_sample_type", "left")?;
+                let sample = a.str_or("input_sample_type", "left")?;
                 for edge in xs.windows(2) {
                     let x = match sample {
                         "right" => edge[1],
@@ -209,23 +194,17 @@ pub(crate) fn sample(
             let domain = if matches!(op, Op::Parametric | Op::Polar) {
                 domain(args, "t_range", [0., std::f64::consts::TAU])?
             } else {
-                let mut domain = domain(args, "x_range", axes.x.domain.ends)?;
-                // The axis step belongs to its ticks. An explicit plot range may set a sampling step.
-                if !args.contains_key("x_range") {
-                    domain.step = None;
-                }
-                domain
+                sample_domain(args, "x_range", axes.x().domain.ends)?
             };
-            let breaks = if args.contains_key("discontinuities") {
-                numbers(args, "discontinuities")?
+            let breaks = match a.opt("discontinuities") {
+                Some(list) => f64_list(list)?
                     .into_iter()
                     .map(coordinates::sample_fraction)
-                    .collect::<Result<Vec<_>, _>>()?
-            } else {
-                vec![]
+                    .collect::<Result<Vec<_>, _>>()?,
+                None => vec![],
             };
             let mut points = Vec::new();
-            for t in domain.samples(integer(args, "samples", 128, 4096)?)? {
+            for t in domain.samples(a.usize_in("samples", 1, 4096, 128)?)? {
                 if !breaks.is_empty() && breaks.contains(&coordinates::sample_fraction(t)?) {
                     continue;
                 }
@@ -242,7 +221,7 @@ pub(crate) fn sample(
                 if op == Op::Derivative {
                     coordinates::derivative(&mut values)?;
                 } else {
-                    coordinates::integral(&mut values, num(args, "initial", 0.)?)?;
+                    coordinates::integral(&mut values, a.f64_or("initial", 0.)?)?;
                 }
                 return pack(values.into_iter().map(Vec::from));
             }
@@ -261,12 +240,7 @@ fn pack(rows: impl IntoIterator<Item = Vec<f64>>) -> Result<Value, String> {
             .map(|row| {
                 let values = row
                     .into_iter()
-                    .map(|value| {
-                        Ok(Value::Number(Number {
-                            value: math::functions::approximate(value)?,
-                            unit: Unit::Number,
-                        }))
-                    })
+                    .map(|value| Value::approx(value, Unit::Number))
                     .collect::<Result<Vec<_>, String>>()?;
                 Ok(Value::List(values.into()))
             })

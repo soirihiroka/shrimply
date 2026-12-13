@@ -79,23 +79,14 @@ mod installed {
         paths: Vec<PathBuf>,
     }
 
-    struct ActiveFamily {
-        _directory: TempDir,
-    }
-
-    static ACTIVE_FAMILIES: OnceLock<Mutex<HashMap<String, ActiveFamily>>> = OnceLock::new();
+    static ACTIVE_FAMILIES: OnceLock<Mutex<HashMap<String, TempDir>>> = OnceLock::new();
     static GOOGLE_FAMILY_CATALOG: OnceLock<Mutex<Option<Vec<FontFamily>>>> = OnceLock::new();
 
-    pub struct ProjectFontActivation {
-        receiver: async_channel::Receiver<()>,
-    }
+    pub struct ProjectFontActivation(async_channel::Receiver<()>);
 
     impl ProjectFontActivation {
         pub fn finished(&self) -> bool {
-            match self.receiver.try_recv() {
-                Ok(()) | Err(async_channel::TryRecvError::Closed) => true,
-                Err(async_channel::TryRecvError::Empty) => false,
-            }
+            !matches!(self.0.try_recv(), Err(async_channel::TryRecvError::Empty))
         }
     }
 
@@ -110,14 +101,13 @@ mod installed {
         let (sender, receiver) = async_channel::bounded(1);
         std::thread::spawn(move || {
             for family in families {
-                let result = activate_named_google_family(&family);
-                if let Err(error) = result {
+                if let Err(error) = activate_named_google_family(&family) {
                     tracing::warn!(family, "Could not activate project Google font: {error}");
                 }
             }
             let _ = sender.send_blocking(());
         });
-        Some(ProjectFontActivation { receiver })
+        Some(ProjectFontActivation(receiver))
     }
 
     pub fn activate_named_google_family(name: &str) -> Result<String, String> {
@@ -145,31 +135,27 @@ mod installed {
         let catalog = GOOGLE_FAMILY_CATALOG.get_or_init(Default::default);
         let cached = catalog
             .lock()
-            .unwrap_or_else(|_| panic!("Google font catalog cache lock died"))
+            .expect("Google font catalog cache lock died")
             .clone()
             .map_or_else(cached_google_families, Ok);
-        if let Ok(cached) = &cached {
-            *catalog
-                .lock()
-                .unwrap_or_else(|_| panic!("Google font catalog cache lock died")) =
-                Some(cached.clone());
-        }
         let cache_error = match cached {
             Ok(cached) => {
+                *catalog.lock().expect("Google font catalog cache lock died") =
+                    Some(cached.clone());
                 families.extend(cached);
                 None
             }
             Err(error) => Some(error),
         };
-        families.sort_by(|left, right| {
-            left.name
+        families.sort_by(|l, r| {
+            l.name
                 .to_lowercase()
-                .cmp(&right.name.to_lowercase())
-                .then_with(|| source_order(left.source).cmp(&source_order(right.source)))
+                .cmp(&r.name.to_lowercase())
+                .then_with(|| {
+                    (l.source == FontSource::Google).cmp(&(r.source == FontSource::Google))
+                })
         });
-        families.dedup_by(|left, right| {
-            left.source == right.source && left.name.eq_ignore_ascii_case(&right.name)
-        });
+        families.dedup_by(|l, r| l.source == r.source && l.name.eq_ignore_ascii_case(&r.name));
         FontCatalog {
             families,
             cache_error,
@@ -185,8 +171,8 @@ mod installed {
         }
         let family = if family.revision < 0 {
             let metadata = lookup
-                .filter(|metadata| metadata.name.eq_ignore_ascii_case(&family.name))
-                .ok_or_else(|| "Google font metadata is no longer available".to_string())?;
+                .filter(|m| m.name.eq_ignore_ascii_case(&family.name))
+                .ok_or("Google font metadata is no longer available")?;
             download_google_family(metadata)?
         } else {
             family
@@ -200,6 +186,15 @@ mod installed {
         default_font: &ProjectFontFamily,
     ) -> HashSet<String> {
         let mut families = HashSet::new();
+        let mut add = |list: &[ProjectFontFamily]| {
+            for family in list {
+                if let ProjectFontFamily::GoogleFonts { name } = family
+                    && !name.trim().is_empty()
+                {
+                    families.insert(name.clone());
+                }
+            }
+        };
         for item in project
             .video_tracks
             .iter()
@@ -207,39 +202,23 @@ mod installed {
                 project
                     .folded_sequences
                     .iter()
-                    .flat_map(|sequence| &sequence.video_tracks),
+                    .flat_map(|s| &s.video_tracks),
             )
-            .flat_map(|track| &track.items)
+            .flat_map(|t| &t.items)
         {
-            let mut add = |font_families: &[ProjectFontFamily]| {
-                for family in font_families {
-                    if let ProjectFontFamily::GoogleFonts { name } = family
-                        && !name.trim().is_empty()
-                    {
-                        families.insert(name.clone());
-                    }
-                }
-            };
             if let VideoItemContent::Text(text) = &item.content {
                 add(&text.font_families);
             }
             for modifier in &item.modifiers {
-                let shrimply_visual_modifiers::ModifierEffect::Scene3d(effect) = &modifier.effect
-                else {
-                    continue;
-                };
-                if let shrimply_visual_modifiers::scene_3d::Scene3dModifierEffect::Text(text) =
-                    &**effect
+                if let shrimply_visual_modifiers::ModifierEffect::Scene3d(effect) = &modifier.effect
+                    && let shrimply_visual_modifiers::scene_3d::Scene3dModifierEffect::Text(text) =
+                        &**effect
                 {
                     add(&text.font_families);
                 }
             }
         }
-        if let ProjectFontFamily::GoogleFonts { name } = default_font
-            && !name.trim().is_empty()
-        {
-            families.insert(name.clone());
-        }
+        add(std::slice::from_ref(default_font));
         families
     }
 
@@ -262,7 +241,7 @@ mod installed {
             let response = client
                 .get(url.clone())
                 .send()
-                .map_err(|error| format!("could not download {}: {error}", face.filename))?;
+                .map_err(|e| format!("could not download {}: {e}", face.filename))?;
             if !response.status().is_success() {
                 return Err(format!(
                     "could not download {}: HTTP {}",
@@ -272,7 +251,7 @@ mod installed {
             }
             let data = limited_bytes(response)?;
             let font = FontFace::new(data.clone(), 0, MAX_RESPONSE_BYTES)
-                .map_err(|error| format!("{}: {error}", face.filename))?;
+                .map_err(|e| format!("{}: {e}", face.filename))?;
             faces.push(DownloadedFace {
                 metadata: face.clone(),
                 source_url: url.to_string(),
@@ -298,12 +277,10 @@ mod installed {
             let response = client
                 .get(url.clone())
                 .send()
-                .map_err(|error| format!("could not download {} preview: {error}", family.name))?;
-            if !response.status().is_success() {
-                continue;
-            }
-            let data = limited_bytes(response)?;
-            if let Ok(face) = FontFace::new(data, 0, MAX_RESPONSE_BYTES) {
+                .map_err(|e| format!("could not download {} preview: {e}", family.name))?;
+            if response.status().is_success()
+                && let Ok(face) = FontFace::new(limited_bytes(response)?, 0, MAX_RESPONSE_BYTES)
+            {
                 return Ok(face);
             }
         }
@@ -313,22 +290,30 @@ mod installed {
         ))
     }
 
+    fn query_list<T, P: rusqlite::Params>(
+        conn: &Connection,
+        sql: &str,
+        params: P,
+        map: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
+    ) -> Result<Vec<T>, String> {
+        let mut stmt = conn.prepare(sql).map_err(database_error)?;
+        let rows = stmt.query_map(params, map).map_err(database_error)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(database_error)
+    }
+
     pub fn cached_google_families() -> Result<Vec<FontFamily>, String> {
-        let connection = connection()?;
-        let mut statement = connection
-            .prepare("SELECT name, revision FROM families ORDER BY name COLLATE NOCASE")
-            .map_err(database_error)?;
-        statement
-            .query_map([], |row| {
+        query_list(
+            &connection()?,
+            "SELECT name, revision FROM families ORDER BY name COLLATE NOCASE",
+            [],
+            |r| {
                 Ok(FontFamily {
-                    name: row.get(0)?,
+                    name: r.get(0)?,
                     source: FontSource::Google,
-                    revision: row.get(1)?,
+                    revision: r.get(1)?,
                 })
-            })
-            .map_err(database_error)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(database_error)
+            },
+        )
     }
 
     pub fn cached_family(name: &str) -> Result<Option<FontFamily>, String> {
@@ -336,11 +321,11 @@ mod installed {
             .query_row(
                 "SELECT name, revision FROM families WHERE name = ?1 COLLATE NOCASE",
                 [name],
-                |row| {
+                |r| {
                     Ok(FontFamily {
-                        name: row.get(0)?,
+                        name: r.get(0)?,
                         source: FontSource::Google,
-                        revision: row.get(1)?,
+                        revision: r.get(1)?,
                     })
                 },
             )
@@ -349,18 +334,13 @@ mod installed {
     }
 
     fn cached_preview_face(name: &str) -> Result<FontFace, String> {
-        let connection = connection()?;
-        let mut statement = connection
-            .prepare(
-                "SELECT data FROM font_files WHERE family = ?1 COLLATE NOCASE \
+        let files = query_list(
+            &connection()?,
+            "SELECT data FROM font_files WHERE family = ?1 COLLATE NOCASE \
              ORDER BY CASE style WHEN 'normal' THEN 0 ELSE 1 END, ABS(weight - 400), filename",
-            )
-            .map_err(database_error)?;
-        let files = statement
-            .query_map([name], |row| row.get::<_, Vec<u8>>(0))
-            .map_err(database_error)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(database_error)?;
+            [name],
+            |r| r.get::<_, Vec<u8>>(0),
+        )?;
         files
             .into_iter()
             .filter_map(|data| FontFace::new(data, 0, MAX_RESPONSE_BYTES).ok())
@@ -378,7 +358,7 @@ mod installed {
             FontSource::Local => FontFace::installed(name),
             FontSource::Google if revision < 0 => preview_google_family(
                 lookup
-                    .filter(|lookup| lookup.name.eq_ignore_ascii_case(name))
+                    .filter(|l| l.name.eq_ignore_ascii_case(name))
                     .ok_or_else(|| format!("Google font {name} preview is unavailable"))?,
             ),
             FontSource::Google => cached_preview_face(name),
@@ -386,79 +366,69 @@ mod installed {
     }
 
     pub fn cached_capabilities(name: &str) -> Result<FontCapabilities, String> {
-        let connection = connection()?;
-        let mut statement = connection
-            .prepare(
-                "SELECT tag, MIN(minimum), AVG(default_value), MAX(maximum) \
+        let axes = query_list(
+            &connection()?,
+            "SELECT tag, MIN(minimum), AVG(default_value), MAX(maximum) \
              FROM font_axes WHERE family = ?1 COLLATE NOCASE GROUP BY tag ORDER BY tag",
-            )
-            .map_err(database_error)?;
-        let axes = statement
-            .query_map([name], |row| {
+            [name],
+            |r| {
                 Ok(FontAxis {
-                    tag: row.get(0)?,
-                    minimum: row.get(1)?,
-                    default: row.get(2)?,
-                    maximum: row.get(3)?,
+                    tag: r.get(0)?,
+                    minimum: r.get(1)?,
+                    default: r.get(2)?,
+                    maximum: r.get(3)?,
                 })
-            })
-            .map_err(database_error)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(database_error)?;
+            },
+        )?;
         Ok(FontCapabilities { axes })
     }
 
     pub fn local_capabilities(name: &str) -> FontCapabilities {
         static CAPABILITIES: OnceLock<Mutex<HashMap<String, FontCapabilities>>> = OnceLock::new();
         let cache = CAPABILITIES.get_or_init(Default::default);
-        if let Some(capabilities) = cache
+        if let Some(c) = cache
             .lock()
-            .unwrap_or_else(|_| panic!("local font capability cache lock died"))
+            .expect("local font capability cache lock died")
             .get(name)
             .cloned()
         {
-            return capabilities;
+            return c;
         }
-        let capabilities = FontCapabilities {
+        let c = FontCapabilities {
             axes: catalog::installed_axes(name),
         };
         cache
             .lock()
-            .unwrap_or_else(|_| panic!("local font capability cache lock died"))
-            .insert(name.to_string(), capabilities.clone());
-        capabilities
+            .expect("local font capability cache lock died")
+            .insert(name.to_string(), c.clone());
+        c
     }
 
     pub fn materialize_family(name: &str) -> Result<MaterializedFamily, String> {
-        let connection = connection()?;
-        let canonical: String = connection
+        let conn = connection()?;
+        let canonical: String = conn
             .query_row(
                 "SELECT name FROM families WHERE name = ?1 COLLATE NOCASE",
                 [name],
-                |row| row.get(0),
+                |r| r.get(0),
             )
             .map_err(database_error)?;
-        let mut statement = connection
-            .prepare("SELECT filename, data FROM font_files WHERE family = ?1 ORDER BY filename")
-            .map_err(database_error)?;
-        let files = statement
-            .query_map([&canonical], |row| {
-                Ok((row.get::<_, String>(0)?, row.get::<_, Vec<u8>>(1)?))
-            })
-            .map_err(database_error)?
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(database_error)?;
-        let temp_root = runtime_font_temp_root()?;
+        let files = query_list(
+            &conn,
+            "SELECT filename, data FROM font_files WHERE family = ?1 ORDER BY filename",
+            [&canonical],
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)),
+        )?;
         let directory = tempfile::Builder::new()
             .prefix("shrimply-fonts-")
-            .tempdir_in(&temp_root)
-            .map_err(|error| format!("could not create runtime font directory: {error}"))?;
+            .tempdir_in(runtime_font_temp_root()?)
+            .map_err(|e| format!("could not create runtime font directory: {e}"))?;
         let mut paths = Vec::with_capacity(files.len());
         for (filename, data) in files {
             let (filename, data) = native_font_file(&filename, data)?;
             let path = directory.path().join(filename);
             fs::write(&path, data)
-                .map_err(|error| format!("could not materialize {}: {error}", path.display()))?;
+                .map_err(|e| format!("could not materialize {}: {e}", path.display()))?;
             paths.push(path);
         }
         Ok(MaterializedFamily {
@@ -469,19 +439,19 @@ mod installed {
     }
 
     fn native_font_file(filename: &str, data: Vec<u8>) -> Result<(PathBuf, Vec<u8>), String> {
-        let filename = Path::new(filename)
-            .file_name()
-            .ok_or("cached font has an invalid filename")?;
-        let filename = PathBuf::from(filename);
+        let filename = PathBuf::from(
+            Path::new(filename)
+                .file_name()
+                .ok_or("cached font has an invalid filename")?,
+        );
         let web_font = matches!(data.get(..4), Some(b"wOFF" | b"wOF2"));
         let data = catalog::sfnt(data, MAX_RESPONSE_BYTES)?;
         let filename = if web_font {
-            let extension = match data.get(..4) {
+            filename.with_extension(match data.get(..4) {
                 Some(b"OTTO") => "sfnt.otf",
                 Some(b"ttcf") => "sfnt.ttc",
                 _ => "sfnt.ttf",
-            };
-            filename.with_extension(extension)
+            })
         } else {
             filename
         };
@@ -489,92 +459,58 @@ mod installed {
     }
 
     pub fn activate_family(family: MaterializedFamily) -> Result<(), String> {
-        let active = ACTIVE_FAMILIES.get_or_init(|| Mutex::new(HashMap::new()));
-        let mut active = active
+        let mut active = ACTIVE_FAMILIES
+            .get_or_init(Default::default)
             .lock()
-            .unwrap_or_else(|_| panic!("active font registry lock died"));
-        if active.contains_key(&family.name) {
-            return Ok(());
+            .expect("active font registry lock died");
+        if !active.contains_key(&family.name) {
+            ika_fonts::native::register_application_fonts(&family.paths)?;
+            active.insert(family.name, family.directory);
         }
-        ika_fonts::native::register_application_fonts(&family.paths)?;
-        active.insert(
-            family.name,
-            ActiveFamily {
-                _directory: family.directory,
-            },
-        );
         Ok(())
     }
 
     fn store_family(family: &GoogleFamily, faces: &[DownloadedFace]) -> Result<FontFamily, String> {
-        let mut connection = connection()?;
-        let transaction = connection.transaction().map_err(database_error)?;
-        let revision = transaction
+        let mut conn = connection()?;
+        let tx = conn.transaction().map_err(database_error)?;
+        let revision = tx
             .query_row(
                 "SELECT revision FROM families WHERE name = ?1 COLLATE NOCASE",
                 [&family.name],
-                |row| row.get::<_, i64>(0),
+                |r| r.get::<_, i64>(0),
             )
             .optional()
             .map_err(database_error)?
             .unwrap_or(0)
             + 1;
-        transaction
-        .execute(
+        tx.execute(
             "INSERT INTO families(name, repository_path, revision) VALUES(?1, ?2, ?3) \
              ON CONFLICT(name) DO UPDATE SET repository_path = excluded.repository_path, revision = excluded.revision",
             params![family.name, family.repository_path, revision],
-        )
-        .map_err(database_error)?;
-        transaction
-            .execute(
-                "DELETE FROM font_files WHERE family = ?1 COLLATE NOCASE",
-                [&family.name],
-            )
-            .map_err(database_error)?;
-        transaction
-            .execute(
-                "DELETE FROM font_axes WHERE family = ?1 COLLATE NOCASE",
-                [&family.name],
-            )
-            .map_err(database_error)?;
+        ).map_err(database_error)?;
+        for sql in [
+            "DELETE FROM font_files WHERE family = ?1 COLLATE NOCASE",
+            "DELETE FROM font_axes WHERE family = ?1 COLLATE NOCASE",
+        ] {
+            tx.execute(sql, [&family.name]).map_err(database_error)?;
+        }
         for face in faces {
-            transaction
-                .execute(
-                    "INSERT INTO font_files(family, filename, style, weight, source_url, data) \
-                 VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![
-                        family.name,
-                        face.metadata.filename,
-                        face.metadata.style,
-                        face.metadata.weight,
-                        face.source_url,
-                        face.data,
-                    ],
-                )
-                .map_err(database_error)?;
+            tx.execute(
+                "INSERT INTO font_files(family, filename, style, weight, source_url, data) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                params![family.name, face.metadata.filename, face.metadata.style, face.metadata.weight, face.source_url, face.data],
+            ).map_err(database_error)?;
             for axis in &face.axes {
-                transaction
-                .execute(
-                    "INSERT INTO font_axes(family, filename, tag, minimum, default_value, maximum) \
-                     VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![
-                        family.name,
-                        face.metadata.filename,
-                        axis.tag,
-                        axis.minimum,
-                        axis.default,
-                        axis.maximum,
-                    ],
-                )
-                .map_err(database_error)?;
+                tx.execute(
+                    "INSERT INTO font_axes(family, filename, tag, minimum, default_value, maximum) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![family.name, face.metadata.filename, axis.tag, axis.minimum, axis.default, axis.maximum],
+                ).map_err(database_error)?;
             }
         }
-        transaction.commit().map_err(database_error)?;
+        tx.commit().map_err(database_error)?;
         if let Some(cache) = GOOGLE_FAMILY_CATALOG.get() {
             cache
                 .lock()
-                .unwrap_or_else(|_| panic!("Google font catalog cache lock died"))
+                .expect("Google font catalog cache lock died")
                 .take();
         }
         Ok(FontFamily {
@@ -585,74 +521,38 @@ mod installed {
     }
 
     fn connection() -> Result<Connection, String> {
-        let path = cache_database_path()?;
+        let path = shrimply_path_core::cache_directory()?.join(CACHE_DATABASE_NAME);
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)
-                .map_err(|error| format!("could not create font cache directory: {error}"))?;
+                .map_err(|e| format!("could not create font cache directory: {e}"))?;
         }
-        let connection = Connection::open(&path)
-            .map_err(|error| format!("could not open font cache {}: {error}", path.display()))?;
-        connection
-            .busy_timeout(Duration::from_secs(5))
+        let conn = Connection::open(&path)
+            .map_err(|e| format!("could not open font cache {}: {e}", path.display()))?;
+        conn.busy_timeout(Duration::from_secs(5))
             .map_err(database_error)?;
-        connection
-        .execute_batch(
+        conn.execute_batch(
             "PRAGMA foreign_keys = ON;
-             CREATE TABLE IF NOT EXISTS families(
-                 name TEXT PRIMARY KEY COLLATE NOCASE,
-                 repository_path TEXT NOT NULL,
-                 revision INTEGER NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS font_files(
-                 family TEXT NOT NULL REFERENCES families(name) ON DELETE CASCADE,
-                 filename TEXT NOT NULL,
-                 style TEXT NOT NULL,
-                 weight INTEGER NOT NULL,
-                 source_url TEXT NOT NULL,
-                 data BLOB NOT NULL,
-                 PRIMARY KEY(family, filename)
-             );
-             CREATE TABLE IF NOT EXISTS font_axes(
-                 family TEXT NOT NULL,
-                 filename TEXT NOT NULL,
-                 tag TEXT NOT NULL,
-                 minimum REAL NOT NULL,
-                 default_value REAL NOT NULL,
-                 maximum REAL NOT NULL,
-                 PRIMARY KEY(family, filename, tag),
-                 FOREIGN KEY(family, filename) REFERENCES font_files(family, filename) ON DELETE CASCADE
-             );",
-        )
-        .map_err(database_error)?;
-        let version: i64 = connection
-            .pragma_query_value(None, "user_version", |row| row.get(0))
+             CREATE TABLE IF NOT EXISTS families(name TEXT PRIMARY KEY COLLATE NOCASE, repository_path TEXT NOT NULL, revision INTEGER NOT NULL);
+             CREATE TABLE IF NOT EXISTS font_files(family TEXT NOT NULL REFERENCES families(name) ON DELETE CASCADE, filename TEXT NOT NULL, style TEXT NOT NULL, weight INTEGER NOT NULL, source_url TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY(family, filename));
+             CREATE TABLE IF NOT EXISTS font_axes(family TEXT NOT NULL, filename TEXT NOT NULL, tag TEXT NOT NULL, minimum REAL NOT NULL, default_value REAL NOT NULL, maximum REAL NOT NULL, PRIMARY KEY(family, filename, tag), FOREIGN KEY(family, filename) REFERENCES font_files(family, filename) ON DELETE CASCADE);",
+        ).map_err(database_error)?;
+        let version: i64 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
             .map_err(database_error)?;
         if version == 0 {
-            connection
-                .pragma_update(None, "user_version", DATABASE_VERSION)
+            conn.pragma_update(None, "user_version", DATABASE_VERSION)
                 .map_err(database_error)?;
         } else if version != DATABASE_VERSION {
             return Err(format!("unsupported Google font cache version {version}"));
         }
-        Ok(connection)
-    }
-
-    fn cache_database_path() -> Result<PathBuf, String> {
-        Ok(shrimply_path_core::cache_directory()?.join(CACHE_DATABASE_NAME))
+        Ok(conn)
     }
 
     pub(crate) fn runtime_font_temp_root() -> Result<PathBuf, String> {
-        let directory = shrimply_path_core::cache_directory()?.join("fonts-runtime");
-        fs::create_dir_all(&directory)
-            .map_err(|error| format!("could not create font temp directory: {error}"))?;
-        Ok(directory)
-    }
-
-    const fn source_order(source: FontSource) -> u8 {
-        match source {
-            FontSource::Local => 0,
-            FontSource::Google => 1,
-        }
+        let dir = shrimply_path_core::cache_directory()?.join("fonts-runtime");
+        fs::create_dir_all(&dir)
+            .map_err(|e| format!("could not create font temp directory: {e}"))?;
+        Ok(dir)
     }
 
     fn http_client() -> Result<reqwest::blocking::Client, String> {
@@ -660,20 +560,19 @@ mod installed {
             .timeout(REQUEST_TIMEOUT)
             .user_agent("Shrimply Google Fonts")
             .build()
-            .map_err(|error| format!("could not create HTTP client: {error}"))
+            .map_err(|e| format!("could not create HTTP client: {e}"))
     }
 
     fn lookup_css_family(requested: &str) -> Result<GoogleFamily, String> {
         let client = http_client()?;
-        let specifications = [
+        for spec in [
             format!("{requested}:ital,wght@0,100..900;1,100..900"),
             format!("{requested}:wght@100..900"),
             requested.to_string(),
-        ];
-        for specification in specifications {
+        ] {
             let mut url = Url::parse(GOOGLE_FONTS_CSS_ENDPOINT)
-                .map_err(|error| format!("invalid Google Fonts CSS endpoint: {error}"))?;
-            url.query_pairs_mut().append_pair("family", &specification);
+                .map_err(|e| format!("invalid Google Fonts CSS endpoint: {e}"))?;
+            url.query_pairs_mut().append_pair("family", &spec);
             let response = client
                 .get(url)
                 .header(
@@ -681,7 +580,7 @@ mod installed {
                     "Mozilla/5.0 Shrimply Google Fonts",
                 )
                 .send()
-                .map_err(|error| format!("could not query Google Fonts: {error}"))?;
+                .map_err(|e| format!("could not query Google Fonts: {e}"))?;
             if response.status() == reqwest::StatusCode::BAD_REQUEST {
                 continue;
             }
@@ -690,7 +589,7 @@ mod installed {
             }
             let css = limited_bytes(response)?;
             let css = std::str::from_utf8(&css)
-                .map_err(|error| format!("Google Fonts CSS is not UTF-8: {error}"))?;
+                .map_err(|e| format!("Google Fonts CSS is not UTF-8: {e}"))?;
             let faces = parse_css_faces(css, requested)?;
             if !faces.is_empty() {
                 return Ok(GoogleFamily {
@@ -706,47 +605,42 @@ mod installed {
     fn parse_css_faces(css: &str, requested: &str) -> Result<Vec<GoogleFace>, String> {
         let mut faces = Vec::new();
         let mut urls = HashSet::new();
-        for block in css.split("@font-face").skip(1) {
-            let Some(block) = block.split('}').next() else {
-                continue;
-            };
-            let family = css_property(block, "font-family")
-                .map(|value| value.trim_matches(['\'', '"']))
-                .unwrap_or_default();
+        for block in css
+            .split("@font-face")
+            .skip(1)
+            .filter_map(|b| b.split('}').next())
+        {
+            let family =
+                css_property(block, "font-family").map_or("", |v| v.trim_matches(['\'', '"']));
             if !family.eq_ignore_ascii_case(requested) {
                 continue;
             }
-            let Some(source) = css_property(block, "src") else {
-                continue;
-            };
-            let Some(raw_url) = source
-                .split("url(")
-                .nth(1)
-                .and_then(|value| value.split(')').next())
-                .map(|value| value.trim_matches(['\'', '"']))
+            let Some(raw_url) = css_property(block, "src")
+                .and_then(|s| s.split("url(").nth(1))
+                .and_then(|v| v.split(')').next())
+                .map(|v| v.trim_matches(['\'', '"']))
             else {
                 continue;
             };
             let url = Url::parse(raw_url)
-                .map_err(|error| format!("Google Fonts returned an invalid font URL: {error}"))?;
+                .map_err(|e| format!("Google Fonts returned an invalid font URL: {e}"))?;
             if url.scheme() != "https" || url.host_str() != Some("fonts.gstatic.com") {
                 return Err("Google Fonts returned an unexpected font host".to_string());
             }
             if !urls.insert(url.clone()) {
                 continue;
             }
-            let extension = Path::new(url.path())
+            let ext = Path::new(url.path())
                 .extension()
-                .and_then(|extension| extension.to_str())
+                .and_then(|e| e.to_str())
                 .unwrap_or("woff2");
             faces.push(GoogleFace {
-                filename: format!("font-{}.{}", faces.len(), extension),
+                filename: format!("font-{}.{ext}", faces.len()),
                 style: css_property(block, "font-style")
                     .unwrap_or("normal")
                     .to_string(),
                 weight: css_property(block, "font-weight")
-                    .and_then(|weight| weight.split_whitespace().next())
-                    .and_then(|weight| weight.parse().ok())
+                    .and_then(|w| w.split_whitespace().next()?.parse().ok())
                     .unwrap_or(400),
                 source_url: Some(url),
             });
@@ -755,22 +649,22 @@ mod installed {
     }
 
     fn css_property<'a>(block: &'a str, name: &str) -> Option<&'a str> {
-        block.split(';').find_map(|declaration| {
-            let (property, value) = declaration.split_once(':')?;
-            (property.trim().trim_start_matches('{').trim() == name).then(|| value.trim())
+        block.split(';').find_map(|decl| {
+            let (prop, val) = decl.split_once(':')?;
+            (prop.trim().trim_start_matches('{').trim() == name).then(|| val.trim())
         })
     }
 
     fn limited_bytes(response: reqwest::blocking::Response) -> Result<Vec<u8>, String> {
         if response
             .content_length()
-            .is_some_and(|length| length > MAX_RESPONSE_BYTES as u64)
+            .is_some_and(|len| len > MAX_RESPONSE_BYTES as u64)
         {
             return Err("Google Fonts response is too large".to_string());
         }
         let bytes = response
             .bytes()
-            .map_err(|error| format!("could not read Google Fonts response: {error}"))?;
+            .map_err(|e| format!("could not read Google Fonts response: {e}"))?;
         if bytes.len() > MAX_RESPONSE_BYTES {
             return Err("Google Fonts response is too large".to_string());
         }

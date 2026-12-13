@@ -1,6 +1,5 @@
 //! Ebi's WebGPU output sharing the exact same wgpu::Device as ika-video-render.
 use super::{Buffer, Renderer, Scene, Submission};
-use shrimply_render_core::math::Mat3;
 use shrimply_visual_core::{
     ebi::gpu::Renderer as EbiGpuRenderer,
     generated::{CanvasCache, CanvasExtent, GeneratedFrame, Region, Source},
@@ -21,14 +20,14 @@ pub(super) fn render_generated(
     frame: &GeneratedFrame,
     extent: CanvasExtent,
     submissions: &mut Vec<Submission>,
-) -> Result<(Buffer, Region, Option<Mat3>), String> {
+) -> Result<(Buffer, Region), String> {
     let state = output.get_or_insert_with(|| Output {
         ebi: EbiGpuRenderer::new(renderer.device().clone(), renderer.queue().clone()),
         canvases: CanvasCache::default(),
     });
     let key = frame.canvas_key(extent);
-    if let Some((buffer, region)) = state.canvases.get(key.as_ref()) {
-        return Ok((buffer, region, None));
+    if let Some(cached) = state.canvases.get(key.as_ref()) {
+        return Ok(cached);
     }
     let (view, region) = match &frame.visual {
         Source::Canvas(_) => {
@@ -40,8 +39,10 @@ pub(super) fn render_generated(
             for input in visual.video_frames() {
                 let imported = super::gpu::ImportedFrame::import(renderer, input.frame.clone())?;
                 let size = [input.frame.native().width(), input.frame.native().height()];
-                let tex = renderer.unpack_to_texture(&imported.output, size, false);
-                inputs.push((input.id, tex));
+                inputs.push((
+                    input.id,
+                    renderer.unpack_to_texture(&imported.output, size, false),
+                ));
             }
             let view = state.ebi.render_premultiplied(
                 visual,
@@ -58,7 +59,7 @@ pub(super) fn render_generated(
     submissions.push(submission);
     let result = (buffer, region);
     state.canvases.insert(key, &result, result.0.len());
-    Ok((result.0, result.1, None))
+    Ok(result)
 }
 
 pub(super) struct Output {

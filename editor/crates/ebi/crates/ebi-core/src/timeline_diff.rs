@@ -1,9 +1,107 @@
-//! Conservative visual invalidation intervals. Equality proves reuse; uncertainty invalidates.
+//! Conservative visual invalidation intervals and shared sorted-timeline helpers.
 use crate::{
     Animation, Fraction, HorizontalTransform, Property, RevealKind, Track, Value, earlier, math,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+
+/// Common interval/cycle shape shared by element tracks, cell tracks, and list transitions.
+pub(crate) trait TimedEvent {
+    fn start(&self) -> Fraction;
+    fn end(&self) -> Fraction;
+    fn cycle(&self) -> Option<crate::math::cycle::Cycle>;
+}
+
+pub(crate) fn check_sample_time(time: Fraction, label: &str) -> Result<(), String> {
+    if !math::finite(&time) || time < Fraction::from(0) {
+        Err(format!("{label} must be finite and nonnegative"))
+    } else {
+        Ok(())
+    }
+}
+
+pub(crate) fn slot<E: TimedEvent>(events: &imbl::Vector<E>, time: Fraction) -> usize {
+    events
+        .binary_search_by(|e| {
+            if e.start() <= time {
+                std::cmp::Ordering::Less
+            } else {
+                std::cmp::Ordering::Greater
+            }
+        })
+        .unwrap_err()
+}
+
+pub(crate) fn at_with_time<E: TimedEvent>(
+    events: &imbl::Vector<E>,
+    time: Fraction,
+) -> Result<(Fraction, Option<&E>), String> {
+    let find = |t| slot(events, t).checked_sub(1).map(|i| &events[i]);
+    let Some(candidate) = find(time) else {
+        return Ok((time, None));
+    };
+    match candidate.cycle() {
+        Some(cycle) => {
+            let local = cycle.time(time)?;
+            Ok((local, find(local)))
+        }
+        None => Ok((time, Some(candidate))),
+    }
+}
+
+pub(crate) fn at<E: TimedEvent>(
+    events: &imbl::Vector<E>,
+    time: Fraction,
+) -> Result<Option<&E>, String> {
+    Ok(at_with_time(events, time)?.1)
+}
+
+pub(crate) fn has_cycle_conflict<E: TimedEvent>(
+    events: &imbl::Vector<E>,
+    start: Fraction,
+    cycle: Option<crate::math::cycle::Cycle>,
+) -> bool {
+    events.back().is_some_and(|e| {
+        e.cycle().is_some_and(|prev| {
+            Some(prev) != cycle && prev.until().is_none_or(|until| until > start)
+        })
+    })
+}
+
+pub(crate) fn overlaps_at<E: TimedEvent>(
+    events: &imbl::Vector<E>,
+    index: usize,
+    start: Fraction,
+    end: Fraction,
+    cycle: Option<crate::math::cycle::Cycle>,
+) -> bool {
+    has_cycle_conflict(events, start, cycle)
+        || index > 0 && events[index - 1].end() > start
+        || events.get(index).is_some_and(|e| e.start() < end)
+}
+
+pub(crate) fn first_change<E: TimedEvent + PartialEq>(
+    old: &imbl::Vector<E>,
+    new: &imbl::Vector<E>,
+    mut diff: impl FnMut(&E, &E) -> Option<Fraction>,
+) -> Option<Fraction> {
+    if old == new {
+        return None;
+    }
+    let common = old
+        .iter()
+        .zip(new.iter())
+        .take_while(|(a, b)| a == b)
+        .count();
+    old.iter()
+        .skip(common)
+        .zip(new.iter().skip(common))
+        .find_map(|(a, b)| diff(a, b))
+        .into_iter()
+        .chain(old.iter().skip(new.len()).map(TimedEvent::start))
+        .chain(new.iter().skip(old.len()).map(TimedEvent::start))
+        .min()
+}
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TimeRange {
@@ -20,7 +118,7 @@ fn keys<'a, K: Ord>(
 }
 
 fn contains_time(ranges: &[TimeRange], time: Fraction) -> bool {
-    let count = ranges.partition_point(|range| range.start <= time);
+    let count = ranges.partition_point(|r| r.start <= time);
     count > 0 && ranges[count - 1].end.is_none_or(|end| time < end)
 }
 
@@ -30,30 +128,25 @@ pub struct TimelineDiff {
     pub old_duration: Fraction,
     pub new_duration: Fraction,
 }
+
 impl TimelineDiff {
     pub fn between(old: &Animation, new: &Animation) -> Self {
         let global = (&old.background, old.dpi, old.width, old.height, old.rate)
             != (&new.background, new.dpi, new.width, new.height, new.rate);
-        fn layers(animation: &Animation) -> BTreeMap<&str, (usize, &crate::Layer)> {
-            animation
-                .layers
+        fn layers(a: &Animation) -> BTreeMap<&str, (usize, &crate::Layer)> {
+            a.layers
                 .iter()
                 .enumerate()
-                .map(|(index, layer)| (layer.element.id.as_str(), (index, layer)))
+                .map(|(i, l)| (l.element.id.as_str(), (i, l)))
                 .collect()
         }
         let (old_layers, new_layers) = (layers(old), layers(new));
-        let births = |animation: &Animation| {
+        let births = |a: &Animation| {
             let mut result = BTreeMap::new();
-            animation.list_views.visit_reachable(
-                animation
-                    .layers
-                    .iter()
-                    .map(|layer| (&layer.element, layer.birth)),
-                |reachable| {
-                    result.insert(reachable.element.id.clone(), reachable.birth);
-                },
-            );
+            a.list_views
+                .visit_reachable(a.layers.iter().map(|l| (&l.element, l.birth)), |r| {
+                    result.insert(r.element.id.clone(), r.birth);
+                });
             result
         };
         let (old_births, new_births) = (births(old), births(new));
@@ -67,12 +160,13 @@ impl TimelineDiff {
         );
         let empty = imbl::OrdMap::new();
         for id in keys(old.code_views.keys(), new.code_views.keys()) {
-            let a = old.code_views.get(id).map_or(&empty, |state| &state.events);
-            let b = new.code_views.get(id).map_or(&empty, |state| &state.events);
+            let a = old.code_views.get(id).map_or(&empty, |s| &s.events);
+            let b = new.code_views.get(id).map_or(&empty, |s| &s.events);
             for change in a.diff(b) {
                 let start = match change {
-                    imbl::ordmap::DiffItem::Add(_, event)
-                    | imbl::ordmap::DiffItem::Remove(_, event) => event.start,
+                    imbl::ordmap::DiffItem::Add(_, e) | imbl::ordmap::DiffItem::Remove(_, e) => {
+                        e.start
+                    }
                     imbl::ordmap::DiffItem::Update {
                         old: (_, a),
                         new: (_, b),
@@ -86,7 +180,7 @@ impl TimelineDiff {
             if a != b {
                 dirty_from = earlier(
                     dirty_from,
-                    a.into_iter().chain(b).map(|(_, layer)| layer.birth).min(),
+                    a.into_iter().chain(b).map(|(_, l)| l.birth).min(),
                 );
             }
         }
@@ -98,35 +192,32 @@ impl TimelineDiff {
             for property in a
                 .into_iter()
                 .chain(b)
-                .flat_map(|properties| properties.keys())
+                .flat_map(|p| p.keys())
                 .collect::<BTreeSet<_>>()
             {
-                let a = a.and_then(|properties| properties.get(property));
-                let b = b.and_then(|properties| properties.get(property));
+                let (a, b) = (
+                    a.and_then(|p| p.get(property)),
+                    b.and_then(|p| p.get(property)),
+                );
                 if a == b {
                     continue;
                 }
                 let Some(birth) = earliest_birth(id) else {
                     continue;
                 };
-                let paired_changes = a
+                let paired_changes: Vec<_> = a
                     .zip(b)
                     .map(|(a, b)| {
                         a.iter()
                             .zip(b.iter())
                             .filter_map(|(a, b)| a.changed_from(b))
-                            .collect::<Vec<_>>()
+                            .collect()
                     })
                     .unwrap_or_default();
                 if a.zip(b).is_some_and(|(a, b)| a.len() == b.len()) && paired_changes.is_empty() {
                     continue;
                 }
-                for cycle in a
-                    .into_iter()
-                    .chain(b)
-                    .flatten()
-                    .filter_map(|track| track.cycle)
-                {
+                for cycle in a.into_iter().chain(b).flatten().filter_map(|t| t.cycle) {
                     dirty_from = earlier(dirty_from, Some(cycle.start()));
                 }
                 changed.push((id, *property, birth));
@@ -136,7 +227,7 @@ impl TimelineDiff {
                     a.into_iter()
                         .chain(b)
                         .flatten()
-                        .flat_map(|track| [track.start, track.end]),
+                        .flat_map(|t| [t.start, t.end]),
                 );
             }
         }
@@ -160,10 +251,8 @@ impl TimelineDiff {
                 continue;
             }
             let end = boundaries.get(index + 1).copied();
-            if let Some(previous) = invalidated.last_mut()
-                && previous.end == Some(start)
-            {
-                previous.end = end;
+            if let Some(prev) = invalidated.last_mut().filter(|p| p.end == Some(start)) {
+                prev.end = end;
             } else {
                 invalidated.push(TimeRange { start, end });
             }
@@ -174,6 +263,7 @@ impl TimelineDiff {
             new_duration: new.duration,
         }
     }
+
     pub fn affects(&self, time: Fraction) -> bool {
         contains_time(&self.invalidated, time)
     }
@@ -185,11 +275,13 @@ pub struct SampleTimes {
     boundaries: Vec<Fraction>,
     moving: Vec<TimeRange>,
 }
+
 #[derive(Default)]
 struct ClockEvents {
     boundaries: BTreeSet<Fraction>,
     moving: Vec<TimeRange>,
 }
+
 impl ClockEvents {
     fn track(&mut self, track: &Track, birth: Fraction) {
         self.record(
@@ -232,14 +324,15 @@ impl ClockEvents {
         }
     }
     fn finish(mut self) -> SampleTimes {
-        self.boundaries.insert(Fraction::from(0));
-        self.moving.sort_by_key(|range| range.start);
+        self.boundaries.insert(0.into());
+        self.moving.sort_by_key(|r| r.start);
         let mut moving: Vec<TimeRange> = Vec::new();
         for range in self.moving {
-            if let Some(previous) = moving.last_mut()
-                && previous.end.is_none_or(|end| end >= range.start)
+            if let Some(prev) = moving
+                .last_mut()
+                .filter(|p| p.end.is_none_or(|e| e >= range.start))
             {
-                previous.end = previous.end.zip(range.end).map(|(a, b)| a.max(b));
+                prev.end = prev.end.zip(range.end).map(|(a, b)| a.max(b));
             } else {
                 moving.push(range);
             }
@@ -250,6 +343,7 @@ impl ClockEvents {
         }
     }
 }
+
 /// One event collector serves both whole-scene and mounted-layer clocks. Future
 /// live-list descendants participate before they enter an initial scene snapshot.
 fn clocks(animation: &Animation, layered: bool) -> Vec<SampleTimes> {
@@ -262,26 +356,23 @@ fn clocks(animation: &Animation, layered: bool) -> Vec<SampleTimes> {
     let mut elements = BTreeMap::new();
     let mut views = BTreeMap::new();
     animation.list_views.visit_reachable(
-        animation
-            .layers
-            .iter()
-            .map(|layer| (&layer.element, layer.birth)),
-        |reachable| {
-            let root = if layered { reachable.root } else { 0 };
-            let id = reachable.element.id.as_str();
-            events[root].boundaries.insert(reachable.birth);
-            elements.insert(id, (root, reachable.birth));
-            if let Some(properties) = animation.reactive.properties(id) {
-                nodes[root].extend(properties.values().copied());
+        animation.layers.iter().map(|l| (&l.element, l.birth)),
+        |r| {
+            let root = if layered { r.root } else { 0 };
+            let id = r.element.id.as_str();
+            events[root].boundaries.insert(r.birth);
+            elements.insert(id, (root, r.birth));
+            if let Some(props) = animation.reactive.properties(id) {
+                nodes[root].extend(props.values().copied());
             }
             if let Some(cell) = animation.list_views.view_cell(id) {
-                views.insert(cell, (root, reachable.birth));
+                views.insert(cell, (root, r.birth));
             }
         },
     );
-    for (id, properties) in &animation.tracks {
+    for (id, props) in &animation.tracks {
         if let Some(&(root, birth)) = elements.get(id.as_str()) {
-            for track in properties.values().flatten() {
+            for track in props.values().flatten() {
                 events[root].track(track, birth);
             }
         }
@@ -299,7 +390,7 @@ fn clocks(animation: &Animation, layered: bool) -> Vec<SampleTimes> {
         let birth = if layered {
             animation.layers[root].birth
         } else {
-            Fraction::from(0)
+            0.into()
         };
         for id in cells {
             if let Some(cell) = animation.reactive.cells.get(&id) {
@@ -318,23 +409,18 @@ fn clocks(animation: &Animation, layered: bool) -> Vec<SampleTimes> {
     }
     for (id, state) in &animation.code_views {
         if let Some(&(root, birth)) = elements.get(id.as_str()) {
-            for event in state.events.values() {
-                events[root].record(
-                    event.start,
-                    event.end,
-                    event.from != event.to,
-                    birth,
-                    event.cycle,
-                );
+            for e in state.events.values() {
+                events[root].record(e.start, e.end, e.from != e.to, birth, e.cycle);
             }
         }
     }
     for (index, layer) in animation.layers.iter().enumerate() {
         events[if layered { index } else { 0 }]
-            .cycle(layer.cycle.filter(|cycle| layer.birth > cycle.start()));
+            .cycle(layer.cycle.filter(|c| layer.birth > c.start()));
     }
     events.into_iter().map(ClockEvents::finish).collect()
 }
+
 impl SampleTimes {
     pub fn new(animation: &Animation) -> Self {
         clocks(animation, false)
@@ -348,15 +434,11 @@ impl SampleTimes {
     }
     /// A hold's canonical time is reusable. None means some relevant state is moving.
     pub fn constant_time(&self, time: Fraction) -> Result<Option<Fraction>, String> {
-        if !math::finite(&time) || time < Fraction::from(0) {
-            return Err("sample time must be finite and nonnegative".into());
-        }
+        check_sample_time(time, "sample time")?;
         if contains_time(&self.moving, time) {
             return Ok(None);
         }
-        let count = self
-            .boundaries
-            .partition_point(|&boundary| boundary <= time);
+        let count = self.boundaries.partition_point(|&b| b <= time);
         Ok(Some(self.boundaries[count - 1]))
     }
     pub fn canonical(&self, time: Fraction) -> Result<Fraction, String> {
@@ -370,8 +452,9 @@ fn select_track<'a>(
     property: Property,
     time: Fraction,
 ) -> Option<&'a Track> {
-    let tracks = animation.tracks.get(id)?.get(&property)?;
-    Track::at(tracks, time).ok().flatten()
+    Track::at(animation.tracks.get(id)?.get(&property)?, time)
+        .ok()
+        .flatten()
 }
 
 fn equivalent_track(
@@ -383,8 +466,7 @@ fn equivalent_track(
     b: Option<&Track>,
     time: Fraction,
 ) -> bool {
-    let moving =
-        |track: Option<&Track>| track.is_some_and(|track| time < track.end && track.is_changing());
+    let moving = |t: Option<&Track>| t.is_some_and(|t| time < t.end && t.is_changing());
     if moving(a) || moving(b) {
         return match (a, b) {
             (Some(a), Some(b)) => a.changed_from(b).is_none_or(|change| time < change),
@@ -394,22 +476,18 @@ fn equivalent_track(
     let constant = |animation: &Animation,
                     track: Option<&Track>|
      -> Option<(Value, RevealKind, HorizontalTransform)> {
-        let element = animation.find(id)?;
+        let el = animation.find(id)?;
         Some(match track {
-            Some(track) => (
-                if time >= track.end {
-                    track.to.clone()
+            Some(t) => (
+                if time >= t.end {
+                    t.to.clone()
                 } else {
-                    track.from.clone()
+                    t.from.clone()
                 },
-                track.reveal.unwrap_or(element.reveal.kind),
-                track.horizontal.unwrap_or(element.horizontal),
+                t.reveal.unwrap_or(el.reveal.kind),
+                t.horizontal.unwrap_or(el.horizontal),
             ),
-            None => (
-                element.property(property).ok()?,
-                element.reveal.kind,
-                element.horizontal,
-            ),
+            None => (el.property(property).ok()?, el.reveal.kind, el.horizontal),
         })
     };
     constant(old, a) == constant(new, b)

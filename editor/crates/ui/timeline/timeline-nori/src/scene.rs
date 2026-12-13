@@ -282,6 +282,16 @@ impl Scene {
         self.vertical_scrollbar.cancel_scroll();
     }
 
+    pub fn next_redraw(&self) -> Option<nori::animation::Instant> {
+        [
+            self.horizontal_scrollbar.fade_deadline(),
+            self.vertical_scrollbar.fade_deadline(),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
+    }
+
     pub fn new(
         project: Rc<RefCell<Project>>,
         player: SharedPlayerState,

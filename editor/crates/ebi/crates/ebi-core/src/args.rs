@@ -91,16 +91,6 @@ impl<'a> Args<'a> {
         self.check_unit(name, self.req(name)?, unit)
     }
 
-    pub fn fraction_or(
-        &self,
-        name: &str,
-        unit: Unit,
-        default: Fraction,
-    ) -> Result<Fraction, String> {
-        self.opt(name)
-            .map_or(Ok(default), |v| self.check_unit(name, v, unit))
-    }
-
     pub fn f64(&self, name: &str) -> Result<f64, String> {
         math::to_f64(self.number(name)?.value)
     }
@@ -113,10 +103,6 @@ impl<'a> Args<'a> {
 
     pub fn f64_or(&self, name: &str, default: f64) -> Result<f64, String> {
         Ok(self.opt_f64(name)?.unwrap_or(default))
-    }
-
-    pub fn f64_unit(&self, name: &str, unit: Unit) -> Result<f64, String> {
-        math::to_f64(self.fraction(name, unit)?)
     }
 
     pub fn f64_unit_or(&self, name: &str, unit: Unit, default: f64) -> Result<f64, String> {
@@ -136,14 +122,6 @@ impl<'a> Args<'a> {
 
     pub fn positive_f64(&self, name: &str, default: f64) -> Result<f64, String> {
         let value = self.f64_or(name, default)?;
-        if !value.is_finite() || value <= 0.0 {
-            return Err(self.err(name, "must be finite and positive"));
-        }
-        Ok(value)
-    }
-
-    pub fn positive_f64_unit(&self, name: &str, unit: Unit, default: f64) -> Result<f64, String> {
-        let value = self.f64_unit_or(name, unit, default)?;
         if !value.is_finite() || value <= 0.0 {
             return Err(self.err(name, "must be finite and positive"));
         }
@@ -193,15 +171,34 @@ impl<'a> Args<'a> {
         self.req(name)?.color().cloned()
     }
 
-    pub fn opt_color(&self, name: &str) -> Result<Option<Color>, String> {
-        self.opt(name).map(|v| v.color().cloned()).transpose()
-    }
-
     pub fn color_or(&self, name: &str, default: &str) -> Result<Color, String> {
         match self.opt(name) {
             Some(v) => v.color().cloned(),
             None => Color::parse(default),
         }
+    }
+
+    pub fn texture(&self, name: &str) -> Result<&'a Arc<crate::math::texture::Texture>, String> {
+        match self.req(name)? {
+            Value::Texture(t) => Ok(t),
+            _ => Err(self.err(name, "requires a Texture")),
+        }
+    }
+
+    pub fn pair_f64(&self, name: &str, unit: Option<Unit>) -> Result<[f64; 2], String> {
+        let list = self.list(name)?;
+        if list.len() != 2 {
+            return Err(self.err(name, "requires a List of 2 numbers"));
+        }
+        let mut out = [0.0; 2];
+        for (slot, item) in out.iter_mut().zip(list.iter()) {
+            let n = item.number()?;
+            if unit.is_some_and(|u| n.unit != u) {
+                return Err(self.err(name, "has incompatible units"));
+            }
+            *slot = math::to_f64(n.value)?;
+        }
+        Ok(out)
     }
 
     pub fn vec2(&self, name: &str) -> Result<Vec2, String> {

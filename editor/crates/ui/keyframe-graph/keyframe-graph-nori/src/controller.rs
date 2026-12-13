@@ -435,7 +435,15 @@ impl FrameGraphState {
         let domain = self.domain(width);
         let base_scrollbar = self.scrollbar(width, height);
         let pointer = self.pointer.map(|(x, y)| vec2(x as f32, y as f32));
-        let scrollbar = self.scrollbar.frame(base_scrollbar, pointer).scrollbar;
+        let frame = self.scrollbar.frame(base_scrollbar, pointer);
+        let scrollbar = frame
+            .scrollbar
+            .filter(|_| frame.opacity > 0.0)
+            .map(|mut bar| {
+                bar.color = bar.color.alpha_multiply(frame.opacity);
+                bar.outline_color = bar.outline_color.alpha_multiply(frame.opacity);
+                bar
+            });
         let overscroll = self.overscroll.and_then(|overscroll| {
             let distance = shrimply_components_nori::overshoot_distance(
                 overscroll.distance,

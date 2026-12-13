@@ -1,13 +1,11 @@
 //! Ebi reflection is ordinary typed inspector controls, backed by background observations.
 use super::video::ebi_inspection::{Inspection, Node, Source};
 use crate::{
-    ControlKind, InspectorControl, InspectorController, InspectorSection, InspectorTarget,
-    NumberSpec, VideoCard, present,
+    ControlKind, InspectorControl, InspectorController, InspectorItem, InspectorSection,
+    InspectorTarget, NumberSpec,
 };
-use shrimply_editor_state::player_state;
 use shrimply_project_document::project::{
-    Color, DynamicControl, ItemAddress, ManimParameterValue, ProjectSources, VideoItem,
-    VideoItemContent,
+    Color, ItemAddress, ProjectSources, VideoItem, VideoItemContent,
 };
 use shrimply_visual_core::ebi::{Viewport, reflection as source};
 #[cfg(not(target_arch = "wasm32"))]
@@ -155,7 +153,7 @@ impl InspectorController {
         self.ebi_reflection.borrow_mut().poll()
     }
 
-    pub(crate) fn ebi_presentation(&self, item: &VideoItem) -> Option<(VideoCard, Inspection)> {
+    pub(crate) fn ebi_presentation(&self, item: &VideoItem) -> Option<(InspectorItem, Inspection)> {
         if !matches!(item.content, VideoItemContent::Ebi(_)) {
             self.ebi_reflection.borrow_mut().clear();
             return None;
@@ -270,30 +268,9 @@ impl InspectorController {
         value: Option<serde_json::Value>,
         commit: &str,
     ) -> Result<(), String> {
-        if commit.is_empty() {
-            return Err("reflection edits require a commit name".into());
-        }
-        let InspectorTarget::Item(address) = target else {
-            return Err("reflection target must be a Ebi clip".into());
-        };
-        let mut project = self.project.borrow_mut();
-        let item = project
-            .video_item_mut(address)
-            .ok_or("Ebi clip is no longer available")?;
-        if !source::set(item, prepared, key, value)? {
-            return Ok(());
-        }
-        shrimply_project_document::project::commit_edit(&project, commit);
-        drop(project);
-        player_state::refresh_project(
-            &self.player_state,
-            player_state::ProjectChange {
-                video: true,
-                inspector: true,
-                ..Default::default()
-            },
-        );
-        Ok(())
+        self.edit_video_item(target, commit, true, |item| {
+            source::set(item, prepared, key, value)
+        })
     }
     pub fn set_ebi_text(
         &self,
@@ -370,7 +347,7 @@ impl InspectorController {
         ))
     }
 }
-fn card(item: &VideoItem, state: Result<Option<source::Snapshot>, String>) -> VideoCard {
+fn card(item: &VideoItem, state: Result<Option<source::Snapshot>, String>) -> InspectorItem {
     let mut section = InspectorSection::default();
     match state {
         Ok(Some(state)) => {
@@ -405,7 +382,7 @@ fn card(item: &VideoItem, state: Result<Option<source::Snapshot>, String>) -> Vi
         Ok(None) => section.add(message("Preparing reflected controls…")),
         Err(error) => section.add(message(&error)),
     }
-    VideoCard::new("ebi-parameters", "Ebi parameters", section).reset(
+    InspectorItem::new("ebi-parameters", "Ebi parameters", section).reset_video_field(
         "/content/parameters",
         serde_json::json!({}),
         "reset-ebi-parameters",
@@ -420,49 +397,58 @@ fn control(input: &source::ReflectedInput) -> Result<InspectorControl, String> {
         "{}\n{}\n{}:{}",
         input.key, input.ty, input.source, input.span.line
     );
-    let emit = |ctrl: DynamicControl, value: ManimParameterValue| {
-        present::dynamic_control(path.clone(), &input.label, &ctrl, &value, COMMIT)
-            .expect("matched dynamic control")
-            .tooltip(tooltip.clone())
+    let finish = |c: InspectorControl| c.immediate_commit(COMMIT).tooltip(tooltip.clone());
+    let text =
+        |s: String| finish(InspectorControl::new(ControlKind::Text, &path, &input.label).value(s));
+    let json_text = |v: &source::Value| -> Result<InspectorControl, String> {
+        Ok(text(
+            serde_json::to_string(&source::to_json(v)?).map_err(|e| e.to_string())?,
+        ))
     };
-    let text_fallback = |value: &source::Value| -> Result<InspectorControl, String> {
-        let json = source::to_json(value)?;
-        let text = json
-            .as_str()
-            .map(str::to_owned)
-            .unwrap_or_else(|| json.to_string());
-        Ok(emit(
-            DynamicControl::Text,
-            ManimParameterValue::String(text),
+    let text_fallback = |v: &source::Value| -> Result<InspectorControl, String> {
+        let j = source::to_json(v)?;
+        Ok(text(
+            j.as_str()
+                .map(str::to_owned)
+                .unwrap_or_else(|| j.to_string()),
         ))
     };
     if matches!(input.ty.as_ref(), source::Type::Union(_)) {
-        return Ok(emit(
-            DynamicControl::Text,
-            ManimParameterValue::String(
-                serde_json::to_string(&source::to_json(&input.value)?)
-                    .map_err(|error| error.to_string())?,
-            ),
-        ));
+        return json_text(&input.value);
     }
+    let numeric =
+        |val: panko_core::Fraction, spec: Option<NumberSpec>| -> Result<InspectorControl, String> {
+            let s = val.to_string();
+            let (num_s, den_s) = s.split_once('/').unwrap_or((&s, "1"));
+            if let Some(spec) = spec
+                && let (Ok(n), Ok(d)) = (num_s.parse::<i64>(), den_s.parse::<i64>())
+            {
+                Ok(finish(
+                    InspectorControl::new(ControlKind::Fraction, &path, &input.label)
+                        .components(vec![n.to_string(), d.to_string()])
+                        .number(spec),
+                ))
+            } else {
+                text_fallback(&input.value)
+            }
+        };
     Ok(match &input.value {
         source::Value::Color(color) => {
-            let [r, g, b, a] = color.0.to_array();
             let ch =
                 |v| source::math::to_f64(v).map(|v| (v * 255.).round().clamp(0.0, 255.0) as u8);
-            emit(
-                DynamicControl::Color { alpha: true },
-                ManimParameterValue::Color(Color::new(ch(r)?, ch(g)?, ch(b)?, ch(a)?)),
+            let [r, g, b, a] = color.0.to_array();
+            finish(
+                InspectorControl::new(ControlKind::Color, &path, &input.label).components(
+                    [ch(r)?, ch(g)?, ch(b)?, ch(a)?]
+                        .map(|v| v.to_string())
+                        .to_vec(),
+                ),
             )
         }
-        source::Value::Bool(value) => emit(
-            DynamicControl::Boolean,
-            ManimParameterValue::Boolean(*value),
+        source::Value::Bool(v) => finish(
+            InspectorControl::new(ControlKind::Boolean, &path, &input.label).value(v.to_string()),
         ),
-        source::Value::String(value) => emit(
-            DynamicControl::Text,
-            ManimParameterValue::String(value.to_string()),
-        ),
+        source::Value::String(v) => text(v.to_string()),
         source::Value::Number(value) => {
             let (display, suffix) = value.display_parts()?;
             let spec = match input.ty.as_ref() {
@@ -473,26 +459,23 @@ fn control(input: &source::ReflectedInput) -> Result<InspectorControl, String> {
                 || Some(fraction_spec(suffix)),
                 |([min, max], step, _)| {
                     use source::math::domain::editor_magnitude;
-                    let fallback = fraction_spec(suffix);
-                    let magnitude = |value, default| match value {
-                        Some(value) => editor_magnitude(value),
-                        None => Some(default),
-                    };
-                    let minimum = magnitude(min, fallback.minimum)?;
-                    let maximum = magnitude(max, fallback.maximum)?;
-                    let drag_step = magnitude(step, fallback.drag_step)?;
-                    let current = editor_magnitude(display)?;
-                    let digits = [minimum, maximum, drag_step, current]
+                    let fb = fraction_spec(suffix);
+                    let mag = |v, def| v.map_or(Some(def), editor_magnitude);
+                    let (minimum, maximum, drag_step, cur) = (
+                        mag(min, fb.minimum)?,
+                        mag(max, fb.maximum)?,
+                        mag(step, fb.drag_step)?,
+                        editor_magnitude(display)?,
+                    );
+                    let digits = [minimum, maximum, drag_step, cur]
                         .iter()
-                        .map(|value| {
-                            value
-                                .to_string()
+                        .map(|v| {
+                            v.to_string()
                                 .split_once('.')
-                                .map_or(0, |(_, tail)| tail.len() as i32)
+                                .map_or(0, |(_, t)| t.len() as i32)
                         })
                         .max()
                         .unwrap_or_default();
-                    // The native picker converts GUI values back to fractions with 12 decimal places.
                     (digits <= 12).then_some(NumberSpec {
                         minimum,
                         maximum,
@@ -502,24 +485,13 @@ fn control(input: &source::ReflectedInput) -> Result<InspectorControl, String> {
                     })
                 },
             );
-            numeric_control(&emit, &text_fallback, display, &input.value, spec)?
+            numeric(display, spec)?
         }
-        source::Value::Fraction(value) => numeric_control(
-            &emit,
-            &text_fallback,
-            *value,
-            &input.value,
-            Some(fraction_spec("")),
-        )?,
-        _ => emit(
-            DynamicControl::Text,
-            ManimParameterValue::String(
-                serde_json::to_string(&source::to_json(&input.value)?)
-                    .map_err(|e| e.to_string())?,
-            ),
-        ),
+        source::Value::Fraction(value) => numeric(*value, Some(fraction_spec("")))?,
+        _ => json_text(&input.value)?,
     })
 }
+
 fn fraction_spec(unit: &'static str) -> NumberSpec {
     NumberSpec {
         minimum: i64::MIN as f64,
@@ -527,30 +499,5 @@ fn fraction_spec(unit: &'static str) -> NumberSpec {
         drag_step: 0.1,
         digits: 3,
         unit,
-    }
-}
-
-fn numeric_control(
-    emit: &impl Fn(DynamicControl, ManimParameterValue) -> InspectorControl,
-    text_fallback: &impl Fn(&source::Value) -> Result<InspectorControl, String>,
-    value: panko_core::Fraction,
-    original: &source::Value,
-    spec: Option<NumberSpec>,
-) -> Result<InspectorControl, String> {
-    let text = value.to_string();
-    let (num_s, den_s) = text.split_once('/').unwrap_or((&text, "1"));
-    if let Some(spec) = spec
-        && let (Ok(numerator), Ok(denominator)) = (num_s.parse::<i64>(), den_s.parse::<i64>())
-    {
-        Ok(emit(
-            DynamicControl::Fraction,
-            ManimParameterValue::Fraction {
-                numerator,
-                denominator,
-            },
-        )
-        .number(spec))
-    } else {
-        text_fallback(original)
     }
 }

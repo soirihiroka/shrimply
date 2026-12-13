@@ -14,14 +14,13 @@ pub struct Query {
     pub input_fingerprint: String,
 }
 
-fn columns(frame: &Frame) -> String {
-    frame
-        .schema
-        .keys()
-        .map(|name| quote(name))
-        .collect::<Vec<_>>()
-        .join(",")
+fn join<T>(items: impl IntoIterator<Item = T>, sep: &str, f: impl FnMut(T) -> String) -> String {
+    items.into_iter().map(f).collect::<Vec<_>>().join(sep)
 }
+fn columns(frame: &Frame) -> String {
+    join(frame.schema.keys(), ",", |name| quote(name))
+}
+#[derive(Default)]
 struct Compiler {
     clauses: Vec<String>,
     compiled: BTreeMap<std::sync::Arc<str>, String>,
@@ -41,8 +40,7 @@ impl Compiler {
                 format!(":{name}")
             }
             Expression::Binary { op, left, right } => {
-                let left = self.expression(left)?;
-                let right = self.expression(right)?;
+                let (left, right) = (self.expression(left)?, self.expression(right)?);
                 match op.as_str() {
                     "+" | "-" | "*" => format!("({left} {op} {right})"),
                     "concat" => format!("({left} || {right})"),
@@ -93,7 +91,10 @@ impl Compiler {
                 let name = format!("input_{}", self.tables.len());
                 self.tables.insert(name.clone(), Value::List(rows.clone()));
                 self.source_keys.push(frame.fingerprint.to_string());
-                let rowid=["rowid","_rowid_","oid"].into_iter().find(|alias|!frame.schema.keys().any(|name|name.eq_ignore_ascii_case(alias))).ok_or("DataFrame input shadows all SQLite rowid aliases (rowid, _rowid_, oid); rename one column to preserve stable row order")?;
+                let rowid = ["rowid", "_rowid_", "oid"]
+                    .into_iter()
+                    .find(|alias| !frame.schema.keys().any(|n| n.eq_ignore_ascii_case(alias)))
+                    .ok_or("DataFrame input shadows all SQLite rowid aliases (rowid, _rowid_, oid); rename one column to preserve stable row order")?;
                 format!(
                     "SELECT {}, {rowid} AS {index} FROM {}",
                     columns(frame),
@@ -104,15 +105,11 @@ impl Compiler {
                 let table = self.frame(input)?;
                 let mut projected = columns
                     .iter()
-                    .map(|(name, expression)| {
-                        Ok(format!(
-                            "{} AS {}",
-                            self.expression(expression)?,
-                            quote(name)
-                        ))
+                    .map(|(name, expr)| {
+                        Ok(format!("{} AS {}", self.expression(expr)?, quote(name)))
                     })
                     .collect::<Result<Vec<_>, String>>()?;
-                projected.push(index.clone());
+                projected.push(index);
                 format!("SELECT {} FROM {table}", projected.join(","))
             }
             Plan::Filter { input, condition } => {
@@ -128,30 +125,22 @@ impl Compiler {
                 ascending,
             } => {
                 let table = self.frame(input)?;
-                let mut order = sorted
+                let dir = if *ascending { "ASC" } else { "DESC" };
+                let order = sorted
                     .iter()
-                    .map(|name| {
-                        format!(
-                            "{} {} NULLS LAST",
-                            quote(name),
-                            if *ascending { "ASC" } else { "DESC" }
-                        )
-                    })
-                    .collect::<Vec<_>>();
-                order.push(index.clone());
+                    .map(|n| format!("{} {dir} NULLS LAST", quote(n)))
+                    .chain(std::iter::once(index.clone()))
+                    .collect::<Vec<_>>()
+                    .join(",");
                 format!(
-                    "SELECT {}, row_number() OVER(ORDER BY {}) AS {index} FROM {table}",
+                    "SELECT {}, row_number() OVER(ORDER BY {order}) AS {index} FROM {table}",
                     columns(input),
-                    order.join(",")
                 )
             }
             Plan::Limit { input, count, tail } => {
                 let table = self.frame(input)?;
-                // Counts are checked integers, never arbitrary SQL text.
-                format!(
-                    "SELECT * FROM {table} ORDER BY {index} {} LIMIT {count}",
-                    if *tail { "DESC" } else { "ASC" }
-                )
+                let dir = if *tail { "DESC" } else { "ASC" };
+                format!("SELECT * FROM {table} ORDER BY {index} {dir} LIMIT {count}")
             }
             Plan::Aggregate {
                 input,
@@ -159,22 +148,22 @@ impl Compiler {
                 columns: aggregated,
             } => {
                 let table = self.frame(input)?;
-                let quoted_groups: Vec<_> = groups.iter().map(|name| quote(name)).collect();
+                let quoted_groups: Vec<_> = groups.iter().map(|n| quote(n)).collect();
                 let mut projected = quoted_groups.clone();
                 for (output, column, operation) in aggregated {
-                    let column = quote(column);
-                    let expression = match operation.as_str() {
+                    let col = quote(column);
+                    let expr = match operation.as_str() {
                         "size" => "COUNT(*)".to_owned(),
-                        "count" => format!("COUNT({column})"),
-                        "sum" => format!("COALESCE(SUM({column}), 0)"),
-                        "mean" => format!("AVG({column})"),
-                        "min" => format!("MIN({column})"),
-                        "max" => format!("MAX({column})"),
+                        "count" => format!("COUNT({col})"),
+                        "sum" => format!("COALESCE(SUM({col}), 0)"),
+                        "mean" => format!("AVG({col})"),
+                        "min" => format!("MIN({col})"),
+                        "max" => format!("MAX({col})"),
                         _ => {
                             return Err(format!("unsupported DataFrame aggregation '{operation}'"));
                         }
                     };
-                    projected.push(format!("{expression} AS {}", quote(output)));
+                    projected.push(format!("{expr} AS {}", quote(output)));
                 }
                 let order = if quoted_groups.is_empty() {
                     "1".into()
@@ -187,11 +176,7 @@ impl Compiler {
                 } else {
                     format!(
                         " WHERE {} GROUP BY {order}",
-                        quoted_groups
-                            .iter()
-                            .map(|col| format!("{col} IS NOT NULL"))
-                            .collect::<Vec<_>>()
-                            .join(" AND ")
+                        join(&quoted_groups, " AND ", |c| format!("{c} IS NOT NULL")),
                     )
                 };
                 format!("SELECT {} FROM {table}{grouped}", projected.join(","))
@@ -203,31 +188,22 @@ impl Compiler {
                 how,
                 columns: projected,
             } => {
-                let a = self.frame(left)?;
-                let b = self.frame(right)?;
-                let mut fields = projected
+                let (a, b) = (self.frame(left)?, self.frame(right)?);
+                let fields = projected
                     .iter()
-                    .map(|(output, side, name)| {
-                        format!("{side}.{} AS {}", quote(name), quote(output))
-                    })
-                    .collect::<Vec<_>>();
-                fields.push(format!(
-                    "row_number() OVER(ORDER BY l.{index}, r.{index}) AS {index}"
-                ));
-                // Pandas matches missing join keys with other missing keys.
-                let condition = on
-                    .iter()
-                    .map(|name| {
-                        let col = quote(name);
-                        format!("l.{col} IS r.{col}")
-                    })
+                    .map(|(out, side, name)| format!("{side}.{} AS {}", quote(name), quote(out)))
+                    .chain(std::iter::once(format!(
+                        "row_number() OVER(ORDER BY l.{index}, r.{index}) AS {index}"
+                    )))
                     .collect::<Vec<_>>()
-                    .join(" AND ");
-                format!(
-                    "SELECT {} FROM {a} AS l {} JOIN {b} AS r ON {condition}",
-                    fields.join(","),
-                    if how == "left" { "LEFT" } else { "INNER" }
-                )
+                    .join(",");
+                // Pandas matches missing join keys with other missing keys.
+                let condition = join(on, " AND ", |n| {
+                    let c = quote(n);
+                    format!("l.{c} IS r.{c}")
+                });
+                let kind = if how == "left" { "LEFT" } else { "INNER" };
+                format!("SELECT {fields} FROM {a} AS l {kind} JOIN {b} AS r ON {condition}")
             }
         };
         self.bytes = self
@@ -250,13 +226,8 @@ pub fn compile(frame: &Frame, series: Option<&Series>, limits: Limits) -> Result
         );
     }
     let mut compiler = Compiler {
-        clauses: Vec::new(),
-        compiled: BTreeMap::new(),
-        tables: Default::default(),
-        parameters: Default::default(),
-        source_keys: Vec::new(),
         limit: limits.max_bytes,
-        bytes: 0,
+        ..Default::default()
     };
     let table = compiler.frame(frame)?;
     let (selection, result) = if let Some(series) = series {

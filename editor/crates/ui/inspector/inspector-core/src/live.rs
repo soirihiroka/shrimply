@@ -14,11 +14,9 @@ use shrimply_property_model::timeline_value::{
 };
 
 use crate::{
-    ControlKind, InspectorControl, InspectorControlAction, InspectorController, InspectorRuntime,
-    InspectorSection, InspectorTarget, LayeredState, NumberSpec,
-    item::HeaderAction,
-    selector,
-    video::{VideoCard, VideoCardAction},
+    BasicInspectorAction, ControlKind, InspectorControl, InspectorControlAction,
+    InspectorController, InspectorItem, InspectorRuntime, InspectorSection, InspectorTarget,
+    LayeredState, NumberSpec, item::HeaderAction, selector,
 };
 
 const LIVE_PREFIX: &str = "/live/";
@@ -64,7 +62,7 @@ fn recording_actions(
     live: &LiveClip,
     has_file: bool,
     available: bool,
-) -> Vec<HeaderAction<VideoCardAction>> {
+) -> Vec<HeaderAction<BasicInspectorAction>> {
     let active = live_state::recording(address.item_id());
     let record = |manual, icon, tooltip| {
         let stopping = active.as_ref().is_some_and(|recording| {
@@ -78,7 +76,9 @@ fn recording_actions(
             },
             tooltip: if stopping { "Stop Recording" } else { tooltip },
             sensitive: stopping || (available && active.is_none()),
-            activate: VideoCardAction::Live(InspectorControlAction::ToggleLiveRecord { manual }),
+            activate: BasicInspectorAction::Live(InspectorControlAction::ToggleLiveRecord {
+                manual,
+            }),
         }
     };
     let mut actions = if has_file && active.is_none() {
@@ -86,7 +86,7 @@ fn recording_actions(
             icon: "user-trash-symbolic",
             tooltip: "Delete Recording",
             sensitive: true,
-            activate: VideoCardAction::Live(InspectorControlAction::ClearLiveRecording),
+            activate: BasicInspectorAction::Live(InspectorControlAction::ClearLiveRecording),
         }]
     } else {
         vec![
@@ -101,7 +101,7 @@ fn recording_actions(
             && !(live.source.settings.is_empty()
                 && live.source.automation.is_empty()
                 && live.source.automatic.is_empty()),
-        activate: VideoCardAction::Live(InspectorControlAction::ResetLiveInput),
+        activate: BasicInspectorAction::Live(InspectorControlAction::ResetLiveInput),
     });
     actions
 }
@@ -110,7 +110,7 @@ pub fn video_card(
     address: &ItemAddress,
     item: &VideoItem,
     runtime: InspectorRuntime,
-) -> Option<VideoCard> {
+) -> Option<InspectorItem> {
     Some(card(
         address,
         item.live_item()?,
@@ -124,7 +124,7 @@ pub fn audio_card(
     address: &ItemAddress,
     item: &AudioItem,
     runtime: InspectorRuntime,
-) -> Option<VideoCard> {
+) -> Option<InspectorItem> {
     Some(card(
         address,
         item.live_item()?,
@@ -140,7 +140,7 @@ fn card(
     has_file: bool,
     media: LiveMediaKind,
     runtime: InspectorRuntime,
-) -> VideoCard {
+) -> InspectorItem {
     let item_id = address.item_id();
     let mut section = InspectorSection::default();
     let mesh = shrimply_project_service::live::snapshot();
@@ -165,11 +165,7 @@ fn card(
             (source.encode_key(), label)
         })
         .collect();
-    let descriptor = mesh.device(
-        media,
-        device.host_id.as_deref(),
-        device.device_id.as_deref(),
-    );
+    let descriptor = mesh_device(&mesh, media, device);
     let has_sources = !choices.is_empty();
     if !choices.iter().any(|(value, _)| *value == id) {
         let label = match (has_sources, mesh.project_id.is_some(), &device.host_id) {
@@ -235,7 +231,7 @@ fn card(
                 .value(live_state::is_mic_monitored(item_id).to_string()),
         );
     }
-    VideoCard::new("live-input", "Live Input", section).actions(recording_actions(
+    InspectorItem::new("live-input", "Live Input", section).actions(recording_actions(
         address,
         live,
         has_file,
@@ -389,22 +385,29 @@ fn live_item_mut<'a>(
     }
 }
 
+fn mesh_device<'a>(
+    mesh: &'a shrimply_project_service::live::MeshSnapshot,
+    media: LiveMediaKind,
+    device: &LiveDeviceRef,
+) -> Option<&'a shrimply_project_types::LiveDeviceDescriptor> {
+    mesh.device(
+        media,
+        device.host_id.as_deref(),
+        device.device_id.as_deref(),
+    )
+}
+
 fn feature_descriptor(
     live: &LiveClip,
     media: LiveMediaKind,
     id: &str,
 ) -> Result<DeviceFeatureDescriptor, String> {
     let mesh = shrimply_project_service::live::snapshot();
-    let device = &live.source.device;
-    mesh.device(
-        media,
-        device.host_id.as_deref(),
-        device.device_id.as_deref(),
-    )
-    .and_then(|descriptor| descriptor.feature(id))
-    .filter(|feature| feature.is_adjustable())
-    .cloned()
-    .ok_or_else(|| "The device control is unavailable".into())
+    mesh_device(&mesh, media, &live.source.device)
+        .and_then(|descriptor| descriptor.feature(id))
+        .filter(|feature| feature.is_adjustable())
+        .cloned()
+        .ok_or_else(|| "The device control is unavailable".into())
 }
 
 impl InspectorController {
@@ -435,26 +438,14 @@ impl InspectorController {
                     return Ok(());
                 }
                 let mesh = shrimply_project_service::live::snapshot();
-                let previous = &live.source.device;
                 if !source_change_allowed(
                     address.item_id(),
-                    mesh.device(
-                        media,
-                        previous.host_id.as_deref(),
-                        previous.device_id.as_deref(),
-                    )
-                    .is_some(),
+                    mesh_device(&mesh, media, &live.source.device).is_some(),
                 ) {
                     return Err("Stop recording before changing the source".into());
                 }
                 if (mesh.project_id.is_some() && device.host_id.is_none())
-                    || mesh
-                        .device(
-                            media,
-                            device.host_id.as_deref(),
-                            device.device_id.as_deref(),
-                        )
-                        .is_none()
+                    || mesh_device(&mesh, media, &device).is_none()
                 {
                     return Err("The selected source is unavailable".into());
                 }

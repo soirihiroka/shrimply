@@ -1,6 +1,4 @@
 //! Background preparation and dependency watching, independent of any editor.
-#[path = "notifications.rs"]
-mod notifications;
 #[path = "pending.rs"]
 mod pending;
 #[path = "watcher.rs"]
@@ -9,19 +7,20 @@ mod watcher;
 use super::{Progress, Reload, Session, State};
 use ebi_core::{Diagnostic, Viewport};
 use ebi_lang::{Limits, Prepared, Sources};
-use pending::Pending;
+use pending::{FONTS, Pending, REFRESH, SOURCE, STOP};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex, MutexGuard,
         atomic::{AtomicBool, Ordering},
-        mpsc,
     },
     thread,
     time::{Duration, Instant},
 };
 use watcher::WatchedSources;
+
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(50);
 
 #[derive(Clone, Default)]
 pub struct Snapshot {
@@ -47,30 +46,49 @@ struct Configuration {
     project_sources: Option<shrimply_asset::ProjectSources>,
 }
 
-enum Command {
-    Changed,
-    Refresh,
-    FontsChanged,
-    WatchError(String),
-    Stop,
-}
-
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
-type Waker = Arc<Mutex<Option<Wake>>>;
 type Shared = Arc<(Mutex<Snapshot>, Condvar)>;
 
-fn lock_state(shared: &Shared) -> MutexGuard<'_, Snapshot> {
-    shared.0.lock().expect("Ebi runtime state poisoned")
+struct Hub {
+    pending: Pending,
+    shared: Shared,
+    waker: Mutex<Option<Wake>>,
+    stopping: AtomicBool,
 }
+
+impl Hub {
+    fn lock(&self) -> MutexGuard<'_, Snapshot> {
+        self.shared.0.lock().expect("Ebi runtime state poisoned")
+    }
+    fn wake(&self) {
+        let wake = self
+            .waker
+            .lock()
+            .expect("Ebi runtime waker poisoned")
+            .clone();
+        if let Some(wake) = wake {
+            wake();
+        }
+    }
+    fn publish(&self, update: impl FnOnce(&mut Snapshot)) {
+        let mut state = self.lock();
+        update(&mut state);
+        state.generation += 1;
+        self.shared.1.notify_all();
+        drop(state);
+        self.wake();
+    }
+}
+
 fn elapsed_micros(started: Instant) -> u64 {
     started.elapsed().as_micros().try_into().unwrap_or(u64::MAX)
 }
 fn set_if_changed<T: PartialEq>(slot: &mut T, next: T) -> bool {
-    if *slot == next {
-        return false;
+    let changed = *slot != next;
+    if changed {
+        *slot = next;
     }
-    *slot = next;
-    true
+    changed
 }
 
 /// Read-only published state with no worker ownership or blocking shutdown on drop.
@@ -80,20 +98,17 @@ pub struct Observation {
 }
 impl Observation {
     pub fn snapshot(&self) -> Snapshot {
-        Self::read(&self.shared)
-    }
-    fn read(shared: &Shared) -> Snapshot {
-        lock_state(shared).clone()
+        self.shared
+            .0
+            .lock()
+            .expect("Ebi runtime state poisoned")
+            .clone()
     }
 }
 
 pub struct Runtime {
-    pending: Arc<Pending>,
-    shared: Shared,
+    hub: Arc<Hub>,
     worker: Option<thread::JoinHandle<()>>,
-    progress_worker: Option<thread::JoinHandle<()>>,
-    waker: Waker,
-    stopping: Arc<AtomicBool>,
     _font_changes: Option<ebi_data::font::FontChange>,
 }
 
@@ -108,12 +123,13 @@ impl Runtime {
             ..Snapshot::default()
         };
         Self {
-            pending: Arc::new(Pending::new(Configuration::default())),
-            shared: Arc::new((Mutex::new(snapshot), Condvar::new())),
+            hub: Arc::new(Hub {
+                pending: Pending::new(Configuration::default()),
+                shared: Arc::new((Mutex::new(snapshot), Condvar::new())),
+                waker: Mutex::new(None),
+                stopping: AtomicBool::new(true),
+            }),
             worker: None,
-            progress_worker: None,
-            waker: Waker::default(),
-            stopping: Arc::new(AtomicBool::new(true)),
             _font_changes: None,
         }
     }
@@ -183,87 +199,67 @@ impl Runtime {
         limits: Limits,
     ) -> Result<Self, String> {
         configuration.viewport.validate()?;
-        let shared = Arc::new((
-            Mutex::new(Snapshot {
-                preparing: true,
-                progress: Progress {
-                    resource: Some(entry.clone()),
-                    ..Progress::default()
-                },
-                ..Snapshot::default()
-            }),
-            Condvar::new(),
-        ));
-        let pending = Arc::new(Pending::new(configuration.clone()));
+        let hub = Arc::new(Hub {
+            pending: Pending::new(configuration.clone()),
+            shared: Arc::new((
+                Mutex::new(Snapshot {
+                    preparing: true,
+                    progress: Progress {
+                        resource: Some(entry.clone()),
+                        ..Progress::default()
+                    },
+                    ..Snapshot::default()
+                }),
+                Condvar::new(),
+            )),
+            waker: Mutex::new(None),
+            stopping: AtomicBool::new(false),
+        });
         let font_changes = ebi_data::font::subscribe(Arc::new({
-            let pending = pending.clone();
-            move || pending.event(Command::FontsChanged)
+            let hub = hub.clone();
+            move || hub.pending.mark(FONTS)
         }));
         let sources = root
             .map(|root| {
-                let pending = pending.clone();
-                WatchedSources::new(root, &entry, move |event| pending.event(event))
+                let hub = hub.clone();
+                WatchedSources::new(root, &entry, move |err| match err {
+                    Some(e) => hub.pending.fail(e),
+                    None => hub.pending.mark(SOURCE),
+                })
             })
             .transpose()?;
-        let waker = Waker::default();
-        let (progress_changes, progress_receiver) = mpsc::sync_channel(1);
-        let progress_worker = thread::Builder::new()
-            .name("ebi-progress".into())
-            .spawn({
-                let (shared, waker) = (shared.clone(), waker.clone());
-                move || notifications::run(shared, waker, progress_receiver)
-            })
-            .map_err(|e| e.to_string())?;
-        let stopping = Arc::new(AtomicBool::new(false));
         let worker = thread::Builder::new()
             .name("ebi-runtime".into())
             .spawn({
-                let (shared, waker, stopping, pending) = (
-                    shared.clone(),
-                    waker.clone(),
-                    stopping.clone(),
-                    pending.clone(),
-                );
-                move || {
-                    worker(
-                        entry,
-                        sources,
-                        (limits, configuration, stopping),
-                        pending,
-                        (shared, waker, progress_changes),
-                    )
-                }
+                let hub = hub.clone();
+                move || run_worker(entry, sources, limits, configuration, hub)
             })
             .map_err(|e| e.to_string())?;
         Ok(Self {
-            pending,
-            shared,
+            hub,
             worker: Some(worker),
-            progress_worker: Some(progress_worker),
-            waker,
-            stopping,
             _font_changes: Some(font_changes),
         })
     }
 
     pub fn set_waker(&self, wake: Option<Wake>) {
-        *self.waker.lock().expect("Ebi runtime waker poisoned") = wake;
-        wake_host(&self.waker);
+        *self.hub.waker.lock().expect("Ebi runtime waker poisoned") = wake;
+        self.hub.wake();
     }
     pub fn snapshot(&self) -> Snapshot {
-        Observation::read(&self.shared)
+        self.hub.lock().clone()
     }
     pub fn observe(&self) -> Observation {
         Observation {
-            shared: self.shared.clone(),
+            shared: self.hub.shared.clone(),
         }
     }
 
     pub fn reload(&self) -> Result<(), String> {
-        if self.stopping.load(Ordering::Acquire) {
+        if self.hub.stopping.load(Ordering::Acquire) {
             return Err("Ebi runtime stopped".into());
         }
-        self.pending.event(Command::Refresh);
+        self.hub.pending.mark(REFRESH);
         Ok(())
     }
 
@@ -280,7 +276,7 @@ impl Runtime {
         self.configure(|c| {
             c.project_sources
                 .as_mut()
-                .is_some_and(|prev| set_if_changed(prev, sources))
+                .is_some_and(|p| set_if_changed(p, sources))
         })
     }
     pub fn set_viewport(&self, viewport: Viewport) -> Result<(), String> {
@@ -296,11 +292,12 @@ impl Runtime {
 
     fn configure(&self, change: impl FnOnce(&mut Configuration) -> bool) -> Result<(), String> {
         let mut pending = self
+            .hub
             .pending
             .state
             .lock()
             .expect("Ebi pending state poisoned");
-        if self.stopping.load(Ordering::Acquire) {
+        if self.hub.stopping.load(Ordering::Acquire) {
             return Err("Ebi runtime stopped".into());
         }
         if !change(&mut pending.configuration) {
@@ -311,23 +308,22 @@ impl Runtime {
             .checked_add(1)
             .expect("Ebi input generation overflow");
         {
-            let mut state = lock_state(&self.shared);
+            let mut state = self.hub.lock();
             state.requested_inputs = pending.serial;
             state.preparing = true;
             state.progress.state = State::Running;
             state.reloading = state.prepared.is_some();
         }
         drop(pending);
-        self.pending.wake.notify_one();
+        self.hub.pending.wake.notify_one();
         Ok(())
     }
 
     pub fn wait_for_change(&self, generation: u64, timeout: Duration) -> Snapshot {
-        self.shared
+        self.hub
+            .shared
             .1
-            .wait_timeout_while(lock_state(&self.shared), timeout, |s| {
-                s.generation <= generation
-            })
+            .wait_timeout_while(self.hub.lock(), timeout, |s| s.generation <= generation)
             .expect("Ebi runtime state poisoned")
             .0
             .clone()
@@ -336,61 +332,22 @@ impl Runtime {
 
 impl Drop for Runtime {
     fn drop(&mut self) {
-        self.stopping.store(true, Ordering::Release);
-        self.pending.event(Command::Stop);
-        let workers = [self.worker.take(), self.progress_worker.take()];
-        if !workers
-            .iter()
-            .flatten()
-            .any(|w| w.thread().id() == thread::current().id())
+        self.hub.stopping.store(true, Ordering::Release);
+        self.hub.pending.mark(STOP);
+        if let Some(worker) = self.worker.take()
+            && worker.thread().id() != thread::current().id()
         {
-            for worker in workers.into_iter().flatten() {
-                worker.join().expect("Ebi runtime worker panicked");
-            }
+            worker.join().expect("Ebi runtime worker panicked");
         }
     }
 }
 
-fn publish(shared: &Shared, waker: &Waker, update: impl FnOnce(&mut Snapshot)) {
-    let mut state = lock_state(shared);
-    update(&mut state);
-    state.generation += 1;
-    shared.1.notify_all();
-    drop(state);
-    wake_host(waker);
-}
-
-fn wake_host(waker: &Waker) {
-    let wake = waker.lock().expect("Ebi runtime waker poisoned").clone();
-    if let Some(wake) = wake {
-        wake();
-    }
-}
-
-fn finish_progress(
-    s: &mut Snapshot,
-    input_serial: u64,
-    started: Instant,
-    done_state: State,
-    reloading: bool,
-) {
-    s.applied_inputs = input_serial;
-    s.preparing = s.applied_inputs < s.requested_inputs;
-    s.progress.state = if s.preparing {
-        State::Running
-    } else {
-        done_state
-    };
-    s.progress.elapsed_micros = elapsed_micros(started);
-    s.reloading = reloading;
-}
-
-fn worker(
+fn run_worker(
     entry: String,
     watched: Option<WatchedSources>,
-    (limits, mut raw, stopping): (Limits, Configuration, Arc<AtomicBool>),
-    pending: Arc<Pending>,
-    (shared, waker, progress_changes): (Shared, Waker, mpsc::SyncSender<()>),
+    limits: Limits,
+    mut raw: Configuration,
+    hub: Arc<Hub>,
 ) {
     let mut session = Session::new(&entry);
     session.engine.preparation = ebi_lang::Preparation::Demand;
@@ -398,37 +355,36 @@ fn worker(
     session.engine.viewport = raw.viewport.clone();
     let (mut applied, mut input_serial) = (raw.clone(), 0);
     loop {
-        let mut batch = pending
+        let mut batch = hub
+            .pending
             .take(input_serial, None)
             .expect("blocking pending receive");
         if watched.is_some()
-            && !batch.stop
+            && !batch.has(STOP)
             && batch.error.is_none()
-            && batch.source
+            && batch.has(SOURCE)
             && batch.configuration.is_none()
         {
-            const QUIET: Duration = Duration::from_millis(25);
-            const MAX_DEBOUNCE: Duration = Duration::from_millis(100);
-            let limit = Instant::now() + MAX_DEBOUNCE;
+            let limit = Instant::now() + Duration::from_millis(100);
             while let Some(timeout) =
-                Some(QUIET.min(limit.saturating_duration_since(Instant::now())))
+                Some(Duration::from_millis(25).min(limit.saturating_duration_since(Instant::now())))
                     .filter(|t| !t.is_zero())
             {
-                let Some(next) = pending.take(input_serial, Some(timeout)) else {
+                let Some(next) = hub.pending.take(input_serial, Some(timeout)) else {
                     break;
                 };
                 batch.merge(next);
-                if batch.stop || batch.error.is_some() || batch.configuration.is_some() {
+                if batch.has(STOP) || batch.error.is_some() || batch.configuration.is_some() {
                     break;
                 }
             }
         }
-        if batch.stop || stopping.load(Ordering::Acquire) {
+        if batch.has(STOP) || hub.stopping.load(Ordering::Acquire) {
             return;
         }
         if let Some(error) = batch.error {
-            stopping.store(true, Ordering::Release);
-            publish(&shared, &waker, |s| {
+            hub.stopping.store(true, Ordering::Release);
+            hub.publish(|s| {
                 s.preparing = false;
                 s.progress.state = State::Failed;
                 s.diagnostic = Some(Diagnostic::new(
@@ -440,11 +396,11 @@ fn worker(
             });
             return;
         }
-        if batch.refresh {
+        if batch.has(REFRESH) {
             if let Some(watched) = &watched {
                 watched.invalidate_all();
             }
-            if let Some(prepared) = Observation::read(&shared).prepared {
+            if let Some(prepared) = hub.lock().prepared.clone() {
                 for url in prepared
                     .dependencies
                     .keys()
@@ -459,40 +415,46 @@ fn worker(
         if let Some((serial, configuration)) = batch.configuration {
             (input_serial, raw) = (serial, configuration);
         }
-        let source_dirty = batch.source
-            || batch.refresh
+        let source_dirty = batch.has(SOURCE)
+            || batch.has(REFRESH)
             || raw.project_sources != applied.project_sources
-            || batch.fonts && session.font_environment_changed();
+            || batch.has(FONTS) && session.font_environment_changed();
         if !source_dirty && !input_dirty {
             continue;
         }
         let started = Instant::now();
-        let (prev_progress, prev_reloading, prev_generation) = {
-            let s = lock_state(&shared);
+        let prev = {
+            let s = hub.lock();
             (s.progress.clone(), s.reloading, s.generation)
         };
-        let engine_progress = Arc::new(AtomicBool::new(false));
+        let observed = Arc::new(AtomicBool::new(false));
+        let last_wake = Mutex::new(None::<Instant>);
         session.engine.set_progress_observer(Some(Arc::new({
-            let (shared, progress_changes, engine_progress, stopping) = (
-                shared.clone(),
-                progress_changes.clone(),
-                engine_progress.clone(),
-                stopping.clone(),
-            );
+            let (hub, observed) = (hub.clone(), observed.clone());
             move |mut progress: Progress| {
-                if stopping.load(Ordering::Acquire) {
+                if hub.stopping.load(Ordering::Acquire) {
                     return;
                 }
-                engine_progress.store(true, Ordering::Relaxed);
+                observed.store(true, Ordering::Relaxed);
                 progress.state = State::Running;
                 progress.elapsed_micros = elapsed_micros(started);
-                {
-                    let mut s = lock_state(&shared);
-                    s.preparing = true;
-                    s.progress = progress;
-                    s.reloading = s.prepared.is_some();
+                let mut last = last_wake.lock().expect("Ebi progress throttle poisoned");
+                let notify = last.is_none_or(|t| t.elapsed() >= PROGRESS_INTERVAL);
+                if notify {
+                    *last = Some(Instant::now());
                 }
-                let _ = progress_changes.try_send(());
+                drop(last);
+                {
+                    let mut s = hub.lock();
+                    (s.preparing, s.progress, s.reloading) = (true, progress, s.prepared.is_some());
+                    if notify {
+                        s.generation += 1;
+                        hub.shared.1.notify_all();
+                    }
+                }
+                if notify {
+                    hub.wake();
+                }
             }
         })));
         let inputs_changed =
@@ -514,58 +476,71 @@ fn worker(
                 None => watched.as_ref().expect("filesystem runtime has a watcher"),
             };
             session.poll_with_duration(sources, |duration| {
-                if lock_state(&shared).planned_duration != Some(duration) {
-                    publish(&shared, &waker, |s| s.planned_duration = Some(duration));
+                if hub.lock().planned_duration != Some(duration) {
+                    hub.publish(|s| s.planned_duration = Some(duration));
                 }
             })
         };
         applied = raw.clone();
-        if stopping.load(Ordering::Acquire) {
+        if hub.stopping.load(Ordering::Acquire) {
             return;
         }
-        match outcome {
+        hub.commit(
+            &entry,
+            &session,
+            outcome,
+            (input_serial, started, observed.load(Ordering::Relaxed)),
+            prev,
+        );
+        if let Some(watched) = &watched {
+            watched.retain(session.dependencies());
+        }
+    }
+}
+
+impl Hub {
+    fn commit(
+        &self,
+        entry: &str,
+        session: &Session,
+        outcome: Reload,
+        (input_serial, started, observed): (u64, Instant, bool),
+        (prev_progress, prev_reloading, prev_generation): (Progress, bool, u64),
+    ) {
+        let mut s = self.lock();
+        let (changed, update_progress, failed) = match outcome {
             Reload::Updated {
                 revision,
                 prepared,
                 changed_elements,
-            } => publish(&shared, &waker, |s| {
+            } => {
                 s.planned_duration = Some(prepared.animation.duration);
                 s.indefinite = prepared.natural_extent() == ebi_core::plan::Extent::Infinite;
                 s.revision = revision;
                 s.prepared = Some(prepared);
                 s.diagnostic = session.last_error().cloned();
                 s.changed_elements = changed_elements.into();
-                let preparing = input_serial < s.requested_inputs;
-                finish_progress(s, input_serial, started, State::Ready, preparing);
-            }),
+                (true, true, false)
+            }
             Reload::Failed { mut diagnostic, .. } => {
                 if diagnostic.source.is_empty() {
-                    diagnostic.source = entry.clone();
+                    diagnostic.source = entry.to_owned();
                 }
-                publish(&shared, &waker, |s| {
-                    s.diagnostic = Some(diagnostic);
-                    let reloading = s.prepared.is_some();
-                    finish_progress(s, input_serial, started, State::Failed, reloading);
-                });
+                s.diagnostic = Some(diagnostic);
+                (true, true, true)
             }
             Reload::Unchanged => {
-                let mut s = lock_state(&shared);
                 let diagnostic = session.last_error().cloned();
                 let duration = if diagnostic.is_none() {
                     session.current().map(|p| p.animation.duration)
                 } else {
                     s.planned_duration
                 };
-                let observed = engine_progress.load(Ordering::Relaxed);
                 let changed = s.diagnostic != diagnostic
                     || s.applied_inputs != input_serial
                     || s.planned_duration != duration
                     || s.generation != prev_generation
                     || observed;
-                if changed {
-                    s.generation += 1;
-                    shared.1.notify_all();
-                }
                 s.diagnostic = diagnostic;
                 s.planned_duration = duration;
                 if s.diagnostic.is_none() {
@@ -575,29 +550,32 @@ fn worker(
                     s.prepared = session.current().cloned();
                 }
                 s.changed_elements = Arc::from([]);
-                if observed {
-                    let done = if s.diagnostic.is_some() {
-                        State::Failed
-                    } else {
-                        State::Ready
-                    };
-                    let reloading = s.prepared.is_some()
-                        && (input_serial < s.requested_inputs || s.diagnostic.is_some());
-                    finish_progress(&mut s, input_serial, started, done, reloading);
-                } else {
-                    s.applied_inputs = input_serial;
-                    s.preparing = s.applied_inputs < s.requested_inputs;
-                    s.progress = prev_progress;
-                    s.reloading = prev_reloading;
-                }
-                drop(s);
-                if changed {
-                    wake_host(&waker);
-                }
+                (changed, observed, s.diagnostic.is_some())
             }
+        };
+        s.applied_inputs = input_serial;
+        s.preparing = input_serial < s.requested_inputs;
+        if update_progress {
+            s.progress.state = if s.preparing {
+                State::Running
+            } else if failed {
+                State::Failed
+            } else {
+                State::Ready
+            };
+            s.progress.elapsed_micros = elapsed_micros(started);
+            s.reloading = s.prepared.is_some() && (s.preparing || failed);
+        } else {
+            s.progress = prev_progress;
+            s.reloading = prev_reloading;
         }
-        if let Some(watched) = &watched {
-            watched.retain(session.dependencies());
+        if changed {
+            s.generation += 1;
+            self.shared.1.notify_all();
+        }
+        drop(s);
+        if changed {
+            self.wake();
         }
     }
 }

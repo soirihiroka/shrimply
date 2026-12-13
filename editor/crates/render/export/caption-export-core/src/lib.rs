@@ -26,13 +26,13 @@ pub enum CaptionFormat {
 impl CaptionFormat {
     pub const ALL: [Self; 5] = [Self::Ytt, Self::Ass, Self::Srt, Self::Vtt, Self::Txt];
 
-    fn info(self) -> (&'static str, &'static str, &'static str) {
+    fn info(self) -> (&'static str, &'static str) {
         match self {
-            Self::Ytt => ("YouTube captions (YTT)", "ytt", "application/xml"),
-            Self::Ass => ("Advanced SubStation Alpha (ASS)", "ass", "text/x-ssa"),
-            Self::Srt => ("SubRip (SRT)", "srt", "application/x-subrip"),
-            Self::Vtt => ("WebVTT (VTT)", "vtt", "text/vtt"),
-            Self::Txt => ("Plain text (TXT)", "txt", "text/plain"),
+            Self::Ytt => ("YouTube captions (YTT)", "ytt"),
+            Self::Ass => ("Advanced SubStation Alpha (ASS)", "ass"),
+            Self::Srt => ("SubRip (SRT)", "srt"),
+            Self::Vtt => ("WebVTT (VTT)", "vtt"),
+            Self::Txt => ("Plain text (TXT)", "txt"),
         }
     }
 
@@ -41,9 +41,6 @@ impl CaptionFormat {
     }
     pub fn extension(self) -> &'static str {
         self.info().1
-    }
-    pub fn mime_type(self) -> &'static str {
-        self.info().2
     }
 }
 
@@ -79,8 +76,7 @@ pub(crate) fn normalize_newlines(text: &str) -> String {
     text.replace("\r\n", "\n").replace('\r', "\n")
 }
 
-/// Serializes all files without touching the filesystem. Confirm replacement of
-/// these exact paths before passing them to `write_export`.
+/// Serializes all files without touching the filesystem.
 pub fn prepare_export(
     project: &Project,
     path: &Path,
@@ -94,15 +90,15 @@ pub fn prepare_export(
     {
         path.set_extension(ext);
     }
-    let tracks = project.caption_tracks.iter().filter(|track| track.enabled);
+    let tracks = project.caption_tracks.iter().filter(|t| t.enabled);
     let groups: Vec<(PathBuf, Vec<&CaptionItem>)> = match settings.mode {
-        ExportMode::Merge => vec![(path.clone(), tracks.flat_map(|t| &t.items).collect())],
+        ExportMode::Merge => vec![(path, tracks.flat_map(|t| &t.items).collect())],
         ExportMode::Separate => tracks
             .enumerate()
-            .map(|(index, track)| {
+            .map(|(i, t)| {
                 let mut stem = path.file_stem().unwrap_or_default().to_os_string();
-                stem.push(format!("-track-{}.{ext}", index + 1));
-                (path.with_file_name(stem), track.items.iter().collect())
+                stem.push(format!("-track-{}.{ext}", i + 1));
+                (path.with_file_name(stem), t.items.iter().collect())
             })
             .collect(),
     };
@@ -129,13 +125,14 @@ pub fn prepare_export(
             CaptionFormat::Ass => ass::document(&items, project.canvas_size)?,
             CaptionFormat::Srt => text::document(&items, false)?,
             CaptionFormat::Vtt => text::document(&items, true)?,
-            CaptionFormat::Txt => {
-                let paragraphs: Vec<_> = items
+            CaptionFormat::Txt => format!(
+                "{}\n",
+                items
                     .iter()
                     .map(|item| normalize_newlines(&markup::plain_text(&item.text)))
-                    .collect();
-                format!("{}\n", paragraphs.join("\n\n"))
-            }
+                    .collect::<Vec<_>>()
+                    .join("\n\n")
+            ),
         };
         outputs.push(CaptionOutput { path, content });
     }
@@ -150,18 +147,17 @@ pub fn write_export(outputs: Vec<CaptionOutput>) -> Result<Vec<PathBuf>, String>
     let mut written = Vec::with_capacity(outputs.len());
     for CaptionOutput { path, content } in outputs {
         if let Err(error) = std::fs::write(&path, content) {
-            let completed = written
+            let done: Vec<_> = written
                 .iter()
                 .map(|p: &PathBuf| p.display().to_string())
-                .collect::<Vec<_>>()
-                .join("\n");
+                .collect();
             return Err(format!(
                 "Could not save {}: {error}.\nFiles already exported: {}",
                 path.display(),
-                if completed.is_empty() {
-                    "none"
+                if done.is_empty() {
+                    "none".into()
                 } else {
-                    &completed
+                    done.join("\n")
                 },
             ));
         }

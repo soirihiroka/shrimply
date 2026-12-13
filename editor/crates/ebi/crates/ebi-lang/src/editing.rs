@@ -70,13 +70,13 @@ pub fn source_diagnostics(source: &str, recovery: &Recovery) -> Vec<crate::LintD
     let mut diagnostics = Vec::new();
     style::naming_and_dead_code(&recovery.module, None, "editor", &mut diagnostics);
     if let Some(error) = &recovery.diagnostic {
-        diagnostics.push(LintDiagnostic {
-            severity: LintSeverity::Error,
-            code: error.code.clone(),
-            message: error.message.clone(),
-            source: error.source.clone(),
-            span: error.span,
-        });
+        diagnostics.push(LintDiagnostic::new(
+            LintSeverity::Error,
+            &error.code,
+            error.message.clone(),
+            &error.source,
+            error.span,
+        ));
     } else {
         style::unused_bindings(&recovery.module, None, true, "editor", &mut diagnostics);
         for statement in &recovery.module.statements {
@@ -91,9 +91,7 @@ pub fn source_diagnostics(source: &str, recovery: &Recovery) -> Vec<crate::LintD
                     let parameters = &builtin.parameters[usize::from(receiver)..];
                     for (index, (name, argument)) in args.iter().enumerate() {
                         let parameter = match name {
-                            Some(name) => {
-                                parameters.iter().find(|parameter| parameter.name == name)
-                            }
+                            Some(name) => parameters.iter().find(|p| p.name == name),
                             None => parameters.get(index),
                         };
                         if let Some(parameter) = parameter
@@ -101,13 +99,13 @@ pub fn source_diagnostics(source: &str, recovery: &Recovery) -> Vec<crate::LintD
                             && let Some(choices) = parameter.ty.string_literals()
                             && !choices.contains(&value.as_str())
                         {
-                            diagnostics.push(LintDiagnostic {
-                                severity: LintSeverity::Error,
-                                code: "S124".into(),
-                                message: format!("{} expects {}", parameter.name, parameter.ty),
-                                source: "editor".into(),
-                                span: argument.span,
-                            });
+                            diagnostics.push(LintDiagnostic::new(
+                                LintSeverity::Error,
+                                "S124",
+                                format!("{} expects {}", parameter.name, parameter.ty),
+                                "editor",
+                                argument.span,
+                            ));
                         }
                     }
                 }
@@ -117,14 +115,65 @@ pub fn source_diagnostics(source: &str, recovery: &Recovery) -> Vec<crate::LintD
     diagnostics
 }
 
+fn highlight_at(highlights: &[Highlight], offset: usize, inclusive: bool) -> Option<&Highlight> {
+    let span = highlights.get(
+        highlights
+            .partition_point(|s| s.start <= offset)
+            .checked_sub(1)?,
+    )?;
+    (if inclusive {
+        offset <= span.end
+    } else {
+        offset < span.end
+    })
+    .then_some(span)
+}
+
+fn is_ident_char(c: char) -> bool {
+    c == '_' || c.is_ascii_alphanumeric()
+}
+
+fn identifier_range(source: &str, offset: usize) -> Option<Range<usize>> {
+    let before = source.get(..offset)?;
+    let start = before.trim_end_matches(is_ident_char).len();
+    let end = offset
+        + source[offset..]
+            .bytes()
+            .take_while(|&b| is_ident_char(char::from(b)))
+            .count();
+    Some(start..end)
+}
+
+pub(super) fn builtin_short_name(builtin: &prelude::Builtin) -> &'static str {
+    builtin.name.rsplit('.').next().unwrap_or(builtin.name)
+}
+
+fn builtin_summary(builtin: &prelude::Builtin) -> &'static str {
+    builtin
+        .documentation
+        .split("\n@param")
+        .next()
+        .unwrap_or_default()
+}
+
+pub(super) fn find_statement<'a>(
+    recovery: &'a Recovery,
+    mut predicate: impl FnMut(&'a Statement) -> bool,
+) -> Option<&'a Statement> {
+    let mut found = None;
+    for statement in &recovery.module.statements {
+        statement.visit(&mut |s| {
+            if predicate(s) {
+                found = Some(s);
+            }
+        });
+    }
+    found
+}
+
 pub fn non_code(highlights: &[Highlight], offset: usize) -> bool {
-    highlights
-        .partition_point(|span| span.start <= offset)
-        .checked_sub(1)
-        .and_then(|index| highlights.get(index))
-        .is_some_and(|span| {
-            offset <= span.end && matches!(span.kind.as_ref(), "string" | "comment")
-        })
+    highlight_at(highlights, offset, true)
+        .is_some_and(|span| matches!(span.kind.as_ref(), "string" | "comment"))
 }
 
 pub struct Completion {
@@ -178,22 +227,9 @@ pub fn expression_completion<'a>(
     parsed: Option<(&Recovery, &[Highlight])>,
 ) -> Option<Completion> {
     let fallback;
-    let before = source.get(..cursor)?;
-    let after = source.get(cursor..)?;
-    let identifier_char = |character: char| character == '_' || character.is_ascii_alphanumeric();
-    let start = before
-        .char_indices()
-        .rev()
-        .find_map(|(offset, character)| {
-            (!identifier_char(character)).then_some(offset + character.len_utf8())
-        })
-        .unwrap_or(0);
+    let range = identifier_range(source, cursor)?;
+    let (start, end) = (range.start, range.end);
     let prefix = &source[start..cursor];
-    let end = cursor
-        + after
-            .bytes()
-            .take_while(|&byte| identifier_char(char::from(byte)))
-            .count();
     let (recovery, highlights) = match parsed {
         Some(parsed) => parsed,
         None => {
@@ -201,10 +237,7 @@ pub fn expression_completion<'a>(
             (&fallback.0, fallback.1.as_slice())
         }
     };
-    if highlights
-        .iter()
-        .any(|span| span.kind.as_ref() == "comment" && span.start <= cursor && cursor <= span.end)
-    {
+    if highlight_at(highlights, cursor, true).is_some_and(|s| s.kind.as_ref() == "comment") {
         return None;
     }
     let in_literal = non_code(highlights, cursor);
@@ -260,12 +293,18 @@ pub fn expression_completion<'a>(
                 .map(|&name| (Cow::Borrowed(name), Constant)),
         )
         .chain(
-            [
-                "let", "mut", "sig", "fn", "type", "enum", "import", "as", "if", "else", "for",
-                "in", "repeat", "return", "match", "case", "and", "or", "not", "true", "false",
-            ]
-            .into_iter()
-            .map(|name| (Cow::Borrowed(name), Keyword)),
+            crate::parser::Keyword::ALL
+                .iter()
+                .copied()
+                .filter(|kw| {
+                    !matches!(
+                        kw,
+                        crate::parser::Keyword::Reflect
+                            | crate::parser::Keyword::Ref
+                            | crate::parser::Keyword::None
+                    )
+                })
+                .map(|kw| (Cow::Borrowed(kw.text()), Keyword)),
         )
         .chain(
             collect_symbols(&recovery.module, None, source.len())
@@ -334,7 +373,7 @@ fn format_native_signature(
         })
         .collect::<Vec<_>>();
     let name = if receiver {
-        builtin.name.rsplit('.').next().unwrap_or(builtin.name)
+        builtin_short_name(builtin)
     } else {
         builtin.name
     };
@@ -381,13 +420,7 @@ fn native_parameter_hover(
                 .split_once(char::is_whitespace)?;
             (name == parameter.name).then(|| help.trim())
         })
-        .unwrap_or_else(|| {
-            builtin
-                .documentation
-                .split("\n@param")
-                .next()
-                .unwrap_or_default()
-        });
+        .unwrap_or_else(|| builtin_summary(builtin));
     (
         parameter_hint(parameter.name, &parameter.ty, !parameter.required),
         documentation,
@@ -450,11 +483,8 @@ pub fn function_hover(
         let declaration = function_declaration(recovery, &symbol)?;
         return local_parameter_hover(source, recovery, declaration, Some(&attribute.name), 0);
     }
-    let label = highlights
-        .partition_point(|span| span.start <= offset)
-        .checked_sub(1)
-        .and_then(|index| highlights.get(index))
-        .filter(|span| offset < span.end && span.kind.as_ref() == "property.argument");
+    let label = highlight_at(highlights, offset, false)
+        .filter(|span| span.kind.as_ref() == "property.argument");
     if label.is_none() {
         if let Some(hover) = symbol_hover(source, recovery, highlights, offset) {
             return Some(hover);
@@ -509,22 +539,17 @@ fn visible_symbol(source: &str, recovery: &Recovery, name: &str, offset: usize) 
 }
 
 fn function_declaration<'a>(recovery: &'a Recovery, symbol: &Symbol) -> Option<&'a Statement> {
-    let mut declaration = None;
-    for statement in &recovery.module.statements {
-        statement.visit(&mut |statement| {
-            if statement.span == symbol.span && statement.name_span == Some(symbol.selection) {
-                declaration = match &statement.kind {
-                    StatementKind::Function { .. } => Some(statement),
-                    StatementKind::Bind { value, .. } => match &value.kind {
-                        ExprKind::Function(declaration) => Some(declaration.as_ref()),
-                        _ => None,
-                    },
-                    _ => None,
-                };
-            }
-        });
+    let statement = find_statement(recovery, |s| {
+        s.span == symbol.span && s.name_span == Some(symbol.selection)
+    })?;
+    match &statement.kind {
+        StatementKind::Function { .. } => Some(statement),
+        StatementKind::Bind { value, .. } => match &value.kind {
+            ExprKind::Function(declaration) => Some(declaration.as_ref()),
+            _ => None,
+        },
+        _ => None,
     }
-    declaration
 }
 
 fn symbol_hover(
@@ -536,10 +561,8 @@ fn symbol_hover(
     if non_code(highlights, offset) {
         return None;
     }
-    let before = source.get(..offset)?;
-    let identifier = |c: char| c == '_' || c.is_alphanumeric();
-    let start = before.trim_end_matches(identifier).len();
-    let end = source.len() - source[offset..].trim_start_matches(identifier).len();
+    let range = identifier_range(source, offset)?;
+    let (start, end) = (range.start, range.end);
     let name = source.get(start..end).filter(|word| !word.is_empty())?;
     let member = recovery
         .member_references
@@ -560,7 +583,7 @@ fn symbol_hover(
     {
         return Some((format!("{}.{name}", member.qualifier), description));
     }
-    if member.is_some() || before[..start].trim_end().ends_with('.') {
+    if member.is_some() || source[..start].trim_end().ends_with('.') {
         let mut entries = prelude::all_builtins().filter(|entry| {
             entry
                 .name
@@ -598,11 +621,7 @@ fn symbol_hover(
     if let Some(builtin) = prelude::builtin(name) {
         Some((
             format_native_signature(builtin, false, true).0,
-            builtin
-                .documentation
-                .split("\n@param")
-                .next()
-                .unwrap_or_default(),
+            builtin_summary(builtin),
         ))
     } else if let Some(entry) = prelude::types().get(name) {
         let kind = if entry.variants.is_empty() {
@@ -637,6 +656,27 @@ pub struct Symbol {
     pub kind: SymbolKind,
     pub forward: bool,
     pub root: bool,
+}
+impl Symbol {
+    fn local(
+        name: String,
+        ty: Option<Type>,
+        span: Span,
+        selection: Span,
+        scope: Span,
+        kind: SymbolKind,
+    ) -> Self {
+        Self {
+            name,
+            ty,
+            span,
+            selection,
+            scope,
+            kind,
+            forward: true,
+            root: false,
+        }
+    }
 }
 pub fn declaration_signature<'a>(
     module: &'a AnalyzedModule,
@@ -741,16 +781,14 @@ pub(crate) fn collect_symbols(
                 }
                 StatementKind::For { name, body, .. } => {
                     let scope = body_span(body, statement.span);
-                    out.push(Symbol {
-                        name: name.clone(),
-                        ty: None,
-                        span: statement.span,
-                        selection: statement.name_span.unwrap_or(statement.span),
+                    out.push(Symbol::local(
+                        name.clone(),
+                        None,
+                        statement.span,
+                        statement.name_span.unwrap_or(statement.span),
                         scope,
-                        kind: SymbolKind::Variable,
-                        forward: true,
-                        root: false,
-                    });
+                        SymbolKind::Variable,
+                    ));
                     block(body, scope, module, false, out);
                 }
                 StatementKind::Repeat { body, .. } => branch(body, statement.span, module, out),
@@ -758,16 +796,14 @@ pub(crate) fn collect_symbols(
                     for case in cases {
                         let scope = body_span(&case.body, statement.span);
                         for name in &case.bindings {
-                            out.push(Symbol {
-                                name: name.clone(),
-                                ty: None,
-                                span: statement.span,
-                                selection: Span::default(),
+                            out.push(Symbol::local(
+                                name.clone(),
+                                None,
+                                statement.span,
+                                Span::default(),
                                 scope,
-                                kind: SymbolKind::Variable,
-                                forward: true,
-                                root: false,
-                            });
+                                SymbolKind::Variable,
+                            ));
                         }
                         block(&case.body, scope, module, false, out);
                     }
@@ -787,19 +823,16 @@ pub(crate) fn collect_symbols(
         let signature =
             module.and_then(|module| declaration_signature(module, name, statement.span));
         for (index, parameter) in parameters.iter().enumerate() {
-            let name = &parameter.name;
-            out.push(Symbol {
-                name: name.clone(),
-                ty: signature
-                    .and_then(|signature| signature.parameters.get(index))
-                    .map(|parameter| parameter.ty.clone()),
-                span: statement.span,
-                selection: parameter.name_span,
-                scope: statement.span,
-                kind: SymbolKind::Variable,
-                forward: true,
-                root: false,
-            });
+            out.push(Symbol::local(
+                parameter.name.clone(),
+                signature
+                    .and_then(|s| s.parameters.get(index))
+                    .map(|p| p.ty.clone()),
+                statement.span,
+                parameter.name_span,
+                statement.span,
+                SymbolKind::Variable,
+            ));
         }
         block(body, statement.span, module, false, out);
     }
@@ -879,15 +912,15 @@ pub fn symbol_occurrences(
             .declarations
             .iter()
             .filter(|declaration| declaration.kind == DeclarationKind::TypeParameter)
-            .map(|declaration| Symbol {
-                name: declaration.name.clone(),
-                selection: declaration.span,
-                span: declaration.span,
-                scope: declaration.scope,
-                ty: None,
-                kind: SymbolKind::TypeParameter,
-                forward: true,
-                root: false,
+            .map(|d| {
+                Symbol::local(
+                    d.name.clone(),
+                    None,
+                    d.span,
+                    d.span,
+                    d.scope,
+                    SymbolKind::TypeParameter,
+                )
             }),
     );
     let mut bindings = BTreeMap::<&str, Vec<usize>>::new();

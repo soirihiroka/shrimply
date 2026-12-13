@@ -1,5 +1,4 @@
 use serde_json::Value;
-use shrimply_editor_state::player_state::{self, ProjectChange};
 use shrimply_project_document::project::{
     Interpolation, ItemAddress, ItemMut, MAX_VISUAL_CLIP_TRANSITION_CLOCK_SOFTNESS,
     MAX_VISUAL_CLIP_TRANSITION_DISSOLVE_GRAIN_SIZE, MAX_VISUAL_CLIP_TRANSITION_SOFTNESS,
@@ -7,48 +6,28 @@ use shrimply_project_document::project::{
     VisualTransitionKind,
 };
 
+use crate::model::{EditKind, InspectorCommit};
 use crate::present::{UNIT, int_range, json, num, range};
 use crate::{
-    ControlKind, InspectorCapabilities, InspectorControl, InspectorController, InspectorSection,
-    InspectorTarget, NumberSpec,
+    ControlKind, InspectorControl, InspectorController, InspectorSection, InspectorTarget,
+    NumberSpec,
 };
 
 const DIR_SPEC: NumberSpec = num(-180.0, 180.0, 1.0, 1, "°");
 const PCT_SPEC: NumberSpec = int_range(0.0, 100.0, "%");
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TransitionType {
-    Visual,
-    Audio,
-    VisualClip,
-    AudioClip,
+#[derive(Clone, Copy, Default)]
+struct Capabilities {
+    vector_transitions: bool,
+    text: bool,
+    drawing: bool,
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct TransitionPresentation {
-    pub title: &'static str,
-    pub side: TransitionSide,
-    pub kind: TransitionType,
-    pub value: Value,
-    pub capabilities: InspectorCapabilities,
-}
-
-impl TransitionPresentation {
-    pub fn section(&self) -> InspectorSection {
-        match self.kind {
-            TransitionType::Visual => visual_section(&self.value, self.side, self.capabilities),
-            TransitionType::Audio => audio_section(&self.value),
-            TransitionType::VisualClip => visual_clip_section(&self.value),
-            TransitionType::AudioClip => audio_clip_section(&self.value),
-        }
-    }
-}
-
-pub fn presentation(
+pub(crate) fn present(
     project: &Project,
     item: &ItemAddress,
     side: TransitionSide,
-) -> Option<TransitionPresentation> {
+) -> Option<(&'static str, InspectorSection)> {
     let side_title = match side {
         TransitionSide::Intro => "Intro",
         TransitionSide::Outro => "Outro",
@@ -59,54 +38,31 @@ pub fn presentation(
             if side == TransitionSide::Outro
                 && let Some(t) = item.transitions.to_next.as_ref()
             {
-                return Some(TransitionPresentation {
-                    title: "Transition",
-                    side,
-                    kind: TransitionType::VisualClip,
-                    value: json(t),
-                    capabilities: InspectorCapabilities::default(),
-                });
+                return Some(("Transition", visual_clip_section(&json(t))));
             }
             let t = match side {
                 TransitionSide::Intro => item.transitions.intro.as_ref(),
                 TransitionSide::Outro => item.transitions.outro.as_ref(),
             }?;
-            Some(TransitionPresentation {
-                title: side_title,
-                side,
-                kind: TransitionType::Visual,
-                value: json(t),
-                capabilities: InspectorCapabilities {
-                    vector_transitions: item.supports_vector_transitions(),
-                    text: matches!(&item.content, VideoItemContent::Text(_)),
-                    drawing: matches!(&item.content, VideoItemContent::Paint(_)),
-                },
-            })
+            let cap = Capabilities {
+                vector_transitions: item.supports_vector_transitions(),
+                text: matches!(&item.content, VideoItemContent::Text(_)),
+                drawing: matches!(&item.content, VideoItemContent::Paint(_)),
+            };
+            Some((side_title, visual_section(&json(t), side, cap)))
         }
         ItemAddress::Audio { .. } => {
             let item = project.audio_item(item)?;
             if side == TransitionSide::Outro
                 && let Some(t) = item.transitions.to_next.as_ref()
             {
-                return Some(TransitionPresentation {
-                    title: "Transition",
-                    side,
-                    kind: TransitionType::AudioClip,
-                    value: json(t.as_ref()),
-                    capabilities: InspectorCapabilities::default(),
-                });
+                return Some(("Transition", audio_clip_section(&json(t.as_ref()))));
             }
             let t = match side {
                 TransitionSide::Intro => item.transitions.intro.as_ref(),
                 TransitionSide::Outro => item.transitions.outro.as_ref(),
             }?;
-            Some(TransitionPresentation {
-                title: side_title,
-                side,
-                kind: TransitionType::Audio,
-                value: json(t),
-                capabilities: InspectorCapabilities::default(),
-            })
+            Some((side_title, audio_section(&json(t))))
         }
         ItemAddress::Comment { .. } | ItemAddress::Caption { .. } => None,
     }
@@ -121,7 +77,7 @@ impl InspectorController {
         self.set_transition_field(target, "/kind", text, "transition-kind", true)
     }
 
-    pub fn set_transition_field(
+    pub(crate) fn set_transition_field(
         &self,
         target: &InspectorTarget,
         path: &str,
@@ -129,110 +85,38 @@ impl InspectorController {
         commit_name: &str,
         commit_immediately: bool,
     ) -> Result<(), String> {
-        self.edit_transition(target, commit_name, commit_immediately, |value| {
-            let current = value
-                .pointer_mut(path)
-                .ok_or_else(|| format!("transition field is no longer available: {path}"))?;
-            let replacement = crate::model::parsed_value(current, text)?;
-            if *current == replacement {
-                return Ok((false, None));
-            }
-            *current = replacement.clone();
-            Ok((true, (path == "/kind").then_some(replacement)))
-        })
-    }
-
-    pub fn set_transition_components(
-        &self,
-        target: &InspectorTarget,
-        path: &str,
-        components: &[(usize, String)],
-        commit_name: &str,
-        commit_immediately: bool,
-    ) -> Result<(), String> {
-        self.edit_transition(target, commit_name, commit_immediately, |value| {
-            let current = value
-                .pointer_mut(path)
-                .and_then(Value::as_object_mut)
-                .ok_or_else(|| "transition color is no longer available".to_string())?;
-            let mut changed = false;
-            for (component, text) in components {
-                let key = *["r", "g", "b", "a"]
-                    .get(*component)
-                    .ok_or_else(|| "transition color component is invalid".to_string())?;
-                let replacement = text
-                    .parse::<serde_json::Number>()
-                    .map(Value::Number)
-                    .map_err(|_| format!("invalid transition color component: {text}"))?;
-                let slot = current
-                    .get_mut(key)
-                    .ok_or_else(|| "transition color component is unavailable".to_string())?;
-                if *slot != replacement {
-                    *slot = replacement;
-                    changed = true;
-                }
-            }
-            Ok((changed, None))
-        })
-    }
-
-    pub fn commit_transition_field(
-        &self,
-        target: &InspectorTarget,
-        commit_name: &str,
-    ) -> Result<(), String> {
-        validate_commit(commit_name)?;
-        if !matches!(target, InspectorTarget::Transition { .. }) {
-            return Err("inspector target is not a transition".to_string());
-        }
-        let project = self.project.borrow();
-        crate::model::target_value(&project, target)
-            .ok_or_else(|| "inspector transition is no longer available".to_string())?;
-        shrimply_project_document::project::commit_edit(&project, commit_name);
-        drop(project);
-        player_state::refresh_project(
-            &self.player_state,
-            ProjectChange {
-                inspector: true,
-                ..Default::default()
-            },
-        );
-        Ok(())
-    }
-
-    fn edit_transition(
-        &self,
-        target: &InspectorTarget,
-        commit_name: &str,
-        commit_immediately: bool,
-        edit: impl FnOnce(&mut Value) -> Result<(bool, Option<Value>), String>,
-    ) -> Result<(), String> {
-        validate_commit(commit_name)?;
         let InspectorTarget::Transition { item, side } = target else {
             return Err("inspector target is not a transition".to_string());
         };
-        let mut project = self.project.borrow_mut();
-        let mut value = crate::model::target_value(&project, target)
-            .ok_or_else(|| "inspector transition is no longer available".to_string())?
-            .1;
-        let (changed, kind) = edit(&mut value)?;
-        if !changed {
-            return Ok(());
+        if commit_name.is_empty() {
+            return Err("transition edit has no commit name".to_string());
         }
-        if let Some(kind) = kind {
-            set_kind(&mut project, item, *side, kind)?;
+        let kind = if commit_immediately {
+            EditKind::Structural
         } else {
-            crate::model::replace_target(&mut project, target, value)?;
+            EditKind::Live
+        };
+        let commit = if commit_immediately {
+            InspectorCommit::Immediate(commit_name)
+        } else {
+            InspectorCommit::Deferred
+        };
+        if path != "/kind" {
+            return self.set_field_with_commit(target, path, text, kind, commit);
         }
-        if commit_immediately {
-            shrimply_project_document::project::commit_edit(&project, commit_name);
-        }
-        drop(project);
-        player_state::refresh_project(
-            &self.player_state,
-            crate::refresh::target_change(target, None, commit_immediately),
-        );
-        Ok(())
+        self.edit_project_if_changed(target, kind, false, None, commit, |project| {
+            let value = crate::model::target_value(project, target)
+                .ok_or_else(|| "inspector transition is no longer available".to_string())?;
+            let current = value
+                .pointer(path)
+                .ok_or_else(|| format!("transition field is no longer available: {path}"))?;
+            let replacement = crate::model::parsed_value(current, text)?;
+            if *current == replacement {
+                return Ok(false);
+            }
+            set_kind(project, item, *side, replacement)?;
+            Ok(true)
+        })
     }
 }
 
@@ -277,14 +161,6 @@ fn set_kind(
         }
     }
     Ok(())
-}
-
-fn validate_commit(name: &str) -> Result<(), String> {
-    if name.is_empty() {
-        Err("transition edit has no commit name".to_string())
-    } else {
-        Ok(())
-    }
 }
 
 struct JsonBuilder<'a> {
@@ -334,27 +210,30 @@ impl<'a> JsonBuilder<'a> {
     }
 
     fn num(&mut self, path: &str, label: &str, spec: NumberSpec) -> &mut Self {
-        self.section.add(
-            InspectorControl::new(ControlKind::Number, path, label)
-                .value(self.f64(path).to_string())
-                .number(spec),
-        );
-        self
+        self.num_opt(path, label, spec, None)
     }
 
-    fn num_commit(
+    fn num_opt(
         &mut self,
         path: &str,
         label: &str,
         spec: NumberSpec,
-        commit: &'static str,
+        commit: Option<&'static str>,
     ) -> &mut Self {
-        self.section.add(
-            InspectorControl::new(ControlKind::Number, path, label)
-                .value(self.f64(path).to_string())
-                .number(spec)
-                .live_commit(commit),
-        );
+        let mut c = InspectorControl::new(ControlKind::Number, path, label)
+            .value(self.f64(path).to_string())
+            .number(spec);
+        if let Some(commit) = commit {
+            c = c.live_commit(commit);
+        }
+        self.section.add(c);
+        self
+    }
+
+    fn nums(&mut self, items: &[(&str, &str, NumberSpec)]) -> &mut Self {
+        for &(path, label, spec) in items {
+            self.num(path, label, spec);
+        }
         self
     }
 
@@ -465,8 +344,10 @@ fn visual_clip_section(t: &Value) -> InspectorSection {
             );
         }
         "wipe" => {
-            b.num("/direction_degrees", "Direction", DIR_SPEC)
-                .num("/softness", "Softness", soft);
+            b.nums(&[
+                ("/direction_degrees", "Direction", DIR_SPEC),
+                ("/softness", "Softness", soft),
+            ]);
         }
         "iris" => {
             let from_in = b.bool("/iris_from_inside").to_string();
@@ -533,11 +414,10 @@ fn visual_clip_section(t: &Value) -> InspectorSection {
 
 fn audio_clip_section(t: &Value) -> InspectorSection {
     let mut b = JsonBuilder::new(t);
-    let curve = b.text("/curve");
     b.choice(
         "/curve",
         "Curve",
-        curve,
+        b.text("/curve"),
         &[("equal_power", "Equal Power"), ("linear", "Linear")],
     );
     b.finish("edit-audio-clip-transition", "edit-audio-clip-transition")
@@ -545,14 +425,15 @@ fn audio_clip_section(t: &Value) -> InspectorSection {
 
 fn audio_section(t: &Value) -> InspectorSection {
     let mut b = JsonBuilder::new(t);
-    let kind = b.text("/kind");
-    b.choice("/kind", "Kind", kind, &[("fade", "Fade")]).curve();
+    b.choice("/kind", "Kind", b.text("/kind"), &[("fade", "Fade")])
+        .curve();
     b.finish("edit-audio-transition", "edit-audio-transition")
 }
 
-fn visual_section(t: &Value, side: TransitionSide, cap: InspectorCapabilities) -> InspectorSection {
+fn visual_section(t: &Value, side: TransitionSide, cap: Capabilities) -> InspectorSection {
     let mut b = JsonBuilder::new(t);
     let kind = b.text("/kind");
+    let intro = side == TransitionSide::Intro;
     let mut kinds: Vec<(&str, &str)> = vec![
         ("fade", "Fade"),
         ("slide", "Slide"),
@@ -578,14 +459,7 @@ fn visual_section(t: &Value, side: TransitionSide, cap: InspectorCapabilities) -
     }
     if cap.vector_transitions {
         kinds.extend([
-            (
-                "write",
-                if side == TransitionSide::Intro {
-                    "Write"
-                } else {
-                    "Unwrite"
-                },
-            ),
+            ("write", if intro { "Write" } else { "Unwrite" }),
             ("create", "Create"),
             ("facet_assembly", "Facet Assembly"),
             ("coalesce", "Coalesce"),
@@ -593,7 +467,7 @@ fn visual_section(t: &Value, side: TransitionSide, cap: InspectorCapabilities) -
             ("soft_refraction", "Soft Refraction"),
             ("morphological_resolve", "Morphological Resolve"),
             ("living_fill", "Living Fill"),
-            if side == TransitionSide::Intro {
+            if intro {
                 ("reverse_diffusion", "Reverse Diffusion")
             } else {
                 ("diffusion", "Diffusion")
@@ -610,7 +484,6 @@ fn visual_section(t: &Value, side: TransitionSide, cap: InspectorCapabilities) -
         );
     }
     if cap.drawing && kind == "drawing" {
-        let fill_mode = b.text("/drawing_fill_mode");
         b.pct(
             "/drawing_stroke_overlap",
             "Stroke overlap",
@@ -626,7 +499,7 @@ fn visual_section(t: &Value, side: TransitionSide, cap: InspectorCapabilities) -
         .choice(
             "/drawing_fill_mode",
             "Fill",
-            fill_mode,
+            b.text("/drawing_fill_mode"),
             &[
                 ("fade_together", "Fade together"),
                 ("fade_sequentially", "Fade one by one"),
@@ -636,35 +509,30 @@ fn visual_section(t: &Value, side: TransitionSide, cap: InspectorCapabilities) -
     }
     if matches!(kind, "slide" | "slide_fade") {
         let def = NumberSpec::default();
-        b.num_commit(
+        b.num_opt(
             "/slide_rotation_degrees",
             "Rotation",
             num(def.minimum, def.maximum, 1.0, 1, "°"),
-            "transition-slide-rotation",
+            Some("transition-slide-rotation"),
         )
-        .num_commit(
+        .num_opt(
             "/slide_distance",
             "Distance",
             num(0.0, def.maximum, 1.0, 1, "px"),
-            "transition-slide-distance",
+            Some("transition-slide-distance"),
         );
     }
+    let f05 = |min, max| num(min, max, 0.05, 2, "");
     match kind {
         "wipe" => {
-            b.num("/effect_angle_degrees", "Direction", DIR_SPEC).num(
-                "/effect_detail",
-                "Softness",
-                range(0.0, 0.5, ""),
-            );
+            b.nums(&[
+                ("/effect_angle_degrees", "Direction", DIR_SPEC),
+                ("/effect_detail", "Softness", range(0.0, 0.5, "")),
+            ]);
         }
         "iris" => {
-            let amt = b.f64("/effect_amount");
-            let (inside, outside) = if side == TransitionSide::Intro {
-                ("1", "0")
-            } else {
-                ("0", "1")
-            };
-            let sel = if (side == TransitionSide::Intro) == (amt >= 0.5) {
+            let (inside, outside) = if intro { ("1", "0") } else { ("0", "1") };
+            let sel = if intro == (b.f64("/effect_amount") >= 0.5) {
                 inside
             } else {
                 outside
@@ -684,25 +552,29 @@ fn visual_section(t: &Value, side: TransitionSide, cap: InspectorCapabilities) -
             } else {
                 "0"
             };
-            b.num("/effect_angle_degrees", "Starting angle", DIR_SPEC)
-                .num("/effect_detail", "Softness", range(0.0, 0.25, ""))
-                .choice(
-                    "/effect_amount",
-                    "Direction",
-                    sel,
-                    &[("1", "Clockwise"), ("0", "Counterclockwise")],
-                );
+            b.nums(&[
+                ("/effect_angle_degrees", "Starting angle", DIR_SPEC),
+                ("/effect_detail", "Softness", range(0.0, 0.25, "")),
+            ])
+            .choice(
+                "/effect_amount",
+                "Direction",
+                sel,
+                &[("1", "Clockwise"), ("0", "Counterclockwise")],
+            );
         }
         "zoom" => {
             b.num("/effect_amount", "Starting scale", range(0.0, 2.0, "x"));
         }
         "spin" => {
-            b.num("/effect_amount", "Starting scale", range(0.0, 2.0, "x"))
-                .num(
+            b.nums(&[
+                ("/effect_amount", "Starting scale", range(0.0, 2.0, "x")),
+                (
                     "/effect_angle_degrees",
                     "Rotation",
                     num(-1440.0, 1440.0, 1.0, 1, "°"),
-                );
+                ),
+            ]);
         }
         "blur" | "pixelate" => {
             let (lbl, max) = if kind == "blur" {
@@ -717,32 +589,40 @@ fn visual_section(t: &Value, side: TransitionSide, cap: InspectorCapabilities) -
             b.num("/effect_detail", "Grain size", int_range(1.0, 64.0, "px"));
         }
         "triangular_fold" => {
-            b.num("/effect_detail", "Fold size", int_range(32.0, 512.0, "px"))
-                .num("/effect_amount", "Fold depth", UNIT)
-                .num("/effect_angle_degrees", "Direction", DIR_SPEC);
+            b.nums(&[
+                ("/effect_detail", "Fold size", int_range(32.0, 512.0, "px")),
+                ("/effect_amount", "Fold depth", UNIT),
+                ("/effect_angle_degrees", "Direction", DIR_SPEC),
+            ]);
         }
         "origami" => {
-            b.num("/effect_detail", "Complexity", int_range(2.0, 6.0, ""))
-                .num("/effect_amount", "Fold depth", UNIT)
-                .num("/effect_angle_degrees", "Direction", DIR_SPEC);
+            b.nums(&[
+                ("/effect_detail", "Complexity", int_range(2.0, 6.0, "")),
+                ("/effect_amount", "Fold depth", UNIT),
+                ("/effect_angle_degrees", "Direction", DIR_SPEC),
+            ]);
         }
         "streak_wipe" => {
-            b.num("/effect_angle_degrees", "Direction", DIR_SPEC)
-                .num("/effect_detail", "Line width", int_range(1.0, 256.0, "px"))
-                .num("/effect_amount", "Variation", UNIT)
-                .num(
+            b.nums(&[
+                ("/effect_angle_degrees", "Direction", DIR_SPEC),
+                ("/effect_detail", "Line width", int_range(1.0, 256.0, "px")),
+                ("/effect_amount", "Variation", UNIT),
+                (
                     "/effect_softness",
                     "Edge softness",
                     num(0.0, 128.0, 1.0, 1, "px"),
-                );
+                ),
+            ]);
         }
         "circles" => {
-            b.num(
-                "/effect_detail",
-                "Circle size",
-                int_range(4.0, 1024.0, "px"),
-            )
-            .num("/effect_amount", "Row offset", UNIT)
+            b.nums(&[
+                (
+                    "/effect_detail",
+                    "Circle size",
+                    int_range(4.0, 1024.0, "px"),
+                ),
+                ("/effect_amount", "Row offset", UNIT),
+            ])
             .center("/iris_center")
             .num("/effect_angle_degrees", "Direction", DIR_SPEC)
             .pct(
@@ -754,41 +634,49 @@ fn visual_section(t: &Value, side: TransitionSide, cap: InspectorCapabilities) -
             .pct("/circle_growth_feather", "Growth feather", PCT_SPEC, None);
         }
         "coalesce" => {
-            b.num("/effect_amount", "Softness", num(0.25, 2.5, 0.05, 2, ""))
-                .num("/effect_detail", "Pools", int_range(2.0, 5.0, ""));
+            b.nums(&[
+                ("/effect_amount", "Softness", f05(0.25, 2.5)),
+                ("/effect_detail", "Pools", int_range(2.0, 5.0, "")),
+            ]);
         }
         "contour_current" => {
-            b.num("/effect_amount", "Line width", num(0.25, 4.0, 0.05, 2, ""))
-                .num("/effect_detail", "Trail length", range(0.04, 0.7, ""));
+            b.nums(&[
+                ("/effect_amount", "Line width", f05(0.25, 4.0)),
+                ("/effect_detail", "Trail length", range(0.04, 0.7, "")),
+            ]);
         }
         "soft_refraction" => {
-            b.num("/effect_amount", "Strength", num(0.0, 3.0, 0.05, 2, ""))
-                .num(
-                    "/effect_detail",
-                    "Texture scale",
-                    num(0.25, 3.0, 0.05, 2, ""),
-                );
+            b.nums(&[
+                ("/effect_amount", "Strength", f05(0.0, 3.0)),
+                ("/effect_detail", "Texture scale", f05(0.25, 3.0)),
+            ]);
         }
         "morphological_resolve" => {
-            b.num("/effect_amount", "Amount", num(0.0, 3.0, 0.05, 2, ""))
-                .num("/effect_detail", "Softness", num(0.0, 2.0, 0.05, 2, ""));
+            b.nums(&[
+                ("/effect_amount", "Amount", f05(0.0, 3.0)),
+                ("/effect_detail", "Softness", f05(0.0, 2.0)),
+            ]);
         }
         "living_fill" => {
-            b.num("/effect_amount", "Band width", range(0.03, 0.6, ""))
-                .num("/effect_detail", "Softness", range(0.05, 1.0, ""))
-                .num("/effect_angle_degrees", "Direction", DIR_SPEC);
+            b.nums(&[
+                ("/effect_amount", "Band width", range(0.03, 0.6, "")),
+                ("/effect_detail", "Softness", range(0.05, 1.0, "")),
+                ("/effect_angle_degrees", "Direction", DIR_SPEC),
+            ]);
         }
         "diffusion" | "reverse_diffusion" => {
-            b.num("/effect_amount", "Amount", num(0.0, 3.0, 0.05, 2, ""))
-                .num("/effect_detail", "Detail", num(0.25, 3.0, 0.05, 2, ""))
-                .toggle("/effect_fade", "Fade opacity")
-                .toggle("/effect_evolve_seed", "Evolve seed");
+            b.nums(&[
+                ("/effect_amount", "Amount", f05(0.0, 3.0)),
+                ("/effect_detail", "Detail", f05(0.25, 3.0)),
+            ])
+            .toggle("/effect_fade", "Fade opacity")
+            .toggle("/effect_evolve_seed", "Evolve seed");
             if b.bool("/effect_evolve_seed") {
-                b.num_commit(
+                b.num_opt(
                     "/effect_seed_frequency",
                     "Seed frequency",
                     int_range(1.0, 60.0, "Hz"),
-                    "transition-seed-frequency",
+                    Some("transition-seed-frequency"),
                 );
             }
         }

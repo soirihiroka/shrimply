@@ -150,10 +150,9 @@ impl ScrollViewBar {
             return;
         }
         let bar = self.scrollbar;
-        let mut style = theme.scrollbar_style(bar.state.expansion, bar.state.active);
-        style.thumb = style.thumb.alpha_multiply(self.opacity);
-        style.outline = style.outline.alpha_multiply(self.opacity);
-        style.track = style.track.alpha_multiply(self.opacity);
+        let style = theme
+            .scrollbar_style(bar.state.expansion, bar.state.active)
+            .alpha_multiply(self.opacity);
         nori::scrollbar::draw_with_style(bar, style, |shape| {
             canvas.rounded_rect(shape);
         });

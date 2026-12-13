@@ -18,14 +18,14 @@ impl Track {
         self,
         output: &mut ffmpeg::format::context::Output,
     ) -> Result<StagedTrack, String> {
-        let mut stream = output.add_stream(None).map_err(|error| error.to_string())?;
+        let mut stream = output.add_stream(None).map_err(|e| e.to_string())?;
         let time_base = ffmpeg::Rational(1, SUBTITLE_TICKS as i32);
         stream.set_parameters(self.parameters);
         stream.set_time_base(time_base);
-        if let Some(language) = &self.language {
-            let mut metadata = ffmpeg::Dictionary::new();
-            metadata.set("language", language);
-            stream.set_metadata(metadata);
+        if let Some(lang) = &self.language {
+            let mut md = ffmpeg::Dictionary::new();
+            md.set("language", lang);
+            stream.set_metadata(md);
         }
         Ok(StagedTrack {
             index: stream.index(),
@@ -42,12 +42,10 @@ pub(super) fn stage(
     cancelled: &AtomicBool,
     context: &TaskContext<'_, Work>,
 ) -> Result<Vec<Track>, String> {
-    use ffmpeg::codec::Id;
-
     let codec = container
         .subtitle_codec()
         .ok_or("This container cannot include subtitle tracks")?;
-    let enabled = project.caption_tracks.iter().filter(|track| track.enabled);
+    let enabled = project.caption_tracks.iter().filter(|t| t.enabled);
     let total = enabled.clone().count() as u64;
     let mut tracks = Vec::new();
     for (index, track) in enabled.enumerate() {
@@ -57,7 +55,7 @@ pub(super) fn stage(
             total,
         })?;
         let mut writer = None;
-        let mut previous_end = 0;
+        let mut prev_end = 0;
         for item in &track.items {
             check_cancelled(cancelled)?;
             let text = markup::plain_text(&item.text);
@@ -65,17 +63,17 @@ pub(super) fn stage(
                 continue;
             }
             let start = time_ticks(item.start, SUBTITLE_TICKS)
-                .and_then(|ticks| i64::try_from(ticks).ok())
+                .and_then(|t| i64::try_from(t).ok())
                 .ok_or("Subtitle start out of range")?
-                .max(previous_end);
+                .max(prev_end);
             let end = time_ticks(item.end, SUBTITLE_TICKS)
-                .and_then(|ticks| i64::try_from(ticks).ok())
+                .and_then(|t| i64::try_from(t).ok())
                 .ok_or("Subtitle end out of range")?
                 .max(start.checked_add(1).ok_or("Subtitle end out of range")?);
-            let mut packet = if codec == Id::MOV_TEXT {
-                let length = u16::try_from(text.len())
+            let mut packet = if codec == ffmpeg::codec::Id::MOV_TEXT {
+                let len = u16::try_from(text.len())
                     .map_err(|_| "MP4 subtitle text exceeds the sample limit")?;
-                let mut sample = length.to_be_bytes().to_vec();
+                let mut sample = len.to_be_bytes().to_vec();
                 sample.extend_from_slice(text.as_bytes());
                 ffmpeg::Packet::copy(&sample)
             } else {
@@ -87,14 +85,12 @@ pub(super) fn stage(
             packet.set_dts(Some(start));
             packet.set_duration(end - start);
             packet.set_flags(ffmpeg::packet::Flags::KEY);
-            if writer.is_none() {
-                writer = Some(packets::PacketWriter::new(directory)?);
-            }
-            writer
-                .as_mut()
-                .expect("subtitle packet writer")
-                .write(&packet)?;
-            previous_end = end;
+            let w = match &mut writer {
+                Some(w) => w,
+                None => writer.insert(packets::PacketWriter::new(directory)?),
+            };
+            w.write(&packet)?;
+            prev_end = end;
         }
         let Some(writer) = writer else { continue };
         tracks.push(Track {
@@ -111,29 +107,28 @@ pub(super) fn stage(
 
 fn parameters(codec: ffmpeg::codec::Id) -> Result<ffmpeg::codec::Parameters, String> {
     if codec != ffmpeg::codec::Id::MOV_TEXT {
-        let mut parameters = ffmpeg::codec::Parameters::new();
-        parameters.set_medium(ffmpeg::media::Type::Subtitle);
-        parameters.set_id(codec);
-        return Ok(parameters);
+        let mut p = ffmpeg::codec::Parameters::new();
+        p.set_medium(ffmpeg::media::Type::Subtitle);
+        p.set_id(codec);
+        return Ok(p);
     }
-    // Have FFmpeg construct the tx3g sample description for plain timed text.
     let codec = ffmpeg::encoder::find(codec).ok_or("MP4 timed text encoder is unavailable")?;
     let mut encoder = ffmpeg::codec::Context::new_with_codec(codec)
         .encoder()
         .subtitle()
-        .map_err(|error| error.to_string())?;
+        .map_err(|e| e.to_string())?;
     encoder.set_time_base(ffmpeg::Rational(1, SUBTITLE_TICKS as i32));
     let header = c"[Script Info]\nScriptType: v4.00+\n[V4+ Styles]\nFormat: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding\nStyle: Default,Sans-serif,18,&H00FFFFFF,&H00FFFFFF,&H00000000,&H00000000,0,0,0,0,100,100,0,0,1,0,0,2,10,10,10,1\n";
     unsafe {
-        let context = &mut *encoder.as_mut_ptr();
-        context.subtitle_header = ffmpeg::sys::av_strdup(header.as_ptr()).cast();
-        if context.subtitle_header.is_null() {
+        let ctx = &mut *encoder.as_mut_ptr();
+        ctx.subtitle_header = ffmpeg::sys::av_strdup(header.as_ptr()).cast();
+        if ctx.subtitle_header.is_null() {
             return Err("Could not allocate the MP4 subtitle header".into());
         }
-        context.subtitle_header_size = header.to_bytes().len() as i32;
+        ctx.subtitle_header_size = header.to_bytes().len() as i32;
     }
     encoder
         .open_as(codec)
         .map(ffmpeg::codec::Parameters::from)
-        .map_err(|error| error.to_string())
+        .map_err(|e| e.to_string())
 }

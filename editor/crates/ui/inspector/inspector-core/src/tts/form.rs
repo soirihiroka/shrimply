@@ -1,14 +1,15 @@
-//! Lower a speech editor into ordinary inspector properties for hosts that
-//! render sections directly. Only the active model is shared by the controls.
-use super::{EditorPresentation, TtsChoice, TtsEditorControl as Field, TtsInputEdit as Edit};
+//! Lower a speech editor directly into ordinary inspector controls.
+use std::{path::PathBuf, sync::Arc};
+
+use panko_core::fraction_as_f64;
+use shrimply_editor_state::preferences;
+use shrimply_tts::{InputDefinition, TtsModel, TtsValue, is_visible};
+
+use super::{ConfigurationKind, EditorPresentation, TtsInputEdit as Edit};
 use crate::{
     ActionButtonStyle, ControlKind as Kind, InspectorControl as Control, InspectorController,
     InspectorTarget, NumberSpec,
 };
-use panko_core::fraction_as_f64;
-use shrimply_editor_state::preferences;
-use shrimply_tts::TtsModel;
-use std::{path::PathBuf, sync::Arc};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Binding {
@@ -38,21 +39,8 @@ pub enum Part {
     Remove(usize),
 }
 
-impl Field {
-    pub fn key(&self) -> &str {
-        match self {
-            Self::Text { key, .. }
-            | Self::Select { key, .. }
-            | Self::Toggle { key, .. }
-            | Self::Number { key, .. }
-            | Self::Audio { key, .. }
-            | Self::Table { key, .. } => key,
-        }
-    }
-}
-
-fn selector(path: &str, label: &str, value: &str, choices: Vec<TtsChoice>) -> Control {
-    let (values, labels) = choices.into_iter().map(|c| (c.value, c.label)).unzip();
+fn selector(path: &str, label: &str, value: &str, choices: Vec<(String, String)>) -> Control {
+    let (values, labels) = choices.into_iter().unzip();
     Control::new(Kind::Selector, path, label)
         .value(value)
         .choices(values, labels)
@@ -98,13 +86,25 @@ impl Control {
 
 impl EditorPresentation {
     pub fn into_controls(self) -> Vec<Control> {
-        let actions = self.actions();
-        let status = Control::speech_status(actions.status, actions.busy);
-        let model_sensitive = actions.model_sensitive;
-        let sensitive = actions.inputs_sensitive;
-        let generate = Control::new(Kind::Action, "/source/generate", actions.generate_label)
-            .sensitive(actions.generate_sensitive)
+        let status_text = if !self.status.is_empty() {
+            self.status.as_str()
+        } else if !self.catalog_status.is_empty() {
+            self.catalog_status.as_str()
+        } else {
+            super::READY_STATUS
+        };
+        let status = Control::speech_status(status_text, self.loading || self.running);
+        let generate_label = if self.running {
+            super::CANCEL_LABEL
+        } else if self.generated {
+            super::REGENERATE_LABEL
+        } else {
+            super::GENERATE_LABEL
+        };
+        let generate = Control::new(Kind::Action, "/source/generate", generate_label)
+            .sensitive(self.model.is_some() && !self.cancelling)
             .action_style(ActionButtonStyle::Primary);
+        let sensitive = !self.running;
         let server = self.server_url;
         let mut controls = vec![
             selector(
@@ -113,7 +113,7 @@ impl EditorPresentation {
                 self.model.as_ref().map_or("", |m| &m.id),
                 self.models,
             )
-            .sensitive(model_sensitive)
+            .sensitive(!self.running && !self.models.is_empty())
             .bound(Binding::Model(server.clone())),
         ];
         if self.can_retry {
@@ -124,8 +124,11 @@ impl EditorPresentation {
         }
         let model = self.model.map(Arc::new);
         if let Some(model) = &model {
-            for field in self.controls {
-                let key = field.key().to_owned();
+            for def in model.inputs.iter().filter(|d| {
+                (self.kind == ConfigurationKind::Regular || shrimply_tts::is_caption_input(d))
+                    && is_visible(d, &self.settings.inputs)
+            }) {
+                let key = def.key().to_owned();
                 let path = format!(
                     "/source/inputs/{}",
                     key.replace('~', "~0").replace('/', "~1")
@@ -135,88 +138,117 @@ impl EditorPresentation {
                         model: model.clone(),
                         key: key.clone(),
                         part,
-                    }))
+                    }));
                 };
-                match field {
-                    Field::Text {
+                let stored = self.settings.inputs.get(&key);
+                match def {
+                    InputDefinition::Text {
                         label,
-                        value,
+                        default,
                         multiline,
                         max_length,
                         ..
                     } => {
-                        let kind = if multiline {
-                            Kind::MultilineText
-                        } else {
-                            Kind::Text
+                        let val = match stored {
+                            Some(TtsValue::Text { value }) => value.as_str(),
+                            _ => default.as_str(),
                         };
                         push(
-                            Control::new(kind, path, label).value(value),
-                            Part::Text(max_length),
+                            Control::new(
+                                if *multiline {
+                                    Kind::MultilineText
+                                } else {
+                                    Kind::Text
+                                },
+                                path,
+                                label,
+                            )
+                            .value(val),
+                            Part::Text(*max_length),
                         );
                     }
-                    Field::Select {
+                    InputDefinition::Select {
                         label,
-                        value,
-                        choices,
+                        options,
+                        default,
                         ..
-                    } => push(selector(&path, &label, &value, choices), Part::Value),
-                    Field::Toggle { label, value, .. } => push(
-                        Control::new(Kind::Boolean, path, label).value(value.to_string()),
-                        Part::Value,
-                    ),
-                    Field::Number {
+                    } => {
+                        let val = match stored {
+                            Some(TtsValue::Select { value }) => value.as_str(),
+                            _ => default.as_str(),
+                        };
+                        let choices = options
+                            .iter()
+                            .map(|o| (o.value.clone(), o.label.clone()))
+                            .collect();
+                        push(selector(&path, label, val, choices), Part::Value);
+                    }
+                    InputDefinition::Toggle { label, default, .. } => {
+                        let val = match stored {
+                            Some(TtsValue::Toggle { value }) => *value,
+                            _ => *default,
+                        };
+                        push(
+                            Control::new(Kind::Boolean, path, label).value(val.to_string()),
+                            Part::Value,
+                        );
+                    }
+                    InputDefinition::Number {
                         label,
-                        value,
+                        default,
                         minimum,
                         maximum,
                         step,
-                        digits,
                         ..
                     } => {
+                        let val = match stored {
+                            Some(TtsValue::Number { value }) => *value,
+                            _ => *default,
+                        };
                         let number = NumberSpec {
-                            minimum: fraction_as_f64(minimum),
-                            maximum: fraction_as_f64(maximum),
-                            drag_step: fraction_as_f64(step),
-                            digits: digits as i32,
+                            minimum: fraction_as_f64(*minimum),
+                            maximum: fraction_as_f64(*maximum),
+                            drag_step: fraction_as_f64(*step),
+                            digits: super::decimal_places(*step) as i32,
                             unit: "",
                         };
                         push(
                             Control::new(Kind::Number, path, label)
-                                .value(fraction_as_f64(value).to_string())
+                                .value(fraction_as_f64(val).to_string())
                                 .number(number),
                             Part::Value,
                         );
                     }
-                    Field::Audio {
-                        label, path: file, ..
-                    } => {
+                    InputDefinition::Audio { label, .. } => {
+                        let file = match stored {
+                            Some(TtsValue::Audio { value }) => Some(value.path().to_path_buf()),
+                            _ => None,
+                        };
                         push(Control::new(Kind::Action, &path, label), Part::Audio(file));
                     }
-                    Field::Table {
-                        label,
-                        columns,
-                        rows,
-                        ..
-                    } => {
+                    InputDefinition::Table { label, columns, .. } => {
                         push(
                             Control::new(Kind::ReadOnly, &path, label).read_only(),
                             Part::Value,
                         );
-                        for (row, values) in rows.into_iter().enumerate() {
-                            for (column, def) in columns.iter().enumerate() {
-                                let value = values.get(&def.key).cloned().unwrap_or_default();
+                        let rows = match stored {
+                            Some(TtsValue::Table { rows }) => rows.as_slice(),
+                            _ => &[],
+                        };
+                        for (row, values) in rows.iter().enumerate() {
+                            for (column, col) in columns.iter().enumerate() {
+                                let value = values.get(&col.key).map_or("", String::as_str);
                                 push(
                                     Control::new(
                                         Kind::Text,
                                         format!("{path}/{row}/{column}"),
-                                        &def.label,
+                                        &col.label,
                                     )
                                     .value(value),
                                     Part::Cell {
                                         row,
                                         column,
-                                        limit: def.max_length,
+                                        limit: col.max_length,
                                     },
                                 );
                             }
@@ -239,7 +271,7 @@ impl EditorPresentation {
         }
         controls.push(status);
         if let Some(model) = model {
-            controls.push(generate.bound(if self.generation.running {
+            controls.push(generate.bound(if self.running {
                 Binding::Cancel
             } else {
                 Binding::Generate(server, model)
@@ -270,7 +302,7 @@ impl InspectorController {
             (Binding::Retry(server), Change::Activate) => self.retry_tts_models(server),
             (Binding::Cancel, Change::Activate) => self.cancel_tts_generation(target)?,
             (Binding::Generate(server, model), Change::Activate) => {
-                if self.tts_generation(target).running {
+                if self.tts_running(target) {
                     return Err("Speech generation is already running".into());
                 }
                 self.finish_live_edit();
@@ -283,8 +315,6 @@ impl InspectorController {
             }
             (Binding::Input { model, key, part }, change) => {
                 let edit = control.speech_input_edit(part, change)?;
-                // Text retains its local draft. A provisional number drag needs
-                // a player revision for the undo transaction to observe it.
                 if self.edit_tts_input(target, model, key, edit)? && control.kind != Kind::Number {
                     return Ok(());
                 }

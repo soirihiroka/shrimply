@@ -4,7 +4,6 @@ use crate::{
 };
 use ebi_core::{Element, Reveal, Value, math::to_f64};
 use std::sync::Arc;
-use web_time::Instant;
 
 impl Renderer {
     fn layer_key(scene: &Scene, key: &StateKey, root: usize) -> Result<Option<StateKey>, String> {
@@ -102,17 +101,9 @@ impl Renderer {
             self.layer_recording_hits += 1;
             return Ok(recording);
         }
-        let started = Instant::now();
-        let mut drawing = draw::Drawing::new(self, options.max_work);
-        drawing.element(context, element, Reveal::default())?;
-        let recording = Arc::new(Recording::new(
-            options.width,
-            options.height,
-            started,
-            options.max_work - drawing.work,
-            drawing.commands,
-            false,
-        ));
+        let recording = Arc::new(self.record_with(options, false, |drawing| {
+            drawing.element(context, element, Reveal::default())
+        })?);
         self.recordings
             .insert(key, recording.clone(), recording.bytes());
         self.layers_recorded += 1;

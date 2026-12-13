@@ -3,7 +3,7 @@ use super::{MAX_CACHE_BYTES, length_f64, prepare_with_cursors, retained_bytes, t
 use crate::font::portable::FontKey;
 use ebi_core::{
     Element, Fraction, Geometry, Value,
-    cache::SharedCache,
+    cache::{SharedCache, weak_matches},
     code::{
         Document,
         view::{Options, PatchAnimation, Snapshot, Token},
@@ -61,9 +61,7 @@ pub(super) fn flow(
     };
     let bytes = value.retained_bytes(key.len() + std::mem::size_of::<Artifact>())?;
     let flow = Arc::new(value);
-    CONTENT
-        .lock()
-        .insert(key, Arc::new(Artifact::Flow(flow.clone())), bytes);
+    CONTENT.insert(key, Arc::new(Artifact::Flow(flow.clone())), bytes);
     Ok(Some(flow))
 }
 
@@ -105,10 +103,7 @@ fn endpoint(
     };
     let identity = (layout_id, Arc::as_ptr(snapshot) as usize, epoch, recipe);
     if let Some(hint) = IDENTITIES.get(&identity)
-        && hint
-            .snapshot
-            .upgrade()
-            .is_some_and(|root| Arc::ptr_eq(&root, snapshot))
+        && weak_matches(&hint.snapshot, snapshot)
         && let Some(artifact) = CONTENT.get(&hint.key)
         && let Artifact::Endpoint(endpoint) = artifact.as_ref()
     {
@@ -125,16 +120,18 @@ fn endpoint(
         &snapshot.folded,
         &snapshot.selection,
     ))?;
-    let hint = Arc::new(Hint {
-        snapshot: Arc::downgrade(snapshot),
-        key: key.clone(),
-    });
     let hint_bytes =
         std::mem::size_of::<Hint>() + std::mem::size_of::<Identity>() + 2 * id.len() + key.len();
+    let make_hint = || {
+        Arc::new(Hint {
+            snapshot: Arc::downgrade(snapshot),
+            key: key.clone(),
+        })
+    };
     if let Some(artifact) = CONTENT.get(&key)
         && let Artifact::Endpoint(endpoint) = artifact.as_ref()
     {
-        IDENTITIES.lock().insert(identity, hint, hint_bytes);
+        IDENTITIES.lock().insert(identity, make_hint(), hint_bytes);
         return Ok(endpoint.clone());
     }
     let document = Arc::new(crate::code::parse(snapshot.document.as_ref().clone())?);
@@ -147,17 +144,6 @@ fn endpoint(
         recipe,
         cursors,
     )?;
-    let tokens = prepared.tokens;
-    let extra_values = prepared
-        .cursors
-        .iter()
-        .cloned()
-        .map(|cursor| Value::Element(Arc::new(cursor)))
-        .chain([
-            Value::Code(document.clone()),
-            Value::Code(snapshot.document.clone()),
-            Value::Font(options.font.clone()),
-        ]);
     let extra_bytes = std::mem::size_of::<Endpoint>()
         + std::mem::size_of::<Artifact>()
         + prepared.rows.capacity() * std::mem::size_of::<super::SourceRow>()
@@ -169,10 +155,15 @@ fn endpoint(
             .iter()
             .map(|(name, style)| name.len() + std::mem::size_of_val(style))
             .sum::<usize>();
+    let extra_values = [
+        Value::Code(document.clone()),
+        Value::Code(snapshot.document.clone()),
+        Value::Font(options.font.clone()),
+    ];
     let bytes = retained_bytes(
-        tokens.iter(),
-        extra_values,
-        prepared.rows.len(),
+        prepared.tokens.iter(),
+        prepared.cursors.iter(),
+        &extra_values,
         extra_bytes,
         "code layout",
     )?;
@@ -180,14 +171,13 @@ fn endpoint(
         _source: snapshot.document.clone(),
         document,
         options: options.clone(),
-        tokens,
+        tokens: prepared.tokens,
         cursors: prepared.cursors,
         size: prepared.size,
         rows: prepared.rows,
     });
-    CONTENT
-        .lock()
-        .insert(key, Arc::new(Artifact::Endpoint(endpoint.clone())), bytes);
+    let hint = make_hint();
+    CONTENT.insert(key, Arc::new(Artifact::Endpoint(endpoint.clone())), bytes);
     IDENTITIES.lock().insert(identity, hint, hint_bytes);
     Ok(endpoint)
 }

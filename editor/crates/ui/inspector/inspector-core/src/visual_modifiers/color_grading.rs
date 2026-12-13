@@ -1,4 +1,3 @@
-use serde::de::DeserializeOwned;
 use shrimply_project_document::project::VideoItem;
 use shrimply_visual_modifiers::{
     ModifierEffect, RasterModifierEffect,
@@ -234,22 +233,14 @@ pub(super) fn set_field(
     text: &str,
 ) -> Option<Result<bool, String>> {
     let (index, field) = path.strip_prefix("/modifiers/")?.split_once('/')?;
-    if !matches!(
-        field,
-        "effect/effect/config/input_transfer"
-            | "effect/effect/config/output_transfer"
-            | "effect/effect/config/input_gamut"
-            | "effect/effect/config/output_gamut"
-            | "effect/effect/config/lut_path"
-            | "effect/effect/config/use_embedded_braw_lut"
-            | "effect/effect/config/lut_before_grade"
-    ) {
+    let rest = field.strip_prefix("effect/effect/config/")?;
+    if !matches!(rest, "lut_path" | "use_embedded_braw_lut") {
         return None;
     }
     let Some(modifier) = index
         .parse::<usize>()
         .ok()
-        .and_then(|index| item.modifiers.get_mut(index))
+        .and_then(|i| item.modifiers.get_mut(i))
     else {
         return Some(Err(
             "color grading modifier is no longer available".to_string()
@@ -261,17 +252,17 @@ pub(super) fn set_field(
     let RasterModifierEffect::ColorGrading(value) = &mut **effect else {
         return None;
     };
-    Some(match field {
-        "effect/effect/config/input_transfer" => set(&mut value.input_transfer, enum_value(text)),
-        "effect/effect/config/output_transfer" => set(&mut value.output_transfer, enum_value(text)),
-        "effect/effect/config/input_gamut" => set(&mut value.input_gamut, enum_value(text)),
-        "effect/effect/config/output_gamut" => set(&mut value.output_gamut, enum_value(text)),
-        "effect/effect/config/lut_path" => set(&mut value.lut_path, Ok(text.trim().to_string())),
-        "effect/effect/config/lut_before_grade" => set(
-            &mut value.lut_before_grade,
-            text.parse().map_err(|_| "Invalid LUT position".into()),
-        ),
-        "effect/effect/config/use_embedded_braw_lut" => {
+    Some(match rest {
+        "lut_path" => {
+            let next = text.trim();
+            if value.lut_path == next {
+                Ok(false)
+            } else {
+                value.lut_path = next.to_string();
+                Ok(true)
+            }
+        }
+        "use_embedded_braw_lut" => {
             let next = match text {
                 #[cfg(not(target_arch = "wasm32"))]
                 "true" => item.file.snapshot().and_then(|source| {
@@ -279,23 +270,14 @@ pub(super) fn set_field(
                 }),
                 "false" => Ok(false),
                 _ => Err("Invalid LUT source".into()),
-            };
-            set(&mut value.use_embedded_braw_lut, next)
+            }?;
+            if value.use_embedded_braw_lut == next {
+                Ok(false)
+            } else {
+                value.use_embedded_braw_lut = next;
+                Ok(true)
+            }
         }
         _ => unreachable!(),
     })
-}
-
-fn set<T: PartialEq>(field: &mut T, next: Result<T, String>) -> Result<bool, String> {
-    let next = next?;
-    if *field == next {
-        return Ok(false);
-    }
-    *field = next;
-    Ok(true)
-}
-
-fn enum_value<T: DeserializeOwned>(text: &str) -> Result<T, String> {
-    serde_json::from_value(serde_json::Value::String(text.to_string()))
-        .map_err(|error| format!("invalid color grading space: {error}"))
 }

@@ -18,10 +18,6 @@ enum Key {
     Number(Fraction),
     String(Arc<str>),
 }
-struct CallbackVisit {
-    index: usize,
-    ordinal: usize,
-}
 impl Key {
     fn new(value: &Value) -> Result<Self, String> {
         if let Value::String(value) = value {
@@ -56,9 +52,8 @@ impl Runtime<'_, '_> {
         };
         let bound = |name| {
             args.get(name)
-                .map(|value| {
-                    value
-                        .number()
+                .map(|v| {
+                    v.number()
                         .ok()
                         .and_then(math::slice::integer)
                         .ok_or_else(|| {
@@ -69,7 +64,7 @@ impl Runtime<'_, '_> {
         };
         let slice =
             math::slice::Slice::new(length, [bound("start")?, bound("end")?, bound("step")?])
-                .map_err(|reason| self.error("S305", reason, span))?;
+                .map_err(self.err("S305", span))?;
         let selected = if let Some(range) = slice.contiguous() {
             self.charge_work(values.len().max(1).ilog2() as u64 + 1, span)?;
             shared_window(values, range.start * width..range.end * width)
@@ -110,17 +105,15 @@ impl Runtime<'_, '_> {
         key: &str,
         values: &[Value],
         span: Span,
-        visit: CallbackVisit,
+        index: usize,
+        ordinal: usize,
     ) -> Result<Value, Diagnostic> {
-        if visit.ordinal >= self.limits.max_iterations {
-            return Err(self.error("S303",format!("List callback exceeded the {}-visit iteration limit at item index {}; reduce the input or increase the host limit",self.limits.max_iterations,visit.index),span));
+        if ordinal >= self.limits.max_iterations {
+            return Err(self.error("S303",format!("List callback exceeded the {}-visit iteration limit at item index {index}; reduce the input or increase the host limit",self.limits.max_iterations),span));
         }
-        self.invoke_sample(key, values, span, "list", visit.index)
+        self.invoke_sample(key, values, span, "list", index)
             .map_err(|mut error| {
-                error.message = format!(
-                    "List callback at item index {}: {}",
-                    visit.index, error.message
-                );
+                error.message = format!("List callback at item index {index}: {}", error.message);
                 error
             })
     }
@@ -157,21 +150,18 @@ impl Runtime<'_, '_> {
                 }
             })
             .transpose()?;
-        let index = |name, default| -> Result<usize, Diagnostic> {
-            args.get(name)
-                .map(|value| value.number().and_then(Number::usize))
-                .transpose()
-                .map(|value| value.unwrap_or(default))
-                .map_err(|reason| {
-                    self.error(
-                        "S305",
-                        format!(
-                            "{}: {name} must be a nonnegative integer; {reason}",
-                            builtin.name
-                        ),
-                        span,
-                    )
-                })
+        let a = ebi_core::args::Args::new(args);
+        let index = |name, default| {
+            a.usize_or(name, default).map_err(|reason| {
+                self.error(
+                    "S305",
+                    format!(
+                        "{}: {name} must be a nonnegative integer; {reason}",
+                        builtin.name
+                    ),
+                    span,
+                )
+            })
         };
         use Operation::*;
         if matches!(definition.operation, Take | Drop) {
@@ -222,19 +212,12 @@ impl Runtime<'_, '_> {
         let mut bytes = self.limits.data.max_bytes;
         let mut values = self.limits.data.max_values;
         let mut shared = ebi_core::value_budget::Budget::default();
-        let max_values = self.limits.data.max_values;
-        let max_depth = self.limits.data.max_depth;
-        let module = self.module.clone();
-        let mut append = |value: Value| -> Result<(), Diagnostic> {
+        let (max_values, max_depth) = (self.limits.data.max_values, self.limits.data.max_depth);
+        let mut append = |value: Value| -> Result<(), String> {
             if output.len() >= max_values {
-                return Err(Diagnostic::new(
-                    "S303",
-                    format!(
-                        "{} output exceeds the list item limit {max_values}",
-                        builtin.name
-                    ),
-                    &module,
-                    span,
+                return Err(format!(
+                    "{} output exceeds the list item limit {max_values}",
+                    builtin.name
                 ));
             }
             ebi_core::value_budget::charge_with_budget(
@@ -243,8 +226,7 @@ impl Runtime<'_, '_> {
                 &mut values,
                 max_depth,
                 &mut shared,
-            )
-            .map_err(|reason| Diagnostic::new("S303", reason, &module, span))?;
+            )?;
             output.push_back(value);
             Ok(())
         };
@@ -254,47 +236,36 @@ impl Runtime<'_, '_> {
             }
             for item in items.iter().rev() {
                 self.charge_work(1, span)?;
-                append(item.clone())?;
+                append(item.clone()).map_err(self.err("S303", span))?;
             }
             return Ok(Value::List(List::from_values(
                 list_type.expect("reversed list schema"),
                 output,
             )));
         }
-        // The output collector owns a bounded budget, not a borrow of the evaluator.
-        let callback_name = callback;
-        let initial = if definition.operation == Reduce {
+        let mut accumulator = if definition.operation == Reduce {
             items.front().cloned()
         } else {
             args.get("initial").cloned()
         };
-        let mut accumulator = initial;
-        let mut sortable = Vec::new();
-        let mut seen = BTreeSet::new();
-        let reversed = args
-            .get("reverse")
-            .map(Value::boolean)
-            .transpose()
-            .map_err(|reason| self.error("S305", reason, span))?
-            .unwrap_or(false);
-        let other = args
-            .get("other")
-            .map(Value::list)
-            .transpose()
-            .map_err(|reason| self.error("S305", reason, span))?;
+        let (mut sortable, mut seen) = (Vec::new(), BTreeSet::new());
+        let reversed = a
+            .bool_or("reverse", false)
+            .map_err(self.err("S305", span))?;
+        let other = a.opt_list("other").map_err(self.err("S305", span))?;
+        let skip_first = definition
+            .callback
+            .is_some_and(|c| c.count == crate::list_functions::CallbackCount::WithoutFirst);
         let mut all_unchanged = true;
         for (position, item) in items.iter().enumerate() {
             if definition.operation == Zip && position >= other.expect("checked zip input").len() {
                 break;
             }
-            if definition.callback.is_some_and(|callback| {
-                callback.count == crate::list_functions::CallbackCount::WithoutFirst
-            }) && position == 0
-            {
+            if skip_first && position == 0 {
                 continue;
             }
             self.charge_work(1, span)?;
-            let called = if let Some(key) = callback_name {
+            let called = if let Some(key) = callback {
                 let arguments = if matches!(definition.operation, Reduce | Fold | Scan) {
                     vec![
                         accumulator.as_ref().expect("initial accumulator").clone(),
@@ -303,17 +274,12 @@ impl Runtime<'_, '_> {
                 } else {
                     vec![item.clone()]
                 };
-                let skipped = usize::from(definition.callback.is_some_and(|callback| {
-                    callback.count == crate::list_functions::CallbackCount::WithoutFirst
-                }));
                 Some(self.list_callback(
                     key,
                     &arguments,
                     span,
-                    CallbackVisit {
-                        index: position,
-                        ordinal: position - skipped,
-                    },
+                    position,
+                    position - usize::from(skip_first),
                 )?)
             } else {
                 None
@@ -322,38 +288,36 @@ impl Runtime<'_, '_> {
                 Map => {
                     let value = called.expect("callback result");
                     all_unchanged &= value == *item;
-                    append(value)?;
+                    append(value).map_err(self.err("S303", span))?;
                 }
                 FlatMap => {
                     let value = called.expect("callback result");
-                    let values = value
-                        .list()
-                        .map_err(|reason| self.error("S305", reason, span))?;
-                    for value in values.iter() {
-                        append(value.clone())?;
+                    for v in value.list().map_err(self.err("S305", span))? {
+                        append(v.clone()).map_err(self.err("S303", span))?;
                     }
                 }
                 Filter => {
                     let keep = called
                         .expect("callback result")
                         .boolean()
-                        .map_err(|reason| self.error("S305", reason, span))?;
+                        .map_err(self.err("S305", span))?;
                     all_unchanged &= keep;
                     if keep {
-                        append(item.clone())?;
+                        append(item.clone()).map_err(self.err("S303", span))?;
                     }
                 }
                 Reduce | Fold | Scan => {
                     accumulator = called;
                     if definition.operation == Scan {
-                        append(accumulator.as_ref().expect("callback accumulator").clone())?;
+                        append(accumulator.as_ref().expect("callback accumulator").clone())
+                            .map_err(self.err("S303", span))?;
                     }
                 }
                 Any | All | Find | Position => {
                     let selected = called
                         .expect("predicate result")
                         .boolean()
-                        .map_err(|reason| self.error("S305", reason, span))?;
+                        .map_err(self.err("S305", span))?;
                     match definition.operation {
                         Any if selected => return Ok(Value::Bool(true)),
                         All if !selected => return Ok(Value::Bool(false)),
@@ -367,14 +331,16 @@ impl Runtime<'_, '_> {
                 Enumerate => append(Value::record([
                     ("index", Value::scalar(position as u64)),
                     ("value", item.clone()),
-                ]))?,
+                ]))
+                .map_err(self.err("S303", span))?,
                 Zip => append(Value::record([
                     ("left", item.clone()),
                     ("right", other.expect("zip input")[position].clone()),
-                ]))?,
+                ]))
+                .map_err(self.err("S303", span))?,
                 Sort | Unique => {
-                    let key = Key::new(called.as_ref().unwrap_or(item)).map_err(|reason| {
-                        self.error("S305", format!("{} key: {reason}", builtin.name), span)
+                    let key = Key::new(called.as_ref().unwrap_or(item)).map_err(|r| {
+                        self.error("S305", format!("{} key: {r}", builtin.name), span)
                     })?;
                     self.charge_work(
                         key.work()
@@ -384,7 +350,7 @@ impl Runtime<'_, '_> {
                     if definition.operation == Sort {
                         sortable.push((key, item.clone()));
                     } else if seen.insert(key) {
-                        append(item.clone())?;
+                        append(item.clone()).map_err(self.err("S303", span))?;
                     } else {
                         all_unchanged = false;
                     }
@@ -402,7 +368,7 @@ impl Runtime<'_, '_> {
             Sort => {
                 sortable.sort_by(|(a, _), (b, _)| if reversed { b.cmp(a) } else { a.cmp(b) });
                 for (_, item) in sortable {
-                    append(item)?;
+                    append(item).map_err(self.err("S303", span))?;
                 }
             }
             _ => {}

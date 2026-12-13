@@ -133,7 +133,9 @@ impl App {
             self.ui.push_modal(
                 Dialog::new(
                     prompt.title,
-                    vec![Choice::new(prompt.confirm, Command::ConfirmRemux(started.batch)).primary()],
+                    vec![
+                        Choice::new(prompt.confirm, Command::ConfirmRemux(started.batch)).primary(),
+                    ],
                 )
                 .cancel()
                 .message(prompt.body),

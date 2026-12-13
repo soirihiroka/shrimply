@@ -328,21 +328,37 @@ impl App {
                 if field.is_read_only() || field.is_multiline() =>
             {
                 field.move_cursor(
-                    Movement::Line(if *key == Key::Named(NamedKey::ArrowUp) { -1 } else { 1 }),
+                    Movement::Line(if *key == Key::Named(NamedKey::ArrowUp) {
+                        -1
+                    } else {
+                        1
+                    }),
                     shift,
                 );
                 false
             }
             Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowRight) => {
-                let dir = if *key == Key::Named(NamedKey::ArrowLeft) { -1 } else { 1 };
+                let dir = if *key == Key::Named(NamedKey::ArrowLeft) {
+                    -1
+                } else {
+                    1
+                };
                 field.move_cursor(
-                    if word { Movement::Word(dir) } else { Movement::Character(dir) },
+                    if word {
+                        Movement::Word(dir)
+                    } else {
+                        Movement::Character(dir)
+                    },
                     shift,
                 );
                 false
             }
             Key::Named(NamedKey::Home | NamedKey::End) => {
-                let dir = if *key == Key::Named(NamedKey::Home) { -1 } else { 1 };
+                let dir = if *key == Key::Named(NamedKey::Home) {
+                    -1
+                } else {
+                    1
+                };
                 field.move_cursor(
                     if field.is_multiline() && !primary {
                         Movement::LineEnd(dir)
@@ -379,7 +395,10 @@ impl App {
 
     pub(super) fn text_target(&self) -> Option<nori_ui::text_entry::EntryGeometry> {
         let action = self.text_action()?;
-        self.ui.has_target(action).then(|| self.text_field()?.geometry()).flatten()
+        self.ui
+            .has_target(action)
+            .then(|| self.text_field()?.geometry())
+            .flatten()
     }
 
     pub(super) fn text_hit(&self, position: Vec2) -> Option<Action> {

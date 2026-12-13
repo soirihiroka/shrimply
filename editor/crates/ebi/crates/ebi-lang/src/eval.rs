@@ -60,6 +60,33 @@ enum CacheDependency<'a> {
     Value(ebi_core::value_key::ValueKey<'a>),
     Font(String),
 }
+impl<'a> CacheDependency<'a> {
+    fn of(value: &'a Value, fonts: &mut crate::cache::FontCache) -> Self {
+        match value {
+            Value::Font(font) => Self::Font(fonts.key(font)),
+            value => Self::Value(ebi_core::value_key::ValueKey(value)),
+        }
+    }
+}
+
+fn span_key(span: Span) -> (usize, usize) {
+    (span.start, span.end)
+}
+fn zero_hold_plan() -> Arc<ebi_core::plan::Animation> {
+    Arc::new(ebi_core::plan::Animation::new(ebi_core::plan::Node::Hold(
+        Some(Fraction::from(0)),
+    )))
+}
+fn zero_hold() -> Value {
+    Value::Animation(zero_hold_plan())
+}
+fn executable_statements(module: &Loaded) -> impl Iterator<Item = &Statement> {
+    module
+        .ast
+        .statements
+        .iter()
+        .filter(|s| state::executable(s))
+}
 
 #[derive(Clone, serde::Serialize)]
 struct Function {
@@ -107,11 +134,7 @@ pub(crate) fn evaluate(
     ),
     statistics: &mut Statistics,
 ) -> Result<Prepared, Diagnostic> {
-    let total_statements = loaded
-        .iter()
-        .flat_map(|module| &module.ast.statements)
-        .filter(|statement| state::executable(statement))
-        .count() as u64;
+    let total_statements = loaded.iter().flat_map(executable_statements).count() as u64;
     let mut runtime = Runtime::new(
         loaded,
         snapshot,
@@ -157,18 +180,8 @@ pub(crate) fn evaluate(
         } else {
             0
         };
-        runtime
-            .animation
-            .reactive
-            .set_native_byte_limit(runtime.limits.data.max_bytes)
-            .map_err(|error| runtime.error("S140", error, Span::default()))?;
-        for (index, statement) in module
-            .ast
-            .statements
-            .iter()
-            .filter(|statement| state::executable(statement))
-            .enumerate()
-        {
+        runtime.sync_reactive_byte_limit(Span::default())?;
+        for (index, statement) in executable_statements(module).enumerate() {
             if runtime.cp.entry_returned {
                 break;
             }
@@ -241,20 +254,10 @@ pub(crate) fn evaluate(
         && !(capture_entry_result
             && (runtime.cp.entry_returned || root.checked.result_expression.is_some()))
     {
-        states.save(
-            &runtime,
-            &scope,
-            root.ast
-                .statements
-                .iter()
-                .filter(|statement| state::executable(statement))
-                .count(),
-        );
+        states.save(&runtime, &scope, executable_statements(root).count());
     }
     let plan = match runtime.cp.outputs.len() {
-        0 if capture_entry_result => Arc::new(ebi_core::plan::Animation::new(
-            ebi_core::plan::Node::Hold(Some(Fraction::from(0))),
-        )),
+        0 if capture_entry_result => zero_hold_plan(),
         0 => return Err(runtime.error("S134", crate::MISSING_ENTRY_OUTPUT, Span::default())),
         1 => runtime.cp.outputs[0].clone(),
         _ => {
@@ -266,11 +269,7 @@ pub(crate) fn evaluate(
         }
     };
     runtime.retain_binding_value(&Value::Animation(plan.clone()), Span::default())?;
-    runtime
-        .animation
-        .reactive
-        .set_native_byte_limit(runtime.limits.data.max_bytes)
-        .map_err(|error| runtime.error("S140", error, Span::default()))?;
+    runtime.sync_reactive_byte_limit(Span::default())?;
     let plan_base = Arc::new(runtime.animation.clone());
     runtime
         .progress
@@ -556,11 +555,7 @@ pub(crate) fn evaluate_expression(
     call: &crate::expression::HostCall<'_>,
 ) -> Result<Value, Diagnostic> {
     let files = crate::MemorySources::default();
-    let mut snapshot = Snapshot {
-        provider: &files,
-        reads: BTreeMap::new(),
-        hashes: Default::default(),
-    };
+    let mut snapshot = Snapshot::empty(&files);
     let mut values = crate::cache::ValueCache::default();
     let mut assets = crate::cache::ValueCache::default();
     let mut databases = ebi_data::sqlite::Databases::default();
@@ -612,12 +607,7 @@ pub(crate) fn evaluate_expression(
     if !runtime.functions.is_empty() {
         runtime.globals.insert(module.id.clone(), env.clone());
     }
-    for statement in module
-        .ast
-        .statements
-        .iter()
-        .filter(|statement| state::executable(statement))
-    {
+    for statement in executable_statements(module) {
         let capture_result = module.checked.is_result_expression(statement);
         if let Some(value) =
             runtime.block(std::slice::from_ref(statement), &mut env, capture_result)?
@@ -639,15 +629,64 @@ impl<'a, 's> Runtime<'a, 's> {
     pub(super) fn current_module(&self) -> Option<&'a Loaded> {
         self.module_by_id(&self.module)
     }
+    pub(super) fn checked(&self) -> Option<&'a crate::CheckedModule> {
+        Some(self.current_module()?.checked.as_ref())
+    }
     pub(super) fn checked_result_type(
         &self,
         span: Span,
         missing: &str,
     ) -> Result<Type, Diagnostic> {
-        self.current_module()
-            .and_then(|module| module.checked.result_types.get(&(span.start, span.end)))
+        self.checked()
+            .and_then(|c| c.result_types.get(&span_key(span)))
             .map(|ty| ty.substitute(&self.type_bindings))
             .ok_or_else(|| self.error("S301", missing, span))
+    }
+    pub(super) fn err<M: Into<String>>(
+        &self,
+        code: &'static str,
+        span: Span,
+    ) -> impl FnOnce(M) -> Diagnostic + '_ {
+        move |msg| self.error(code, msg, span)
+    }
+    pub(super) fn charge_type(&mut self, ty: &Type, span: Span) -> Result<(), Diagnostic> {
+        ebi_core::type_budget::charge(ty, &mut self.cp.retained_bytes)
+            .map_err(self.err("S303", span))
+    }
+    pub(super) fn sync_reactive_byte_limit(&mut self, span: Span) -> Result<(), Diagnostic> {
+        self.animation
+            .reactive
+            .set_native_byte_limit(self.limits.data.max_bytes)
+            .map_err(self.err("S140", span))
+    }
+    pub(super) fn with_reactive_scope<T>(&mut self, run: impl FnOnce(&mut Self) -> T) -> T {
+        let first = self.cp.reactive.next;
+        let result = run(self);
+        if first != self.cp.reactive.next {
+            self.cp.reactive.remove_since(first);
+        }
+        result
+    }
+    pub(super) fn warn_slow(&mut self, code: &str, span: Span, operations: u64, message: String) {
+        self.performance.push(PerformanceWarning {
+            code: code.into(),
+            message,
+            source: self.module.clone(),
+            span,
+            operations,
+        });
+    }
+    pub(super) fn with_phase<T>(
+        &mut self,
+        phase: Phase,
+        span: Span,
+        run: impl FnOnce(&mut Self) -> Result<T, Diagnostic>,
+    ) -> Result<T, Diagnostic> {
+        let resource = format!("{}:{}", self.module, span.line);
+        self.progress.emit(phase, None, None, Some(&resource));
+        let value = run(self)?;
+        self.report_evaluation(Some(span));
+        Ok(value)
     }
     pub(super) fn with_module_types<T>(
         &mut self,
@@ -831,23 +870,95 @@ impl<'a, 's> Runtime<'a, 's> {
         }
         Ok(())
     }
+    pub(super) fn charge_retained_bytes(
+        &mut self,
+        bytes: usize,
+        message: &str,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        self.cp.retained_bytes = self
+            .cp
+            .retained_bytes
+            .checked_sub(bytes)
+            .ok_or_else(|| self.error("S303", message, span))?;
+        Ok(())
+    }
+    pub(super) fn charge_retained_items(
+        &mut self,
+        items: usize,
+        message: &str,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        self.cp.retained_items = self
+            .cp
+            .retained_items
+            .checked_sub(items)
+            .ok_or_else(|| self.error("S303", message, span))?;
+        Ok(())
+    }
+    pub(super) fn record_resource(&mut self, key: String, version: String) {
+        self.cp
+            .used_resources
+            .entry(key)
+            .or_insert((version, self.root_statement));
+    }
+    pub(super) fn validated_value(
+        &self,
+        value: Value,
+        ty: &Type,
+        context: &str,
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        let value = value
+            .with_type(ty)
+            .map_err(|e| self.error("S140", e, span))?;
+        validate_value(ty, &value)
+            .map_err(|e| self.error("S140", format!("{context}: {e}"), span))?;
+        Ok(value)
+    }
+    pub(super) fn function_scope(&self, group: &FunctionGroup, module: &str) -> Env {
+        group
+            .captures
+            .clone()
+            .unwrap_or_else(|| self.globals.get(module).cloned().unwrap_or_default())
+    }
+    pub(super) fn resolve_binding<'b>(&'b self, expr: &Expr, env: &'b Env) -> Option<&'b Binding> {
+        match &expr.kind {
+            ExprKind::Name(name) => env.get(name),
+            ExprKind::Member(base, field) => {
+                if let ExprKind::Name(alias) = &base.kind
+                    && let Some(Binding::Module(module)) = env.get(alias)
+                {
+                    self.globals.get(module)?.get(field)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+    pub(super) fn plan_origin(
+        &mut self,
+        span: Span,
+        binding: Option<Arc<str>>,
+    ) -> ebi_core::plan::Origin {
+        ebi_core::plan::Origin {
+            checkpoint: self.root_statement,
+            location: self.source_location(span),
+            binding,
+        }
+    }
     fn collect_plan(
         &mut self,
         plan: Arc<ebi_core::plan::Animation>,
         span: Span,
     ) -> Result<(), Diagnostic> {
         self.retain_binding_value(&Value::Animation(plan.clone()), span)?;
-        self.cp.retained_bytes = self
-            .cp
-            .retained_bytes
-            .checked_sub(std::mem::size_of::<Arc<ebi_core::plan::Animation>>())
-            .ok_or_else(|| {
-                self.error(
-                    "S303",
-                    "entry Animation collection exceeds its retained-data byte budget",
-                    span,
-                )
-            })?;
+        self.charge_retained_bytes(
+            std::mem::size_of::<Arc<ebi_core::plan::Animation>>(),
+            "entry Animation collection exceeds its retained-data byte budget",
+            span,
+        )?;
         self.cp.outputs.push_back(plan);
         Ok(())
     }
@@ -899,11 +1010,9 @@ impl<'a, 's> Runtime<'a, 's> {
                     };
                     if let Ok(Binding::Value(Value::Animation(plan))) = &mut binding {
                         let plan = std::sync::Arc::make_mut(plan);
-                        let origin = plan.origin.get_or_insert_with(|| ebi_core::plan::Origin {
-                            checkpoint: self.root_statement,
-                            location: self.source_location(value.span),
-                            binding: None,
-                        });
+                        let origin = plan
+                            .origin
+                            .get_or_insert_with(|| self.plan_origin(value.span, None));
                         origin.binding = Some(name.as_str().into());
                     }
                     self.named_constructor = previous_name;
@@ -917,9 +1026,7 @@ impl<'a, 's> Runtime<'a, 's> {
                         && self.depth == 0
                         && self.measure_visual_slot(expr, env)
                     {
-                        Value::Animation(Arc::new(ebi_core::plan::Animation::new(
-                            ebi_core::plan::Node::Hold(Some(Fraction::from(0))),
-                        )))
+                        zero_hold()
                     } else {
                         self.expression(expr, env)?
                     };
@@ -946,7 +1053,7 @@ impl<'a, 's> Runtime<'a, 's> {
                     let selected = if self
                         .expression(condition, env)?
                         .boolean()
-                        .map_err(|e| self.error("S301", e, condition.span))?
+                        .map_err(self.err("S301", condition.span))?
                     {
                         yes
                     } else {
@@ -962,9 +1069,7 @@ impl<'a, 's> Runtime<'a, 's> {
                     body,
                 } => {
                     let collection = self.expression(iterable, env)?;
-                    let values = collection
-                        .list()
-                        .map_err(|e| self.error("S301", e, iterable.span))?;
+                    let values = collection.list().map_err(self.err("S301", iterable.span))?;
                     if values.len() > self.limits.max_iterations {
                         return Err(self.error(
                             "S303",
@@ -976,16 +1081,14 @@ impl<'a, 's> Runtime<'a, 's> {
                             statement.span,
                         ));
                     }
-                    let site = self.instance_site(statement.span);
-                    for (index, value) in values.iter().enumerate() {
-                        let mut scope = env.clone();
-                        scope.insert(name.clone(), value.clone().into());
-                        self.identity.push(format!("for{site}:{index}"));
-                        let result = self.scoped_block(body, &mut scope);
-                        self.identity.pop();
-                        if let Some(value) = result? {
-                            return Ok(Some(value));
-                        }
+                    if let Some(value) =
+                        self.run_bounded_loop("for", values.len(), statement.span, body, |i| {
+                            let mut scope = env.clone();
+                            scope.insert(name.clone(), values[i].clone().into());
+                            scope
+                        })?
+                    {
+                        return Ok(Some(value));
                     }
                 }
                 StatementKind::Repeat { count, body } => {
@@ -1006,14 +1109,12 @@ impl<'a, 's> Runtime<'a, 's> {
                             statement.span,
                         ));
                     }
-                    let site = self.instance_site(statement.span);
-                    for index in 0..count {
-                        self.identity.push(format!("repeat{site}:{index}"));
-                        let result = self.scoped_block(body, &mut env.clone());
-                        self.identity.pop();
-                        if let Some(value) = result? {
-                            return Ok(Some(value));
-                        }
+                    if let Some(value) =
+                        self.run_bounded_loop("repeat", count, statement.span, body, |_| {
+                            env.clone()
+                        })?
+                    {
+                        return Ok(Some(value));
                     }
                 }
                 StatementKind::Match { value, cases } => {
@@ -1065,84 +1166,105 @@ impl<'a, 's> Runtime<'a, 's> {
         }
         Ok(result)
     }
+    fn run_bounded_loop(
+        &mut self,
+        tag: &str,
+        count: usize,
+        span: Span,
+        body: &[Statement],
+        scope_for: impl Fn(usize) -> Env,
+    ) -> Result<Option<Value>, Diagnostic> {
+        let site = self.instance_site(span);
+        for index in 0..count {
+            let mut scope = scope_for(index);
+            self.identity.push(format!("{tag}{site}:{index}"));
+            let result = self.scoped_block(body, &mut scope);
+            self.identity.pop();
+            if let Some(value) = result? {
+                return Ok(Some(value));
+            }
+        }
+        Ok(None)
+    }
+
+    fn expression_cache_key(
+        &mut self,
+        expr: &Expr,
+        env: &Env,
+    ) -> Result<Option<String>, Diagnostic> {
+        if !self.cache_expressions
+            || matches!(
+                expr.kind,
+                ExprKind::Number(_) | ExprKind::Bool(_) | ExprKind::None
+            )
+            || self.limits.max_cache_entries == 0
+            || self.limits.max_cache_bytes == 0
+            || plans::cheap_numeric_expression(expr, env)
+            || self
+                .checked()
+                .and_then(|c| c.result_types.get(&span_key(expr.span)))
+                .is_some_and(Type::contains_animation)
+        {
+            return Ok(None);
+        }
+        let plan = self.expression_plan(expr)?;
+        // Resolving reactive reads remains execution work; never hide them behind a value hit.
+        let Some(fingerprint) = &plan.fingerprint else {
+            return Ok(None);
+        };
+        if plan.names.iter().any(|name| {
+            env.get(name).is_some_and(|b| {
+                b.is_dynamic() || matches!(b, Binding::Value(v) if pure::contains_animation(v))
+            })
+        }) {
+            return Ok(None);
+        }
+        let started = Instant::now();
+        let identity = plan.element_identity.then_some(&self.identity);
+        let limits = plan.iteration_limit.then_some(self.limits.max_iterations);
+        let deps: BTreeMap<_, _> = plan
+            .names
+            .iter()
+            .filter_map(|name| match env.get(name) {
+                Some(Binding::Value(v)) => {
+                    Some((name, CacheDependency::of(v, &mut self.font_keys)))
+                }
+                _ => None,
+            })
+            .collect();
+        let key = digest_json(&(
+            SEMANTICS_VERSION,
+            self.measure_only,
+            &self.type_bindings,
+            limits,
+            self.limits.data,
+            &self.module,
+            identity,
+            self.named_constructor
+                .as_ref()
+                .filter(|_| identity.is_some()),
+            fingerprint,
+            plan.names
+                .iter()
+                .any(|n| prelude::builtin(n).is_some_and(prelude::Builtin::uses_font_environment))
+                .then(ebi_data::font::system_font_epoch),
+            deps,
+        ))
+        .map_err(self.err("S301", expr.span))?;
+        self.statistics.cache_key_micros = self
+            .statistics
+            .cache_key_micros
+            .saturating_add(crate::elapsed_micros(started));
+        Ok(Some(key))
+    }
+
     fn expression_raw(&mut self, expr: &Expr, env: &Env) -> Result<Value, Diagnostic> {
         self.work(expr.span)?;
         if matches!(expr.kind, ExprKind::Name(_)) {
             self.statistics.evaluated_expressions += 1;
             return self.expression_inner(expr, env);
         }
-        let key = if self.cache_expressions
-            && !matches!(
-                expr.kind,
-                ExprKind::Number(_) | ExprKind::Bool(_) | ExprKind::None
-            )
-            && self.limits.max_cache_entries > 0
-            && self.limits.max_cache_bytes > 0
-            && !plans::cheap_numeric_expression(expr, env)
-            && !self
-                .current_module()
-                .and_then(|module| {
-                    module
-                        .checked
-                        .result_types
-                        .get(&(expr.span.start, expr.span.end))
-                })
-                .is_some_and(Type::contains_animation)
-        {
-            let plan = self.expression_plan(expr)?;
-            // Resolving reactive reads remains execution work; never hide them behind a value hit.
-            if let Some(fingerprint) = &plan.fingerprint
-                && !plan
-                    .names
-                    .iter()
-                    .any(|name| env.get(name).is_some_and(|binding| binding.is_dynamic() || matches!(binding,Binding::Value(value) if pure::contains_animation(value))))
-            {
-                let cache_started = Instant::now();
-                let identity = plan.element_identity.then_some(&self.identity);
-                let limits = plan.iteration_limit.then_some(self.limits.max_iterations);
-                let mut deps = BTreeMap::new();
-                for name in &plan.names {
-                    if let Some(Binding::Value(value)) = env.get(name) {
-                        let value = match value {
-                            Value::Font(font) => CacheDependency::Font(self.font_keys.key(font)),
-                            _ => CacheDependency::Value(ebi_core::value_key::ValueKey(value)),
-                        };
-                        deps.insert(name, value);
-                    }
-                }
-                let key = digest_json(&(
-                    SEMANTICS_VERSION,
-                    self.measure_only,
-                    &self.type_bindings,
-                    limits,
-                    self.limits.data,
-                    &self.module,
-                    identity,
-                    self.named_constructor
-                        .as_ref()
-                        .filter(|_| identity.is_some()),
-                    fingerprint,
-                    plan.names
-                        .iter()
-                        .any(|name| {
-                            prelude::builtin(name)
-                                .is_some_and(prelude::Builtin::uses_font_environment)
-                        })
-                        .then(ebi_data::font::system_font_epoch),
-                    deps,
-                ))
-                .map_err(|error| self.error("S301", error, expr.span))?;
-                self.statistics.cache_key_micros = self
-                    .statistics
-                    .cache_key_micros
-                    .saturating_add(crate::elapsed_micros(cache_started));
-                Some(key)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        let key = self.expression_cache_key(expr, env)?;
         if let Some(key) = &key
             && let Some(entry) = self.values.get_entry(key)
         {
@@ -1474,26 +1596,21 @@ impl<'a, 's> Runtime<'a, 's> {
                     return if let Value::Some(value) = result {
                         Ok(value.as_ref().clone())
                     } else {
+                        let format_keys = |keys: Vec<&String>| {
+                            format!(
+                                "available keys: {}",
+                                keys.into_iter()
+                                    .take(12)
+                                    .map(|k| format!("{k:?}"))
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            )
+                        };
                         let available = match &value {
-                            Value::Dict(entries) => format!(
-                                "available keys: {}",
-                                entries
-                                    .keys()
-                                    .take(12)
-                                    .map(|k| format!("{k:?}"))
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            ),
-                            Value::Data(data) if data.is_object() => format!(
-                                "available keys: {}",
-                                data.as_object()
-                                    .expect("object")
-                                    .keys()
-                                    .take(12)
-                                    .map(|k| format!("{k:?}"))
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
-                            ),
+                            Value::Dict(entries) => format_keys(entries.keys().collect()),
+                            Value::Data(data) if data.is_object() => {
+                                format_keys(data.as_object().expect("object").keys().collect())
+                            }
                             Value::Data(data) if data.is_array() => {
                                 format!("array has {} items", data.as_array().expect("array").len())
                             }
@@ -1647,118 +1764,48 @@ impl<'a, 's> Runtime<'a, 's> {
                     return Err(self.error("S305", "expected callable function", expr.span));
                 };
 
-                let first_signal = self.cp.reactive.next;
-                let group = self.function_group(&key).cloned();
-                let partial = self.current_module().is_some_and(|module| {
-                    module
-                        .checked
-                        .partial_calls
-                        .contains(&(expr.span.start, expr.span.end))
+                let result = self.with_reactive_scope(|rt| {
+                    let group = rt.function_group(&key).cloned();
+                    let partial = rt
+                        .checked()
+                        .is_some_and(|c| c.partial_calls.contains(&span_key(expr.span)));
+                    if partial && group.is_none() {
+                        return Err(rt.error(
+                            "S124",
+                            "partial application requires a declared function",
+                            expr.span,
+                        ));
+                    }
+                    let parameters: Vec<_> =
+                        group.iter().flat_map(|g| g.unbound_parameters()).collect();
+                    let mut evaluated = Vec::with_capacity(args.len());
+                    for (index, (label, value)) in args.iter().enumerate() {
+                        let param = match label {
+                            Some(l) => parameters.iter().copied().find(|p| &p.name == l),
+                            None => parameters.get(index).copied(),
+                        };
+                        let value = if let Some(p) = param.filter(|p| p.kind == BindingKind::Sig) {
+                            let ty = rt.parameter_type(&key, &p.name, expr.span)?;
+                            rt.capture_signal(value, env, &ty)?
+                        } else {
+                            rt.expression(value, env)?
+                        };
+                        evaluated.push((label.clone(), value));
+                    }
+                    if let Some(ty) = rt.constructors.get(&key).cloned() {
+                        return rt.eval_constructor(&key, ty, &evaluated, expr.span);
+                    }
+                    if partial {
+                        rt.partial_application(
+                            &key,
+                            &group.expect("checked function group"),
+                            evaluated,
+                            expr.span,
+                        )
+                    } else {
+                        rt.invoke(&key, &evaluated, expr.span)
+                    }
                 });
-                if partial && group.is_none() {
-                    return Err(self.error(
-                        "S124",
-                        "partial application requires a declared function",
-                        expr.span,
-                    ));
-                }
-                let parameters = group
-                    .iter()
-                    .flat_map(|group| group.unbound_parameters())
-                    .collect::<Vec<_>>();
-                let mut evaluated = Vec::with_capacity(args.len());
-                for (index, (label, value)) in args.iter().enumerate() {
-                    let parameter = if let Some(label) = label {
-                        parameters
-                            .iter()
-                            .copied()
-                            .find(|parameter| &parameter.name == label)
-                    } else {
-                        parameters.get(index).copied()
-                    };
-                    let value = if let Some(parameter) =
-                        parameter.filter(|parameter| parameter.kind == BindingKind::Sig)
-                    {
-                        let ty = self.parameter_type(&key, &parameter.name, expr.span)?;
-                        self.capture_signal(value, env, &ty)?
-                    } else {
-                        self.expression(value, env)?
-                    };
-                    evaluated.push((label.clone(), value));
-                }
-                if let Some(ty) = self.constructors.get(&key).cloned() {
-                    let value = match ty {
-                        Type::Record(fields) => {
-                            let ordered = order_values(&evaluated, fields.keys());
-                            let mut out = BTreeMap::new();
-                            for (name, ty) in fields {
-                                out.insert(
-                                    name.clone(),
-                                    ordered
-                                        .get(&name)
-                                        .cloned()
-                                        .ok_or_else(|| {
-                                            self.error(
-                                                "S305",
-                                                format!("missing field '{name}'"),
-                                                expr.span,
-                                            )
-                                        })?
-                                        .with_type(&ty)
-                                        .map_err(|e| self.error("S140", e, expr.span))?,
-                                );
-                            }
-                            Ok(Value::Record(out.into()))
-                        }
-                        Type::Enum { .. } => {
-                            let tag = key
-                                .rsplit('.')
-                                .next()
-                                .ok_or_else(|| {
-                                    self.error("S305", "invalid variant constructor", expr.span)
-                                })?
-                                .to_string();
-                            Ok(Value::Variant {
-                                ty: ty.clone().into(),
-                                tag: tag.clone(),
-                                fields: {
-                                    let Type::Enum { variants, .. } = &ty else {
-                                        unreachable!()
-                                    };
-                                    let names = (0..variants[&tag].len())
-                                        .map(|i| format!("value{i}"))
-                                        .collect::<Vec<_>>();
-                                    let mut ordered = order_values(&evaluated, &names);
-                                    names
-                                        .iter()
-                                        .zip(&variants[&tag])
-                                        .map(|(name, ty)| {
-                                            ordered
-                                                .remove(name)
-                                                .expect("checked enum argument")
-                                                .with_type(ty)
-                                                .map_err(|e| self.error("S140", e, expr.span))
-                                        })
-                                        .collect::<Result<Vec<_>, _>>()?
-                                        .into()
-                                },
-                            })
-                        }
-                        _ => Err(self.error("S305", "type is not constructible", expr.span)),
-                    }?;
-                    return Ok(value);
-                }
-                let result = if partial {
-                    self.partial_application(
-                        &key,
-                        &group.expect("checked function group"),
-                        evaluated,
-                        expr.span,
-                    )
-                } else {
-                    self.invoke(&key, &evaluated, expr.span)
-                };
-                self.cp.reactive.remove_since(first_signal);
                 if matches!(&result, Ok(Value::Element(_)))
                     && let Some((true, scope)) = self.signal_observations.last_mut()
                     && sampled_before == Some(scope.sampled)
@@ -1769,6 +1816,54 @@ impl<'a, 's> Runtime<'a, 's> {
             }
         }
     }
+    fn eval_constructor(
+        &self,
+        key: &str,
+        ty: Type,
+        evaluated: &[(Option<String>, Value)],
+        span: Span,
+    ) -> Result<Value, Diagnostic> {
+        match ty {
+            Type::Record(fields) => {
+                let ordered = order_values(evaluated, fields.keys());
+                let out = fields
+                    .into_iter()
+                    .map(|(name, ty)| {
+                        let val = ordered.get(&name).ok_or_else(|| {
+                            self.error("S305", format!("missing field '{name}'"), span)
+                        })?;
+                        Ok((name, self.typed_value(val, &ty, span)?))
+                    })
+                    .collect::<Result<Values, Diagnostic>>()?;
+                Ok(Value::Record(out))
+            }
+            Type::Enum { ref variants, .. } => {
+                let tag = key
+                    .rsplit('.')
+                    .next()
+                    .ok_or_else(|| self.error("S305", "invalid variant constructor", span))?
+                    .to_string();
+                let names: Vec<_> = (0..variants[&tag].len())
+                    .map(|i| format!("value{i}"))
+                    .collect();
+                let mut ordered = order_values(evaluated, &names);
+                let fields = names
+                    .iter()
+                    .zip(&variants[&tag])
+                    .map(|(name, ty)| {
+                        let val = ordered.remove(name).expect("checked enum argument");
+                        self.typed_value(&val, ty, span)
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(Value::Variant {
+                    ty: ty.into(),
+                    tag,
+                    fields: fields.into(),
+                })
+            }
+            _ => Err(self.error("S305", "type is not constructible", span)),
+        }
+    }
     fn invoke_sample(
         &mut self,
         key: &str,
@@ -1777,18 +1872,14 @@ impl<'a, 's> Runtime<'a, 's> {
         operation: &str,
         index: usize,
     ) -> Result<Value, Diagnostic> {
-        let first = self.cp.reactive.next;
-        self.identity
-            .push(format!("{operation}{}:{index}", self.instance_site(span)));
-        let evaluated = values
-            .iter()
-            .cloned()
-            .map(|value| (None, value))
-            .collect::<Vec<_>>();
-        let result = self.invoke(key, &evaluated, span);
-        self.identity.pop();
-        self.cp.reactive.remove_since(first);
-        result
+        let evaluated: Vec<_> = values.iter().cloned().map(|v| (None, v)).collect();
+        self.with_reactive_scope(|rt| {
+            rt.identity
+                .push(format!("{operation}{}:{index}", rt.instance_site(span)));
+            let result = rt.invoke(key, &evaluated, span);
+            rt.identity.pop();
+            result
+        })
     }
 
     fn invoke(
@@ -1829,28 +1920,19 @@ impl<'a, 's> Runtime<'a, 's> {
         self.record_function(key, &group);
         let call_site = self.instance_site(span);
         let caller = self.source_location(span);
-        let mut scope = group.captures.clone().unwrap_or_else(|| {
-            self.globals
-                .get(&function.module)
-                .cloned()
-                .unwrap_or_default()
-        });
+        let mut scope = self.function_scope(&group, &function.module);
         let result = self.with_module_types(function.module.clone(), bindings, |rt| {
             rt.depth += 1;
             rt.identity.push(format!("{}@{}", function.name, call_site));
             rt.source_calls.push_back(caller);
             let inner = (|| -> Result<Option<Value>, Diagnostic> {
+                let sig = rt.function_signature(&function).cloned();
                 for parameter in &function.parameters {
                     let name = &parameter.name;
-                    let parameter_type = rt
-                        .function_signature(&function)
-                        .and_then(|signature| {
-                            signature
-                                .parameters
-                                .iter()
-                                .find(|parameter| parameter.name == *name)
-                        })
-                        .map(|parameter| parameter.ty.substitute(&rt.type_bindings));
+                    let parameter_type = sig
+                        .as_ref()
+                        .and_then(|s| s.parameters.iter().find(|p| p.name == *name))
+                        .map(|p| p.ty.substitute(&rt.type_bindings));
                     let value = if let Some(value) = ordered.get(name) {
                         value.clone()
                     } else if let Some(default) = &parameter.default {
@@ -1877,9 +1959,7 @@ impl<'a, 's> Runtime<'a, 's> {
                         continue;
                     }
                     let value = rt.sample_signal(value, span)?;
-                    let converted = implicit_arguments
-                        .iter()
-                        .find(|(argument, _)| argument == name);
+                    let converted = implicit_arguments.iter().find(|(arg, _)| arg == name);
                     let value = if let Some((_, converted)) = converted {
                         converted.clone()
                     } else if let Some(ty) = &parameter_type
@@ -1887,14 +1967,13 @@ impl<'a, 's> Runtime<'a, 's> {
                         && ordered.contains_key(name)
                     {
                         math::cast::coerce_value(ty, value, math::cast::CastContext::Argument)
-                            .map_err(|message| rt.error("S305", message, span))?
+                            .map_err(rt.err("S305", span))?
                     } else {
                         value
                     };
-                    let value = if let Some(ty) = &parameter_type {
-                        rt.typed_value(&value, ty, span)?
-                    } else {
-                        value
+                    let value = match &parameter_type {
+                        Some(ty) => rt.typed_value(&value, ty, span)?,
+                        None => value,
                     };
                     if parameter.kind == BindingKind::Mut {
                         let ty = parameter_type.unwrap_or_else(|| value.ty());
@@ -1904,23 +1983,13 @@ impl<'a, 's> Runtime<'a, 's> {
                         scope.insert(name.clone(), value.into());
                     }
                 }
-                let live_return = rt.function_signature(&function).and_then(|signature| {
-                    if let Type::Signal(inner) = signature.result.as_ref() {
-                        Some(inner.substitute(&rt.type_bindings))
-                    } else {
-                        None
-                    }
+                let live_return = sig.as_ref().and_then(|s| match s.result.as_ref() {
+                    Type::Signal(inner) => Some(inner.substitute(&rt.type_bindings)),
+                    _ => None,
                 });
                 let previous_signal_return = std::mem::replace(&mut rt.signal_return, live_return);
-                let memo_scope = rt.pure_result_type(&function).then(|| scope.clone());
-                let memo_marker =
-                    format!("pure-eligible:{}:{}", group.fingerprint, function.clause);
-                let memo_key = if memo_scope.is_some() && rt.values.get(&memo_marker).is_some() {
-                    rt.pure_call_key(&function, &group, &scope)?
-                } else {
-                    None
-                };
-                let memo_hit = memo_key.as_ref().and_then(|key| rt.values.get(key));
+                let (memo_scope, memo_marker, memo_key, memo_hit) =
+                    rt.memo_probe(&function, &group, &scope)?;
                 let body_operations = rt.statistics.operations;
                 rt.active_calls.push(active_key.to_owned());
                 let result = if let Some(value) = memo_hit {
@@ -1932,31 +2001,21 @@ impl<'a, 's> Runtime<'a, 's> {
                 rt.active_calls.pop();
                 rt.signal_return = previous_signal_return;
                 let result = result.and_then(|value| {
-                    let ty = rt
-                        .function_signature(&function)
-                        .map(|signature| signature.result.substitute(&rt.type_bindings));
+                    let ty = sig.as_ref().map(|s| s.result.substitute(&rt.type_bindings));
                     value
-                        .map(|value| match &ty {
-                            Some(ty) => rt.typed_value(&value, ty, span),
-                            None => Ok(value),
+                        .map(|v| match &ty {
+                            Some(ty) => rt.typed_value(&v, ty, span),
+                            None => Ok(v),
                         })
                         .transpose()
                 })?;
-                let mut memo_result_nodes = pure::MAX_MEMO_INPUT_NODES;
-                if let (Some(entry_scope), Some(value)) = (memo_scope.as_ref(), result.as_ref())
-                    && rt.statistics.operations.saturating_sub(body_operations)
-                        >= pure::MIN_MEMO_OPERATIONS
-                    && pure::supported(value, &mut memo_result_nodes, rt.limits.max_cache_bytes)
-                {
-                    let key = match memo_key {
-                        Some(key) => Some(key),
-                        None => rt.pure_call_key(&function, &group, entry_scope)?,
-                    };
-                    if let Some(key) = key {
-                        rt.values.insert(memo_marker, Value::Unit);
-                        rt.values.insert(key, value.clone());
-                    }
-                }
+                rt.memo_store(
+                    &function,
+                    &group,
+                    (memo_scope, memo_marker, memo_key),
+                    result.as_ref(),
+                    body_operations,
+                )?;
                 Ok(result)
             })();
             rt.depth -= 1;
@@ -2000,33 +2059,28 @@ fn order_values<S: AsRef<str>>(
 }
 
 fn cacheable(expr: &Expr) -> bool {
-    match &expr.kind {
-        ExprKind::Call { callee, args, .. } => {
-            matches!(&callee.kind,ExprKind::Name(name)if prelude::builtin(name).is_some_and(|v|v.capabilities().is_pure()&&v.result!=Type::Animation&&matches!(v.execute,prelude::Execution::Native(_))))
-                && args.iter().all(|(_, v)| cacheable(v))
-        }
-        // Recording metadata and override dependencies is part of evaluating an input.
-        // Cache its pure default, but never skip this boundary or an enclosing expression.
-        ExprKind::Function(_)
-        | ExprKind::Reflect { .. }
-        | ExprKind::Member(_, _)
-        | ExprKind::Index(_, _) => false,
-        ExprKind::Unary(_, a) => cacheable(a),
-        ExprKind::Binary(_, a, b) => cacheable(a) && cacheable(b),
-        ExprKind::Conditional { condition, yes, no } => {
-            cacheable(condition) && cacheable(yes) && cacheable(no)
-        }
-        ExprKind::Template(parts) => parts.iter().all(|part| match part {
-            ebi_core::TemplatePart::Text(_) => true,
-            ebi_core::TemplatePart::Hole { value, format, .. } => {
-                cacheable(value) && format.as_ref().is_none_or(cacheable)
-            }
-        }),
-        ExprKind::List(values) => values.iter().all(cacheable),
-        ExprKind::Record(values) => values.iter().all(|(_, v)| cacheable(v)),
-        ExprKind::Dict(values) => values.iter().all(|(k, v)| cacheable(k) && cacheable(v)),
-        _ => true,
-    }
+    let mut ok = true;
+    expr.visit_while(&mut |node| {
+        ok = match &node.kind {
+            ExprKind::Call { callee, .. } => matches!(
+                &callee.kind,
+                ExprKind::Name(name) if prelude::builtin(name).is_some_and(|v| {
+                    v.capabilities().is_pure()
+                        && v.result != Type::Animation
+                        && matches!(v.execute, prelude::Execution::Native(_))
+                })
+            ),
+            // Recording metadata and override dependencies is part of evaluating an input.
+            // Cache its pure default, but never skip this boundary or an enclosing expression.
+            ExprKind::Function(_)
+            | ExprKind::Reflect { .. }
+            | ExprKind::Member(_, _)
+            | ExprKind::Index(_, _) => false,
+            _ => true,
+        };
+        ok
+    });
+    ok
 }
 fn access_path(expr: &Expr) -> String {
     match &expr.kind {

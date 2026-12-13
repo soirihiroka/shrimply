@@ -267,7 +267,9 @@ pub fn write_local_copy(
         if !meta.is_file() {
             return Err("The local sync location is no longer a regular file".into());
         }
-        temp.as_file().set_permissions(meta.permissions()).map_err(text)?;
+        temp.as_file()
+            .set_permissions(meta.permissions())
+            .map_err(text)?;
     }
     temp.as_file().sync_all().map_err(text)?;
     if let Some(snapshot) = expected {

@@ -21,11 +21,14 @@ use shrimply_resource_pipeline::fingerprint;
 use shrimply_rpc::project::Blob;
 use uuid::Uuid;
 
-use crate::{MediaBlob, MediaCache, ProjectClient, ProjectLink, ProjectVersion, RequestError, text};
+use crate::{
+    MediaBlob, MediaCache, ProjectClient, ProjectLink, ProjectVersion, RequestError, text,
+};
 
 impl ProjectLink {
     pub fn new(server: &str, project_id: Uuid) -> Result<Self, String> {
-        let server = shrimply_preferences_core::normalize_project_server_url(server).map_err(text)?;
+        let server =
+            shrimply_preferences_core::normalize_project_server_url(server).map_err(text)?;
         Ok(Self { server, project_id })
     }
 
@@ -58,7 +61,10 @@ impl ProjectLink {
             .file_stem()
             .and_then(OsStr::to_str)
             .ok_or("Invalid shared project ID")?;
-        Ok(Some(Self::new(&server, Uuid::parse_str(id).map_err(text)?)?))
+        Ok(Some(Self::new(
+            &server,
+            Uuid::parse_str(id).map_err(text)?,
+        )?))
     }
 }
 
@@ -135,7 +141,11 @@ impl SharedWorkspace {
         let cache = cache.clone();
         project.project_http_assets =
             Some(ProjectHttpAssets::new(self.link.argument(), move |url| {
-                if let Some(asset) = workspace.http.lock().expect("HTTP media cache poisoned").get(url)
+                if let Some(asset) = workspace
+                    .http
+                    .lock()
+                    .expect("HTTP media cache poisoned")
+                    .get(url)
                 {
                     return Ok(asset.clone());
                 }
@@ -154,7 +164,10 @@ impl SharedWorkspace {
         let client = ProjectClient::new(&self.link.server)?;
         let cache = self.media_cache()?;
         let mut project = Arc::unwrap_or_clone(
-            client.revision(self.link.project_id, revision).map_err(text)?.project,
+            client
+                .revision(self.link.project_id, revision)
+                .map_err(text)?
+                .project,
         );
         self.bind_document_media(&mut project, &client, &cache)?;
         let assets = self.captured_assets(&client, &cache)?;
@@ -199,7 +212,9 @@ impl SharedWorkspace {
         let blob = match media.get(digest) {
             Some(blob) => blob.clone(),
             None => {
-                let blob = client.media_blob(self.link.project_id, digest).map_err(text)?;
+                let blob = client
+                    .media_blob(self.link.project_id, digest)
+                    .map_err(text)?;
                 media.insert(digest.to_owned(), blob.clone());
                 blob
             }
@@ -330,7 +345,10 @@ impl SharedWorkspace {
             Ok::<_, String>(version)
         };
         if let Some(receipt) = client.receipt(id, operation).map_err(text)? {
-            return Ok((recover(&head.project, receipt.revision)?, MediaRewrites::new()));
+            return Ok((
+                recover(&head.project, receipt.revision)?,
+                MediaRewrites::new(),
+            ));
         }
         let staging = crate::staging_directory()?;
         let (uploads, rewrites) = prepare_uploads(staging.path(), &mut after)?;
@@ -346,7 +364,8 @@ impl SharedWorkspace {
                 )
                 .map_err(text)?;
             let metadata = client.blob_metadata(id, &blob.digest).map_err(text)?;
-            let info: shrimply_media_info::FileInfo = shrimply_rpc::decode(&metadata).map_err(text)?;
+            let info: shrimply_media_info::FileInfo =
+                shrimply_rpc::decode(&metadata).map_err(text)?;
             if let Some(duration) = info.playback_duration() {
                 durations.insert(blob.digest.clone(), duration);
             }
@@ -357,7 +376,9 @@ impl SharedWorkspace {
         }
         if !durations.is_empty() {
             let duration = |asset: &Asset| {
-                crate::blob_digest(asset.path()).and_then(|d| durations.get(d)).copied()
+                crate::blob_digest(asset.path())
+                    .and_then(|d| durations.get(d))
+                    .copied()
             };
             for item in after.video_items_mut().filter(|i| i.uses_file_asset()) {
                 if let Some(d) = duration(&item.file) {
@@ -396,7 +417,9 @@ impl SharedWorkspace {
                         rewrites,
                     ));
                 }
-                Err(RequestError::Rejected { revision: Some(_), .. }) => {
+                Err(RequestError::Rejected {
+                    revision: Some(_), ..
+                }) => {
                     if !rebase {
                         return Err("The project changed while syncing media. Retrying.".into());
                     }

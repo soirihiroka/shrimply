@@ -4,25 +4,22 @@ use std::collections::BTreeSet;
 
 impl Runtime<'_, '_> {
     #[cfg(all(feature = "native-text", not(target_arch = "wasm32")))]
-    pub(super) fn prepare_default_sans(&mut self, span: Span) {
-        if std::mem::replace(&mut self.default_sans_checked, true) {
+    pub(super) fn prepare_default_font(&mut self, monospace: bool, span: Span) {
+        let checked = if monospace {
+            &mut self.default_monospace_checked
+        } else {
+            &mut self.default_sans_checked
+        };
+        if std::mem::replace(checked, true) {
             return;
         }
-        let family = ebi_core::Font::DEFAULT_SANS_SERIF_FAMILY;
+        let family = if monospace {
+            ebi_core::Font::DEFAULT_MONOSPACE_FAMILY
+        } else {
+            ebi_core::Font::DEFAULT_SANS_SERIF_FAMILY
+        };
         if matches!(ebi_data::font::family_available(family), Ok(false)) {
-            // Keep the system sans-serif available when an offline host cannot fetch Urbanist.
-            let _ = self.load_google_family(family, span);
-        }
-    }
-
-    #[cfg(all(feature = "native-text", not(target_arch = "wasm32")))]
-    pub(super) fn prepare_default_monospace(&mut self, span: Span) {
-        if std::mem::replace(&mut self.default_monospace_checked, true) {
-            return;
-        }
-        let family = ebi_core::Font::DEFAULT_MONOSPACE_FAMILY;
-        if matches!(ebi_data::font::family_available(family), Ok(false)) {
-            // Keep the system monospace available when an offline host cannot fetch JetBrains Mono.
+            // Keep the system font available when an offline host cannot fetch the bundled default.
             let _ = self.load_google_family(family, span);
         }
     }
@@ -52,12 +49,10 @@ impl Runtime<'_, '_> {
                 }
                 Err(error) => return Err(self.error("S201", error, span)),
             };
-            self.used_resources
-                .entry(metadata.clone())
-                .or_insert_with(|| (self.snapshot.fingerprint(&metadata), self.root_statement));
-            let filenames = face_files(&bytes, family).map_err(|error| {
-                self.error("S306", format!("Google Fonts '{family}': {error}"), span)
-            })?;
+            let version = self.snapshot.fingerprint(&metadata);
+            self.record_resource(metadata, version);
+            let filenames = face_files(&bytes, family)
+                .map_err(|e| self.error("S306", format!("Google Fonts '{family}': {e}"), span))?;
             let mut faces = Vec::new();
             let mut remaining = self.limits.data.max_bytes;
             for filename in filenames {
@@ -65,22 +60,14 @@ impl Runtime<'_, '_> {
                 path.path_segments_mut()
                     .expect("hierarchical Google Fonts URL")
                     .push(filename);
-                let path = path.to_string();
-                let bytes = self
-                    .snapshot
-                    .read(&path)
-                    .map_err(|e| self.error("S201", e, span))?;
+                let (bytes, _) = self.read_tracked_bytes(path.to_string(), span)?;
                 remaining = remaining.checked_sub(bytes.len()).ok_or_else(|| {
                     self.error("S303", "Google font exceeds its byte budget", span)
                 })?;
-                self.used_resources
-                    .entry(path.clone())
-                    .or_insert_with(|| (self.snapshot.fingerprint(&path), self.root_statement));
                 faces.push(bytes);
             }
-            return ebi_data::font::register_font_faces(&faces).map_err(|error| {
-                self.error("S306", format!("Google Fonts '{family}': {error}"), span)
-            });
+            return ebi_data::font::register_font_faces(&faces)
+                .map_err(|e| self.error("S306", format!("Google Fonts '{family}': {e}"), span));
         }
         Ok(())
     }
@@ -97,22 +84,18 @@ fn face_files<'a>(metadata: &'a [u8], family: &str) -> Result<BTreeSet<&'a str>,
             .strip_prefix('"')?
             .strip_suffix('"')
     });
-    if !name.is_some_and(|name| name.eq_ignore_ascii_case(family)) {
+    if !name.is_some_and(|n| n.eq_ignore_ascii_case(family)) {
         return Err("catalog family does not match the requested name");
     }
     let mut files = BTreeSet::new();
     for block in text.split("\nfonts {").skip(1) {
-        let field = |name: &str| {
-            block
-                .lines()
-                .take_while(|line| *line != "}")
-                .find_map(|line| {
-                    let (key, value) = line.trim().split_once(':')?;
-                    (key == name).then(|| value.trim())
-                })
-        };
-        let Some(filename) =
-            field("filename").and_then(|value| value.strip_prefix('"')?.strip_suffix('"'))
+        let Some(filename) = block
+            .lines()
+            .take_while(|line| *line != "}")
+            .find_map(|line| {
+                let (k, v) = line.trim().split_once(':')?;
+                (k == "filename").then(|| v.trim().strip_prefix('"')?.strip_suffix('"'))?
+            })
         else {
             continue;
         };

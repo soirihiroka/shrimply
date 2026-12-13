@@ -9,6 +9,13 @@ pub(super) enum Binding {
     Module(String),
 }
 impl Binding {
+    pub(super) fn reactive_id(&self) -> Option<Id> {
+        match self {
+            Self::Reactive(id) | Self::Deferred(id) => Some(*id),
+            Self::Value(Value::Signal(signal)) => Some(signal.id),
+            _ => None,
+        }
+    }
     pub(super) fn is_dynamic(&self) -> bool {
         match self {
             Self::Reactive(_) | Self::Deferred(_) | Self::Module(_) => true,
@@ -49,10 +56,31 @@ pub(super) struct Signal {
     pub temporal: bool,
     pub sampled_at: Option<Fraction>,
 }
+impl Signal {
+    pub(super) fn fresh_value(&self, time: Fraction) -> Option<&Value> {
+        (!self.dirty && (!self.temporal || self.sampled_at == Some(time)))
+            .then_some(self.cached.as_ref())
+            .flatten()
+    }
+}
 #[derive(Clone, serde::Serialize)]
 pub(super) enum Node {
     Cell(Cell),
     Signal(Signal),
+}
+impl Node {
+    pub(super) fn ty(&self) -> &Arc<Type> {
+        match self {
+            Self::Cell(cell) => &cell.ty,
+            Self::Signal(signal) => &signal.ty,
+        }
+    }
+    pub(super) fn meta(&self) -> (&Arc<Type>, &String, Span) {
+        match self {
+            Self::Cell(cell) => (&cell.ty, &cell.module, cell.span),
+            Self::Signal(signal) => (&signal.ty, &signal.module, signal.span),
+        }
+    }
 }
 #[derive(Clone, Default, serde::Serialize)]
 pub(super) struct Store {
@@ -76,17 +104,37 @@ impl Store {
         time: Fraction,
         graph: &ebi_core::reactive::ReactiveGraph,
     ) -> Option<&Value> {
-        let clean_cell = |id: &Id| matches!(self.nodes.get(id),Some(Node::Cell(cell)) if !graph.has_cell(*id)||cell.sampled_at==Some(time));
+        let clean = |id: &Id| matches!(self.nodes.get(id), Some(Node::Cell(c)) if !graph.has_cell(*id) || c.sampled_at == Some(time));
         match self.nodes.get(&id)? {
-            Node::Cell(cell) if clean_cell(&id) => Some(&cell.value),
-            Node::Signal(signal)
-                if !signal.dirty
-                    && (!signal.temporal || signal.sampled_at == Some(time))
-                    && signal.dependencies.iter().all(clean_cell) =>
-            {
-                signal.cached.as_ref()
-            }
+            Node::Cell(cell) if clean(&id) => Some(&cell.value),
+            Node::Signal(sig) if sig.dependencies.iter().all(clean) => sig.fresh_value(time),
             _ => None,
+        }
+    }
+    pub fn cached_binding<'b>(
+        &'b self,
+        binding: &'b Binding,
+        time: Fraction,
+        graph: &ebi_core::reactive::ReactiveGraph,
+    ) -> Option<&'b Value> {
+        if let Some(id) = binding.reactive_id() {
+            return self.cached(id, time, graph);
+        }
+        match binding {
+            Binding::Value(value) => Some(value),
+            _ => None,
+        }
+    }
+    fn expect_cell(&self, id: Id) -> &Cell {
+        match self.nodes.get(&id) {
+            Some(Node::Cell(cell)) => cell,
+            _ => unreachable!("live cell"),
+        }
+    }
+    fn expect_cell_mut(&mut self, id: Id) -> &mut Cell {
+        match self.nodes.get_mut(&id) {
+            Some(Node::Cell(cell)) => cell,
+            _ => unreachable!("live cell"),
         }
     }
     pub fn retain(&mut self, id: Id) {
@@ -99,13 +147,7 @@ impl Store {
             self.retained.insert(id);
             if let Some(Node::Signal(signal)) = self.nodes.get(&id) {
                 pending.extend(signal.dependencies.iter().copied());
-                for binding in signal.scope.values() {
-                    match binding {
-                        Binding::Reactive(id) | Binding::Deferred(id) => pending.push(*id),
-                        Binding::Value(Value::Signal(signal)) => pending.push(signal.id),
-                        _ => {}
-                    }
-                }
+                pending.extend(signal.scope.values().filter_map(Binding::reactive_id));
             }
         }
     }
@@ -116,30 +158,27 @@ impl Store {
             .expect("reactive revision counter overflow");
     }
     pub fn overhead(&self) -> usize {
+        use std::mem::size_of;
         self.nodes
             .len()
-            .saturating_mul(std::mem::size_of::<Node>() + std::mem::size_of::<Id>())
-            + self.edges.saturating_mul(std::mem::size_of::<Id>())
+            .saturating_mul(size_of::<Node>() + size_of::<Id>())
+            + self.edges.saturating_mul(size_of::<Id>())
             + self
                 .lowered
                 .len()
-                .saturating_mul(std::mem::size_of::<Id>() + std::mem::size_of::<usize>())
+                .saturating_mul(size_of::<Id>() + size_of::<usize>())
     }
     fn link(&mut self, id: Id, dependencies: imbl::OrdSet<Id>) {
         let previous = match self.nodes.get(&id) {
             Some(Node::Signal(signal)) => signal.dependencies.clone(),
             _ => return,
         };
-        for cell in previous.iter() {
-            if !dependencies.contains(cell) {
-                self.unlink(*cell, id);
-            }
+        for cell in previous.iter().filter(|c| !dependencies.contains(c)) {
+            self.unlink(*cell, id);
         }
-        for cell in dependencies.iter() {
-            if !previous.contains(cell) {
-                self.dependents.entry(*cell).or_default().insert(id);
-                self.edges += 1;
-            }
+        for cell in dependencies.iter().filter(|c| !previous.contains(c)) {
+            self.dependents.entry(*cell).or_default().insert(id);
+            self.edges += 1;
         }
         if let Some(Node::Signal(signal)) = self.nodes.get_mut(&id) {
             signal.dependencies = dependencies;
@@ -147,8 +186,7 @@ impl Store {
     }
     fn unlink(&mut self, cell: Id, signal: Id) {
         if let Some(ids) = self.dependents.get_mut(&cell) {
-            if ids.contains(&signal) {
-                ids.remove(&signal);
+            if ids.remove(&signal).is_some() {
                 self.edges -= 1;
             }
             if ids.is_empty() {
@@ -157,11 +195,11 @@ impl Store {
         }
     }
     pub(super) fn remove_since(&mut self, first: Id) {
-        let dead = self
+        let dead: Vec<_> = self
             .nodes
             .range(first..)
             .filter_map(|(id, _)| (!self.retained.contains(id)).then_some(*id))
-            .collect::<Vec<_>>();
+            .collect();
         if !dead.is_empty() {
             self.touch();
         }
@@ -179,6 +217,28 @@ impl Store {
     }
 }
 impl Runtime<'_, '_> {
+    pub(super) fn check_reactive_capacity(
+        &self,
+        message: &str,
+        span: Span,
+    ) -> Result<(), Diagnostic> {
+        if self.cp.reactive.nodes.len() >= self.limits.data.max_values {
+            return Err(self.error("S303", message, span));
+        }
+        Ok(())
+    }
+    pub(super) fn binding_type_of(&self, binding: &Binding) -> Option<Type> {
+        match binding {
+            Binding::Value(value) => Some(value.ty()),
+            Binding::Deferred(id) | Binding::Reactive(id) => self
+                .cp
+                .reactive
+                .nodes
+                .get(id)
+                .map(|n| n.ty().as_ref().clone()),
+            Binding::Module(_) => None,
+        }
+    }
     pub(super) fn binding_value(
         &mut self,
         binding: &Binding,
@@ -206,57 +266,51 @@ impl Runtime<'_, '_> {
     }
     pub(super) fn read_reactive(&mut self, id: Id, span: Span) -> Result<Value, Diagnostic> {
         self.observe_signal_sample();
-        let node = self.reactive.nodes.get(&id).ok_or_else(|| {
+        let node = self.cp.reactive.nodes.get(&id).ok_or_else(|| {
             self.error("S140", "reactive binding escaped its lexical scope", span)
         })?;
         match node {
-            Node::Cell(cell) => {
-                let value = if cell.sampled_at == Some(self.cursor) {
-                    cell.value.clone()
-                } else {
-                    self.refresh_cell(id, span)?;
-                    let Some(Node::Cell(cell)) = self.reactive.nodes.get(&id) else {
-                        unreachable!("live cell")
-                    };
-                    cell.value.clone()
-                };
+            Node::Cell(_) => {
+                self.refresh_cell(id, span)?;
+                let value = self.cp.reactive.expect_cell(id).value.clone();
                 if let Some(frame) = self.signal_frames.last_mut() {
                     frame.dependencies.insert(id);
                 }
                 Ok(value)
             }
             Node::Signal(signal) => {
-                let dependencies = signal.dependencies.clone();
-                for dependency in &dependencies {
-                    self.refresh_cell(*dependency, span)?;
+                for dep in signal.dependencies.clone() {
+                    self.refresh_cell(dep, span)?;
                 }
-                let Some(Node::Signal(signal)) = self.reactive.nodes.get(&id).cloned() else {
+                let Some(Node::Signal(signal)) = self.cp.reactive.nodes.get(&id).cloned() else {
                     unreachable!("live signal")
                 };
-                if self.signal_frames.iter().any(|frame| frame.id == id) {
+                if self.signal_frames.iter().any(|f| f.id == id) {
                     let chain = self
                         .signal_frames
                         .iter()
-                        .filter_map(|frame| match self.reactive.nodes.get(&frame.id) {
-                            Some(Node::Signal(signal)) => Some(signal.name.as_str()),
+                        .filter_map(|f| match self.cp.reactive.nodes.get(&f.id) {
+                            Some(Node::Signal(s)) => Some(s.name.as_str()),
                             _ => None,
                         })
                         .chain(std::iter::once(signal.name.as_str()))
                         .collect::<Vec<_>>()
                         .join(" -> ");
-                    return Err(self.error("S141",format!("reactive dependency cycle: {chain}; remove the signal's dependency on itself, including through helper calls"),span));
+                    return Err(self.error("S141", format!("reactive dependency cycle: {chain}; remove the signal's dependency on itself, including through helper calls"), span));
                 }
-                if !signal.dirty
-                    && (!signal.temporal || signal.sampled_at == Some(self.cursor))
-                    && let Some(value) = &signal.cached
-                {
-                    self.statistics.signal_cache_hits += 1;
-                    if let Some(frame) = self.signal_frames.last_mut() {
-                        frame
-                            .dependencies
-                            .extend(signal.dependencies.iter().copied());
-                        frame.temporal |= signal.temporal;
+                let propagate = |frames: &mut [Frame], deps: imbl::OrdSet<Id>, temporal: bool| {
+                    if let Some(parent) = frames.last_mut() {
+                        parent.dependencies.extend(deps);
+                        parent.temporal |= temporal;
                     }
+                };
+                if let Some(value) = signal.fresh_value(self.cursor) {
+                    self.statistics.signal_cache_hits += 1;
+                    propagate(
+                        &mut self.signal_frames,
+                        signal.dependencies.clone(),
+                        signal.temporal,
+                    );
                     return Ok(value.clone());
                 }
                 if self.signal_frames.len() >= self.limits.max_call_depth {
@@ -271,56 +325,46 @@ impl Runtime<'_, '_> {
                     dependencies: Default::default(),
                     temporal: false,
                 });
-                let previous_module = std::mem::replace(&mut self.module, signal.module.clone());
-                let previous_types =
-                    std::mem::replace(&mut self.type_bindings, signal.types.clone());
-                let previous_identity =
-                    std::mem::replace(&mut self.identity, signal.identity.clone());
-                let previous_calls =
+                let prev_identity = std::mem::replace(&mut self.identity, signal.identity.clone());
+                let prev_calls =
                     std::mem::replace(&mut self.source_calls, signal.source_calls.clone());
-                let previous_name = self
+                let prev_name = self
                     .named_constructor
                     .replace((signal.expression.span.start, signal.name.clone()));
-                let previous_time = self.cursor;
+                let prev_time = self.cursor;
                 if let Some(time) = signal.frozen_at {
                     self.cursor = time;
                 }
-                let result = self.expression(&signal.expression, &signal.scope);
-                self.cursor = previous_time;
-                self.module = previous_module;
-                self.type_bindings = previous_types;
-                self.identity = previous_identity;
-                self.source_calls = previous_calls;
-                self.named_constructor = previous_name;
+                let result =
+                    self.with_module_types(signal.module.clone(), signal.types.clone(), |rt| {
+                        rt.expression(&signal.expression, &signal.scope)
+                    });
+                self.cursor = prev_time;
+                self.identity = prev_identity;
+                self.source_calls = prev_calls;
+                self.named_constructor = prev_name;
                 let mut frame = self.signal_frames.pop().expect("active signal frame");
-                let value = result?
-                    .with_type(&signal.ty)
-                    .map_err(|e| self.error("S140", e, signal.span))?;
-                validate_value(&signal.ty, &value).map_err(|e| {
-                    self.error(
-                        "S140",
-                        format!("signal '{}': {e}", signal.name),
-                        signal.span,
-                    )
-                })?;
+                let value = self.validated_value(
+                    result?,
+                    &signal.ty,
+                    &format!("signal '{}'", signal.name),
+                    signal.span,
+                )?;
                 frame.dependencies = frame
                     .dependencies
                     .into_iter()
-                    .filter(|id| matches!(self.reactive.nodes.get(id), Some(Node::Cell(_))))
+                    .filter(|id| matches!(self.cp.reactive.nodes.get(id), Some(Node::Cell(_))))
                     .collect();
-                self.reactive.link(id, frame.dependencies.clone());
+                self.cp.reactive.link(id, frame.dependencies.clone());
                 self.retain_binding_value(&value, signal.span)?;
-                if let Some(Node::Signal(current)) = self.reactive.nodes.get_mut(&id) {
+                if let Some(Node::Signal(current)) = self.cp.reactive.nodes.get_mut(&id) {
                     current.cached = Some(value.clone());
                     current.dirty = false;
                     current.temporal = frame.temporal;
                     current.sampled_at = Some(self.cursor);
                 }
-                if let Some(parent) = self.signal_frames.last_mut() {
-                    parent.dependencies.extend(frame.dependencies);
-                    parent.temporal |= frame.temporal;
-                }
-                self.reactive.touch();
+                propagate(&mut self.signal_frames, frame.dependencies, frame.temporal);
+                self.cp.reactive.touch();
                 if signal.frozen_at.is_some() {
                     self.statistics.forced_values += 1;
                 } else {
@@ -338,9 +382,10 @@ impl Runtime<'_, '_> {
         env: &Env,
         span: Span,
     ) -> Result<Binding, Diagnostic> {
-        if self.reactive.nodes.len() >= self.limits.data.max_values {
-            return Err(self.error("S303","live reactive bindings exceed the configured data-value limit; reduce retained signals/cells or loop output",span));
-        }
+        self.check_reactive_capacity(
+            "live reactive bindings exceed the configured data-value limit; reduce retained signals/cells or loop output",
+            span,
+        )?;
         let ty = self.binding_type(span)?;
         if kind == BindingKind::Sig && self.call_returns_signal(expr) {
             let Value::Signal(signal) = self.capture_signal(expr, env, &ty)? else {
@@ -349,12 +394,9 @@ impl Runtime<'_, '_> {
             return Ok(Binding::Reactive(signal.id));
         }
         let id = if kind == BindingKind::Mut {
-            let value = self
-                .expression(expr, env)?
-                .with_type(&ty)
-                .map_err(|e| self.error("S140", e, span))?;
-            validate_value(&ty, &value)
-                .map_err(|e| self.error("S140", format!("mutable binding '{name}': {e}"), span))?;
+            let value = self.expression(expr, env)?;
+            let value =
+                self.validated_value(value, &ty, &format!("mutable binding '{name}'"), span)?;
             self.insert_cell(name, &ty, value, span)?
         } else {
             let scope = signals::capture_scope(expr, env);
@@ -380,7 +422,7 @@ impl Runtime<'_, '_> {
             ));
         };
         self.refresh_cell(id, span)?;
-        let Some(Node::Cell(cell)) = self.reactive.nodes.get(&id) else {
+        let Some(Node::Cell(cell)) = self.cp.reactive.nodes.get(&id) else {
             return Err(self.error(
                 "S140",
                 format!("'{name}' is a read-only signal; assign to its mut inputs instead"),
@@ -401,13 +443,10 @@ impl Runtime<'_, '_> {
         let value = self
             .expression(expr, env)?
             .with_type(&ty)
-            .map_err(|e| self.error("S140", e, span))?;
+            .map_err(self.err("S140", span))?;
         self.refresh_cell(id, span)?;
         let delta = if self.list_edit.is_some() {
-            let Some(Node::Cell(current)) = self.reactive.nodes.get(&id) else {
-                unreachable!("live assignment target");
-            };
-            let current = current.value.clone();
+            let current = self.cp.reactive.expect_cell(id).value.clone();
             self.take_list_edit(name, expr, &current, &value, &ty)
         } else {
             None
@@ -416,15 +455,12 @@ impl Runtime<'_, '_> {
             validate_value(&ty, &value)
                 .map_err(|e| self.error("S140", format!("cannot assign '{name}': {e}"), span))?;
         }
-        let (start, easing) = (self.cursor, Easing::default());
-        let unchanged = match (self.reactive.nodes.get(&id), &value, &delta) {
-            (Some(Node::Cell(current)), Value::List(value), Some(delta))
-                if delta.cow_bytes == 0 =>
-            {
-                matches!(&current.value, Value::List(current) if current.values.ptr_eq(&value.values) || current == value)
+        let unchanged = match (self.cp.reactive.nodes.get(&id), &value, &delta) {
+            (Some(Node::Cell(c)), Value::List(v), Some(d)) if d.cow_bytes == 0 => {
+                matches!(&c.value, Value::List(cur) if cur.values.ptr_eq(&v.values) || cur == v)
             }
             (_, _, Some(_)) => false,
-            (Some(Node::Cell(current)), value, None) => current.value == *value,
+            (Some(Node::Cell(c)), value, None) => c.value == *value,
             _ => false,
         };
         // Entry animations are laid out after evaluation. Put writes to live
@@ -432,7 +468,7 @@ impl Runtime<'_, '_> {
         let planned = !list
             && self.animation.reactive.has_cell(id)
             && self.root_active
-            && !self.outputs.is_empty();
+            && !self.cp.outputs.is_empty();
         // Earlier animation values can change the cell by the time this
         // assignment runs, even when its eager value already matches.
         if unchanged && !planned {
@@ -444,21 +480,8 @@ impl Runtime<'_, '_> {
         } else {
             self.retain_binding_value(&value, span)?;
         }
-        if list && (timed || self.cursor > start) {
-            self.write_list_assignment(
-                id,
-                &value,
-                start,
-                delta.as_ref().map(|delta| &delta.edit),
-                easing,
-                span,
-            )?;
-        } else if self.cursor > start {
-            self.ensure_animated_cell(id, span)?;
-            self.animation
-                .reactive
-                .animate_cell(id, start, self.cursor, value.clone(), easing)
-                .map_err(|error| self.error("S140", error, span))?;
+        if list && timed {
+            self.write_list_assignment(id, &value, delta.as_ref().map(|d| &d.edit), span)?;
         } else if planned {
             let plan = self.cell_plan(id, value.clone(), 0.into(), Easing::Linear, None, span);
             self.collect_plan(plan, span)?;
@@ -466,28 +489,24 @@ impl Runtime<'_, '_> {
             self.animation
                 .reactive
                 .write_cell(id, self.cursor, value.clone())
-                .map_err(|e| self.error("S140", e, span))?;
+                .map_err(self.err("S140", span))?;
         }
-        let Some(Node::Cell(current)) = self.reactive.nodes.get_mut(&id) else {
-            unreachable!("validated mutable cell")
-        };
+        let current = self.cp.reactive.expect_cell_mut(id);
         current.value = value;
         current.sampled_at = Some(self.cursor);
         self.invalidate_cell(id);
-        self.reactive.touch();
+        self.cp.reactive.touch();
         self.statistics.mutable_writes += 1;
         Ok(())
     }
     pub(super) fn binding_type(&self, span: Span) -> Result<Type, Diagnostic> {
-        self.loaded
-            .iter()
-            .find(|module| module.id == self.module)
-            .and_then(|module| module.checked.binding_types.get(&span.start))
+        self.checked()
+            .and_then(|c| c.binding_types.get(&span.start))
             .map(|ty| ty.substitute(&self.type_bindings))
             .ok_or_else(|| self.error("S140", "binding is missing its checked static type", span))
     }
     pub(super) fn refresh_cell(&mut self, id: Id, span: Span) -> Result<(), Diagnostic> {
-        let Some(Node::Cell(cell)) = self.reactive.nodes.get(&id) else {
+        let Some(Node::Cell(cell)) = self.cp.reactive.nodes.get(&id) else {
             return Ok(());
         };
         if cell.sampled_at == Some(self.cursor) {
@@ -497,36 +516,34 @@ impl Runtime<'_, '_> {
             Value::List(
                 self.animation
                     .sample_list(id, self.cursor)
-                    .map_err(|error| self.error("S140", error, span))?
+                    .map_err(self.err("S140", span))?
                     .expect("registered list channel"),
             )
         } else if self.animation.reactive.has_cell(id) {
             self.animation
                 .reactive
                 .sample_cell(id, self.cursor)
-                .map_err(|error| self.error("S140", error, span))?
+                .map_err(self.err("S140", span))?
         } else {
             return Ok(());
         };
-        let Some(Node::Cell(cell)) = self.reactive.nodes.get_mut(&id) else {
-            unreachable!("live cell")
-        };
+        let cell = self.cp.reactive.expect_cell_mut(id);
         let changed = cell.value != value;
         cell.value = value;
         cell.sampled_at = Some(self.cursor);
-        self.reactive.touch();
+        self.cp.reactive.touch();
         if changed {
             self.invalidate_cell(id);
         }
         Ok(())
     }
     fn invalidate_cell(&mut self, id: Id) {
-        if let Some(dependents) = self.reactive.dependents.get(&id).cloned() {
+        if let Some(dependents) = self.cp.reactive.dependents.get(&id).cloned() {
             for signal in dependents {
-                if let Some(Node::Signal(signal)) = self.reactive.nodes.get_mut(&signal)
-                    && !signal.dirty
+                if let Some(Node::Signal(s)) = self.cp.reactive.nodes.get_mut(&signal)
+                    && !s.dirty
                 {
-                    signal.dirty = true;
+                    s.dirty = true;
                     self.statistics.signal_invalidations += 1;
                 }
             }
@@ -538,49 +555,44 @@ impl Runtime<'_, '_> {
         span: Span,
     ) -> Result<(), Diagnostic> {
         match value {
-            Value::Signal(signal) => {
-                self.reactive.retain(signal.id);
-            }
+            Value::Signal(signal) => self.cp.reactive.retain(signal.id),
             Value::DataFrame(frame) => {
                 return frame
                     .retain(
-                        &mut self.retained_frames,
-                        &mut self.retained_bytes,
-                        &mut self.retained_items,
+                        &mut self.cp.retained_frames,
+                        &mut self.cp.retained_bytes,
+                        &mut self.cp.retained_items,
                     )
-                    .map_err(|message| self.error("S303", message, span));
+                    .map_err(self.err("S303", span));
             }
             Value::Series(series) => {
                 series
                     .frame
                     .retain(
-                        &mut self.retained_frames,
-                        &mut self.retained_bytes,
-                        &mut self.retained_items,
+                        &mut self.cp.retained_frames,
+                        &mut self.cp.retained_bytes,
+                        &mut self.cp.retained_items,
                     )
-                    .map_err(|message| self.error("S303", message, span))?;
-                self.retained_bytes = self
-                    .retained_bytes
-                    .checked_sub(series.expression_bytes)
-                    .ok_or_else(|| {
-                        self.error("S303", "retained Series byte budget exceeded", span)
-                    })?;
-                self.retained_items =
-                    self.retained_items
-                        .checked_sub(series.nodes)
-                        .ok_or_else(|| {
-                            self.error("S303", "retained Series value budget exceeded", span)
-                        })?;
-                return Ok(());
+                    .map_err(self.err("S303", span))?;
+                self.charge_retained_bytes(
+                    series.expression_bytes,
+                    "retained Series byte budget exceeded",
+                    span,
+                )?;
+                return self.charge_retained_items(
+                    series.nodes,
+                    "retained Series value budget exceeded",
+                    span,
+                );
             }
             _ => {}
         }
         ebi_core::value_budget::charge_with_budget(
             value,
-            &mut self.retained_bytes,
-            &mut self.retained_items,
+            &mut self.cp.retained_bytes,
+            &mut self.cp.retained_items,
             self.limits.data.max_depth,
-            &mut self.retained_resources,
+            &mut self.cp.retained_resources,
         )
         .map_err(|e| self.error("S303", format!("preparation binding budget: {e}"), span))
     }
@@ -589,16 +601,8 @@ impl Runtime<'_, '_> {
         body: &[Statement],
         env: &mut Env,
     ) -> Result<Option<Value>, Diagnostic> {
-        let first = self.reactive.next;
-        let result = self.block(body, env, false);
-        if first != self.reactive.next {
-            self.reactive.remove_since(first);
-        }
-        result
+        self.with_reactive_scope(|rt| rt.block(body, env, false))
     }
-}
-
-impl Runtime<'_, '_> {
     pub(super) fn instance_site(&self, span: Span) -> String {
         self.instance_paths
             .get(&self.module)
@@ -608,13 +612,41 @@ impl Runtime<'_, '_> {
                 |path| format!("{}::{path}", self.module),
             )
     }
+    pub(super) fn expression_mutates(&self, expr: &Expr) -> bool {
+        let Some(checked) = self.checked() else {
+            return true;
+        };
+        let mut mutates = false;
+        expr.visit_while(&mut |expr| {
+            if self.observed_signal(expr).is_some() {
+                return false;
+            }
+            if let ExprKind::Call { callee, args, .. } = &expr.kind
+                && !checked.partial_calls.contains(&span_key(expr.span))
+            {
+                let args = checked.call_arguments(expr.span, args);
+                mutates |= crate::analysis::lookup(callee, checked)
+                    .is_some_and(|ty| ty.signatures().iter().any(|s| s.mutates))
+                    || crate::timing::builtin_call(callee, args, &checked.native_methods)
+                        .is_some_and(|call| {
+                            call.capabilities(checked)
+                                .contains(ebi_core::FnCapability::Mut)
+                                || crate::list_functions::callback_type(&call, checked)
+                                    .is_some_and(|ty| ty.signatures().iter().any(|s| s.mutates))
+                        });
+            }
+            !mutates
+        });
+        mutates
+    }
 }
+
 pub(super) fn instance_paths(module: &Module) -> BTreeMap<usize, String> {
     fn expression(expr: &Expr, path: &str, out: &mut BTreeMap<usize, String>) {
         let mut index = 0;
         expr.visit_while(&mut |expr| {
-            if let ExprKind::Function(declaration) = &expr.kind {
-                function(declaration, &format!("{path}.closure{index}"), out);
+            if let ExprKind::Function(decl) = &expr.kind {
+                function(decl, &format!("{path}.closure{index}"), out);
                 index += 1;
             }
             if matches!(expr.kind, ExprKind::Call { .. }) {
@@ -631,9 +663,9 @@ pub(super) fn instance_paths(module: &Module) -> BTreeMap<usize, String> {
         else {
             unreachable!("function AST")
         };
-        for parameter in parameters {
-            if let Some(value) = &parameter.default {
-                expression(value, &format!("{path}.{}", parameter.name), out);
+        for p in parameters {
+            if let Some(value) = &p.default {
+                expression(value, &format!("{path}.{}", p.name), out);
             }
         }
         block(body, path, out);
@@ -646,7 +678,6 @@ pub(super) fn instance_paths(module: &Module) -> BTreeMap<usize, String> {
                 | StatementKind::Assign { value, .. }
                 | StatementKind::Expr(value)
                 | StatementKind::Return(Some(value)) => expression(value, &path, out),
-                StatementKind::Return(None) => {}
                 StatementKind::Function { name, .. } => {
                     function(statement, &format!("fn.{name}"), out);
                 }
@@ -667,8 +698,8 @@ pub(super) fn instance_paths(module: &Module) -> BTreeMap<usize, String> {
                 }
                 StatementKind::Match { value, cases } => {
                     expression(value, &path, out);
-                    for (index, case) in cases.iter().enumerate() {
-                        block(&case.body, &format!("{path}.case{index}"), out);
+                    for (i, case) in cases.iter().enumerate() {
+                        block(&case.body, &format!("{path}.case{i}"), out);
                     }
                 }
                 _ => {}
@@ -678,42 +709,4 @@ pub(super) fn instance_paths(module: &Module) -> BTreeMap<usize, String> {
     let mut out = BTreeMap::new();
     block(&module.statements, "root", &mut out);
     out
-}
-
-impl Runtime<'_, '_> {
-    pub(super) fn expression_mutates(&self, expr: &Expr) -> bool {
-        let Some(module) = self.current_module() else {
-            return true;
-        };
-        let mut mutates = false;
-        expr.visit_while(&mut |expr| {
-            if self.observed_signal(expr).is_some() {
-                return false;
-            }
-            if let ExprKind::Call { callee, args, .. } = &expr.kind
-                && !module
-                    .checked
-                    .partial_calls
-                    .contains(&(expr.span.start, expr.span.end))
-            {
-                let args = module.checked.call_arguments(expr.span, args);
-                mutates |= crate::analysis::lookup(callee, module.checked.as_ref())
-                    .is_some_and(|ty| ty.signatures().iter().any(|signature| signature.mutates))
-                    || crate::timing::builtin_call(callee, args, &module.checked.native_methods)
-                        .is_some_and(|call| {
-                            call.capabilities(module.checked.as_ref())
-                                .contains(ebi_core::FnCapability::Mut)
-                                || crate::list_functions::callback_type(
-                                    &call,
-                                    module.checked.as_ref(),
-                                )
-                                .is_some_and(|ty| {
-                                    ty.signatures().iter().any(|signature| signature.mutates)
-                                })
-                        });
-            }
-            !mutates
-        });
-        mutates
-    }
 }

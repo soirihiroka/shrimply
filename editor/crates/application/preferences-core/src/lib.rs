@@ -2,8 +2,7 @@ use panko::Color;
 use panko_core::{Fraction, Time};
 #[cfg(not(target_arch = "wasm32"))]
 use rusqlite::{Connection, OptionalExtension, params};
-use shrimply_project_document::project::DEFAULT_TEXT_FONT_FAMILY;
-pub use shrimply_project_document::project::FontFamily;
+use shrimply_project_document::project::{DEFAULT_TEXT_FONT_FAMILY, FontFamily};
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_recent_projects::settings_db_path;
 use std::cell::RefCell;
@@ -16,17 +15,16 @@ use std::str::FromStr;
 use web_sys::Storage as Connection;
 
 #[cfg(not(target_arch = "wasm32"))]
-pub mod cli;
+mod cli;
 mod editor_layout;
 pub mod remote;
 pub mod settings;
 pub mod shortcuts;
-mod ui;
 pub use editor_layout::{EditorLayout, update_editor_layout};
-pub use ui::*;
+pub use shrimply_compute_client::server_status as compute_server_status;
 
 const KEY_DEFAULT_TEXT_FONT_FAMILY: &str = "text_font_family";
-const KEY_COMPUTE_SERVER_URLS: &str = "compute_server_urls";
+pub(crate) const KEY_COMPUTE_SERVER_URLS: &str = "compute_server_urls";
 const KEY_PROJECT_SERVER_URLS: &str = "project_server_urls";
 const KEY_PREVIEW_IMAGE_FOLDER: &str = "preview_image_folder";
 
@@ -39,6 +37,9 @@ const MAX_PREVIEW_SHADOW_SIZE_PX: u32 = 200;
 const MIN_TEMPORAL_DECODER_POOL_SIZE: u32 = 1;
 const MAX_TEMPORAL_DECODER_POOL_SIZE: u32 = 256;
 const GIB_BYTES: u64 = 1024 * 1024 * 1024;
+pub(crate) const VISUAL_DURATION_SCALE: i64 = 10;
+pub(crate) const GPU_MEMORY_SCALE: i64 = 4;
+
 pub const DEFAULT_VISUAL_DURATION: Time = Time {
     seconds: Fraction::new_raw(3, 1),
 };
@@ -54,11 +55,15 @@ macro_rules! string_enum {
         #[derive(Clone, Copy, Debug, Eq, PartialEq)]
         pub enum $name { $($variant,)+ }
         impl $name {
+            const ALL: &'static [Self] = &[$(Self::$variant,)+];
             const fn key(self) -> &'static str {
                 match self { $(Self::$variant => $key,)+ }
             }
             fn from_key(value: &str) -> Option<Self> {
-                match value { $($key => Some(Self::$variant),)+ _ => None }
+                Self::ALL.iter().copied().find(|v| v.key() == value)
+            }
+            pub(crate) fn from_index(index: i64) -> Option<Self> {
+                usize::try_from(index).ok().and_then(|i| Self::ALL.get(i).copied())
             }
         }
     };
@@ -66,18 +71,25 @@ macro_rules! string_enum {
 
 string_enum!(PreviewUpsampleMethod { Nearest => "nearest", Bilinear => "bilinear" });
 string_enum!(PreviewDownsampleMethod { Nearest => "nearest", Bilinear => "bilinear", Trilinear => "trilinear" });
+string_enum!(NoriAppearance {
+    Style => "nori_style",
+    ColorScheme => "nori_color_scheme",
+    Primary => "nori_primary",
+    MaterialSeed => "nori_material_seed",
+});
 
 macro_rules! define_preferences {
     (
-        bools { $($b_field:ident => $b_key:literal = $b_def:expr, $b_set:ident;)* }
+        bools { $($b_vis:vis $b_field:ident => $b_key:literal = $b_def:expr, $b_set:ident;)* }
         u32s { $($u_field:ident => $u_key:literal = $u_def:expr, $u_min:expr => $u_max:expr, $u_set:ident;)* }
         colors { $($c_field:ident => $c_key:literal = $c_def:expr, $c_set:ident;)* }
         bool_strings { $($bs_field:ident => $bs_key:literal = $bs_def:literal, $bs_set:ident;)* }
-        strings { $($s_field:ident => $s_key:literal = $s_def:expr, $s_set:ident;)* }
+        strings { $($s_vis:vis $s_field:ident => $s_key:literal = $s_def:expr, $s_set:ident;)* }
+        enums { $($e_field:ident : $e_ty:ty => $e_key:literal = $e_def:expr, $e_set:ident;)* }
         custom {
             $(
-                $field:ident : $ty:ty, |$conn:ident| $load:expr
-                $(=> $key:expr, |$enc:ident| $encode:expr, $setter:ident($arg:ident: $arg_ty:ty) => $norm:expr)?;
+                $c_vis:vis $field:ident : $ty:ty, |$conn:ident| $load:expr
+                => $key:expr, |$enc:ident| $encode:expr, $setter:ident($arg:ident: $arg_ty:ty) => $norm:expr;
             )*
         }
     ) => {
@@ -92,6 +104,7 @@ macro_rules! define_preferences {
             $( pub $c_field: Color<u8>, )*
             $( pub $bs_field: String, )*
             $( pub $s_field: String, )*
+            $( pub $e_field: $e_ty, )*
             $( pub $field: $ty, )*
         }
 
@@ -107,31 +120,33 @@ macro_rules! define_preferences {
                     $( $c_field: read_color(conn, $c_key, $c_def), )*
                     $( $bs_field: read_str(conn, $bs_key, $bs_def, |v| matches!(v, "true" | "false")), )*
                     $( $s_field: read_str(conn, $s_key, $s_def, |_| true), )*
+                    $( $e_field: read_parsed(conn, $e_key, $e_def, |v| v.key().into(), <$e_ty>::from_key), )*
                     $( $field: { let $conn = conn; $load }, )*
                 };
                 snapshot.compute_server_urls =
                     read_urls(conn, KEY_COMPUTE_SERVER_URLS, &snapshot.compute_server_url);
                 snapshot.project_server_urls = read_urls(conn, KEY_PROJECT_SERVER_URLS, "");
                 if !snapshot.compute_server_urls.contains(&snapshot.compute_server_url) {
-                    snapshot.compute_server_url = snapshot.compute_server_urls.first().cloned().unwrap_or_default();
+                    snapshot.compute_server_url =
+                        snapshot.compute_server_urls.first().cloned().unwrap_or_default();
                 }
                 snapshot
             }
         }
 
         $(
-            pub fn $b_set(store: &SharedPreferences, value: bool) {
+            $b_vis fn $b_set(store: &SharedPreferences, value: bool) {
                 update_pref(store, $b_key, value, |s| &mut s.$b_field, |&v| bool_str(v).to_owned());
             }
         )*
         $(
-            pub fn $u_set(store: &SharedPreferences, value: u32) {
+            pub(crate) fn $u_set(store: &SharedPreferences, value: u32) {
                 let next = value.clamp($u_min, $u_max);
                 update_pref(store, $u_key, next, |s| &mut s.$u_field, ToString::to_string);
             }
         )*
         $(
-            pub fn $c_set(store: &SharedPreferences, color: Color<u8>) {
+            pub(crate) fn $c_set(store: &SharedPreferences, color: Color<u8>) {
                 update_pref(store, $c_key, color, |s| &mut s.$c_field, |c| c.to_rgba_u32().to_string());
             }
         )*
@@ -141,29 +156,32 @@ macro_rules! define_preferences {
             }
         )*
         $(
-            pub fn $s_set(store: &SharedPreferences, value: &str) {
+            $s_vis fn $s_set(store: &SharedPreferences, value: &str) {
                 update_pref(store, $s_key, value.to_owned(), |s| &mut s.$s_field, Clone::clone);
             }
         )*
         $(
-            $(
-                pub fn $setter(store: &SharedPreferences, $arg: $arg_ty) {
-                    if let Some(next) = $norm {
-                        update_pref(store, $key, next, |s| &mut s.$field, |$enc| $encode);
-                    }
+            pub(crate) fn $e_set(store: &SharedPreferences, value: $e_ty) {
+                update_pref(store, $e_key, value, |s| &mut s.$e_field, |v| v.key().to_owned());
+            }
+        )*
+        $(
+            $c_vis fn $setter(store: &SharedPreferences, $arg: $arg_ty) {
+                if let Some(next) = $norm {
+                    update_pref(store, $key, next, |s| &mut s.$field, |$enc| $encode);
                 }
-            )?
+            }
         )*
     };
 }
 
 define_preferences! {
     bools {
-        preview_video_recording => "preview_video_recording" = true, set_preview_video_recording;
-        preview_zoom_pan_enabled => "preview_zoom_pan_enabled" = true, set_preview_zoom_pan_enabled;
-        preview_guides_visible => "preview_guides_visible" = false, set_preview_guides_visible;
-        preview_controls_visible => "preview_controls_visible" = true, set_preview_controls_visible;
-        preview_ocr_enabled => "preview_ocr_enabled" = true, set_preview_ocr_enabled;
+        pub(crate) preview_video_recording => "preview_video_recording" = true, set_preview_video_recording;
+        pub(crate) preview_zoom_pan_enabled => "preview_zoom_pan_enabled" = true, set_preview_zoom_pan_enabled;
+        pub preview_guides_visible => "preview_guides_visible" = false, set_preview_guides_visible;
+        pub preview_controls_visible => "preview_controls_visible" = true, set_preview_controls_visible;
+        pub preview_ocr_enabled => "preview_ocr_enabled" = true, set_preview_ocr_enabled;
     }
     u32s {
         timeline_snap_radius_px => "timeline_snap_radius_px" = 10, MIN_TIMELINE_SNAP_RADIUS_PX => MAX_TIMELINE_SNAP_RADIUS_PX, set_timeline_snap_radius_px;
@@ -180,24 +198,28 @@ define_preferences! {
         timeline_beat_grid => "timeline_beat_grid" = "true", set_timeline_beat_grid;
     }
     strings {
-        compute_server_url => "compute_server_url" = "", set_compute_server_url;
-        last_stt_model => "last_stt_model" = "", set_last_stt_model;
-        last_tts_model => "last_tts_model" = "", set_last_tts_model;
+        pub(crate) compute_server_url => "compute_server_url" = "", set_compute_server_url;
+        pub last_stt_model => "last_stt_model" = "", set_last_stt_model;
+        pub last_tts_model => "last_tts_model" = "", set_last_tts_model;
+    }
+    enums {
+        preview_upsample_method: PreviewUpsampleMethod => "preview_upsample_method" = PreviewUpsampleMethod::Bilinear, set_preview_upsample_method;
+        preview_downsample_method: PreviewDownsampleMethod => "preview_downsample_method" = PreviewDownsampleMethod::Trilinear, set_preview_downsample_method;
     }
     custom {
-        caption_font_size: f32,
+        pub(crate) caption_font_size: f32,
             |conn| read_f32(conn, "caption_font_size", 32.0, MIN_CAPTION_FONT_SIZE, MAX_CAPTION_FONT_SIZE)
             => "caption_font_size", |v| v.to_string(),
             set_caption_font_size(v: f32) => Some(v.clamp(MIN_CAPTION_FONT_SIZE, MAX_CAPTION_FONT_SIZE));
-        timeline_cursor: String,
+        pub timeline_cursor: String,
             |conn| read_str(conn, "timeline_cursor", "pointer", |v| matches!(v, "pointer" | "cut"))
             => "timeline_cursor", |v| v.clone(),
             set_timeline_cursor(cursor: &str) => matches!(cursor, "pointer" | "cut").then(|| cursor.to_owned());
-        timeline_drag_collision_mode: String,
+        pub timeline_drag_collision_mode: String,
             |conn| read_str(conn, "timeline_drag_collision_mode", "overwrite", |v| matches!(v, "overwrite" | "block" | "new_track"))
             => "timeline_drag_collision_mode", |v| v.clone(),
             set_timeline_drag_collision_mode(mode: &str) => matches!(mode, "overwrite" | "block" | "new_track").then(|| mode.to_owned());
-        default_visual_duration: Time,
+        pub(crate) default_visual_duration: Time,
             |conn| conn.map_or(DEFAULT_VISUAL_DURATION, |c| Time::from_seconds_f64(f64::from(read_f32(
                 Some(c), "default_visual_duration_seconds",
                 DEFAULT_VISUAL_DURATION.as_secs_f64() as f32,
@@ -206,28 +228,20 @@ define_preferences! {
             ))))
             => "default_visual_duration_seconds", |v| v.as_secs_f64().to_string(),
             set_default_visual_duration(duration: Time) => Some(duration.clamp(MIN_VISUAL_DURATION, MAX_VISUAL_DURATION));
-        default_text_font_family: FontFamily,
-            |conn| read_parsed(conn, KEY_DEFAULT_TEXT_FONT_FAMILY, default_text_font_family(), encode_font_family, decode_font_family)
+        pub(crate) default_text_font_family: FontFamily,
+            |conn| read_parsed(conn, KEY_DEFAULT_TEXT_FONT_FAMILY, FontFamily::GoogleFonts { name: DEFAULT_TEXT_FONT_FAMILY.to_string() }, encode_font_family, decode_font_family)
             => KEY_DEFAULT_TEXT_FONT_FAMILY, |v| encode_font_family(v),
             set_default_text_font_family(family: FontFamily) => (!family.name().trim().is_empty()).then_some(family);
-        preview_upsample_method: PreviewUpsampleMethod,
-            |conn| read_parsed(conn, "preview_upsample_method", PreviewUpsampleMethod::Bilinear, |v| v.key().into(), PreviewUpsampleMethod::from_key)
-            => "preview_upsample_method", |v| v.key().to_owned(),
-            set_preview_upsample_method(method: PreviewUpsampleMethod) => Some(method);
-        preview_downsample_method: PreviewDownsampleMethod,
-            |conn| read_parsed(conn, "preview_downsample_method", PreviewDownsampleMethod::Trilinear, |v| v.key().into(), PreviewDownsampleMethod::from_key)
-            => "preview_downsample_method", |v| v.key().to_owned(),
-            set_preview_downsample_method(method: PreviewDownsampleMethod) => Some(method);
-        gpu_host_memory_gib: Fraction,
+        pub(crate) gpu_host_memory_gib: Fraction,
             |conn| {
                 let max = physical_system_memory_gib();
                 read_parsed(conn, "gpu_host_memory_gib", max / Fraction::from(2_u8), ToString::to_string, |s| {
-                    Fraction::from_str(s).ok().filter(|&v| clamp_fraction(v, max) == v)
+                    Fraction::from_str(s).ok().filter(|&v| v.clamp(Fraction::from(0_u8), max) == v)
                 })
             }
             => "gpu_host_memory_gib", |v| v.to_string(),
-            set_gpu_host_memory_gib(size_gib: Fraction) => Some(clamp_fraction(size_gib, physical_system_memory_gib()));
-        blender_binary: Option<PathBuf>,
+            set_gpu_host_memory_gib(size_gib: Fraction) => Some(size_gib.clamp(Fraction::from(0_u8), physical_system_memory_gib()));
+        pub(crate) blender_binary: Option<PathBuf>,
             |conn| {
                 let default = if cfg!(target_os = "macos") { "/Applications/Blender.app/Contents/MacOS/Blender" } else { "" };
                 let path = read_str(conn, "blender_binary", default, |_| true);
@@ -235,6 +249,223 @@ define_preferences! {
             }
             => "blender_binary", |v| v.as_deref().map_or_else(String::new, |p| p.to_string_lossy().into_owned()),
             set_blender_binary(binary: Option<&Path>) => Some(binary.map(Path::to_path_buf));
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum PreferencePage {
+    Appearance,
+    Performance,
+    Cache,
+    Trust,
+    Integrations,
+    Servers,
+}
+
+impl PreferencePage {
+    pub const ALL: [Self; 5 + (!cfg!(target_arch = "wasm32")) as usize] = [
+        Self::Appearance,
+        Self::Performance,
+        Self::Cache,
+        #[cfg(not(target_arch = "wasm32"))]
+        Self::Trust,
+        Self::Integrations,
+        Self::Servers,
+    ];
+
+    const fn meta(
+        self,
+    ) -> (
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static str,
+        &'static [&'static str],
+    ) {
+        match self {
+            Self::Appearance => (
+                "appearance",
+                "Appearance",
+                "appearance-symbolic",
+                "#7956BE",
+                &["Captions", "Text", "Preview", "Timeline"],
+            ),
+            Self::Performance => (
+                "performance",
+                "Performance",
+                "speedometer-symbolic",
+                "#B95728",
+                &["Acceleration Device", "Decoding", "Memory"],
+            ),
+            Self::Cache => ("cache", "Cache", "folder-download-symbolic", "#007184", &[]),
+            Self::Trust => (
+                "trust",
+                "Trust",
+                "security-high-symbolic",
+                "#218051",
+                &["Trusted sources"],
+            ),
+            Self::Integrations => (
+                "integrations",
+                "Integrations",
+                "application-x-executable-symbolic",
+                "#7651A6",
+                &["Command Line", "Blender"],
+            ),
+            Self::Servers => (
+                "servers",
+                "Servers",
+                "network-server-symbolic",
+                "#336AC6",
+                &["Project Servers", "Inference Servers"],
+            ),
+        }
+    }
+
+    pub fn id(self) -> &'static str {
+        self.meta().0
+    }
+    pub fn title(self) -> &'static str {
+        self.meta().1
+    }
+    pub fn icon(self) -> &'static str {
+        self.meta().2
+    }
+    pub fn color(self) -> &'static str {
+        self.meta().3
+    }
+    pub(crate) fn groups(self) -> &'static [&'static str] {
+        self.meta().4
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct PreferencePresentation {
+    pub label: &'static str,
+    pub subtitle: &'static str,
+    pub group: &'static str,
+    pub choices: &'static [&'static str],
+    pub category: PreferencePage,
+    pub in_settings: bool,
+    pub available: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct IntegerRange {
+    pub minimum: i64,
+    pub maximum: i64,
+    pub step: i64,
+    pub scale: i64,
+}
+
+impl IntegerRange {
+    const fn unit(minimum: i64, maximum: i64) -> Self {
+        Self {
+            minimum,
+            maximum,
+            step: 1,
+            scale: 1,
+        }
+    }
+    const fn scaled(minimum: i64, maximum: i64, scale: i64) -> Self {
+        Self {
+            minimum,
+            maximum,
+            step: 1,
+            scale,
+        }
+    }
+}
+
+macro_rules! define_preference_ids {
+    ($( $variant:ident => ($key:literal, $page:ident, $group:literal, $label:literal, $subtitle:literal, [$($choice:literal),*]) ),* $(,)?) => {
+        #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+        pub enum PreferenceId { $( $variant, )* }
+
+        impl PreferenceId {
+            pub(crate) const ALL: &'static [Self] = &[ $( Self::$variant, )* ];
+
+            pub fn key(self) -> &'static str {
+                match self { $( Self::$variant => $key, )* }
+            }
+
+            pub fn presentation(self) -> PreferencePresentation {
+                let (category, group, label, subtitle, choices): (
+                    PreferencePage, &'static str, &'static str, &'static str, &'static [&'static str],
+                ) = match self {
+                    $( Self::$variant => (PreferencePage::$page, $group, $label, $subtitle, &[$($choice),*]), )*
+                };
+                PreferencePresentation {
+                    label,
+                    subtitle,
+                    group,
+                    choices,
+                    category,
+                    in_settings: self != Self::PreviewControlsVisible,
+                    #[cfg(not(target_arch = "wasm32"))]
+                    available: self != Self::BlenderBinary || shrimply_blender_core::SUPPORTED,
+                    #[cfg(target_arch = "wasm32")]
+                    available: self != Self::BlenderBinary,
+                }
+            }
+        }
+    };
+}
+
+define_preference_ids! {
+    CaptionFontSize => ("caption-font-size", Appearance, "Captions", "Font Size", "", []),
+    CaptionBackgroundColor => ("caption-background-color", Appearance, "Captions", "Background Color", "", []),
+    DefaultTextFontFamily => ("default-text-font-family", Appearance, "Text", "Default Text Font", "", []),
+    DefaultVisualDuration => ("default-visual-duration", Appearance, "Timeline", "Default Visual Duration", "", []),
+    TimelineSnapRadius => ("timeline-snap-radius", Appearance, "Timeline", "Snap Attraction Radius", "Distance in pixels for timeline, beat, and preview snapping", []),
+    PreviewZoomPan => ("preview-zoom-pan", Appearance, "Preview", "Preview zoom and pan", "Scroll to zoom; middle-drag to pan; middle-click to fit.", []),
+    PreviewControlsVisible => ("preview-controls-visible", Appearance, "Preview", "Show Preview Controls", "", []),
+    TextSelectionColor => ("text-selection-color", Appearance, "Preview", "Text Selection Color", "", []),
+    PreviewPadding => ("preview-padding", Appearance, "Preview", "Padding", "Space around the video frame in pixels", []),
+    PreviewShadowSize => ("preview-shadow-size", Appearance, "Preview", "Shadow Size", "Drop shadow extent around the video frame in pixels", []),
+    PreviewUpsampleMethod => ("preview-upsample-method", Appearance, "Preview", "Preview Upsample Method", "Filter used when the preview is larger than the video", ["Nearest", "Bilinear"]),
+    PreviewDownsampleMethod => ("preview-downsample-method", Appearance, "Preview", "Preview Downsample Method", "Filter used when the preview is smaller than the video", ["Nearest", "Bilinear", "Trilinear"]),
+    PreviewVideoRecording => ("preview-video-recording", Appearance, "Preview", "Show Video Recording in Preview", "Composite active video recordings into the preview while recording", []),
+    TemporalDecoderPoolSize => ("temporal-decoder-pool-size", Performance, "Decoding", "Temporal Decoder Pool Size", "Maximum number of active video decoder sessions", []),
+    GpuHostMemory => ("gpu-host-memory", Performance, "Memory", "GPU Host Memory Budget", "Maximum system RAM available for CUDA spill and reconstructible GPU resources", []),
+    BlenderBinary => ("blender-binary", Integrations, "Blender", "Blender Binary", "", []),
+}
+
+impl PreferenceId {
+    pub(crate) fn integer_range(self) -> Option<IntegerRange> {
+        let s = panko_core::fraction_scaled_integer;
+        Some(match self {
+            Self::CaptionFontSize => {
+                IntegerRange::unit(MIN_CAPTION_FONT_SIZE as i64, MAX_CAPTION_FONT_SIZE as i64)
+            }
+            Self::DefaultVisualDuration => IntegerRange::scaled(
+                s(MIN_VISUAL_DURATION.seconds, VISUAL_DURATION_SCALE),
+                s(MAX_VISUAL_DURATION.seconds, VISUAL_DURATION_SCALE),
+                VISUAL_DURATION_SCALE,
+            ),
+            Self::TimelineSnapRadius => IntegerRange::unit(
+                i64::from(MIN_TIMELINE_SNAP_RADIUS_PX),
+                i64::from(MAX_TIMELINE_SNAP_RADIUS_PX),
+            ),
+            Self::PreviewPadding => IntegerRange::unit(0, i64::from(MAX_PREVIEW_PADDING_PX)),
+            Self::PreviewShadowSize => IntegerRange::unit(0, i64::from(MAX_PREVIEW_SHADOW_SIZE_PX)),
+            Self::PreviewUpsampleMethod => {
+                IntegerRange::unit(0, PreviewUpsampleMethod::ALL.len() as i64 - 1)
+            }
+            Self::PreviewDownsampleMethod => {
+                IntegerRange::unit(0, PreviewDownsampleMethod::ALL.len() as i64 - 1)
+            }
+            Self::TemporalDecoderPoolSize => IntegerRange::unit(
+                i64::from(MIN_TEMPORAL_DECODER_POOL_SIZE),
+                i64::from(MAX_TEMPORAL_DECODER_POOL_SIZE),
+            ),
+            Self::GpuHostMemory => IntegerRange::scaled(
+                0,
+                s(physical_system_memory_gib(), GPU_MEMORY_SCALE),
+                GPU_MEMORY_SCALE,
+            ),
+            _ => return None,
+        })
     }
 }
 
@@ -271,57 +502,49 @@ impl PreferencesStore {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn open() -> SharedPreferences {
-    let path = settings_db_path();
-    let conn = match Connection::open(&path) {
-        Ok(conn) => conn,
-        Err(error) => {
-            tracing::warn!(
-                "Could not open preferences DB at {}: {error}",
-                path.display()
-            );
-            return Rc::new(RefCell::new(PreferencesStore::new_with_conn(None)));
-        }
-    };
-    if let Err(error) = conn.execute(
-        "CREATE TABLE IF NOT EXISTS key_values (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL,
-            updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-        )",
-        [],
-    ) {
-        tracing::warn!("Could not initialize preferences DB: {error}");
-        return Rc::new(RefCell::new(PreferencesStore::new_with_conn(None)));
-    }
-    // The old key stored Geomini even when no font had been chosen.
-    if let Err(error) = conn.execute(
-        "INSERT OR IGNORE INTO key_values (key, value)
-         SELECT ?1, value FROM key_values WHERE key = ?2 AND value != ?3",
-        params![
-            KEY_DEFAULT_TEXT_FONT_FAMILY,
-            "default_text_font_family",
-            "google_fonts\tGeomini"
-        ],
-    ) {
-        tracing::warn!("Could not migrate the default text font preference: {error}");
-    }
-    Rc::new(RefCell::new(PreferencesStore::new_with_conn(Some(conn))))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 pub fn open_with_defaults() -> SharedPreferences {
     let path = settings_db_path();
-    let directory = path
+    let dir = path
         .parent()
         .expect("settings database should have a parent directory");
-    if let Err(error) = fs::create_dir_all(directory) {
+    if let Err(error) = fs::create_dir_all(dir) {
         tracing::warn!(
             "Could not create preferences dir {}: {error}",
-            directory.display()
+            dir.display()
         );
     }
-    open()
+    let conn = Connection::open(&path)
+        .inspect_err(|e| tracing::warn!("Could not open preferences DB at {}: {e}", path.display()))
+        .ok()
+        .filter(|conn| {
+            conn.execute(
+                "CREATE TABLE IF NOT EXISTS key_values (
+                    key TEXT PRIMARY KEY,
+                    value TEXT NOT NULL,
+                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+                )",
+                [],
+            )
+            .inspect_err(|e| tracing::warn!("Could not initialize preferences DB: {e}"))
+            .is_ok()
+        });
+    if let Some(conn) = &conn {
+        // The old key stored Geomini even when no font had been chosen.
+        let _ = conn
+            .execute(
+                "INSERT OR IGNORE INTO key_values (key, value)
+                 SELECT ?1, value FROM key_values WHERE key = ?2 AND value != ?3",
+                params![
+                    KEY_DEFAULT_TEXT_FONT_FAMILY,
+                    "default_text_font_family",
+                    "google_fonts\tGeomini"
+                ],
+            )
+            .inspect_err(|e| {
+                tracing::warn!("Could not migrate the default text font preference: {e}")
+            });
+    }
+    Rc::new(RefCell::new(PreferencesStore::new_with_conn(conn)))
 }
 
 #[cfg(target_arch = "wasm32")]
@@ -398,29 +621,10 @@ pub fn timeline_snapping(store: &SharedPreferences) -> (bool, f64) {
     )
 }
 
-#[derive(Clone, Copy)]
-pub enum NoriAppearance {
-    Style,
-    ColorScheme,
-    Primary,
-    MaterialSeed,
-}
-
-impl NoriAppearance {
-    const fn key(self) -> &'static str {
-        match self {
-            Self::Style => "nori_style",
-            Self::ColorScheme => "nori_color_scheme",
-            Self::Primary => "nori_primary",
-            Self::MaterialSeed => "nori_material_seed",
-        }
-    }
-}
-
 pub fn nori_appearance(store: &SharedPreferences, preference: NoriAppearance) -> Option<String> {
-    let state = store.borrow();
-    let conn = state.conn.as_ref()?;
-    let value = read_string_or_default(conn, preference.key(), "", |_| true);
+    let value = read_string_or_default(store.borrow().conn.as_ref()?, preference.key(), "", |_| {
+        true
+    });
     (!value.is_empty()).then_some(value)
 }
 
@@ -430,54 +634,54 @@ pub fn set_nori_appearance(
     value: &str,
 ) -> Result<(), String> {
     if let Some(conn) = &store.borrow().conn {
-        write_string(conn, preference.key(), value).map_err(|error| error.to_string())?;
+        write_string(conn, preference.key(), value).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
 
 fn unique_server_urls<'a>(urls: impl IntoIterator<Item = &'a str>) -> Vec<String> {
-    let mut normalized = Vec::new();
-    for url in urls
-        .into_iter()
-        .map(str::trim)
-        .filter(|url| !url.is_empty())
-    {
-        if !normalized.iter().any(|saved| saved == url) {
-            normalized.push(url.to_owned());
+    let mut out = Vec::new();
+    for url in urls.into_iter().map(str::trim).filter(|u| !u.is_empty()) {
+        if !out.iter().any(|saved| saved == url) {
+            out.push(url.to_owned());
         }
     }
-    normalized
+    out
 }
 
 fn read_urls(conn: Option<&Connection>, key: &str, default: &str) -> Vec<String> {
-    conn.map_or_else(Vec::new, |conn| {
-        unique_server_urls(read_string_or_default(conn, key, default, |_| true).lines())
+    conn.map_or_else(Vec::new, |c| {
+        unique_server_urls(read_string_or_default(c, key, default, |_| true).lines())
     })
 }
 
-pub fn set_compute_server_urls(store: &SharedPreferences, urls: &[String]) {
-    let normalized = unique_server_urls(urls.iter().map(String::as_str));
-    if let Err(error) = persist_server_urls(
-        store.borrow_mut(),
-        KEY_COMPUTE_SERVER_URLS,
-        normalized,
-        |s| &mut s.compute_server_urls,
-    ) {
-        tracing::warn!("Could not write compute server list preference: {error}");
-    }
-}
-
-fn persist_server_urls(
-    mut state: std::cell::RefMut<'_, PreferencesStore>,
+pub(crate) fn update_server_urls(
+    store: &SharedPreferences,
     key: &str,
-    urls: Vec<String>,
     field: fn(&mut PreferencesSnapshot) -> &mut Vec<String>,
+    previous: Option<&str>,
+    value: Option<String>,
 ) -> Result<(), String> {
+    let mut state = store.borrow_mut();
+    let mut urls = field(&mut state.snapshot).clone();
+    let mut index = urls.len();
+    if let Some(previous) = previous {
+        index = urls
+            .iter()
+            .position(|url| url == previous)
+            .ok_or("Server selection is no longer available")?;
+        urls.remove(index);
+    }
+    if let Some(url) = value
+        && !urls.contains(&url)
+    {
+        urls.insert(index, url);
+    }
     if *field(&mut state.snapshot) == urls {
         return Ok(());
     }
     if let Some(conn) = &state.conn {
-        write_string(conn, key, &urls.join("\n")).map_err(|error| error.to_string())?;
+        write_string(conn, key, &urls.join("\n")).map_err(|e| e.to_string())?;
     }
     *field(&mut state.snapshot) = urls;
     notify_listeners(state);
@@ -489,25 +693,14 @@ pub fn update_project_server(
     previous: Option<&str>,
     value: Option<&str>,
 ) -> Result<(), String> {
-    let state = store.borrow_mut();
-    let mut urls = state.snapshot.project_server_urls.clone();
-    let mut index = urls.len();
-    if let Some(previous) = previous {
-        index = urls
-            .iter()
-            .position(|url| url == previous)
-            .ok_or("Project server selection is no longer available")?;
-        urls.remove(index);
-    }
-    if let Some(value) = value {
-        let url = normalize_project_server_url(value)?;
-        if !urls.contains(&url) {
-            urls.insert(index, url);
-        }
-    }
-    persist_server_urls(state, KEY_PROJECT_SERVER_URLS, urls, |s| {
-        &mut s.project_server_urls
-    })
+    let value = value.map(normalize_project_server_url).transpose()?;
+    update_server_urls(
+        store,
+        KEY_PROJECT_SERVER_URLS,
+        |s| &mut s.project_server_urls,
+        previous,
+        value,
+    )
 }
 
 pub fn normalize_project_server_url(value: &str) -> Result<String, &'static str> {
@@ -518,14 +711,12 @@ pub fn normalize_project_server_url(value: &str) -> Result<String, &'static str>
     Ok(url)
 }
 
-pub fn normalize_server_url(value: &str) -> Result<String, &'static str> {
+pub(crate) fn normalize_server_url(value: &str) -> Result<String, &'static str> {
     let value = value.trim().trim_end_matches('/');
-    let Some(rest) = value
+    let rest = value
         .strip_prefix("http://")
         .or_else(|| value.strip_prefix("https://"))
-    else {
-        return Err("Use an http:// or https:// server URL");
-    };
+        .ok_or("Use an http:// or https:// server URL")?;
     let host = rest.split(['/', '?', '#']).next().unwrap_or_default();
     if host.is_empty() {
         return Err("Server URL must include a host");
@@ -537,42 +728,29 @@ pub fn normalize_server_url(value: &str) -> Result<String, &'static str> {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn validate_blender_binary(path: &Path) -> Result<PathBuf, String> {
+pub(crate) fn validate_blender_binary(path: &Path) -> Result<PathBuf, String> {
     let path = shrimply_blender_core::canonical_binary(path)?;
     shrimply_blender_core::probe(&path)?;
     Ok(path)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn apply_blender_binary(store: &SharedPreferences, path: Option<PathBuf>) {
+pub(crate) fn apply_blender_binary(store: &SharedPreferences, path: Option<PathBuf>) {
     set_blender_binary(store, path.as_deref());
     shrimply_blender_core::set_binary(snapshot(store).blender_binary);
 }
 
-pub use shrimply_compute_client::{
-    ServerStatus, server_status as compute_server_status,
-    set_compute_device as select_compute_device,
-};
-
 #[cfg(not(target_arch = "wasm32"))]
 pub fn preview_image_folder(store: &SharedPreferences) -> Option<PathBuf> {
-    let state = store.borrow();
-    let conn = state.conn.as_ref()?;
-    conn.query_row(
-        "SELECT CAST(value AS TEXT) FROM key_values WHERE key = ?1",
-        [KEY_PREVIEW_IMAGE_FOLDER],
-        |row| row.get::<_, String>(0),
-    )
-    .optional()
-    .ok()
-    .flatten()
-    .map(PathBuf::from)
-    .filter(|path| path.is_dir())
+    read_raw(store.borrow().conn.as_ref()?, KEY_PREVIEW_IMAGE_FOLDER)
+        .ok()
+        .flatten()
+        .map(PathBuf::from)
+        .filter(|path| path.is_dir())
 }
 
 pub fn set_preview_image_folder(store: &SharedPreferences, path: &Path) {
-    let state = store.borrow();
-    if let Some(conn) = &state.conn
+    if let Some(conn) = &store.borrow().conn
         && let Err(error) = write_string(conn, KEY_PREVIEW_IMAGE_FOLDER, &path.to_string_lossy())
     {
         tracing::warn!("Could not write preview image folder preference: {error}");
@@ -582,11 +760,7 @@ pub fn set_preview_image_folder(store: &SharedPreferences, path: &Path) {
 fn notify_listeners(mut state: std::cell::RefMut<'_, PreferencesStore>) {
     state.listeners.retain(PreferenceListenerEntry::alive);
     let snapshot = state.snapshot.clone();
-    let listeners = state
-        .listeners
-        .iter()
-        .map(|entry| entry.listener.clone())
-        .collect::<Vec<_>>();
+    let listeners: Vec<_> = state.listeners.iter().map(|e| e.listener.clone()).collect();
     drop(state);
     for listener in listeners {
         listener(&snapshot);
@@ -595,12 +769,6 @@ fn notify_listeners(mut state: std::cell::RefMut<'_, PreferencesStore>) {
 
 fn bool_str(value: bool) -> &'static str {
     if value { "true" } else { "false" }
-}
-
-fn default_text_font_family() -> FontFamily {
-    FontFamily::GoogleFonts {
-        name: DEFAULT_TEXT_FONT_FAMILY.to_string(),
-    }
 }
 
 fn encode_font_family(family: &FontFamily) -> String {
@@ -634,11 +802,9 @@ fn read_parsed<T>(
     encode: impl FnOnce(&T) -> String,
     parse: impl Fn(&str) -> Option<T>,
 ) -> T {
-    let Some(conn) = conn else {
-        return default;
-    };
+    let Some(conn) = conn else { return default };
     let default_str = encode(&default);
-    let raw = read_string_or_default(conn, key, &default_str, |value| parse(value).is_some());
+    let raw = read_string_or_default(conn, key, &default_str, |v| parse(v).is_some());
     parse(&raw).unwrap_or(default)
 }
 
@@ -690,17 +856,6 @@ fn read_color(conn: Option<&Connection>, key: &str, default: Color<u8>) -> Color
     )
 }
 
-fn clamp_fraction(value: Fraction, maximum: Fraction) -> Fraction {
-    let zero = Fraction::from(0_u8);
-    if value < zero {
-        zero
-    } else if value > maximum {
-        maximum
-    } else {
-        value
-    }
-}
-
 pub fn physical_system_memory_gib() -> Fraction {
     #[cfg(unix)]
     let bytes = {
@@ -730,10 +885,28 @@ pub fn physical_system_memory_gib() -> Fraction {
 
 fn parse_u32(value: &str) -> Option<u32> {
     value.parse().ok().or_else(|| {
-        let value = value.parse::<f64>().ok()?;
-        (value.is_finite() && value.fract() == 0.0 && (0.0..=u32::MAX as f64).contains(&value))
-            .then_some(value as u32)
+        let v = value.parse::<f64>().ok()?;
+        (v.is_finite() && v.fract() == 0.0 && (0.0..=u32::MAX as f64).contains(&v))
+            .then_some(v as u32)
     })
+}
+
+fn read_raw(conn: &Connection, key: &str) -> Result<Option<String>, String> {
+    #[cfg(target_arch = "wasm32")]
+    {
+        conn.get_item(&format!("shrimply.{key}"))
+            .map_err(|e| format!("{e:?}"))
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        conn.query_row(
+            "SELECT CAST(value AS TEXT) FROM key_values WHERE key = ?1",
+            params![key],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()
+        .map_err(|e| e.to_string())
+    }
 }
 
 fn read_string_or_default(
@@ -742,28 +915,12 @@ fn read_string_or_default(
     default: &str,
     valid: impl Fn(&str) -> bool,
 ) -> String {
-    #[cfg(target_arch = "wasm32")]
-    let stored = conn
-        .get_item(&format!("shrimply.{key}"))
-        .map_err(|error| format!("{error:?}"));
-    #[cfg(not(target_arch = "wasm32"))]
-    let stored = conn
-        .query_row(
-            "SELECT CAST(value AS TEXT) FROM key_values WHERE key = ?1",
-            params![key],
-            |row| row.get::<_, String>(0),
-        )
-        .optional();
-    match stored {
+    match read_raw(conn, key) {
         Ok(Some(value)) if valid(&value) => value,
-        Ok(_) => {
-            if let Err(error) = write_string(conn, key, default) {
-                tracing::warn!("Could not write default preference {key}: {error}");
+        other => {
+            if let Err(error) = other {
+                tracing::warn!("Could not read preference {key}: {error}");
             }
-            default.to_string()
-        }
-        Err(error) => {
-            tracing::warn!("Could not read preference {key}: {error}");
             if let Err(error) = write_string(conn, key, default) {
                 tracing::warn!("Could not write default preference {key}: {error}");
             }
@@ -775,7 +932,7 @@ fn read_string_or_default(
 #[cfg(target_arch = "wasm32")]
 fn write_string(conn: &Connection, key: &str, value: &str) -> Result<(), String> {
     conn.set_item(&format!("shrimply.{key}"), value)
-        .map_err(|error| format!("{error:?}"))
+        .map_err(|e| format!("{e:?}"))
 }
 
 #[cfg(not(target_arch = "wasm32"))]

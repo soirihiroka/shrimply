@@ -1,6 +1,9 @@
 //! Shared bounded resource cache; Ebi uses the same cache as native assets.
 pub use shrimply_resource_pipeline::cache::Cache;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::{
+    hash::Hash,
+    sync::{Arc, Mutex, OnceLock, Weak},
+};
 
 /// Thread-safe static wrapper around a bounded `Cache<K, V>`.
 pub struct SharedCache<K, V> {
@@ -9,7 +12,7 @@ pub struct SharedCache<K, V> {
     max_entries: usize,
 }
 
-impl<K: Ord, V> SharedCache<K, V> {
+impl<K: Eq + Hash + Clone, V> SharedCache<K, V> {
     pub const fn new(max_bytes: usize, max_entries: usize) -> Self {
         Self {
             cell: OnceLock::new(),
@@ -57,4 +60,39 @@ impl<K: Ord, V> SharedCache<K, V> {
     pub fn clear(&self) {
         self.lock().clear();
     }
+}
+
+/// Pointer-identity weak-guarded memo cache (`Arc::ptr_eq` checked on hit).
+pub struct WeakCache<V> {
+    cache: SharedCache<usize, V>,
+}
+
+impl<V> WeakCache<V> {
+    pub const fn new(max_bytes: usize, max_entries: usize) -> Self {
+        Self {
+            cache: SharedCache::new(max_bytes, max_entries),
+        }
+    }
+
+    pub fn get_or_try_insert<T: ?Sized, E>(
+        &self,
+        owner: &Arc<T>,
+        matches: impl Fn(&V, &Arc<T>) -> bool,
+        build: impl FnOnce() -> Result<(V, usize), E>,
+    ) -> Result<Arc<V>, E> {
+        let key = Arc::as_ptr(owner) as *const () as usize;
+        if let Some(cached) = self.cache.get(&key)
+            && matches(&cached, owner)
+        {
+            return Ok(cached);
+        }
+        let (value, bytes) = build()?;
+        let value = Arc::new(value);
+        self.cache.lock().insert(key, value.clone(), bytes);
+        Ok(value)
+    }
+}
+
+pub fn weak_matches<T: ?Sized>(weak: &Weak<T>, owner: &Arc<T>) -> bool {
+    weak.upgrade().is_some_and(|live| Arc::ptr_eq(&live, owner))
 }

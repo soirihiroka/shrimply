@@ -69,37 +69,26 @@ impl Cast {
     pub fn function(name: &str) -> Option<(Self, bool)> {
         Self::EXPLICIT
             .into_iter()
-            .find_map(|(cast, ordinary, fallible, _, _)| {
-                if name == ordinary {
+            .find_map(|(cast, ord, fall, _, _)| {
+                if name == ord {
                     Some((cast, false))
                 } else {
-                    (name == fallible).then_some((cast, true))
+                    (name == fall).then_some((cast, true))
                 }
             })
     }
 
     pub fn function_result(self, fallible: bool) -> Type {
-        let result = self.result_type();
-        if fallible { Type::opt(result) } else { result }
+        let r = self.result_type();
+        if fallible { Type::opt(r) } else { r }
     }
 
     pub fn call(self, value: &Value, fallible: bool) -> Result<Value, String> {
-        let result = self.evaluate(value);
-        if fallible {
-            Ok(Value::opt(result.ok()))
-        } else {
-            result
-        }
+        let r = self.evaluate(value);
+        if fallible { Ok(Value::opt(r.ok())) } else { r }
     }
 
     fn sources(self) -> &'static [Type] {
-        const PRIMITIVES: &[Type] = &[
-            Type::Numeric(Unit::Number),
-            Type::Numeric(Unit::Duration),
-            Type::Fraction,
-            Type::String,
-            Type::Bool,
-        ];
         match self {
             Self::Duration => &[
                 Type::Numeric(Unit::Number),
@@ -118,14 +107,19 @@ impl Cast {
                 Type::String,
                 Type::Bool,
             ],
-            _ => PRIMITIVES,
+            _ => &[
+                Type::Numeric(Unit::Number),
+                Type::Numeric(Unit::Duration),
+                Type::Fraction,
+                Type::String,
+                Type::Bool,
+            ],
         }
     }
 
     pub fn input_type(self) -> Type {
         Type::Union(self.sources().to_vec())
     }
-
     pub fn accepts(self, actual: &Type) -> bool {
         Type::accepts_union(self.sources(), actual)
     }
@@ -183,41 +177,41 @@ impl Cast {
 
     pub fn evaluate(self, value: &Value) -> Result<Value, String> {
         if self == Self::Text {
-            return super::format::value(value, "", None).map(|text| Value::String(text.into()));
+            return super::format::value(value, "", None).map(|t| Value::String(t.into()));
         }
         let value = match value {
-            Value::Bool(boolean) if self != Self::Duration => Fraction::from(u64::from(*boolean)),
-            Value::String(text) if matches!(self, Self::Bool) => {
-                let text = text.trim();
-                if text.eq_ignore_ascii_case("true") || text == "1" {
+            Value::Bool(b) if self != Self::Duration => Fraction::from(u64::from(*b)),
+            Value::String(text) if self == Self::Bool => {
+                let t = text.trim();
+                if t.eq_ignore_ascii_case("true") || t == "1" {
                     return Ok(Value::Bool(true));
                 }
-                if text.eq_ignore_ascii_case("false") || text == "0" {
+                if t.eq_ignore_ascii_case("false") || t == "0" {
                     return Ok(Value::Bool(false));
                 }
                 return Err("bool expects 'true', 'false', '1', or '0'".into());
             }
             Value::String(text) => {
-                let text = text.trim();
-                if self == Self::Int && !text.ends_with(['s', 'm']) {
-                    text.parse::<Fraction>()
+                let t = text.trim();
+                if self == Self::Int && !t.ends_with(['s', 'm']) {
+                    t.parse::<Fraction>()
                         .ok()
-                        .filter(|_| !text.contains(['.', '/']))
+                        .filter(|_| !t.contains(['.', '/']))
                         .ok_or("int expects a base-10 integer in range")?
                 } else {
-                    parse_number(text)?
+                    parse_number(t)?
                 }
             }
             value => {
-                let number = value.number()?;
-                if !matches!(number.unit, Unit::Number | Unit::Duration) {
+                let n = value.number()?;
+                if !matches!(n.unit, Unit::Number | Unit::Duration) {
                     return Err(format!(
                         "{} expects Number or Duration, found {}",
                         self.name(),
                         value.ty()
                     ));
                 }
-                number.value
+                n.value
             }
         };
         if !finite(&value) {
@@ -245,21 +239,19 @@ impl Cast {
 fn parse_number(text: &str) -> Result<Fraction, String> {
     let text = text.strip_prefix('+').unwrap_or(text);
     if text.ends_with(['s', 'm']) {
-        let number = crate::Number::parse(text)?;
-        return if number.unit == Unit::Duration {
-            Ok(number.value)
+        let n = crate::Number::parse(text)?;
+        return if n.unit == Unit::Duration {
+            Ok(n.value)
         } else {
             Err("expected a number or duration".into())
         };
     }
-    if let Some((mantissa, exponent)) = text.split_once(['e', 'E']) {
-        let exponent = exponent
-            .parse::<i32>()
-            .map_err(|_| "invalid decimal exponent")?;
-        let scale = power(Fraction::from(10), Fraction::from(exponent))?;
+    if let Some((mantissa, exp)) = text.split_once(['e', 'E']) {
+        let exp: i32 = exp.parse().map_err(|_| "invalid decimal exponent")?;
+        let scale = power(Fraction::from(10), Fraction::from(exp))?;
         return decimal(mantissa)?
             .checked_mul(&scale)
-            .ok_or("decimal overflow".into());
+            .ok_or_else(|| "decimal overflow".into());
     }
     if text.contains('/') {
         text.parse().map_err(|_| "invalid fraction".into())
@@ -276,35 +268,35 @@ pub fn coerce_type(
     if expected.accepts(actual) {
         return Some((actual.clone(), None));
     }
-    if let Type::Union(alternatives) = actual {
+    if let Type::Union(alts) = actual {
         let mut strongest = None;
-        let types = alternatives
+        let types = alts
             .iter()
             .map(|ty| {
-                let (ty, conversion) = coerce_type(expected, ty, context)?;
-                strongest = strongest.max(conversion);
+                let (ty, conv) = coerce_type(expected, ty, context)?;
+                strongest = strongest.max(conv);
                 Some(ty)
             })
             .collect::<Option<Vec<_>>>()?;
         return Some((Type::union(types).ok()?, strongest));
     }
     let mut casts = Cast::applicable(expected, actual, context);
-    let conversion = casts.next()?;
-    let result = conversion.result_type();
+    let conv = casts.next()?;
+    let result = conv.result_type();
     let ty = if expected.overlaps(actual) {
         expected.clone()
-    } else if conversion.guaranteed(actual) {
+    } else if conv.guaranteed(actual) {
         result
     } else {
         Type::union(std::iter::once(result).chain(casts.map(Cast::result_type))).ok()?
     };
-    Some((ty, Some(conversion)))
+    Some((ty, Some(conv)))
 }
 
 fn scalar_type(value: &Value) -> Option<Type> {
     match value {
-        Value::Number(number) if finite(&number.value) => Some(Type::Numeric(number.unit)),
-        Value::Fraction(fraction) if finite(fraction) => Some(Type::Fraction),
+        Value::Number(n) if finite(&n.value) => Some(Type::Numeric(n.unit)),
+        Value::Fraction(f) if finite(f) => Some(Type::Fraction),
         Value::Bool(_) => Some(Type::Bool),
         Value::String(_) => Some(Type::String),
         _ => None,
@@ -336,16 +328,15 @@ fn convert(
     let mut failure = None;
     for cast in Cast::applicable(expected, actual, context) {
         match cast.evaluate(value) {
-            Ok(value) => return Ok(Some((value, cast))),
-            Err(message) => {
-                failure.get_or_insert(message);
+            Ok(v) => return Ok(Some((v, cast))),
+            Err(m) => {
+                failure.get_or_insert(m);
             }
         }
     }
-    match failure {
-        Some(message) => Err(format!("cannot cast {actual} to {expected}: {message}")),
-        None => Ok(None),
-    }
+    failure.map_or(Ok(None), |m| {
+        Err(format!("cannot cast {actual} to {expected}: {m}"))
+    })
 }
 
 pub fn coerce_value(expected: &Type, value: Value, context: CastContext) -> Result<Value, String> {
@@ -361,15 +352,15 @@ pub fn coerce_value(expected: &Type, value: Value, context: CastContext) -> Resu
 pub fn seconds_type(actual: &Type) -> Type {
     if scalar_unit(actual) == Some(Unit::Duration) {
         Type::number()
-    } else if let Type::Union(alternatives) = actual {
-        Type::union_of(alternatives.iter().map(seconds_type))
+    } else if let Type::Union(alts) = actual {
+        Type::union_of(alts.iter().map(seconds_type))
     } else {
         actual.clone()
     }
 }
 
 pub fn seconds(value: Value) -> Result<Value, String> {
-    if matches!(&value, Value::Number(number) if number.unit == Unit::Duration) {
+    if matches!(&value, Value::Number(n) if n.unit == Unit::Duration) {
         Cast::Float.evaluate(&value)
     } else {
         Ok(value)

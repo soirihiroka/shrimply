@@ -1,11 +1,12 @@
-use crate::EditorBuffer;
+use crate::{DiagnosticMark, EditorBuffer, diagnostic_range};
+use ebi_core::text::Utf16Index;
 use ebi_lang::{
     Engine, MemorySources,
     core::{
         Type,
         code::{Highlight, normalize_highlights},
     },
-    editing::{inferred_bindings, recovery_prefix, type_display},
+    editing::{inferred_bindings, recovery_prefix, source_diagnostics, type_display},
 };
 use std::{cmp::Reverse, ops::Range, sync::OnceLock};
 
@@ -13,8 +14,11 @@ use std::{cmp::Reverse, ops::Range, sync::OnceLock};
 pub struct DisplayText {
     pub text: String,
     pub highlights: Vec<Highlight>,
+    pub(super) diagnostics: Vec<DiagnosticMark>,
     pub(super) gutter: OnceLock<Vec<crate::GutterLine>>,
     edits: Vec<Projection>,
+    source_utf16: Utf16Index,
+    display_utf16: Utf16Index,
 }
 
 struct Projection {
@@ -24,14 +28,14 @@ struct Projection {
 }
 
 fn project(edits: &[Projection], offset: usize, after: bool) -> usize {
-    let index = edits
-        .partition_point(|edit| edit.source.start < offset || after && edit.source.start == offset);
-    index.checked_sub(1).map_or(offset, |index| {
-        let edit = &edits[index];
-        if offset < edit.source.end {
-            edit.display.start
+    let index =
+        edits.partition_point(|e| e.source.start < offset || after && e.source.start == offset);
+    index.checked_sub(1).map_or(offset, |i| {
+        let e = &edits[i];
+        if offset < e.source.end {
+            e.display.start
         } else {
-            edit.display.end + offset - edit.source.end
+            e.display.end + offset - e.source.end
         }
     })
 }
@@ -45,59 +49,87 @@ impl DisplayText {
         }
     }
 
-    fn preceding_edit(&self, offset: usize) -> Option<&Projection> {
-        let index = self.edits.partition_point(|e| e.display.start <= offset);
+    fn preceding_edit(&self, byte: usize) -> Option<&Projection> {
+        let index = self.edits.partition_point(|e| e.display.start <= byte);
         self.edits.get(index.checked_sub(1)?)
     }
 
-    pub(super) fn inlay_type(&self, offset: usize) -> Option<&Type> {
-        self.preceding_edit(offset)
-            .filter(|e| e.display.contains(&offset))?
+    pub(super) fn inlay_type_byte(&self, byte: usize) -> Option<&Type> {
+        self.preceding_edit(byte)
+            .filter(|e| e.display.contains(&byte))?
             .ty
             .as_ref()
     }
 
-    pub(super) fn glyph_source_offset(&self, offset: usize) -> Option<usize> {
-        self.preceding_edit(offset)
-            .is_none_or(|e| !e.display.contains(&offset))
-            .then(|| self.source_offset(offset))
+    pub(super) fn glyph_source_byte(&self, byte: usize) -> Option<usize> {
+        self.preceding_edit(byte)
+            .is_none_or(|e| !e.display.contains(&byte))
+            .then(|| self.source_byte(byte))
     }
 
-    pub fn source_offset(&self, offset: usize) -> usize {
-        self.preceding_edit(offset).map_or(offset, |e| {
-            if offset < e.display.end {
+    pub(super) fn source_byte(&self, byte: usize) -> usize {
+        self.preceding_edit(byte).map_or(byte, |e| {
+            if byte < e.display.end {
                 e.source.start
             } else {
-                e.source.end + offset - e.display.end
+                e.source.end + byte - e.display.end
             }
         })
     }
 
-    pub fn offset(&self, offset: usize, after: bool) -> usize {
-        project(&self.edits, offset, after)
+    pub(super) fn offset_bytes(&self, byte: usize, after: bool) -> usize {
+        project(&self.edits, byte, after)
     }
 
-    pub fn range(&self, source: Range<usize>) -> Range<usize> {
+    pub(super) fn range_bytes(&self, source: Range<usize>) -> Range<usize> {
         if source.is_empty() {
-            let offset = self.offset(source.start, false);
+            let offset = self.offset_bytes(source.start, false);
             return offset..offset;
         }
-        let start = self.offset(source.start, true);
-        start..self.offset(source.end, false).max(start)
+        let start = self.offset_bytes(source.start, true);
+        start..self.offset_bytes(source.end, false).max(start)
+    }
+
+    pub(super) fn display_utf16_to_byte(&self, utf16: usize) -> usize {
+        self.display_utf16.byte_at_utf16(&self.text, utf16)
+    }
+
+    pub(super) fn display_range_utf16(&self, bytes: Range<usize>) -> Range<usize> {
+        self.display_utf16.utf16_at_byte(bytes.start)..self.display_utf16.utf16_at_byte(bytes.end)
+    }
+
+    #[cfg(feature = "surface")]
+    pub(super) fn display_byte_to_utf16(&self, byte: usize) -> usize {
+        self.display_utf16.utf16_at_byte(byte)
+    }
+
+    #[cfg(feature = "surface")]
+    pub(super) fn source_utf16_at_display_byte(&self, byte: usize) -> usize {
+        self.source_utf16
+            .utf16_at_byte(self.source_byte(byte.min(self.text.len())))
+    }
+
+    pub fn source_offset(&self, offset: usize) -> usize {
+        self.source_utf16
+            .utf16_at_byte(self.source_byte(self.display_utf16_to_byte(offset)))
+    }
+
+    pub fn offset(&self, offset: usize, after: bool) -> usize {
+        let byte = self
+            .source_utf16
+            .raw_byte_at_utf16(offset.min(self.source_utf16.utf16_len()));
+        self.display_utf16
+            .utf16_at_byte(self.offset_bytes(byte, after))
     }
 }
 
 impl EditorBuffer {
     pub fn display(&mut self) -> &DisplayText {
         if self.display.is_none() {
-            let _ = self.presentation();
-            let (recovery, _) = self.parsed.as_ref().expect("editor syntax");
-            let source = &self.text.source;
-            let highlights = &self
-                .presentation
-                .as_ref()
-                .expect("editor presentation")
-                .highlights;
+            self.parse_if_needed();
+            let (recovery, highlights) = self.parsed.as_ref().expect("editor syntax");
+            let source = &self.core.source;
+            let source_utf16 = Utf16Index::new(source);
             const ENTRY: &str = "editor.ebi";
             let (mut engine, mut sources) =
                 (Engine::new(Default::default()), MemorySources::default());
@@ -114,9 +146,6 @@ impl EditorBuffer {
                 })
                 .ok()
                 .and_then(|mut report| report.modules.remove(ENTRY));
-            let (mut visual, mut prev, mut src_u16, mut disp_u16) =
-                (String::with_capacity(source.len()), 0, 0, 0);
-            let (mut projections, mut bytes, mut styled) = (vec![], vec![], vec![]);
             let mut edits: Vec<_> = self
                 .folds
                 .iter()
@@ -133,52 +162,73 @@ impl EditorBuffer {
                 }
             }
             edits.sort_by_key(|(r, _, _)| (r.start, Reverse(r.end)));
+            let (mut visual, mut prev) = (String::with_capacity(source.len()), 0);
+            let (mut projections, mut inlays) = (Vec::new(), Vec::new());
             for (range, label, ty) in edits {
                 if range.start < prev {
                     continue;
                 }
-                let chunk = &source[prev..range.start];
-                visual.push_str(chunk);
-                let chunk_u16 = chunk.encode_utf16().count();
-                src_u16 += chunk_u16;
-                disp_u16 += chunk_u16;
+                visual.push_str(&source[prev..range.start]);
                 let start = visual.len();
                 visual.push_str(&label);
                 let end = visual.len();
-                styled.push(Highlight {
+                inlays.push(Highlight {
                     start,
                     end,
                     kind: "inlay".into(),
                 });
                 prev = range.end;
-                let (hidden, inserted) = (
-                    source[range.clone()].encode_utf16().count(),
-                    label.encode_utf16().count(),
-                );
-                bytes.push(Projection {
+                projections.push(Projection {
                     source: range,
                     display: start..end,
-                    ty: None,
-                });
-                projections.push(Projection {
-                    source: src_u16..src_u16 + hidden,
-                    display: disp_u16..disp_u16 + inserted,
                     ty,
                 });
-                src_u16 += hidden;
-                disp_u16 += inserted;
             }
             visual.push_str(&source[prev..]);
-            styled.extend(highlights.iter().map(|m| Highlight {
-                start: project(&bytes, m.start, true),
-                end: project(&bytes, m.end, false),
-                kind: m.kind.clone(),
-            }));
+            let mut styled: Vec<_> = highlights
+                .iter()
+                .map(|m| Highlight {
+                    start: project(&projections, m.start, true),
+                    end: project(&projections, m.end, false),
+                    kind: m.kind.clone(),
+                })
+                .collect();
+            let mut diagnostics = Vec::new();
+            for issue in source_diagnostics(source, recovery) {
+                let bytes = diagnostic_range(source, issue.span.start..issue.span.end);
+                if issue.is_unnecessary() {
+                    let dim = |s, e| Highlight {
+                        start: project(&projections, s, true),
+                        end: project(&projections, e, false),
+                        kind: "unused".into(),
+                    };
+                    styled.push(dim(bytes.start, bytes.end));
+                    let first = highlights.partition_point(|s| s.end <= bytes.start);
+                    styled.extend(
+                        highlights[first..]
+                            .iter()
+                            .take_while(|s| s.start < bytes.end)
+                            .map(|s| dim(s.start.max(bytes.start), s.end.min(bytes.end))),
+                    );
+                }
+                diagnostics.push(DiagnosticMark {
+                    range: source_utf16.utf16_at_byte(bytes.start)
+                        ..source_utf16.utf16_at_byte(bytes.end),
+                    bytes,
+                    severity: issue.severity,
+                    message: issue.message,
+                });
+            }
+            styled.extend(inlays);
+            let display_utf16 = Utf16Index::new(&visual);
             self.display = Some(DisplayText {
                 highlights: normalize_highlights(&styled, &visual),
                 text: visual,
+                diagnostics,
                 gutter: OnceLock::new(),
                 edits: projections,
+                source_utf16,
+                display_utf16,
             });
         }
         self.display.as_ref().expect("editor display")

@@ -39,7 +39,10 @@ impl MediaCache {
 
     pub fn cached_bytes(&self) -> io::Result<u64> {
         let _lock = self.lock()?;
-        Ok(Self::entries(&self.generation()?)?.iter().map(|(_, len, _)| len).sum())
+        Ok(Self::entries(&self.generation()?)?
+            .iter()
+            .map(|(_, len, _)| len)
+            .sum())
     }
 
     pub fn clear(&self) -> io::Result<()> {
@@ -137,7 +140,11 @@ impl MediaCache {
             }
         };
         let fetch = {
-            let mut fetching = self.0.fetching.lock().expect("media cache fetch list poisoned");
+            let mut fetching = self
+                .0
+                .fetching
+                .lock()
+                .expect("media cache fetch list poisoned");
             fetching.retain(|_, lock| lock.strong_count() > 0);
             fetching
                 .get(&path)
@@ -228,7 +235,11 @@ impl Read for MediaReader {
             return Ok(0);
         }
         let start = self.position - self.position % BLOCK_BYTES;
-        if self.active.as_ref().is_none_or(|(offset, _)| *offset != start) {
+        if self
+            .active
+            .as_ref()
+            .is_none_or(|(offset, _)| *offset != start)
+        {
             self.active = Some((start, self.cache.read_block(self, start)?));
         }
         let (_, block) = self.active.as_ref().expect("read initialized active block");

@@ -1,4 +1,6 @@
 //! Initialize typed control storage independently of its native widget toolkit.
+use shrimply_project_document::project::ItemAddress;
+
 use crate::{ControlKind, InspectorControl, InspectorController, InspectorTarget};
 
 impl InspectorController {
@@ -12,9 +14,6 @@ impl InspectorController {
             && control.path.starts_with("/content/layers/")
         {
             return self.ensure_image_layer_control(target, control);
-        }
-        if control.audio_modifier {
-            return Ok(());
         }
         let path = control.timeline_path.as_deref().unwrap_or(&control.path);
         let layered = matches!(
@@ -32,61 +31,14 @@ impl InspectorController {
         if (modifier || (mask && layered))
             && let Some(id) = control.target_id
         {
-            self.ensure_visual_modifier(target, path, id)?;
+            self.ensure_modifier(target, path, id)?;
         }
-        let required = if modifier {
-            layered
-        } else if path.starts_with("/content/generator/") {
-            path != "/content/generator/kind" || layered
-        } else {
-            crate::generated::is_timeline_control(control)
-                || (layered
-                    && (mask
-                        || crate::transform::TransformField::from_path(path).is_some()
-                        || crate::paint::is_timeline_path(path)
-                        || path.starts_with("/content/model/")
-                        || path.starts_with("/content/camera/")
-                        || crate::scene_3d::is_timeline_path(path)))
-        };
-        if required && let Some(id) = control.timeline_id {
+        if let Some(id) = control.timeline_id
+            && crate::live::automation_id(path).is_none()
+        {
             self.ensure_timeline(target, path, id)?;
         }
         Ok(())
-    }
-
-    pub(super) fn set_basic_alpha_mask(
-        &self,
-        target: &InspectorTarget,
-        control: &InspectorControl,
-        value: &str,
-    ) -> Option<Result<(), String>> {
-        let field = control.path.rsplit_once("/alpha_mask/")?.1;
-        let mask = if control.path.starts_with("/compositing/alpha_mask/") {
-            shrimply_project_document::project::VisualAlphaMaskTarget::Compositing
-        } else if control.path.starts_with("/modifiers/") {
-            let Some(id) = control.target_id else {
-                return Some(Err("alpha-mask modifier target is unavailable".into()));
-            };
-            shrimply_project_document::project::VisualAlphaMaskTarget::Modifier(id)
-        } else {
-            return None;
-        };
-        match field {
-            "shape" => Some(
-                crate::alpha_mask::SHAPE_CHOICES
-                    .iter()
-                    .find_map(|(shape, key, _)| (*key == value).then_some(*shape))
-                    .ok_or_else(|| format!("invalid alpha-mask shape: {value}"))
-                    .and_then(|shape| self.set_alpha_mask_shape(target, mask, shape)),
-            ),
-            "invert" => Some(
-                value
-                    .parse()
-                    .map_err(|_| format!("invalid alpha-mask inversion: {value}"))
-                    .and_then(|invert| self.set_alpha_mask_inverted(target, mask, invert)),
-            ),
-            _ => None,
-        }
     }
 
     pub fn populate_background_control(
@@ -121,14 +73,8 @@ impl InspectorController {
             #[cfg(not(target_arch = "wasm32"))]
             ControlKind::AudioCache | ControlKind::VisualCache => {
                 let id = control.target_id.ok_or("cache control has no target")?;
-                let status = self.cache_status(target, control.kind, id);
-                if control.kind == ControlKind::AudioCache {
-                    let mut active = self.audio_cache_transitions.borrow_mut();
-                    if active.tracked(target.clone(), id).is_none() {
-                        active.observe(target.clone(), id, status.clone());
-                    }
-                }
-                let status = crate::cache_control_presentation(status, "").analysis();
+                let status = self.observe_cache(target, id);
+                let status = crate::audio_cache::cache_analysis(status);
                 if control.kind == ControlKind::VisualCache {
                     control.sensitive &=
                         self.analysis_backend.visual_cache.is_some() || status.active();
@@ -140,7 +86,10 @@ impl InspectorController {
             }
             #[cfg(not(target_arch = "wasm32"))]
             ControlKind::BeatDetection => control.busy = self.audio_beat_detection_loading(target),
-            ControlKind::VisualCacheQuality if self.analysis_backend.visual_cache_images => {
+            ControlKind::CacheFormat
+                if self.analysis_backend.visual_cache_images
+                    && matches!(target, InspectorTarget::Item(ItemAddress::Video { .. })) =>
+            {
                 control.kind = ControlKind::ReadOnly;
                 control.value = shrimply_i18n::text("Lossless image frames").into_owned();
                 control.values.clear();
@@ -162,20 +111,11 @@ impl InspectorController {
             return Err("inspector action is unavailable".into());
         }
         #[cfg(not(target_arch = "wasm32"))]
-        match control.kind {
-            ControlKind::AudioCache => {
-                return self.toggle_audio_cache(
-                    target,
-                    control.target_id.ok_or("cache target is required")?,
-                );
-            }
-            ControlKind::VisualCache => {
-                return self.toggle_visual_cache(
-                    target,
-                    control.target_id.ok_or("cache target is required")?,
-                );
-            }
-            _ => {}
+        if matches!(
+            control.kind,
+            ControlKind::AudioCache | ControlKind::VisualCache
+        ) {
+            return self.toggle_cache(target, control.target_id.ok_or("cache target is required")?);
         }
         let action = control.action.ok_or("control has no action")?;
         if action == crate::InspectorControlAction::CreateEbiBinFile {

@@ -1,7 +1,7 @@
 //! Hit-test the same tessellated commands passed to WebGPU.
 use crate::{
     Options, Recording, Renderer, Scene,
-    draw::{Command, Image, Primitive},
+    draw::{Command, Image, Payload, Primitive},
 };
 use ebi_core::Fraction;
 use panko::Vec2;
@@ -113,71 +113,67 @@ impl Recording {
     }
 }
 
-fn hit(commands: &[Command], point: Vec2, tolerance: f32) -> Result<Option<&Hit>, String> {
+fn hit(
+    commands: &[Command],
+    point: Vec2,
+    tolerance: f32,
+    depth_test: bool,
+) -> Result<Option<&Hit>, String> {
+    let (mut nearest, mut best_z) = (None, f32::INFINITY);
     for command in commands.iter().rev() {
         let candidate = match command {
             Command::Mesh(..) => None,
-            Command::Replay(recording) => hit(&recording.commands, point, tolerance)?,
-            Command::Canvas { list, hit } => list.depth_at(point).map(|_| hit.as_ref()),
+            Command::Replay(rec) if !depth_test => {
+                hit(&rec.commands, point, tolerance, false)?.map(|h| (h, 0.))
+            }
             Command::Layer {
-                commands,
-                depth: true,
-                ..
-            } => hit_depth(commands, point, tolerance),
-            Command::Layer {
-                commands,
-                depth: false,
-                ..
-            } => hit(commands, point, tolerance)?,
+                commands, depth, ..
+            } if !depth_test => hit(commands, point, tolerance, *depth)?.map(|h| (h, 0.)),
+            Command::Canvas { list, hit } => list.depth_at(point).map(|z| (hit.as_ref(), z)),
             Command::Draw(draw) => {
-                let Some((candidate, _)) = pick_primitive(draw, point, tolerance) else {
+                let Some((candidate, z, local)) = pick_primitive(draw, point, tolerance) else {
                     continue;
                 };
-                let pixels;
-                let image = match &draw.image {
-                    Some(Image::Bitmap(image)) => image.as_ref(),
-                    Some(Image::Shader(image)) => {
-                        pixels = image.pixels()?;
-                        pixels.as_ref()
+                if !depth_test {
+                    let pixels;
+                    let image = match &draw.payload {
+                        Payload::Image(Image::Bitmap(image)) => Some(image.as_ref()),
+                        Payload::Image(Image::Shader(image)) => {
+                            pixels = image.pixels()?;
+                            Some(pixels.as_ref())
+                        }
+                        _ => None,
+                    };
+                    if let Some(image) = image
+                        && !draw
+                            .geometry
+                            .bitmap_pixel(local, [image.width(), image.height()], image.pixels())
+                            .is_some_and(|pixel| pixel[3] != 0)
+                    {
+                        continue;
                     }
-                    _ => return Ok(Some(candidate)),
-                };
-                let local = draw.geometry.transform.inverse().transform_point2(point);
-                draw.geometry
-                    .bitmap_pixel(local, [image.width(), image.height()], image.pixels())
-                    .is_some_and(|pixel| pixel[3] != 0)
-                    .then_some(candidate)
+                }
+                Some((candidate, z))
             }
-        };
-        if candidate.is_some() {
-            return Ok(candidate);
-        }
-    }
-    Ok(None)
-}
-
-fn hit_depth(commands: &[Command], point: Vec2, tolerance: f32) -> Option<&Hit> {
-    let (mut nearest, mut depth) = (None, f32::INFINITY);
-    for command in commands.iter().rev() {
-        let candidate = match command {
-            Command::Draw(draw) => pick_primitive(draw, point, tolerance),
-            Command::Canvas { list, hit } => list.depth_at(point).map(|z| (hit.as_ref(), z)),
             _ => None,
         };
         if let Some((candidate, z)) = candidate {
+            if !depth_test {
+                return Ok(Some(candidate));
+            }
             let z = z.clamp(0., 1.);
-            if z < depth {
-                (depth, nearest) = (z, Some(candidate));
+            if z < best_z {
+                (best_z, nearest) = (z, Some(candidate));
             }
         }
     }
-    nearest
+    Ok(nearest)
 }
 
-fn pick_primitive(draw: &Primitive, point: Vec2, tolerance: f32) -> Option<(&Hit, f32)> {
+fn pick_primitive(draw: &Primitive, point: Vec2, tolerance: f32) -> Option<(&Hit, f32, Vec2)> {
     let hit = draw.hit.as_deref()?;
     let local = draw.geometry.visible_local(point)?;
-    if let Some((stroke, width)) = &draw.stroke {
+    if let Payload::Stroke(stroke, width) = &draw.payload {
         let inv = draw.geometry.transform.inverse().matrix2;
         let margin = tolerance * inv.x_axis.length().max(inv.y_axis.length());
         if !draw
@@ -190,13 +186,13 @@ fn pick_primitive(draw: &Primitive, point: Vec2, tolerance: f32) -> Option<(&Hit
         }
         return stroke
             .depth_at(local, width * 0.5 + margin)
-            .map(|z| (hit, z));
+            .map(|z| (hit, z, local));
     }
     let [x, y, offset] = draw.geometry.depth.unwrap_or_default();
     let tolerance = if draw.stroke_hit { tolerance } else { 0. };
     draw.geometry
         .mesh_contains(point, local, tolerance)
-        .then_some((hit, x * local.x + y * local.y + offset))
+        .then_some((hit, x * local.x + y * local.y + offset, local))
 }
 
 impl Renderer {
@@ -223,6 +219,12 @@ impl Renderer {
             return Ok(None);
         }
         let recording = self.record(scene, time, options)?;
-        Ok(hit(&recording.commands, Vec2::from_array(point), tolerance)?.cloned())
+        Ok(hit(
+            &recording.commands,
+            Vec2::from_array(point),
+            tolerance,
+            false,
+        )?
+        .cloned())
     }
 }

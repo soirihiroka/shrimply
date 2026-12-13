@@ -1,7 +1,19 @@
 //! Constructor evidence is separate from geometry, so source edits do not evict draw caches.
 use super::*;
 
+fn entry_bytes(id: &str) -> usize {
+    id.len() + std::mem::size_of::<String>() + std::mem::size_of::<Arc<crate::ElementSource>>()
+}
+
 impl Runtime<'_, '_> {
+    fn check_element_source_limit(&self, message: &str, span: Span) -> Result<(), Diagnostic> {
+        if self.element_sources.len() > self.limits.max_elements {
+            Err(self.error("S303", message, span))
+        } else {
+            Ok(())
+        }
+    }
+
     pub(super) fn restore_element_sources(
         &mut self,
         entry: &crate::cache::CachedValue,
@@ -23,35 +35,25 @@ impl Runtime<'_, '_> {
                         call_sites: self.source_calls.clone(),
                     })
                 };
-                bytes = bytes.saturating_add(
-                    id.len()
-                        + std::mem::size_of::<String>()
-                        + std::mem::size_of::<Arc<crate::ElementSource>>()
-                        + source.retained_bytes(),
-                );
+                bytes = bytes.saturating_add(entry_bytes(id) + source.retained_bytes());
                 self.element_sources.insert(id.clone(), source);
             }
         }
-        if self.element_sources.len() > self.limits.max_elements {
-            return Err(self.error(
-                "S303",
-                "cached element source metadata exceeds the element budget",
-                span,
-            ));
-        }
-        self.retained_bytes = self.retained_bytes.checked_sub(bytes).ok_or_else(|| {
-            self.error(
-                "S303",
-                "cached element source metadata exceeds the preparation byte budget",
-                span,
-            )
-        })?;
-        Ok(())
+        self.check_element_source_limit(
+            "cached element source metadata exceeds the element budget",
+            span,
+        )?;
+        self.charge_retained_bytes(
+            bytes,
+            "cached element source metadata exceeds the preparation byte budget",
+            span,
+        )
     }
 
     pub(super) fn source_location(&mut self, span: Span) -> crate::SourceLocation {
         crate::SourceLocation {
             source: self
+                .cp
                 .source_ids
                 .entry(self.module.clone())
                 .or_insert_with(|| Arc::from(self.module.as_str()))
@@ -91,14 +93,11 @@ impl Runtime<'_, '_> {
                 0
             };
         Arc::make_mut(source).utilities = Some(utilities.into());
-        self.retained_bytes = self.retained_bytes.checked_sub(len).ok_or_else(|| {
-            self.error(
-                "S303",
-                "element utilities exceed the preparation byte budget",
-                span,
-            )
-        })?;
-        Ok(())
+        self.charge_retained_bytes(
+            len,
+            "element utilities exceed the preparation byte budget",
+            span,
+        )
     }
 
     pub(super) fn record_element_source(
@@ -124,31 +123,21 @@ impl Runtime<'_, '_> {
             if self.element_sources.contains_key(&element.id) {
                 continue;
             }
-            bytes = bytes.saturating_add(
-                element.id.len()
-                    + std::mem::size_of::<String>()
-                    + std::mem::size_of::<Arc<crate::ElementSource>>(),
-            );
+            bytes = bytes.saturating_add(entry_bytes(&element.id));
             self.element_sources
                 .insert(element.id.clone(), source.clone());
-            if self.element_sources.len() > self.limits.max_elements {
-                return Err(self.error(
-                    "S303",
-                    "element source metadata exceeds the element budget",
-                    span,
-                ));
-            }
+            self.check_element_source_limit(
+                "element source metadata exceeds the element budget",
+                span,
+            )?;
             if let Some(children) = element.geometry.children() {
                 pending.extend(children);
             }
         }
-        self.retained_bytes = self.retained_bytes.checked_sub(bytes).ok_or_else(|| {
-            self.error(
-                "S303",
-                "element source metadata exceeds the preparation byte budget",
-                span,
-            )
-        })?;
-        Ok(())
+        self.charge_retained_bytes(
+            bytes,
+            "element source metadata exceeds the preparation byte budget",
+            span,
+        )
     }
 }

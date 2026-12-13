@@ -21,22 +21,16 @@ fn identity(shape: &Element) -> &str {
     if key.starts_with("rect-") {
         return "rect";
     }
-    // Glyph IDs end in a decimal character code and the scale's hexadecimal
-    // bits. Size font variants draw the same logical delimiter at other sizes.
     if let Some((glyph, _)) = key.rsplit_once('-')
-        && let Some((font, character)) = glyph.rsplit_once('-')
+        && let Some((font, ch)) = glyph.rsplit_once('-')
     {
-        return if font.starts_with("Size")
-            || character
+        let delimiter = font.starts_with("Size")
+            || ch
                 .parse::<u32>()
                 .ok()
                 .and_then(char::from_u32)
-                .is_some_and(|ch| "()[]{}|‖⟨⟩⌈⌉⌊⌋".contains(ch))
-        {
-            character
-        } else {
-            glyph
-        };
+                .is_some_and(|c| "()[]{}|‖⟨⟩⌈⌉⌊⌋".contains(c));
+        return if delimiter { ch } else { glyph };
     }
     key
 }
@@ -46,16 +40,13 @@ fn pairs(old: &[&str], new: &[&str]) -> Vec<Option<usize>> {
         return (0..new.len()).map(Some).collect();
     }
     let mut matches = vec![None; new.len()];
-    const MAX_COMPARISONS: usize = 1_000_000;
     let mut candidates = BTreeMap::<_, Vec<_>>::new();
     for (index, key) in new.iter().enumerate() {
         candidates.entry(*key).or_default().push(index);
     }
     let mut claimed = vec![false; old.len()];
-    let mut comparisons = MAX_COMPARISONS;
+    let mut comparisons = 1_000_000usize;
     let mut runs = vec![(0, 0); new.len() + 1];
-    // Manim's TransformMatchingStrings claims the longest remaining contiguous
-    // matching block before looking at individual shapes.
     loop {
         runs.fill((0, 0));
         let mut best = (0, 0, 0);
@@ -72,10 +63,10 @@ fn pairs(old: &[&str], new: &[&str]) -> Vec<Option<usize>> {
                     if matches[j].is_some() {
                         continue;
                     }
-                    let length = if runs[j].0 == i { runs[j].1 + 1 } else { 1 };
-                    runs[j + 1] = (i + 1, length);
-                    if length > best.0 || length == best.0 && (i, j) < (best.1, best.2) {
-                        best = (length, i, j);
+                    let len = if runs[j].0 == i { runs[j].1 + 1 } else { 1 };
+                    runs[j + 1] = (i + 1, len);
+                    if len > best.0 || len == best.0 && (i, j) < (best.1, best.2) {
+                        best = (len, i, j);
                     }
                 }
             }
@@ -113,8 +104,10 @@ fn correspondence(
     {
         return plan;
     }
-    let old = old.iter().map(identity).collect::<Vec<_>>();
-    let new = new.iter().map(identity).collect::<Vec<_>>();
+    let (old, new): (Vec<_>, Vec<_>) = (
+        old.iter().map(identity).collect(),
+        new.iter().map(identity).collect(),
+    );
     let plan = Arc::new(Correspondence {
         from: before,
         to: after,
@@ -126,29 +119,40 @@ fn correspondence(
     plan
 }
 
-fn mix(a: [f64; 2], b: [f64; 2], progress: f64) -> [f64; 2] {
-    std::array::from_fn(|axis| a[axis] + (b[axis] - a[axis]) * progress)
+fn mix(a: [f64; 2], b: [f64; 2], t: f64) -> [f64; 2] {
+    std::array::from_fn(|ax| a[ax] + (b[ax] - a[ax]) * t)
+}
+
+fn map_segment(seg: TextSegment, mut f: impl FnMut([f64; 2]) -> [f64; 2]) -> TextSegment {
+    match seg {
+        TextSegment::Move(p) => TextSegment::Move(f(p)),
+        TextSegment::Line(p) => TextSegment::Line(f(p)),
+        TextSegment::Curve(a, b, c) => TextSegment::Curve(f(a), f(b), f(c)),
+        TextSegment::Close => TextSegment::Close,
+    }
 }
 
 fn center<'a>(shapes: impl Iterator<Item = &'a Element>) -> Option<[f64; 2]> {
-    let mut min = [f64::INFINITY; 2];
-    let mut max = [f64::NEG_INFINITY; 2];
+    let (mut min, mut max) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
     for shape in shapes {
         let Geometry::Outline { bounds, .. } = shape.geometry.as_ref() else {
             continue;
         };
-        for axis in 0..2 {
-            let position = shape.position.values[axis];
-            min[axis] = min[axis].min(position + bounds.min.values[axis]);
-            max[axis] = max[axis].max(position + bounds.max.values[axis]);
+        for ax in 0..2 {
+            let pos = shape.position.values[ax];
+            min[ax] = min[ax].min(pos + bounds.min.values[ax]);
+            max[ax] = max[ax].max(pos + bounds.max.values[ax]);
         }
     }
     min[0].is_finite().then(|| mix(min, max, 0.5))
 }
 
 fn fade(shape: &mut Element, anchor: Option<[f64; 2]>, amount: Fraction, progress: f64) {
-    let anchor = anchor.unwrap_or(shape.position.values);
-    shape.position.values = mix(anchor, shape.position.values, progress);
+    shape.position.values = mix(
+        anchor.unwrap_or(shape.position.values),
+        shape.position.values,
+        progress,
+    );
     shape.scale = amount;
     shape.opacity = amount;
 }
@@ -171,21 +175,21 @@ fn outline(from: &Arc<Geometry>, to: &Arc<Geometry>, progress: f64) -> Arc<Geome
         return to.clone();
     };
     let size = mix(before.max.values, after.max.values, progress);
-    let blend = |a, b| mix(a, b, progress);
+    let blend = |p, q| mix(p, q, progress);
     let points = (a.len() == b.len())
         .then(|| {
             a.iter()
                 .zip(b.iter())
-                .map(|(a, b)| {
-                    Some(match (a, b) {
-                        (TextSegment::Move(a), TextSegment::Move(b)) => {
-                            TextSegment::Move(blend(*a, *b))
+                .map(|pair| {
+                    Some(match pair {
+                        (TextSegment::Move(p), TextSegment::Move(q)) => {
+                            TextSegment::Move(blend(*p, *q))
                         }
-                        (TextSegment::Line(a), TextSegment::Line(b)) => {
-                            TextSegment::Line(blend(*a, *b))
+                        (TextSegment::Line(p), TextSegment::Line(q)) => {
+                            TextSegment::Line(blend(*p, *q))
                         }
-                        (TextSegment::Curve(a, b, c), TextSegment::Curve(x, y, z)) => {
-                            TextSegment::Curve(blend(*a, *x), blend(*b, *y), blend(*c, *z))
+                        (TextSegment::Curve(p0, p1, p2), TextSegment::Curve(q0, q1, q2)) => {
+                            TextSegment::Curve(blend(*p0, *q0), blend(*p1, *q1), blend(*p2, *q2))
                         }
                         (TextSegment::Close, TextSegment::Close) => TextSegment::Close,
                         _ => return None,
@@ -195,31 +199,21 @@ fn outline(from: &Arc<Geometry>, to: &Arc<Geometry>, progress: f64) -> Arc<Geome
         })
         .flatten()
         .unwrap_or_else(|| {
-            // Delimiter fonts can change contour topology at a size threshold.
-            // Keep a single silhouette at the interpolated dimensions throughout.
-            let (points, extent) = if progress < 0.5 {
+            let (pts, extent) = if progress < 0.5 {
                 (a, before.max.values)
             } else {
                 (b, after.max.values)
             };
             let scale = |p: [f64; 2]| {
-                std::array::from_fn(|axis| {
-                    if extent[axis] == 0. {
-                        p[axis]
+                std::array::from_fn(|ax| {
+                    if extent[ax] == 0. {
+                        p[ax]
                     } else {
-                        p[axis] * size[axis] / extent[axis]
+                        p[ax] * size[ax] / extent[ax]
                     }
                 })
             };
-            points
-                .iter()
-                .map(|point| match *point {
-                    TextSegment::Move(p) => TextSegment::Move(scale(p)),
-                    TextSegment::Line(p) => TextSegment::Line(scale(p)),
-                    TextSegment::Curve(a, b, c) => TextSegment::Curve(scale(a), scale(b), scale(c)),
-                    TextSegment::Close => TextSegment::Close,
-                })
-                .collect()
+            pts.iter().cloned().map(|seg| map_segment(seg, scale)).collect()
         });
     Arc::new(Geometry::Outline {
         outline: Arc::new(points),
@@ -252,29 +246,23 @@ pub(crate) fn sample(
         .ok_or("invalid Tex transition destination")?;
     let plan = correspondence(&from.geometry, &to.geometry, old, new);
     let mut used = vec![false; old.len()];
-    for index in plan.pairs.iter().flatten() {
-        used[*index] = true;
+    for &i in plan.pairs.iter().flatten() {
+        used[i] = true;
     }
     let mut children = Vector::new();
     let t = math::to_f64(progress)?;
     let change = progress * Fraction::from(2) - one;
-    let outgoing = || {
-        old.iter()
-            .zip(&used)
-            .filter_map(|(shape, used)| (!used).then_some(shape))
-    };
+    let outgoing = || old.iter().zip(&used).filter_map(|(s, u)| (!u).then_some(s));
     let incoming = new
         .iter()
         .zip(&plan.pairs)
-        .filter_map(|(shape, pair)| pair.is_none().then_some(shape));
-    // Manim-style point fades stay near the changed fragment in a larger equation.
-    let from_center = center(outgoing());
-    let to_center = center(incoming);
+        .filter_map(|(s, p)| p.is_none().then_some(s));
+    let (from_center, to_center) = (center(outgoing()), center(incoming));
     let visibility = math::to_f64(change)?.abs();
-    for (next, previous) in new.iter().zip(&plan.pairs) {
+    for (next, prev) in new.iter().zip(&plan.pairs) {
         let mut shape = next.clone();
-        if let Some(previous) = previous {
-            let before = &old[*previous];
+        if let Some(prev) = prev {
+            let before = &old[*prev];
             shape.position.values = mix(before.position.values, next.position.values, t);
             shape.geometry = outline(&before.geometry, &next.geometry, t);
             if let (Paint::Solid(old), Paint::Solid(new)) = (&before.fill, &next.fill)
@@ -291,28 +279,22 @@ pub(crate) fn sample(
     }
     if change < 0.into() {
         for before in outgoing() {
-            let mut outgoing = before.clone();
-            // Complete the old ink's motion before introducing the replacement.
-            fade(
-                &mut outgoing,
-                to_center.or(from_center),
-                -change,
-                visibility,
-            );
-            outgoing.id.push_str("/@outgoing");
-            children.push_back(outgoing);
+            let mut out = before.clone();
+            fade(&mut out, to_center.or(from_center), -change, visibility);
+            out.id.push_str("/@outgoing");
+            children.push_back(out);
         }
     }
     let mut frame = to.clone();
-    for (dimension, old) in [
+    for (dim, old_dim) in [
         (&mut frame.layout.width, from.layout.width),
         (&mut frame.layout.height, from.layout.height),
     ] {
-        let (Some(old), Some(new)) = (old, *dimension) else {
+        let (Some(old_dim), Some(new_dim)) = (old_dim, *dim) else {
             return Err("Tex content has no intrinsic size".into());
         };
-        *dimension = Some(Number {
-            value: math::visual_lerp(old.value, new.value, progress)?,
+        *dim = Some(Number {
+            value: math::visual_lerp(old_dim.value, new_dim.value, progress)?,
             unit: Unit::Length,
         });
     }

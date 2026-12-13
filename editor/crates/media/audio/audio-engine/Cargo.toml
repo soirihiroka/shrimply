@@ -35,7 +35,7 @@ uuid = { workspace = true, features = ["v4", "serde"] }
 hound = "3"
 
 [target.'cfg(target_os = "android")'.dependencies]
-ndk-context = { version = "0.1.1", optional = true }
+ndk-context = { version = "0.1", optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 cpal = { workspace = true, optional = true }

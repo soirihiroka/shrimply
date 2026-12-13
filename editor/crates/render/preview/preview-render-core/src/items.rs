@@ -1,8 +1,10 @@
 use super::*;
 use shrimply_project_document::project::{ItemAddress, VideoItem, VisualTrack};
-use shrimply_visual_core::clip_transition::{ActiveClipTransition, held_item};
-use shrimply_visual_core::modifier_input::{CaptureBranch, capture_branch, capture_item};
-use shrimply_visual_core::sequence::morph_endpoint;
+use shrimply_visual_core::{
+    clip_transition::{ActiveClipTransition, held_item},
+    modifier_input::{CaptureBranch, capture_branch, capture_item},
+    sequence::{Selection, active_tracks, morph_endpoint},
+};
 use std::borrow::Cow;
 
 pub(super) struct PreparedItem<'a> {
@@ -33,8 +35,6 @@ impl FrameContent {
         {
             return Self::Composite;
         }
-        // An item capture ignores visibility throughout its subtree. A morph
-        // can also depend on a peer omitted from the prepared layer list.
         let single = items.len() == 1
             && first.children.is_none()
             && first.morph_peer.is_none()
@@ -102,12 +102,10 @@ impl Scene {
             Some(Target::Items(ids)) if scope.path.is_empty() => Some(ids),
             _ => None,
         };
-        let mut active_items =
-            shrimply_visual_core::sequence::active_tracks(tracks, position, selected);
+        let mut active_items = active_tracks(tracks, position, selected);
         if target.is_none() {
             active_items.retain(|active| Some(active.item.id) != self.excluded_item_id);
         }
-        use shrimply_visual_core::sequence::Selection;
         let selection = match target {
             Some(Target::Item { address, .. }) => Some(Selection::Item(address)),
             Some(Target::Track(track @ TrackAddress::Video { .. })) => {
@@ -119,7 +117,7 @@ impl Scene {
         if let Some(selection) = selection {
             active_items.retain(|active| selection.includes(active, scope.path.len()));
         }
-        let mut items = Vec::new();
+        let mut items = Vec::with_capacity(active_items.len());
         for (active_index, active) in active_items.iter().enumerate() {
             let address = ItemAddress::Video {
                 sequence_path: scope.path.clone(),
@@ -144,9 +142,7 @@ impl Scene {
             let item_time = endpoint_time.unwrap_or(position);
             let sample_time = active.item.playback_sample_time(item_time);
             let mut item_scope_positions = scope_positions.clone();
-            *item_scope_positions
-                .last_mut()
-                .expect("prepared item has an active sequence scope") = item_time;
+            *item_scope_positions.last_mut().expect("active scope") = item_time;
             let audio_time = if scope.path.is_empty() && sample_time != item_time {
                 Some(sample_time)
             } else {
@@ -213,13 +209,11 @@ impl Scene {
             let source_time = match item.content {
                 VideoItemContent::Media
                 | VideoItemContent::Gif
-                | VideoItemContent::AnimatedImage => {
-                    let Some(time) = video_source_time_at(&item, content_time) else {
-                        continue;
-                    };
-                    time
-                }
-                VideoItemContent::Live(_) if item.has_recorded_live_media() => {
+                | VideoItemContent::AnimatedImage
+                | VideoItemContent::Live(_)
+                    if !matches!(item.content, VideoItemContent::Live(_))
+                        || item.has_recorded_live_media() =>
+                {
                     let Some(time) = video_source_time_at(&item, content_time) else {
                         continue;
                     };
@@ -270,14 +264,14 @@ impl Scene {
                 }
                 Some(children)
             } else {
-                if let Some(request) = media::Request::new(
+                if let Some(req) = media::Request::new(
                     &item,
                     address.clone(),
                     source_time,
                     self.requested_accuracy,
                     media::Plane::Content,
                 ) {
-                    requests.push(request);
+                    requests.push(req);
                 }
                 None
             };
@@ -289,7 +283,7 @@ impl Scene {
                         stream,
                         project.canvas_size,
                     );
-                    let request = media::Request::new(
+                    let req = media::Request::new(
                         &source,
                         address.clone(),
                         source_time,
@@ -297,7 +291,7 @@ impl Scene {
                         media::Plane::Alpha,
                     )
                     .ok_or("This source does not provide an alpha video stream")?;
-                    requests.push(request);
+                    requests.push(req);
                     Ok::<_, String>(size)
                 })
                 .transpose()?;
@@ -317,15 +311,11 @@ impl Scene {
                 video_mask,
             });
         }
-        let prepared_ids = items
-            .iter()
-            .map(|prepared| prepared.address.item_id())
-            .collect::<std::collections::HashSet<_>>();
-        items.retain(|prepared| {
-            prepared
-                .morph_peer
-                .is_none_or(|peer| prepared_ids.contains(&peer))
-        });
+        if items.iter().any(|p| p.morph_peer.is_some()) {
+            let ids: std::collections::HashSet<_> =
+                items.iter().map(|p| p.address.item_id()).collect();
+            items.retain(|p| p.morph_peer.is_none_or(|peer| ids.contains(&peer)));
+        }
         Ok(items)
     }
 }

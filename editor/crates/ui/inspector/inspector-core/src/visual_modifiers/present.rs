@@ -7,8 +7,7 @@ use shrimply_visual_modifiers::{
 use uuid::Uuid;
 
 use super::{
-    cache, color_grading, dithering, mask, object_3d, sam2, shape_3d, text_3d, transparent_fill,
-    vectorize,
+    color_grading, dithering, mask, object_3d, sam2, shape_3d, text_3d, transparent_fill, vectorize,
 };
 use crate::{
     InspectorRuntime, InspectorSection, NumberSpec,
@@ -58,29 +57,7 @@ pub(super) fn effect_body(
     if !params.is_empty() {
         let mut b = cfg();
         b.params(&params);
-        let targeted = matches!(effect, ModifierEffect::Scene3d(_))
-            || matches!(
-                effect,
-                ModifierEffect::Vector(v)
-                    if matches!(
-                        &**v,
-                        VectorModifierEffect::PathOffset(_)
-                            | VectorModifierEffect::ShakyPath(_)
-                            | VectorModifierEffect::TextMask(_)
-                    )
-            )
-            || matches!(
-                effect,
-                ModifierEffect::Raster(r)
-                    if matches!(
-                        &**r,
-                        RasterModifierEffect::Kaleidoscope(_)
-                            | RasterModifierEffect::LumaKey(_)
-                            | RasterModifierEffect::Mirror(_)
-                            | RasterModifierEffect::ScanlinesCrt(_)
-                    )
-            );
-        return Some(b.finish(targeted.then_some(modifier_id)));
+        return Some(b.finish(Some(modifier_id)));
     }
 
     Some(match effect {
@@ -130,7 +107,7 @@ pub(super) fn effect_body(
             RasterModifierEffect::Cache(_) => return None,
             #[cfg(not(target_arch = "wasm32"))]
             RasterModifierEffect::Cache(v) => {
-                cache::presentation(v, index, modifier_id, address, runtime)
+                crate::audio_cache::visual_cache_presentation(v, index, modifier_id, address)
             }
             RasterModifierEffect::ChromaticAberration(v) => {
                 let mut b = cfg();

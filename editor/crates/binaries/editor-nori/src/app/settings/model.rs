@@ -64,7 +64,9 @@ impl Panel {
         let mut choices = self
             .pages
             .iter()
-            .map(|p| Choice::new(&p.label, Command::Settings(p.page)).selected(self.category == p.page))
+            .map(|p| {
+                Choice::new(&p.label, Command::Settings(p.page)).selected(self.category == p.page)
+            })
             .collect::<Vec<_>>();
         choices.push(Choice::new(
             self.search_label(),
@@ -348,10 +350,12 @@ pub(in crate::app) fn panel_dialog(category: Page, document: &SettingsDocument) 
             {
                 rows.extend(rows_for(&row, &mut choices));
             }
-            let header = group
-                .header_action
-                .as_ref()
-                .map(|action| (action_choice(action).push_to(&mut choices), action.icon.clone()));
+            let header = group.header_action.as_ref().map(|action| {
+                (
+                    action_choice(action).push_to(&mut choices),
+                    action.icon.clone(),
+                )
+            });
             (!rows.is_empty() || header.is_some()).then(|| Group {
                 layer: None,
                 header,
@@ -378,7 +382,9 @@ pub(in crate::app) fn panel_dialog(category: Page, document: &SettingsDocument) 
                 ),
             ]
             .into_iter()
-            .map(|(title, command)| Row::combo(title, Choice::new(title, command).push_to(&mut choices)))
+            .map(|(title, command)| {
+                Row::combo(title, Choice::new(title, command).push_to(&mut choices))
+            })
             .collect(),
         ));
     }

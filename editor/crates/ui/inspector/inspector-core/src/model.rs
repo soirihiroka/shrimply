@@ -3,8 +3,8 @@ use serde_json::{Map, Number, Value};
 use shrimply_editor_state::player_state::{self, SharedPlayerState};
 use shrimply_preview_provider_nori::PreviewTarget;
 use shrimply_project_document::project::{
-    AudioSource, Interpolation, ItemAddress, ItemMut, ItemRef, Project, Time, TrackRef,
-    TransitionSide, VideoItemContent,
+    AudioSource, Interpolation, ItemAddress, ItemMut, ItemRef, Project, TagEdit, Time,
+    TransitionSide, VideoItemContent, VideoStabilizationMethod, edit_tags,
 };
 use shrimply_timeline_edit::selection_state::SharedSelectionState;
 use std::{cell::RefCell, collections::HashMap, rc::Rc};
@@ -13,23 +13,13 @@ use crate::audio_modifiers::audio_title;
 use crate::target::InspectorTarget;
 
 mod audio;
+pub(crate) use audio::ModifierOp;
 
 pub(crate) fn player_snapshot(player: &SharedPlayerState) -> player_state::Snapshot {
     player_state::snapshot(player)
 }
 
 pub(crate) const INSPECTOR_EDIT_COMMIT: &str = "inspector-edit";
-
-pub(crate) struct DocumentSnapshot {
-    pub target: InspectorTarget,
-    pub title: String,
-    pub runtime: InspectorRuntime,
-    pub project: Option<crate::project::ProjectPresentation>,
-    pub media_bin: crate::InspectorSection,
-    pub track: Option<crate::track::TrackPresentation>,
-    pub transition: Option<crate::transition::TransitionPresentation>,
-    pub video: Option<crate::video::VideoPresentation>,
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct InspectorRuntime {
@@ -48,85 +38,8 @@ pub struct InspectorDetail {
     pub value: String,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct InspectorCapabilities {
-    pub vector_transitions: bool,
-    pub text: bool,
-    pub drawing: bool,
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum CacheStatus {
-    Missing,
-    Baking { completed: u64, total: u64 },
-    Ready,
-    Failed(String),
-}
-
-pub type AudioCacheStatus = CacheStatus;
-pub type VisualCacheStatus = CacheStatus;
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct CacheControlPresentation {
-    pub label: &'static str,
-    pub progress: f64,
-    pub tooltip: String,
-    pub baking: bool,
-}
-
-impl CacheControlPresentation {
-    pub fn analysis(&self) -> crate::AnalysisControlPresentation {
-        crate::AnalysisControlPresentation {
-            label: self.label.into(),
-            progress: self.progress,
-            tooltip: crate::AnalysisTooltip::RawError(self.tooltip.clone()),
-            sensitive: true,
-            running: self.baking,
-            cancelling: false,
-            terminal: !self.baking,
-            suggested: !self.baking,
-        }
-    }
-}
-
-pub fn cache_control_presentation(
-    status: CacheStatus,
-    baking_tooltip: &'static str,
-) -> CacheControlPresentation {
-    match status {
-        CacheStatus::Missing => CacheControlPresentation {
-            label: "Bake",
-            progress: -1.0,
-            tooltip: String::new(),
-            baking: false,
-        },
-        CacheStatus::Baking { completed, total } => CacheControlPresentation {
-            label: "Baking…",
-            progress: if total == 0 {
-                -1.0
-            } else {
-                completed as f64 / total as f64
-            },
-            tooltip: baking_tooltip.to_string(),
-            baking: true,
-        },
-        CacheStatus::Ready => CacheControlPresentation {
-            label: "Rebake",
-            progress: -1.0,
-            tooltip: String::new(),
-            baking: false,
-        },
-        CacheStatus::Failed(error) => CacheControlPresentation {
-            label: "Bake",
-            progress: -1.0,
-            tooltip: error,
-            baking: false,
-        },
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct AudioModifierChoice {
+pub(crate) struct ModifierChoice {
     pub key: String,
     pub label: &'static str,
     pub search_text: String,
@@ -145,7 +58,7 @@ pub enum InspectorCommit<'a> {
     Immediate(&'a str),
 }
 
-pub struct AudioModifierKeyframeMove {
+pub(crate) struct AudioModifierKeyframeMove {
     pub old_time: Time,
     pub time: Time,
     pub displayed_value: f64,
@@ -228,9 +141,9 @@ pub struct InspectorController {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) transparent_fill_statuses:
         Rc<RefCell<HashMap<AnalysisTransitionKey, CachedTransparentFillStatus>>>,
-    pub(crate) visual_cache_transitions: Rc<RefCell<crate::visual_modifiers::ActiveVisualCaches>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) cache_transitions: Rc<RefCell<crate::audio_cache::ActiveCaches>>,
     pub(crate) analysis_backend: InspectorAnalysisBackend,
-    pub(crate) audio_cache_transitions: Rc<RefCell<crate::CacheStatusTracker<InspectorTarget>>>,
     pub(crate) beat_detection_loading: Rc<std::cell::Cell<bool>>,
     pub(crate) camera_analysis_transitions: Rc<RefCell<std::collections::HashSet<ItemAddress>>>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -308,9 +221,9 @@ impl InspectorController {
             analysis_transitions: Rc::new(RefCell::new(HashMap::new())),
             #[cfg(not(target_arch = "wasm32"))]
             transparent_fill_statuses: Rc::new(RefCell::new(HashMap::new())),
-            visual_cache_transitions: Rc::new(RefCell::new(Default::default())),
+            #[cfg(not(target_arch = "wasm32"))]
+            cache_transitions: Rc::new(RefCell::new(Default::default())),
             analysis_backend: InspectorAnalysisBackend::default(),
-            audio_cache_transitions: Rc::new(RefCell::new(Default::default())),
             beat_detection_loading: Rc::new(std::cell::Cell::new(false)),
             camera_analysis_transitions: Rc::new(RefCell::new(Default::default())),
             #[cfg(not(target_arch = "wasm32"))]
@@ -498,104 +411,28 @@ impl InspectorController {
             })
     }
 
-    pub(crate) fn snapshot_with_camera_models(
-        &self,
-        camera_models: Option<&Result<Vec<String>, String>>,
-    ) -> DocumentSnapshot {
-        let target = self.target();
-        let project = self.project.borrow();
-        if !matches!(
-            &target,
-            InspectorTarget::Project | InspectorTarget::Item(ItemAddress::Video { .. })
-        ) {
-            self.ebi_reflection.borrow_mut().clear();
-        }
-        let track = match &target {
-            InspectorTarget::Track(address) => Some(
-                crate::track::presentation(&project, address.clone())
-                    .expect("resolved track inspector target must have a presentation"),
-            ),
-            _ => None,
-        };
-        let transition = match &target {
-            InspectorTarget::Transition { item, side } => Some(
-                crate::transition::presentation(&project, item, *side)
-                    .expect("resolved transition inspector target must have a presentation"),
-            ),
-            _ => None,
-        };
-        let runtime = target_runtime(&project, &self.player_state, &target);
-        let video = match &target {
-            InspectorTarget::Item(address @ ItemAddress::Video { .. }) => {
-                let preferences = self
-                    .preferences
-                    .as_ref()
-                    .map(shrimply_editor_state::preferences::snapshot);
-                let item = project
-                    .video_item(address)
-                    .expect("resolved video inspector target must remain available");
-                let mut video = crate::video::presentation(
-                    &project,
-                    address,
-                    item,
-                    runtime,
-                    camera_models,
-                    preferences
-                        .as_ref()
-                        .map(|preferences| &preferences.default_text_font_family),
-                );
-                if let Some((card, inspection)) = self.ebi_presentation(item) {
-                    video.visual.insert(0, card);
-                    video.ebi = Some(inspection);
-                }
-                Some(video)
-            }
-            _ => None,
-        };
-        let title = match (&track, &transition, &video) {
-            (Some(track), _, _) => track.title().to_string(),
-            (_, Some(transition), _) => transition.title.to_string(),
-            (_, _, Some(video)) => video.title.to_string(),
-            (None, None, None) => match &target {
-                InspectorTarget::Project => "Project".to_string(),
-                InspectorTarget::MediaBin => "Media Bin".to_string(),
-                InspectorTarget::Performance => "Performance".to_string(),
-                InspectorTarget::Item(address) => match project
-                    .item(address)
-                    .expect("resolved inspector target must remain available")
-                {
-                    ItemRef::Comment(_) => "Comment",
-                    ItemRef::Caption(_) => "Caption",
-                    ItemRef::Audio(item) => audio_title(item),
-                    ItemRef::Video(item) => video_title(item),
-                }
-                .to_string(),
-                InspectorTarget::Track(_) | InspectorTarget::Transition { .. } => unreachable!(),
-            },
-        };
-        DocumentSnapshot {
-            runtime,
-            project: matches!(&target, InspectorTarget::Project)
-                .then(|| crate::project::presentation(&project)),
-            media_bin: if target == InspectorTarget::MediaBin {
-                crate::project::media_bin(&project)
-            } else {
-                crate::InspectorSection::default()
-            },
-            track,
-            transition,
-            video,
-            target,
-            title,
-        }
-    }
-
-    pub(crate) fn set_regular_field(
+    pub fn set_field(
         &self,
         target: &InspectorTarget,
         path: &str,
         text: &str,
     ) -> Result<(), String> {
+        if path == "/enabled"
+            && let InspectorTarget::Track(address) = target
+        {
+            let enabled = text
+                .parse::<bool>()
+                .map_err(|_| format!("invalid track enabled state: {text}"))?;
+            return self.set_track_enabled(address, enabled);
+        }
+        if path == "/stabilization_method"
+            && matches!(target, InspectorTarget::Item(ItemAddress::Video { .. }))
+        {
+            #[cfg(target_arch = "wasm32")]
+            return Err("Video stabilization requires the native renderer".into());
+            #[cfg(not(target_arch = "wasm32"))]
+            return self.set_video_stabilization_method(target, text);
+        }
         if let Some(result) = self.set_live_field(target, path, text) {
             return result;
         }
@@ -611,7 +448,16 @@ impl InspectorController {
             let track_id = text
                 .parse::<u32>()
                 .map_err(|_| format!("invalid video stream: {text}"))?;
-            return self.set_video_stream(target, track_id);
+            return self.edit_video_item(target, "video-stream", true, |item| {
+                if item.track_id == track_id {
+                    return Ok(false);
+                }
+                item.track_id = track_id;
+                if item.alpha_mask_video == Some(track_id) {
+                    item.alpha_mask_video = None;
+                }
+                Ok(true)
+            });
         }
         if path == "/kind" && matches!(target, InspectorTarget::Transition { .. }) {
             return self.set_transition_kind(target, text);
@@ -626,18 +472,248 @@ impl InspectorController {
         self.set_field_with_kind(target, path, text, kind)
     }
 
-    fn set_field_with_kind(
+    pub fn edit_project_tag(&self, edit: TagEdit<'_>) {
+        let mut project = self.project.borrow_mut();
+        let tags = edit_tags(&project.tags, edit);
+        if project.tags == tags {
+            return;
+        }
+        project.tags = tags;
+        shrimply_project_document::project::commit_edit(&project, "project-tags");
+        drop(project);
+        player_state::refresh_project(&self.player_state, player_state::ProjectChange::default());
+    }
+
+    pub fn set_value(
+        &self,
+        target: &InspectorTarget,
+        path: &str,
+        replacement: Value,
+    ) -> Result<(), String> {
+        self.replace_value_with_commit(
+            target,
+            EditKind::Structural,
+            path,
+            replacement,
+            crate::refresh::audio_path_change(target, path, EditKind::Structural),
+            default_commit(EditKind::Structural),
+        )
+    }
+
+    pub fn set_values(
+        &self,
+        target: &InspectorTarget,
+        replacements: &[(String, Value)],
+    ) -> Result<(), String> {
+        self.edit_value_if_changed_with_refresh(
+            target,
+            EditKind::Structural,
+            replacements.iter().any(|(path, _)| duration_path(path)),
+            crate::refresh::audio_paths_change(
+                target,
+                replacements.iter().map(|(path, _)| path.as_str()),
+                EditKind::Structural,
+            ),
+            |root| {
+                let mut changed = false;
+                for (path, replacement) in replacements {
+                    changed |= shrimply_editing_api::inspector::replace_field(
+                        root,
+                        path,
+                        replacement.clone(),
+                    )?;
+                }
+                Ok(changed)
+            },
+        )
+    }
+
+    pub(crate) fn set_live_keyframe_graph_value_with_commit(
+        &self,
+        target: &InspectorTarget,
+        path: &str,
+        replacement: Value,
+        commit: InspectorCommit<'_>,
+    ) -> Result<(), String> {
+        self.replace_value_with_commit(
+            target,
+            EditKind::Live,
+            path,
+            replacement,
+            crate::refresh::audio_scalar_graph_change(target),
+            commit,
+        )
+    }
+
+    pub(crate) fn set_optional_field(
+        &self,
+        target: &InspectorTarget,
+        path: &str,
+        value: Option<&str>,
+    ) -> Result<(), String> {
+        if path == "/language"
+            && let InspectorTarget::Track(address) = target
+        {
+            self.set_caption_track_language(address, value)
+        } else {
+            self.set_value(
+                target,
+                path,
+                value.map_or(Value::Null, |v| Value::String(v.to_string())),
+            )
+        }
+    }
+
+    pub(crate) fn set_optional_number_field(
+        &self,
+        target: &InspectorTarget,
+        path: &str,
+        value: Option<&str>,
+    ) -> Result<(), String> {
+        if path == "/alpha_mask_video"
+            && matches!(target, InspectorTarget::Item(ItemAddress::Video { .. }))
+        {
+            let stream = value
+                .map(|v| {
+                    v.parse::<u32>()
+                        .map_err(|_| format!("invalid video alpha-mask stream: {v}"))
+                })
+                .transpose()?;
+            return self.edit_video_item(target, "video-alpha-mask-stream", true, |item| {
+                if stream == Some(item.track_id) {
+                    return Err("alpha-mask stream must differ from the video stream".into());
+                }
+                if item.alpha_mask_video == stream {
+                    return Ok(false);
+                }
+                item.alpha_mask_video = stream;
+                Ok(true)
+            });
+        }
+        let value = value
+            .map(|v| {
+                v.parse::<u64>()
+                    .map(Number::from)
+                    .map(Value::Number)
+                    .map_err(|_| format!("invalid numeric inspector value: {v}"))
+            })
+            .transpose()?
+            .unwrap_or(Value::Null);
+        self.set_value(target, path, value)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn set_video_stabilization_method(
+        &self,
+        target: &InspectorTarget,
+        text: &str,
+    ) -> Result<(), String> {
+        let method: VideoStabilizationMethod =
+            serde_json::from_value(Value::String(text.to_string()))
+                .map_err(|error| format!("invalid inspector value: {error}"))?;
+        self.edit_video_item(target, "video-stabilization-method", true, |item| {
+            if item.stabilization_method() == method {
+                return Ok(false);
+            }
+            shrimply_visual_core::stabilization::cancel(item);
+            item.stabilize_video = !matches!(method, VideoStabilizationMethod::Off);
+            item.stabilization_method = method;
+            if item.stabilize_video {
+                shrimply_visual_core::stabilization::request(item);
+            }
+            Ok(true)
+        })
+    }
+
+    pub(crate) fn edit_video_item(
+        &self,
+        target: &InspectorTarget,
+        commit: &str,
+        inspector: bool,
+        edit: impl FnOnce(&mut shrimply_project_document::project::VideoItem) -> Result<bool, String>,
+    ) -> Result<(), String> {
+        let address = crate::timeline::video_item_address(target)?;
+        self.edit_project_if_changed(
+            target,
+            EditKind::Structural,
+            false,
+            Some(player_state::ProjectChange {
+                video: true,
+                inspector,
+                ..Default::default()
+            }),
+            InspectorCommit::Immediate(commit),
+            |project| {
+                let item = project
+                    .video_item_mut(address)
+                    .ok_or("video item is no longer available")?;
+                edit(item)
+            },
+        )
+    }
+
+    pub fn finish_live_edit(&self) {
+        shrimply_project_document::project::finish_coalesced_edit();
+    }
+
+    pub fn finish_live_inspector_edit(&self, target: &InspectorTarget) -> Result<(), String> {
+        if !target_exists(&self.project.borrow(), target) {
+            return Err("inspector target is no longer available".to_string());
+        }
+        shrimply_project_document::project::finish_coalesced_edit();
+        player_state::refresh_project(
+            &self.player_state,
+            player_state::ProjectChange {
+                inspector: true,
+                ..Default::default()
+            },
+        );
+        Ok(())
+    }
+
+    pub(crate) fn replace_value_with_commit(
+        &self,
+        target: &InspectorTarget,
+        kind: EditKind,
+        path: &str,
+        replacement: Value,
+        refresh: Option<player_state::ProjectChange>,
+        commit: InspectorCommit<'_>,
+    ) -> Result<(), String> {
+        self.edit_value_if_changed_with_refresh_and_commit(
+            target,
+            kind,
+            duration_path(path),
+            refresh,
+            commit,
+            |value| shrimply_editing_api::inspector::replace_field(value, path, replacement),
+        )
+    }
+
+    pub(crate) fn set_field_with_kind(
         &self,
         target: &InspectorTarget,
         path: &str,
         text: &str,
         kind: EditKind,
     ) -> Result<(), String> {
-        self.edit_value_if_changed_with_refresh(
+        self.set_field_with_commit(target, path, text, kind, default_commit(kind))
+    }
+
+    pub(crate) fn set_field_with_commit(
+        &self,
+        target: &InspectorTarget,
+        path: &str,
+        text: &str,
+        kind: EditKind,
+        commit: InspectorCommit<'_>,
+    ) -> Result<(), String> {
+        self.edit_value_if_changed_with_refresh_and_commit(
             target,
             kind,
             duration_path(path),
             crate::refresh::audio_path_change(target, path, kind),
+            commit,
             |value| {
                 let current = value
                     .pointer_mut(path)
@@ -655,42 +731,75 @@ impl InspectorController {
         )
     }
 
-    pub fn set_components(
+    pub(crate) fn commit_target_edit(
+        &self,
+        target: &InspectorTarget,
+        commit_name: &str,
+    ) -> Result<(), String> {
+        if commit_name.is_empty() {
+            return Err("inspector edit has no commit name".to_string());
+        }
+        let project = self.project.borrow();
+        if !target_exists(&project, target) {
+            return Err("inspector target is no longer available".to_string());
+        }
+        shrimply_project_document::project::commit_edit(&project, commit_name);
+        drop(project);
+        player_state::refresh_project(
+            &self.player_state,
+            crate::refresh::target_change(target, None, true),
+        );
+        Ok(())
+    }
+
+    pub(crate) fn set_components_with_commit(
         &self,
         target: &InspectorTarget,
         path: &str,
         components: &[(usize, String)],
+        kind: EditKind,
+        commit: InspectorCommit<'_>,
     ) -> Result<(), String> {
-        self.edit_value_if_changed_with_refresh(target, EditKind::Live, false, None, |value| {
-            let current = value
-                .pointer_mut(path)
-                .ok_or_else(|| format!("inspector field is no longer available: {path}"))?;
-            for (component, text) in components {
-                let next = text
-                    .parse::<Number>()
-                    .map(Value::Number)
-                    .map_err(|_| format!("invalid numeric inspector value: {text}"))?;
-                match current {
-                    Value::Array(values) => {
-                        *values.get_mut(*component).ok_or_else(|| {
+        self.edit_value_if_changed_with_refresh_and_commit(
+            target,
+            kind,
+            false,
+            None,
+            commit,
+            |value| {
+                let current = value
+                    .pointer_mut(path)
+                    .ok_or_else(|| format!("inspector field is no longer available: {path}"))?;
+                let mut changed = false;
+                for (component, text) in components {
+                    let next = text
+                        .parse::<Number>()
+                        .map(Value::Number)
+                        .map_err(|_| format!("invalid numeric inspector value: {text}"))?;
+                    let slot = match current {
+                        Value::Array(values) => values.get_mut(*component).ok_or_else(|| {
                             "inspector component is no longer available".to_string()
-                        })? = next;
+                        })?,
+                        Value::Object(values) => {
+                            let keys = vector_keys(values).ok_or_else(|| {
+                                "inspector value is not a vector or color".to_string()
+                            })?;
+                            values
+                                .get_mut(*keys.get(*component).ok_or_else(|| {
+                                    "inspector component is no longer available".to_string()
+                                })?)
+                                .expect("inspector component key must exist")
+                        }
+                        _ => return Err("inspector value is not a vector or color".to_string()),
+                    };
+                    if *slot != next {
+                        *slot = next;
+                        changed = true;
                     }
-                    Value::Object(values) => {
-                        let keys = vector_keys(values).ok_or_else(|| {
-                            "inspector value is not a vector or color".to_string()
-                        })?;
-                        *values
-                            .get_mut(*keys.get(*component).ok_or_else(|| {
-                                "inspector component is no longer available".to_string()
-                            })?)
-                            .expect("inspector component key must exist") = next;
-                    }
-                    _ => return Err("inspector value is not a vector or color".to_string()),
                 }
-            }
-            Ok(true)
-        })
+                Ok(changed)
+            },
+        )
     }
 
     pub fn set_fraction(
@@ -809,8 +918,7 @@ impl InspectorController {
         let local_time = {
             let project = self.project.borrow();
             let value = target_value(&project, target)
-                .ok_or_else(|| "inspector target is no longer available".to_string())?
-                .1;
+                .ok_or_else(|| "inspector target is no longer available".to_string())?;
             let keyframed = value
                 .pointer(path)
                 .and_then(|timeline| timeline.get("base"))
@@ -850,7 +958,7 @@ impl InspectorController {
                 let Some((local_time, frame_step)) = local_time else {
                     let current = base
                         .get_mut("const")
-                        .ok_or_else(|| "inspector timeline constant is invalid".to_string())?;
+                        .ok_or("inspector timeline constant is invalid")?;
                     if *current == replacement {
                         return Ok(false);
                     }
@@ -860,32 +968,27 @@ impl InspectorController {
                 let keyframes = base
                     .get_mut("keyframes")
                     .and_then(Value::as_array_mut)
-                    .ok_or_else(|| "inspector timeline keyframes are invalid".to_string())?;
-                let keyframe_times = keyframes
-                    .iter()
-                    .map(|keyframe| {
-                        keyframe
-                            .get("time")
+                    .ok_or("inspector timeline keyframes are invalid")?;
+                let mut found = None;
+                for (i, kf) in keyframes.iter().enumerate() {
+                    let t: Time = serde_json::from_value(
+                        kf.get("time")
                             .cloned()
-                            .ok_or_else(|| "inspector keyframe time is missing".to_string())
-                            .and_then(|time| {
-                                serde_json::from_value::<Time>(time).map_err(|error| {
-                                    format!("inspector keyframe time is invalid: {error}")
-                                })
-                            })
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                if let Some(index) = keyframe_times.iter().position(|keyframe_time| {
-                    crate::keyframe_model::same_frame(*keyframe_time, local_time, frame_step)
-                }) {
-                    let keyframe = &mut keyframes[index];
-                    let changed = keyframe.get("value") != Some(&replacement)
-                        || keyframe_times[index] != local_time;
-                    let keyframe = keyframe
+                            .ok_or("inspector keyframe time is missing")?,
+                    )
+                    .map_err(|e| format!("inspector keyframe time is invalid: {e}"))?;
+                    if crate::keyframe_model::same_frame(t, local_time, frame_step) {
+                        found = Some((i, t));
+                        break;
+                    }
+                }
+                if let Some((i, old_time)) = found {
+                    let kf = keyframes[i]
                         .as_object_mut()
-                        .ok_or_else(|| "inspector keyframe is invalid".to_string())?;
-                    keyframe.insert("value".to_string(), replacement);
-                    keyframe.insert("time".to_string(), serialize(&local_time));
+                        .ok_or("inspector keyframe is invalid")?;
+                    let changed = kf.get("value") != Some(&replacement) || old_time != local_time;
+                    kf.insert("value".into(), replacement);
+                    kf.insert("time".into(), serialize(&local_time));
                     crate::keyframe_model::sort_json_keyframes(keyframes)?;
                     return Ok(changed);
                 }
@@ -959,8 +1062,7 @@ impl InspectorController {
     ) -> Result<(), String> {
         self.edit_project_if_changed(target,kind,affects_duration,refresh,commit,|project| {
         let mut value = target_value(project, target)
-            .ok_or_else(|| "inspector target is no longer available".to_string())?
-            .1;
+            .ok_or_else(|| "inspector target is no longer available".to_string())?;
         let original = (kind == EditKind::Asset).then(|| value.clone());
         if !edit(&mut value)? {
             return Ok(false);
@@ -1008,22 +1110,8 @@ impl InspectorController {
         }
         commit_project(&project, commit);
         let duration = affects_duration.then(|| project.duration());
-        let mut change = refresh.unwrap_or_else(|| match kind {
-            EditKind::AudioModifierLive => player_state::ProjectChange {
-                audio: true,
-                audio_waveforms: true,
-                live_preview: true,
-                ..Default::default()
-            },
-            EditKind::AudioModifierStructural => player_state::ProjectChange {
-                audio: true,
-                audio_waveforms: true,
-                inspector: true,
-                ..Default::default()
-            },
-            EditKind::Live | EditKind::Structural | EditKind::Asset => {
-                crate::refresh::target_change(target, duration, kind != EditKind::Live)
-            }
+        let mut change = refresh.unwrap_or_else(|| {
+            crate::refresh::target_change(target, duration, kind != EditKind::Live)
         });
         if affects_duration {
             change.duration = duration;
@@ -1042,33 +1130,21 @@ pub(crate) enum EditKind {
     Live,
     Structural,
     Asset,
-    AudioModifierLive,
-    AudioModifierStructural,
 }
 
 pub(crate) fn default_commit(kind: EditKind) -> InspectorCommit<'static> {
     match kind {
-        EditKind::Live | EditKind::AudioModifierLive => {
-            InspectorCommit::Coalesced(INSPECTOR_EDIT_COMMIT)
-        }
-        EditKind::Structural | EditKind::Asset | EditKind::AudioModifierStructural => {
-            InspectorCommit::Immediate(INSPECTOR_EDIT_COMMIT)
-        }
+        EditKind::Live => InspectorCommit::Coalesced(INSPECTOR_EDIT_COMMIT),
+        EditKind::Structural | EditKind::Asset => InspectorCommit::Immediate(INSPECTOR_EDIT_COMMIT),
     }
 }
 
-pub(crate) fn target_details(
-    project: &Project,
-    target: &InspectorTarget,
-    track: Option<&crate::track::TrackPresentation>,
-) -> Vec<InspectorDetail> {
+pub(crate) fn target_details(project: &Project, target: &InspectorTarget) -> Vec<InspectorDetail> {
     match target {
         InspectorTarget::Project | InspectorTarget::MediaBin | InspectorTarget::Performance => {
             Vec::new()
         }
-        InspectorTarget::Track(_) => track
-            .expect("resolved track inspector target must have cached presentation")
-            .details(),
+        InspectorTarget::Track(address) => crate::track::details(project, address),
         InspectorTarget::Item(address) => {
             let Some(item) = project.item(address) else {
                 return Vec::new();
@@ -1230,66 +1306,45 @@ pub(crate) fn target_exists(project: &Project, target: &InspectorTarget) -> bool
     }
 }
 
-pub(crate) fn target_value(project: &Project, target: &InspectorTarget) -> Option<(String, Value)> {
+pub(crate) fn target_value(project: &Project, target: &InspectorTarget) -> Option<Value> {
     use shrimply_editing_api::inspector::{InspectorDocument, ProjectTarget};
     match target {
-        InspectorTarget::Project => {
-            Some(("Project".to_string(), ProjectTarget.read(project).ok()?))
-        }
-        InspectorTarget::MediaBin => Some(("Media Bin".to_owned(), Value::Null)),
-        InspectorTarget::Performance => Some(("Performance".to_owned(), Value::Null)),
-        InspectorTarget::Item(address) => {
-            let item = project.item(address)?;
-            let title = match &item {
-                ItemRef::Comment(_) => "Comment",
-                ItemRef::Caption(_) => "Caption",
-                ItemRef::Video(item) => video_title(item),
-                ItemRef::Audio(item) => audio_title(item),
-            };
-            Some((title.to_string(), address.read(project).ok()?))
-        }
+        InspectorTarget::Project => ProjectTarget.read(project).ok(),
+        InspectorTarget::MediaBin | InspectorTarget::Performance => Some(Value::Null),
+        InspectorTarget::Item(address) => address.read(project).ok(),
+        InspectorTarget::Track(address) => address.read(project).ok(),
         InspectorTarget::Transition { item, side } => {
-            fn transition_entry<T: Serialize, C: Serialize>(
+            fn entry<T: Serialize, C: Serialize>(
                 side: TransitionSide,
                 intro: Option<&T>,
                 outro: Option<&T>,
                 to_next: Option<&C>,
-            ) -> Option<(&'static str, Value)> {
+            ) -> Option<Value> {
                 if side == TransitionSide::Outro
                     && let Some(t) = to_next
                 {
-                    return Some(("Transition", serialize(t)));
+                    return Some(serialize(t));
                 }
                 match side {
-                    TransitionSide::Intro => Some(("Intro", serialize(intro?))),
-                    TransitionSide::Outro => Some(("Outro", serialize(outro?))),
+                    TransitionSide::Intro => Some(serialize(intro?)),
+                    TransitionSide::Outro => Some(serialize(outro?)),
                 }
             }
-            let (title, value) = match project.item(item)? {
-                ItemRef::Video(item) => transition_entry(
+            match project.item(item)? {
+                ItemRef::Video(item) => entry(
                     *side,
                     item.transitions.intro.as_ref(),
                     item.transitions.outro.as_ref(),
                     item.transitions.to_next.as_ref(),
-                )?,
-                ItemRef::Audio(item) => transition_entry(
+                ),
+                ItemRef::Audio(item) => entry(
                     *side,
                     item.transitions.intro.as_ref(),
                     item.transitions.outro.as_ref(),
                     item.transitions.to_next.as_deref(),
-                )?,
-                ItemRef::Comment(_) | ItemRef::Caption(_) => return None,
-            };
-            Some((title.to_string(), value))
-        }
-        InspectorTarget::Track(address) => {
-            let title = match project.track(address)? {
-                TrackRef::Comment(_) => "Comment Track",
-                TrackRef::Caption(_) => "Caption Track",
-                TrackRef::Video(_) => "Video Track",
-                TrackRef::Audio(_) => "Audio Track",
-            };
-            Some((title.to_string(), address.read(project).ok()?))
+                ),
+                ItemRef::Comment(_) | ItemRef::Caption(_) => None,
+            }
         }
     }
 }
@@ -1306,37 +1361,50 @@ pub(crate) fn replace_target(
         }
         InspectorTarget::Project => ProjectTarget.replace(project, value)?,
         InspectorTarget::Item(address) => address.replace(project, value)?,
-        InspectorTarget::Transition { item, side } => match project
-            .item_mut(item)
-            .ok_or_else(|| "inspector transition is no longer available".to_string())?
-        {
-            ItemMut::Video(item) => {
-                if *side == TransitionSide::Outro && item.transitions.to_next.is_some() {
-                    item.transitions.to_next = Some(deserialize(value)?);
+        InspectorTarget::Transition { item, side } => {
+            fn set<T: DeserializeOwned, C: DeserializeOwned>(
+                side: TransitionSide,
+                intro: &mut Option<T>,
+                outro: &mut Option<T>,
+                to_next: &mut Option<C>,
+                value: Value,
+            ) -> Result<(), String> {
+                if side == TransitionSide::Outro && to_next.is_some() {
+                    *to_next = Some(deserialize(value)?);
                 } else {
                     *match side {
-                        TransitionSide::Intro => &mut item.transitions.intro,
-                        TransitionSide::Outro => &mut item.transitions.outro,
+                        TransitionSide::Intro => intro,
+                        TransitionSide::Outro => outro,
                     } = Some(deserialize(value)?);
                 }
+                Ok(())
             }
-            ItemMut::Audio(item) => {
-                if *side == TransitionSide::Outro && item.transitions.to_next.is_some() {
-                    item.transitions.to_next = Some(Box::new(deserialize(value)?));
-                } else {
-                    *match side {
-                        TransitionSide::Intro => &mut item.transitions.intro,
-                        TransitionSide::Outro => &mut item.transitions.outro,
-                    } = Some(deserialize(value)?);
+            match project
+                .item_mut(item)
+                .ok_or("inspector transition is no longer available")?
+            {
+                ItemMut::Video(item) => set(
+                    *side,
+                    &mut item.transitions.intro,
+                    &mut item.transitions.outro,
+                    &mut item.transitions.to_next,
+                    value,
+                )?,
+                ItemMut::Audio(item) => set(
+                    *side,
+                    &mut item.transitions.intro,
+                    &mut item.transitions.outro,
+                    &mut item.transitions.to_next,
+                    value,
+                )?,
+                ItemMut::Comment(_) => {
+                    return Err("comments do not have inspector transitions".into());
+                }
+                ItemMut::Caption(_) => {
+                    return Err("captions do not have inspector transitions".into());
                 }
             }
-            ItemMut::Comment(_) => {
-                return Err("comments do not have inspector transitions".to_string());
-            }
-            ItemMut::Caption(_) => {
-                return Err("captions do not have inspector transitions".to_string());
-            }
-        },
+        }
         InspectorTarget::Track(address) => address.replace(project, value)?,
     }
     Ok(())
@@ -1362,25 +1430,12 @@ fn deserialize<T: DeserializeOwned>(value: Value) -> Result<T, String> {
     serde_json::from_value(value).map_err(|error| format!("invalid inspector value: {error}"))
 }
 
-fn vector_keys(values: &Map<String, Value>) -> Option<Vec<&'static str>> {
-    if ["r", "g", "b", "a"]
-        .iter()
-        .all(|key| values.get(*key).is_some_and(Value::is_number))
-    {
-        Some(vec!["r", "g", "b", "a"])
-    } else if ["x", "y", "z"]
-        .iter()
-        .all(|key| values.get(*key).is_some_and(Value::is_number))
-    {
-        Some(vec!["x", "y", "z"])
-    } else if ["x", "y"]
-        .iter()
-        .all(|key| values.get(*key).is_some_and(Value::is_number))
-    {
-        Some(vec!["x", "y"])
-    } else {
-        None
-    }
+fn vector_keys(values: &Map<String, Value>) -> Option<&'static [&'static str]> {
+    const SETS: &[&[&str]] = &[&["r", "g", "b", "a"], &["x", "y", "z"], &["x", "y"]];
+    SETS.iter().copied().find(|keys| {
+        keys.iter()
+            .all(|k| values.get(*k).is_some_and(Value::is_number))
+    })
 }
 
 pub(crate) fn parsed_value(current: &Value, text: &str) -> Result<Value, String> {

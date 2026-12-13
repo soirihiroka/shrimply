@@ -1,15 +1,18 @@
 //! One model, input and generation owner used by every native inspector.
 mod controls;
 mod output;
-mod worker;
-use crate::{InspectorController, InspectorTarget, model_catalog::ModelCatalog};
+use crate::{
+    InspectorController, InspectorTarget,
+    model_catalog::{GenerationJob, GenerationTask, ModelCatalog},
+};
+use output::Generated;
 use shrimply_video_generation::{
     InputDefinition, VideoGenerationModel, VideoGenerationSettings, VideoGenerationValue,
 };
 use std::{
     collections::{HashMap, hash_map::DefaultHasher},
     hash::{Hash, Hasher},
-    path::{Path, PathBuf},
+    path::Path,
 };
 
 pub const MODEL_PATH: &str = "/@video-generation/model";
@@ -18,15 +21,11 @@ const INPUT_PREFIX: &str = "/@video-generation/input/";
 pub(crate) struct Runtime {
     catalog: ModelCatalog<VideoGenerationModel>,
     server: String,
-    jobs: HashMap<InspectorTarget, Job>,
+    jobs: HashMap<InspectorTarget, GenerationJob<Generated, JobMeta>>,
 }
-struct Job {
-    task: Option<worker::Task>,
+struct JobMeta {
     settings: VideoGenerationSettings,
     inputs: Vec<shrimply_project_document::project::AssetSnapshot>,
-    project: PathBuf,
-    status: String,
-    cancelling: bool,
 }
 fn signature(value: impl std::fmt::Debug) -> u64 {
     let mut hash = DefaultHasher::new();
@@ -82,11 +81,7 @@ impl InspectorController {
     ) -> Result<(VideoGenerationModel, VideoGenerationSettings), String> {
         let (mut settings, _) = self.video_generation_settings(target)?;
         let mut runtime = self.video_generation_runtime.borrow_mut();
-        if runtime
-            .jobs
-            .get(target)
-            .is_some_and(|job| job.task.is_some())
-        {
+        if runtime.jobs.get(target).is_some_and(GenerationJob::running) {
             return Err("Video generation is running".into());
         }
         let server = runtime.server.clone();
@@ -113,38 +108,35 @@ impl InspectorController {
         settings: VideoGenerationSettings,
         live: bool,
     ) -> Result<(), String> {
-        let InspectorTarget::Item(address) = target else {
-            return Err("Video generation requires a video item".into());
-        };
-        let mut project = self.project.borrow_mut();
-        let item = project
-            .video_item_mut(address)
-            .ok_or("Video-generation item is no longer available")?;
-        let current = item
-            .video_generation
-            .as_mut()
-            .ok_or("Item no longer uses video generation")?;
-        if **current == settings {
-            return Ok(());
-        }
-        **current = settings;
-        if live {
-            shrimply_project_document::project::commit_coalesced_edit(
-                &project,
-                "edit-video-generation",
-            );
+        let address = crate::timeline::video_item_address(target)?;
+        let commit = if live {
+            crate::InspectorCommit::Coalesced("edit-video-generation")
         } else {
-            shrimply_project_document::project::commit_edit(&project, "edit-video-generation");
-        }
-        drop(project);
-        shrimply_editor_state::player_state::refresh_project(
-            &self.player_state,
-            shrimply_editor_state::player_state::ProjectChange {
+            crate::InspectorCommit::Immediate("edit-video-generation")
+        };
+        self.edit_project_if_changed(
+            target,
+            crate::model::EditKind::Live,
+            false,
+            Some(shrimply_editor_state::player_state::ProjectChange {
                 inspector: !live,
                 ..Default::default()
+            }),
+            commit,
+            |project| {
+                let current = project
+                    .video_item_mut(address)
+                    .ok_or("Video-generation item is no longer available")?
+                    .video_generation
+                    .as_mut()
+                    .ok_or("Item no longer uses video generation")?;
+                if **current == settings {
+                    return Ok(false);
+                }
+                **current = settings;
+                Ok(true)
             },
-        );
-        Ok(())
+        )
     }
     pub(crate) fn set_video_generation_field(
         &self,
@@ -253,15 +245,12 @@ impl InspectorController {
                 runtime.catalog.retry_failed(&server);
             }
             A::CancelVideoGeneration => {
-                let mut runtime = self.video_generation_runtime.borrow_mut();
-                let job = runtime
+                self.video_generation_runtime
+                    .borrow_mut()
                     .jobs
                     .get_mut(target)
-                    .filter(|job| job.task.is_some())
-                    .ok_or("Video generation is not running")?;
-                job.task.as_ref().expect("active generation").cancel();
-                job.cancelling = true;
-                job.status = "Cancelling…".into();
+                    .ok_or("Video generation is not running")?
+                    .cancel("Video generation is not running")?;
             }
             A::GenerateVideo { model } => {
                 let (model, settings) = self.video_generation_model(target, Some(model))?;
@@ -280,17 +269,30 @@ impl InspectorController {
                     .flatten()
                     .map(|item| item.value.snapshot())
                     .collect::<Result<Vec<_>, _>>()?;
-                let task = worker::Task::start(&runtime.server, model, settings.clone())?;
+                let destination = shrimply_project_document::project::project_directory()
+                    .join("media/video-generation")
+                    .join(format!("{}.mp4", uuid::Uuid::new_v4()));
+                let server = runtime.server.clone();
+                let task_settings = settings.clone();
+                let task = GenerationTask::spawn(
+                    &runtime.server,
+                    "video-generation",
+                    move |token, progress| {
+                        let req =
+                            shrimply_video_generation::generation_request(&model, &task_settings)?;
+                        let metadata = shrimply_video_generation::generate(
+                            &server,
+                            &token,
+                            &req,
+                            &destination,
+                            |m| progress(m),
+                        )?;
+                        Ok(Generated::new(destination, metadata))
+                    },
+                )?;
                 runtime.jobs.insert(
                     target.clone(),
-                    Job {
-                        task: Some(task),
-                        settings,
-                        inputs,
-                        project: shrimply_project_document::project::active_project_path(),
-                        status: "Sending request…".into(),
-                        cancelling: false,
-                    },
+                    GenerationJob::new(task, JobMeta { settings, inputs }),
                 );
             }
             A::SelectVideoGenerationMedia { .. } => {
@@ -391,45 +393,12 @@ impl InspectorController {
         let mut runtime = self.video_generation_runtime.borrow_mut();
         let mut changed = runtime.catalog.poll();
         for (target, job) in &mut runtime.jobs {
-            let Some(task) = &mut job.task else { continue };
-            let mut finished = false;
-            while let Some(event) = task.poll() {
-                match event {
-                    worker::Event::Progress(message) => {
-                        if !job.cancelling {
-                            changed |= job.status != message;
-                            job.status = message;
-                        }
-                    }
-                    worker::Event::Done(result) => {
-                        finished = true;
-                        let cancelled = task.cancelled();
-                        let result = result.and_then(|generated| {
-                            if job.project
-                                != shrimply_project_document::project::active_project_path()
-                            {
-                                return Err(
-                                    "Generation finished after the active project changed".into()
-                                );
-                            }
-                            for input in &job.inputs {
-                                input.verify_current()?;
-                            }
-                            self.apply_generated_video(target, &job.settings, generated)
-                        });
-                        job.status = if cancelled {
-                            "Cancelled".into()
-                        } else {
-                            result.map_or_else(|error| error, |()| "Generated".into())
-                        };
-                        job.cancelling = false;
-                        changed = true;
-                    }
+            changed |= job.poll(|meta, generated| {
+                for input in &meta.inputs {
+                    input.verify_current()?;
                 }
-            }
-            if finished {
-                job.task = None;
-            }
+                self.apply_generated_video(target, &meta.settings, generated)
+            });
         }
         changed
     }

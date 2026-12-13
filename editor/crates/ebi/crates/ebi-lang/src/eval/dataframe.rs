@@ -2,12 +2,7 @@ use super::*;
 
 impl Runtime<'_, '_> {
     pub(super) fn checked_native_method(&self, span: Span) -> Option<&crate::NativeMethod> {
-        self.loaded
-            .iter()
-            .find(|module| module.id == self.module)?
-            .checked
-            .native_methods
-            .get(&(span.start, span.end))
+        self.checked()?.native_methods.get(&span_key(span))
     }
     pub(super) fn frame_index(
         &self,
@@ -19,67 +14,52 @@ impl Runtime<'_, '_> {
             return Err(self.error("S309", ebi_core::dataframe::GROUPED_ROWS_ERROR, span));
         }
         let result = match index {
-            Value::String(name) => frame
-                .column(&name)
-                .map(|series| Value::Series(std::sync::Arc::new(series))),
-            Value::Series(mask) => frame
-                .filter(&mask)
-                .map(|frame| Value::DataFrame(std::sync::Arc::new(frame))),
+            Value::String(name) => frame.column(&name).map(|s| Value::Series(Arc::new(s))),
+            Value::Series(mask) => frame.filter(&mask).map(|f| Value::DataFrame(Arc::new(f))),
             Value::List(names) => names
                 .iter()
-                .map(|name| name.string().map(str::to_owned))
+                .map(|n| n.string().map(str::to_owned))
                 .collect::<Result<Vec<_>, _>>()
-                .and_then(|names| frame.select(&names))
-                .map(|frame| Value::DataFrame(std::sync::Arc::new(frame))),
+                .and_then(|cols| frame.select(&cols))
+                .map(|f| Value::DataFrame(Arc::new(f))),
             value => Err(format!(
                 "DataFrame indexing expects a column name, column list, or Series<Bool> mask; found {}",
                 value.ty()
             )),
         };
-        result.map_err(|message| self.error("S309", message, span))
+        result.map_err(self.err("S309", span))
     }
     pub(super) fn materialize_frame(
         &mut self,
         request: crate::dataframe::Materialization,
         span: Span,
     ) -> Result<Value, Diagnostic> {
-        let key = digest(
-            &serde_json::to_vec(&(
-                "dataframe",
-                SEMANTICS_VERSION,
-                &request.frame.fingerprint,
-                request.series.as_ref().map(|series| &series.expression),
-                self.limits.data,
-            ))
-            .map_err(|error| self.error("S301", error.to_string(), span))?,
-        );
-        let value = if let Some(value) = self.assets.get(&key) {
-            self.statistics.reused_queries += 1;
-            value.clone()
-        } else {
-            let query = ebi_data::dataframe::compile(
-                &request.frame,
-                request.series.as_ref(),
-                self.limits.data,
-            )
-            .map_err(|message| self.error("S309", message, span))?;
-            self.query_cached(
-                key,
-                query.input_fingerprint,
+        let key = digest_json(&(
+            "dataframe",
+            SEMANTICS_VERSION,
+            &request.frame.fingerprint,
+            request.series.as_ref().map(|s| &s.expression),
+            self.limits.data,
+        ))
+        .map_err(self.err("S301", span))?;
+        let limits = self.limits.data;
+        let value = self.query_cached(key, span, |databases| {
+            let q = ebi_data::dataframe::compile(&request.frame, request.series.as_ref(), limits)?;
+            databases.query(
+                q.input_fingerprint,
                 ebi_data::sqlite::Request {
-                    result: &query.result,
-                    sql: &query.sql,
-                    tables: &query.tables,
-                    parameters: Some(&query.parameters),
-                    limits: self.limits.data,
+                    result: &q.result,
+                    sql: &q.sql,
+                    tables: &q.tables,
+                    parameters: Some(&q.parameters),
+                    limits,
                 },
-                span,
-            )?
-        };
+            )
+        })?;
         if request.scalar {
             value
                 .list()
-                .map_err(|message| self.error("S309", message, span))?
+                .map_err(self.err("S309", span))?
                 .front()
                 .cloned()
                 .ok_or_else(|| {
@@ -92,37 +72,39 @@ impl Runtime<'_, '_> {
     pub(super) fn query_cached(
         &mut self,
         key: String,
-        input_key: String,
-        request: ebi_data::sqlite::Request<'_>,
         span: Span,
+        run: impl FnOnce(
+            &mut ebi_data::sqlite::Databases,
+        ) -> Result<ebi_data::sqlite::Execution, String>,
     ) -> Result<Value, Diagnostic> {
         if let Some(value) = self.assets.get(&key) {
             self.statistics.reused_queries += 1;
-            return Ok(value.clone());
+            return Ok(value);
         }
-        let resource = format!("{}:{}", self.module, span.line);
-        self.progress
-            .emit(Phase::Querying, None, None, Some(&resource));
-        let started = web_time::Instant::now();
-        let execution = self
-            .databases
-            .query(input_key, request)
-            .map_err(|e| self.error("S309", e, span))?;
-        self.charge_work(execution.instructions, span)?;
-        self.statistics.sql_instructions = self
-            .statistics
-            .sql_instructions
-            .saturating_add(execution.instructions);
-        let value = execution.value;
-        let elapsed = started.elapsed().as_micros().try_into().unwrap_or(u64::MAX);
-        self.statistics.query_micros = self.statistics.query_micros.saturating_add(elapsed);
-        if elapsed > self.limits.warn_prepare_micros {
-            self.performance.push(PerformanceWarning{code:"P003".into(),message:format!("SQLite query took {elapsed}us (warning budget {}us), returning {} rows. Filter before joining or grouping, reduce input tables, or reuse a prepared result outside loops.",self.limits.warn_prepare_micros,value.list().map_or(0,|rows|rows.len())),source:self.module.clone(),span,operations:execution.instructions});
-        }
+        let execution = self.with_phase(Phase::Querying, span, |rt| {
+            let started = Instant::now();
+            let execution = run(rt.databases).map_err(rt.err("S309", span))?;
+            rt.charge_work(execution.instructions, span)?;
+            rt.statistics.sql_instructions = rt
+                .statistics
+                .sql_instructions
+                .saturating_add(execution.instructions);
+            let elapsed = crate::elapsed_micros(started);
+            rt.statistics.query_micros = rt.statistics.query_micros.saturating_add(elapsed);
+            if elapsed > rt.limits.warn_prepare_micros {
+                let rows = execution.value.list().map_or(0, |r| r.len());
+                rt.warn_slow(
+                    "P003",
+                    span,
+                    execution.instructions,
+                    format!("SQLite query took {elapsed}us (warning budget {}us), returning {rows} rows. Filter before joining or grouping, reduce input tables, or reuse a prepared result outside loops.", rt.limits.warn_prepare_micros),
+                );
+            }
+            Ok(execution)
+        })?;
         self.statistics.executed_queries += 1;
         self.statistics.reused_databases += u64::from(execution.reused_database);
-        self.assets.insert(key, value.clone());
-        self.report_evaluation(Some(span));
-        Ok(value)
+        self.assets.insert(key, execution.value.clone());
+        Ok(execution.value)
     }
 }

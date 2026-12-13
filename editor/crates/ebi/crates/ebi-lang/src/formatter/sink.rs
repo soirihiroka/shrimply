@@ -98,7 +98,10 @@ impl Sink {
     }
 
     pub fn options(&self) -> Option<FormatOptions> {
-        (self.state.suspended == 0).then_some(self.options)
+        self.active().then_some(self.options)
+    }
+    fn active(&self) -> bool {
+        self.state.suspended == 0
     }
 
     pub fn start_expression(&self) -> Option<usize> {
@@ -156,13 +159,13 @@ impl Sink {
     }
 
     pub fn role(&mut self, role: Role) {
-        if self.state.suspended == 0 {
+        if self.active() {
             self.state.role = Some(role);
         }
     }
 
     pub fn collection(&mut self) {
-        if self.state.suspended == 0 {
+        if self.active() {
             self.state.brace_padding = Some(" ");
         }
     }
@@ -177,43 +180,43 @@ impl Sink {
 
     pub fn literal(&mut self, text: &str) {
         self.state.suspended -= 1;
-        if self.state.suspended == 0 {
+        if self.active() {
             self.markup(Doc::text(text));
         }
     }
 
     pub fn markup(&mut self, doc: Doc) {
         let space = self.space_before(Kind::Literal);
-        self.gap(space, Kind::Literal);
+        self.gap_with_close(space, Kind::Literal, None);
         self.docs.push(doc.nest(self.depth()));
         self.state.last = Some(Kind::Literal);
         self.state.keyword = None;
     }
 
     pub fn source_line(&mut self) {
-        if self.state.suspended == 0 {
+        if self.active() {
             self.state.source_lines = (self.state.source_lines + 1).min(2);
         }
     }
 
     pub fn statement_boundary(&mut self) {
-        if self.state.suspended == 0 {
+        if self.active() {
             self.state.force_line = true;
         }
     }
 
     pub fn comment(&mut self, text: &str) {
-        if self.state.suspended != 0 {
+        if !self.active() {
             return;
         }
-        self.gap(true, Kind::Comment);
+        self.gap_with_close(true, Kind::Comment, None);
         self.docs.push(Doc::text(text));
         self.state.last = Some(Kind::Comment);
         self.state.force_line = true;
     }
 
     pub fn token(&mut self, text: &str) {
-        if self.state.suspended != 0 {
+        if !self.active() {
             return;
         }
         let role = self.state.role.take();
@@ -316,10 +319,6 @@ impl Sink {
                 Keyword::Reflect | Keyword::True | Keyword::False | Keyword::None
             )
         })
-    }
-
-    fn gap(&mut self, space: bool, kind: Kind) {
-        self.gap_with_close(space, kind, None);
     }
 
     fn gap_with_close(&mut self, space: bool, kind: Kind, closing: Option<Delimiter>) {

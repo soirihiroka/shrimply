@@ -4,74 +4,51 @@ use super::{finite, to_f64};
 use crate::{Fraction, Number, Type, Unit};
 use fraction::Sign;
 use num_traits::{CheckedDiv, CheckedMul, Zero};
+use std::f64::consts;
 
 pub const CONSTANTS: &[(&str, f64, &str)] = &[
     (
         "PI",
-        std::f64::consts::PI,
+        consts::PI,
         "The ratio of a circle's circumference to its diameter.",
     ),
     (
         "TAU",
-        std::f64::consts::TAU,
+        consts::TAU,
         "Two times pi, or one full turn in radians.",
     ),
     (
         "E",
-        std::f64::consts::E,
+        consts::E,
         "Euler's number, the base of natural logarithms.",
     ),
-    (
-        "SQRT_2",
-        std::f64::consts::SQRT_2,
-        "The positive square root of two.",
-    ),
-    (
-        "LN_2",
-        std::f64::consts::LN_2,
-        "The natural logarithm of two.",
-    ),
-    (
-        "LN_10",
-        std::f64::consts::LN_10,
-        "The natural logarithm of ten.",
-    ),
+    ("SQRT_2", consts::SQRT_2, "The positive square root of two."),
+    ("LN_2", consts::LN_2, "The natural logarithm of two."),
+    ("LN_10", consts::LN_10, "The natural logarithm of ten."),
     (
         "LOG2_E",
-        std::f64::consts::LOG2_E,
+        consts::LOG2_E,
         "The base-two logarithm of Euler's number.",
     ),
     (
         "LOG10_E",
-        std::f64::consts::LOG10_E,
+        consts::LOG10_E,
         "The base-ten logarithm of Euler's number.",
     ),
-    (
-        "FRAC_PI_2",
-        std::f64::consts::FRAC_PI_2,
-        "Pi divided by two.",
-    ),
-    (
-        "FRAC_PI_4",
-        std::f64::consts::FRAC_PI_4,
-        "Pi divided by four.",
-    ),
-    (
-        "FRAC_1_PI",
-        std::f64::consts::FRAC_1_PI,
-        "The reciprocal of pi.",
-    ),
+    ("FRAC_PI_2", consts::FRAC_PI_2, "Pi divided by two."),
+    ("FRAC_PI_4", consts::FRAC_PI_4, "Pi divided by four."),
+    ("FRAC_1_PI", consts::FRAC_1_PI, "The reciprocal of pi."),
     (
         "FRAC_1_SQRT_2",
-        std::f64::consts::FRAC_1_SQRT_2,
+        consts::FRAC_1_SQRT_2,
         "The reciprocal of the square root of two.",
     ),
 ];
+
 pub fn constant(name: &str) -> Option<f64> {
     CONSTANTS
         .iter()
-        .find(|(n, _, _)| *n == name)
-        .map(|(_, v, _)| *v)
+        .find_map(|&(n, v, _)| (n == name).then_some(v))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -80,18 +57,21 @@ pub enum Domain {
     Trig,
     Numeric,
 }
+
 impl Domain {
     pub fn argument_type(self) -> Type {
-        let mut alternatives = vec![Type::Fraction];
-        alternatives.extend(super::UNIT_SPELLINGS.iter().filter_map(
-            |&(_, unit, _, _, canonical)| {
-                let allowed = unit == Unit::Number
-                    || self == Domain::Numeric
-                    || self == Domain::Trig && unit == Unit::Angle;
-                (canonical && allowed).then_some(Type::Numeric(unit))
-            },
-        ));
-        Type::Union(alternatives)
+        let mut alts = vec![Type::Fraction];
+        alts.extend(
+            super::UNIT_SPELLINGS
+                .iter()
+                .filter_map(|&(_, unit, _, _, canonical)| {
+                    let allowed = unit == Unit::Number
+                        || self == Domain::Numeric
+                        || self == Domain::Trig && unit == Unit::Angle;
+                    (canonical && allowed).then_some(Type::Numeric(unit))
+                }),
+        );
+        Type::Union(alts)
     }
 }
 
@@ -101,6 +81,7 @@ pub struct Function {
     pub parameters: &'static [(&'static str, bool)],
     pub domain: Domain,
 }
+
 impl Function {
     pub fn argument_type(&self) -> Type {
         self.domain.argument_type()
@@ -112,12 +93,11 @@ impl Function {
                 .ok_or_else(|| format!("expected a numeric argument, found {ty}"))
         };
         if args.len() <= self.parameters.len()
-            && let Some((index, Type::Union(types))) = args
+            && let Some((i, Type::Union(types))) = args
                 .iter()
                 .enumerate()
-                .find(|(_, ty)| matches!(ty, Type::Union(_)))
+                .find(|(_, t)| matches!(t, Type::Union(_)))
         {
-            // Unit alternatives are bounded by the units supported by Number.
             let units = types
                 .iter()
                 .map(unit)
@@ -125,8 +105,8 @@ impl Function {
             let mut narrowed = args.to_vec();
             let results = units
                 .into_iter()
-                .map(|unit| {
-                    narrowed[index] = Type::Numeric(unit);
+                .map(|u| {
+                    narrowed[i] = Type::Numeric(u);
                     self.result_type(&narrowed)
                 })
                 .collect::<Result<Vec<_>, _>>()?;
@@ -139,11 +119,7 @@ impl Function {
         &self,
         mut units: impl ExactSizeIterator<Item = Result<Unit, String>>,
     ) -> Result<Unit, String> {
-        let required = self
-            .parameters
-            .iter()
-            .filter(|(_, required)| *required)
-            .count();
+        let required = self.parameters.iter().filter(|(_, req)| *req).count();
         if !(required..=self.parameters.len()).contains(&units.len()) {
             return Err(format!(
                 "{} expects {required}..={} arguments",
@@ -184,8 +160,11 @@ impl Function {
         self.domain == Domain::Numeric && self.name != "sign"
     }
 }
+
 macro_rules! unary {
-    ($($name:literal => $domain:ident, $documentation:literal),* $(,)?) => { &[$(Function { name:$name, documentation:$documentation, parameters:&[("value",true)], domain:Domain::$domain }),*] };
+    ($($name:literal => $domain:ident, $doc:literal),* $(,)?) => {
+        &[$(Function { name: $name, documentation: $doc, parameters: &[("value", true)], domain: Domain::$domain }),*]
+    };
 }
 pub const UNARY: &[Function] = unary![
     "sin" => Trig, "Return sine for an angle or unitless radians. Duration inputs use seconds.",
@@ -209,6 +188,7 @@ pub const UNARY: &[Function] = unary![
     "fract" => Numeric, "Return the value minus its floor.",
     "sign" => Numeric, "Return -1 for negative input, 0 for zero, and 1 for positive input.",
 ];
+
 macro_rules! multi {
     ($($name:literal => $domain:ident, [$($param:literal: $req:literal),+], $doc:literal),* $(,)?) => {
         &[$(Function { name: $name, documentation: $doc, parameters: &[$(($param, $req)),+], domain: Domain::$domain }),*]
@@ -224,6 +204,7 @@ pub const MULTI: &[Function] = multi![
     "atan2" => Scalar, ["y": true, "x": true], "Return the angle in radians of the vector with components x and y, preserving the quadrant.",
     "hypot" => Numeric, ["a": true, "b": true], "Return the hypotenuse given two perpendicular components.",
 ];
+
 pub fn functions() -> impl Iterator<Item = &'static Function> {
     UNARY.iter().chain(MULTI)
 }
@@ -266,8 +247,7 @@ pub fn power(base: Fraction, exponent: Fraction) -> Result<Fraction, String> {
         }
         return Ok(result);
     }
-    let a = to_f64(base)?;
-    let b = to_f64(exponent)?;
+    let (a, b) = (to_f64(base)?, to_f64(exponent)?);
     if a < 0. {
         return Err("negative base requires an integral exponent for a real result".into());
     }
@@ -276,9 +256,10 @@ pub fn power(base: Fraction, exponent: Fraction) -> Result<Fraction, String> {
     }
     approximate(a.powf(b))
 }
+
 pub fn evaluate(name: &str, values: &[Number]) -> Result<Number, String> {
     let function = function(name).ok_or_else(|| format!("unknown math function '{name}'"))?;
-    let unit = function.result_unit(values.iter().map(|number| Ok(number.unit)))?;
+    let unit = function.result_unit(values.iter().map(|n| Ok(n.unit)))?;
     let first = values[0];
     if name == "pow" {
         return Ok(Number {
@@ -290,11 +271,11 @@ pub fn evaluate(name: &str, values: &[Number]) -> Result<Number, String> {
         name,
         "abs" | "min" | "max" | "clamp" | "floor" | "ceil" | "round" | "trunc" | "fract" | "sign"
     ) {
-        let argument = |index: usize| {
+        let arg = |i: usize| {
             values
-                .get(index)
-                .map(|number| number.value)
-                .ok_or_else(|| format!("{name} is missing numeric argument {index}"))
+                .get(i)
+                .map(|n| n.value)
+                .ok_or_else(|| format!("{name} is missing numeric argument {i}"))
         };
         let value = match name {
             "abs" => {
@@ -304,14 +285,14 @@ pub fn evaluate(name: &str, values: &[Number]) -> Result<Number, String> {
                     first.value
                 }
             }
-            "min" => first.value.min(argument(1)?),
-            "max" => first.value.max(argument(1)?),
+            "min" => first.value.min(arg(1)?),
+            "max" => first.value.max(arg(1)?),
             "clamp" => {
-                let (low, high) = (argument(1)?, argument(2)?);
-                if low > high {
+                let (lo, hi) = (arg(1)?, arg(2)?);
+                if lo > hi {
                     return Err("clamp low must not exceed high".into());
                 }
-                first.value.max(low).min(high)
+                first.value.max(lo).min(hi)
             }
             "floor" => first.value.floor(),
             "ceil" => first.value.ceil(),
@@ -344,12 +325,7 @@ pub fn evaluate(name: &str, values: &[Number]) -> Result<Number, String> {
     } else {
         raw
     };
-    let second = || {
-        values
-            .get(1)
-            .map(|n| to_f64(n.value))
-            .unwrap_or(Ok(std::f64::consts::E))
-    };
+    let second = || values.get(1).map_or(Ok(consts::E), |n| to_f64(n.value));
     let value = match name {
         "sin" => x.sin(),
         "cos" => x.cos(),

@@ -1,147 +1,107 @@
+use crate::math;
 use shrimply_project_document::caption::{
-    CaptionEdgeStyle, CaptionFont, CaptionItem, CaptionWritingDirection, HorizontalAlign,
-    VerticalAlign, markup,
+    CaptionEdgeStyle, CaptionFont, CaptionItem, CaptionWritingDirection, HorizontalAlign, markup,
 };
 use shrimply_project_document::project::Color;
 use std::fmt::Write;
 
-const YOUTUBE_MAX_OPACITY: u8 = 254;
-const YOUTUBE_VIEWPORT_INSET_PERCENT: f32 = 2.0;
-const YOUTUBE_VIEWPORT_SCALE: f32 = 0.96;
-const DEFAULT_FONT_SCALE: i32 = 100;
-const FONT_SCALE_MULTIPLIER: i32 = 4;
-const ZERO_WIDTH_SPACE: &str = "&#8203;";
-
-struct Cue<'a> {
-    item: &'a CaptionItem,
-    wp: usize,
-    ws: usize,
-    parts: Vec<(usize, String, u32)>,
-}
+const MAX_OPACITY: u8 = 254;
 
 pub(super) fn document(items: &[&CaptionItem]) -> String {
-    let mut pens = vec![String::from("<pen id=\"0\"/>")];
-    let mut cues = Vec::with_capacity(items.len());
-    for (index, item) in items.iter().copied().enumerate() {
-        let mut parts = Vec::new();
+    let mut wps = String::from("<wp id=\"0\" ap=\"7\" ah=\"50\" av=\"90\"/>\n");
+    let mut wss = String::from("<ws id=\"0\" ju=\"2\" pd=\"0\" sd=\"0\" wfo=\"0\"/>\n");
+    let mut pens = String::from("<pen id=\"0\"/>\n");
+    let mut body = String::new();
+    let mut next_pen = 1usize;
+
+    for (index, &item) in items.iter().enumerate() {
+        let wp = if item.layout_enabled {
+            let id = index + 1;
+            let _ = writeln!(
+                wps,
+                "<wp id=\"{id}\" ap=\"{}\" ah=\"{}\" av=\"{}\"/>",
+                math::ytt_anchor(item),
+                math::youtube_coordinate(item.position_x),
+                math::youtube_coordinate(item.position_y),
+            );
+            id
+        } else {
+            0
+        };
+        let ws = index + 1;
+        let ju: u8 = match if item.layout_enabled {
+            item.h_align
+        } else {
+            HorizontalAlign::Center
+        } {
+            HorizontalAlign::Left => 0,
+            HorizontalAlign::Right => 1,
+            HorizontalAlign::Center => 2,
+        };
+        let (pd, sd): (u8, u8) = match item.writing_direction {
+            CaptionWritingDirection::Horizontal => (0, 0),
+            CaptionWritingDirection::VerticalRightToLeft => (2, 0),
+            CaptionWritingDirection::VerticalLeftToRight => (2, 1),
+            CaptionWritingDirection::RotatedLeftToRight => (3, 0),
+            CaptionWritingDirection::RotatedRightToLeft => (3, 1),
+        };
+        let _ = writeln!(
+            wss,
+            "<ws id=\"{ws}\" ju=\"{ju}\" pd=\"{pd}\" sd=\"{sd}\" wfo=\"0\"/>"
+        );
+
+        let (start, dur) = math::ytt_span_ms(item);
+        let _ = write!(
+            body,
+            "<p t=\"{start}\" d=\"{dur}\" wp=\"{wp}\" ws=\"{ws}\">"
+        );
+        let mut first = true;
         for span in markup::parse(&item.text) {
-            let mut push_part = |text: String, ruby: Option<u8>| {
-                let pen = pens.len();
-                pens.push(pen_xml(
-                    pen,
+            let mut emit = |text: &str, ruby: Option<u8>| {
+                let id = next_pen;
+                next_pen += 1;
+                write_pen(
+                    &mut pens,
+                    id,
                     item,
-                    span.bold,
-                    span.italic,
-                    span.underline,
+                    (span.bold, span.italic, span.underline),
                     ruby,
-                ));
-                parts.push((pen, text, span.start_millis));
+                );
+                let _ = write!(body, "<s p=\"{id}\"");
+                if span.start_millis > 0 {
+                    let _ = write!(body, " t=\"{}\"", span.start_millis);
+                }
+                let _ = write!(body, ">{}</s>", quick_xml::escape::escape(text));
+                if std::mem::take(&mut first) {
+                    body.push_str("&#8203;");
+                }
             };
-            if let Some(ruby) = span.ruby {
-                push_part(ruby.base, Some(1));
-                push_part("(".into(), Some(2));
-                push_part(ruby.annotation, Some(4));
-                push_part(")".into(), Some(2));
+            if let Some(r) = span.ruby {
+                for (text, rb) in [(&r.base[..], 1), ("(", 2), (&r.annotation[..], 4), (")", 2)] {
+                    emit(text, Some(rb));
+                }
             } else {
-                push_part(span.text, None);
+                emit(&span.text, None);
             }
         }
-        cues.push(Cue {
-            item,
-            wp: if item.layout_enabled { index + 1 } else { 0 },
-            ws: index + 1,
-            parts,
-        });
+        body.push_str("</p>\n");
     }
-
-    let mut out = String::from(
-        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<timedtext format=\"3\">\n<head>\n<wp id=\"0\" ap=\"7\" ah=\"50\" av=\"90\"/>\n",
-    );
-    for cue in cues.iter().filter(|cue| cue.item.layout_enabled) {
-        writeln!(
-            out,
-            "<wp id=\"{}\" ap=\"{}\" ah=\"{}\" av=\"{}\"/>",
-            cue.wp,
-            anchor(cue.item),
-            youtube_coordinate(cue.item.position_x),
-            youtube_coordinate(cue.item.position_y),
-        )
-        .unwrap();
-    }
-    out.push_str("<ws id=\"0\" ju=\"2\" pd=\"0\" sd=\"0\" wfo=\"0\"/>\n");
-    for cue in &cues {
-        writeln!(out, "{}", window_style_xml(cue.ws, cue.item)).unwrap();
-    }
-    for pen in pens {
-        writeln!(out, "{pen}").unwrap();
-    }
-    out.push_str("</head>\n<body>\n");
-    for cue in cues {
-        let start = cue.item.start.as_nanos_i128().max(1_000_000) / 1_000_000;
-        let end = cue
-            .item
-            .end
-            .as_nanos_i128()
-            .max(start * 1_000_000 + 1_000_000)
-            / 1_000_000;
-        write!(
-            out,
-            "<p t=\"{start}\" d=\"{}\" wp=\"{}\" ws=\"{}\">",
-            (end - start).max(1),
-            cue.wp,
-            cue.ws,
-        )
-        .unwrap();
-        for (i, (pen, text, start_millis)) in cue.parts.into_iter().enumerate() {
-            write!(out, "<s p=\"{pen}\"").unwrap();
-            if start_millis > 0 {
-                write!(out, " t=\"{start_millis}\"").unwrap();
-            }
-            write!(out, ">{}</s>", quick_xml::escape::escape(text.as_str())).unwrap();
-            if i == 0 {
-                out.push_str(ZERO_WIDTH_SPACE);
-            }
-        }
-        out.push_str("</p>\n");
-    }
-    out.push_str("</body>\n</timedtext>\n");
-    out
+    format!(
+        "<?xml version=\"1.0\" encoding=\"utf-8\"?>\n<timedtext format=\"3\">\n<head>\n{wps}{wss}{pens}</head>\n<body>\n{body}</body>\n</timedtext>\n"
+    )
 }
 
-fn window_style_xml(id: usize, item: &CaptionItem) -> String {
-    let justify: u8 = match if item.layout_enabled {
-        item.h_align
-    } else {
-        HorizontalAlign::Center
-    } {
-        HorizontalAlign::Left => 0,
-        HorizontalAlign::Right => 1,
-        HorizontalAlign::Center => 2,
-    };
-    let (pd, sd): (u8, u8) = match item.writing_direction {
-        CaptionWritingDirection::Horizontal => (0, 0),
-        CaptionWritingDirection::VerticalRightToLeft => (2, 0),
-        CaptionWritingDirection::VerticalLeftToRight => (2, 1),
-        CaptionWritingDirection::RotatedLeftToRight => (3, 0),
-        CaptionWritingDirection::RotatedRightToLeft => (3, 1),
-    };
-    format!("<ws id=\"{id}\" ju=\"{justify}\" pd=\"{pd}\" sd=\"{sd}\" wfo=\"0\"/>")
-}
-
-fn pen_xml(
+fn write_pen(
+    out: &mut String,
     id: usize,
     item: &CaptionItem,
-    bold: bool,
-    italic: bool,
-    underline: bool,
+    style: (bool, bool, bool),
     ruby: Option<u8>,
-) -> String {
-    let mut value = format!("<pen id=\"{id}\"");
+) {
+    let _ = write!(out, "<pen id=\"{id}\"");
     if item.styling_enabled {
-        let scale = (DEFAULT_FONT_SCALE
-            + (i32::from(item.font_scale) - DEFAULT_FONT_SCALE) * FONT_SCALE_MULTIPLIER)
-            .clamp(0, u16::MAX as i32) as u16;
-        let font: u8 = match item.font {
+        let sz = (100 + (i32::from(item.font_scale) - 100) * 4).clamp(0, u16::MAX as i32) as u16;
+        let fs: u8 = match item.font {
             CaptionFont::Roboto => 0,
             CaptionFont::MonospaceSerif => 1,
             CaptionFont::Serif => 2,
@@ -150,58 +110,36 @@ fn pen_xml(
             CaptionFont::Cursive => 6,
             CaptionFont::SmallCapitals => 7,
         };
-        write!(
-            value,
-            " sz=\"{scale}\" fs=\"{font}\" fc=\"{}\" fo=\"{}\" bc=\"{}\" bo=\"{}\"",
+        let _ = write!(
+            out,
+            " sz=\"{sz}\" fs=\"{fs}\" fc=\"{}\" fo=\"{}\" bc=\"{}\" bo=\"{}\"",
             color(item.text_color),
-            item.text_color.a.min(YOUTUBE_MAX_OPACITY),
+            item.text_color.a.min(MAX_OPACITY),
             color(item.background_color),
-            item.background_color.a.min(YOUTUBE_MAX_OPACITY),
-        )
-        .unwrap();
+            item.background_color.a.min(MAX_OPACITY),
+        );
     }
-    for (enabled, attr) in [
-        (bold, " b=\"1\""),
-        (italic, " i=\"1\""),
-        (underline, " u=\"1\""),
+    for (on, attr) in [
+        (style.0, " b=\"1\""),
+        (style.1, " i=\"1\""),
+        (style.2, " u=\"1\""),
     ] {
-        if enabled {
-            value.push_str(attr);
+        if on {
+            out.push_str(attr);
         }
     }
     if item.styling_enabled && item.edge_style != CaptionEdgeStyle::None {
-        write!(
-            value,
+        let _ = write!(
+            out,
             " ec=\"{}\" et=\"{}\"",
             color(item.edge_color),
             item.edge_style as u8
-        )
-        .unwrap();
+        );
     }
-    if let Some(ruby) = ruby {
-        write!(value, " rb=\"{ruby}\"").unwrap();
+    if let Some(rb) = ruby {
+        let _ = write!(out, " rb=\"{rb}\"");
     }
-    value.push_str("/>");
-    value
-}
-
-fn anchor(item: &CaptionItem) -> u8 {
-    let row = match item.v_align {
-        VerticalAlign::Top => 0,
-        VerticalAlign::Middle => 1,
-        VerticalAlign::Bottom => 2,
-    };
-    let col = match item.h_align {
-        HorizontalAlign::Left => 0,
-        HorizontalAlign::Center => 1,
-        HorizontalAlign::Right => 2,
-    };
-    row * 3 + col
-}
-
-fn youtube_coordinate(value: u8) -> u8 {
-    (((f32::from(value) - YOUTUBE_VIEWPORT_INSET_PERCENT) / YOUTUBE_VIEWPORT_SCALE).round() as i32)
-        .clamp(0, 100) as u8
+    out.push_str("/>\n");
 }
 
 fn color(c: Color<u8>) -> String {

@@ -1,6 +1,7 @@
 .DEFAULT_GOAL := build
 
 HOST_OS := $(if $(filter Windows_NT,$(OS)),Windows_NT,$(shell uname -s))
+PYTHON ?= $(if $(filter Windows_NT,$(HOST_OS)),python,python3)
 CARGO ?= cargo
 CARGO_TARGET_DIR ?= target
 ifeq ($(HOST_OS),Windows_NT)
@@ -524,6 +525,6 @@ ANDROID_MEDIA_ENV = SYSTEM_DEPS_LINK=static PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_
 # The root workspace resolves the patched dependency even for metadata and fmt.
 .PHONY: prepare-winit
 prepare-winit:
-	@uv run --no-project --python 3.13 python packaging/winit.py
+	@$(PYTHON) packaging/winit.py
 
 build release fmt fmt-check lint test clean macos-release windows-package nori-check nori-build nori-release android-check android-dependency-check: | prepare-winit

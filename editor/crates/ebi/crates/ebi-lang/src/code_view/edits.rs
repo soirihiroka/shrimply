@@ -91,27 +91,15 @@ pub(super) fn execute(
     } else {
         Property::Code
     };
-    if edit
-        && context
-            .animation
-            .reactive
-            .binding(&view.id, property)
-            .is_some()
-    {
+    if edit && context.is_reactive(&view.id, property) {
         return Err("edit cannot target signal-controlled text; assign its mutable input".into());
     }
     if name == "Code.style"
-        && let Some((argument, _)) =
-            ebi_core::code::view::INPUTS
-                .iter()
-                .find(|(argument, property)| {
-                    args.contains_key(*argument)
-                        && context
-                            .animation
-                            .reactive
-                            .binding(&view.id, *property)
-                            .is_some()
-                })
+        && let Some((argument, _)) = ebi_core::code::view::INPUTS
+            .iter()
+            .find(|(argument, prop)| {
+                args.contains_key(*argument) && context.is_reactive(&view.id, *prop)
+            })
     {
         return Err(format!(
             "Code.style cannot also write signal-controlled {argument}; change the corresponding mutable signal input"
@@ -166,12 +154,7 @@ pub(super) fn execute(
                 }
             }
             if let Some(Value::Font(font)) = args.get("font") {
-                if context
-                    .animation
-                    .reactive
-                    .binding(&view.id, Property::Font)
-                    .is_some()
-                {
+                if context.is_reactive(&view.id, Property::Font) {
                     return Err("edit cannot change a signal-controlled font".into());
                 }
                 Arc::make_mut(&mut state.options).font = font.clone();
@@ -190,27 +173,9 @@ pub(super) fn execute(
             state.selection = selection.into();
         }
         "Code.style" => {
-            let a = Args::new(args);
             let mut options = state.options.as_ref().clone();
-            if let Some(value) = a.get("spans") {
-                context.created.push(value.clone());
-                options.spans = spans(value)?;
-            }
-            if let Some(value) = a.get("theme") {
-                context.created.push(value.clone());
-                options.theme = Arc::new(theme(value)?);
-            }
-            options.line_numbers = a.bool_or("line_numbers", options.line_numbers)?;
-            options.scope_indicators = a.bool_or("scope_indicators", options.scope_indicators)?;
-            ebi_core::code::view::validate_ranges(
-                &view.id,
-                &state.document,
-                &options
-                    .spans
-                    .iter()
-                    .map(|span| span.range.clone())
-                    .collect::<Vec<_>>(),
-            )?;
+            apply_style_options(&mut options, args, Some(&mut context.created))?;
+            validate_override_ranges(&view.id, &state.document, &options.spans)?;
             state.options = Arc::new(options);
         }
         "Code.fold" | "Code.unfold" => {

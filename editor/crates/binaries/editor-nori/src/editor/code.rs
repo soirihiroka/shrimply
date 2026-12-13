@@ -5,9 +5,7 @@ pub(crate) mod copilot;
 use crate::{app::Action, view::Ui};
 use ebi_editor::surface::Editor;
 use nori_ui::{
-    Button, Frame, ResolvedTheme, Role, ScrollAxes,
-    canvas::Affine2,
-    text_entry::CursorTimer,
+    Button, Frame, ResolvedTheme, Role, ScrollAxes, canvas::Affine2, text_entry::CursorTimer,
 };
 use shrimply_components_nori::Rect;
 use shrimply_inspector_core::{

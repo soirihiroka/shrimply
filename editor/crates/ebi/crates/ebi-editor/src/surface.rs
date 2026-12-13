@@ -1,23 +1,14 @@
 //! Shared Ika surface for the Ebi editor.
 use crate::{
-    Command, EditorBuffer, FindAction, FindControl, FindFocus, KeyInput, Modifiers, Pointer,
-    PointerMove,
+    Command, EditorBuffer, FindAction, FindControl, FindFocus, KeyInput, Pointer, PointerMove,
+    TextCore,
 };
 use nori::{scrollbar::Indicator, slider};
 use panko::Vec2;
-use std::{
-    ops::{Deref, DerefMut, Range},
-    time::Duration,
-};
+use std::ops::{Deref, DerefMut, Range};
 use web_time::Instant;
 
 mod paint;
-
-#[derive(Clone, Copy)]
-pub struct Gutter {
-    pub line_numbers: bool,
-    pub fold_controls: bool,
-}
 
 /// Identity and edit position of the active document or find field.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -40,8 +31,8 @@ impl InlineSnapshot {
         let after = &editor.source()[caret..];
         (editor.focused()
             && !editor.find_visible()
-            && editor.buffer.text.selection().is_empty()
-            && editor.buffer.composition.is_none()
+            && editor.buffer.core.selection().is_empty()
+            && editor.buffer.core.composition.is_none()
             && (after.is_empty() || after.starts_with(['\r', '\n'])))
         .then(|| Self {
             revision: editor.revision(),
@@ -55,12 +46,10 @@ pub struct Editor {
     scroll: [f32; 2],
     scroll_press: Option<(usize, f32, slider::Drag)>,
     indicators: [Indicator; 2],
-    animate_indicators: bool,
     selection_drag: Option<(Pointer, Instant)>,
     hover_pointer: Option<Pointer>,
     layout: Option<parley::Layout<panko::Color>>,
     layout_revision: u64,
-    gutter: Gutter,
     gutter_width: f32,
     glyphs: paint::GlyphCache,
     width: f32,
@@ -99,17 +88,12 @@ impl Editor {
             scroll: [0.0; 2],
             scroll_press: None,
             indicators: Default::default(),
-            animate_indicators: true,
             selection_drag: None,
             hover_pointer: None,
             layout: None,
             layout_revision: 0,
-            gutter: Gutter {
-                line_numbers: true,
-                fold_controls: true,
-            },
             gutter_width: 0.0,
-            glyphs: paint::GlyphCache::new(4 * 1024 * 1024, 256),
+            glyphs: paint::new_glyph_cache(),
             width: 0.0,
             height: 0.0,
             surface_height: 0.0,
@@ -121,12 +105,25 @@ impl Editor {
         }
     }
 
-    pub fn set_gutter(&mut self, gutter: Gutter) {
-        self.gutter = gutter;
-        self.layout = None;
+    fn active_core(&self) -> &TextCore {
+        if self.find_focus {
+            self.buffer.find_field()
+        } else {
+            &self.buffer.core
+        }
     }
-    pub fn set_scroll_animations(&mut self, enabled: bool) {
-        self.animate_indicators = enabled;
+
+    fn edit_active(
+        &mut self,
+        find: impl FnOnce(&mut TextCore),
+        code: impl FnOnce(&mut EditorBuffer),
+    ) {
+        if self.find_focus {
+            self.buffer.edit_find_field(find);
+        } else {
+            code(&mut self.buffer);
+        }
+        self.reveal_caret();
     }
 
     fn reset_scroll_if_changed(&mut self, update: impl FnOnce(&mut EditorBuffer)) {
@@ -148,27 +145,62 @@ impl Editor {
             self.hover_pointer = None;
             self.find_drag = false;
             self.find_press = false;
-            self.edit_input(EditorBuffer::commit_composition);
+            self.commit_active_composition();
         }
         self.reset_scroll_if_changed(|b| b.focus(focused));
     }
 
-    fn edit_and_reveal(&mut self, edit: impl FnOnce(&mut EditorBuffer)) {
-        self.edit_input(edit);
-        self.reveal_caret();
+    fn commit_active_composition(&mut self) {
+        if self.find_focus {
+            self.buffer.edit_find_field(TextCore::commit_composition);
+        } else {
+            self.buffer.commit_composition();
+        }
+    }
+
+    pub fn input_stamp(&self) -> Option<InputStamp> {
+        let c = self.active_core();
+        c.composition.is_none().then_some(InputStamp {
+            id: c.identity,
+            revision: c.revision,
+            anchor: c.anchor,
+            caret: c.caret,
+        })
+    }
+
+    pub fn input_text(&self) -> &str {
+        &self.active_core().source
+    }
+    pub fn anchor_utf16(&self) -> usize {
+        self.active_core().anchor_utf16()
+    }
+    pub fn caret_utf16(&self) -> usize {
+        self.active_core().caret_utf16()
+    }
+    pub fn selection_utf16(&self) -> Range<usize> {
+        self.active_core().selection_utf16()
+    }
+    pub fn composition_utf16(&self) -> Option<Range<usize>> {
+        self.active_core().composition_utf16()
+    }
+    pub fn selected_text(&self) -> &str {
+        self.active_core().selected_text()
     }
 
     pub fn select_utf16(&mut self, anchor: usize, caret: usize) {
-        self.edit_and_reveal(|b| b.select_utf16(anchor, caret));
+        self.edit_active(
+            |f| f.select_utf16(anchor, caret),
+            |b| b.select_utf16(anchor, caret),
+        );
     }
     pub fn insert(&mut self, value: &str) {
-        self.edit_and_reveal(|b| b.insert(value));
+        self.edit_active(|f| f.insert(value), |b| b.insert(value));
     }
     pub fn replace_utf16(&mut self, range: Option<Range<usize>>, value: &str) {
-        self.edit_and_reveal(|b| b.replace_utf16(range, value));
-    }
-    pub fn delete_around_utf16(&mut self, first: usize, last: usize) {
-        self.edit_and_reveal(|b| b.delete_around_utf16(first, last));
+        self.edit_active(
+            |f| f.replace_utf16(range, value),
+            |b| b.replace_utf16(range, value),
+        );
     }
     pub fn compose_utf16(
         &mut self,
@@ -176,37 +208,20 @@ impl Editor {
         value: &str,
         selection: Range<usize>,
     ) {
-        self.edit_and_reveal(|b| b.compose_utf16(range, value, selection));
+        self.edit_active(
+            |f| f.compose_utf16(range, value, selection),
+            |b| b.compose_utf16(range, value, selection),
+        );
     }
-
-    pub fn write_clipboard<E>(
-        &mut self,
-        cut: bool,
-        write: impl FnOnce(&str) -> Result<(), E>,
-    ) -> Result<bool, E> {
-        let written = self.edit_input(|b| b.write_clipboard(cut, write))?;
-        if written && cut {
-            self.reveal_caret();
-        }
-        Ok(written)
-    }
-
-    pub fn paste_clipboard(&mut self, value: &str) {
+    pub fn cancel_composition(&mut self) {
         if self.find_focus {
-            self.edit_input(|b| b.insert(value));
+            self.buffer.edit_find_field(TextCore::cancel_composition);
         } else {
-            self.buffer.paste_clipboard(value);
+            self.buffer.cancel_composition();
         }
-        self.reveal_caret();
     }
-
     pub fn type_text(&mut self, value: &str) {
-        if self.find_focus {
-            self.insert(value);
-            return;
-        }
-        self.buffer.type_text(value);
-        self.reveal_caret();
+        self.edit_active(|f| f.insert(value), |b| b.type_text(value));
     }
 
     pub fn command(&mut self, command: Command, extend: bool, by_word: bool) -> bool {
@@ -229,9 +244,9 @@ impl Editor {
         }
         if self.find_focus {
             return match command {
-                Left | Right | Home | End | SelectAll | Backspace | Delete | Undo | Redo => {
-                    self.edit_input(|b| b.command(command, extend, by_word, None))
-                }
+                Left | Right | Home | End | SelectAll | Backspace | Delete | Undo | Redo => self
+                    .buffer
+                    .edit_find_field(|f| f.basic_command(command, extend, by_word)),
                 Up => self.find_action(FindAction::Previous),
                 Down => self.find_action(FindAction::Next),
                 Tab => {
@@ -286,7 +301,8 @@ impl Editor {
         match focus {
             FindFocus::Query => {
                 self.set_find_focus(true);
-                self.edit_input(|f| f.command(Command::SelectAll, false, false, None));
+                self.buffer
+                    .edit_find_field(|f| f.select_bytes(0, f.source.len()));
             }
             FindFocus::Editor => self.set_find_focus(false),
             FindFocus::Unchanged => {}
@@ -302,63 +318,9 @@ impl Editor {
 
     fn set_find_focus(&mut self, focus: bool) {
         if focus != self.find_focus {
-            self.edit_input(EditorBuffer::commit_composition);
+            self.commit_active_composition();
             self.find_focus = focus;
         }
-    }
-
-    fn input(&self) -> &EditorBuffer {
-        if self.find_focus {
-            self.buffer.find_input().expect("active find input")
-        } else {
-            &self.buffer
-        }
-    }
-
-    fn edit_input<T>(&mut self, edit: impl FnOnce(&mut EditorBuffer) -> T) -> T {
-        if self.find_focus {
-            self.buffer.edit_find_input(edit)
-        } else {
-            edit(&mut self.buffer)
-        }
-    }
-
-    pub fn input_stamp(&self) -> Option<InputStamp> {
-        let i = self.input();
-        i.composition.is_none().then_some(InputStamp {
-            id: i.identity,
-            revision: i.revision,
-            anchor: i.text.anchor,
-            caret: i.text.caret,
-        })
-    }
-
-    pub fn input_text(&self) -> &str {
-        self.input().source()
-    }
-    pub fn anchor_utf16(&self) -> usize {
-        self.input().anchor_utf16()
-    }
-    pub fn caret_utf16(&self) -> usize {
-        self.input().caret_utf16()
-    }
-    pub fn selection_utf16(&self) -> Range<usize> {
-        self.input().selection_utf16()
-    }
-    pub fn composition_utf16(&self) -> Option<Range<usize>> {
-        self.input().composition_utf16()
-    }
-    pub fn selected_text(&self) -> &str {
-        self.input().selected_text()
-    }
-    pub fn begin_composition(&mut self, range: Range<usize>) {
-        self.edit_input(|b| b.begin_composition(range));
-    }
-    pub fn commit_composition(&mut self) {
-        self.edit_input(EditorBuffer::commit_composition);
-    }
-    pub fn cancel_composition(&mut self) {
-        self.edit_input(EditorBuffer::cancel_composition);
     }
 
     fn find_panel_height(&self) -> f32 {
@@ -376,12 +338,21 @@ impl Editor {
         }
         self.find_press = true;
         let state = self.buffer.find_state();
-        if let Some(control) = self.find_hit(pointer.x, pointer.y) {
+        let [x, y] = [f64::from(pointer.x), f64::from(pointer.y)];
+        let hit = self
+            .buffer
+            .find_panel(self.width.into())
+            .into_iter()
+            .find_map(|(c, [l, t, w, h])| {
+                ((l..l + w).contains(&x) && (t..t + h).contains(&y)).then_some(c)
+            });
+        if let Some(control) = hit {
             if matches!(control, FindControl::Query) {
                 self.set_find_focus(true);
                 self.find_drag = true;
-                let offset = self.find_offset(pointer.x);
-                self.edit_input(|f| f.move_utf16(offset, pointer.modifiers.shift));
+                let byte = self.find_offset_byte(pointer.x);
+                self.buffer
+                    .edit_find_field(|f| f.set_caret(byte, pointer.modifiers.shift));
             } else if control.enabled(&state)
                 && let Some(action) = control.action()
             {
@@ -389,37 +360,6 @@ impl Editor {
             }
         }
         true
-    }
-
-    fn find_hit(&self, x: f32, y: f32) -> Option<FindControl> {
-        let [x, y] = [f64::from(x), f64::from(y)];
-        self.buffer
-            .find_panel(self.width.into())
-            .into_iter()
-            .find_map(|(c, [l, t, w, h])| {
-                ((l..l + w).contains(&x) && (t..t + h).contains(&y)).then_some(c)
-            })
-    }
-
-    pub fn pointer_press_at(&mut self, x: f32, y: f32, time: Duration, extend: bool) {
-        self.pointer_down(Pointer {
-            x,
-            y,
-            time: time.as_secs_f64() * 1000.0,
-            modifiers: Modifiers {
-                shift: extend,
-                ..Modifiers::default()
-            },
-            ..Pointer::default()
-        });
-    }
-
-    pub fn pointer_drag_at(&mut self, x: f32, y: f32) {
-        self.pointer_move(Pointer {
-            x,
-            y,
-            ..Pointer::default()
-        });
     }
 
     pub fn pointer_down(&mut self, mut pointer: Pointer) {
@@ -468,7 +408,7 @@ impl Editor {
             }
         }
         if let Some((number, _)) = self.gutter_fold_at(x, y) {
-            self.buffer.press = None;
+            self.buffer.pointer.clear_press();
             self.buffer.toggle_fold_at_line(number);
             self.scroll(0.0, 0.0);
             return true;
@@ -478,13 +418,13 @@ impl Editor {
 
     pub fn pointer_move(&mut self, mut pointer: Pointer) -> bool {
         if self.find_drag {
-            let offset = self.find_offset(pointer.x);
-            self.edit_input(|f| f.move_utf16(offset, true));
+            let byte = self.find_offset_byte(pointer.x);
+            self.buffer.edit_find_field(|f| f.set_caret(byte, true));
             return true;
         }
         if self.find_press
             || (pointer.y < self.find_panel_height()
-                && self.buffer.mouse != Some(pointer.id)
+                && self.buffer.pointer.mouse != Some(pointer.id)
                 && self.scroll_press.is_none())
         {
             return self.pointer_leave();
@@ -503,7 +443,7 @@ impl Editor {
                 return true;
             }
             let redraw_scrollbar = self.show_indicators(previous_hover);
-            if self.buffer.mouse != Some(pointer.id) {
+            if self.buffer.pointer.mouse != Some(pointer.id) {
                 return redraw_link || redraw_scrollbar;
             }
             let [l, t, r, b] = self.selection_viewport();
@@ -533,19 +473,13 @@ impl Editor {
         self.hover_pointer.take().is_some()
     }
 
-    pub fn set_definition_control(&mut self, control: bool) -> bool {
-        self.hover_pointer
-            .as_mut()
-            .is_some_and(|p| std::mem::replace(&mut p.modifiers.control, control) != control)
-    }
-
     pub fn pointer_up(&mut self, mut pointer: Pointer) -> bool {
         self.find_drag = false;
         if std::mem::take(&mut self.find_press) {
             return true;
         }
         pointer.y -= self.find_panel_height();
-        if !pointer.touch && self.buffer.mouse == Some(pointer.id) {
+        if !pointer.touch && self.buffer.pointer.mouse == Some(pointer.id) {
             self.selection_drag = None;
             self.update_selection_drag(pointer);
         }
@@ -572,23 +506,10 @@ impl Editor {
         self.find_drag = false;
         self.scroll_press = None;
         self.hover_pointer = None;
-        if !pointer.touch && self.buffer.mouse == Some(pointer.id) {
+        if !pointer.touch && self.buffer.pointer.mouse == Some(pointer.id) {
             self.selection_drag = None;
         }
         self.buffer.pointer_cancel(pointer);
-    }
-
-    pub fn pointer_long_press(&mut self, mut pointer: Pointer) -> bool {
-        if pointer.y < self.find_panel_height() {
-            return false;
-        }
-        pointer.y -= self.find_panel_height();
-        pointer.offset = self.code_offset_at_utf16(pointer.x, pointer.y);
-        let selected = self.buffer.pointer_long_press(pointer);
-        if selected {
-            self.reveal_caret();
-        }
-        selected
     }
 
     pub fn scroll(&mut self, dx: f32, dy: f32) -> bool {
@@ -654,8 +575,7 @@ impl Editor {
             };
             let active = self.scroll_press.is_some_and(|(owner, _, _)| owner == axis);
             let (hover, thumb) = scrollbar_hover(bar, self.hover_pointer);
-            let (changed, more) =
-                indicator.advance(now, active || hover, thumb, active, self.animate_indicators);
+            let (changed, more) = indicator.advance(now, active || hover, thumb, active, true);
             redraw |= changed;
             pending |= more;
         }
@@ -664,16 +584,6 @@ impl Editor {
 
     fn is_script(&self) -> bool {
         self.buffer.completion_scope == crate::CompletionScope::Script
-    }
-
-    pub fn scrollbar_at(&mut self, x: f32, y: f32) -> bool {
-        let point = Vec2::new(x, y - self.find_panel_height());
-        self.scroll_press.is_some()
-            || self
-                .scrollbars()
-                .into_iter()
-                .flatten()
-                .any(|bar| slider::hit_test(bar, point))
     }
 }
 

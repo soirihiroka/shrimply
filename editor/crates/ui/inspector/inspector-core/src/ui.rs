@@ -1,22 +1,18 @@
 //! Inspector document, category, and control presentation for Nori.
 
 use serde_json::{Value, json};
-use shrimply_audio_modifiers::AudioModifier;
 use shrimply_editor_state::preferences;
-use shrimply_preview_provider_nori::{PreviewFacetKey, PreviewTarget};
+use shrimply_preview_provider_nori::PreviewFacetKey;
 use shrimply_project_document::project::{
     AudioGenerator, AudioItem, AudioSource, AudioSpeedMethod, CaptionItem, ItemAddress, ItemKind,
-    ItemRef, RepeatStrategy, Time, VisualAlphaMaskTarget, default_playback_speed,
+    ItemRef, Project, RepeatStrategy, TrackAddress, VideoItemContent, default_playback_speed,
 };
 use shrimply_property_model::modifier_model::ModifierModel;
 
 use crate::{
-    AlphaMaskPresentation, BasicInspectorAction, ControlKind, InspectorControl,
-    InspectorControlAction, InspectorController, InspectorDetail, InspectorRuntime,
-    InspectorSection, InspectorTarget, LayeredState, NumberConstraint, NumberSpec,
-    ProjectPresentation, TrackPresentation, VideoCard, VideoPresentation,
-    VisualModifierPresentation,
-    audio_generator::AudioGeneratorControl,
+    BasicInspectorAction, ControlKind, InspectorControl, InspectorControlAction,
+    InspectorController, InspectorDetail, InspectorRuntime, InspectorSection, InspectorTarget,
+    VideoReset,
     document::InspectorToggleAction,
     item::{HeaderAction, HeaderButtonToggle, HeaderToggle, InspectorItemPresentation},
     video::playback::{repeat_control, speed_control},
@@ -486,25 +482,37 @@ impl InspectorItem {
         self
     }
 
-    pub fn toggle(mut self, toggle: HeaderToggle<BasicInspectorAction>) -> Self {
-        self.toggle = Some(toggle);
+    pub(crate) fn reset_video_field(
+        self,
+        path: impl Into<String>,
+        value: Value,
+        commit_name: &'static str,
+    ) -> Self {
+        self.reset_video_fields([(path.into(), value)], commit_name)
+    }
+
+    pub(crate) fn reset_video_fields(
+        self,
+        values: impl IntoIterator<Item = (impl Into<String>, Value)>,
+        commit_name: &'static str,
+    ) -> Self {
+        self.reset(BasicInspectorAction::ResetVideo(VideoReset {
+            values: values.into_iter().map(|(p, v)| (p.into(), v)).collect(),
+            commit_name,
+            ..Default::default()
+        }))
+    }
+
+    pub(crate) fn actions(
+        mut self,
+        actions: impl IntoIterator<Item = HeaderAction<BasicInspectorAction>>,
+    ) -> Self {
+        self.actions = actions.into_iter().collect();
         self
     }
 
-    pub fn alpha_mask(
-        mut self,
-        target: VisualAlphaMaskTarget,
-        mask: &AlphaMaskPresentation,
-    ) -> Self {
-        self.section
-            .controls
-            .extend(mask.section.controls.iter().cloned());
-        self.button_toggle = Some(HeaderButtonToggle {
-            icon: "edit-select-all-symbolic",
-            active: mask.active,
-            tooltip: "Mask",
-            activate: InspectorToggleAction::AlphaMask(target),
-        });
+    pub fn toggle(mut self, toggle: HeaderToggle<BasicInspectorAction>) -> Self {
+        self.toggle = Some(toggle);
         self
     }
 
@@ -526,17 +534,127 @@ pub enum InspectorListItem {
 
 impl InspectorController {
     pub fn inspector_document(&self) -> InspectorDocument {
-        let prefs = preferences::snapshot(self.preferences());
-        let server_url = &prefs.compute_server_url;
-        let remembered_tts_model = &prefs.last_tts_model;
-        let snapshot = self.document_snapshot(server_url);
-        let (target, title, mut categories, ebi) =
-            self.build_categories(snapshot, server_url, remembered_tts_model);
-        if ebi.is_some()
-            && !categories
-                .iter()
-                .any(|tab| tab.icon == CategoryIcon::Code)
-        {
+        #[cfg(not(target_arch = "wasm32"))]
+        self.retain_analysis_transitions();
+        let prefs = self.preferences.as_ref().map(preferences::snapshot);
+        let server_url = prefs.as_ref().map_or("", |p| p.compute_server_url.as_str());
+        let remembered_tts_model = prefs.as_ref().map_or("", |p| p.last_tts_model.as_str());
+        let target = self.target();
+        if !matches!(
+            &target,
+            InspectorTarget::Project | InspectorTarget::Item(ItemAddress::Video { .. })
+        ) {
+            self.ebi_reflection.borrow_mut().clear();
+        }
+        let mut ebi = None;
+        let (title, mut categories) = match &target {
+            InspectorTarget::MediaBin => (
+                "Media Bin".to_string(),
+                vec![InspectorCategory {
+                    key: "media-bin",
+                    label: "Media Bin",
+                    icon: CategoryIcon::MediaBin,
+                    items: vec![InspectorListItem::Flat(crate::project::media_bin(
+                        &self.project.borrow(),
+                    ))],
+                }],
+            ),
+            InspectorTarget::Performance => (
+                "Performance".to_string(),
+                vec![InspectorCategory {
+                    key: "performance",
+                    label: "Performance",
+                    icon: CategoryIcon::Performance,
+                    items: vec![InspectorListItem::Flat(InspectorSection {
+                        controls: vec![
+                            InspectorControl::new(ControlKind::Performance, "", "Performance")
+                                .read_only(),
+                        ],
+                    })],
+                }],
+            ),
+            InspectorTarget::Project => (
+                "Project".to_string(),
+                project_categories(&self.project.borrow(), None),
+            ),
+            InspectorTarget::Track(address) => (
+                crate::track::title(address.kind()).to_string(),
+                track_categories(&self.project.borrow(), address, false),
+            ),
+            InspectorTarget::Transition { item, side } => {
+                let project = self.project.borrow();
+                let (title, section) = crate::transition::present(&project, item, *side)
+                    .expect("resolved transition inspector target must have a presentation");
+                (
+                    title.to_string(),
+                    vec![InspectorCategory {
+                        key: "transition",
+                        label: title,
+                        icon: CategoryIcon::Transition,
+                        items: vec![InspectorItem::new("transition", title, section).boxed()],
+                    }],
+                )
+            }
+            InspectorTarget::Item(address @ ItemAddress::Comment { .. }) => {
+                let project = self.project.borrow();
+                let Some(ItemRef::Comment(comment)) = project.item(address) else {
+                    panic!("comment must be valid");
+                };
+                (
+                    "Comment".to_string(),
+                    vec![InspectorCategory {
+                        key: "comment",
+                        label: "Comment",
+                        icon: CategoryIcon::Text,
+                        items: vec![
+                            InspectorItem::new(
+                                "comment",
+                                "Comment",
+                                crate::comment::section(comment),
+                            )
+                            .boxed(),
+                        ],
+                    }],
+                )
+            }
+            InspectorTarget::Item(address @ ItemAddress::Caption { .. }) => {
+                let project = self.project.borrow();
+                let Some(ItemRef::Caption(caption)) = project.item(address) else {
+                    panic!("caption must be valid");
+                };
+                ("Caption".to_string(), caption_categories(caption))
+            }
+            InspectorTarget::Item(address @ ItemAddress::Audio { .. }) => {
+                let is_tts = matches!(
+                    self.project.borrow().audio_item(address),
+                    Some(audio) if matches!(audio.source, AudioSource::Tts(_))
+                );
+                let tts = is_tts.then(|| {
+                    match self.tts_editor(&target, server_url, remembered_tts_model) {
+                        Ok(presentation) => presentation.into_controls(),
+                        Err(error) => vec![InspectorControl::speech_status(&error, false)],
+                    }
+                });
+                let project = self.project.borrow();
+                let audio = project.audio_item(address).expect("audio must be valid");
+                let runtime = crate::model::target_runtime(&project, &self.player_state, &target);
+                (
+                    crate::audio_modifiers::audio_title(audio).to_string(),
+                    audio_categories(address, audio, runtime, tts),
+                )
+            }
+            InspectorTarget::Item(address @ ItemAddress::Video { .. }) => {
+                let (title, cats, inspection) = self.build_video_categories(
+                    &target,
+                    address,
+                    server_url,
+                    prefs.as_ref().map(|p| &p.default_text_font_family),
+                );
+                ebi = inspection;
+                (title, cats)
+            }
+        };
+        if ebi.is_some() && !categories.iter().any(|tab| tab.icon == CategoryIcon::Code) {
             categories.insert(
                 1.min(categories.len()),
                 InspectorCategory {
@@ -547,7 +665,6 @@ impl InspectorController {
                 },
             );
         }
-        let clipboard = self.property_clipboard();
         for category in &mut categories {
             for item in &mut category.items {
                 let section = match item {
@@ -556,7 +673,8 @@ impl InspectorController {
                 };
                 for control in &mut section.controls {
                     if control.kind == ControlKind::ProjectSettings {
-                        control.project_settings = Some(Box::new(self.project_settings_presentation()));
+                        control.project_settings =
+                            Some(Box::new(self.project_settings_presentation()));
                     }
                     self.populate_background_control(&target, control, server_url)
                         .expect("background control must match its selected item");
@@ -564,16 +682,9 @@ impl InspectorController {
                     if control.kind == ControlKind::VoiceModel {
                         self.populate_voice_model_control(server_url, control);
                     }
-                    let can_paste = match control.kind {
-                        ControlKind::AudioModifierMenu => {
-                            self.can_paste_audio_modifiers(&target, &clipboard)
-                        }
-                        ControlKind::VisualModifierMenu => {
-                            self.can_paste_visual_modifiers(&target, &clipboard)
-                        }
-                        _ => false,
-                    };
-                    if can_paste {
+                    if control.kind == ControlKind::ModifierMenu
+                        && self.can_paste_modifiers(&target)
+                    {
                         control.values.push("__paste__".into());
                         control.labels.push("Paste modifiers".into());
                         control.search_terms.push("Paste copied modifiers".into());
@@ -589,11 +700,137 @@ impl InspectorController {
         }
     }
 
+    fn build_video_categories(
+        &self,
+        target: &InspectorTarget,
+        address: &ItemAddress,
+        server_url: &str,
+        default_text_font: Option<&shrimply_property_model::FontFamily>,
+    ) -> (
+        String,
+        Vec<InspectorCategory>,
+        Option<crate::video::ebi_inspection::Inspection>,
+    ) {
+        let camera_models = crate::camera_source::cached_tracking_models(server_url);
+        #[cfg(not(target_arch = "wasm32"))]
+        let mut manim_cards = {
+            let project = self.project.borrow();
+            let item = project
+                .video_item(address)
+                .expect("resolved video inspector target must remain available");
+            crate::manim_parameters::cards(item)
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((_, Some(scene))) = &manim_cards {
+            self.set_manim_scene(target, scene.clone(), "select-manim-scene")
+                .expect("default Manim scene selection must succeed");
+            let project = self.project.borrow();
+            let item = project
+                .video_item(address)
+                .expect("resolved video inspector target must remain available");
+            manim_cards = crate::manim_parameters::cards(item);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let blender_meta = {
+            let project = self.project.borrow();
+            let item = project
+                .video_item(address)
+                .expect("resolved video inspector target must remain available");
+            matches!(item.content, VideoItemContent::Blender(_)).then(|| {
+                let meta = crate::video::blender::metadata(
+                    &item.file,
+                    shrimply_blender_core::binary().as_deref(),
+                );
+                let asset = item.file.path().to_string_lossy().into_owned();
+                (asset, meta)
+            })
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((_, crate::video::blender::MetadataState::Ready(metadata))) = &blender_meta {
+            self.sync_blender_metadata(target, metadata)
+                .unwrap_or_else(|error| panic!("could not synchronize Blender metadata: {error}"));
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let video_gen_card = self
+            .video_generation_card(target, server_url)
+            .expect("video generation presentation");
+        let project = self.project.borrow();
+        let item = project
+            .video_item(address)
+            .expect("resolved video inspector target must remain available");
+        let runtime = crate::model::target_runtime(&project, &self.player_state, target);
+        let title = crate::model::video_title(item).to_string();
+        let mut items = vec![crate::video::playback::card(item).boxed()];
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((cards, _)) = manim_cards {
+            items.extend(cards.into_iter().map(InspectorItem::boxed));
+        }
+        let mut visual_cards = Vec::new();
+        #[cfg(not(target_arch = "wasm32"))]
+        visual_cards.extend(self.source_image_cards(item, runtime));
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(card) = video_gen_card {
+            visual_cards.push(card);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((asset, metadata)) = &blender_meta
+            && let VideoItemContent::Blender(blender) = &item.content
+        {
+            visual_cards.push(crate::video::blender::card(blender, asset, metadata));
+        }
+        let ebi = if let Some((card, inspection)) = self.ebi_presentation(item) {
+            visual_cards.push(card);
+            Some(inspection)
+        } else {
+            None
+        };
+        visual_cards.extend(crate::video::visual_cards(
+            &project,
+            address,
+            item,
+            runtime,
+            camera_models.as_ref(),
+            default_text_font,
+        ));
+        #[cfg(not(target_arch = "wasm32"))]
+        if visual_cards.iter().any(|card| {
+            card.section
+                .controls
+                .iter()
+                .any(|c| c.path == crate::camera_source::MODEL_PATH)
+        }) {
+            self.camera_models.borrow_mut().request(
+                server_url,
+                camera_models,
+                crate::camera_source::tracking_models,
+            );
+        }
+        items.extend(visual_cards.into_iter().map(InspectorItem::boxed));
+        items.extend(crate::visual_modifiers::visual_modifier_items(
+            &project, address, item, runtime,
+        ));
+        items.push(modifier_menu(
+            crate::visual_modifiers::visual_modifier_catalog(item)
+                .into_iter()
+                .map(|c| (c.key, c.label.to_string(), c.search_text)),
+        ));
+        (
+            title,
+            vec![
+                InspectorCategory::effect("visual", items),
+                InspectorCategory::preview(Vec::new()),
+            ],
+            ebi,
+        )
+    }
+
     pub fn project_properties(&self) -> (Vec<InspectorCategory>, bool) {
-        let project = crate::project::presentation(&self.project.borrow());
         let settings = self.project_settings_presentation();
         let dirty = settings.dirty;
-        (project_categories(&project, Some(settings)), dirty)
+        (
+            project_categories(&self.project.borrow(), Some(settings)),
+            dirty,
+        )
     }
 
     pub fn properties(
@@ -602,14 +839,6 @@ impl InspectorController {
         format_date: fn(i64) -> Option<String>,
     ) -> Vec<InspectorCategory> {
         let project = self.project.borrow();
-        let track = match &target {
-            InspectorTarget::Track(address) => Some(
-                crate::track::presentation(&project, address.clone())
-                    .expect("resolved track inspector target must have a presentation"),
-            ),
-            _ => None,
-        };
-        let details = crate::model::target_details(&project, &target, track.as_ref());
         #[cfg(not(target_arch = "wasm32"))]
         let metadata = {
             let media = crate::info::target_media(&project, &target);
@@ -626,10 +855,12 @@ impl InspectorController {
         };
         #[cfg(target_arch = "wasm32")]
         let _ = format_date;
-        let mut categories = if let Some(track) = &track {
-            track_categories(track, Some(&track.details()))
-        } else {
-            vec![InspectorCategory::preview(vec![detail_item(&details)])]
+        let mut categories = match &target {
+            InspectorTarget::Track(address) => track_categories(&project, address, true),
+            _ => {
+                let details = crate::model::target_details(&project, &target);
+                vec![InspectorCategory::preview(vec![detail_item(&details)])]
+            }
         };
         let info = categories.last_mut().expect("properties information page");
         info.key = "info";
@@ -645,119 +876,6 @@ impl InspectorController {
             });
         }
         categories
-    }
-
-    fn build_categories(
-        &self,
-        snapshot: crate::model::DocumentSnapshot,
-        server_url: &str,
-        remembered_tts_model: &str,
-    ) -> (
-        InspectorTarget,
-        String,
-        Vec<InspectorCategory>,
-        Option<crate::video::ebi_inspection::Inspection>,
-    ) {
-        let categories = match &snapshot.target {
-            InspectorTarget::MediaBin => vec![InspectorCategory {
-                key: "media-bin",
-                label: "Media Bin",
-                icon: CategoryIcon::MediaBin,
-                items: vec![InspectorListItem::Flat(snapshot.media_bin)],
-            }],
-            InspectorTarget::Performance => vec![InspectorCategory {
-                key: "performance",
-                label: "Performance",
-                icon: CategoryIcon::Performance,
-                items: vec![InspectorListItem::Flat(InspectorSection {
-                    controls: vec![
-                        InspectorControl::new(ControlKind::Performance, "", "Performance")
-                            .read_only(),
-                    ],
-                })],
-            }],
-            InspectorTarget::Project => project_categories(
-                snapshot
-                    .project
-                    .as_ref()
-                    .expect("project snapshot must include project presentation"),
-                None,
-            ),
-            InspectorTarget::Track(_) => track_categories(
-                snapshot
-                    .track
-                    .as_ref()
-                    .expect("track snapshot must include track presentation"),
-                None,
-            ),
-            InspectorTarget::Transition { .. } => {
-                let transition = snapshot
-                    .transition
-                    .as_ref()
-                    .expect("transition snapshot must include transition presentation");
-                vec![InspectorCategory {
-                    key: "transition",
-                    label: transition.title,
-                    icon: CategoryIcon::Transition,
-                    items: vec![
-                        InspectorItem::new("transition", transition.title, transition.section())
-                            .boxed(),
-                    ],
-                }]
-            }
-            InspectorTarget::Item(address @ ItemAddress::Comment { .. }) => {
-                let project = self.project.borrow();
-                let Some(ItemRef::Comment(comment)) = project.item(address) else {
-                    panic!("comment must be valid");
-                };
-                vec![InspectorCategory {
-                    key: "comment",
-                    label: "Comment",
-                    icon: CategoryIcon::Text,
-                    items: vec![
-                        InspectorItem::new("comment", "Comment", crate::comment::section(comment))
-                            .boxed(),
-                    ],
-                }]
-            }
-            InspectorTarget::Item(address @ ItemAddress::Caption { .. }) => {
-                let project = self.project.borrow();
-                let Some(ItemRef::Caption(caption)) = project.item(address) else {
-                    panic!("caption must be valid");
-                };
-                caption_categories(caption)
-            }
-            InspectorTarget::Item(address @ ItemAddress::Audio { .. }) => {
-                let tts = {
-                    let project = self.project.borrow();
-                    let Some(ItemRef::Audio(audio)) = project.item(address) else {
-                        panic!("audio must be valid");
-                    };
-                    matches!(audio.source, AudioSource::Tts(_))
-                }
-                .then(|| match self.tts_editor(&snapshot.target, server_url, remembered_tts_model) {
-                    Ok(presentation) => presentation.into_controls(),
-                    Err(error) => vec![InspectorControl::speech_status(&error, false)],
-                });
-                let project = self.project.borrow();
-                let Some(ItemRef::Audio(audio)) = project.item(address) else {
-                    panic!("audio must be valid");
-                };
-                audio_categories(address, audio, snapshot.runtime, tts)
-            }
-            InspectorTarget::Item(ItemAddress::Video { .. }) => video_categories(
-                snapshot
-                    .video
-                    .as_ref()
-                    .expect("video snapshot must include video presentation"),
-            ),
-        };
-        (
-            snapshot.target,
-            snapshot.title,
-            categories,
-            snapshot.video.and_then(|video| video.ebi),
-        )
     }
 }
 
@@ -811,7 +929,7 @@ pub fn property_navigation(
 }
 
 fn project_categories(
-    project: &ProjectPresentation,
+    project: &Project,
     flat: Option<crate::project::SettingsPresentation>,
 ) -> Vec<InspectorCategory> {
     let mut controls = if let Some(model) = flat {
@@ -822,8 +940,8 @@ fn project_categories(
                 vec![
                     project.canvas_size.width.to_string(),
                     project.canvas_size.height.to_string(),
-                    panko_core::fraction_numerator(project.frame_rate).to_string(),
-                    panko_core::fraction_denominator(project.frame_rate).to_string(),
+                    panko_core::fraction_numerator(project.fps).to_string(),
+                    panko_core::fraction_denominator(project.fps).to_string(),
                 ],
             ),
         ]
@@ -842,24 +960,28 @@ fn project_categories(
             key: crate::project::INFO_PAGE.0,
             label: crate::project::INFO_PAGE.1,
             icon: CategoryIcon::Info,
-            items: vec![detail_item(&project.details())],
+            items: vec![detail_item(&crate::project::details(project))],
         },
     ]
 }
 
 fn track_categories(
-    track: &TrackPresentation,
-    details: Option<&[InspectorDetail]>,
+    project: &Project,
+    address: &TrackAddress,
+    include_details: bool,
 ) -> Vec<InspectorCategory> {
+    let track = project
+        .track(address)
+        .expect("resolved track inspector target must remain available");
     let mut controls = vec![
         InspectorControl::new(ControlKind::Boolean, "/enabled", "Enabled")
-            .value(track.enabled.to_string()),
+            .value(track.enabled().to_string()),
     ];
-    if track.kind == ItemKind::Caption {
+    if address.kind() == ItemKind::Caption {
         controls.push(crate::selector::optional_selector(
             "/language",
             "Language",
-            track.language.as_deref(),
+            track.caption_language().as_deref(),
             shrimply_project_document::project::caption_languages()
                 .iter()
                 .cloned()
@@ -873,78 +995,73 @@ fn track_categories(
             icon: CategoryIcon::Track,
             items: vec![InspectorListItem::Flat(InspectorSection { controls })],
         },
-        InspectorCategory::preview(details.map(detail_item).into_iter().collect()),
+        InspectorCategory::preview(
+            include_details
+                .then(|| detail_item(&crate::track::details(project, address)))
+                .into_iter()
+                .collect(),
+        ),
     ]
 }
 
 fn caption_categories(caption: &CaptionItem) -> Vec<InspectorCategory> {
-    let defaults = crate::caption::default_caption();
+    let d = crate::caption::default_caption();
+    let reset_fields = |pairs: Vec<(&str, Value)>| BasicInspectorAction::ResetFields {
+        values: pairs.into_iter().map(|(p, v)| (p.into(), v)).collect(),
+    };
+    let toggle = |path: &str, active: bool, tooltip: &'static str| HeaderToggle {
+        active,
+        tooltip,
+        activate: BasicInspectorAction::SetBoolean {
+            path: path.into(),
+            value: !active,
+        },
+    };
     let text = InspectorItem::new(
         "caption-text",
         "Text",
         crate::caption::text_section(caption),
     )
-    .reset(BasicInspectorAction::ResetFields {
-        values: vec![(
-            "/writing_direction".into(),
-            json!(defaults.writing_direction),
-        )],
-    });
+    .reset(reset_fields(vec![(
+        "/writing_direction",
+        json!(d.writing_direction),
+    )]));
     let layout = InspectorItem::new(
         "caption-layout",
         "Layout",
         crate::caption::layout_section(caption),
     )
-    .reset(BasicInspectorAction::ResetFields {
-        values: vec![
-            (
-                "/layout_enabled".into(),
-                Value::Bool(defaults.layout_enabled),
-            ),
-            ("/h_align".into(), json!(defaults.h_align)),
-            ("/v_align".into(), json!(defaults.v_align)),
-            ("/position_x".into(), json!(defaults.position_x)),
-            ("/position_y".into(), json!(defaults.position_y)),
-        ],
-    })
-    .toggle(HeaderToggle {
-        active: caption.layout_enabled,
-        tooltip: "Enable layout",
-        activate: BasicInspectorAction::SetBoolean {
-            path: "/layout_enabled".into(),
-            value: !caption.layout_enabled,
-        },
-    });
+    .reset(reset_fields(vec![
+        ("/layout_enabled", Value::Bool(d.layout_enabled)),
+        ("/h_align", json!(d.h_align)),
+        ("/v_align", json!(d.v_align)),
+        ("/position_x", json!(d.position_x)),
+        ("/position_y", json!(d.position_y)),
+    ]))
+    .toggle(toggle(
+        "/layout_enabled",
+        caption.layout_enabled,
+        "Enable layout",
+    ));
     let appearance = InspectorItem::new(
         "caption-appearance",
         "Appearance",
         crate::caption::appearance_section(caption),
     )
-    .reset(BasicInspectorAction::ResetFields {
-        values: vec![
-            (
-                "/styling_enabled".into(),
-                Value::Bool(defaults.styling_enabled),
-            ),
-            ("/font_scale".into(), json!(defaults.font_scale)),
-            ("/font".into(), json!(defaults.font)),
-            ("/edge_style".into(), json!(defaults.edge_style)),
-            ("/text_color".into(), json!(defaults.text_color)),
-            (
-                "/background_color".into(),
-                json!(defaults.background_color),
-            ),
-            ("/edge_color".into(), json!(defaults.edge_color)),
-        ],
-    })
-    .toggle(HeaderToggle {
-        active: caption.styling_enabled,
-        tooltip: "Enable styling",
-        activate: BasicInspectorAction::SetBoolean {
-            path: "/styling_enabled".into(),
-            value: !caption.styling_enabled,
-        },
-    });
+    .reset(reset_fields(vec![
+        ("/styling_enabled", Value::Bool(d.styling_enabled)),
+        ("/font_scale", json!(d.font_scale)),
+        ("/font", json!(d.font)),
+        ("/edge_style", json!(d.edge_style)),
+        ("/text_color", json!(d.text_color)),
+        ("/background_color", json!(d.background_color)),
+        ("/edge_color", json!(d.edge_color)),
+    ]))
+    .toggle(toggle(
+        "/styling_enabled",
+        caption.styling_enabled,
+        "Enable styling",
+    ));
     vec![
         InspectorCategory {
             key: "text",
@@ -964,7 +1081,12 @@ fn audio_categories(
     tts: Option<Vec<InspectorControl>>,
 ) -> Vec<InspectorCategory> {
     let mut output = InspectorSection::default();
-    output.add(crate::present::toggle("/enabled", "Enabled", audio.enabled, ""));
+    output.add(crate::present::toggle(
+        "/enabled",
+        "Enabled",
+        audio.enabled,
+        "",
+    ));
     output.add(crate::present::layered_scalar(
         "/gain/decibels",
         "Level",
@@ -976,19 +1098,28 @@ fn audio_categories(
     ));
     let mut items = vec![
         InspectorItem::new("output", "Output", output)
-            .reset(BasicInspectorAction::ResetAudioOutput)
+            .reset(BasicInspectorAction::ResetFields {
+                values: vec![
+                    ("/enabled".into(), Value::Bool(true)),
+                    (
+                        "/gain".into(),
+                        crate::present::json(&shrimply_audio_modifiers::GainModifier::default()),
+                    ),
+                ],
+            })
             .boxed(),
     ];
     if let Some(card) = crate::live::audio_card(address, audio, runtime) {
-        items.insert(0, video_card_item(card).boxed());
+        items.insert(0, card.boxed());
     }
     if let Some(controls) = tts {
         items.push(
             InspectorItem::new("tts", "Text to Speech", InspectorSection { controls })
-                .reset(BasicInspectorAction::Reset {
-                    path: "/source".into(),
-                    value: serde_json::to_value(AudioSource::Tts(Default::default()))
-                        .expect("default TTS settings must serialize"),
+                .reset(BasicInspectorAction::ResetFields {
+                    values: vec![(
+                        "/source".into(),
+                        crate::present::json(&AudioSource::Tts(Default::default())),
+                    )],
                 })
                 .boxed(),
         );
@@ -999,11 +1130,23 @@ fn audio_categories(
         items.push(audio_playback_item(audio));
     }
     items.extend(audio.modifiers.iter().enumerate().map(|(index, modifier)| {
-        audio_modifier_item(modifier, index, audio.modifiers.len(), runtime).boxed()
+        modifier_item(
+            format!("audio-modifier:{}", modifier.id),
+            modifier.id,
+            modifier.effect.display_name(),
+            modifier.enabled,
+            if modifier.enabled {
+                "Disable modifier"
+            } else {
+                "Enable modifier"
+            },
+            crate::audio_modifiers::audio_modifier_section(modifier, index, runtime),
+            (index > 0, index + 1 < audio.modifiers.len(), true),
+        )
+        .boxed()
     }));
     items.push(modifier_menu(
-        ControlKind::AudioModifierMenu,
-        crate::audio_modifier_catalog()
+        crate::audio_modifiers::audio_modifier_catalog()
             .into_iter()
             .map(|c| (c.key, c.label.to_string(), c.search_text)),
     ));
@@ -1015,10 +1158,14 @@ fn audio_categories(
     {
         let mut section = InspectorSection::default();
         section.add(
-            InspectorControl::new(ControlKind::BeatDetection, "/beat_detection", "Beat Detection")
-                .target(audio.id)
-                .subtitle("Analyze this clip for beat-grid snapping")
-                .value(audio.beat_detection.to_string()),
+            InspectorControl::new(
+                ControlKind::BeatDetection,
+                "/beat_detection",
+                "Beat Detection",
+            )
+            .target(audio.id)
+            .subtitle("Analyze this clip for beat-grid snapping")
+            .value(audio.beat_detection.to_string()),
         );
         info.push(InspectorListItem::Flat(section));
     }
@@ -1029,79 +1176,87 @@ fn audio_categories(
 }
 
 fn audio_generator_item(generator: &AudioGenerator, runtime: InspectorRuntime) -> InspectorItem {
-    let mut section = InspectorSection::default();
-    for control in crate::audio_generator::controls(generator) {
-        match control {
-            AudioGeneratorControl::Waveform { value, choices } => {
-                let selected = choices
-                    .iter()
-                    .find(|choice| choice.value == value)
-                    .expect("generator waveform must have a choice");
-                section.add(crate::selector::selector(
-                    "/source/waveform",
-                    "Waveform",
-                    selected.key,
-                    choices
-                        .iter()
-                        .map(|choice| (choice.key.to_string(), choice.label.to_string())),
-                ));
-            }
-            AudioGeneratorControl::Number {
-                value,
-                presentation,
-            } => {
-                let path = format!("/source/{}", presentation.field.field());
-                section.add(
-                    InspectorControl::new(ControlKind::LayeredNumber, &path, presentation.label)
-                        .value(
-                            (presentation.display)(
-                                value.value_at(runtime.local_time.unwrap_or(Time::ZERO)),
-                            )
-                            .to_string(),
-                        )
-                        .number(NumberSpec {
-                            minimum: presentation.minimum,
-                            maximum: presentation.maximum,
-                            drag_step: presentation.drag_step,
-                            digits: i32::try_from(presentation.digits)
-                                .expect("generator digits must fit i32"),
-                            unit: presentation.unit,
-                        })
-                        .store_multiplier(presentation.store_multiplier)
-                        .number_constraint(NumberConstraint {
-                            minimum: Some(presentation.minimum * presentation.store_multiplier),
-                            maximum: Some(presentation.maximum * presentation.store_multiplier),
-                            integer: presentation.integer,
-                        })
-                        .layered(&path, LayeredState::from(value))
-                        .timeline(
-                            value.id,
-                            crate::keyframe_graph::scalar_graph(
-                                value,
-                                runtime,
-                                presentation.display,
-                            ),
-                        )
-                        .live_commit("audio-generator-value"),
-                );
-            }
-        }
+    use shrimply_project_document::project::AudioWaveform as W;
+    let mut b = crate::present::SectionBuilder::new("/source", runtime)
+        .commits("audio-generator-value", "", "")
+        .scalar_width(0);
+    b.enum_choice(
+        "waveform",
+        "Waveform",
+        generator.waveform,
+        &[
+            (W::Sine, "Sine"),
+            (W::SquarePulse, "Square / Pulse"),
+            (W::Triangle, "Triangle"),
+            (W::Sawtooth, "Sawtooth"),
+            (W::WhiteNoise, "White Noise"),
+            (W::PinkNoise, "Pink Noise"),
+            (W::BrownNoise, "Brown Noise"),
+        ],
+        "",
+    );
+    if !generator.waveform.is_noise() {
+        b.f32_mapped(
+            "frequency_hz",
+            "Frequency",
+            &generator.frequency_hz,
+            crate::present::range(1.0, 20_000.0, "Hz"),
+            crate::NumberMapping::Linear,
+            true,
+            false,
+        );
     }
-    InspectorItem::new("audio-generator", "Generator", section)
-        .reset(BasicInspectorAction::ResetAudioGenerator)
+    if generator.waveform == W::SquarePulse {
+        b.add(
+            crate::present::layered_scalar(
+                "/source/pulse_width",
+                "Pulse width",
+                &generator.pulse_width,
+                runtime,
+                crate::present::int_range(1.0, 99.0, "%"),
+                0,
+                "audio-generator-value",
+            )
+            .scale_number_display(100.0)
+            .number_constraint(crate::NumberConstraint {
+                minimum: Some(0.01),
+                maximum: Some(0.99),
+                integer: false,
+            }),
+        );
+    }
+    if generator.waveform.is_noise() {
+        b.f32_mapped(
+            "seed",
+            "Seed",
+            &generator.seed,
+            crate::present::int_range(0.0, 16_777_215.0, ""),
+            crate::NumberMapping::Linear,
+            true,
+            true,
+        );
+    }
+    let defaults = crate::present::json(&AudioGenerator::default());
+    let reset_values = defaults
+        .as_object()
+        .expect("generator must be an object")
+        .iter()
+        .map(|(field, value)| (format!("/source/{field}"), value.clone()))
+        .collect();
+    InspectorItem::new("audio-generator", "Generator", b.finish(None)).reset(
+        BasicInspectorAction::ResetFields {
+            values: reset_values,
+        },
+    )
 }
 
 fn audio_playback_item(audio: &AudioItem) -> InspectorListItem {
     let mut section = InspectorSection::default();
     section.add(speed_control(audio.playback_speed));
-    let speed_method = match audio.speed_method {
-        AudioSpeedMethod::Naive => "naive",
-        AudioSpeedMethod::PreservePitch => "preserve_pitch",
-    };
     section.add(crate::present::choice(
         "/speed_method",
         "Speed method",
-        speed_method,
+        crate::present::enum_text(audio.speed_method),
         &[("naive", "Naive"), ("preserve_pitch", "Preserve pitch")],
         "",
     ));
@@ -1124,146 +1279,46 @@ fn audio_playback_item(audio: &AudioItem) -> InspectorListItem {
         .boxed()
 }
 
-fn audio_modifier_item(
-    modifier: &AudioModifier,
-    index: usize,
-    len: usize,
-    runtime: InspectorRuntime,
+pub(crate) fn modifier_item(
+    key: String,
+    id: uuid::Uuid,
+    title: &'static str,
+    enabled: bool,
+    toggle_tooltip: &'static str,
+    section: InspectorSection,
+    (up, down, remove): (bool, bool, bool),
 ) -> InspectorItem {
-    let mut item = InspectorItem::new(
-        format!("audio-modifier:{}", modifier.id),
-        modifier.effect.display_name(),
-        crate::audio_modifier_section(modifier, runtime),
-    )
-    .reset(BasicInspectorAction::ResetModifier {
-        audio: true,
-        id: modifier.id,
-    })
-    .toggle(HeaderToggle {
-        active: modifier.enabled,
-        tooltip: if modifier.enabled {
-            "Disable modifier"
-        } else {
-            "Enable modifier"
-        },
-        activate: BasicInspectorAction::SetModifierEnabled {
-            audio: true,
-            id: modifier.id,
-            enabled: !modifier.enabled,
-        },
-    });
-    item.actions = chain_actions(modifier.id, true, index > 0, index + 1 < len, true);
-    item
-}
-
-fn video_categories(video: &VideoPresentation) -> Vec<InspectorCategory> {
-    let manim = video.manim.iter().flat_map(|manim| {
-        let mut items = Vec::with_capacity(2);
-        items.push(
-            video_card_item(manim.main.clone())
-                .reset(BasicInspectorAction::ResetManim(manim.main_reset.clone()))
-                .boxed(),
-        );
-        if let Some((card, reset)) = manim.parameters.clone().zip(manim.parameters_reset.clone()) {
-            items.push(
-                video_card_item(card)
-                    .reset(BasicInspectorAction::ResetManimParameters(reset))
-                    .boxed(),
-            );
-        }
-        items
-    });
-    vec![
-        InspectorCategory::effect(
-            "visual",
-            std::iter::once(video_card_item(video.playback.clone()).boxed())
-                .chain(manim)
-                .chain(video.visual.iter().cloned().map(|c| video_card_item(c).boxed()))
-                .chain(video.modifiers.iter().map(visual_modifier_item))
-                .chain(std::iter::once(modifier_menu(
-                    ControlKind::VisualModifierMenu,
-                    video
-                        .modifier_choices
-                        .iter()
-                        .map(|c| (c.key.clone(), c.label.to_string(), c.search_text.clone())),
-                )))
-                .collect(),
-        ),
-        InspectorCategory::preview(Vec::new()),
-    ]
-}
-
-fn video_card_item(card: VideoCard) -> InspectorItem {
-    let mut item = InspectorItem::new(card.key, card.title, card.section);
-    item.actions = card
-        .actions
-        .into_iter()
-        .map(|action| HeaderAction {
-            icon: action.icon,
-            tooltip: action.tooltip,
-            sensitive: action.sensitive,
-            activate: BasicInspectorAction::Video(action.activate),
-        })
-        .collect();
-    if let Some(mask) = &card.alpha_mask {
-        item = item.alpha_mask(VisualAlphaMaskTarget::Compositing, mask);
-    }
-    if let Some(reset) = card.reset {
-        item = item.reset(BasicInspectorAction::ResetVideo(reset));
-    }
-    if let Some(facet) = card.preview_facet {
-        item = item.preview_facet(facet);
-    }
-    item
-}
-
-fn visual_modifier_item(modifier: &VisualModifierPresentation) -> InspectorListItem {
-    let id = modifier.id;
-    let mut section = modifier.body.clone().unwrap_or_default();
-    for control in &mut section.controls {
-        control.target_id.get_or_insert(id);
-    }
-    let mut item = InspectorItem::new(format!("modifier:{id}"), modifier.title, section)
-        .reset(BasicInspectorAction::ResetModifier { id, audio: false })
+    use BasicInspectorAction as A;
+    let mut item = InspectorItem::new(key, title, section)
+        .reset(A::ResetModifier { id })
         .toggle(HeaderToggle {
-            active: modifier.enabled,
-            tooltip: "Enable modifier",
-            activate: BasicInspectorAction::SetModifierEnabled {
+            active: enabled,
+            tooltip: toggle_tooltip,
+            activate: A::SetModifierEnabled {
                 id,
-                enabled: !modifier.enabled,
-                audio: false,
+                enabled: !enabled,
             },
         });
-    item.presentation = item.presentation.preview_target(PreviewTarget::new(
-        id,
-        shrimply_visual_modifiers::MODIFIER_PREVIEW_FACET,
-    ));
-    item.actions = chain_actions(
-        id,
-        false,
-        modifier.can_move_up,
-        modifier.can_move_down,
-        modifier.can_remove,
-    );
-    if let Some(mask) = &modifier.alpha_mask {
-        item = item.alpha_mask(VisualAlphaMaskTarget::Modifier(id), mask);
-    }
-    item.boxed()
-}
-
-fn chain_actions(
-    id: uuid::Uuid,
-    audio: bool,
-    up: bool,
-    down: bool,
-    remove: bool,
-) -> Vec<HeaderAction<BasicInspectorAction>> {
-    use BasicInspectorAction as A;
-    [
-        ("edit-copy-symbolic", "Copy", true, A::CopyModifier { id, audio }),
-        ("go-up-symbolic", "Move up", up, A::MoveModifier { id, offset: -1, audio }),
-        ("go-down-symbolic", "Move down", down, A::MoveModifier { id, offset: 1, audio }),
-        ("user-trash-symbolic", "Remove", remove, A::RemoveModifier { id, audio }),
+    item.actions = [
+        ("edit-copy-symbolic", "Copy", true, A::CopyModifier { id }),
+        (
+            "go-up-symbolic",
+            "Move up",
+            up,
+            A::MoveModifier { id, offset: -1 },
+        ),
+        (
+            "go-down-symbolic",
+            "Move down",
+            down,
+            A::MoveModifier { id, offset: 1 },
+        ),
+        (
+            "user-trash-symbolic",
+            "Remove",
+            remove,
+            A::RemoveModifier { id },
+        ),
     ]
     .into_iter()
     .map(|(icon, tooltip, sensitive, activate)| HeaderAction {
@@ -1272,17 +1327,15 @@ fn chain_actions(
         sensitive,
         activate,
     })
-    .collect()
+    .collect();
+    item
 }
 
-fn modifier_menu(
-    kind: ControlKind,
-    choices: impl Iterator<Item = (String, String, String)>,
-) -> InspectorListItem {
+fn modifier_menu(choices: impl Iterator<Item = (String, String, String)>) -> InspectorListItem {
     let choices: Vec<_> = choices.collect();
     InspectorListItem::Flat(InspectorSection {
         controls: vec![
-            InspectorControl::new(kind, "", "Add modifier")
+            InspectorControl::new(ControlKind::ModifierMenu, "", "Add modifier")
                 .tooltip("Search modifiers")
                 .choices(
                     choices.iter().map(|c| c.0.clone()).collect(),

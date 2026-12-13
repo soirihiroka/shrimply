@@ -48,23 +48,22 @@ impl<T: Send + 'static> Job<T> {
             progress: Some(ExportProgress::SettingUp("Preparing")),
             outcome: None,
         }));
-        let pending = latest.clone();
-        let worker_cancelled = cancelled.clone();
+        let (pending, flag) = (latest.clone(), cancelled.clone());
         let worker = std::thread::Builder::new()
             .name("shrimply-export".into())
             .spawn(move || {
-                let result = operation(worker_cancelled.clone(), &mut |progress| {
+                let result = operation(flag.clone(), &mut |progress| {
                     pending.lock().expect("export progress poisoned").progress = Some(progress);
                     wake();
                 });
                 pending.lock().expect("export progress poisoned").outcome = Some(match result {
                     Ok(value) => Outcome::Complete(value),
-                    Err(_) if worker_cancelled.load(Ordering::Acquire) => Outcome::Cancelled,
+                    Err(_) if flag.load(Ordering::Acquire) => Outcome::Cancelled,
                     Err(error) => Outcome::Failed(error),
                 });
                 wake();
             })
-            .map_err(|error| format!("Start export worker: {error}"))?;
+            .map_err(|e| format!("Start export worker: {e}"))?;
         Ok(Self {
             cancelled,
             latest,
@@ -78,10 +77,6 @@ impl<T: Send + 'static> Job<T> {
         self.cancelled.store(true, Ordering::Release);
     }
 
-    pub fn cancellation_flag(&self) -> Arc<AtomicBool> {
-        self.cancelled.clone()
-    }
-
     pub fn poll(&mut self) -> Option<Update<T>> {
         if self.finished_reported {
             return None;
@@ -93,23 +88,21 @@ impl<T: Send + 'static> Job<T> {
                 .expect("finished export worker")
                 .join()
                 .is_err();
-        let mut pending = self.latest.lock().expect("export progress poisoned");
-        let outcome = pending.outcome.take();
-        let progress = pending.progress.take();
-        drop(pending);
+        let (outcome, progress) = {
+            let mut p = self.latest.lock().expect("export progress poisoned");
+            (p.outcome.take(), p.progress.take())
+        };
         if let Some(outcome) = outcome.or_else(|| {
             panicked.then(|| Outcome::Failed("The export worker stopped unexpectedly.".into()))
         }) {
             self.finished_reported = true;
             return Some(Update::Finished(outcome));
         }
-
         let cancelling = self.cancelled.load(Ordering::Acquire);
         let progress = if cancelling {
-            if self.cancellation_reported {
+            if std::mem::replace(&mut self.cancellation_reported, true) {
                 return None;
             }
-            self.cancellation_reported = true;
             ExportProgress::SettingUp("Cancelling…")
         } else {
             progress?

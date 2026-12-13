@@ -122,7 +122,8 @@ fn export_row(field: &Value, choices: &mut Vec<Choice>) -> Row {
         }
         "number" => {
             let range = &field["range"];
-            let frac = |v: &Value| panko_core::fraction_from_integer(v.as_i64().expect("export number"));
+            let frac =
+                |v: &Value| panko_core::fraction_from_integer(v.as_i64().expect("export number"));
             let config = shrimply_components_core::number::NumberConfig {
                 minimum: frac(&range[0]),
                 maximum: frac(&range[1]),

@@ -256,73 +256,14 @@ pub fn normalized_families(families: &[ProjectFontFamily]) -> Vec<ProjectFontFam
         .iter()
         .filter_map(|family| {
             let name = family.name().trim();
-            (!name.is_empty()).then(|| with_name(family, name.to_string()))
+            (!name.is_empty()).then(|| match family {
+                ProjectFontFamily::Local { .. } => ProjectFontFamily::Local { name: name.into() },
+                ProjectFontFamily::GoogleFonts { .. } => {
+                    ProjectFontFamily::GoogleFonts { name: name.into() }
+                }
+            })
         })
         .collect()
-}
-
-pub fn replace_family(
-    families: &[ProjectFontFamily],
-    index: usize,
-    family: ProjectFontFamily,
-) -> Option<Vec<ProjectFontFamily>> {
-    let mut next = normalized_families(families);
-    if index >= next.len()
-        || next.iter().enumerate().any(|(candidate_index, candidate)| {
-            candidate_index != index && candidate.name().eq_ignore_ascii_case(family.name())
-        })
-    {
-        return None;
-    }
-    next[index] = family;
-    Some(next)
-}
-
-pub fn append_family(
-    families: &[ProjectFontFamily],
-    family: ProjectFontFamily,
-) -> Option<Vec<ProjectFontFamily>> {
-    let mut next = normalized_families(families);
-    if next
-        .iter()
-        .any(|candidate| candidate.name().eq_ignore_ascii_case(family.name()))
-    {
-        return None;
-    }
-    next.push(family);
-    Some(next)
-}
-
-pub fn move_family(
-    families: &[ProjectFontFamily],
-    index: usize,
-    offset: isize,
-) -> Option<Vec<ProjectFontFamily>> {
-    let mut next = normalized_families(families);
-    let destination = index.checked_add_signed(offset)?;
-    if index >= next.len() || destination >= next.len() {
-        return None;
-    }
-    next.swap(index, destination);
-    Some(next)
-}
-
-pub fn remove_family(
-    families: &[ProjectFontFamily],
-    index: usize,
-) -> Option<Vec<ProjectFontFamily>> {
-    let mut next = normalized_families(families);
-    (index < next.len()).then(|| {
-        next.remove(index);
-        next
-    })
-}
-
-fn with_name(family: &ProjectFontFamily, name: String) -> ProjectFontFamily {
-    match family {
-        ProjectFontFamily::Local { .. } => ProjectFontFamily::Local { name },
-        ProjectFontFamily::GoogleFonts { .. } => ProjectFontFamily::GoogleFonts { name },
-    }
 }
 
 #[derive(Clone)]
@@ -346,7 +287,22 @@ impl crate::InspectorController {
         control: &crate::InspectorControl,
     ) -> Result<Vec<ProjectFontFamily>, String> {
         let (value, _) = self.control_graph_source(target)?;
-        read_control_font_families(&value, control)
+        if control.kind != crate::ControlKind::FontFamilies {
+            return Err("font list is unavailable".to_string());
+        }
+        if let Some(families) = value.pointer(&control.path) {
+            return serde_json::from_value(families.clone())
+                .map_err(|error| format!("invalid font list: {error}"));
+        }
+        let parent = control
+            .path
+            .strip_suffix("/font_families")
+            .ok_or("font list is unavailable")?;
+        if matches!(value.pointer(parent), Some(serde_json::Value::Object(_))) {
+            Ok(Vec::new())
+        } else {
+            Err("font list is unavailable".to_string())
+        }
     }
 
     pub fn edit_control_font_family(
@@ -355,14 +311,45 @@ impl crate::InspectorController {
         control: &crate::InspectorControl,
         edit: FamilyEdit,
     ) -> Result<(), String> {
-        let families = self.control_font_families(target, control)?;
-        let next = match edit {
-            FamilyEdit::Append(family) => append_family(&families, family),
-            FamilyEdit::Replace { index, family } => replace_family(&families, index, family),
-            FamilyEdit::Remove(index) => remove_family(&families, index),
-            FamilyEdit::Move { index, offset } => move_family(&families, index, offset),
+        let mut next = normalized_families(&self.control_font_families(target, control)?);
+        let changed = match edit {
+            FamilyEdit::Append(family) => {
+                let fresh = !next
+                    .iter()
+                    .any(|c| c.name().eq_ignore_ascii_case(family.name()));
+                if fresh {
+                    next.push(family);
+                }
+                fresh
+            }
+            FamilyEdit::Replace { index, family } => {
+                let ok = index < next.len()
+                    && !next
+                        .iter()
+                        .enumerate()
+                        .any(|(i, c)| i != index && c.name().eq_ignore_ascii_case(family.name()));
+                if ok {
+                    next[index] = family;
+                }
+                ok
+            }
+            FamilyEdit::Remove(index) => {
+                let ok = index < next.len();
+                if ok {
+                    next.remove(index);
+                }
+                ok
+            }
+            FamilyEdit::Move { index, offset } => {
+                let dest = index.checked_add_signed(offset);
+                let ok = dest.is_some_and(|d| index < next.len() && d < next.len());
+                if let Some(d) = dest.filter(|_| ok) {
+                    next.swap(index, d);
+                }
+                ok
+            }
         };
-        if let Some(next) = next {
+        if changed {
             self.set_basic_control_value(
                 target,
                 control,
@@ -370,30 +357,6 @@ impl crate::InspectorController {
             )?;
         }
         Ok(())
-    }
-}
-
-fn read_control_font_families(
-    value: &serde_json::Value,
-    control: &crate::InspectorControl,
-) -> Result<Vec<ProjectFontFamily>, String> {
-    if control.kind != crate::ControlKind::FontFamilies {
-        return Err("font list is unavailable".to_string());
-    }
-    if let Some(families) = value.pointer(&control.path) {
-        return serde_json::from_value(families.clone())
-            .map_err(|error| format!("invalid font list: {error}"));
-    }
-    let Some(parent_path) = control.path.strip_suffix("/font_families") else {
-        return Err("font list is unavailable".to_string());
-    };
-    if matches!(
-        value.pointer(parent_path),
-        Some(serde_json::Value::Object(_))
-    ) {
-        Ok(Vec::new())
-    } else {
-        Err("font list is unavailable".to_string())
     }
 }
 

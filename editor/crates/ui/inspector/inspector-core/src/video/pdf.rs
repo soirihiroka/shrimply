@@ -1,15 +1,13 @@
-use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, OnceLock};
 
-use shrimply_editor_state::player_state;
 use shrimply_pdf::PageSize;
-use shrimply_project_document::project::{Asset, AssetSnapshot, Transform, VideoItemContent};
+use shrimply_project_document::project::{Asset, Transform, VideoItemContent};
 use shrimply_property_model::timeline_value::TimelineBase;
 
 use crate::{
-    ControlKind, InspectorControl, InspectorController, InspectorSection, InspectorTarget,
-    NumberSpec, VideoCard, VideoReset,
+    ControlKind, InspectorControl, InspectorController, InspectorItem, InspectorSection,
+    InspectorTarget, NumberSpec, model_catalog::AsyncAssetCache,
 };
 
 pub const PAGE_PATH: &str = "/content/page";
@@ -21,103 +19,55 @@ pub enum PdfPages {
     Failed(String),
 }
 
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-struct CacheKey {
-    path: PathBuf,
-    revision: u64,
+type PageCache = AsyncAssetCache<PathBuf, Result<Arc<[PageSize]>, String>>;
+
+fn cache() -> &'static Mutex<PageCache> {
+    static CACHE: OnceLock<Mutex<PageCache>> = OnceLock::new();
+    CACHE.get_or_init(Default::default)
 }
 
-struct LoadedPages {
-    key: CacheKey,
-    snapshot: AssetSnapshot,
-    result: Result<Arc<[PageSize]>, String>,
-}
-
-struct PageCache {
-    results: HashMap<CacheKey, Result<Arc<[PageSize]>, String>>,
-    pending: HashSet<CacheKey>,
-    sender: mpsc::Sender<LoadedPages>,
-    receiver: mpsc::Receiver<LoadedPages>,
-}
-
-impl Default for PageCache {
-    fn default() -> Self {
-        let (sender, receiver) = mpsc::channel();
-        Self {
-            results: HashMap::new(),
-            pending: HashSet::new(),
-            sender,
-            receiver,
-        }
-    }
-}
-
-pub fn pages(source: &Asset) -> PdfPages {
+pub(crate) fn pages(source: &Asset) -> PdfPages {
     let snapshot = match source.snapshot() {
-        Ok(snapshot) => snapshot,
+        Ok(s) => s,
         Err(error) => return PdfPages::Failed(error),
     };
-    let key = CacheKey {
-        path: snapshot.path().to_path_buf(),
-        revision: snapshot.revision(),
-    };
-    let cache = cache();
-    let mut cache = cache.lock().expect("PDF page cache mutex poisoned");
-    if let Some(result) = cache.results.get(&key) {
-        return match result {
-            Ok(pages) => PdfPages::Ready(Arc::clone(pages)),
-            Err(error) => PdfPages::Failed(error.clone()),
-        };
-    }
-    if cache.pending.insert(key.clone()) {
-        let sender = cache.sender.clone();
-        std::thread::spawn(move || {
-            let result = snapshot
+    let key = snapshot.path().to_path_buf();
+    let loader = snapshot.clone();
+    match cache()
+        .lock()
+        .expect("PDF page cache poisoned")
+        .get_or_spawn(key, snapshot, move || {
+            loader
                 .read()
                 .and_then(shrimply_pdf::page_sizes)
-                .map(Arc::<[PageSize]>::from);
-            let _ = sender.send(LoadedPages {
-                key,
-                snapshot,
-                result,
-            });
-        });
+                .map(Arc::<[PageSize]>::from)
+        }) {
+        None => PdfPages::Loading,
+        Some(Ok(pages)) => PdfPages::Ready(pages),
+        Some(Err(error)) => PdfPages::Failed(error),
     }
-    PdfPages::Loading
 }
 
-pub fn poll_pages() -> bool {
-    let cache = cache();
-    let mut cache = cache.lock().expect("PDF page cache mutex poisoned");
-    let mut changed = false;
-    while let Ok(loaded) = cache.receiver.try_recv() {
-        cache.pending.remove(&loaded.key);
-        changed = true;
-        if !loaded.snapshot.is_current() {
-            continue;
-        }
-        cache
-            .results
-            .retain(|key, _| key.path != loaded.key.path || key == &loaded.key);
-        cache.results.insert(loaded.key, loaded.result);
-    }
-    changed
+pub(crate) fn poll_pages() -> bool {
+    cache().lock().expect("PDF page cache poisoned").poll()
 }
 
-pub fn card(item: &shrimply_project_document::project::VideoItem) -> VideoCard {
+pub(crate) fn card(item: &shrimply_project_document::project::VideoItem) -> InspectorItem {
     let VideoItemContent::Pdf(pdf) = &item.content else {
         panic!("PDF inspector card requires a PDF video item")
     };
     let mut section = InspectorSection::default();
     match pages(&item.file) {
-        PdfPages::Loading => section
-            .add(InspectorControl::new(ControlKind::InfoLoading, "", "").value("Loading pages…")),
+        PdfPages::Loading => {
+            section.add(
+                InspectorControl::new(ControlKind::InfoLoading, "", "").value("Loading pages…"),
+            );
+        }
         PdfPages::Failed(error) => {
-            section.add(InspectorControl::new(ControlKind::ReadOnly, "", "Error").value(error))
+            section.add(InspectorControl::new(ControlKind::ReadOnly, "", "Error").value(error));
         }
         PdfPages::Ready(pages) => {
             let last_page = u32::try_from(pages.len() - 1).expect("PDF page count must fit u32");
-            let selected_page = pdf.page.min(last_page);
             let page_count = if pages.len() == 1 {
                 shrimply_i18n::text("1 page").into_owned()
             } else {
@@ -126,7 +76,7 @@ pub fn card(item: &shrimply_project_document::project::VideoItem) -> VideoCard {
             section.add(
                 InspectorControl::new(ControlKind::Number, PAGE_PATH, "Page")
                     .subtitle(page_count)
-                    .value((selected_page + 1).to_string())
+                    .value((pdf.page.min(last_page) + 1).to_string())
                     .number(NumberSpec {
                         minimum: 1.0,
                         maximum: pages.len() as f64,
@@ -139,19 +89,15 @@ pub fn card(item: &shrimply_project_document::project::VideoItem) -> VideoCard {
             );
         }
     }
-    let mut card = VideoCard::new("pdf", "PDF", section);
-    card.reset = Some(VideoReset {
-        values: vec![(PAGE_PATH.to_string(), serde_json::Value::from(0))],
-        fractions: Vec::new(),
-        commit_name: "reset-pdf-page",
-        cancel_stabilization: false,
-        paint_palette: false,
-    });
-    card
+    InspectorItem::new("pdf", "PDF", section).reset_video_field(
+        PAGE_PATH,
+        serde_json::Value::from(0),
+        "reset-pdf-page",
+    )
 }
 
 impl InspectorController {
-    pub fn normalize_pdf_page(&self, target: &InspectorTarget) -> Result<(), String> {
+    pub(crate) fn normalize_pdf_page(&self, target: &InspectorTarget) -> Result<(), String> {
         let InspectorTarget::Item(address) = target else {
             return Ok(());
         };
@@ -172,7 +118,7 @@ impl InspectorController {
         self.set_pdf_page(target, selected_page.min(last_page), "normalize-pdf-page")
     }
 
-    pub fn set_pdf_page(
+    pub(crate) fn set_pdf_page(
         &self,
         target: &InspectorTarget,
         page: u32,
@@ -186,7 +132,7 @@ impl InspectorController {
             let project = self.project.borrow();
             let item = project
                 .video_item(address)
-                .ok_or_else(|| "video item is no longer available".to_string())?;
+                .ok_or("video item is no longer available")?;
             if !matches!(item.content, VideoItemContent::Pdf(_)) {
                 return Err("video item is not a PDF".to_string());
             }
@@ -201,42 +147,31 @@ impl InspectorController {
             .get(page as usize)
             .copied()
             .ok_or_else(|| format!("PDF page {} does not exist", page.saturating_add(1)))?;
-
-        let mut project = self.project.borrow_mut();
-        let item = project
-            .video_item_mut(address)
-            .ok_or_else(|| "video item is no longer available".to_string())?;
-        let VideoItemContent::Pdf(pdf) = &item.content else {
-            return Err("video item is not a PDF".to_string());
-        };
-        if pdf.page == page && item.source_width == size.width && item.source_height == size.height
-        {
-            return Ok(());
-        }
-        let old_center =
-            panko::Vec2::new(item.source_width as f32, item.source_height as f32) * 0.5;
-        let new_center = panko::Vec2::new(size.width as f32, size.height as f32) * 0.5;
-        recenter_default_anchor(&mut item.transform, old_center, new_center);
-        if let Some(transform) = &mut item.default_transform {
-            recenter_default_anchor(transform, old_center, new_center);
-        }
-        let VideoItemContent::Pdf(pdf) = &mut item.content else {
-            unreachable!("PDF item changed content while updating its page")
-        };
-        pdf.page = page;
-        item.source_width = size.width;
-        item.source_height = size.height;
-        shrimply_project_document::project::commit_edit(&project, commit_name);
-        drop(project);
-        player_state::refresh_project(
-            &self.player_state,
-            player_state::ProjectChange {
-                video: true,
-                inspector: true,
-                ..player_state::ProjectChange::default()
-            },
-        );
-        Ok(())
+        self.edit_video_item(target, commit_name, true, |item| {
+            let VideoItemContent::Pdf(pdf) = &item.content else {
+                return Err("video item is not a PDF".into());
+            };
+            if pdf.page == page
+                && item.source_width == size.width
+                && item.source_height == size.height
+            {
+                return Ok(false);
+            }
+            let old_center =
+                panko::Vec2::new(item.source_width as f32, item.source_height as f32) * 0.5;
+            let new_center = panko::Vec2::new(size.width as f32, size.height as f32) * 0.5;
+            recenter_default_anchor(&mut item.transform, old_center, new_center);
+            if let Some(transform) = &mut item.default_transform {
+                recenter_default_anchor(transform, old_center, new_center);
+            }
+            let VideoItemContent::Pdf(pdf) = &mut item.content else {
+                unreachable!()
+            };
+            pdf.page = page;
+            item.source_width = size.width;
+            item.source_height = size.height;
+            Ok(true)
+        })
     }
 }
 
@@ -247,9 +182,4 @@ fn recenter_default_anchor(transform: &mut Transform, old: panko::Vec2, new: pan
     {
         *anchor = new;
     }
-}
-
-fn cache() -> &'static Mutex<PageCache> {
-    static CACHE: OnceLock<Mutex<PageCache>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(PageCache::default()))
 }

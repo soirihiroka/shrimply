@@ -1,7 +1,7 @@
 use super::*;
 use crate::{
-    ControlKind as K, InspectorControl as C, InspectorControlAction as A, InspectorSection,
-    NumberSpec, VideoCard,
+    ControlKind as K, InspectorControl as C, InspectorControlAction as A, InspectorItem,
+    InspectorSection, NumberSpec,
 };
 use panko_core::fraction_as_f64;
 
@@ -16,7 +16,7 @@ impl InspectorController {
         &self,
         target: &InspectorTarget,
         server: &str,
-    ) -> Result<Option<VideoCard>, String> {
+    ) -> Result<Option<InspectorItem>, String> {
         let InspectorTarget::Item(address) = target else {
             return Ok(None);
         };
@@ -64,14 +64,16 @@ impl InspectorController {
                     .ok_or("Server has no video-generation models")?;
                 shrimply_video_generation::sync_settings(&mut settings, model);
                 let model_id = signature(model);
-                let mut selector = C::new(K::Selector, MODEL_PATH, "Model")
-                    .value(&model.id)
-                    .sensitive(!active);
-                selector.values = models.iter().map(|model| model.id.clone()).collect();
-                selector.labels = models.iter().map(|model| model.label.clone()).collect();
-                selector.commit_name = "edit-video-generation".into();
-                selector.commit_immediately = true;
-                controls.push(selector);
+                controls.push(
+                    crate::selector::selector(
+                        MODEL_PATH,
+                        "Model",
+                        &model.id,
+                        models.iter().map(|m| (m.id.clone(), m.label.clone())),
+                    )
+                    .sensitive(!active)
+                    .immediate_commit("edit-video-generation"),
+                );
                 for (index, input) in model.inputs.iter().enumerate().filter(|(_, input)| {
                     shrimply_video_generation::is_visible(input, &settings.inputs)
                 }) {
@@ -99,14 +101,12 @@ impl InspectorController {
                         (
                             InputDefinition::Select { label, options, .. },
                             VideoGenerationValue::Select { value },
-                        ) => {
-                            let mut control = C::new(K::Selector, path, label).value(value);
-                            control.values =
-                                options.iter().map(|option| option.value.clone()).collect();
-                            control.labels =
-                                options.iter().map(|option| option.label.clone()).collect();
-                            control
-                        }
+                        ) => crate::selector::selector(
+                            path,
+                            label,
+                            value,
+                            options.iter().map(|o| (o.value.clone(), o.label.clone())),
+                        ),
                         (
                             InputDefinition::Number {
                                 label,
@@ -231,12 +231,12 @@ impl InspectorController {
             ));
         }
         Ok(Some(
-            VideoCard::new(
+            InspectorItem::new(
                 "video-generation",
                 "Video Generation",
                 InspectorSection { controls },
             )
-            .reset(
+            .reset_video_field(
                 "/video_generation",
                 serde_json::to_value(VideoGenerationSettings::default())
                     .expect("generation settings serialize"),

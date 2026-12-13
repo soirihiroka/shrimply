@@ -1,5 +1,9 @@
+pub mod toolbar;
+use panko_core::Time;
+use shrimply_editor_state::player_state::{self, SharedPlayerState};
 use shrimply_preview_interaction_nori::surface::Surface;
 use shrimply_preview_provider_nori::{PreviewRefresh, PreviewResponse};
+
 /// Apply a preview interaction response to player state and interaction
 /// history without holding the caller's surface borrow across player callbacks.
 pub fn apply_interaction_edit(
@@ -27,9 +31,6 @@ pub fn apply_interaction_edit(
     committed
 }
 
-pub mod toolbar;
-use panko_core::Time;
-use shrimply_editor_state::player_state::{self, SharedPlayerState};
 pub fn visible_times(snapshot: player_state::Snapshot, range: Option<[Time; 2]>) -> (Time, Time) {
     range.map_or((snapshot.position, snapshot.duration), |[start, end]| {
         (
@@ -57,8 +58,10 @@ pub fn step_in_range(player: &SharedPlayerState, delta: i32, range: Option<[Time
         return;
     };
     let snapshot = player_state::snapshot(player);
-    let first = start.as_frame_ceil(snapshot.frame_rate);
-    let past_last = end.as_frame_ceil(snapshot.frame_rate);
+    let (first, past_last) = (
+        start.as_frame_ceil(snapshot.frame_rate),
+        end.as_frame_ceil(snapshot.frame_rate),
+    );
     let time = if first < past_last {
         let frame = snapshot
             .position
@@ -76,6 +79,7 @@ pub fn step_in_range(player: &SharedPlayerState, delta: i32, range: Option<[Time
 mod pipeline;
 #[cfg(not(target_arch = "wasm32"))]
 pub use desktop::*;
+
 #[cfg(not(target_arch = "wasm32"))]
 mod desktop {
     use super::*;
@@ -88,25 +92,25 @@ mod desktop {
     };
     use shrimply_playback_performance as playback_performance;
     use shrimply_preferences_core as preferences_store;
-    use shrimply_preview_interaction_nori::{ocr, surface::Clock};
-    use shrimply_preview_provider_nori::playback::playback_lagging;
-    use shrimply_project_document::project::{
-        ItemAddress, Project, commit_edit_checked, scaled_time_delta,
+    use shrimply_preview_interaction_nori::ocr;
+    use shrimply_preview_provider_nori::{
+        accuracy::LOCAL_SCRUB_WINDOW_SECONDS, playback::playback_lagging,
     };
-    use std::sync::mpsc::{self, Receiver, TryRecvError};
+    use shrimply_project_document::project::{ItemAddress, Project, scaled_time_delta};
     use std::{
         cell::{Cell, RefCell},
         rc::Rc,
-        sync::Arc,
+        sync::{
+            Arc,
+            mpsc::{self, Receiver, TryRecvError},
+        },
         time::{Duration, Instant},
     };
 
-    use shrimply_preview_provider_nori::accuracy::LOCAL_SCRUB_WINDOW_SECONDS;
     const OCR_SERVER_CHECK_INTERVAL: Duration = Duration::from_secs(10);
     pub use pipeline::PngCapture;
 
     pub trait PreviewFrameCapture {
-        /// Retain an immutable frame without reading pixels until called.
         fn png_capture(&self) -> PngCapture;
         fn contains_live_input(&self) -> bool;
         fn text_capture(&self) -> Option<PngCapture> {
@@ -183,14 +187,9 @@ mod desktop {
             match std::thread::Builder::new()
                 .name("preview-ocr-status".into())
                 .spawn(move || {
-                    let available =
-                        preferences_store::compute_server_status(&url).is_ok_and(|status| {
-                            status
-                                .capabilities
-                                .iter()
-                                .any(|service| service.starts_with("ocr:"))
-                        });
-                    let _ = send.send(available);
+                    let ok = preferences_store::compute_server_status(&url)
+                        .is_ok_and(|s| s.capabilities.iter().any(|svc| svc.starts_with("ocr:")));
+                    let _ = send.send(ok);
                 }) {
                 Ok(_) => self.pending = Some(reply),
                 Err(error) => tracing::warn!(%error, "Could not check preview OCR availability"),
@@ -221,6 +220,13 @@ mod desktop {
         }
     }
 
+    fn resource_config(pref: &preferences_store::Preferences) -> RenderResourceConfig {
+        RenderResourceConfig {
+            maximum_temporal_decoders: pref.temporal_decoder_pool_size as usize,
+            gpu_host_memory_gib: pref.gpu_host_memory_gib,
+        }
+    }
+
     impl<F: PreviewFrameCapture + 'static> PreviewMedia<F> {
         pub fn new(
             project: Rc<RefCell<Project>>,
@@ -234,19 +240,13 @@ mod desktop {
                 Option<PlaybackRenderObserver>,
             ) -> (VideoCommandSender, EventReceiver<VideoEvent<F>>),
         ) -> Self {
-            let initial_project = project.borrow().clone();
-            let preference = preferences_store::snapshot(&preferences);
-            let resource_config = RenderResourceConfig {
-                maximum_temporal_decoders: preference.temporal_decoder_pool_size as usize,
-                gpu_host_memory_gib: preference.gpu_host_memory_gib,
-            };
+            let pref = preferences_store::snapshot(&preferences);
+            let config = resource_config(&pref);
             let record_performance = playback_performance.is_some();
-            let observer = playback_performance.map(|performance| -> PlaybackRenderObserver {
-                Arc::new(move |event| {
-                    playback_performance::record_render_event(&performance, event)
-                })
+            let observer = playback_performance.map(|perf| -> PlaybackRenderObserver {
+                Arc::new(move |event| playback_performance::record_render_event(&perf, event))
             });
-            let (video_tx, video_rx) = spawn(initial_project, resource_config, observer);
+            let (video_tx, video_rx) = spawn(project.borrow().clone(), config, observer);
             let snapshot = player_state::snapshot(&player_state);
             let media = Self {
                 inner: Rc::new(State {
@@ -258,63 +258,52 @@ mod desktop {
                     toolbar: RefCell::default(),
                     expected_revision: Cell::new(snapshot.revision),
                     latest_revision: Rc::new(Cell::new(snapshot.revision)),
-                    pipeline: RefCell::new(pipeline::Pipeline::default()),
+                    pipeline: RefCell::default(),
                     stopped: Cell::new(false),
                     record_performance,
                     visible: Cell::new(true),
                     scope_target: RefCell::default(),
                     preview_extent: Cell::default(),
                     preferences: preferences.clone(),
-                    text_selection_enabled: Cell::new(!read_only && preference.preview_ocr_enabled),
-                    text_toolbar: Cell::new(toolbar::TextSelection::default()),
+                    text_selection_enabled: Cell::new(!read_only && pref.preview_ocr_enabled),
+                    text_toolbar: Cell::default(),
                     compute_server: RefCell::new(OcrServer {
                         url: if read_only {
                             String::new()
                         } else {
-                            preference.compute_server_url.clone()
+                            pref.compute_server_url.clone()
                         },
                         ..OcrServer::default()
                     }),
                 }),
             };
-            let configured_resources = Cell::new(resource_config);
-            preferences_store::connect_weak(
-                &preferences,
-                &media.inner,
-                move |media, preference| {
-                    if media.stopped.get() {
-                        return;
-                    }
-                    if !read_only {
-                        shrimply_audio_engine::pneuma::set_server_url(
-                            &preference.compute_server_url,
-                        );
-                        media
-                            .text_selection_enabled
-                            .set(preference.preview_ocr_enabled);
-                        media
-                            .compute_server
-                            .borrow_mut()
-                            .set_url(&preference.compute_server_url);
-                    }
-                    let config = RenderResourceConfig {
-                        maximum_temporal_decoders: preference.temporal_decoder_pool_size as usize,
-                        gpu_host_memory_gib: preference.gpu_host_memory_gib,
-                    };
-                    if configured_resources.replace(config) != config {
-                        send(&media.video_tx, VideoCommand::ConfigureResources(config));
-                    }
-                },
-            );
+            let configured = Cell::new(config);
+            preferences_store::connect_weak(&preferences, &media.inner, move |media, pref| {
+                if media.stopped.get() {
+                    return;
+                }
+                if !read_only {
+                    shrimply_audio_engine::pneuma::set_server_url(&pref.compute_server_url);
+                    media.text_selection_enabled.set(pref.preview_ocr_enabled);
+                    media
+                        .compute_server
+                        .borrow_mut()
+                        .set_url(&pref.compute_server_url);
+                }
+                let next = resource_config(&pref);
+                if configured.replace(next) != next {
+                    send(&media.video_tx, VideoCommand::ConfigureResources(next));
+                }
+            });
             media.connect();
             send(
                 &media.inner.video_tx,
-                VideoCommand::set_project(
-                    Arc::new(project.borrow().clone()),
-                    snapshot.revision,
-                    ProjectInvalidation::Assets,
-                    false,
-                ),
+                VideoCommand::SetProject {
+                    project: Arc::new(project.borrow().clone()),
+                    revision: snapshot.revision,
+                    invalidation: ProjectInvalidation::Assets,
+                    live_preview: false,
+                },
             );
             media.schedule_render(
                 snapshot.position,
@@ -325,83 +314,15 @@ mod desktop {
             media
         }
 
-        pub fn sender(&self) -> VideoCommandSender {
-            self.inner.video_tx.clone()
-        }
-
         pub fn text_selection_toolbar(&self) -> toolbar::TextSelection {
             self.inner.text_toolbar.get()
-        }
-
-        pub fn insert_text_highlights(
-            &self,
-            surface: &Surface,
-        ) -> Result<Vec<ItemAddress>, String> {
-            let player = player_state::snapshot(&self.inner.player_state);
-            let selection = surface
-                .recognized_text(Clock {
-                    position: player.position,
-                    revision: player.revision,
-                    moving: player.playing || player.scrubbing,
-                })
-                .ok_or_else(|| {
-                    shrimply_i18n::text("Select text again on the current frame").into_owned()
-                })?;
-            let settings = preferences_store::snapshot(&self.inner.preferences);
-            let mut project = self.inner.project.borrow().clone();
-            let items = selection.insert_highlights(
-                &mut project,
-                player.position,
-                settings.default_visual_duration,
-                settings.text_selection_color,
-            )?;
-            commit_edit_checked(&project, "create-ocr-highlights")?;
-            *self.inner.project.borrow_mut() = project;
-            Ok(items)
-        }
-
-        pub fn select_text_highlights(
-            &self,
-            selection: &shrimply_timeline_edit::selection_state::SharedSelectionState,
-            items: Vec<ItemAddress>,
-        ) {
-            let focus = items.first().cloned();
-            shrimply_timeline_edit::selection_state::set_selected_item_addresses(
-                selection,
-                &self.inner.project.borrow(),
-                items,
-                focus,
-            );
-            player_state::refresh_project(
-                &self.inner.player_state,
-                player_state::ProjectChange {
-                    video: true,
-                    inspector: true,
-                    ..Default::default()
-                },
-            );
-        }
-
-        pub fn accepts_revision(&self, revision: u64) -> bool {
-            revision >= self.inner.expected_revision.get()
-        }
-
-        pub fn sync_exclusion(&self, exclusion: Option<Option<uuid::Uuid>>) {
-            if let Some(exclusion) = exclusion {
-                send(
-                    &self.inner.video_tx,
-                    VideoCommand::SetPreviewExclusion(exclusion),
-                );
-                self.request_current_frame();
-            }
         }
 
         pub fn sync_scope_selection(
             &self,
             selection: Option<&shrimply_timeline_edit::selection_state::SharedSelectionState>,
         ) {
-            let target = selection
-                .and_then(|selection| crate::scope_clip(&self.inner.project.borrow(), selection));
+            let target = selection.and_then(|s| crate::scope_clip(&self.inner.project.borrow(), s));
             let mut current = self.inner.scope_target.borrow_mut();
             if current.as_deref() == target.as_ref() {
                 return;
@@ -420,9 +341,6 @@ mod desktop {
             self.inner.scope_target.borrow().clone()
         }
 
-        /// Apply a preview interaction response and dispatch any ready live base
-        /// request directly, without holding the caller's surface borrow across
-        /// synchronous player-state notifications.
         pub fn apply_interaction(
             &self,
             response: &PreviewResponse,
@@ -437,7 +355,7 @@ mod desktop {
                 );
             }
             let committed = apply_interaction_edit(&self.inner.player_state, response, |apply| {
-                with_surface(apply);
+                with_surface(apply)
             });
             let live_render = self.flush_live_base(with_surface);
             if exclusion.is_some()
@@ -474,8 +392,6 @@ mod desktop {
             true
         }
 
-        /// Poll completed preview frames, notify the interaction surface, and
-        /// immediately dispatch the next queued live edit if one is waiting.
         pub fn poll_with_surface(
             &self,
             mut with_surface: impl FnMut(&mut dyn FnMut(&mut Surface)),
@@ -486,9 +402,8 @@ mod desktop {
                 running: true,
                 errors: Vec::new(),
             };
-            let mut render_loading = None;
-            let mut loading_position = None;
-            let mut render_error = false;
+            let (mut render_loading, mut loading_position, mut render_error) = (None, None, false);
+            let expected_revision = self.inner.expected_revision.get();
             loop {
                 let event = match self.inner.video_rx.borrow().try_recv() {
                     Ok(event) => event,
@@ -519,7 +434,7 @@ mod desktop {
                             loading_position
                         };
                         render_loading = Some(!settled);
-                        if self.accepts_revision(revision) {
+                        if revision >= expected_revision {
                             update.visual = Some(event);
                         } else {
                             shrimply_profiling::increment(
@@ -538,15 +453,17 @@ mod desktop {
                     {
                         loading_position = None;
                         render_loading = Some(false);
-                        if self.accepts_revision(revision) {
+                        if revision >= expected_revision {
                             update.visual = Some(event);
                         }
                     }
-                    VideoEvent::Manim(update) => shrimply_editor_state::manim_status::apply(
-                        &self.inner.project,
-                        &self.inner.player_state,
-                        update,
-                    ),
+                    VideoEvent::Manim(u) => {
+                        shrimply_editor_state::manim_status::apply(
+                            &self.inner.project,
+                            &self.inner.player_state,
+                            u,
+                        );
+                    }
                     VideoEvent::RenderError {
                         render_generation, ..
                     } if !self
@@ -562,6 +479,7 @@ mod desktop {
                     _ => {}
                 }
             }
+            let mut render_elapsed = None;
             if let Some(event) = &update.visual {
                 let mut accepted = false;
                 with_surface(&mut |surface| {
@@ -580,16 +498,16 @@ mod desktop {
                             excluded_item_id,
                             ..
                         } => {
-                            let accepted = surface.presented(
+                            let ok = surface.presented(
                                 *revision,
                                 *position,
                                 *excluded_item_id,
                                 audio_analysis,
                             );
-                            if accepted {
+                            if ok {
                                 self.inner.displayed_position.set(Some(*position));
                             }
-                            accepted
+                            ok
                         }
                         _ => false,
                     };
@@ -604,8 +522,10 @@ mod desktop {
                             excluded_item_id,
                             accuracy,
                             settled,
+                            render_elapsed: elapsed,
                             ..
                         } => {
+                            render_elapsed = Some(*elapsed);
                             let capture = (excluded_item_id.is_none()
                                 && accuracy.content_accurate()
                                 && *settled)
@@ -614,8 +534,12 @@ mod desktop {
                             pipeline.on_frame(*position, *revision, *accuracy, *settled, capture);
                         }
                         VideoEvent::Clear {
-                            position, revision, ..
+                            position,
+                            revision,
+                            render_elapsed: elapsed,
+                            ..
                         } => {
+                            render_elapsed = Some(*elapsed);
                             pipeline.on_clear(*position, *revision);
                         }
                         _ => {}
@@ -625,8 +549,8 @@ mod desktop {
                 }
             }
             let now = Instant::now();
-            if let Some(position) = loading_position {
-                self.inner.pipeline.borrow_mut().on_loading(position, now);
+            if let Some(pos) = loading_position {
+                self.inner.pipeline.borrow_mut().on_loading(pos, now);
             }
             if render_error {
                 self.inner.pipeline.borrow_mut().on_error();
@@ -669,24 +593,27 @@ mod desktop {
                     VideoCommand::Render { position, accuracy },
                 );
             }
-            let mut ocr_update = step.ocr;
-            if ocr_update.is_some() {
-                with_surface(&mut |surface| match ocr_update.take() {
-                    Some(pipeline::OcrUpdate::Reset) => surface.reset_text(),
-                    Some(pipeline::OcrUpdate::Started) => surface.begin_text_recognition(),
-                    Some(pipeline::OcrUpdate::Finished {
+            if let Some(mut ocr_update) = step.ocr {
+                with_surface(&mut |surface| match std::mem::replace(
+                    &mut ocr_update,
+                    pipeline::OcrUpdate::Reset,
+                ) {
+                    pipeline::OcrUpdate::Reset => surface.reset_text(),
+                    pipeline::OcrUpdate::Started => surface.begin_text_recognition(),
+                    pipeline::OcrUpdate::Finished {
                         position,
                         revision,
                         result,
-                    }) => surface.finish_text_recognition(
-                        ocr::Frame {
-                            position,
-                            revision,
-                            latest_revision: self.inner.latest_revision.clone(),
-                        },
-                        result,
-                    ),
-                    None => {}
+                    } => {
+                        surface.finish_text_recognition(
+                            ocr::Frame {
+                                position,
+                                revision,
+                                latest_revision: self.inner.latest_revision.clone(),
+                            },
+                            result,
+                        );
+                    }
                 });
             }
             let text_changed = self.inner.text_toolbar.replace(text) != text;
@@ -700,13 +627,6 @@ mod desktop {
                         player.playback_speed,
                     ),
                 );
-            let render_elapsed = match update.visual.as_ref() {
-                Some(
-                    VideoEvent::Frame { render_elapsed, .. }
-                    | VideoEvent::Clear { render_elapsed, .. },
-                ) => Some(*render_elapsed),
-                _ => None,
-            };
             update.toolbar_changed =
                 self.inner
                     .toolbar
@@ -721,17 +641,8 @@ mod desktop {
             self.inner.toolbar.borrow().presentation(speed)
         }
 
-        pub fn render_loading(&self) -> bool {
-            self.inner.toolbar.borrow().render_loading
-        }
-
-        pub fn stop(&self) {
-            self.inner.stop();
-        }
-
-        /// Drain a retiring compositor without blocking the UI between frames.
         pub fn poll_stopped(&self) -> bool {
-            self.stop();
+            self.inner.stop();
             let events = self.inner.video_rx.borrow();
             loop {
                 match events.try_recv() {
@@ -742,17 +653,13 @@ mod desktop {
             }
         }
 
-        /// Stop the compositor before the host tears down its graphics runtime.
-        /// Drain the bounded mailbox so a producer blocked on a final frame can
-        /// reach Stop. run_gpu_worker drops its backend before closing the channel.
         pub fn stop_and_wait(&self) {
-            self.stop();
+            self.inner.stop();
             let events = self.inner.video_rx.borrow();
             while events.recv().is_ok() {}
         }
 
         pub fn set_preview_extent(&self, extent: Option<[u32; 2]>) {
-            // Preserve explicit pixel sampling when the user requests it.
             let extent = extent.filter(|_| {
                 preferences_store::preview_downsample_method(&self.inner.preferences)
                     != preferences_store::PreviewDownsampleMethod::Nearest
@@ -766,7 +673,6 @@ mod desktop {
             }
         }
 
-        /// Hidden native surfaces can retain the player clock without rendering frames.
         pub fn set_visible(&self, visible: bool) {
             if self.inner.visible.replace(visible) == visible {
                 return;
@@ -780,12 +686,12 @@ mod desktop {
 
         fn request_current_frame(&self) {
             if self.inner.visible.get() && !self.inner.stopped.get() {
-                let snapshot = player_state::snapshot(&self.inner.player_state);
+                let s = player_state::snapshot(&self.inner.player_state);
                 self.schedule_render(
-                    snapshot.position,
+                    s.position,
                     self.inner.latest_revision.get(),
                     CompositeAccuracy::FULLY_ACCURATE,
-                    snapshot.playing,
+                    s.playing,
                 );
             }
         }
@@ -811,67 +717,46 @@ mod desktop {
             }
         }
 
-        pub fn next_update(&self) -> Option<Duration> {
-            if !self.inner.visible.get() {
-                return None;
-            }
-            self.inner.pipeline.borrow().next_update(Instant::now())
-        }
-
         fn connect(&self) {
             let player_state = &self.inner.player_state;
             let alive = Rc::downgrade(&self.inner);
             let weak = alive.clone();
-            let last_snapshot = player_state::snapshot(player_state);
-            let last_position = Rc::new(Cell::new(last_snapshot.position));
-            let last_playing = Rc::new(Cell::new(last_snapshot.playing));
+            let init = player_state::snapshot(player_state);
+            let last_position = Rc::new(Cell::new(init.position));
+            let last_playing = Rc::new(Cell::new(init.playing));
             player_state::connect_while_alive_named(
                 player_state,
                 "preview media sync",
-                move || alive.upgrade().is_some_and(|state| !state.stopped.get()),
+                move || alive.upgrade().is_some_and(|s| !s.stopped.get()),
                 move |event| {
-                    let Some(inner) = weak.upgrade() else {
+                    let Some(inner) = weak.upgrade().filter(|s| !s.stopped.get()) else {
                         return;
                     };
-                    if inner.stopped.get() {
-                        return;
-                    }
                     let media = Self { inner };
                     let snapshot = player_state::snapshot(&media.inner.player_state);
-                    let position_changed = last_position.get() != snapshot.position;
-                    let playing_changed = last_playing.get() != snapshot.playing;
-                    let step = matches!(
-                        event,
-                        player_state::PlayerEvent::State(player_state::StateChange {
-                            position: Some(player_state::PositionChange::Step),
-                            ..
-                        })
-                    );
-                    let project_change = match event {
-                        player_state::PlayerEvent::Project(change) => Some(change),
-                        player_state::PlayerEvent::State(_)
-                        | player_state::PlayerEvent::Presence => None,
+                    let pos_changed = last_position.get() != snapshot.position;
+                    let play_changed = last_playing.get() != snapshot.playing;
+                    let (step, natural_playback, project_change) = match event {
+                        player_state::PlayerEvent::State(s) => (
+                            matches!(s.position, Some(player_state::PositionChange::Step)),
+                            matches!(s.position, Some(player_state::PositionChange::Playback)),
+                            None,
+                        ),
+                        player_state::PlayerEvent::Project(change) => (false, false, Some(change)),
+                        player_state::PlayerEvent::Presence => (false, false, None),
                     };
-                    let natural_playback = matches!(
-                        event,
-                        player_state::PlayerEvent::State(player_state::StateChange {
-                            position: Some(player_state::PositionChange::Playback),
-                            ..
-                        })
-                    );
                     if let Some(change) = project_change
                         && (change.audio || change.video)
                     {
                         let invalidation = ProjectInvalidation::from_change(&change);
-                        let next_project = Arc::new(media.inner.project.borrow().clone());
                         send(
                             &media.inner.video_tx,
-                            VideoCommand::set_project(
-                                next_project,
-                                snapshot.revision,
+                            VideoCommand::SetProject {
+                                project: Arc::new(media.inner.project.borrow().clone()),
+                                revision: snapshot.revision,
                                 invalidation,
-                                change.live_preview,
-                            ),
+                                live_preview: change.live_preview,
+                            },
                         );
                         media.inner.latest_revision.set(snapshot.revision);
                         if !change.live_preview || invalidation.invalidates_audio() {
@@ -879,15 +764,15 @@ mod desktop {
                         }
                     }
                     if media.inner.visible.get()
-                        && (position_changed
-                            || playing_changed
-                            || project_change.is_some_and(|change| change.video || change.audio))
+                        && (pos_changed
+                            || play_changed
+                            || project_change.is_some_and(|c| c.video || c.audio))
                     {
-                        let previous_position = last_position.get();
+                        let prev_pos = last_position.get();
                         if media.inner.record_performance
                             && snapshot.playing
                             && natural_playback
-                            && position_changed
+                            && pos_changed
                         {
                             shrimply_profiling::increment(
                                 "Preview requests / Playback clock steps",
@@ -898,36 +783,29 @@ mod desktop {
                                 let advanced = snapshot
                                     .position
                                     .as_frame(snapshot.frame_rate)
-                                    .saturating_sub(
-                                        previous_position.as_frame(snapshot.frame_rate),
-                                    );
+                                    .saturating_sub(prev_pos.as_frame(snapshot.frame_rate));
                                 shrimply_profiling::add_to_counter(
                                     "Preview requests / Project frames skipped by clock",
                                     advanced.saturating_sub(1),
                                 );
                             }
                         }
-                        let local_scrub = position_changed
+                        let local_scrub = pos_changed
                             && !snapshot.playing
-                            && !project_change.is_some_and(|change| change.video)
-                            && snapshot
-                                .position
-                                .max(previous_position)
-                                .saturating_sub(snapshot.position.min(previous_position))
+                            && !project_change.is_some_and(|c| c.video)
+                            && snapshot.position.abs_diff(prev_pos)
                                 <= Time::from_seconds(LOCAL_SCRUB_WINDOW_SECONDS);
                         let accuracy = if snapshot.playing {
-                            if position_changed && !natural_playback && !playing_changed {
+                            if pos_changed && !natural_playback && !play_changed {
                                 CompositeAccuracy::TIME_ACCURATE
                             } else {
                                 CompositeAccuracy::CONTINUOUS_TIME_ACCURATE
                             }
-                        } else if project_change
-                            .is_some_and(|change| change.video && change.live_preview)
-                        {
+                        } else if project_change.is_some_and(|c| c.video && c.live_preview) {
                             CompositeAccuracy::TIME_ACCURATE
-                        } else if project_change.is_some_and(|change| change.video) {
+                        } else if project_change.is_some_and(|c| c.video) {
                             CompositeAccuracy::BEST_EFFORT
-                        } else if position_changed && !step {
+                        } else if pos_changed && !step {
                             if local_scrub {
                                 CompositeAccuracy::LOCAL_TIME_ACCURATE
                             } else {
@@ -945,7 +823,7 @@ mod desktop {
                             snapshot.playing,
                         );
                     }
-                    if position_changed || playing_changed {
+                    if pos_changed || play_changed {
                         last_position.set(snapshot.position);
                         last_playing.set(snapshot.playing);
                     }

@@ -1,13 +1,13 @@
-pub mod catalog;
-pub mod live;
 #[cfg(not(target_arch = "wasm32"))]
 mod cache;
+pub mod catalog;
 #[cfg(not(target_arch = "wasm32"))]
 mod client;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod discovery;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod file_sync;
+pub mod live;
 #[cfg(not(target_arch = "wasm32"))]
 mod workspace;
 

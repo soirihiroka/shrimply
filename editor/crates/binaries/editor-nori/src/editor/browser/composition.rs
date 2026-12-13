@@ -987,7 +987,9 @@ impl Composition<'_> {
                             decoded.frames.insert(self.key.clone(), sample.clone());
                         }
                     }
-                    Samples::Replay(decoded) => frame = decoded.frames.get(self.key.as_str()).cloned(),
+                    Samples::Replay(decoded) => {
+                        frame = decoded.frames.get(self.key.as_str()).cloned()
+                    }
                 }
             } else if let Some(bitmap) = &source.image {
                 let texture = ika::gpu::copy_external_rgba(

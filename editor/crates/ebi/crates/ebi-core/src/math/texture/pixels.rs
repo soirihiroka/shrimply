@@ -1,10 +1,9 @@
 use half::f16;
-use serde::de::{DeserializeSeed, SeqAccess, Visitor};
+use serde::de::{DeserializeSeed, Error, SeqAccess, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::sync::{Arc, atomic::AtomicU64};
 
 pub const MAX_TEXTURE_DIMENSION: u32 = 4096;
-const CHANNELS: usize = 4;
 
 /// Immutable shared raster with display pixels and optional linear RGBA16F samples.
 #[derive(Clone, Debug)]
@@ -31,10 +30,10 @@ impl Texture {
             width,
             height,
             has_partial_alpha: pixels
-                .as_chunks::<CHANNELS>()
+                .as_chunks::<4>()
                 .0
                 .iter()
-                .any(|pixel| pixel[3] != 0 && pixel[3] != 255),
+                .any(|p| p[3] != 0 && p[3] != 255),
             revision: crate::next_revision(&NEXT_REVISION),
             pixels,
             linear: None,
@@ -46,30 +45,27 @@ impl Texture {
         if rgba.len() != samples {
             return Err("linear texture samples do not match its dimensions".into());
         }
-        let mut pixels = Vec::with_capacity(samples);
-        let mut linear = Vec::with_capacity(samples * 2);
+        let (mut pixels, mut linear) =
+            (Vec::with_capacity(samples), Vec::with_capacity(samples * 2));
         let limit = f16::MAX.to_f32();
-        for &pixel in rgba.as_chunks::<4>().0 {
-            let [r, g, b, a] = pixel.map(|channel| {
-                if channel.is_nan() {
+        for &px in rgba.as_chunks::<4>().0 {
+            let [r, g, b, a] = px.map(|c| {
+                if c.is_nan() {
                     0.
                 } else {
-                    channel.clamp(-limit, limit)
+                    c.clamp(-limit, limit)
                 }
             });
-            let pixel = [r, g, b, a.clamp(0., 1.)];
-            let srgb = panko::Color::from(pixel)
-                .linear_to_srgb::<true>()
-                .to_array();
+            let px = [r, g, b, a.clamp(0., 1.)];
+            let srgb = panko::Color::from(px).linear_to_srgb::<true>().to_array();
             pixels.extend(panko::Color::<u8>::from_srgba(srgb).to_array());
-            for channel in pixel {
-                linear.extend(f16::from_f32(channel).to_le_bytes());
-            }
+            linear.extend(px.into_iter().flat_map(|c| f16::from_f32(c).to_le_bytes()));
         }
         let mut texture = Self::new(width, height, pixels.into())?;
         texture.linear = Some(linear.into());
         Ok(texture)
     }
+
     pub fn width(&self) -> u32 {
         self.width
     }
@@ -113,61 +109,54 @@ impl Serialize for Texture {
         }
     }
 }
+
 impl<'de> Deserialize<'de> for Texture {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct EncodedTexture;
-        impl<'de> Visitor<'de> for EncodedTexture {
+        struct ExactBytes(usize);
+        impl<'de> DeserializeSeed<'de> for ExactBytes {
+            type Value = Arc<[u8]>;
+            fn deserialize<D: Deserializer<'de>>(self, d: D) -> Result<Self::Value, D::Error> {
+                let bytes = crate::bounded_arc_seq(d, self.0, "texture pixels")?;
+                (bytes.len() == self.0).then_some(bytes).ok_or_else(|| {
+                    Error::custom("texture byte count does not match its dimensions")
+                })
+            }
+        }
+        struct TextureVisitor;
+        impl<'de> Visitor<'de> for TextureVisitor {
             type Value = Texture;
-            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("[width, height, RGBA8 pixels, optional linear RGBA16F pixels]")
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("[width, height, RGBA8 pixels, optional linear RGBA16F pixels]")
             }
             fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Texture, A::Error> {
                 let width = seq
                     .next_element()?
-                    .ok_or_else(|| serde::de::Error::custom("texture width is missing"))?;
+                    .ok_or_else(|| Error::custom("texture width is missing"))?;
                 let height = seq
                     .next_element()?
-                    .ok_or_else(|| serde::de::Error::custom("texture height is missing"))?;
-                let expected = texture_bytes(width, height).map_err(serde::de::Error::custom)?;
+                    .ok_or_else(|| Error::custom("texture height is missing"))?;
+                let expected = texture_bytes(width, height).map_err(Error::custom)?;
                 let pixels = seq
-                    .next_element_seed(Pixels(expected))?
-                    .ok_or_else(|| serde::de::Error::custom("texture pixels are missing"))?;
-                let linear = seq.next_element_seed(Pixels(expected * 2))?;
+                    .next_element_seed(ExactBytes(expected))?
+                    .ok_or_else(|| Error::custom("texture pixels are missing"))?;
+                let linear = seq.next_element_seed(ExactBytes(expected * 2))?;
                 if seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
-                    return Err(serde::de::Error::custom("texture has extra fields"));
+                    return Err(Error::custom("texture has extra fields"));
                 }
-                if linear.as_deref().is_some_and(|bytes| {
-                    bytes
-                        .as_chunks::<2>()
+                if linear.as_deref().is_some_and(|b| {
+                    b.as_chunks::<2>()
                         .0
                         .iter()
-                        .any(|&sample| !f16::from_le_bytes(sample).is_finite())
+                        .any(|&s| !f16::from_le_bytes(s).is_finite())
                 }) {
-                    return Err(serde::de::Error::custom(
-                        "linear texture samples must be finite",
-                    ));
+                    return Err(Error::custom("linear texture samples must be finite"));
                 }
-                let mut texture =
-                    Texture::new(width, height, pixels).map_err(serde::de::Error::custom)?;
+                let mut texture = Texture::new(width, height, pixels).map_err(Error::custom)?;
                 texture.linear = linear;
                 Ok(texture)
             }
         }
-        deserializer.deserialize_seq(EncodedTexture)
-    }
-}
-
-struct Pixels(usize);
-impl<'de> DeserializeSeed<'de> for Pixels {
-    type Value = Arc<[u8]>;
-    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
-        let pixels = crate::bounded_arc_seq(deserializer, self.0, "texture pixels")?;
-        if pixels.len() != self.0 {
-            return Err(serde::de::Error::custom(
-                "texture byte count does not match its dimensions",
-            ));
-        }
-        Ok(pixels)
+        deserializer.deserialize_seq(TextureVisitor)
     }
 }
 
@@ -179,5 +168,5 @@ pub fn texture_bytes(width: u32, height: u32) -> Result<usize, String> {
             "texture dimensions {width}×{height} must each be 1..={MAX_TEXTURE_DIMENSION}"
         ));
     }
-    Ok(width as usize * height as usize * CHANNELS)
+    Ok(width as usize * height as usize * 4)
 }

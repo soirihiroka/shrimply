@@ -1,28 +1,30 @@
 //! One pending configuration and sticky native events, independent of worker progress.
-use super::{Command, Configuration};
+use super::Configuration;
 use std::{
     sync::{Condvar, Mutex},
     time::Duration,
 };
 
+pub(super) const SOURCE: u8 = 1 << 0;
+pub(super) const REFRESH: u8 = 1 << 1;
+pub(super) const FONTS: u8 = 1 << 2;
+pub(super) const STOP: u8 = 1 << 3;
+
 #[derive(Default)]
 pub(super) struct Batch {
-    pub source: bool,
-    pub refresh: bool,
-    pub fonts: bool,
+    pub flags: u8,
     pub error: Option<String>,
-    pub stop: bool,
     pub configuration: Option<(u64, Configuration)>,
 }
 impl Batch {
+    pub fn has(&self, flag: u8) -> bool {
+        self.flags & flag != 0
+    }
     fn is_empty(&self) -> bool {
-        !self.source && !self.refresh && !self.fonts && self.error.is_none() && !self.stop
+        self.flags == 0 && self.error.is_none()
     }
     pub fn merge(&mut self, next: Self) {
-        self.source |= next.source;
-        self.refresh |= next.refresh;
-        self.fonts |= next.fonts;
-        self.stop |= next.stop;
+        self.flags |= next.flags;
         if next.error.is_some() {
             self.error = next.error;
         }
@@ -47,37 +49,41 @@ impl Pending {
                 configuration,
                 serial: 0,
                 changes: Batch {
-                    source: true,
+                    flags: SOURCE,
                     ..Default::default()
                 },
             }),
             wake: Condvar::new(),
         }
     }
-    pub fn event(&self, command: Command) {
-        let mut state = self.state.lock().expect("Ebi pending state poisoned");
-        match command {
-            Command::Changed => state.changes.source = true,
-            Command::Refresh => state.changes.refresh = true,
-            Command::FontsChanged => state.changes.fonts = true,
-            Command::WatchError(error) => state.changes.error = Some(error),
-            Command::Stop => state.changes.stop = true,
-        }
-        drop(state);
+    fn update(&self, f: impl FnOnce(&mut Batch)) {
+        f(&mut self
+            .state
+            .lock()
+            .expect("Ebi pending state poisoned")
+            .changes);
         self.wake.notify_one();
+    }
+    pub fn mark(&self, flags: u8) {
+        self.update(|b| b.flags |= flags);
+    }
+    pub fn fail(&self, error: String) {
+        self.update(|b| b.error = Some(error));
     }
     pub fn take(&self, serial: u64, timeout: Option<Duration>) -> Option<Batch> {
         let state = self.state.lock().expect("Ebi pending state poisoned");
-        let idle = |state: &mut State| state.changes.is_empty() && state.serial <= serial;
-        let mut state = if let Some(timeout) = timeout {
-            self.wake
-                .wait_timeout_while(state, timeout, idle)
-                .expect("Ebi pending state poisoned")
-                .0
-        } else {
-            self.wake
+        let idle = |s: &mut State| s.changes.is_empty() && s.serial <= serial;
+        let mut state = match timeout {
+            Some(t) => {
+                self.wake
+                    .wait_timeout_while(state, t, idle)
+                    .expect("Ebi pending state poisoned")
+                    .0
+            }
+            None => self
+                .wake
                 .wait_while(state, idle)
-                .expect("Ebi pending state poisoned")
+                .expect("Ebi pending state poisoned"),
         };
         if state.changes.is_empty() && state.serial <= serial {
             return None;
@@ -104,13 +110,13 @@ mod tests {
             state.serial = serial;
             state.configuration.available_duration = Some(serial.into());
             drop(state);
-            pending.event(Command::Changed);
+            pending.mark(SOURCE);
         }
-        pending.event(Command::FontsChanged);
-        pending.event(Command::Refresh);
-        pending.event(Command::WatchError("watch failed".into()));
+        pending.mark(FONTS);
+        pending.mark(REFRESH);
+        pending.fail("watch failed".into());
         let batch = pending.take(0, Some(Duration::ZERO)).unwrap();
-        assert!(batch.source && batch.fonts && batch.refresh);
+        assert!(batch.has(SOURCE) && batch.has(FONTS) && batch.has(REFRESH));
         assert_eq!(batch.error.as_deref(), Some("watch failed"));
         let (serial, configuration) = batch.configuration.unwrap();
         assert_eq!(serial, 10_000);
@@ -118,9 +124,9 @@ mod tests {
         assert!(pending.take(serial, Some(Duration::ZERO)).is_none());
         // A notification during preparation belongs to the next batch, even
         // when there is no subsequent configuration or filesystem event.
-        pending.event(Command::Changed);
+        pending.mark(SOURCE);
         let next = pending.take(serial, Some(Duration::ZERO)).unwrap();
-        assert!(next.source);
+        assert!(next.has(SOURCE));
         assert!(next.configuration.is_none());
     }
 
@@ -159,10 +165,10 @@ mod tests {
             state.serial = serial;
             state.configuration.available_duration = Some(serial.into());
             drop(state);
-            pending.event(Command::Changed);
+            pending.mark(SOURCE);
         }
         let batch = pending.take(0, Some(Duration::ZERO)).unwrap();
-        assert!(batch.source);
+        assert!(batch.has(SOURCE));
         assert_eq!(batch.configuration.unwrap().0, EVENTS);
         println!(
             "{EVENTS} sticky source/configuration updates coalesced into one batch in {}us",

@@ -88,7 +88,7 @@ impl Ripple {
             phase: norm_or("phase", 0.into())?,
             elapsed: fields
                 .get("elapsed")
-                .map_or(Ok(0.into()), |v| Ok(v.number()?.value))?,
+                .map_or(Ok::<_, String>(0.into()), |v| Ok(v.number()?.value))?,
         })
     }
 }

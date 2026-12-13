@@ -1,7 +1,7 @@
 //! Authoring and timeline integration for the vector formula Box.
 use crate::{
     native::{self, Context},
-    prelude::{self, Builtin, MarkupContent, Parameter, opt, req},
+    prelude::{self, Builtin, MarkupContent, Parameter, opt, params},
 };
 use ebi_core::{
     args::Args,
@@ -14,24 +14,15 @@ use std::sync::Arc;
 const BOLD_FONT_WEIGHT: u16 = 700;
 
 pub(crate) fn register(output: &mut Vec<Builtin>, common: Vec<Parameter>) {
-    let mut parameters = vec![
-        req("text", Type::String),
-        opt("font_size", Type::length()),
-        opt("color", Type::Color),
-        opt("display", Type::Bool),
-        opt(
-            "font",
-            Type::string_choices(MathFont::OPTIONS.map(|(n, _)| n)),
-        ),
-        opt("font_weight", Type::number()),
-    ];
-    parameters.extend(common);
-    parameters.push(prelude::corner_radius_parameter());
     output.push(
         Builtin::pure(
             "Tex",
             "Typeset LaTeX math in a Box. Pass math as a literal markup body or a raw string.",
-            parameters,
+            params![
+                "text": Type::String, ?"font_size": Type::length(), ?"color": Type::Color,
+                ?"display": Type::Bool, ?"font": Type::string_choices(MathFont::OPTIONS.map(|(n, _)| n)),
+                ?"font_weight": Type::number(), ..common, ..[prelude::corner_radius_parameter()],
+            ],
             Type::Element,
             construct,
         )
@@ -212,10 +203,7 @@ pub(crate) fn execute_effect(
     };
     let formula = current.layout.latex.as_ref().expect("Tex formula source");
     let part = a.opt_str("part")?;
-    let occurrence = a
-        .opt("occurrence")
-        .map(|v| v.number()?.usize())
-        .transpose()?;
+    let occurrence = a.opt_usize("occurrence")?;
     if occurrence.is_some() && part.is_none() {
         return Err("Tex occurrence requires part=".into());
     }
@@ -248,12 +236,7 @@ pub(crate) fn execute_effect(
     let to = Value::Element(Arc::new(target));
     let mut retained = *context.retained_bytes;
     let mut items = context.limits.data.max_values;
-    value_budget::charge(
-        &to,
-        &mut retained,
-        &mut items,
-        context.limits.data.max_depth,
-    )?;
+    context.charge_value(&to, &mut retained, &mut items)?;
     context.schedule_property(
         view.clone(),
         Property::Latex,

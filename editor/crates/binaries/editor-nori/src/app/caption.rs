@@ -88,14 +88,17 @@ impl Page {
                     None,
                 )),
                 Binding::Retry(_) => submit = Some(activate(&title).push_to(choices)),
-                Binding::Generate(..) => submit = Some(activate(&text(GENERATE)).primary().push_to(choices)),
+                Binding::Generate(..) => {
+                    submit = Some(activate(&text(GENERATE)).primary().push_to(choices))
+                }
                 Binding::Model(_) if !ready => continue,
                 Binding::Model(_) | Binding::Input { .. } if control.kind.is_selector() => {
                     let options =
                         property::options(control, |value| Command::Caption(Edit::Value(i, value)));
-                    let choice = Choice::new(property::value(control, 0), Command::Options(options))
-                        .selector(key)
-                        .push_to(choices);
+                    let choice =
+                        Choice::new(property::value(control, 0), Command::Options(options))
+                            .selector(key)
+                            .push_to(choices);
                     rows.push(Row::combo(title, choice));
                 }
                 Binding::Input {

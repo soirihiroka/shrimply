@@ -411,11 +411,9 @@ impl App {
                         if request.action == Request::SetValue && matches!(action, Action::Code(_))
                         {
                             self.edit_code(|draft| {
-                                draft.editor.command(
-                                    ebi_editor::Command::SelectAll,
-                                    false,
-                                    false,
-                                );
+                                draft
+                                    .editor
+                                    .command(ebi_editor::Command::SelectAll, false, false);
                             });
                         } else if request.action == Request::SetValue
                             && let Some(field) = self.input_field()

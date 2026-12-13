@@ -4,7 +4,7 @@ pub(crate) mod presentation;
 use crate::{
     Limits,
     native::{self, Context},
-    prelude::{Builtin, Execution, Parameter, opt, req},
+    prelude::{Builtin, Execution, builtins, opt, params},
 };
 use ebi_core::{
     args::Args,
@@ -61,85 +61,48 @@ pub(crate) fn sized_effect(
 pub(crate) fn children_type() -> Type {
     Type::list(Type::union_of([Type::Animation, Type::Element]))
 }
-fn builtin(name: &'static str, documentation: &'static str, parameters: Vec<Parameter>) -> Builtin {
-    Builtin::pure(name, documentation, parameters, Type::Animation, construct)
-}
 pub(crate) fn register(out: &mut Vec<Builtin>) {
     let duration = Type::duration();
-    out.extend([
-        builtin(
-            "Animation",
-            "Group actions into a timed plan. Set the flow, spacing, or duration to control how the child actions are scheduled.",
-            vec![
-                opt("children", children_type()),
-                opt("target", Type::union_of([Type::Element, Type::list(Type::Element)])),
-                opt("duration", duration_type()),
-                opt("flow", Type::string_choices(["parallel", "sequence"])),
-                opt(
-                    "justify",
-                    Type::union_of([
-                        Justify::ty(),
-                        Type::string_choices(["start", "end", "center", "between", "around", "evenly"]),
-                    ]),
-                ),
-                opt("gap", duration.clone()),
-                opt("padding", duration.clone()),
-                opt("padding_start", duration.clone()),
-                opt("padding_end", duration.clone()),
-                opt("margin", duration.clone()),
-                opt("margin_start", duration.clone()),
-                opt("margin_end", duration.clone()),
-                opt("offset", duration.clone()),
-                opt("position_mode", PositionMode::ty()),
-                opt("overflow", Overflow::ty()),
-            ],
-        ),
-        builtin(
-            "wait",
-            "Insert a pause of the requested duration into the animation timeline.",
-            vec![req("duration", Type::union_of([duration.clone(), Type::Forever]))],
-        ),
-        builtin(
-            "page",
-            "Create a page boundary in the animation timeline.",
-            vec![],
-        ),
-        Builtin::new(
-            "animate",
-            "Schedule an element or property transition to a target value with duration, easing, or a curve.",
-            vec![
-                req("target", Type::Unknown),
-                opt("to", Type::Unknown),
-                opt("duration", duration),
-                opt("ease", easing_type()),
-                opt("curve", curve::native::curve_type()),
-            ],
-            Type::Animation,
-            Execution::CellAnimation,
-        ),
-    ]);
+    let timing_params = [
+        "gap",
+        "padding",
+        "padding_start",
+        "padding_end",
+        "margin",
+        "margin_start",
+        "margin_end",
+        "offset",
+    ]
+    .map(|name| opt(name, duration.clone()));
+    builtins! { out;
+        pure "Animation"(
+            ?"children": children_type(),
+            ?"target": Type::union_of([Type::Element, Type::list(Type::Element)]),
+            ?"duration": duration_type(),
+            ?"flow": Type::string_choices(["parallel", "sequence"]),
+            ?"justify": Type::union_of([Justify::ty(), Type::string_choices(["start", "end", "center", "between", "around", "evenly"])]),
+            ..timing_params,
+            ?"position_mode": PositionMode::ty(),
+            ?"overflow": Overflow::ty(),
+        ) -> Type::Animation, construct, "Group actions into a timed plan. Set the flow, spacing, or duration to control how the child actions are scheduled.";
+        pure "wait"("duration": Type::union_of([duration.clone(), Type::Forever])) -> Type::Animation, construct, "Insert a pause of the requested duration into the animation timeline.";
+        pure "page"() -> Type::Animation, construct, "Create a page boundary in the animation timeline.";
+        exec "animate"("target": Type::Unknown, ?"to": Type::Unknown, ?"duration": duration, ?"ease": easing_type(), ?"curve": curve::native::curve_type())
+            -> Type::Animation, Execution::CellAnimation, "Schedule an element or property transition to a target value with duration, easing, or a curve.";
+    }
     out.extend(crate::animations::wrappers());
 }
-pub(crate) fn methods_for(receiver: &Type) -> impl Iterator<Item = &'static Builtin> {
-    (*receiver == Type::Animation)
-        .then(repeat_builtin)
-        .into_iter()
-}
-fn repeat_builtin() -> &'static Builtin {
+pub(crate) fn methods() -> &'static [Builtin] {
     static REPEAT: std::sync::OnceLock<Builtin> = std::sync::OnceLock::new();
-    REPEAT.get_or_init(|| {
-        builtin(
+    std::slice::from_ref(REPEAT.get_or_init(|| {
+        Builtin::pure(
             "Animation.repeat",
             "Repeat an animation for a count of cycles or use `forever` to keep cycling.",
-            vec![
-                req("animation", Type::Animation),
-                req("count", Type::union_of([Type::number(), Type::Forever])),
-            ],
+            params!["animation": Type::Animation, "count": Type::union_of([Type::number(), Type::Forever])],
+            Type::Animation,
+            construct,
         )
-    })
-}
-pub(crate) fn methods() -> impl Iterator<Item = &'static Builtin> {
-    std::iter::once(repeat_builtin())
+    }))
 }
 pub(crate) fn element_plan(element: Arc<ebi_core::Element>) -> Arc<plan::Animation> {
     Arc::new(plan::Animation::new(Node::Element(element)))
@@ -379,15 +342,8 @@ fn lower_layout(
             .expect("validated finite action starts")
     });
     for action in pending.actions {
-        lower_action(&action, &mut animation, limits, &mut budget, &mut work).map_err(
-            |message| match &action.placement.animation.origin {
-                Some(origin) => plan::LayoutError::InvalidAt {
-                    location: origin.location.clone(),
-                    message,
-                },
-                None => plan::LayoutError::Invalid(message),
-            },
-        )?;
+        lower_action(&action, &mut animation, limits, &mut budget, &mut work)
+            .map_err(|message| error_at(action.placement, message))?;
     }
 
     animation.indefinite = layout.duration.is_none();
@@ -418,12 +374,39 @@ fn mount(
         animation.add(element.clone(), start)
     }
 }
+fn error_at(placement: &plan::Placement, message: impl Into<String>) -> plan::LayoutError {
+    match &placement.animation.origin {
+        Some(origin) => plan::LayoutError::InvalidAt {
+            location: origin.location.clone(),
+            message: message.into(),
+        },
+        None => plan::LayoutError::Invalid(message.into()),
+    }
+}
+
 #[derive(Clone)]
 struct Mount {
     element: Arc<Element>,
     birth: Fraction,
     cycle: Option<math::cycle::Cycle>,
     order: usize,
+}
+impl Mount {
+    fn new(
+        element: &Arc<Element>,
+        placement: &plan::Placement,
+        cycle: Option<math::cycle::Cycle>,
+        order: usize,
+    ) -> Self {
+        Self {
+            element: element.clone(),
+            birth: placement
+                .clip
+                .map_or(placement.start, |(start, _)| placement.start.max(start)),
+            cycle,
+            order,
+        }
+    }
 }
 struct Action<'a> {
     placement: &'a plan::Placement,
@@ -441,7 +424,11 @@ struct Pending<'a> {
     referenced: std::collections::BTreeSet<String>,
     remaining: usize,
 }
-impl Pending<'_> {
+impl<'a> Pending<'a> {
+    fn charge(&mut self, count: usize, message: &str) -> Result<(), String> {
+        self.remaining = self.remaining.checked_sub(count).ok_or(message)?;
+        Ok(())
+    }
     fn reference(
         &mut self,
         element: &Arc<Element>,
@@ -450,22 +437,15 @@ impl Pending<'_> {
         order: usize,
         active: bool,
     ) -> Result<(), String> {
-        self.remaining = self
-            .remaining
-            .checked_sub(1)
-            .ok_or("Animation visual references exceed the lowering work budget")?;
+        self.charge(
+            1,
+            "Animation visual references exceed the lowering work budget",
+        )?;
         self.referenced.insert(element.id.clone());
         if !active {
             return Ok(());
         }
-        let value = Mount {
-            element: element.clone(),
-            birth: placement
-                .clip
-                .map_or(placement.start, |(start, _)| placement.start.max(start)),
-            cycle,
-            order,
-        };
+        let value = Mount::new(element, placement, cycle, order);
         if let Some(old) = self.mounts.get_mut(&element.id) {
             if !Arc::ptr_eq(&old.element, element) && old.element != *element {
                 return Err(format!(
@@ -482,6 +462,19 @@ impl Pending<'_> {
             self.mounts.insert(element.id.clone(), value);
         }
         Ok(())
+    }
+    fn push_action(
+        &mut self,
+        placement: &'a plan::Placement,
+        targets: Arc<[Arc<Element>]>,
+        cycle: Option<math::cycle::Cycle>,
+        active: bool,
+    ) -> Result<bool, String> {
+        if active && let Some(action) = compile_action(placement, targets, cycle)? {
+            self.actions.push(action);
+            return Ok(true);
+        }
+        Ok(false)
     }
 }
 fn compile_action<'a>(
@@ -536,32 +529,22 @@ fn collect<'a>(
     let active = !placement
         .clip
         .is_some_and(|(a, b)| b < a || placement.start > b || a == b && placement.start != a);
-    pending.remaining = pending
-        .remaining
-        .checked_sub(1)
-        .ok_or("Animation actions exceed the lowering work budget")?;
+    pending.charge(1, "Animation actions exceed the lowering work budget")?;
     let mut scope = inherited.clone();
     let cycle = placement.clock.as_deref().copied();
     match placement.animation.node.as_ref() {
         Node::Scope { .. } => {
             scope = placement.targets.clone();
             if active {
-                pending.remaining = pending
-                    .remaining
-                    .checked_sub(scope.len())
-                    .ok_or("Animation scope targets exceed the lowering work budget")?;
+                pending.charge(
+                    scope.len(),
+                    "Animation scope targets exceed the lowering work budget",
+                )?;
                 for element in scope.iter() {
                     pending
                         .fallbacks
                         .entry(element.id.clone())
-                        .or_insert(Mount {
-                            element: element.clone(),
-                            birth: placement
-                                .clip
-                                .map_or(placement.start, |(start, _)| placement.start.max(start)),
-                            cycle,
-                            order: index,
-                        });
+                        .or_insert_with(|| Mount::new(element, placement, cycle, index));
                 }
             }
         }
@@ -580,20 +563,12 @@ fn collect<'a>(
                     ));
                 }
             }
-            let action = if active {
-                compile_action(
-                    placement,
-                    if unbound {
-                        scope.clone()
-                    } else {
-                        Arc::from([])
-                    },
-                    cycle,
-                )?
+            let targets = if unbound {
+                scope.clone()
             } else {
-                None
+                Arc::from([])
             };
-            let action_active = action.is_some();
+            let action_active = pending.push_action(placement, targets, cycle, active)?;
             if unbound {
                 for element in scope.iter() {
                     pending.reference(element, placement, cycle, index, action_active)?;
@@ -602,16 +577,10 @@ fn collect<'a>(
             for element in effect.elements() {
                 pending.reference(element, placement, cycle, index, action_active)?;
             }
-            if let Some(action) = action {
-                pending.actions.push(action);
-            }
         }
-        Node::Cell { .. } if active => {
-            if let Some(action) = compile_action(placement, Arc::from([]), cycle)? {
-                pending.actions.push(action);
-            }
+        Node::Cell { .. } => {
+            pending.push_action(placement, Arc::from([]), cycle, active)?;
         }
-
         _ => {}
     }
     let mut child = index + 1;

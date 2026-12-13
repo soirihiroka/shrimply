@@ -2,106 +2,115 @@
 use super::*;
 
 #[derive(serde::Serialize)]
-enum ResourceKind<'a> {
+pub(super) enum ResourceKind<'a> {
     Data(&'a Type),
     Media,
     Font,
 }
 
 impl Runtime<'_, '_> {
+    fn cached_asset(
+        &mut self,
+        key: String,
+        decode: impl FnOnce(&mut Self) -> Result<Value, String>,
+    ) -> Result<Value, String> {
+        if let Some(value) = self.assets.get(&key) {
+            self.statistics.reused_assets += 1;
+            return Ok(value);
+        }
+        let value = decode(self)?;
+        self.assets.insert(key, value.clone());
+        self.statistics.decoded_assets += 1;
+        Ok(value)
+    }
+
+    pub(super) fn resolve_path(
+        &self,
+        path: &str,
+        allow_remote: bool,
+        allow_absolute: bool,
+    ) -> Result<String, String> {
+        if path.contains("://") {
+            if allow_remote {
+                source::canonical_url(path)
+            } else {
+                Err("Font expects a project file path or a list of font families".into())
+            }
+        } else if allow_absolute
+            && (path.starts_with('/') || std::path::Path::new(path).is_absolute())
+        {
+            Ok(path.to_owned())
+        } else {
+            source::resolve(&self.module, path)
+        }
+    }
+
+    pub(super) fn read_tracked_bytes(
+        &mut self,
+        path: String,
+        span: Span,
+    ) -> Result<(Arc<Vec<u8>>, String), Diagnostic> {
+        let bytes = self.snapshot.read(&path).map_err(self.err("S201", span))?;
+        let version = self.snapshot.fingerprint(&path);
+        self.record_resource(path, version.clone());
+        Ok((bytes, version))
+    }
+
     pub(super) fn read_video_resource(
         &mut self,
         args: &imbl::OrdMap<String, Value>,
         span: Span,
     ) -> Result<Value, Diagnostic> {
         let result = (|| {
-            let path = args.get("src").ok_or("Video requires src")?.string()?;
-            let path = if path.contains("://") {
-                source::canonical_url(path)?
-            } else {
-                source::resolve(&self.module, path)?
-            };
+            let a = ebi_core::args::Args::new(args);
+            let path = self.resolve_path(a.str("src")?, true, false)?;
             let read = self.snapshot.provider.open_video(&path);
             #[cfg(not(target_arch = "wasm32"))]
-            let version = read
-                .as_ref()
-                .map(|asset| asset.cache_key())
-                .map_err(Clone::clone);
+            let version = read.as_ref().map(|a| a.cache_key()).map_err(Clone::clone);
             #[cfg(target_arch = "wasm32")]
             let version = read
                 .as_ref()
-                .map(|source| source.revision().to_owned())
+                .map(|s| s.revision().to_owned())
                 .map_err(Clone::clone);
             let dependency = format!("{}{path}", source::VIDEO_DEPENDENCY);
             self.snapshot.track_video(dependency.clone(), &version);
             let version = version?;
-            self.used_resources
-                .entry(dependency)
-                .or_insert((version.clone(), self.root_statement));
-            let offset = args
-                .get("offset")
-                .map(Value::number)
-                .transpose()?
-                .map_or(Fraction::from(0), |value| value.value);
-            let rate = args
-                .get("rate")
-                .map(Value::number)
-                .transpose()?
-                .map_or(Fraction::from(1), |value| value.value);
-            let repeat = matches!(args.get("loop"), Some(Value::Bool(true)));
+            self.record_resource(dependency, version.clone());
+            let offset = a
+                .opt_number("offset")?
+                .map_or(Fraction::from(0), |v| v.value);
+            let rate = a.opt_number("rate")?.map_or(Fraction::from(1), |v| v.value);
+            let repeat = a.bool_or("loop", false)?;
             if [offset, rate]
                 .into_iter()
-                .any(|value| !ebi_core::math::finite(&value) || value < Fraction::from(0))
+                .any(|v| !ebi_core::math::finite(&v) || v < Fraction::from(0))
             {
                 return Err("Video offset and rate must be finite and nonnegative".into());
             }
-            let key = digest(
-                &serde_json::to_vec(&(SEMANTICS_VERSION, &path, &version, offset, rate, repeat))
-                    .map_err(|error| error.to_string())?,
-            );
-            if let Some(value) = self.assets.get(&key) {
-                self.statistics.reused_assets += 1;
-                return Ok(value);
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            let source = ika::video::Source::open_snapshot(read?)?;
-            #[cfg(target_arch = "wasm32")]
-            let source = read?;
-            let metadata = source.metadata();
-            let asset = ebi_core::media::Asset::from_video(
-                ebi_core::media::Video {
-                    revision: version,
-                    duration: metadata.duration.seconds,
-                    offset,
-                    rate,
-                    repeat,
-                    source: Some(source),
-                },
-                metadata.display_size(),
-            )?;
-            let value = crate::media::resource(&path, Arc::new(asset))?;
-            self.assets.insert(key, value.clone());
-            self.statistics.decoded_assets += 1;
-            Ok(value)
+            let key = digest_json(&(SEMANTICS_VERSION, &path, &version, offset, rate, repeat))?;
+            self.cached_asset(key, |_| {
+                #[cfg(not(target_arch = "wasm32"))]
+                let source = ika::video::Source::open_snapshot(read?)?;
+                #[cfg(target_arch = "wasm32")]
+                let source = read?;
+                let metadata = source.metadata();
+                let asset = ebi_core::media::Asset::from_video(
+                    ebi_core::media::Video {
+                        revision: version,
+                        duration: metadata.duration.seconds,
+                        offset,
+                        rate,
+                        repeat,
+                        source: Some(source),
+                    },
+                    metadata.display_size(),
+                )?;
+                crate::media::resource(&path, Arc::new(asset))
+            })
         })();
-        result.map_err(|error: String| self.error("S306", error, span))
+        result.map_err(self.err("S306", span))
     }
 
-    pub(super) fn read_resource(
-        &mut self,
-        path: &str,
-        ty: &Type,
-        span: Span,
-    ) -> Result<Value, Diagnostic> {
-        self.load_resource(path, ResourceKind::Data(ty), span)
-    }
-    pub(super) fn read_media_resource(
-        &mut self,
-        path: &str,
-        span: Span,
-    ) -> Result<Value, Diagnostic> {
-        self.load_resource(path, ResourceKind::Media, span)
-    }
     pub(super) fn font(&mut self, value: &Value, span: Span) -> Result<Value, Diagnostic> {
         if let Value::String(path) = value {
             return self.load_resource(path, ResourceKind::Font, span);
@@ -114,25 +123,22 @@ impl Runtime<'_, '_> {
                     .collect::<Result<Vec<_>, _>>()
                     .map(Arc::from)
             })
-            .map_err(|error| self.error("S305", error, span))?;
+            .map_err(self.err("S305", span))?;
         let font = ebi_core::Font::Family(names);
-        font.validate()
-            .map_err(|error| self.error("S305", error, span))?;
+        font.validate().map_err(self.err("S305", span))?;
         #[cfg(any(feature = "native-text", target_arch = "wasm32"))]
         if let ebi_core::Font::Family(names) = &font {
             for name in names.iter() {
                 if crate::source::generic_font(name) {
                     #[cfg(all(feature = "native-text", not(target_arch = "wasm32")))]
                     if name.eq_ignore_ascii_case(ebi_core::Font::DEFAULT_FAMILY) {
-                        self.prepare_default_sans(span);
+                        self.prepare_default_font(false, span);
                     } else if name.eq_ignore_ascii_case("monospace") {
-                        self.prepare_default_monospace(span);
+                        self.prepare_default_font(true, span);
                     }
                     continue;
                 }
-                if !ebi_data::font::family_available(name)
-                    .map_err(|error| self.error("S305", error, span))?
-                {
+                if !ebi_data::font::family_available(name).map_err(self.err("S305", span))? {
                     self.load_google_family(name, span)?;
                 }
             }
@@ -140,72 +146,49 @@ impl Runtime<'_, '_> {
         Ok(Value::Font(font))
     }
 
-    fn load_resource(
+    pub(super) fn load_resource(
         &mut self,
         path: &str,
         kind: ResourceKind<'_>,
         span: Span,
     ) -> Result<Value, Diagnostic> {
-        let path = if path.contains("://") {
-            match &kind {
-                ResourceKind::Font => {
-                    Err("Font expects a project file path or a list of font families".into())
-                }
-                ResourceKind::Data(_) | ResourceKind::Media => source::canonical_url(path),
-            }
-        } else if matches!(kind, ResourceKind::Font)
-            && (path.starts_with('/') || std::path::Path::new(path).is_absolute())
-        {
-            Ok(path.to_owned())
-        } else {
-            source::resolve(&self.module, path)
-        }
-        .map_err(|e| self.error("S201", e, span))?;
+        let is_font = matches!(kind, ResourceKind::Font);
+        let path = self
+            .resolve_path(path, !is_font, is_font)
+            .map_err(self.err("S201", span))?;
         self.progress
             .emit(Phase::Reading, Some(0), None, Some(&path));
-        let bytes = self
-            .snapshot
-            .read(&path)
-            .map_err(|e| self.error("S201", e, span))?;
-        self.progress.emit(
-            Phase::Reading,
-            Some(bytes.len() as u64),
-            Some(bytes.len() as u64),
-            Some(&path),
-        );
-        let version = self.snapshot.fingerprint(&path);
-        self.used_resources
-            .entry(path.clone())
-            .or_insert((version.clone(), self.root_statement));
-        let key = digest(
-            &serde_json::to_vec(&(SEMANTICS_VERSION, &path, &kind, self.limits.data, version))
-                .map_err(|e| self.error("S301", e.to_string(), span))?,
-        );
-        if let Some(value) = self.assets.get(&key) {
-            self.statistics.reused_assets += 1;
-            return Ok(value);
+        let (bytes, version) = self.read_tracked_bytes(path.clone(), span)?;
+        let len = bytes.len() as u64;
+        self.progress
+            .emit(Phase::Reading, Some(len), Some(len), Some(&path));
+        let key = digest_json(&(SEMANTICS_VERSION, &path, &kind, self.limits.data, version))
+            .map_err(self.err("S301", span))?;
+        let mut decoded = false;
+        let value = self
+            .cached_asset(key, |rt| {
+                decoded = true;
+                rt.progress.emit(Phase::Decoding, None, None, Some(&path));
+                match kind {
+                    ResourceKind::Font if bytes.len() > rt.limits.data.max_bytes => {
+                        Err("font asset exceeds byte limit".into())
+                    }
+                    ResourceKind::Font => ebi_data::font::validate(&bytes)
+                        .map(|()| Value::Font(ebi_core::Font::Asset(bytes))),
+                    ResourceKind::Data(ty) => {
+                        let url = source::is_remote(&path)
+                            .then(|| url::Url::parse(&path).expect("canonical resource URL"));
+                        let filename = url.as_ref().map_or(path.as_str(), url::Url::path);
+                        ebi_data::decode(filename, &bytes, ty, rt.limits.data)
+                    }
+                    ResourceKind::Media => ebi_data::media::decode(bytes, rt.limits.data)
+                        .and_then(|asset| crate::media::resource(&path, asset)),
+                }
+            })
+            .map_err(|e| self.error("S306", format!("reading '{path}': {e}"), span))?;
+        if decoded {
+            self.report_evaluation(Some(span));
         }
-        self.progress.emit(Phase::Decoding, None, None, Some(&path));
-        let value = match kind {
-            ResourceKind::Font if bytes.len() > self.limits.data.max_bytes => {
-                Err("font asset exceeds byte limit".into())
-            }
-            ResourceKind::Font => {
-                ebi_data::font::validate(&bytes).map(|()| Value::Font(ebi_core::Font::Asset(bytes)))
-            }
-            ResourceKind::Data(ty) => {
-                let url = source::is_remote(&path)
-                    .then(|| url::Url::parse(&path).expect("canonical resource URL"));
-                let filename = url.as_ref().map_or(path.as_str(), url::Url::path);
-                ebi_data::decode(filename, &bytes, ty, self.limits.data)
-            }
-            ResourceKind::Media => ebi_data::media::decode(bytes, self.limits.data)
-                .and_then(|asset| crate::media::resource(&path, asset)),
-        }
-        .map_err(|e| self.error("S306", format!("reading '{path}': {e}"), span))?;
-        self.statistics.decoded_assets += 1;
-        self.assets.insert(key, value.clone());
-        self.report_evaluation(Some(span));
         Ok(value)
     }
 }

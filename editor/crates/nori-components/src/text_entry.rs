@@ -214,7 +214,7 @@ impl TextEntry {
         &mut self,
         action: impl FnOnce(&mut crate::VirtualList) -> bool,
     ) -> bool {
-        if self.multiline.as_mut().is_some_and(action) {
+        if self.multiline.as_deref_mut().is_some_and(action) {
             self.scrolled();
             true
         } else {

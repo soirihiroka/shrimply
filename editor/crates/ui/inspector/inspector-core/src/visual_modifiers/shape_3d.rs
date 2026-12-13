@@ -1,8 +1,6 @@
-use shrimply_project_document::project::VideoItem;
 use shrimply_shape_3d::{MAX_SMOOTHNESS, MIN_SMOOTHNESS, Shape3dKind, Shape3dModifier};
-use shrimply_visual_modifiers::{ModifierEffect, scene_3d::Scene3dModifierEffect};
 
-use super::object_3d::{add_transform_and_material, enum_value, set_field_value};
+use super::object_3d::add_transform_and_material;
 use crate::{
     InspectorRuntime, InspectorSection, NumberSpec,
     present::{POS_3D, SectionBuilder, enum_text, int_range, num, range},
@@ -157,43 +155,4 @@ pub(super) fn presentation(
         "edit-3d-shape-normals",
     );
     b.finish(Some(modifier_id))
-}
-
-pub(super) fn set_field(
-    item: &mut VideoItem,
-    path: &str,
-    text: &str,
-) -> Option<Result<bool, String>> {
-    let (index, field) = path.strip_prefix("/modifiers/")?.split_once('/')?;
-    if !matches!(
-        field,
-        "effect/effect/config/shape"
-            | "effect/effect/config/rounding_strategy"
-            | "effect/effect/config/material/normal_mode"
-    ) {
-        return None;
-    }
-    let Some(modifier) = index
-        .parse::<usize>()
-        .ok()
-        .and_then(|i| item.modifiers.get_mut(i))
-    else {
-        return Some(Err("3D shape modifier is no longer available".to_string()));
-    };
-    let ModifierEffect::Scene3d(effect) = &mut modifier.effect else {
-        return Some(Err("modifier is no longer a 3D shape".to_string()));
-    };
-    let Scene3dModifierEffect::Shape(value) = &mut **effect else {
-        return Some(Err("modifier is no longer a 3D shape".to_string()));
-    };
-    Some(match field {
-        "effect/effect/config/shape" => set_field_value(&mut value.shape, enum_value(text)),
-        "effect/effect/config/rounding_strategy" => {
-            set_field_value(&mut value.rounding_strategy, enum_value(text))
-        }
-        "effect/effect/config/material/normal_mode" => {
-            set_field_value(&mut value.material.normal_mode, enum_value(text))
-        }
-        _ => unreachable!("validated 3D shape field must be handled"),
-    })
 }

@@ -1,5 +1,5 @@
-use crate::{Command, EditorBuffer, KeyInput, Text};
-use ika::layout::flow::{Align, Child, Direction, Flow, Justify};
+use crate::{Command, EditorBuffer, KeyInput, TextCore};
+use ebi_core::text::Utf16Index;
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
@@ -67,7 +67,6 @@ impl FindControl {
     pub fn action(self) -> Option<FindAction> {
         self.spec().2
     }
-
     pub fn pressed(self, state: &FindState) -> Option<bool> {
         match self {
             Self::CaseSensitive => Some(state.case_sensitive),
@@ -76,7 +75,6 @@ impl FindControl {
             _ => None,
         }
     }
-
     pub fn enabled(self, state: &FindState) -> bool {
         !matches!(self, Self::Previous | Self::Next) || state.count != 0
     }
@@ -138,22 +136,32 @@ pub struct FindState {
     pub status: String,
 }
 
-#[derive(Default)]
 pub(super) struct Find {
-    visible: bool,
-    field: Option<Box<EditorBuffer>>,
+    pub(super) visible: bool,
+    pub(super) field: TextCore,
     case_sensitive: bool,
     whole_word: bool,
     regex: bool,
     pattern: Option<Result<Regex, regex::Error>>,
-    matches: Vec<Match>,
+    matches: Vec<Range<usize>>,
     active: Option<usize>,
     last_match: Option<Range<usize>>,
 }
 
-struct Match {
-    bytes: Range<usize>,
-    utf16: Range<usize>,
+impl Default for Find {
+    fn default() -> Self {
+        Self {
+            visible: false,
+            field: TextCore::new(String::new(), true),
+            case_sensitive: false,
+            whole_word: false,
+            regex: false,
+            pattern: None,
+            matches: Vec::new(),
+            active: None,
+            last_match: None,
+        }
+    }
 }
 
 fn step_index(index: usize, count: usize, backwards: bool, advance_forward: bool) -> usize {
@@ -165,17 +173,8 @@ fn step_index(index: usize, count: usize, backwards: bool, advance_forward: bool
 }
 
 impl Find {
-    fn field(&mut self) -> &mut EditorBuffer {
-        self.field.get_or_insert_with(|| {
-            Box::new(EditorBuffer {
-                plain: true,
-                ..EditorBuffer::new(String::new(), Vec::new())
-            })
-        })
-    }
-
     fn query(&self) -> &str {
-        self.field.as_deref().map_or("", EditorBuffer::source)
+        &self.field.source
     }
 
     fn compile(&mut self) {
@@ -193,7 +192,7 @@ impl Find {
         });
     }
 
-    pub(super) fn refresh(&mut self, text: &Text) {
+    pub(super) fn refresh(&mut self, core: &TextCore) {
         self.matches.clear();
         self.active = None;
         let Some(Ok(pattern)) = &self.pattern else {
@@ -204,36 +203,27 @@ impl Find {
             return;
         }
         let word = |ch: char| ch.is_alphanumeric() || ch == '_';
-        let (mut byte, mut utf16) = (0, 0);
-        for found in pattern.find_iter(&text.source) {
+        for found in pattern.find_iter(&core.source) {
             let bytes = found.range();
             if self.whole_word
-                && (text.source[..bytes.start]
+                && (core.source[..bytes.start]
                     .chars()
                     .next_back()
                     .is_some_and(word)
-                    || text.source[bytes.end..].chars().next().is_some_and(word))
+                    || core.source[bytes.end..].chars().next().is_some_and(word))
             {
                 continue;
             }
-            let start = utf16 + text.source[byte..bytes.start].encode_utf16().count();
-            utf16 = start + found.as_str().encode_utf16().count();
-            byte = bytes.end;
-            self.matches.push(Match {
-                bytes,
-                utf16: start..utf16,
-            });
+            self.matches.push(bytes);
         }
-        let selection = text.selection();
-        self.active = self.matches.iter().position(|item| item.bytes == selection);
+        let selection = core.selection();
+        self.active = self.matches.iter().position(|item| *item == selection);
     }
 
     fn near(&self, offset: usize, backwards: bool) -> Option<usize> {
         let count = self.matches.len();
         (count != 0).then(|| {
-            let index = self
-                .matches
-                .partition_point(|item| item.bytes.start < offset);
+            let index = self.matches.partition_point(|item| item.start < offset);
             step_index(index, count, backwards, false)
         })
     }
@@ -297,15 +287,17 @@ impl EditorBuffer {
     pub fn find_visible(&self) -> bool {
         self.find.visible
     }
-    pub fn find_input(&self) -> Option<&EditorBuffer> {
-        self.find.field.as_deref()
+
+    #[cfg(feature = "surface")]
+    pub(crate) fn find_field(&self) -> &TextCore {
+        &self.find.field
     }
 
-    pub fn edit_find_input<T>(&mut self, edit: impl FnOnce(&mut EditorBuffer) -> T) -> T {
-        let field = self.find.field();
-        let revision = field.revision();
-        let result = edit(field);
-        if field.revision() != revision && self.find.visible {
+    #[cfg(feature = "surface")]
+    pub(crate) fn edit_find_field<T>(&mut self, edit: impl FnOnce(&mut TextCore) -> T) -> T {
+        let rev = self.find.field.revision;
+        let result = edit(&mut self.find.field);
+        if self.find.field.revision != rev && self.find.visible {
             self.update_find(false);
         }
         result
@@ -316,6 +308,9 @@ impl EditorBuffer {
         if !width.is_finite() || width <= 0. {
             return Vec::new();
         }
+        const PAD: f64 = 4.;
+        const GAP: f64 = 3.;
+        const ITEM_H: f64 = 24.;
         let controls = [
             Query,
             CaseSensitive,
@@ -328,47 +323,30 @@ impl EditorBuffer {
         ];
         let button = (width / 12.).clamp(15., 26.);
         let invalid = self.find.pattern.as_ref().is_some_and(Result::is_err);
-        let mut sizes = controls.map(|control| Child {
-            size: [
-                match control {
-                    Query => 42.,
-                    Status if invalid => (width / 3.).clamp(28., 160.),
-                    Status => (width / 5.).clamp(28., 82.),
-                    _ => button,
-                },
-                24.,
-            ],
-            grow: if matches!(control, Query) { 1. } else { 0. },
-            shrink: 1.,
-            basis: None,
-            absolute: false,
-        });
-        let plan = Flow {
-            width,
-            fit: false,
-            height: Some(Self::FIND_PANEL_HEIGHT),
-            gap: 3.,
-            padding: 4.,
-            direction: Direction::Row,
-            align: Align::Center,
-            justify: Justify::Start,
-            wrap: false,
+        let status = if invalid {
+            (width / 3.).clamp(28., 160.)
+        } else {
+            (width / 5.).clamp(28., 82.)
+        };
+        let mut widths = [42., button, button, button, status, button, button, button];
+        let inner = (width - 2. * PAD - GAP * (controls.len() - 1) as f64).max(0.);
+        let total: f64 = widths.iter().sum();
+        if inner >= total {
+            widths[0] += inner - total;
+        } else if total > 0. {
+            let scale = inner / total;
+            for w in &mut widths {
+                *w *= scale;
+            }
         }
-        .resolve(&mut sizes, None)
-        .expect("editor find bar layout");
+        let (mut x, y) = (PAD, (Self::FIND_PANEL_HEIGHT - ITEM_H) / 2.);
         controls
             .into_iter()
-            .zip(plan.items.iter())
-            .map(|(control, item)| {
-                (
-                    control,
-                    [
-                        item.position[0],
-                        item.position[1],
-                        item.size[0],
-                        item.size[1],
-                    ],
-                )
+            .zip(widths)
+            .map(|(control, w)| {
+                let bounds = [x, y, w, ITEM_H];
+                x += w + GAP;
+                (control, bounds)
             })
             .collect()
     }
@@ -399,25 +377,41 @@ impl EditorBuffer {
         }
     }
 
-    pub fn find_marks(
+    pub(crate) fn find_marks_bytes(
         &self,
         visible: Range<usize>,
     ) -> impl Iterator<Item = (Range<usize>, bool)> + '_ {
-        let first = self
-            .find
-            .matches
-            .partition_point(|m| m.utf16.end < visible.start);
+        let first = self.find.matches.partition_point(|m| m.end < visible.start);
         self.find.matches[first..]
             .iter()
             .enumerate()
-            .take_while(move |(_, m)| m.utf16.start <= visible.end)
+            .take_while(move |(_, m)| m.start <= visible.end)
             .filter(|(_, m)| {
                 !self
                     .folds
                     .iter()
-                    .any(|f| f.contains(&m.bytes.start) && m.bytes.end <= f.end)
+                    .any(|f| f.contains(&m.start) && m.end <= f.end)
             })
-            .map(move |(i, m)| (m.utf16.clone(), self.find.active == Some(first + i)))
+            .map(move |(i, m)| (m.clone(), self.find.active == Some(first + i)))
+    }
+
+    pub fn find_marks(
+        &self,
+        visible: Range<usize>,
+    ) -> impl Iterator<Item = (Range<usize>, bool)> + '_ {
+        let utf16 = if self.find.matches.is_empty() {
+            Utf16Index::default()
+        } else {
+            Utf16Index::new(self.source())
+        };
+        let bytes = utf16.byte_at_utf16(self.source(), visible.start)
+            ..utf16.byte_at_utf16(self.source(), visible.end);
+        self.find_marks_bytes(bytes).map(move |(r, active)| {
+            (
+                utf16.utf16_at_byte(r.start)..utf16.utf16_at_byte(r.end),
+                active,
+            )
+        })
     }
 
     pub fn find_action(&mut self, action: FindAction) -> Option<FindFocus> {
@@ -434,14 +428,14 @@ impl EditorBuffer {
                 if !self.find.visible {
                     if !selected.is_empty()
                         && !selected.contains(['\r', '\n'])
-                        && self.find.last_match.as_ref() != Some(&self.text.selection())
+                        && self.find.last_match.as_ref() != Some(&self.core.selection())
                     {
                         let query = if self.find.regex {
                             regex::escape(selected)
                         } else {
                             selected.to_owned()
                         };
-                        self.find.field().synchronize(query);
+                        self.find.field.synchronize(query);
                     }
                     self.find.visible = true;
                     self.update_find(false);
@@ -454,13 +448,13 @@ impl EditorBuffer {
                     return None;
                 }
                 self.find.visible = false;
-                self.find.last_match = self.find.active.map(|i| self.find.matches[i].bytes.clone());
+                self.find.last_match = self.find.active.map(|i| self.find.matches[i].clone());
                 self.find.matches.clear();
                 self.find.active = None;
                 FindFocus::Editor
             }
             Query { query } => {
-                self.find.field().synchronize(query);
+                self.find.field.synchronize(query);
                 self.update_find(false);
                 FindFocus::Unchanged
             }
@@ -484,10 +478,10 @@ impl EditorBuffer {
                 let current = self
                     .find
                     .active
-                    .filter(|&i| self.find.matches[i].bytes == self.text.selection());
+                    .filter(|&i| self.find.matches[i] == self.core.selection());
                 let count = self.find.matches.len();
                 let index = current.map_or_else(
-                    || self.find.near(self.text.selection().start, backwards),
+                    || self.find.near(self.core.selection().start, backwards),
                     |i| Some(step_index(i, count, backwards, true)),
                 );
                 self.select_find(index);
@@ -499,18 +493,18 @@ impl EditorBuffer {
 
     fn update_find(&mut self, backwards: bool) {
         self.find.compile();
-        self.find.refresh(&self.text);
+        self.find.refresh(&self.core);
         self.select_find(
             self.find
                 .active
-                .or_else(|| self.find.near(self.text.selection().start, backwards)),
+                .or_else(|| self.find.near(self.core.selection().start, backwards)),
         );
     }
 
     fn select_find(&mut self, index: Option<usize>) {
         self.find.active = index;
         if let Some(index) = index {
-            let range = self.find.matches[index].bytes.clone();
+            let range = self.find.matches[index].clone();
             self.unfold_where(|f| {
                 range.start >= f.end || range.end <= f.start && !f.contains(&range.start)
             });

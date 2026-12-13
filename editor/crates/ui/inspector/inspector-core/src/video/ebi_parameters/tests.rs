@@ -73,20 +73,19 @@ impl Fixture {
             .unwrap()
             .clone()
     }
-    fn card(&self) -> VideoCard {
-        let snapshot = self.controller.snapshot_with_camera_models(None);
-        assert_eq!(snapshot.target, InspectorTarget::Item(self.address.clone()));
-        let mut cards = snapshot
-            .video
-            .expect("selected Ebi must have a video presentation")
-            .visual;
+    fn card(&self) -> InspectorItem {
+        let doc = self.controller.inspector_document();
+        assert_eq!(doc.target, InspectorTarget::Item(self.address.clone()));
+        let crate::InspectorListItem::Item(card) = &doc.categories[0].items[1] else {
+            panic!("Ebi parameters card must be an inspector item");
+        };
         assert_eq!(
-            cards[0].key, "ebi-parameters",
+            card.presentation.key, "ebi-parameters",
             "Ebi controls must precede generic visual and compositing cards, including during preparation or failure"
         );
-        cards.remove(0)
+        (**card).clone()
     }
-    fn ready_card(&self) -> VideoCard {
+    fn ready_card(&self) -> InspectorItem {
         let initial = self.card();
         if initial
             .section
@@ -159,10 +158,10 @@ fn ebi_inspector_always_exposes_a_card_and_refreshes_off_playhead_controls() {
     let fixture = Fixture::new(SOURCE);
     let first = fixture.card();
     assert!(!first.section.controls.is_empty());
-    assert!(
-        crate::list::InspectorListState::default()
-            .expanded(&InspectorTarget::Item(fixture.address.clone()), first.key)
-    );
+    assert!(crate::list::InspectorListState::default().expanded(
+        &InspectorTarget::Item(fixture.address.clone()),
+        &first.presentation.key
+    ));
     let card = fixture.ready_card();
     let title = card
         .section

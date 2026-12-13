@@ -117,6 +117,79 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, 
         editor.layers.inspector.paint_last(ui, rows.min);
         return;
     }
+    if let Some((_, files)) = media_bin {
+        let doc_rev = editor.document_revision.get();
+        editor.inspector_state.focus_regions.clear();
+        let content = rows.outset(margin);
+        let count = editor.file_rows.indices(files.len()).len();
+        editor.layers.media_bin.show_uniform(
+            ui,
+            content,
+            ctx.inspector_scroll,
+            count,
+            38.,
+            2.,
+            0.,
+            |row| {
+                let index = editor.file_rows.source(row);
+                (index, editor.files.contains(&files[index].path), doc_rev)
+            },
+            |ui, row, rect| {
+                let index = editor.file_rows.source(row);
+                let file = &files[index];
+                if file.path.is_empty() {
+                    ui.label(rect.outset(vec2(-8.0, 0.0)), &file.label, 13.0);
+                    return;
+                }
+                let selected = editor.files.contains(&file.path);
+                Button::new(&file.label, Action::MediaFile(index))
+                    .role(nori_ui::Role::ListBoxOption)
+                    .style(ButtonStyle::TEXT)
+                    .selected(selected)
+                    .draw_with(ui, rect, |p, rect, color| {
+                        let mut rect = rect.outset(vec2(-8.0, 0.0));
+                        if !file.prefix_icon.is_empty() {
+                            icon(
+                                p,
+                                &file.prefix_icon,
+                                vec2(rect.left() + 8.0, rect.center().y),
+                                16.0,
+                                color,
+                            );
+                            rect.min.x += 22.0;
+                        }
+                        if let Some((name, _)) = file.media_access {
+                            icon(
+                                p,
+                                name,
+                                vec2(rect.right() - 8.0, rect.center().y),
+                                16.0,
+                                color,
+                            );
+                            rect.max.x -= 22.0;
+                        }
+                        if !file.value.is_empty() {
+                            let label = shrimply_i18n::text(&file.value);
+                            let width = FontId::supporting()
+                                .width(&label)
+                                .ceil()
+                                .min(rect.width() * 0.5);
+                            let x = rect.right() - width;
+                            p.system_text_ellipsized(
+                                Rect::from_xywh(x, rect.top(), width, rect.height()),
+                                label,
+                                FontId::supporting(),
+                                color,
+                            );
+                            rect.max.x = x - 6.0;
+                        }
+                        p.system_text_ellipsized(rect, &file.label, FontId::body(), color);
+                    });
+            },
+        );
+        nori_ui::ScrollView::new(rows).overlay(ui, ctx.inspector_scroll);
+        return;
+    }
     let revision = editor
         .property_edit
         .as_ref()
@@ -139,62 +212,7 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, 
             editor.document_revision.get();
             ctx.state.focus_regions.clear();
 
-            if let Some((_, files)) = media_bin {
-                let content = bounds.outset(margin);
-                let count = editor.file_rows.indices(files.len()).len();
-                for (row, rect) in ctx.inspector_scroll.cells(content, count, 38., 2., 0.) {
-                    let index = editor.file_rows.source(row);
-                    let file = &files[index];
-                    if file.path.is_empty() {
-                        ui.label(rect.outset(vec2(-8.0, 0.0)), &file.label, 13.0);
-                        continue;
-                    }
-                    let selected = editor.files.contains(&file.path);
-                    Button::new(&file.label, Action::MediaFile(index))
-                        .role(nori_ui::Role::ListBoxOption)
-                        .style(ButtonStyle::TEXT)
-                        .selected(selected)
-                        .draw_with(ui, rect, |p, rect, color| {
-                            let mut rect = rect.outset(vec2(-8.0, 0.0));
-                            if !file.prefix_icon.is_empty() {
-                                icon(
-                                    p,
-                                    &file.prefix_icon,
-                                    vec2(rect.left() + 8.0, rect.center().y),
-                                    16.0,
-                                    color,
-                                );
-                                rect.min.x += 22.0;
-                            }
-                            if let Some((name, _)) = file.media_access {
-                                icon(
-                                    p,
-                                    name,
-                                    vec2(rect.right() - 8.0, rect.center().y),
-                                    16.0,
-                                    color,
-                                );
-                                rect.max.x -= 22.0;
-                            }
-                            if !file.value.is_empty() {
-                                let label = shrimply_i18n::text(&file.value);
-                                let width = FontId::supporting()
-                                    .width(&label)
-                                    .ceil()
-                                    .min(rect.width() * 0.5);
-                                let x = rect.right() - width;
-                                p.system_text_ellipsized(
-                                    Rect::from_xywh(x, rect.top(), width, rect.height()),
-                                    label,
-                                    FontId::supporting(),
-                                    color,
-                                );
-                                rect.max.x = x - 6.0;
-                            }
-                            p.system_text_ellipsized(rect, &file.label, FontId::body(), color);
-                        });
-                }
-            } else if doc
+            if doc
                 .categories
                 .get(category)
                 .is_some_and(|tab| tab.icon == CategoryIcon::Code)

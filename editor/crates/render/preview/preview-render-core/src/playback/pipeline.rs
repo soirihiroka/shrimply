@@ -1,4 +1,8 @@
-//! Dependency-queued preview rendering and post-render analysis pipeline.
+//! Preview rendering and post-render OCR settle pipeline.
+use crate::CompositeAccuracy;
+use shrimply_compute_client::{CancellationToken, ocr};
+use shrimply_preview_provider_nori::accuracy::FINAL_PREVIEW_DELAY;
+use shrimply_project_document::project::Time;
 use std::{
     sync::{
         Arc,
@@ -7,25 +11,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use shrimply_compute_client::{CancellationToken, ocr};
-use shrimply_dependency_queue::DependencyQueue;
-use shrimply_preview_provider_nori::accuracy::FINAL_PREVIEW_DELAY;
-use shrimply_project_document::project::Time;
-
-use crate::CompositeAccuracy;
-
 const SETTLED_RENDER_RETRY_DELAY: Duration = Duration::from_millis(100);
 
 pub type PngCapture = Arc<dyn Fn() -> Result<Vec<u8>, String> + Send + Sync>;
-
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-enum Job {
-    InteractiveRender(CompositeAccuracy),
-    AccurateDelay,
-    AccurateRender(CompositeAccuracy),
-    Settle,
-    Ocr,
-}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct Target {
@@ -60,10 +48,13 @@ pub(super) struct Step {
     pub ocr: Option<OcrUpdate>,
 }
 
-enum Active {
+enum Stage {
     Idle,
-    InteractiveRender(CompositeAccuracy),
+    InteractiveRender {
+        follow_up: Option<CompositeAccuracy>,
+    },
     AccurateDelay {
+        accuracy: CompositeAccuracy,
         deadline: Instant,
     },
     AccurateRender {
@@ -94,11 +85,9 @@ impl Drop for Request {
 pub(super) struct Pipeline {
     target: Option<Target>,
     created_at: Instant,
-    queue: DependencyQueue<Job, (), ()>,
-    active: Active,
+    stage: Stage,
     capture: Option<PngCapture>,
     still_since: Option<Instant>,
-    ocr_enabled: bool,
     text_reset_pending: bool,
 }
 
@@ -107,11 +96,9 @@ impl Default for Pipeline {
         Self {
             target: None,
             created_at: Instant::now(),
-            queue: DependencyQueue::new(),
-            active: Active::Idle,
+            stage: Stage::Idle,
             capture: None,
             still_since: None,
-            ocr_enabled: false,
             text_reset_pending: false,
         }
     }
@@ -120,8 +107,7 @@ impl Default for Pipeline {
 impl Pipeline {
     pub(super) fn clear(&mut self) {
         self.target = None;
-        self.queue = DependencyQueue::new();
-        self.active = Active::Idle;
+        self.stage = Stage::Idle;
         self.capture = None;
         self.still_since = None;
         self.text_reset_pending = true;
@@ -144,54 +130,44 @@ impl Pipeline {
         self.capture = None;
         self.still_since = None;
         self.text_reset_pending = true;
-
-        if playing {
-            // A clock update has one render and no post-render dependencies.
-            self.queue = DependencyQueue::new();
-            self.active = Active::InteractiveRender(accuracy);
-            return Some((position, accuracy));
-        }
-
-        let mut queue = DependencyQueue::new();
-        if !accuracy.content_accurate() {
-            let interactive = Job::InteractiveRender(accuracy);
-            let accurate = Job::AccurateRender(if accuracy.local_scrub() {
+        self.stage = if playing {
+            Stage::InteractiveRender { follow_up: None }
+        } else if !accuracy.content_accurate() {
+            let follow_up = if accuracy.local_scrub() {
                 CompositeAccuracy::LOCAL_FULLY_ACCURATE
             } else {
                 CompositeAccuracy::FULLY_ACCURATE
-            });
-            queue.queue(interactive, (), [], 1);
-            queue.queue(Job::AccurateDelay, (), [(interactive, ())], 1);
-            queue.queue(accurate, (), [(Job::AccurateDelay, ())], 1);
-            queue_post_render(&mut queue, Some(accurate));
+            };
+            Stage::InteractiveRender {
+                follow_up: Some(follow_up),
+            }
         } else {
-            let accurate = Job::AccurateRender(accuracy);
-            queue.queue(accurate, (), [], 1);
-            queue_post_render(&mut queue, Some(accurate));
-        }
-        queue.queue_finished();
-
-        self.queue = queue;
-        self.active = Active::Idle;
-        self.advance()
+            Stage::AccurateRender {
+                accuracy,
+                retry: None,
+            }
+        };
+        Some((position, accuracy))
     }
 
     pub(super) fn on_loading(&mut self, position: Time, now: Instant) {
-        let Some(target) = self.target else {
-            return;
-        };
-        if target.position != position {
+        if self.target.is_none_or(|t| t.position != position) {
             return;
         }
         let retry_at = now + SETTLED_RENDER_RETRY_DELAY;
-        match &mut self.active {
-            Active::AccurateDelay { deadline } => {
-                *deadline = (*deadline).min(retry_at);
-            }
-            Active::AccurateRender { retry, .. } => {
+        match &mut self.stage {
+            Stage::AccurateDelay { deadline, .. } => *deadline = (*deadline).min(retry_at),
+            Stage::AccurateRender { retry, .. } => {
                 retry.get_or_insert(retry_at);
             }
             _ => {}
+        }
+    }
+
+    fn accurate_delay(&self, accuracy: CompositeAccuracy) -> Stage {
+        Stage::AccurateDelay {
+            accuracy,
+            deadline: self.created_at + FINAL_PREVIEW_DELAY,
         }
     }
 
@@ -203,97 +179,85 @@ impl Pipeline {
         settled: bool,
         capture: Option<PngCapture>,
     ) {
-        let Some(target) = self.target else {
+        let Some(target) = self
+            .target
+            .filter(|t| revision >= t.revision && position == t.position)
+        else {
             return;
         };
-        if revision < target.revision || position != target.position {
-            return;
-        }
         let accurate = accuracy.content_accurate() && settled;
-        match self.active {
-            Active::InteractiveRender(requested) => {
+        match self.stage {
+            Stage::InteractiveRender { follow_up } => {
                 if accurate && !target.playing {
                     self.capture = capture;
-                    self.schedule_post_render();
+                    self.stage = Stage::Settle;
+                } else if let Some(accuracy) = follow_up {
+                    self.stage = self.accurate_delay(accuracy);
                 } else {
-                    self.complete(Job::InteractiveRender(requested));
+                    self.stage = Stage::Idle;
                 }
             }
-            Active::AccurateDelay { .. } => {
-                if accurate && !target.playing {
-                    self.capture = capture;
-                    self.schedule_post_render();
-                }
+            Stage::AccurateDelay { .. } if accurate && !target.playing => {
+                self.capture = capture;
+                self.stage = Stage::Settle;
             }
-            Active::AccurateRender {
-                accuracy: requested,
-                ..
-            } => {
-                if accurate {
-                    self.capture = capture;
-                    self.complete(Job::AccurateRender(requested));
-                }
+            Stage::AccurateRender { .. } if accurate => {
+                self.capture = capture;
+                self.stage = Stage::Settle;
             }
-            Active::Settle | Active::Ocr(_) | Active::Idle => {
-                if target.playing {
-                    return;
-                }
+            Stage::Settle | Stage::Ocr(_) | Stage::Idle if !target.playing => {
                 let next_capture = accurate.then_some(capture).flatten();
                 if self.capture.is_none()
                     && next_capture.is_none()
-                    && matches!(self.active, Active::Idle)
+                    && matches!(self.stage, Stage::Idle)
                 {
                     return;
                 }
                 self.capture = next_capture;
                 self.text_reset_pending = true;
                 self.still_since = None;
-                if self.capture.is_some() {
-                    self.schedule_post_render();
+                self.stage = if self.capture.is_some() {
+                    Stage::Settle
                 } else {
-                    self.queue = DependencyQueue::new();
-                    self.active = Active::Idle;
-                }
+                    Stage::Idle
+                };
             }
+            _ => {}
         }
     }
 
     pub(super) fn on_clear(&mut self, position: Time, revision: u64) {
-        let Some(target) = self.target else {
-            return;
-        };
-        if revision < target.revision || position != target.position {
+        if self
+            .target
+            .is_none_or(|t| revision < t.revision || position != t.position)
+        {
             return;
         }
         self.capture = None;
         self.text_reset_pending = true;
-        match self.active {
-            Active::InteractiveRender(requested) => {
-                self.complete(Job::InteractiveRender(requested));
-            }
-            Active::AccurateRender {
-                accuracy: requested,
-                ..
+        match self.stage {
+            Stage::InteractiveRender {
+                follow_up: Some(accuracy),
             } => {
-                self.complete(Job::AccurateRender(requested));
+                self.stage = self.accurate_delay(accuracy);
             }
-            Active::Settle | Active::Ocr(_) => {
-                self.queue = DependencyQueue::new();
-                self.active = Active::Idle;
+            Stage::AccurateDelay { .. } => {}
+            _ => {
+                self.stage = Stage::Idle;
             }
-            Active::AccurateDelay { .. } | Active::Idle => {}
         }
     }
 
     pub(super) fn on_error(&mut self) {
-        match &mut self.active {
-            Active::InteractiveRender(requested) => {
-                let requested = *requested;
-                self.complete(Job::InteractiveRender(requested));
+        match &mut self.stage {
+            Stage::InteractiveRender { follow_up } => {
+                let follow_up = *follow_up;
+                self.stage = match follow_up {
+                    Some(accuracy) => self.accurate_delay(accuracy),
+                    None => Stage::Idle,
+                };
             }
-            Active::AccurateRender { retry, .. } => {
-                *retry = None;
-            }
+            Stage::AccurateRender { retry, .. } => *retry = None,
             _ => {}
         }
     }
@@ -304,25 +268,22 @@ impl Pipeline {
             self.text_reset_pending = false;
             step.ocr = Some(OcrUpdate::Reset);
         }
-        self.ocr_enabled = env.ocr_enabled;
-        if !env.visible {
-            return step;
-        }
-        let Some(target) = self.target else {
+        let Some(target) = self.target.filter(|_| env.visible) else {
             return step;
         };
         let still = env.still && env.position == target.position && env.revision == target.revision;
-        if still {
-            self.still_since.get_or_insert(env.now);
-        } else {
-            self.still_since = None;
-        }
+        self.still_since = still.then(|| self.still_since.unwrap_or(env.now));
 
-        match &mut self.active {
-            Active::AccurateDelay { deadline } if env.now >= *deadline => {
-                step.render = self.complete(Job::AccurateDelay);
+        match &mut self.stage {
+            Stage::AccurateDelay { accuracy, deadline } if env.now >= *deadline => {
+                let accuracy = *accuracy;
+                self.stage = Stage::AccurateRender {
+                    accuracy,
+                    retry: None,
+                };
+                step.render = Some((target.position, accuracy));
             }
-            Active::AccurateRender { accuracy, retry }
+            Stage::AccurateRender { accuracy, retry }
                 if retry.is_some_and(|deadline| env.now >= deadline) =>
             {
                 *retry = None;
@@ -330,22 +291,21 @@ impl Pipeline {
                     step.render = Some((target.position, *accuracy));
                 }
             }
+            Stage::Settle => {
+                if self.capture.is_none() {
+                    self.stage = Stage::Idle;
+                } else if self.still_since.is_some_and(|since| {
+                    env.now.saturating_duration_since(since) >= FINAL_PREVIEW_DELAY
+                }) {
+                    self.stage = Stage::Ocr(OcrJob::Waiting);
+                }
+            }
             _ => {}
         }
 
-        if matches!(self.active, Active::Settle) {
+        if let Stage::Ocr(job) = &mut self.stage {
             if self.capture.is_none() {
-                self.complete(Job::Settle);
-            } else if let Some(since) = self.still_since
-                && env.now.saturating_duration_since(since) >= FINAL_PREVIEW_DELAY
-            {
-                self.complete(Job::Settle);
-            }
-        }
-
-        if let Active::Ocr(job) = &mut self.active {
-            if self.capture.is_none() {
-                self.complete(Job::Ocr);
+                self.stage = Stage::Idle;
                 return step;
             }
             if !env.ocr_enabled {
@@ -358,7 +318,7 @@ impl Pipeline {
             if !still {
                 if !matches!(job, OcrJob::Done { .. }) {
                     let was_running = matches!(job, OcrJob::Running { .. });
-                    self.schedule_post_render();
+                    self.stage = Stage::Settle;
                     if was_running {
                         step.ocr = Some(OcrUpdate::Reset);
                     }
@@ -415,84 +375,12 @@ impl Pipeline {
                 OcrJob::Done { .. } => {}
             }
         }
-
         step
     }
 
-    pub(super) fn next_update(&self, now: Instant) -> Option<Duration> {
-        let deadline = match &self.active {
-            Active::AccurateDelay { deadline } => Some(*deadline),
-            Active::AccurateRender { retry, .. } => *retry,
-            Active::Settle if self.capture.is_some() && self.ocr_enabled => {
-                self.still_since.map(|since| since + FINAL_PREVIEW_DELAY)
-            }
-            _ => None,
-        }?;
-        Some(deadline.saturating_duration_since(now))
-    }
-
     pub(super) fn recognizing(&self) -> bool {
-        matches!(self.active, Active::Ocr(OcrJob::Running { .. }))
+        matches!(self.stage, Stage::Ocr(OcrJob::Running { .. }))
     }
-
-    fn schedule_post_render(&mut self) {
-        let mut queue = DependencyQueue::new();
-        queue_post_render(&mut queue, None);
-        queue.queue_finished();
-        self.queue = queue;
-        self.active = Active::Idle;
-        self.advance();
-    }
-
-    fn complete(&mut self, job: Job) -> Option<(Time, CompositeAccuracy)> {
-        self.queue.finish(&job, &());
-        self.active = Active::Idle;
-        self.advance()
-    }
-
-    fn advance(&mut self) -> Option<(Time, CompositeAccuracy)> {
-        if !matches!(self.active, Active::Idle) {
-            return None;
-        }
-        let (job, (), _) = self.queue.dequeue()?;
-        match job {
-            Job::InteractiveRender(accuracy) => {
-                self.active = Active::InteractiveRender(accuracy);
-                self.target.map(|target| (target.position, accuracy))
-            }
-            Job::AccurateDelay => {
-                self.active = Active::AccurateDelay {
-                    deadline: self.created_at + FINAL_PREVIEW_DELAY,
-                };
-                None
-            }
-            Job::AccurateRender(accuracy) => {
-                self.active = Active::AccurateRender {
-                    accuracy,
-                    retry: None,
-                };
-                self.target.map(|target| (target.position, accuracy))
-            }
-            Job::Settle => {
-                self.active = Active::Settle;
-                None
-            }
-            Job::Ocr => {
-                self.active = Active::Ocr(OcrJob::Waiting);
-                None
-            }
-        }
-    }
-}
-
-fn queue_post_render(queue: &mut DependencyQueue<Job, (), ()>, dependency: Option<Job>) {
-    queue.queue(
-        Job::Settle,
-        (),
-        dependency.into_iter().map(|job| (job, ())),
-        1,
-    );
-    queue.queue(Job::Ocr, (), [(Job::Settle, ())], 1);
 }
 
 fn start_ocr(server: &str, capture: PngCapture) -> Result<Request, String> {
@@ -506,9 +394,8 @@ fn start_ocr(server: &str, capture: PngCapture) -> Result<Request, String> {
             if worker_cancellation.is_cancelled() {
                 return;
             }
-            let recognized =
-                capture().and_then(|png| ocr::recognize(&server, &worker_cancellation, png));
-            let _ = send.send(recognized);
+            let _ = send
+                .send(capture().and_then(|png| ocr::recognize(&server, &worker_cancellation, png)));
         })
         .map_err(|error| format!("Could not start preview OCR: {error}"))?;
     Ok(Request {

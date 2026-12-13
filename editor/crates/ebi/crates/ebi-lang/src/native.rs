@@ -43,6 +43,23 @@ impl Context<'_> {
         Ok(())
     }
 
+    pub(crate) fn is_reactive(&self, id: &str, property: Property) -> bool {
+        self.animation.reactive.binding(id, property).is_some()
+    }
+
+    pub(crate) fn value_budget(&self) -> (usize, usize) {
+        (self.limits.data.max_bytes, self.limits.data.max_values)
+    }
+
+    pub(crate) fn charge_value(
+        &self,
+        value: &Value,
+        bytes: &mut usize,
+        items: &mut usize,
+    ) -> Result<(), String> {
+        value_budget::charge(value, bytes, items, self.limits.data.max_depth)
+    }
+
     pub(crate) fn window(&self) -> math::temporal::Window {
         math::temporal::Window {
             cycle: self.cycle,
@@ -452,6 +469,22 @@ pub(crate) fn make_element(
     Ok(result)
 }
 
+pub(crate) fn default_element_id(
+    args: Args<'_>,
+    module: &str,
+    identity: &[String],
+    span: Span,
+) -> Result<String, String> {
+    let id = args
+        .opt_str("id")?
+        .map(str::to_owned)
+        .unwrap_or_else(|| format!("{module}:{}:{}", span.start, identity.join("/")));
+    if id.is_empty() {
+        return Err("element id must be nonempty".into());
+    }
+    Ok(id)
+}
+
 /// All native elements share one layout/style initializer; media supplies its real geometry.
 pub(crate) fn make_element_with_geometry(
     name: &str,
@@ -462,13 +495,7 @@ pub(crate) fn make_element_with_geometry(
     span: Span,
 ) -> Result<Value, String> {
     let a = Args::new(args);
-    let id = a
-        .opt_str("id")?
-        .map(str::to_string)
-        .unwrap_or_else(|| format!("{module}:{}:{}", span.start, identity.join("/")));
-    if id.is_empty() {
-        return Err("element id must be nonempty".into());
-    }
+    let id = default_element_id(a, module, identity, span)?;
     let group = matches!(geometry, Geometry::Box { .. });
     let position = a.opt_vec2("position")?.unwrap_or(Vec2::zero(Unit::Length));
     if !matches!(position.unit, Unit::Length | Unit::Percent) {

@@ -1,4 +1,3 @@
-use shrimply_editor_state::player_state::{self, ProjectChange};
 use shrimply_project_document::project::{ItemAddress, Time, VideoItem, VisualModifier};
 use shrimply_property_model::modifier_model::ModifierModel;
 use shrimply_property_model::timeline_value::TimelineValue;
@@ -8,11 +7,9 @@ use shrimply_visual_modifiers::{
 
 use crate::{
     AnalysisControlPresentation, ControlKind, InspectorControl, InspectorControlAction,
-    InspectorController, InspectorRuntime, InspectorSection, InspectorTarget, TextKeyframeCommits,
+    InspectorController, InspectorRuntime, InspectorSection, InspectorTarget, KeyframeCommits,
 };
 
-mod cache;
-pub(crate) use cache::ActiveVisualCaches;
 mod color_grading;
 mod dithering;
 mod mask;
@@ -26,15 +23,12 @@ mod text_3d;
 mod transparent_fill;
 mod vectorize;
 
-pub use crate::alpha_mask::AlphaMaskPresentation as VisualModifierAlphaMaskPresentation;
-#[cfg(not(target_arch = "wasm32"))]
-pub use cache::visual_cache_status;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use sam2::ActiveAnalyses as ActiveSam2Analyses;
 pub use sam2::{ANALYZE_TOOLTIP as SAM2_ANALYZE_TOOLTIP, EDIT_COMMIT as SAM2_EDIT_COMMIT};
 pub use transparent_fill::EDIT_COMMIT as TRANSPARENT_FILL_EDIT_COMMIT;
 
-const TEXT_3D_KEYFRAME_COMMITS: TextKeyframeCommits = TextKeyframeCommits {
+const TEXT_3D_KEYFRAME_COMMITS: KeyframeCommits = KeyframeCommits {
     toggle: "3d-text-keyframes",
     add: "add-3d-text-keyframe",
     delete: "delete-3d-text-keyframe",
@@ -44,139 +38,62 @@ const TEXT_3D_KEYFRAME_COMMITS: TextKeyframeCommits = TextKeyframeCommits {
     text_interpolation: "3d-text-change-interpolation",
 };
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct VisualModifierChoice {
-    pub key: String,
-    pub label: &'static str,
-    pub search_text: String,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct VisualModifierPresentation {
-    pub id: uuid::Uuid,
-    pub title: &'static str,
-    pub enabled: bool,
-    pub can_move_up: bool,
-    pub can_move_down: bool,
-    pub can_remove: bool,
-    pub body: Option<InspectorSection>,
-    pub alpha_mask: Option<VisualModifierAlphaMaskPresentation>,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum VisualModifierChainAction {
-    MoveUp,
-    MoveDown,
-    Remove,
-}
-
-pub fn visual_modifier_presentations(
+pub(crate) fn visual_modifier_items(
     project: &shrimply_project_document::project::Project,
     address: &ItemAddress,
     item: &VideoItem,
     runtime: InspectorRuntime,
-) -> Vec<VisualModifierPresentation> {
+) -> Vec<crate::InspectorListItem> {
     item.modifiers
         .iter()
         .enumerate()
-        .map(|(index, modifier)| VisualModifierPresentation {
-            id: modifier.id,
-            title: modifier.effect.display_name(),
-            enabled: modifier.enabled,
-            can_move_up: visual_modifier_action_valid(
-                item,
-                modifier.id,
-                VisualModifierChainAction::MoveUp,
-            ),
-            can_move_down: visual_modifier_action_valid(
-                item,
-                modifier.id,
-                VisualModifierChainAction::MoveDown,
-            ),
-            can_remove: visual_modifier_action_valid(
-                item,
-                modifier.id,
-                VisualModifierChainAction::Remove,
-            ),
-            body: present::effect_body(
-                project,
-                address,
-                item,
-                &modifier.effect,
-                index,
-                modifier.id,
-                runtime,
-            ),
-            alpha_mask: matches!(
+        .map(|(index, modifier)| {
+            let id = modifier.id;
+            let mut section =
+                present::effect_body(project, address, item, &modifier.effect, index, id, runtime)
+                    .unwrap_or_default();
+            for control in &mut section.controls {
+                control.target_id.get_or_insert(id);
+            }
+            let mut card = crate::ui::modifier_item(
+                format!("modifier:{id}"),
+                id,
+                modifier.effect.display_name(),
+                modifier.enabled,
+                "Enable modifier",
+                section,
+                (
+                    edited_chain(item, id, Some(-1)).is_some(),
+                    edited_chain(item, id, Some(1)).is_some(),
+                    edited_chain(item, id, None).is_some(),
+                ),
+            );
+            card.presentation = card.presentation.preview_target(
+                shrimply_preview_provider_nori::PreviewTarget::new(
+                    id,
+                    shrimply_visual_modifiers::MODIFIER_PREVIEW_FACET,
+                ),
+            );
+            if matches!(
                 modifier.effect,
                 ModifierEffect::Raster(ref effect)
                     if !matches!(&**effect, RasterModifierEffect::Cache(_))
-            )
-            .then(|| {
-                crate::alpha_mask::presentation(
+            ) {
+                let target =
+                    shrimply_project_document::project::VisualAlphaMaskTarget::Modifier(id);
+                card = crate::alpha_mask::attach(
+                    card,
+                    target,
                     modifier.alpha_mask.as_ref(),
                     &format!("/modifiers/{index}/alpha_mask"),
-                    Some(modifier.id),
-                    crate::alpha_mask::preview_focus(
-                        item.id,
-                        shrimply_project_document::project::VisualAlphaMaskTarget::Modifier(
-                            modifier.id,
-                        ),
-                        true,
-                    ),
+                    Some(id),
+                    crate::alpha_mask::preview_focus(item.id, target, true),
                     runtime,
-                )
-            }),
+                );
+            }
+            card.boxed()
         })
         .collect()
-}
-
-pub(crate) fn visual_modifier_color<'a>(
-    item: &'a VideoItem,
-    path: &str,
-    timeline_id: uuid::Uuid,
-) -> Option<&'a TimelineValue<shrimply_property_model::Color<u8>>> {
-    visual_modifier_at_path(item, path)?
-        .0
-        .effect
-        .color(timeline_id)
-}
-
-pub(crate) fn visual_modifier_color_by_id(
-    item: &VideoItem,
-    timeline_id: uuid::Uuid,
-) -> Option<&TimelineValue<shrimply_property_model::Color<u8>>> {
-    item.modifiers
-        .iter()
-        .find_map(|modifier| modifier.effect.color(timeline_id))
-}
-
-pub(crate) fn visual_modifier_number<'a>(
-    item: &'a VideoItem,
-    path: &str,
-    id: uuid::Uuid,
-) -> Option<&'a TimelineValue<f32>> {
-    visual_modifier_at_path(item, path)?.0.number(id)
-}
-
-pub(crate) fn visual_modifier_matches(item: &VideoItem, path: &str, id: uuid::Uuid) -> bool {
-    visual_modifier_at_path(item, path).is_some_and(|(modifier, _)| modifier.id == id)
-}
-
-pub(crate) fn visual_modifier_vector2<'a>(
-    item: &'a VideoItem,
-    path: &str,
-    id: uuid::Uuid,
-) -> Option<&'a TimelineValue<panko::Vec2>> {
-    visual_modifier_at_path(item, path)?.0.number2(id)
-}
-
-pub(crate) fn visual_modifier_vector3<'a>(
-    item: &'a VideoItem,
-    path: &str,
-    id: uuid::Uuid,
-) -> Option<&'a TimelineValue<panko::Vec3>> {
-    visual_modifier_at_path(item, path)?.0.effect.number3(id)
 }
 
 pub(crate) fn set_visual_modifier_field(
@@ -185,17 +102,8 @@ pub(crate) fn set_visual_modifier_field(
     text: &str,
 ) -> Option<Result<bool, String>> {
     text_3d::set_field(item, path, text)
-        .or_else(|| shape_3d::set_field(item, path, text))
         .or_else(|| vectorize::set_field(item, path, text))
         .or_else(|| color_grading::set_field(item, path, text))
-}
-
-pub(crate) fn visual_modifier_text<'a>(
-    item: &'a VideoItem,
-    path: &str,
-    id: uuid::Uuid,
-) -> Option<&'a TimelineValue<String>> {
-    visual_modifier_at_path(item, path)?.0.effect.text(id)
 }
 
 pub(crate) fn is_sampling_method(item: &VideoItem, path: &str) -> bool {
@@ -220,7 +128,7 @@ pub(crate) fn visual_modifier_at_path<'a, 'b>(
     Some((item.modifiers.get(index.parse::<usize>().ok()?)?, field))
 }
 
-pub fn default_visual_modifier_effect(effect: &ModifierEffect) -> ModifierEffect {
+fn default_visual_modifier_effect(effect: &ModifierEffect) -> ModifierEffect {
     match effect {
         ModifierEffect::Scene3d(e) => ModifierEffect::scene_3d(e.default_same_kind()),
         ModifierEffect::Vectorize(_) => ModifierEffect::Vectorize(Default::default()),
@@ -237,15 +145,9 @@ pub(crate) fn modifier_analysis_control(
 ) -> InspectorControl {
     let mut control = InspectorControl::new(ControlKind::Analysis, path, "")
         .value(status.label.clone())
-        .components(vec![
-            status.progress.to_string(),
-            u8::from(status.running).to_string(),
-            u8::from(status.cancelling).to_string(),
-            u8::from(status.suggested).to_string(),
-        ])
         .sensitive(status.sensitive)
         .tooltip(status.tooltip.as_str())
-        .busy(status.running || status.cancelling)
+        .busy(status.active())
         .action(action);
     control.analysis = Some(status);
     control
@@ -268,15 +170,7 @@ pub(super) fn modifier_text_control(
     )
 }
 
-pub fn visual_modifier_action_valid(
-    item: &VideoItem,
-    id: uuid::Uuid,
-    action: VisualModifierChainAction,
-) -> bool {
-    edited_visual_modifier_chain(item, id, action).is_some()
-}
-
-pub fn visual_modifier_catalog(item: &VideoItem) -> Vec<VisualModifierChoice> {
+pub(crate) fn visual_modifier_catalog(item: &VideoItem) -> Vec<crate::model::ModifierChoice> {
     let Ok(state) = item.modifier_output_state() else {
         return Vec::new();
     };
@@ -284,7 +178,7 @@ pub fn visual_modifier_catalog(item: &VideoItem) -> Vec<VisualModifierChoice> {
         .filter_map(|effect| {
             let key = visual_modifier_key(&effect);
             let effect = effect.adapted_for(state)?;
-            Some(VisualModifierChoice {
+            Some(crate::model::ModifierChoice {
                 key,
                 label: effect.display_name(),
                 search_text: std::iter::once(effect.display_name())
@@ -297,229 +191,153 @@ pub fn visual_modifier_catalog(item: &VideoItem) -> Vec<VisualModifierChoice> {
 }
 
 impl InspectorController {
-    fn edit_visual_modifiers(
-        &self,
+    pub(super) fn modifier_mut<'a, T>(
+        project: &'a mut shrimply_project_document::project::Project,
         target: &InspectorTarget,
-        commit: &str,
-        edit: impl FnOnce(&mut VideoItem) -> Result<bool, String>,
-    ) -> Result<(), String> {
-        let mut project = self.project.borrow_mut();
-        let item = project
+        modifier_id: uuid::Uuid,
+        missing: &str,
+        extract: impl FnOnce(&mut ModifierEffect) -> Option<&mut T>,
+    ) -> Result<&'a mut T, String> {
+        project
             .video_item_mut(video_address(target)?)
-            .ok_or_else(|| "visual modifier item is no longer available".to_string())?;
-        if !edit(item)? {
-            return Ok(());
-        }
-        shrimply_project_document::project::commit_edit(&project, commit);
-        drop(project);
-        refresh(&self.player_state);
-        Ok(())
+            .and_then(|item| item.modifiers.iter_mut().find(|m| m.id == modifier_id))
+            .and_then(|m| extract(&mut m.effect))
+            .ok_or_else(|| missing.to_string())
     }
 
-    pub fn set_visual_modifier_enabled(
+    pub(super) fn edit_visual_modifier<T>(
         &self,
         target: &InspectorTarget,
-        id: uuid::Uuid,
-        enabled: bool,
+        modifier_id: uuid::Uuid,
+        commit: &str,
+        missing: &str,
+        extract: impl FnOnce(&mut ModifierEffect) -> Option<&mut T>,
+        edit: impl FnOnce(&mut T) -> Result<bool, String>,
     ) -> Result<(), String> {
-        self.edit_visual_modifiers(target, "toggle-visual-modifier", |item| {
-            let m = item
+        self.edit_video_item(target, commit, true, |item| {
+            let value = item
                 .modifiers
-                .iter()
-                .find(|m| m.id == id)
-                .ok_or("visual modifier is no longer available")?;
-            if m.enabled == enabled {
-                return Ok(false);
-            }
-            item.modifiers = visual_modifier_enabled_chain(item, id, enabled)
-                .ok_or("visual modifier cannot be toggled in this chain")?;
-            Ok(true)
+                .iter_mut()
+                .find(|m| m.id == modifier_id)
+                .and_then(|m| extract(&mut m.effect))
+                .ok_or_else(|| missing.to_string())?;
+            edit(value)
         })
     }
 
-    pub fn reset_visual_modifier_effect(
+    pub(crate) fn edit_visual_modifier_op(
         &self,
-        target: &InspectorTarget,
-        id: uuid::Uuid,
-        effect: ModifierEffect,
+        address: &ItemAddress,
+        op: crate::model::ModifierOp<'_>,
     ) -> Result<(), String> {
-        self.edit_visual_modifiers(target, "reset-visual-modifier", |item| {
-            let index = item
-                .modifiers
-                .iter()
-                .position(|m| m.id == id)
-                .ok_or("visual modifier is no longer available")?;
+        use crate::model::ModifierOp;
+        if let ModifierOp::Add(key) = op {
+            let snap = crate::model::player_snapshot(&self.player_state);
+            let mut project = self.project.borrow_mut();
+            let audio = self.sample_audio(&project, snap.position, snap.revision);
+            let item = project
+                .video_item(address)
+                .ok_or("video item is no longer available")?;
+            let state = item.modifier_output_state()?;
+            let effect = ModifierEffect::catalog()
+                .find(|effect| visual_modifier_key(effect) == key)
+                .and_then(|effect| effect.adapted_for(state))
+                .ok_or_else(|| format!("visual modifier is not available: {key}"))?;
+            let modifier = VisualModifier::new(configured_effect(
+                &project,
+                item,
+                snap.position,
+                &audio,
+                effect,
+            ));
+            let item = project
+                .video_item_mut(address)
+                .expect("validated video item");
             let mut modifiers = item.modifiers.clone();
-            modifiers[index].effect = effect;
-            modifiers[index].alpha_mask = None;
+            modifiers.push(modifier);
             if !modifier_chain_is_valid(item, &modifiers) {
-                return Err("visual modifier reset would invalidate the chain".into());
+                return Err("visual modifier is not valid in this chain".into());
             }
             item.modifiers = modifiers;
-            Ok(true)
-        })
-    }
-
-    pub fn copy_visual_modifier(
-        &self,
-        target: &InspectorTarget,
-        id: uuid::Uuid,
-        clipboard: &shrimply_property_transfer::SharedClipboard,
-    ) -> Result<String, String> {
-        let project = self.project.borrow();
-        let modifier = project
-            .video_item(video_address(target)?)
-            .and_then(|item| item.modifiers.iter().find(|modifier| modifier.id == id))
-            .ok_or_else(|| "visual modifier is no longer available".to_string())?;
-        let title = modifier.effect.display_name().to_string();
-        clipboard.borrow_mut().copy_visual_modifier(modifier);
-        drop(project);
-        player_state::refresh_project(
-            &self.player_state,
-            ProjectChange {
-                inspector: true,
-                ..Default::default()
-            },
-        );
-        Ok(title)
-    }
-
-    pub fn move_visual_modifier(
-        &self,
-        target: &InspectorTarget,
-        id: uuid::Uuid,
-        offset: isize,
-    ) -> Result<(), String> {
-        let action = match offset {
-            -1 => VisualModifierChainAction::MoveUp,
-            1 => VisualModifierChainAction::MoveDown,
-            _ => return Err("visual modifier move must be one position".to_string()),
-        };
-        self.edit_visual_modifier_chain(target, id, action)
-    }
-
-    pub fn remove_visual_modifier(
-        &self,
-        target: &InspectorTarget,
-        id: uuid::Uuid,
-    ) -> Result<(), String> {
-        let project = self.project.borrow();
-        let item = project
-            .video_item(video_address(target)?)
-            .ok_or_else(|| "visual modifier item is no longer available".to_string())?;
-        if !visual_modifier_action_valid(item, id, VisualModifierChainAction::Remove) {
-            return Err("visual modifier removal would invalidate the chain".to_string());
+            shrimply_project_document::project::commit_edit(&project, "add-visual-modifier");
+            drop(project);
+            self.refresh_analysis_output();
+            return Ok(());
         }
-        let cached = item
-            .modifiers
-            .iter()
-            .find(|modifier| modifier.id == id)
-            .is_some_and(|modifier| {
-                matches!(
-                    modifier.effect,
-                    ModifierEffect::Raster(ref effect)
-                        if matches!(&**effect, RasterModifierEffect::Cache(_))
-                )
-            });
-        drop(project);
-        #[cfg(not(target_arch = "wasm32"))]
-        if cached {
-            shrimply_visual_core::modifier_cache::invalidate(video_address(target)?, id)?;
+        let target = InspectorTarget::Item(address.clone());
+        match op {
+            ModifierOp::SetEnabled { id, enabled } => {
+                self.edit_video_item(&target, "toggle-visual-modifier", true, |item| {
+                    let m = item
+                        .modifiers
+                        .iter()
+                        .find(|m| m.id == id)
+                        .ok_or("visual modifier is no longer available")?;
+                    if m.enabled == enabled {
+                        return Ok(false);
+                    }
+                    let mut modifiers = item.modifiers.clone();
+                    modifiers.iter_mut().find(|m| m.id == id).unwrap().enabled = enabled;
+                    if !modifier_chain_is_valid(item, &modifiers) {
+                        return Err("visual modifier cannot be toggled in this chain".into());
+                    }
+                    item.modifiers = modifiers;
+                    Ok(true)
+                })
+            }
+            ModifierOp::Reset(id) => {
+                self.edit_video_item(&target, "reset-visual-modifier", true, |item| {
+                    let index = item
+                        .modifiers
+                        .iter()
+                        .position(|m| m.id == id)
+                        .ok_or("visual modifier is no longer available")?;
+                    let mut modifiers = item.modifiers.clone();
+                    modifiers[index].effect =
+                        default_visual_modifier_effect(&modifiers[index].effect);
+                    modifiers[index].alpha_mask = None;
+                    if !modifier_chain_is_valid(item, &modifiers) {
+                        return Err("visual modifier reset would invalidate the chain".into());
+                    }
+                    item.modifiers = modifiers;
+                    Ok(true)
+                })
+            }
+            ModifierOp::Move { id, offset } => {
+                if !matches!(offset, -1 | 1) {
+                    return Err("visual modifier move must be one position".into());
+                }
+                self.edit_video_item(&target, "move-visual-modifier", true, |item| {
+                    item.modifiers = edited_chain(item, id, Some(offset))
+                        .ok_or("visual modifier action would invalidate the chain")?;
+                    Ok(true)
+                })
+            }
+            ModifierOp::Remove(id) => {
+                let cached = {
+                    let project = self.project.borrow();
+                    let item = project
+                        .video_item(address)
+                        .ok_or("visual modifier item is no longer available")?;
+                    if edited_chain(item, id, None).is_none() {
+                        return Err("visual modifier removal would invalidate the chain".into());
+                    }
+                    item.modifiers.iter().find(|m| m.id == id).is_some_and(|m| {
+                        matches!(&m.effect, ModifierEffect::Raster(e) if matches!(&**e, RasterModifierEffect::Cache(_)))
+                    })
+                };
+                #[cfg(not(target_arch = "wasm32"))]
+                if cached {
+                    shrimply_visual_core::modifier_cache::invalidate(address, id)?;
+                }
+                self.edit_video_item(&target, "remove-visual-modifier", true, |item| {
+                    item.modifiers = edited_chain(item, id, None)
+                        .ok_or("visual modifier action would invalidate the chain")?;
+                    Ok(true)
+                })
+            }
+            ModifierOp::Add(_) => unreachable!(),
         }
-        self.edit_visual_modifier_chain(target, id, VisualModifierChainAction::Remove)
-    }
-
-    fn edit_visual_modifier_chain(
-        &self,
-        target: &InspectorTarget,
-        id: uuid::Uuid,
-        action: VisualModifierChainAction,
-    ) -> Result<(), String> {
-        let commit = if action == VisualModifierChainAction::Remove {
-            "remove-visual-modifier"
-        } else {
-            "move-visual-modifier"
-        };
-        self.edit_visual_modifiers(target, commit, |item| {
-            item.modifiers = edited_visual_modifier_chain(item, id, action)
-                .ok_or("visual modifier action would invalidate the chain")?;
-            Ok(true)
-        })
-    }
-
-    pub fn add_visual_modifier(
-        &self,
-        target: &InspectorTarget,
-        key: &str,
-    ) -> Result<uuid::Uuid, String> {
-        let address = video_address(target)?;
-        let position = crate::model::player_snapshot(&self.player_state).position;
-        let revision = crate::model::player_snapshot(&self.player_state).revision;
-        let mut project = self.project.borrow_mut();
-        let audio = self.sample_audio(&project, position, revision);
-        let item = project
-            .video_item(address)
-            .ok_or_else(|| "video item is no longer available".to_string())?;
-        let state = item.modifier_output_state()?;
-        let effect = ModifierEffect::catalog()
-            .find(|effect| visual_modifier_key(effect) == key)
-            .and_then(|effect| effect.adapted_for(state))
-            .ok_or_else(|| format!("visual modifier is not available: {key}"))?;
-        let effect = configured_effect(&project, item, position, &audio, effect);
-        let modifier = VisualModifier::new(effect);
-        let id = modifier.id;
-        let item = project
-            .video_item_mut(address)
-            .expect("validated video item must remain available");
-        let mut modifiers = item.modifiers.clone();
-        modifiers.push(modifier);
-        if !modifier_chain_is_valid(item, &modifiers) {
-            return Err("visual modifier is not valid in this chain".to_string());
-        }
-        item.modifiers = modifiers;
-        shrimply_project_document::project::commit_edit(&project, "add-visual-modifier");
-        drop(project);
-        refresh(&self.player_state);
-        Ok(id)
-    }
-
-    pub fn can_paste_visual_modifiers(
-        &self,
-        target: &InspectorTarget,
-        clipboard: &shrimply_property_transfer::SharedClipboard,
-    ) -> bool {
-        let Ok(address) = video_address(target) else {
-            return false;
-        };
-        clipboard
-            .borrow()
-            .can_append_modifiers(&self.project.borrow(), std::slice::from_ref(address))
-    }
-
-    pub fn paste_visual_modifiers(
-        &self,
-        target: &InspectorTarget,
-        clipboard: &shrimply_property_transfer::SharedClipboard,
-    ) -> Result<usize, String> {
-        let address = video_address(target)?.clone();
-        let mut project = self.project.borrow_mut();
-        let result = clipboard
-            .borrow()
-            .append_modifiers(&mut project, std::slice::from_ref(&address));
-        if !result.changed {
-            return Ok(0);
-        }
-        shrimply_project_document::project::commit_edit(&project, "paste-item-modifiers");
-        drop(project);
-        player_state::refresh_project(
-            &self.player_state,
-            ProjectChange {
-                video: result.video,
-                inspector: true,
-                ..Default::default()
-            },
-        );
-        Ok(result.modifiers_added)
     }
 }
 
@@ -583,40 +401,28 @@ fn video_address(target: &InspectorTarget) -> Result<&ItemAddress, String> {
     }
 }
 
-pub fn edited_visual_modifier_chain(
+fn edited_chain(
     item: &VideoItem,
     id: uuid::Uuid,
-    action: VisualModifierChainAction,
+    offset: Option<isize>,
 ) -> Option<Vec<VisualModifier>> {
     let mut modifiers = item.modifiers.clone();
-    let index = modifiers.iter().position(|modifier| modifier.id == id)?;
-    match action {
-        VisualModifierChainAction::MoveUp if index > 0 => modifiers.swap(index, index - 1),
-        VisualModifierChainAction::MoveDown if index + 1 < modifiers.len() => {
-            modifiers.swap(index, index + 1);
+    let index = modifiers.iter().position(|m| m.id == id)?;
+    match offset {
+        Some(delta) => {
+            let dest = index
+                .checked_add_signed(delta)
+                .filter(|&d| d < modifiers.len())?;
+            modifiers.swap(index, dest);
         }
-        VisualModifierChainAction::Remove => {
+        None => {
             modifiers.remove(index);
         }
-        _ => return None,
     }
     modifier_chain_is_valid(item, &modifiers).then_some(modifiers)
 }
 
-pub fn visual_modifier_enabled_chain(
-    item: &VideoItem,
-    id: uuid::Uuid,
-    enabled: bool,
-) -> Option<Vec<VisualModifier>> {
-    let mut modifiers = item.modifiers.clone();
-    modifiers
-        .iter_mut()
-        .find(|modifier| modifier.id == id)?
-        .enabled = enabled;
-    modifier_chain_is_valid(item, &modifiers).then_some(modifiers)
-}
-
-pub fn modifier_chain_is_valid(item: &VideoItem, modifiers: &[VisualModifier]) -> bool {
+fn modifier_chain_is_valid(item: &VideoItem, modifiers: &[VisualModifier]) -> bool {
     let Ok(state) = item.modifier_output_state_for(modifiers) else {
         return false;
     };
@@ -626,15 +432,4 @@ pub fn modifier_chain_is_valid(item: &VideoItem, modifiers: &[VisualModifier]) -
         .as_ref()
         .is_some_and(|mask| mask.enabled)
         || state.kind == VisualKind::Raster
-}
-
-fn refresh(state: &shrimply_editor_state::player_state::SharedPlayerState) {
-    player_state::refresh_project(
-        state,
-        ProjectChange {
-            video: true,
-            inspector: true,
-            ..Default::default()
-        },
-    );
 }

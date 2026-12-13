@@ -61,17 +61,13 @@ impl Interface {
     ) -> Self {
         self.functions.insert(
             name,
-            prelude::Builtin {
+            prelude::Builtin::new(
                 name,
                 documentation,
-                parameters: parameters.into_iter().collect(),
+                parameters.into_iter().collect(),
                 result,
-                state_effect: false,
-                timing: Default::default(),
-                content: Default::default(),
-                execute: prelude::Execution::Host,
-                check: crate::native_types::fixed,
-            },
+                prelude::Execution::Host,
+            ),
         );
         self
     }

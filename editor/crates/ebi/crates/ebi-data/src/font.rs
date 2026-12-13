@@ -5,13 +5,13 @@ pub(crate) mod portable;
 mod portable {
     use super::{Arc, Font, FontEpoch, Fraction, ShapedText};
     const UNAVAILABLE: &str = "text layout is unavailable in this build; enable Ebi's native-text feature to shape or validate font assets";
-    pub(super) fn system_font_epoch() -> Option<FontEpoch> {
+    pub fn system_font_epoch() -> Option<FontEpoch> {
         None
     }
-    pub(super) fn register_application_font(_: impl AsRef<std::path::Path>) -> Result<(), String> {
+    pub fn register_application_font(_: impl AsRef<std::path::Path>) -> Result<(), String> {
         Err(UNAVAILABLE.into())
     }
-    pub(super) fn validate(_: &[u8]) -> Result<(), String> {
+    pub fn validate(_: &[u8]) -> Result<(), String> {
         Err(UNAVAILABLE.into())
     }
     pub(super) fn shape(
@@ -30,22 +30,15 @@ mod portable {
 }
 use ebi_core::{Font, Fraction, Geometry, TextSegment, Vec2, verify::Bounds};
 pub use ika_fonts::{FontChange, FontEpoch, ShapedText, subscribe};
+#[cfg(not(target_arch = "wasm32"))]
+pub use portable::register_application_font;
 #[cfg(target_arch = "wasm32")]
 pub use portable::{WebFont, configure_web_fonts};
 #[cfg(any(feature = "native-text", target_arch = "wasm32"))]
 pub use portable::{family_available, register_font_faces};
+pub use portable::{system_font_epoch, validate};
 use std::sync::Arc;
 
-pub fn system_font_epoch() -> Option<FontEpoch> {
-    portable::system_font_epoch()
-}
-#[cfg(not(target_arch = "wasm32"))]
-pub fn register_application_font(path: impl AsRef<std::path::Path>) -> Result<(), String> {
-    portable::register_application_font(path)
-}
-pub fn validate(bytes: &[u8]) -> Result<(), String> {
-    portable::validate(bytes)
-}
 pub fn cached_shape(
     font: &Font,
     text: &str,

@@ -2,25 +2,23 @@ use panko::{Vec2, Vec3};
 use shrimply_project_document::project::{
     ItemAddress, Project, ResolvedTransform, Time, Transform, VideoItem, VideoItemContent,
 };
-use shrimply_property_model::timeline_value::{TimelineBase, TimelineValue, TimelineVector};
+use shrimply_property_model::timeline_value::{TimelineBase, TimelineValue};
 
 use crate::{
-    ControlKind, InspectorCommit, InspectorControl, InspectorController, InspectorRuntime,
-    InspectorSection, InspectorTarget, KeyframeCommits, LayeredState, NumberSpec, VideoCard,
+    InspectorCommit, InspectorController, InspectorItem, InspectorRuntime, InspectorSection,
+    InspectorTarget, KeyframeCommits, NumberSpec,
 };
 
-pub const TRANSFORM_CARD_KEY: &str = "transform";
-pub const TRANSFORM_CARD_TITLE: &str = "Transform";
 pub const TRANSFORM_LIVE_COMMIT: &str = "video-transform";
-pub const RESET_TRANSFORM_COMMIT: &str = "reset-transform";
-pub const TRANSFORM_KEYFRAME_COMMITS: KeyframeCommits = KeyframeCommits {
+pub const ROTATION_PATH: &str = "/transform/rotation_degrees";
+const TRANSFORM_KEYFRAME_COMMITS: KeyframeCommits = KeyframeCommits {
     toggle: "video-transform-keyframes",
-    edit: "video-transform-keyframe",
     add: "add-transform-keyframe",
     delete: "delete-transform-keyframe",
     move_keyframe: "video-transform-keyframe-point",
     paste: "paste-transform-keyframes",
     interpolation: "video-transform-keyframe-interpolation",
+    text_interpolation: "",
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -32,7 +30,7 @@ pub enum Vec2Field {
 }
 
 impl Vec2Field {
-    pub const ALL: [Self; 4] = [Self::Position, Self::Anchor, Self::Scale, Self::Shear];
+    const ALL: [Self; 4] = [Self::Position, Self::Anchor, Self::Scale, Self::Shear];
 
     pub const fn path(self) -> &'static str {
         match self {
@@ -44,7 +42,7 @@ impl Vec2Field {
     }
 
     pub fn from_path(path: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|field| field.path() == path)
+        Self::ALL.into_iter().find(|f| f.path() == path)
     }
 
     pub const fn label(self) -> &'static str {
@@ -56,7 +54,7 @@ impl Vec2Field {
         }
     }
 
-    pub fn number(self) -> NumberSpec {
+    fn number(self) -> NumberSpec {
         match self {
             Self::Position | Self::Anchor => crate::present::PX_INT,
             Self::Scale => NumberSpec {
@@ -64,49 +62,36 @@ impl Vec2Field {
                 drag_step: 0.01,
                 digits: 2,
                 unit: "x",
-                ..NumberSpec::default()
+                ..Default::default()
             },
             Self::Shear => NumberSpec {
                 drag_step: 0.01,
                 digits: 2,
-                ..NumberSpec::default()
+                ..Default::default()
             },
         }
     }
 
-    pub const fn lock(self) -> bool {
-        matches!(self, Self::Scale)
-    }
-
-    pub fn value(self, transform: ResolvedTransform) -> Vec2 {
+    pub fn timeline(self, t: &Transform) -> &TimelineValue<Vec2> {
         match self {
-            Self::Position => transform.position,
-            Self::Anchor => transform.anchor,
-            Self::Scale => transform.scale,
-            Self::Shear => transform.shear,
+            Self::Position => &t.position,
+            Self::Anchor => &t.anchor,
+            Self::Scale => &t.scale,
+            Self::Shear => &t.shear,
         }
     }
 
-    pub fn timeline(self, transform: &Transform) -> &TimelineValue<Vec2> {
+    fn timeline_mut(self, t: &mut Transform) -> &mut TimelineValue<Vec2> {
         match self {
-            Self::Position => &transform.position,
-            Self::Anchor => &transform.anchor,
-            Self::Scale => &transform.scale,
-            Self::Shear => &transform.shear,
+            Self::Position => &mut t.position,
+            Self::Anchor => &mut t.anchor,
+            Self::Scale => &mut t.scale,
+            Self::Shear => &mut t.shear,
         }
     }
 
-    pub fn timeline_mut(self, transform: &mut Transform) -> &mut TimelineValue<Vec2> {
-        match self {
-            Self::Position => &mut transform.position,
-            Self::Anchor => &mut transform.anchor,
-            Self::Scale => &mut transform.scale,
-            Self::Shear => &mut transform.shear,
-        }
-    }
-
-    pub fn normalize(self, value: Vec2) -> Vec2 {
-        if self.lock() {
+    fn normalize(self, value: Vec2) -> Vec2 {
+        if self == Self::Scale {
             value.max(Vec2::ZERO)
         } else {
             value
@@ -114,53 +99,11 @@ impl Vec2Field {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ScalarField {
-    RotationDegrees,
-}
-
-impl ScalarField {
-    pub const fn path(self) -> &'static str {
-        match self {
-            Self::RotationDegrees => "/transform/rotation_degrees",
-        }
-    }
-
-    pub fn from_path(path: &str) -> Option<Self> {
-        (path == Self::RotationDegrees.path()).then_some(Self::RotationDegrees)
-    }
-
-    pub fn timeline(self, transform: &Transform) -> &TimelineValue<f32> {
-        match self {
-            Self::RotationDegrees => &transform.rotation_degrees,
-        }
-    }
-
-    pub fn timeline_mut(self, transform: &mut Transform) -> &mut TimelineValue<f32> {
-        match self {
-            Self::RotationDegrees => &mut transform.rotation_degrees,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum TransformField {
-    Vec2(Vec2Field),
-    Scalar(ScalarField),
-}
-
-impl TransformField {
-    pub fn from_path(path: &str) -> Option<Self> {
-        Vec2Field::from_path(path)
-            .map(Self::Vec2)
-            .or_else(|| ScalarField::from_path(path).map(Self::Scalar))
-    }
-
-    pub fn timeline_id(self, transform: &Transform) -> uuid::Uuid {
-        match self {
-            Self::Vec2(field) => field.timeline(transform).id,
-            Self::Scalar(field) => field.timeline(transform).id,
-        }
+pub(crate) fn timeline_id(transform: &Transform, path: &str) -> Option<uuid::Uuid> {
+    if path == ROTATION_PATH {
+        Some(transform.rotation_degrees.id)
+    } else {
+        Vec2Field::from_path(path).map(|f| f.timeline(transform).id)
     }
 }
 
@@ -169,7 +112,7 @@ pub(crate) fn card(
     address: &ItemAddress,
     item: &VideoItem,
     runtime: InspectorRuntime,
-) -> Option<VideoCard> {
+) -> Option<InspectorItem> {
     if matches!(
         item.content,
         VideoItemContent::Obj(_)
@@ -186,15 +129,15 @@ pub(crate) fn card(
         })
         .unwrap_or_else(|| item.transform.fallback());
     Some(
-        VideoCard::new(
-            TRANSFORM_CARD_KEY,
-            TRANSFORM_CARD_TITLE,
+        InspectorItem::new(
+            "transform",
+            "Transform",
             section(&item.transform, display, runtime),
         )
-        .reset(
+        .reset_video_field(
             "/transform",
             crate::present::json(&item.natural_transform(project.canvas_size)),
-            RESET_TRANSFORM_COMMIT,
+            "reset-transform",
         ),
     )
 }
@@ -205,47 +148,43 @@ pub fn section(
     runtime: InspectorRuntime,
 ) -> InspectorSection {
     let mut section = InspectorSection::default();
-    for field in Vec2Field::ALL {
-        let timeline = field.timeline(transform);
-        let v = field.value(display);
-        let path = field.path();
-        let control = InspectorControl::new(ControlKind::LayeredVector2, path, field.label())
-            .components(vec![v.x.to_string(), v.y.to_string()])
-            .number(field.number())
-            .width_characters(7)
-            .prefixes(["X", "Y"])
-            .layered(path, LayeredState::from(timeline))
-            .timeline(
-                timeline.id,
-                crate::keyframe_graph::speed_graph(timeline, runtime, <Vec2 as TimelineVector>::distance),
+    for (field, v) in [
+        (Vec2Field::Position, display.position),
+        (Vec2Field::Anchor, display.anchor),
+        (Vec2Field::Scale, display.scale),
+        (Vec2Field::Shear, display.shear),
+    ] {
+        section.add(
+            crate::present::layered_vec2(
+                field.path(),
+                field.label(),
+                field.timeline(transform),
+                runtime,
+                field.number(),
+                (["X", "Y"], field == Vec2Field::Scale),
+                TRANSFORM_LIVE_COMMIT,
             )
-            .live_commit(TRANSFORM_LIVE_COMMIT)
-            .keyframe_commits(TRANSFORM_KEYFRAME_COMMITS);
-        section.add(if field.lock() {
-            control.lock()
-        } else {
-            control
-        });
+            .components(vec![v.x.to_string(), v.y.to_string()])
+            .keyframe_commits(TRANSFORM_KEYFRAME_COMMITS),
+        );
     }
-    let rot_tl = &transform.rotation_degrees;
-    let rot_path = ScalarField::RotationDegrees.path();
     section.add(
-        InspectorControl::new(ControlKind::LayeredNumber, rot_path, "Rotation")
-            .value(f64::from(display.rotation_degrees).to_string())
-            .number(NumberSpec {
+        crate::present::layered_scalar(
+            ROTATION_PATH,
+            "Rotation",
+            &transform.rotation_degrees,
+            runtime,
+            NumberSpec {
                 drag_step: 0.1,
                 digits: 1,
                 unit: "°",
-                ..NumberSpec::default()
-            })
-            .width_characters(9)
-            .layered(rot_path, LayeredState::from(rot_tl))
-            .timeline(
-                rot_tl.id,
-                crate::keyframe_graph::scalar_graph(rot_tl, runtime, f64::from),
-            )
-            .live_commit(TRANSFORM_LIVE_COMMIT)
-            .keyframe_commits(TRANSFORM_KEYFRAME_COMMITS),
+                ..Default::default()
+            },
+            9,
+            TRANSFORM_LIVE_COMMIT,
+        )
+        .value(f64::from(display.rotation_degrees).to_string())
+        .keyframe_commits(TRANSFORM_KEYFRAME_COMMITS),
     );
     section
 }
@@ -310,35 +249,27 @@ impl InspectorController {
         commit: InspectorCommit<'_>,
     ) -> Result<(), String> {
         if !first.is_finite() || !second.is_finite() {
-            return Err("transform vector must be finite".to_string());
+            return Err("transform vector must be finite".into());
         }
         let next = Vec2::new(first as f32, second as f32);
         if let Some(field) = Vec2Field::from_path(path) {
             return self.edit_transform(target, commit, |transform, runtime| {
-                set_vector(
+                edit_vec_curve(
                     field.timeline_mut(transform),
                     runtime,
                     field.normalize(next),
+                    |a, b| (*a - *b).length_squared() <= 0.000_001,
                 )
             });
         }
-        let (mut timeline, runtime) =
-            self.snapshot_json_timeline::<Vec2>(target, path, "vector")?;
-        if !set_vector(&mut timeline, runtime, next)? {
-            return Ok(());
-        }
-        self.set_live_keyframe_graph_value_with_commit(
-            target,
-            path,
-            crate::timeline::serialize_value(&timeline),
-            commit,
-        )
+        self.edit_json_vec(target, path, next, commit, |a, b| {
+            (*a - *b).length_squared() <= 0.000_001
+        })
     }
 
-    pub(crate) fn set_transform_scalar_value(
+    pub(crate) fn set_transform_rotation_value(
         &self,
         target: &InspectorTarget,
-        field: ScalarField,
         timeline_id: uuid::Uuid,
         value: f64,
         commit: InspectorCommit<'_>,
@@ -347,7 +278,7 @@ impl InspectorController {
             return Err("transform scalar is outside the supported range".into());
         }
         self.edit_transform(target, commit, |transform, runtime| {
-            let timeline = field.timeline_mut(transform);
+            let timeline = &mut transform.rotation_degrees;
             if timeline.id != timeline_id {
                 return Err("transform scalar is no longer available".into());
             }
@@ -370,16 +301,30 @@ impl InspectorController {
         commit: InspectorCommit<'_>,
     ) -> Result<(), String> {
         if !first.is_finite() || !second.is_finite() || !third.is_finite() {
-            return Err("modifier vector must be finite".to_string());
+            return Err("modifier vector must be finite".into());
         }
-        let (mut timeline, runtime) =
-            self.snapshot_json_timeline::<Vec3>(target, path, "vector")?;
-        let time = edit_time(matches!(timeline.base, TimelineBase::Keyframes(_)), runtime)?;
-        if !crate::timeline_value::set_vec3_value(
-            &mut timeline,
-            time,
-            Vec3::new(first as f32, second as f32, third as f32),
-        ) {
+        let next = Vec3::new(first as f32, second as f32, third as f32);
+        self.edit_json_vec(target, path, next, commit, |a, b| {
+            a.abs_diff_eq(*b, 0.000_001)
+        })
+    }
+
+    fn edit_json_vec<T>(
+        &self,
+        target: &InspectorTarget,
+        path: &str,
+        next: T,
+        commit: InspectorCommit<'_>,
+        approx: impl Fn(&T, &T) -> bool,
+    ) -> Result<(), String>
+    where
+        T: shrimply_property_model::timeline_value::TimelineValueType<
+                Keyframe = shrimply_property_model::timeline_value::TimelineCurveKeyframe<T>,
+            > + serde::de::DeserializeOwned
+            + serde::Serialize,
+    {
+        let (mut timeline, runtime) = self.snapshot_json_timeline::<T>(target, path, "vector")?;
+        if !edit_vec_curve(&mut timeline, runtime, next, approx)? {
             return Ok(());
         }
         self.set_live_keyframe_graph_value_with_commit(
@@ -395,19 +340,34 @@ fn edit_time(keyframed: bool, runtime: InspectorRuntime) -> Result<Time, String>
     if keyframed {
         runtime
             .keyframe_playhead
-            .ok_or_else(|| "keyframe time is no longer available".to_string())
+            .ok_or_else(|| "keyframe time is no longer available".into())
     } else {
         Ok(Time::ZERO)
     }
 }
 
-fn set_vector(
-    timeline: &mut TimelineValue<Vec2>,
+fn edit_vec_curve<T>(
+    timeline: &mut TimelineValue<T>,
     runtime: InspectorRuntime,
-    next: Vec2,
-) -> Result<bool, String> {
+    next: T,
+    approx: impl Fn(&T, &T) -> bool,
+) -> Result<bool, String>
+where
+    T: shrimply_property_model::timeline_value::TimelineValueType<
+            Keyframe = shrimply_property_model::timeline_value::TimelineCurveKeyframe<T>,
+        >,
+{
     let time = edit_time(matches!(timeline.base, TimelineBase::Keyframes(_)), runtime)?;
-    Ok(crate::timeline_value::set_vec2_value(timeline, time, next))
+    Ok(shrimply_property_model::timeline_value::edit_curve_value(
+        timeline,
+        time,
+        next,
+        approx,
+        shrimply_property_model::timeline_value::CurveEditPolicy {
+            unchanged_keyframe_is_noop: false,
+            insert: shrimply_property_model::timeline_value::CurveKeyframeInsert::InheritPreviousInterpolation,
+        },
+    ))
 }
 
 #[cfg(test)]
@@ -459,10 +419,13 @@ mod tests {
 
         let inspector = InspectorController::new(Rc::new(RefCell::new(project)), player, selection);
         let target = InspectorTarget::Item(address);
-        let control =
-            InspectorControl::new(ControlKind::LayeredVector2, field.path(), field.label())
-                .timeline(timeline_id, None)
-                .live_commit(TRANSFORM_LIVE_COMMIT);
+        let control = crate::InspectorControl::new(
+            crate::ControlKind::LayeredVector2,
+            field.path(),
+            field.label(),
+        )
+        .timeline(timeline_id, None)
+        .live_commit(TRANSFORM_LIVE_COMMIT);
         inspector
             .set_control_expression(&target, &control, true)
             .unwrap();

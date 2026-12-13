@@ -4,12 +4,31 @@ mod sample;
 mod spatial;
 
 use super::*;
-use crate::prelude::{Execution, element_parameters, parameter};
+use crate::prelude::{Execution, element_parameters, op_builtin};
 use ebi_core::math::chart::coordinates::{self, Axis, Domain};
 
 pub(crate) use sample::sample;
 
 type ArgMap = OrdMap<String, Value>;
+
+const PLANES: &[(&str, &str, &str)] = &[
+    ("Axes", "cartesian", "Define Cartesian plot coordinates."),
+    (
+        "NumberPlane",
+        "grid",
+        "Define Cartesian plot coordinates with a grid.",
+    ),
+    (
+        "ComplexPlane",
+        "complex",
+        "Define a complex plane using [real, imaginary] pairs.",
+    ),
+    (
+        "PolarPlane",
+        "polar",
+        "Define polar plot coordinates with circles and radial guides.",
+    ),
+];
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Op {
@@ -146,74 +165,53 @@ impl Op {
 }
 
 pub(super) fn builtins() -> impl Iterator<Item = Builtin> {
-    let mut plot_parameters = vec![
-        req("axes", axis_type()),
-        opt("children", Type::list(Type::Element)),
-        opt("hide_axes", Type::Bool),
-        opt("edge_axes", Type::Bool),
-        opt("axis_fill", Paint::ty()),
-    ];
-    plot_parameters.extend(
-        frame_parameters()
-            .into_iter()
-            .filter(|p| p.ty != Type::Bool),
-    );
     let plot = visual(
         "Plot",
         "Lay out axes, series, and overlays in one shared coordinate space.",
-        plot_parameters,
+        params![
+            "axes": axis_type(),
+            ?"children": Type::list(Type::Element),
+            ?"hide_axes": Type::Bool,
+            ?"edge_axes": Type::Bool,
+            ?"axis_fill": Paint::ty(),
+            ..frame_parameters().into_iter().filter(|p| p.ty != Type::Bool),
+        ],
         Type::Element,
         false,
     );
-    [
-        ("Axes", "Define Cartesian plot coordinates."),
-        (
-            "NumberPlane",
-            "Define Cartesian plot coordinates with a grid.",
-        ),
-        (
-            "ComplexPlane",
-            "Define a complex plane using [real, imaginary] pairs.",
-        ),
-        (
-            "PolarPlane",
-            "Define polar plot coordinates with circles and radial guides.",
-        ),
-    ]
-    .into_iter()
-    .map(|(name, doc)| {
-        let mut params = vec![
-            opt("x_range", range()),
-            opt("y_range", range()),
-            opt("x_length", Type::length()),
-            opt("y_length", Type::length()),
-            opt("x_log_base", Type::number()),
-            opt("y_log_base", Type::number()),
-        ];
-        if name == "PolarPlane" {
-            params.push(opt("radius", Type::number()));
-        }
-        Builtin::pure(name, doc, params, axis_type(), evaluate)
-    })
-    .chain(["NumberLine", "UnitInterval"].into_iter().map(|name| {
-        let mut params = vec![opt("x_range", range()), opt("length", Type::length())];
-        params.extend(frame_parameters());
-        visual(
-            name,
-            "Draw a number line with ticks and labels.",
-            params,
-            Type::Element,
-            false,
+    PLANES
+        .iter()
+        .map(|&(name, _, doc)| {
+            let mut params = params![
+                ?"x_range": range(),
+                ?"y_range": range(),
+                ?"x_length": Type::length(),
+                ?"y_length": Type::length(),
+                ?"x_log_base": Type::number(),
+                ?"y_log_base": Type::number(),
+            ];
+            if name == "PolarPlane" {
+                params.extend(params![?"radius": Type::number()]);
+            }
+            Builtin::pure(name, doc, params, axis_type(), evaluate)
+        })
+        .chain(["NumberLine", "UnitInterval"].into_iter().map(|name| {
+            visual(
+                name,
+                "Draw a number line with ticks and labels.",
+                params![?"x_range": range(), ?"length": Type::length(), ..frame_parameters()],
+                Type::Element,
+                false,
+            )
+        }))
+        .chain(
+            METHODS
+                .iter()
+                .filter(|(n, _, _)| !n.contains('.'))
+                .map(operation),
         )
-    }))
-    .chain(
-        METHODS
-            .iter()
-            .filter(|(n, _, _)| !n.contains('.'))
-            .map(operation),
-    )
-    .chain([plot])
-    .chain(spatial::builtins())
+        .chain([plot])
+        .chain(spatial::builtins())
 }
 
 pub(crate) fn methods() -> &'static [Builtin] {
@@ -228,12 +226,6 @@ pub(crate) fn methods() -> &'static [Builtin] {
     })
 }
 
-pub(crate) fn methods_for(receiver: &Type) -> impl Iterator<Item = &'static Builtin> {
-    methods()
-        .iter()
-        .filter(move |b| b.parameters[0].ty.accepts(receiver))
-}
-
 pub(super) fn expensive(name: &str) -> Option<&'static str> {
     let op = op(name)?;
     match op {
@@ -244,12 +236,12 @@ pub(super) fn expensive(name: &str) -> Option<&'static str> {
 }
 
 fn frame_parameters() -> Vec<Parameter> {
-    vec![
-        opt("font", Type::Font),
-        opt("font_size", Type::length()),
-        opt("show_labels", Type::Bool),
-        opt("tips", Type::Bool),
-        opt("stroke_width", Type::length()),
+    params![
+        ?"font": Type::Font,
+        ?"font_size": Type::length(),
+        ?"show_labels": Type::Bool,
+        ?"tips": Type::Bool,
+        ?"stroke_width": Type::length(),
     ]
 }
 
@@ -282,12 +274,8 @@ fn visual(
 }
 
 fn projection_builtin(name: &'static str, doc: &'static str) -> Option<Builtin> {
-    let (sig_params, result) = math::projection::native::Op::from_method(name)?.signature();
-    let params = sig_params
-        .into_iter()
-        .map(|(n, ty, r)| parameter(n, ty, r))
-        .collect();
-    Some(Builtin::pure(name, doc, params, result, evaluate))
+    let sig = math::projection::native::Op::from_method(name)?.signature();
+    Some(op_builtin(name, doc, sig, evaluate))
 }
 
 fn operation(&(name, doc, op): &(&'static str, &'static str, Op)) -> Builtin {
@@ -298,17 +286,17 @@ fn operation(&(name, doc, op): &(&'static str, &'static str, Op)) -> Builtin {
     let pair = |ty| Type::vec(ty, 2);
     let points = || Type::list(pair(num.clone()));
     let method = name.contains('.');
-    let mut params = Vec::new();
+    let mut ps = Vec::new();
     if method {
-        params.push(req("axes", axis_type()));
+        ps.extend(params!["axes": axis_type()]);
     }
     if op.callback().is_some() {
-        params.push(req("function", Type::Unknown));
+        ps.extend(params!["function": Type::Unknown]);
     }
     let result = match op {
         Op::Origin => pair(len.clone()),
         Op::GraphPoint | Op::GraphCoords | Op::Tangent | Op::Angle => {
-            params.extend([req("x", num.clone()), opt("dx", num.clone())]);
+            ps.extend(params!["x": num.clone(), ?"dx": num.clone()]);
             match op {
                 Op::GraphPoint => pair(len.clone()),
                 Op::GraphCoords => pair(num.clone()),
@@ -319,123 +307,89 @@ fn operation(&(name, doc, op): &(&'static str, &'static str, Op)) -> Builtin {
         _ => Type::Element,
     };
     match op {
-        Op::Frame | Op::XAxis | Op::YAxis => params.extend(frame_parameters()),
+        Op::Frame | Op::XAxis | Op::YAxis => ps.extend(frame_parameters()),
         Op::Labels | Op::XLabel | Op::YLabel => {
-            params.extend([
-                req("text", Type::String),
-                opt("font", Type::Font),
-                opt("font_size", len.clone()),
-            ]);
+            ps.extend(params!["text": Type::String, ?"font": Type::Font, ?"font_size": len.clone()]);
             if op == Op::Labels {
-                params.push(req("x", num.clone()));
+                ps.extend(params!["x": num.clone()]);
             }
         }
-        Op::AxisLabels => params.extend([
-            opt("x_label", Type::String),
-            opt("y_label", Type::String),
-            opt("font", Type::Font),
-            opt("font_size", len.clone()),
+        Op::AxisLabels => ps.extend(params![
+            ?"x_label": Type::String, ?"y_label": Type::String, ?"font": Type::Font, ?"font_size": len.clone(),
         ]),
         Op::Guides | Op::Vertical | Op::Horizontal | Op::Vector => {
-            params.extend([
-                req("point", pair(num.clone())),
-                opt("stroke_width", len.clone()),
-            ]);
+            ps.extend(params!["point": pair(num.clone()), ?"stroke_width": len.clone()]);
         }
         Op::Line | Op::Scatter => {
-            params.extend([req("points", points()), opt("radius", len.clone())]);
+            ps.extend(params!["points": points(), ?"radius": len.clone()]);
             if op == Op::Line {
-                params.extend([
-                    opt("add_vertex_dots", Type::Bool),
-                    opt("stroke_width", len.clone()),
-                ]);
+                ps.extend(params![?"add_vertex_dots": Type::Bool, ?"stroke_width": len.clone()]);
             }
         }
         Op::Bars => {
             if method {
-                params.push(req("points", points()));
+                ps.extend(params!["points": points()]);
             } else {
-                params.extend([
-                    req("values", Type::list(num.clone())),
-                    opt("bar_names", Type::list(Type::String)),
-                    opt("y_range", range()),
-                    opt("font", Type::Font),
-                    opt("font_size", len.clone()),
+                ps.extend(params![
+                    "values": Type::list(num.clone()), ?"bar_names": Type::list(Type::String),
+                    ?"y_range": range(), ?"font": Type::Font, ?"font_size": len.clone(),
                 ]);
             }
-            params.extend([
-                opt("bar_width", num.clone()),
-                opt("baseline", num.clone()),
-                opt("colors", Type::list(Type::Color)),
-            ]);
+            ps.extend(params![?"bar_width": num.clone(), ?"baseline": num.clone(), ?"colors": Type::list(Type::Color)]);
         }
         Op::Secant | Op::TangentLine => {
-            params.extend([
-                req("x", num.clone()),
-                opt("dx", num.clone()),
-                opt("stroke_width", len.clone()),
-            ]);
+            ps.extend(params!["x": num.clone(), ?"dx": num.clone(), ?"stroke_width": len.clone()]);
             if op == Op::TangentLine {
-                params.push(opt("line_length", len.clone()));
+                ps.extend(params![?"line_length": len.clone()]);
             }
         }
         Op::VerticalToGraph | Op::HorizontalToGraph => {
-            params.extend([req("x", num.clone()), opt("stroke_width", len.clone())]);
+            ps.extend(params!["x": num.clone(), ?"stroke_width": len.clone()]);
         }
         Op::Origin | Op::GraphPoint | Op::GraphCoords | Op::Tangent | Op::Angle | Op::Transform => {
         }
         _ => {
             let ranged = matches!(op, Op::Parametric | Op::Polar);
             let two_d = matches!(op, Op::Implicit | Op::Field | Op::Streamlines);
-            params.extend([
-                opt(if ranged { "t_range" } else { "x_range" }, range()),
-                opt("samples", num.clone()),
-                opt("stroke_width", len.clone()),
-            ]);
+            ps.push(crate::prelude::opt(if ranged { "t_range" } else { "x_range" }, range()));
+            ps.extend(params![?"samples": num.clone(), ?"stroke_width": len.clone()]);
             if two_d {
-                params.extend([opt("y_range", range()), opt("y_samples", num.clone())]);
+                ps.extend(params![?"y_range": range(), ?"y_samples": num.clone()]);
             }
             if !method {
                 if !two_d {
-                    params.push(opt("y_range", range()));
+                    ps.extend(params![?"y_range": range()]);
                 }
-                params.push(opt("axes", axis_type()));
+                ps.extend(params![?"axes": axis_type()]);
             }
             match op {
                 Op::Area | Op::Riemann => {
-                    params.extend([
-                        opt("baseline", num.clone()),
-                        opt("bounded_function", Type::Unknown),
-                        opt("fill_opacity", num.clone()),
+                    ps.extend(params![
+                        ?"baseline": num.clone(), ?"bounded_function": Type::Unknown, ?"fill_opacity": num.clone(),
                     ]);
                     if op == Op::Riemann {
-                        params.extend([
-                            opt("dx", num.clone()),
-                            opt(
-                                "input_sample_type",
-                                Type::string_choices(["left", "center", "right"]),
-                            ),
-                            opt("negative_fill", Type::Color),
+                        ps.extend(params![
+                            ?"dx": num.clone(),
+                            ?"input_sample_type": Type::string_choices(["left", "center", "right"]),
+                            ?"negative_fill": Type::Color,
                         ]);
                     }
                 }
-                Op::Implicit => params.push(opt("level", num.clone())),
-                Op::Integral => params.push(opt("initial", num.clone())),
-                Op::Field => params.push(opt("vector_scale", num.clone())),
-                Op::Streamlines => {
-                    params.extend([opt("steps", num.clone()), opt("dt", num.clone())])
-                }
+                Op::Implicit => ps.extend(params![?"level": num.clone()]),
+                Op::Integral => ps.extend(params![?"initial": num.clone()]),
+                Op::Field => ps.extend(params![?"vector_scale": num.clone()]),
+                Op::Streamlines => ps.extend(params![?"steps": num.clone(), ?"dt": num.clone()]),
                 Op::Plot | Op::Parametric | Op::Polar => {
-                    params.push(opt("discontinuities", Type::list(num.clone())));
+                    ps.extend(params![?"discontinuities": Type::list(num.clone())]);
                     if op == Op::Plot {
-                        params.push(opt("parameter", num));
+                        ps.extend(params![?"parameter": num]);
                     }
                 }
                 _ => {}
             }
         }
     }
-    visual(name, doc, params, result, op.callback().is_some())
+    visual(name, doc, ps, result, op.callback().is_some())
 }
 
 fn op(name: &str) -> Option<Op> {
@@ -516,14 +470,20 @@ impl Axes<2> {
     }
 }
 
-fn make_axes(name: &str, args: &ArgMap) -> Result<Value, String> {
-    let plane = match name {
-        "Axes" => "cartesian",
-        "NumberPlane" => "grid",
-        "ComplexPlane" => "complex",
-        "PolarPlane" => "polar",
-        _ => unreachable!(),
-    };
+impl Axes<3> {
+    fn read_3d(args: &ArgMap) -> Result<Self, String> {
+        Self::read(
+            args,
+            [
+                ("x", [-3., 3.], 220., 1.),
+                ("y", [-3., 3.], 220., 1.),
+                ("z", [-3., 3.], 180., 1.),
+            ],
+        )
+    }
+}
+
+fn make_axes(name: &str, plane: &str, args: &ArgMap) -> Result<Value, String> {
     let a = Args::new(args);
     let mut fields = args.clone();
     if name == "PolarPlane" {
@@ -557,8 +517,8 @@ pub(crate) fn evaluate(name: &str, args: &ArgMap, context: Context<'_>) -> Resul
     if spatial::owns(name) {
         return spatial::evaluate(name, args, context);
     }
-    if matches!(name, "Axes" | "NumberPlane" | "ComplexPlane" | "PolarPlane") {
-        return make_axes(name, args);
+    if let Some(&(_, plane, _)) = PLANES.iter().find(|&&(n, _, _)| n == name) {
+        return make_axes(name, plane, args);
     }
     draw::evaluate(name, args, context)
 }

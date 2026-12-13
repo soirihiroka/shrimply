@@ -1,5 +1,3 @@
-use shrimply_project_document::project::CanvasSize;
-
 /// Readback for explicit image capture; ordinary preview presentation stays on the GPU.
 pub struct RgbaFrame {
     pub width: i32,
@@ -14,14 +12,6 @@ impl RgbaFrame {
             height: i32::try_from(height).map_err(|_| "Frame height is too large")?,
             pixels,
         })
-    }
-
-    pub fn transparent(size: CanvasSize) -> Self {
-        Self {
-            width: size.width.try_into().expect("valid canvas width"),
-            height: size.height.try_into().expect("valid canvas height"),
-            pixels: vec![0; size.width as usize * size.height as usize * 4],
-        }
     }
 
     pub fn png(&self) -> Result<Vec<u8>, String> {

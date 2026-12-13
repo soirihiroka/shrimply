@@ -52,17 +52,11 @@ pub struct ExecutionState {
 impl ExecutionState {
     /// Snapshot value without executing code: dirty or unread signals have no cached value.
     pub fn binding(&self, name: &str) -> Option<&Value> {
-        let binding = self.scope.get(name)?;
-        if let Some(id) = binding.reactive_id() {
-            return self
-                .cp
-                .reactive
-                .cached(id, self.cursor, &self.animation.reactive);
-        }
-        match binding {
-            Binding::Value(value) => Some(value),
-            _ => None,
-        }
+        self.cp.reactive.cached_binding(
+            self.scope.get(name)?,
+            self.cursor,
+            &self.animation.reactive,
+        )
     }
 }
 
@@ -95,54 +89,52 @@ impl Store {
         env: &mut Env,
         root: &Loaded,
     ) -> usize {
-        let index_bytes = root.ast.statements.len().saturating_add(1).saturating_mul(
-            std::mem::size_of::<[u8; 32]>() + std::mem::size_of::<Option<Arc<ExecutionState>>>(),
-        );
+        use std::mem::size_of;
+        let index_bytes = root
+            .ast
+            .statements
+            .len()
+            .saturating_add(1)
+            .saturating_mul(size_of::<[u8; 32]>() + size_of::<Option<Arc<ExecutionState>>>());
         if runtime.limits.max_cache_entries == 0 || index_bytes > runtime.limits.max_cache_bytes {
             self.clear();
             return 0;
         }
+        let other_modules: Vec<_> = runtime
+            .loaded
+            .iter()
+            .filter(|m| m.id != root.id)
+            .map(|m| {
+                (
+                    &m.id,
+                    &m.imports,
+                    &m.checked.schemas,
+                    executable_statements(m).collect::<Vec<_>>(),
+                )
+            })
+            .collect();
+        let other_globals: Vec<_> = runtime
+            .globals
+            .iter()
+            .filter(|(id, _)| *id != &root.id)
+            .map(|(id, env)| {
+                let cells: Vec<_> = env
+                    .iter()
+                    .filter_map(|(n, b)| match b {
+                        Binding::Reactive(c) | Binding::Deferred(c) => Some((n, *c)),
+                        _ => None,
+                    })
+                    .collect();
+                (id, cells)
+            })
+            .collect();
         let context = digest_json(&(
             SEMANTICS_VERSION,
             (&root.id, root.checked.mode),
             &root.imports,
             &root.checked.schemas,
-            runtime
-                .loaded
-                .iter()
-                .filter(|module| module.id != root.id)
-                .map(|module| {
-                    (
-                        &module.id,
-                        &module.imports,
-                        &module.checked.schemas,
-                        module
-                            .ast
-                            .statements
-                            .iter()
-                            .filter(|statement| executable(statement))
-                            .collect::<Vec<_>>(),
-                    )
-                })
-                .collect::<Vec<_>>(),
-            runtime
-                .globals
-                .iter()
-                .filter(|(id, _)| *id != &root.id)
-                .map(|(id, env)| {
-                    (
-                        id,
-                        env.iter()
-                            .filter_map(|(name, binding)| match binding {
-                                Binding::Reactive(cell) | Binding::Deferred(cell) => {
-                                    Some((name, *cell))
-                                }
-                                _ => None,
-                            })
-                            .collect::<Vec<_>>(),
-                    )
-                })
-                .collect::<Vec<_>>(),
+            other_modules,
+            other_globals,
             &runtime.cp.used_resources,
             &runtime.cp.input_versions,
             (
@@ -165,55 +157,33 @@ impl Store {
         }
         self.declarations = env.keys().cloned().collect();
         let mut hash = digest_bytes(self.context.as_bytes());
-        let prefixes: Vec<_> = root
-            .ast
-            .statements
-            .iter()
-            .filter(|statement| executable(statement))
-            .map(|statement| {
+        let prefixes: Vec<_> = executable_statements(root)
+            .map(|stmt| {
                 hash = digest_bytes(
-                    &serde_json::to_vec(&(&hash, statement)).expect("serializable statement"),
+                    &serde_json::to_vec(&(&hash, stmt)).expect("serializable statement"),
                 );
                 hash
             })
             .collect();
-        let length = prefixes.len().min(self.prefixes.len());
-        let (mut left, mut right) = (0, length);
-        while left < right {
-            let middle = left + (right - left) / 2;
-            if prefixes[middle] == self.prefixes[middle] {
-                left = middle + 1;
-            } else {
-                right = middle;
-            }
-        }
-        let common = left;
+        let common = prefixes
+            .iter()
+            .zip(&self.prefixes)
+            .position(|(a, b)| a != b)
+            .unwrap_or(prefixes.len().min(self.prefixes.len()));
         self.prefixes = prefixes;
         // Changed suffixes are discarded, including states from failed attempts. Valid prefixes survive.
-        let stale: Vec<_> = self.active.range((common + 1)..).copied().collect();
-        for index in stale {
-            self.remove(index);
-        }
+        self.evict_after(common);
         self.states.resize_with(self.prefixes.len() + 1, || None);
-        self.fixed_bytes = self.prefixes.capacity() * std::mem::size_of::<[u8; 32]>()
-            + self.states.capacity() * std::mem::size_of::<Option<Arc<ExecutionState>>>();
+        self.fixed_bytes = self.prefixes.capacity() * size_of::<[u8; 32]>()
+            + self.states.capacity() * size_of::<Option<Arc<ExecutionState>>>();
         if self.fixed_bytes > runtime.limits.max_cache_bytes {
             self.clear();
             return 0;
         }
         self.recount();
-        while self.bytes > runtime.limits.max_cache_bytes {
-            let Some((_, oldest)) = self.order.pop_first() else {
-                break;
-            };
-            self.remove(oldest);
-        }
+        self.evict_oldest(|s| s.bytes > runtime.limits.max_cache_bytes);
         // Rejected candidates must not add obsolete/missing files to the new execution's dependencies.
-        let mut probes = source::Snapshot {
-            provider: runtime.snapshot.provider,
-            reads: BTreeMap::new(),
-            hashes: Default::default(),
-        };
+        let mut probes = Snapshot::empty(runtime.snapshot.provider);
         // A former non-tail statement can become the result after deleting later source.
         let restorable = if root.checked.result_expression.is_some() {
             common.min(self.prefixes.len().saturating_sub(1))
@@ -274,7 +244,6 @@ impl Store {
                     runtime
                         .snapshot
                         .hashes
-                        .borrow_mut()
                         .insert(path.clone(), version.clone());
                 }
             }
@@ -298,10 +267,7 @@ impl Store {
                 Some(&root.id),
             );
             runtime.globals.insert(root.id.clone(), env.clone());
-            let stale: Vec<_> = self.active.range((index + 1)..).copied().collect();
-            for stale in stale {
-                self.remove(stale);
-            }
+            self.evict_after(index);
             return index;
         }
         self.clear_states();
@@ -311,37 +277,35 @@ impl Store {
         if self.states.is_empty() {
             return;
         }
+        use std::mem::size_of;
         let payload = runtime.limits.data.max_bytes - runtime.cp.retained_bytes;
         // Charge an upper estimate of each root's metadata, plus shared retained payload once.
-        // This deliberately overcounts shared tree nodes rather than silently growing without a bound.
-        let overhead = std::mem::size_of::<ExecutionState>()
+        let code_view_bytes: usize = runtime
+            .animation
+            .code_views
+            .iter()
+            .map(|(id, state)| {
+                id.len()
+                    + size_of::<String>()
+                    + size_of::<Arc<ebi_core::code::view::State>>()
+                    + state.metadata_bytes()
+            })
+            .sum();
+        let overhead = size_of::<ExecutionState>()
             + runtime.cp.reactive.overhead()
-            + runtime.cp.outputs.len() * std::mem::size_of::<Arc<ebi_core::plan::Animation>>()
+            + runtime.cp.outputs.len() * size_of::<Arc<ebi_core::plan::Animation>>()
             + runtime.animation.reactive.metadata_bytes()
-            + env.len() * (std::mem::size_of::<Value>() + std::mem::size_of::<String>() * 2)
-            + runtime.animation.element_count()
-                * (std::mem::size_of::<String>() + std::mem::size_of::<Vec<usize>>())
-            + runtime.animation.layers.len() * std::mem::size_of::<Layer>()
-            + runtime
-                .animation
-                .code_views
-                .iter()
-                .map(|(id, state)| {
-                    id.len()
-                        + std::mem::size_of::<String>()
-                        + std::mem::size_of::<Arc<ebi_core::code::view::State>>()
-                        + state.metadata_bytes()
-                })
-                .sum::<usize>()
+            + env.len() * (size_of::<Value>() + size_of::<String>() * 2)
+            + runtime.animation.element_count() * (size_of::<String>() + size_of::<Vec<usize>>())
+            + runtime.animation.layers.len() * size_of::<Layer>()
+            + code_view_bytes
             + runtime.element_sources.len()
-                * (std::mem::size_of::<String>()
-                    + std::mem::size_of::<Arc<crate::ElementSource>>())
+                * (size_of::<String>() + size_of::<Arc<crate::ElementSource>>())
             + runtime.cp.used_functions.len() * 128
             + runtime.cp.assertions.len()
-                * (std::mem::size_of::<Assertion>()
-                    + std::mem::size_of::<ebi_core::verify::Predicate>())
-            + runtime.cp.checks.len() * std::mem::size_of::<Verification>()
-            + runtime.cp.reflected.len() * std::mem::size_of::<ReflectedInput>();
+                * (size_of::<Assertion>() + size_of::<ebi_core::verify::Predicate>())
+            + runtime.cp.checks.len() * size_of::<Verification>()
+            + runtime.cp.reflected.len() * size_of::<ReflectedInput>();
         let limit = runtime.limits.max_cache_bytes;
         if runtime.limits.max_cache_entries == 0
             || payload
@@ -354,18 +318,14 @@ impl Store {
         if self.active.contains(&statements) {
             self.remove(statements);
         }
-        while self.active.len() >= runtime.limits.max_cache_entries
-            || payload
-                .saturating_add(self.overhead)
-                .saturating_add(overhead)
-                .saturating_add(self.fixed_bytes)
-                > limit
-        {
-            let Some((_, oldest)) = self.order.pop_first() else {
-                break;
-            };
-            self.remove(oldest);
-        }
+        self.evict_oldest(|s| {
+            s.active.len() >= runtime.limits.max_cache_entries
+                || payload
+                    .saturating_add(s.overhead)
+                    .saturating_add(overhead)
+                    .saturating_add(s.fixed_bytes)
+                    > limit
+        });
         self.age = self.age.saturating_add(1);
         let saved = Arc::new(ExecutionState {
             scope: env.clone(),
@@ -384,6 +344,20 @@ impl Store {
         self.states[statements] = Some(saved);
         self.active.insert(statements);
         self.order.insert((self.age, statements));
+    }
+    fn evict_after(&mut self, cutoff: usize) {
+        let stale: Vec<_> = self.active.range((cutoff + 1)..).copied().collect();
+        for index in stale {
+            self.remove(index);
+        }
+    }
+    fn evict_oldest(&mut self, mut too_large: impl FnMut(&Self) -> bool) {
+        while too_large(self) {
+            let Some((_, oldest)) = self.order.pop_first() else {
+                break;
+            };
+            self.remove(oldest);
+        }
     }
     fn remove(&mut self, index: usize) {
         if let Some(saved) = self.states.get_mut(index).and_then(Option::take) {

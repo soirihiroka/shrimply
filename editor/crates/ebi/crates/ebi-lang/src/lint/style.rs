@@ -7,22 +7,6 @@ use crate::{
 use ebi_core::{Span, Type};
 use std::collections::{BTreeMap, BTreeSet};
 
-fn issue(
-    severity: LintSeverity,
-    code: &str,
-    message: String,
-    source: &str,
-    span: Span,
-) -> LintDiagnostic {
-    LintDiagnostic {
-        severity,
-        code: code.into(),
-        message,
-        source: source.into(),
-        span,
-    }
-}
-
 fn snake_case(name: &str, constant: bool) -> bool {
     let name = name.trim_start_matches('_');
     name.is_empty()
@@ -73,17 +57,17 @@ pub fn naming_and_dead_code(
             if let Some(message) = warning
                 && let Some(span) = statement.name_span
             {
-                diagnostics.push(issue(LintSeverity::Warning, "L002", message, source, span));
+                diagnostics.push(LintDiagnostic::new(LintSeverity::Warning, "L002", message, source, span));
             }
             if let StatementKind::If { condition, yes, no } = &statement.kind
                 && let ExprKind::Bool(value) = condition.kind
             {
                 let dead = if value { no } else { yes };
                 if let (Some(first), Some(last)) = (dead.first(), dead.last()) {
-                    diagnostics.push(issue(
+                    diagnostics.push(LintDiagnostic::new(
                         LintSeverity::Unused,
                         "L004",
-                        "This branch is unreachable.".into(),
+                        "This branch is unreachable.",
                         source,
                         Span { end: last.span.end, ..first.span },
                     ));
@@ -180,7 +164,7 @@ pub fn unused_bindings(
                     format!("'{}' is never used.", symbol.name),
                 )
             };
-            diagnostics.push(issue(severity, "L001", message, source, span));
+            diagnostics.push(LintDiagnostic::new(severity, "L001", message, source, span));
         }
     }
 }

@@ -214,7 +214,9 @@ impl InspectorController {
             &self.transparent_fill_prepared_status(target, modifier_id)?,
         );
         let project = self.project.borrow();
-        let fill = transparent_fill_modifier(&project, target, modifier_id)?;
+        let fill =
+            transparent_fill_modifier_at(&project, super::video_address(target)?, modifier_id)
+                .ok_or("Transparent Fill modifier is no longer available")?;
         Ok(analysis_status(status, !fill.points.is_empty()))
     }
 
@@ -224,18 +226,22 @@ impl InspectorController {
         modifier_id: uuid::Uuid,
         point_id: uuid::Uuid,
     ) -> Result<(), String> {
-        let mut project = self.project.borrow_mut();
-        let fill = transparent_fill_modifier_mut(&mut project, target, modifier_id)?;
-        let index = fill
-            .points
-            .iter()
-            .position(|point| point.id == point_id)
-            .ok_or_else(|| "Transparent Fill point is no longer available".to_string())?;
-        fill.points.remove(index);
-        shrimply_project_document::project::commit_edit(&project, EDIT_COMMIT);
-        drop(project);
-        super::refresh(&self.player_state);
-        Ok(())
+        self.edit_visual_modifier(
+            target,
+            modifier_id,
+            EDIT_COMMIT,
+            "Transparent Fill modifier is no longer available",
+            extract_fill,
+            |fill| {
+                let index = fill
+                    .points
+                    .iter()
+                    .position(|point| point.id == point_id)
+                    .ok_or_else(|| "Transparent Fill point is no longer available".to_string())?;
+                fill.points.remove(index);
+                Ok(true)
+            },
+        )
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -258,7 +264,13 @@ impl InspectorController {
             "Transparent Fill analysis is unavailable on this renderer".to_string()
         })?;
         let mut project = self.project.borrow_mut();
-        let fill = transparent_fill_modifier_mut(&mut project, target, modifier_id)?;
+        let fill = Self::modifier_mut(
+            &mut project,
+            target,
+            modifier_id,
+            "Transparent Fill modifier is no longer available",
+            extract_fill,
+        )?;
         if fill.points.is_empty() {
             return Err("Transparent Fill analysis requires at least one point".to_string());
         }
@@ -279,7 +291,7 @@ impl InspectorController {
         } else {
             self.analysis_transitions.borrow_mut().remove(&key);
         }
-        super::refresh(&self.player_state);
+        self.refresh_analysis_output();
         result
     }
 
@@ -316,6 +328,16 @@ impl InspectorController {
     }
 }
 
+fn extract_fill(effect: &mut ModifierEffect) -> Option<&mut TransparentFillModifier> {
+    match effect {
+        ModifierEffect::Raster(e) => match &mut **e {
+            RasterModifierEffect::TransparentFill(v) => Some(v),
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 fn transparent_fill_modifier_at<'a>(
     project: &'a shrimply_project_document::project::Project,
     address: &shrimply_project_document::project::ItemAddress,
@@ -333,35 +355,4 @@ fn transparent_fill_modifier_at<'a>(
             },
             _ => None,
         })
-}
-
-fn transparent_fill_modifier<'a>(
-    project: &'a shrimply_project_document::project::Project,
-    target: &InspectorTarget,
-    modifier_id: uuid::Uuid,
-) -> Result<&'a TransparentFillModifier, String> {
-    transparent_fill_modifier_at(project, super::video_address(target)?, modifier_id)
-        .ok_or_else(|| "Transparent Fill modifier is no longer available".to_string())
-}
-
-fn transparent_fill_modifier_mut<'a>(
-    project: &'a mut shrimply_project_document::project::Project,
-    target: &InspectorTarget,
-    modifier_id: uuid::Uuid,
-) -> Result<&'a mut TransparentFillModifier, String> {
-    project
-        .video_item_mut(super::video_address(target)?)
-        .and_then(|item| {
-            item.modifiers
-                .iter_mut()
-                .find(|modifier| modifier.id == modifier_id)
-        })
-        .and_then(|modifier| match &mut modifier.effect {
-            ModifierEffect::Raster(effect) => match &mut **effect {
-                RasterModifierEffect::TransparentFill(fill) => Some(fill),
-                _ => None,
-            },
-            _ => None,
-        })
-        .ok_or_else(|| "Transparent Fill modifier is no longer available".to_string())
 }

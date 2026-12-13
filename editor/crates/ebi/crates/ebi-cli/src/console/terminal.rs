@@ -21,6 +21,14 @@ pub(super) struct Editor {
     history: Vec<String>,
 }
 
+const UP: u8 = 0x80;
+const DOWN: u8 = 0x81;
+const RIGHT: u8 = 0x82;
+const LEFT: u8 = 0x83;
+const HOME: u8 = 0x84;
+const END: u8 = 0x85;
+const DELETE: u8 = 0x86;
+
 impl Editor {
     pub(super) fn read_line(
         &mut self,
@@ -64,27 +72,24 @@ impl Editor {
                     return Ok(Input::Eof);
                 }
                 b'\t' => {
-                    if let Some(completion) = complete(&line, cursor) {
-                        let mut items = completion.candidates.iter();
-                        let first = &items.next().expect("nonempty completion").name;
-                        let prefix = items.fold(first.as_str(), |p, c| {
-                            let len: usize = p
+                    if let Some(c) = complete(&line, cursor) {
+                        let first = c.candidates[0].name.as_str();
+                        let prefix = c.candidates[1..].iter().fold(first, |p, item| {
+                            let len = p
                                 .chars()
-                                .zip(c.name.chars())
+                                .zip(item.name.chars())
                                 .take_while(|(a, b)| a == b)
                                 .map(|(ch, _)| ch.len_utf8())
                                 .sum();
                             &p[..len]
                         });
-                        if prefix.len() > cursor - completion.replacement.start
-                            || completion.candidates.len() == 1
-                        {
-                            cursor = completion.replacement.start + prefix.len();
-                            line.replace_range(completion.replacement, prefix);
+                        if prefix.len() > cursor - c.replacement.start || c.candidates.len() == 1 {
+                            cursor = c.replacement.start + prefix.len();
+                            line.replace_range(c.replacement, prefix);
                         } else {
                             writeln!(output)?;
-                            for c in completion.candidates {
-                                writeln!(output, "{}", c.name)?;
+                            for item in c.candidates {
+                                writeln!(output, "{}", item.name)?;
                             }
                         }
                     }
@@ -121,17 +126,17 @@ impl Editor {
                 }
                 0..=31 => {}
                 value => {
-                    let mut encoded = [value, 0, 0, 0];
+                    let mut buf = [value, 0, 0, 0];
                     let len = match value {
                         0xc2..=0xdf => 2,
                         0xe0..=0xef => 3,
                         0xf0..=0xf4 => 4,
                         _ => 1,
                     };
-                    for b in &mut encoded[1..len] {
+                    for b in &mut buf[1..len] {
                         *b = bytes.next().transpose()?.unwrap_or(0);
                     }
-                    if let Ok(text) = std::str::from_utf8(&encoded[..len])
+                    if let Ok(text) = std::str::from_utf8(&buf[..len])
                         && !text.chars().any(char::is_control)
                         && line.len() + text.len() <= ebi_lang::Limits::default().max_source_bytes
                     {
@@ -143,14 +148,6 @@ impl Editor {
         }
     }
 }
-
-const UP: u8 = 0x80;
-const DOWN: u8 = 0x81;
-const RIGHT: u8 = 0x82;
-const LEFT: u8 = 0x83;
-const HOME: u8 = 0x84;
-const END: u8 = 0x85;
-const DELETE: u8 = 0x86;
 
 fn escape(bytes: &mut impl Iterator<Item = io::Result<u8>>) -> io::Result<u8> {
     let first = bytes.next().transpose()?.unwrap_or(0);
@@ -193,27 +190,23 @@ fn redraw(
 ) -> io::Result<()> {
     let width = columns.saturating_sub(prompt.len() + 1);
     let (mut start, mut before) = (cursor, 0);
-    for (index, cluster) in line[..cursor].grapheme_indices(true).rev() {
-        let next = before + cluster.width();
+    for (index, g) in line[..cursor].grapheme_indices(true).rev() {
+        let next = before + g.width();
         if next > width {
             break;
         }
         (start, before) = (index, next);
     }
     let (mut end, mut visible) = (cursor, before);
-    for cluster in line[cursor..].graphemes(true) {
-        visible += cluster.width();
+    for g in line[cursor..].graphemes(true) {
+        visible += g.width();
         if visible > width {
             break;
         }
-        end += cluster.len();
+        end += g.len();
     }
     write!(output, "\r\x1b[2K{prompt}{}", &line[start..end])?;
-    let after = if end != cursor {
-        line[cursor..end].width()
-    } else {
-        0
-    };
+    let after = line[cursor..end].width();
     if after != 0 {
         write!(output, "\x1b[{after}D")?;
     }

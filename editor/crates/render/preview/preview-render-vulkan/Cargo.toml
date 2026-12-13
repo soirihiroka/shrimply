@@ -9,6 +9,7 @@ shrimply-visual-frame.workspace = true
 shrimply-render-core = { workspace = true, features = ["shaders"] }
 shrimply-profiling.workspace = true
 shrimply-preview-render-core.workspace = true
+shrimply-dependency-queue.workspace = true
 shrimply-visual-core.workspace = true
 shrimply-3dgs-core.workspace = true
 panko-core.workspace = true

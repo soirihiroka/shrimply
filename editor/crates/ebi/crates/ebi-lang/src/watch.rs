@@ -65,6 +65,7 @@ pub enum Reload {
     },
 }
 
+#[derive(Default)]
 pub struct Session {
     pub engine: Engine,
     entry: String,
@@ -80,16 +81,24 @@ pub struct Session {
 impl Session {
     pub fn new(entry: impl Into<String>) -> Self {
         Self {
-            engine: Engine::default(),
             entry: entry.into(),
-            overrides: BTreeMap::new(),
-            json_overrides: None,
-            last_error: None,
-            preparation_error: None,
-            observed: BTreeMap::new(),
-            previous_overrides: String::new(),
-            revision: 0,
-            current: None,
+            ..Default::default()
+        }
+    }
+    fn commit(&mut self, prepared: Arc<Prepared>, changed_elements: Vec<String>) -> Reload {
+        self.revision += 1;
+        self.current = Some(prepared.clone());
+        Reload::Updated {
+            revision: self.revision,
+            prepared,
+            changed_elements,
+        }
+    }
+    fn fail(&mut self, diagnostic: Diagnostic) -> Reload {
+        self.last_error = Some(diagnostic.clone());
+        Reload::Failed {
+            diagnostic,
+            last_good_revision: self.current.as_ref().map(|_| self.revision),
         }
     }
     pub fn current(&self) -> Option<&Arc<Prepared>> {
@@ -126,22 +135,9 @@ impl Session {
                     .into_iter()
                     .map(str::to_owned)
                     .collect();
-                self.revision += 1;
-                let prepared = Arc::new(prepared);
-                self.current = Some(prepared.clone());
-                Reload::Updated {
-                    revision: self.revision,
-                    prepared,
-                    changed_elements,
-                }
+                self.commit(Arc::new(prepared), changed_elements)
             }
-            Err(diagnostic) => {
-                self.last_error = Some(diagnostic.clone());
-                Reload::Failed {
-                    diagnostic,
-                    last_good_revision: self.current.as_ref().map(|_| self.revision),
-                }
-            }
+            Err(diagnostic) => self.fail(diagnostic),
         }
     }
     pub fn set(&mut self, key: impl Into<String>, value: Value) {
@@ -306,16 +302,12 @@ impl Session {
                         changed_elements.insert(id.to_owned());
                     }
                 };
-                if let Some(old) = &old_elements {
-                    for id in old.by_id.keys() {
-                        compare(id);
-                    }
-                }
-                for id in new_elements.by_id.keys().filter(|id| {
-                    old_elements
-                        .as_ref()
-                        .is_none_or(|old| !old.by_id.contains_key(*id))
-                }) {
+                let all_ids: BTreeSet<&str> = old_elements
+                    .iter()
+                    .flat_map(|old| old.by_id.keys().copied())
+                    .chain(new_elements.by_id.keys().copied())
+                    .collect();
+                for id in all_ids {
                     compare(id);
                 }
                 if let Some(old) = &self.current {
@@ -339,23 +331,13 @@ impl Session {
                 if let Some(old) = &old_elements {
                     old.propagate(&mut changed_elements);
                 }
-                self.revision += 1;
-                self.current = Some(prepared.clone());
-                Reload::Updated {
-                    revision: self.revision,
-                    prepared,
-                    changed_elements: changed_elements.into_iter().collect(),
-                }
+                self.commit(prepared, changed_elements.into_iter().collect())
             }
             Err(diagnostic) => {
-                self.last_error = Some(diagnostic.clone());
                 self.preparation_error = Some(diagnostic.clone());
                 // Keep old dependencies too: a failed edit may stop before reading them.
                 self.observed.extend(self.engine.attempted.clone());
-                Reload::Failed {
-                    diagnostic,
-                    last_good_revision: self.current.as_ref().map(|_| self.revision),
-                }
+                self.fail(diagnostic)
             }
         }
     }

@@ -13,11 +13,10 @@ impl Runtime<'_, '_> {
         if !self.measure_only {
             return Ok(None);
         }
-        let Some(module) = self.current_module() else {
+        let Some(checked) = self.checked() else {
             return Ok(None);
         };
-        let Some(call) = crate::timing::builtin_call(callee, args, &module.checked.native_methods)
-        else {
+        let Some(call) = crate::timing::builtin_call(callee, args, &checked.native_methods) else {
             return Ok(None);
         };
         let builtin = call.builtin;
@@ -26,52 +25,44 @@ impl Runtime<'_, '_> {
         {
             return Ok(None);
         }
-        let arguments = builtin
+        let arguments: Vec<_> = builtin
             .parameters
             .iter()
             .enumerate()
-            .filter_map(|(index, parameter)| {
-                call.argument(index)
-                    .map(|expression| (parameter.name, parameter.ty.clone(), expression))
-            })
-            .collect::<Vec<_>>();
-        let mut evaluated = Vec::new();
-        for (name, ty, expression) in arguments {
-            if ty.contains_element()
-                && !ty.contains_animation()
-                && !self.expression_mutates(expression)
-            {
+            .filter_map(|(i, p)| call.argument(i).map(|e| (p.name, p.ty.clone(), e)))
+            .collect();
+        let mut ordered = Values::new();
+        for (name, ty, expr) in arguments {
+            if ty.contains_element() && !ty.contains_animation() && !self.expression_mutates(expr) {
                 continue;
             }
             let value = if name == "children" && ty.contains_animation() {
-                self.measure_children(expression, env)?
+                self.measure_children(expr, env)?
             } else {
-                self.expression(expression, env)?
+                self.expression(expr, env)?
             };
-            evaluated.push((Some(name.to_string()), value));
+            ordered.insert(name.to_owned(), value);
         }
-        self.native(builtin.name, evaluated, span).map(Some)
+        self.native_ordered(builtin.name, ordered, span).map(Some)
     }
-    fn measure_children(&mut self, expression: &Expr, env: &Env) -> Result<Value, Diagnostic> {
-        let zero = Value::Animation(Arc::new(ebi_core::plan::Animation::new(
-            ebi_core::plan::Node::Hold(Some(0.into())),
-        )));
-        let ExprKind::List(children) = &expression.kind else {
+    fn measure_children(&mut self, expr: &Expr, env: &Env) -> Result<Value, Diagnostic> {
+        let zero = zero_hold();
+        let ExprKind::List(children) = &expr.kind else {
             if let Some(Type::List(element, ListLength::Exact(count))) =
-                self.measure_type(expression, env)
+                self.measure_type(expr, env)
                 && element.contains_element()
                 && !element.contains_animation()
-                && !self.expression_mutates(expression)
+                && !self.expression_mutates(expr)
             {
-                self.measure_slot_budget(count, expression.span)?;
+                self.measure_slot_budget(count, expr.span)?;
                 return Ok(Value::List(ebi_core::List::typed(
                     Type::Animation,
                     vec![zero; count],
                 )));
             }
-            return self.expression(expression, env);
+            return self.expression(expr, env);
         };
-        self.measure_slot_budget(children.len(), expression.span)?;
+        self.measure_slot_budget(children.len(), expr.span)?;
         let mut animations = Vec::with_capacity(children.len());
         for child in children {
             if self.measure_visual_slot(child, env) {
@@ -87,18 +78,17 @@ impl Runtime<'_, '_> {
             animations,
         )))
     }
-    pub(super) fn measure_visual_slot(&self, expression: &Expr, env: &Env) -> bool {
+    pub(super) fn measure_visual_slot(&self, expr: &Expr, env: &Env) -> bool {
         self.measure_only
             && self
-                .measure_type(expression, env)
+                .measure_type(expr, env)
                 .is_some_and(|ty| ty.contains_element() && !ty.contains_animation())
-            && !self.expression_mutates(expression)
+            && !self.expression_mutates(expr)
     }
     fn measure_slot_budget(&mut self, count: usize, span: Span) -> Result<(), Diagnostic> {
         // Vec construction and persistent-list publication can overlap.
         let bytes = count
-            .checked_mul(std::mem::size_of::<Value>())
-            .and_then(|bytes| bytes.checked_mul(2))
+            .checked_mul(std::mem::size_of::<Value>() * 2)
             .ok_or_else(|| self.error("S303", "temporal child list byte count overflow", span))?;
         if count > self.limits.data.max_values || bytes > self.limits.data.max_bytes {
             return Err(self.error(
@@ -109,23 +99,14 @@ impl Runtime<'_, '_> {
         }
         self.charge_work(count as u64, span)
     }
-    fn measure_type(&self, expression: &Expr, env: &Env) -> Option<Type> {
-        if let ExprKind::Name(name) = &expression.kind {
-            match env.get(name) {
-                Some(Binding::Value(value)) => return Some(value.ty()),
-                Some(Binding::Deferred(id) | Binding::Reactive(id)) => {
-                    return self.reactive.nodes.get(id).map(|node| match node {
-                        reactive::Node::Cell(cell) => cell.ty.as_ref().clone(),
-                        reactive::Node::Signal(signal) => signal.ty.as_ref().clone(),
-                    });
-                }
-                _ => {}
+    fn measure_type(&self, expr: &Expr, env: &Env) -> Option<Type> {
+        if let ExprKind::Name(name) = &expr.kind {
+            if let Some(ty) = self.binding_type_of(env.get(name)?) {
+                return Some(ty);
             }
         }
-        self.loaded
-            .iter()
-            .find(|module| module.id == self.module)
-            .and_then(|module| crate::analysis::lookup(expression, module.checked.as_ref()))
+        self.checked()
+            .and_then(|c| crate::analysis::lookup(expr, c))
             .map(|ty| ty.substitute(&self.type_bindings))
     }
 }

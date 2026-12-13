@@ -76,9 +76,12 @@ impl App {
             (m.super_key(), PreviewModifiers::META),
         ]
         .into_iter()
-        .fold(PreviewModifiers::NONE, |acc, (on, bit)| {
-            if on { acc | bit } else { acc }
-        })
+        .fold(
+            PreviewModifiers::NONE,
+            |acc, (on, bit)| {
+                if on { acc | bit } else { acc }
+            },
+        )
     }
 
     fn preview_input(&self, position: Vec2, button: PreviewButton, clicks: u32) -> PointerInput {
@@ -779,11 +782,8 @@ impl App {
                         .into_iter()
                         .filter_map(|mode| {
                             Some(
-                                Choice::new(
-                                    mode.menu_label(context)?,
-                                    super::Command::Scope(mode),
-                                )
-                                .selected(mode == active),
+                                Choice::new(mode.menu_label(context)?, super::Command::Scope(mode))
+                                    .selected(mode == active),
                             )
                         })
                         .collect();
@@ -1068,12 +1068,11 @@ impl App {
     fn scroll_at(&mut self, position: Vec2, delta: Vec2, input: TimelineScrollInput) {
         let wheel = matches!(input, TimelineScrollInput::Wheel);
         let graph_delta = if wheel { delta / SCROLL_LINE } else { delta };
-        if let Some((action, amount)) = self.ui.controls.slider_scroll(
-            position,
-            graph_delta,
-            wheel,
-            self.ui.trackpad.as_mut(),
-        ) {
+        if let Some((action, amount)) =
+            self.ui
+                .controls
+                .slider_scroll(position, graph_delta, wheel, self.ui.trackpad.as_mut())
+        {
             match action {
                 Action::PaintSize => {
                     if let Some(size) = self.paint_size() {
@@ -1356,7 +1355,9 @@ impl App {
                 }
                 if let Some(&(_, owner)) = self.ui.canvas_contacts.first() {
                     let inside = match owner {
-                        Pane::Timeline => layout.tracks.is_some_and(|bounds| bounds.contains(point)),
+                        Pane::Timeline => {
+                            layout.tracks.is_some_and(|bounds| bounds.contains(point))
+                        }
                         Pane::Preview => layout.preview_contains(point),
                         Pane::Inspector => false,
                     };

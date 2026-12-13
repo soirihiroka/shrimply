@@ -2,17 +2,34 @@ use super::*;
 use crate::checker::ExpressionContext;
 use ebi_core::{Template, TemplatePart};
 use std::borrow::Cow;
+
+pub(super) fn map_parts<T, E>(
+    parts: &[TemplatePart<Expr>],
+    mut f: impl FnMut(&Expr) -> Result<T, E>,
+) -> Result<Vec<TemplatePart<T>>, E> {
+    parts
+        .iter()
+        .map(|part| match part {
+            TemplatePart::Text(text) => Ok(TemplatePart::Text(text.clone())),
+            TemplatePart::Hole {
+                value,
+                format,
+                conversion,
+            } => Ok(TemplatePart::Hole {
+                value: f(value)?,
+                format: format.as_ref().map(&mut f).transpose()?,
+                conversion: *conversion,
+            }),
+        })
+        .collect()
+}
+
 impl Runtime<'_, '_> {
     pub(super) fn expression_context(&self, span: Span) -> Option<&ExpressionContext> {
-        self.loaded
-            .iter()
-            .find(|module| module.id == self.module)
-            .and_then(|module| {
-                module
-                    .checked
-                    .expression_contexts
-                    .get(&(span.start, span.end))
-            })
+        self.current_module()?
+            .checked
+            .expression_contexts
+            .get(&(span.start, span.end))
     }
     pub(super) fn template_expected(&self, span: Span) -> bool {
         matches!(
@@ -27,12 +44,17 @@ impl Runtime<'_, '_> {
             Cow::Owned(expected.substitute(&self.type_bindings))
         }
     }
+    fn render_template(&self, template: &Template, span: Span) -> Result<Value, Diagnostic> {
+        template
+            .render(self.limits.data.max_bytes)
+            .map(|text| Value::String(text.into()))
+            .map_err(|message| self.error("S305", message, span))
+    }
     pub(super) fn contextual_value(&self, value: Value, span: Span) -> Result<Value, Diagnostic> {
         match (self.expression_context(span), value) {
-            (Some(ExpressionContext::RenderTemplate), Value::Template(template)) => template
-                .render(self.limits.data.max_bytes)
-                .map(|text| Value::String(text.into()))
-                .map_err(|message| self.error("S305", message, span)),
+            (Some(ExpressionContext::RenderTemplate), Value::Template(template)) => {
+                self.render_template(&template, span)
+            }
             (Some(ExpressionContext::Coerce(expected, context)), value) => {
                 math::cast::coerce_value(&self.coercion_target(expected), value, *context)
                     .map_err(|message| self.error("S305", message, span))
@@ -46,34 +68,13 @@ impl Runtime<'_, '_> {
         parts: &[TemplatePart<Expr>],
         env: &Env,
     ) -> Result<Value, Diagnostic> {
-        let mut values = Vec::with_capacity(parts.len());
-        for part in parts {
-            values.push(match part {
-                TemplatePart::Text(text) => TemplatePart::Text(text.clone()),
-                TemplatePart::Hole {
-                    value,
-                    format,
-                    conversion,
-                } => TemplatePart::Hole {
-                    value: self.expression(value, env)?,
-                    format: format
-                        .as_ref()
-                        .map(|format| self.expression(format, env))
-                        .transpose()?,
-                    conversion: *conversion,
-                },
-            });
-        }
         let template = Template {
-            parts: values.into(),
+            parts: map_parts(parts, |e| self.expression(e, env))?.into(),
         };
         if self.template_expected(expr.span) {
             Ok(Value::Template(Arc::new(template)))
         } else {
-            template
-                .render(self.limits.data.max_bytes)
-                .map(|text| Value::String(text.into()))
-                .map_err(|message| self.error("S305", message, expr.span))
+            self.render_template(&template, expr.span)
         }
     }
     pub(super) fn sql(

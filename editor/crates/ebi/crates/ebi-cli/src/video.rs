@@ -1,12 +1,12 @@
 //! Exact-time Ebi video export with the host GPU encoder or standalone FFmpeg.
-use crate::{Args, parent_dir, prepare_scene};
-use ebi_core::Fraction;
+use crate::{Args, attach_report, parent_dir, prepare_scene};
 use ebi_lang::Prepared;
 use ebi_render::Renderer;
 use std::{
     io::{Read, Seek, SeekFrom, Write},
     path::{Path, PathBuf},
     process::{Command, Stdio},
+    time::Instant,
 };
 
 const MAX_VIDEO_FRAMES: u64 = 1_000_000;
@@ -19,90 +19,6 @@ pub struct VideoExport<'a> {
     pub output: &'a Path,
     pub frames: u64,
     pub prepared: Prepared,
-}
-
-pub(super) fn render(
-    prepared: Prepared,
-    args: &Args,
-    lint: &ebi_lang::LintReport,
-    native: Option<NativeExport>,
-) -> Result<(), String> {
-    if args.time.is_some() || args.frame != 0 {
-        return Err(
-            "video renders the whole timeline; --time and --frame select a single PNG with render"
-                .into(),
-        );
-    }
-    if let Some(output) = args.output.as_ref().and_then(|p| p.canonicalize().ok()) {
-        let root = parent_dir(&args.path);
-        if prepared.dependencies.keys().any(|dep| {
-            root.join(ebi_lang::source::dependency_path(dep))
-                .canonicalize()
-                .is_ok_and(|input| input == output)
-        }) {
-            return Err(format!(
-                "Video export would overwrite a scene input: {}",
-                output.display()
-            ));
-        }
-    }
-    let animation = &prepared.animation;
-    let (rate, width, height) = (animation.rate, animation.width, animation.height);
-    let duration = args
-        .duration
-        .or_else(|| (!animation.indefinite).then_some(animation.duration))
-        .ok_or("this timeline waits forever; provide --duration 10s to render a finite video")?;
-    let statistics = serde_json::to_value(&prepared.statistics).map_err(|e| e.to_string())?;
-    let performance = serde_json::to_value(crate::performance_diagnostics(&prepared.performance))
-        .map_err(|e| e.to_string())?;
-    let mut result = if let Some(export) = native {
-        if args.ffmpeg.is_some() {
-            return Err("--ffmpeg is available in the standalone ebi executable".into());
-        }
-        let (output, frames) = video_output(args, rate, duration, width, height)?;
-        let started = std::time::Instant::now();
-        let encoder = export(VideoExport {
-            source: &args.path,
-            output,
-            frames,
-            prepared,
-        })?;
-        video_result(
-            output,
-            &encoder,
-            frames,
-            rate,
-            duration,
-            [width, height],
-            started,
-        )
-    } else {
-        let mut renderer = Renderer::default();
-        let (scene, mut options) = prepare_scene(&prepared, &mut renderer)?;
-        options.encode_png = false;
-        renderer.record(&scene, scene.animation().frame_time(0)?, &options)?;
-        encode(
-            args,
-            rate,
-            duration,
-            options.width,
-            options.height,
-            |index, out| {
-                let frame = renderer.render_opaque(
-                    &scene,
-                    scene.animation().frame_time(index)?,
-                    &options,
-                )?;
-                out.write_all(&frame.rgba).map_err(|e| e.to_string())?;
-                Ok(frame.rgba.len())
-            },
-        )?
-    };
-    result["statistics"] = statistics;
-    result["performance"] = performance;
-    result["diagnostics"] = serde_json::to_value(&lint.diagnostics).map_err(|e| e.to_string())?;
-    println!("{result}");
-    Ok(())
 }
 
 struct HardwareEncoder {
@@ -128,6 +44,90 @@ const ENCODERS: &[HardwareEncoder] = &[
         output: &["-vf", "format=nv12,hwupload"],
     },
 ];
+
+pub(super) fn render(
+    prepared: Prepared,
+    args: &Args,
+    lint: &ebi_lang::LintReport,
+    native: Option<NativeExport>,
+) -> Result<(), String> {
+    if args.time.is_some() || args.frame != 0 {
+        return Err(
+            "video renders the whole timeline; --time and --frame select a single PNG with render"
+                .into(),
+        );
+    }
+    let output = args
+        .output
+        .as_deref()
+        .ok_or("video requires --output PATH.mp4")?;
+    if output.extension().and_then(|s| s.to_str()) != Some("mp4") {
+        return Err("video supports H.264 MP4; use an .mp4 output path".into());
+    }
+    if let Ok(canon) = output.canonicalize() {
+        let root = parent_dir(&args.path);
+        if prepared.dependencies.keys().any(|dep| {
+            root.join(ebi_lang::source::dependency_path(dep))
+                .canonicalize()
+                .is_ok_and(|input| input == canon)
+        }) {
+            return Err(format!(
+                "Video export would overwrite a scene input: {}",
+                canon.display()
+            ));
+        }
+    }
+    let animation = &prepared.animation;
+    let (rate, width, height) = (animation.rate, animation.width, animation.height);
+    if width < 2 || height < 2 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
+        return Err("H.264 yuv420p requires even width and height, each at least 2 pixels".into());
+    }
+    let duration = args
+        .duration
+        .or_else(|| (!animation.indefinite).then_some(animation.duration))
+        .ok_or("this timeline waits forever; provide --duration 10s to render a finite video")?;
+    let frames = ebi_core::math::frame_count(duration, rate)?;
+    if frames == 0 || frames > MAX_VIDEO_FRAMES {
+        return Err(format!(
+            "video needs 1..={MAX_VIDEO_FRAMES} frames, got {frames}"
+        ));
+    }
+    let (statistics, performance) = (prepared.statistics.clone(), prepared.performance.clone());
+    let (encoder, started) = if let Some(export) = native {
+        if args.ffmpeg.is_some() {
+            return Err("--ffmpeg is available in the standalone ebi executable".into());
+        }
+        let started = Instant::now();
+        let encoder = export(VideoExport {
+            source: &args.path,
+            output,
+            frames,
+            prepared,
+        })?;
+        (encoder, started)
+    } else {
+        encode(&prepared, output, args.ffmpeg.as_deref(), frames)?
+    };
+    let result = attach_report(
+        serde_json::json!({
+            "ok": true, "output": output, "encoder": encoder, "frames": frames,
+            "rate": rate.to_string(), "duration": duration.to_string(),
+            "render_micros": started.elapsed().as_micros(), "width": width, "height": height,
+        }),
+        &statistics,
+        &performance,
+        &lint.diagnostics,
+    );
+    println!("{result}");
+    Ok(())
+}
+
+fn ffmpeg_cmd(executable: &Path, codec: &HardwareEncoder) -> Command {
+    let mut cmd = Command::new(executable);
+    cmd.args(["-hide_banner", "-loglevel", "error", "-nostdin"])
+        .args(codec.device);
+    cmd
+}
 
 fn ffmpeg(
     override_path: Option<&Path>,
@@ -187,9 +187,7 @@ fn ffmpeg(
         {
             continue;
         }
-        let probe = Command::new(&executable)
-            .args(["-hide_banner", "-loglevel", "error", "-nostdin"])
-            .args(encoder.device)
+        let probe = ffmpeg_cmd(&executable, encoder)
             .args(["-f", "lavfi", "-i"])
             .arg(format!("color=size={size}:rate={rate},format=rgba"))
             .args(["-frames:v", "1", "-c:v", encoder.name])
@@ -212,53 +210,30 @@ fn ffmpeg(
     ))
 }
 
-fn video_output(
-    args: &Args,
-    rate: Fraction,
-    duration: Fraction,
-    width: u32,
-    height: u32,
-) -> Result<(&Path, u64), String> {
-    let output = args
-        .output
-        .as_ref()
-        .ok_or("video requires --output PATH.mp4")?;
-    if output.extension().and_then(|s| s.to_str()) != Some("mp4") {
-        return Err("video supports H.264 MP4; use an .mp4 output path".into());
-    }
-    if width < 2 || height < 2 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
-        return Err("H.264 yuv420p requires even width and height, each at least 2 pixels".into());
-    }
-    let frames = ebi_core::math::frame_count(duration, rate)?;
-    if frames == 0 || frames > MAX_VIDEO_FRAMES {
-        return Err(format!(
-            "video needs 1..={MAX_VIDEO_FRAMES} frames, got {frames}"
-        ));
-    }
-    Ok((output, frames))
-}
-
-pub(super) fn encode(
-    args: &Args,
-    rate: Fraction,
-    duration: Fraction,
-    width: u32,
-    height: u32,
-    mut frame: impl FnMut(u64, &mut dyn Write) -> Result<usize, String>,
-) -> Result<serde_json::Value, String> {
-    let (output, frames) = video_output(args, rate, duration, width, height)?;
+fn encode(
+    prepared: &Prepared,
+    output: &Path,
+    ffmpeg_override: Option<&Path>,
+    frames: u64,
+) -> Result<(String, Instant), String> {
+    let mut renderer = Renderer::default();
+    let (scene, mut options) = prepare_scene(prepared, &mut renderer)?;
+    options.encode_png = false;
+    renderer.record(&scene, scene.animation().frame_time(0)?, &options)?;
     let temporary = tempfile::Builder::new()
         .prefix(".ebi-video-")
         .suffix(".mp4")
         .tempfile_in(parent_dir(output))
         .map_err(|e| format!("video output: {e}"))?;
     let mut errors = tempfile::tempfile().map_err(|e| e.to_string())?;
-    let (size, fps) = (format!("{width}x{height}"), rate.to_string());
-    let (executable, codec) = ffmpeg(args.ffmpeg.as_deref(), &size, &fps)?;
-    let mut encoder = Command::new(executable)
-        .args(["-hide_banner", "-loglevel", "error", "-nostdin", "-y"])
-        .args(codec.device)
+    let (size, fps) = (
+        format!("{}x{}", options.width, options.height),
+        prepared.animation.rate.to_string(),
+    );
+    let (executable, codec) = ffmpeg(ffmpeg_override, &size, &fps)?;
+    let mut encoder = ffmpeg_cmd(&executable, codec)
         .args([
+            "-y",
             "-f",
             "rawvideo",
             "-pixel_format",
@@ -281,18 +256,15 @@ pub(super) fn encode(
         .stderr(Stdio::from(errors.try_clone().map_err(|e| e.to_string())?))
         .spawn()
         .map_err(|e| format!("could not start FFmpeg encoder: {e}"))?;
-    let started = std::time::Instant::now();
-    let expected = width as usize * height as usize * 4;
+    let started = Instant::now();
     let result = (|| {
         let mut input = encoder.stdin.take().ok_or("FFmpeg stdin unavailable")?;
         for index in 0..frames {
-            let bytes =
-                frame(index, &mut input).map_err(|e| format!("FFmpeg frame {index}: {e}"))?;
-            if bytes != expected {
-                return Err(format!(
-                    "video frame {index} has {bytes} bytes; expected {expected}"
-                ));
-            }
+            let frame =
+                renderer.render_opaque(&scene, scene.animation().frame_time(index)?, &options)?;
+            input
+                .write_all(&frame.rgba)
+                .map_err(|e| format!("FFmpeg frame {index}: {e}"))?;
         }
         Ok::<_, String>(())
     })();
@@ -318,29 +290,5 @@ pub(super) fn encode(
     temporary
         .persist(output)
         .map_err(|e| format!("cannot publish video: {e}"))?;
-    Ok(video_result(
-        output,
-        codec.name,
-        frames,
-        rate,
-        duration,
-        [width, height],
-        started,
-    ))
-}
-
-fn video_result(
-    output: &Path,
-    encoder: &str,
-    frames: u64,
-    rate: Fraction,
-    duration: Fraction,
-    [width, height]: [u32; 2],
-    started: std::time::Instant,
-) -> serde_json::Value {
-    serde_json::json!({
-        "ok": true, "output": output, "encoder": encoder, "frames": frames,
-        "rate": rate.to_string(), "duration": duration.to_string(),
-        "render_micros": started.elapsed().as_micros(), "width": width, "height": height
-    })
+    Ok((codec.name.to_owned(), started))
 }

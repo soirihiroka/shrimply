@@ -19,7 +19,9 @@ pub(crate) fn target_change(
         InspectorTarget::Transition {
             item: ItemAddress::Comment { .. },
             ..
-        } => unreachable!("comments do not have transitions"),
+        } => {
+            unreachable!("comments do not have transitions")
+        }
         InspectorTarget::Project | InspectorTarget::MediaBin | InspectorTarget::Performance => {
             if inspector {
                 change.audio = true;
@@ -54,7 +56,9 @@ pub(crate) fn target_change(
         InspectorTarget::Transition {
             item: ItemAddress::Caption { .. },
             ..
-        } => unreachable!("captions do not have transitions"),
+        } => {
+            unreachable!("captions do not have transitions")
+        }
     }
     change
 }
@@ -68,8 +72,9 @@ pub(crate) fn audio_path_change(
         return None;
     }
     let inspector = kind != EditKind::Live;
+    let live_preview = kind == EditKind::Live;
     Some(match path {
-        "/enabled" => ProjectChange {
+        "/enabled" | "/speed_method" => ProjectChange {
             audio: true,
             inspector,
             ..Default::default()
@@ -86,40 +91,30 @@ pub(crate) fn audio_path_change(
             inspector,
             ..Default::default()
         },
-        "/playback_speed" | "/repeat_strategy" => ProjectChange {
+        "/playback_speed"
+        | "/repeat_strategy"
+        | "/source/waveform"
+        | "/source/frequency_hz"
+        | "/source/pulse_width"
+        | "/source/seed" => ProjectChange {
             audio: true,
             audio_waveforms: true,
             inspector,
             ..Default::default()
         },
-        "/speed_method" => ProjectChange {
-            audio: true,
-            inspector,
-            ..Default::default()
-        },
-        "/source/waveform" | "/source/frequency_hz" | "/source/pulse_width" | "/source/seed" => {
-            ProjectChange {
-                audio: true,
-                audio_waveforms: true,
-                inspector,
-                ..Default::default()
-            }
-        }
         "/source" => ProjectChange {
             inspector,
             ..Default::default()
         },
-        "/gain" | "/gain/decibels" if kind == EditKind::Live => ProjectChange {
-            audio: true,
-            live_preview: true,
-            ..Default::default()
-        },
-        "/gain" | "/gain/decibels" => ProjectChange {
-            audio: true,
-            audio_waveforms: true,
-            inspector,
-            ..Default::default()
-        },
+        p if matches!(p, "/gain" | "/gain/decibels") || p.starts_with("/modifiers/") => {
+            ProjectChange {
+                audio: true,
+                audio_waveforms: !live_preview,
+                live_preview,
+                inspector,
+                ..Default::default()
+            }
+        }
         _ => return None,
     })
 }
@@ -131,7 +126,12 @@ pub(crate) fn audio_paths_change<'a>(
 ) -> Option<ProjectChange> {
     let mut combined = ProjectChange::default();
     for path in paths {
-        merge(&mut combined, audio_path_change(target, path, kind)?);
+        let change = audio_path_change(target, path, kind)?;
+        combined.audio |= change.audio;
+        combined.audio_beats |= change.audio_beats;
+        combined.audio_waveforms |= change.audio_waveforms;
+        combined.live_preview |= change.live_preview;
+        combined.inspector |= change.inspector;
     }
     Some(combined)
 }
@@ -167,12 +167,4 @@ fn audio_target(target: &InspectorTarget) -> bool {
         InspectorTarget::Item(ItemAddress::Audio { .. })
             | InspectorTarget::Track(TrackAddress::Audio { .. })
     )
-}
-
-fn merge(combined: &mut ProjectChange, change: ProjectChange) {
-    combined.audio |= change.audio;
-    combined.audio_beats |= change.audio_beats;
-    combined.audio_waveforms |= change.audio_waveforms;
-    combined.live_preview |= change.live_preview;
-    combined.inspector |= change.inspector;
 }

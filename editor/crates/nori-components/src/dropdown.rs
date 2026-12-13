@@ -695,7 +695,7 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
             },
         );
         frame.controls.animating |= animating;
-        let paint = |frame: &mut Frame<'_, A, T>| {
+        let mut paint = |frame: &mut Frame<'_, A, T>| {
             frame.with_input(self.exit_elapsed.is_none(), |frame| {
                 frame.show_overlay_shell(
                     native.is_none().then_some(parent),

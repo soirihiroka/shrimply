@@ -79,13 +79,13 @@ pub fn run(title: &str, player: Player) -> Result<(), String> {
     let delegate: Retained<WindowDelegate> =
         unsafe { msg_send![super(WindowDelegate::alloc(mtm).set_ivars(())), init] };
     window.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
-    let stage = Rc::new(Stage {
-        interval: player.frame_period()?,
+    let interval = player.frame_period()?;
+    let stage = Rc::new(AppStage {
         player: RefCell::new(player),
         window,
         image_view,
+        interval,
         timer: RefCell::new(None),
-        failure: RefCell::new(None),
     });
     let keys = RcBlock::new({
         let stage = stage.clone();
@@ -109,26 +109,26 @@ pub fn run(title: &str, player: Player) -> Result<(), String> {
     app.activate();
     let now = Instant::now();
     stage.player.borrow_mut().next(now);
-    if stage.refresh(now) {
+    stage.refresh(now);
+    if !stage.player.borrow().failed() {
         app.run();
     }
     unsafe { NSEvent::removeMonitor(&monitor) };
     if let Some(timer) = stage.timer.borrow_mut().take() {
         timer.invalidate();
     }
-    stage.failure.borrow_mut().take().map_or(Ok(()), Err)
+    stage.player.borrow_mut().finish()
 }
 
-struct Stage {
+struct AppStage {
     player: RefCell<Player>,
     window: Retained<NSWindow>,
     image_view: Retained<NSImageView>,
     interval: Duration,
     timer: RefCell<Option<Retained<NSTimer>>>,
-    failure: RefCell<Option<String>>,
 }
 
-impl Stage {
+impl AppStage {
     fn key(self: &Rc<Self>, event: &NSEvent) -> bool {
         if !self.window.isKeyWindow()
             || event.modifierFlags().intersects(
@@ -146,12 +146,10 @@ impl Stage {
         else {
             return false;
         };
-        const SPACE: u32 = ' ' as u32;
-        const ESCAPE: u32 = '\u{1b}' as u32;
         let released = event.r#type() == NSEventType::KeyUp;
         let now = Instant::now();
         match key {
-            RIGHT | PAGE_DOWN | SPACE if released => {
+            RIGHT | PAGE_DOWN | 0x20 if released => {
                 self.player.borrow_mut().next(now);
                 self.refresh(now);
             }
@@ -159,7 +157,7 @@ impl Stage {
                 self.player.borrow_mut().previous();
                 self.refresh(now);
             }
-            F11 | ESCAPE
+            F11 | 0x1b
                 if released
                     && (key == F11
                         || self
@@ -169,56 +167,44 @@ impl Stage {
             {
                 self.window.toggleFullScreen(None);
             }
-            RIGHT | PAGE_DOWN | SPACE | LEFT | PAGE_UP | F11 | ESCAPE => {}
+            RIGHT | PAGE_DOWN | 0x20 | LEFT | PAGE_UP | F11 | 0x1b => {}
             _ => return false,
         }
         true
     }
 
-    fn refresh(self: &Rc<Self>, now: Instant) -> bool {
-        match self.draw(now) {
-            Ok(true) if self.timer.borrow().is_none() => {
-                let stage = Rc::downgrade(self);
-                let tick = RcBlock::new(move |timer: NonNull<NSTimer>| {
-                    if let Some(stage) = stage.upgrade() {
-                        match stage.draw(Instant::now()) {
-                            Ok(true) => return,
-                            Ok(false) => {}
-                            Err(error) => stage.fail(error),
-                        }
-                        stage.timer.borrow_mut().take();
+    fn draw(&self, now: Instant) -> bool {
+        self.player.borrow_mut().step(
+            now,
+            |frame| {
+                self.image_view.setImage(Some(&native_image(&frame)?));
+                Ok(())
+            },
+            || self.window.close(),
+        )
+    }
+
+    fn refresh(self: &Rc<Self>, now: Instant) {
+        if self.draw(now) && self.timer.borrow().is_none() {
+            let stage = Rc::downgrade(self);
+            let tick = RcBlock::new(move |timer: NonNull<NSTimer>| {
+                if let Some(stage) = stage.upgrade() {
+                    if stage.draw(Instant::now()) {
+                        return;
                     }
-                    unsafe { timer.as_ref() }.invalidate();
-                });
-                let timer = unsafe {
-                    NSTimer::scheduledTimerWithTimeInterval_repeats_block(
-                        self.interval.as_secs_f64(),
-                        true,
-                        &tick,
-                    )
-                };
-                self.timer.replace(Some(timer));
-            }
-            Ok(_) => {}
-            Err(error) => {
-                self.fail(error);
-                return false;
-            }
+                    stage.timer.borrow_mut().take();
+                }
+                unsafe { timer.as_ref() }.invalidate();
+            });
+            let timer = unsafe {
+                NSTimer::scheduledTimerWithTimeInterval_repeats_block(
+                    self.interval.as_secs_f64(),
+                    true,
+                    &tick,
+                )
+            };
+            self.timer.replace(Some(timer));
         }
-        true
-    }
-
-    fn draw(&self, now: Instant) -> Result<bool, String> {
-        let mut player = self.player.borrow_mut();
-        if let Some(frame) = player.frame(now)? {
-            self.image_view.setImage(Some(&native_image(&frame)?));
-        }
-        Ok(player.needs_frames())
-    }
-
-    fn fail(&self, error: String) {
-        self.failure.replace(Some(error));
-        self.window.close();
     }
 }
 

@@ -7,6 +7,7 @@ use lyon_path::{
     math::{Point, point},
 };
 use std::{
+    any::Any,
     rc::{Rc, Weak as PathWeak},
     sync::{Arc, Weak},
 };
@@ -21,34 +22,15 @@ pub(crate) enum GeometryIdentity {
     TextOutline(usize),
 }
 
-enum GeometrySource {
-    Geometry(Weak<Geometry>),
-    TextOutline(Weak<Vec<TextSegment>>),
-}
-impl GeometrySource {
-    fn identity(&self) -> GeometryIdentity {
-        match self {
-            Self::Geometry(s) => GeometryIdentity::Geometry(s.as_ptr() as usize),
-            Self::TextOutline(s) => GeometryIdentity::TextOutline(s.as_ptr() as usize),
-        }
-    }
-    fn alive(&self) -> bool {
-        match self {
-            Self::Geometry(s) => s.strong_count() > 0,
-            Self::TextOutline(s) => s.strong_count() > 0,
-        }
-    }
-}
-
 pub(crate) struct GeometryHint {
-    source: GeometrySource,
+    source: Weak<dyn Any>,
     pub(super) key: String,
     pub(super) path: PathWeak<PreparedPath>,
     box_layout: Option<([Option<Number>; 2], CornerStyle)>,
 }
 impl GeometryHint {
     pub(super) fn alive(&self) -> bool {
-        self.source.alive() && self.path.strong_count() > 0
+        self.source.strong_count() > 0 && self.path.strong_count() > 0
     }
 }
 
@@ -70,11 +52,16 @@ pub(crate) fn prepared_path(
         [element.layout.width, element.layout.height],
         element.layout.corner_style,
     ));
-    let source = match element.geometry.as_ref() {
-        Geometry::Text { outline, .. } => GeometrySource::TextOutline(Arc::downgrade(outline)),
-        _ => GeometrySource::Geometry(Arc::downgrade(&element.geometry)),
+    let (identity, source): (GeometryIdentity, Weak<dyn Any>) = match element.geometry.as_ref() {
+        Geometry::Text { outline, .. } => (
+            GeometryIdentity::TextOutline(Arc::as_ptr(outline) as usize),
+            Arc::downgrade(outline),
+        ),
+        _ => (
+            GeometryIdentity::Geometry(Arc::as_ptr(&element.geometry) as usize),
+            Arc::downgrade(&element.geometry),
+        ),
     };
-    let identity = source.identity();
     if let Some(path) = renderer
         .geometry_hints
         .get(&identity)
@@ -86,7 +73,6 @@ pub(crate) fn prepared_path(
         return Ok(path);
     }
     let box_corners = box_layout.map(|_| box_corners(element)).transpose()?;
-    let json_err = |error: serde_json::Error| error.to_string();
     let key = digest(
         &match (element.geometry.as_ref(), box_corners) {
             (Geometry::Text { outline, .. }, _) => serde_json::to_vec(outline.as_ref()),
@@ -95,7 +81,7 @@ pub(crate) fn prepared_path(
             }
             (geometry, None) => serde_json::to_vec(geometry),
         }
-        .map_err(json_err)?,
+        .map_err(|error| error.to_string())?,
     );
     let prepared = if let Some(path) = renderer.geometry_cache.get(&key) {
         renderer.geometry_cache_hits += 1;

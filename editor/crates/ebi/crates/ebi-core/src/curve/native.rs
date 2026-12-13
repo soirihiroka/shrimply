@@ -1,5 +1,10 @@
 //! Native constructors and sampling operations for typed curves.
-use crate::{ListLength, Type, Unit, Value, math};
+use crate::{
+    ListLength, Type, Unit, Value,
+    args::Args,
+    curve::{Curve, MAX_KEYS, values},
+    math,
+};
 use imbl::OrdMap;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -15,6 +20,7 @@ define_native_ops! {
         CurveDirection => ("Curve.direction", "Return the path's direction at normalized progress."),
     }
 }
+
 impl Op {
     pub fn all() -> impl Iterator<Item = Self> {
         Self::ALL.into_iter()
@@ -23,12 +29,13 @@ impl Op {
         self.name().contains('.')
     }
 }
+
 pub fn curve_type() -> Type {
-    Type::curve(crate::curve::values::value_type())
+    Type::curve(values::value_type())
 }
 
 pub fn signature(op: Op) -> (Vec<(&'static str, Type, bool)>, Type) {
-    let val = crate::curve::values::value_type();
+    let val = values::value_type();
     match op {
         Op::Curve => (
             vec![
@@ -39,24 +46,13 @@ pub fn signature(op: Op) -> (Vec<(&'static str, Type, bool)>, Type) {
                     ))),
                     false,
                 ),
-                (
-                    "keys",
-                    Type::list(crate::curve::values::keyframe_type(val)),
-                    false,
-                ),
-                (
-                    "interpolation",
-                    Type::string_choices(["linear", "centripetal"]),
-                    false,
-                ),
+                ("keys", Type::list(values::keyframe_type(val)), false),
+                ("interpolation", super::Interpolation::ty(), false),
                 ("closed", Type::Bool, false),
             ],
             curve_type(),
         ),
-        Op::Keyframe => (
-            crate::curve::values::parameters(val.clone()),
-            crate::curve::values::keyframe_type(val),
-        ),
+        Op::Keyframe => (values::parameters(val.clone()), values::keyframe_type(val)),
         Op::CurveSample => (
             vec![
                 ("curve", curve_type(), true),
@@ -74,32 +70,31 @@ pub fn signature(op: Op) -> (Vec<(&'static str, Type, bool)>, Type) {
         ),
     }
 }
+
 pub fn checked_result(
     op: Op,
     actuals: &std::collections::BTreeMap<String, Type>,
     result: Type,
 ) -> Result<Type, String> {
-    if op == Op::Keyframe {
-        let value = actuals.get("value").ok_or("Keyframe requires value")?;
-        crate::curve::values::checked_value(value)?;
-        for name in ["handle_in", "handle_out"] {
-            if let Some(actual) = actuals.get(name) {
-                let wanted = crate::curve::values::handle_type(value.clone());
-                if !wanted.accepts(actual) {
-                    return Err(format!(
-                        "Keyframe {name} must preserve the key value's units and List shape: expected {wanted}, found {actual}"
-                    ));
+    match op {
+        Op::Keyframe => {
+            let value = actuals.get("value").ok_or("Keyframe requires value")?;
+            values::checked_value(value)?;
+            for name in ["handle_in", "handle_out"] {
+                if let Some(actual) = actuals.get(name) {
+                    let wanted = values::handle_type(value.clone());
+                    if !wanted.accepts(actual) {
+                        return Err(format!(
+                            "Keyframe {name} must preserve the key value's units and List shape: expected {wanted}, found {actual}"
+                        ));
+                    }
                 }
             }
+            Ok(values::keyframe_type(value.clone()))
         }
-        return Ok(crate::curve::values::keyframe_type(value.clone()));
-    }
-    if op == Op::Curve {
-        match (actuals.get("points"), actuals.get("keys")) {
+        Op::Curve => match (actuals.get("points"), actuals.get("keys")) {
             (Some(_), Some(_)) | (None, None) => {
-                return Err(
-                    "Curve requires exactly one of points=... or keys=[Keyframe(...), ...]".into(),
-                );
+                Err("Curve requires exactly one of points=... or keys=[Keyframe(...), ...]".into())
             }
             (None, Some(Type::List(key, _))) => {
                 if actuals.contains_key("closed") || actuals.contains_key("interpolation") {
@@ -111,8 +106,8 @@ pub fn checked_result(
                 let value = fields
                     .get("value")
                     .ok_or("Curve keys require Keyframe values")?;
-                crate::curve::values::checked_value(value)?;
-                return Ok(Type::Curve(Box::new(value.clone())));
+                values::checked_value(value)?;
+                Ok(Type::Curve(Box::new(value.clone())))
             }
             (Some(Type::List(point, _)), None) => {
                 if !matches!(point.as_ref(), Type::List(_, ListLength::Exact(2 | 3))) {
@@ -120,85 +115,80 @@ pub fn checked_result(
                         "Curve control points must have a known List length of 2 or 3".into(),
                     );
                 }
-                return Ok(Type::Curve(point.clone()));
+                Ok(Type::Curve(point.clone()))
             }
-            _ => return Err("Curve requires a List of control points or Keyframe values".into()),
-        }
-    }
-    if matches!(op, Op::CurveAt | Op::CurveDirection | Op::CurveSample) {
-        let Some(Type::Curve(point)) = actuals.get("curve") else {
-            return Err("curve method requires Curve(...)".into());
-        };
-        return if matches!(op, Op::CurveAt | Op::CurveSample) {
-            Ok(*point.clone())
-        } else {
-            match point.as_ref() {
-                Type::List(_, length) => {
-                    Ok(Type::List(Box::new(Type::Numeric(Unit::Number)), *length))
+            _ => Err("Curve requires a List of control points or Keyframe values".into()),
+        },
+        Op::CurveAt | Op::CurveDirection | Op::CurveSample => {
+            let Some(Type::Curve(point)) = actuals.get("curve") else {
+                return Err("curve method requires Curve(...)".into());
+            };
+            if op == Op::CurveDirection {
+                match point.as_ref() {
+                    Type::List(_, length) => {
+                        Ok(Type::List(Box::new(Type::Numeric(Unit::Number)), *length))
+                    }
+                    _ => Err("Curve direction requires numeric Lists".into()),
                 }
-                _ => Err("Curve direction requires numeric Lists".into()),
+            } else {
+                Ok(*point.clone())
             }
-        };
+        }
+        Op::CurveDuration => Ok(result),
     }
-    Ok(result)
 }
 
 pub fn execute(op: Op, args: &OrdMap<String, Value>) -> Result<Value, String> {
-    if op == Op::Keyframe {
-        return crate::curve::values::keyframe(args);
-    }
-    if op == Op::Curve && args.contains_key("keys") {
-        if args.contains_key("points")
-            || args.contains_key("closed")
-            || args.contains_key("interpolation")
-        {
-            return Err(
-                "Curve(keys=...) cannot also specify points, closed, or interpolation".into(),
-            );
-        }
-        let keys = args["keys"].list()?;
-        if keys.len() > crate::curve::MAX_KEYS {
-            return Err("Curve exceeds its keyframe budget".into());
-        }
-        return Ok(Value::Curve(Arc::new(crate::curve::Curve::keyed(
-            keys.iter()
-                .map(crate::curve::values::parse)
-                .collect::<Result<Vec<_>, _>>()?
-                .into(),
-        )?)));
-    }
-    if op == Op::CurveDuration {
-        let Value::Curve(curve) = &args["curve"] else {
-            return Err("Curve.duration requires Curve(...)".into());
-        };
-        return Ok(crate::curve::values::duration_value(
-            curve.duration().ok_or(
-                "geometric points curves have no clock; use Keyframe timestamps to define duration",
-            )?,
-        ));
-    }
-    if op == Op::Curve {
-        let a = crate::args::Args::new(args);
-        let interpolation = match a.str_or("interpolation", "centripetal")? {
-            "linear" => super::Interpolation::Linear,
-            "centripetal" => Default::default(),
-            _ => return Err("Curve interpolation must be linear or centripetal".into()),
-        };
-        let closed = matches!(args.get("closed"), Some(Value::Bool(true)));
-        return Ok(Value::Curve(Arc::new(crate::curve::Curve::new(
-            args.get("points").ok_or("Curve requires points or keys")?,
-            interpolation,
-            closed,
-        )?)));
-    }
-    let Value::Curve(curve) = &args["curve"] else {
-        return Err("curve operation requires Curve(...)".into());
-    };
     match op {
-        Op::CurveAt => curve.at(args["progress"].number()?.value),
-        Op::CurveSample => curve.sample_time(args["time"].number()?.value),
-        Op::CurveDirection => curve.direction(math::to_f64(args["progress"].number()?.value)?),
-        Op::Curve | Op::Keyframe | Op::CurveDuration => unreachable!(),
+        Op::Keyframe => values::keyframe(args),
+        Op::Curve if args.contains_key("keys") => {
+            if ["points", "closed", "interpolation"]
+                .iter()
+                .any(|k| args.contains_key(*k))
+            {
+                return Err(
+                    "Curve(keys=...) cannot also specify points, closed, or interpolation".into(),
+                );
+            }
+            let keys = args["keys"].list()?;
+            if keys.len() > MAX_KEYS {
+                return Err("Curve exceeds its keyframe budget".into());
+            }
+            Ok(Value::Curve(Arc::new(Curve::keyed(
+                keys.iter()
+                    .map(values::parse)
+                    .collect::<Result<Vec<_>, _>>()?
+                    .into(),
+            )?)))
+        }
+        Op::Curve => {
+            let a = Args::new(args);
+            let interpolation = a.parsed(
+                "interpolation",
+                Default::default(),
+                super::Interpolation::parse,
+            )?;
+            let closed = matches!(args.get("closed"), Some(Value::Bool(true)));
+            Ok(Value::Curve(Arc::new(Curve::new(
+                args.get("points").ok_or("Curve requires points or keys")?,
+                interpolation,
+                closed,
+            )?)))
+        }
+        Op::CurveDuration | Op::CurveAt | Op::CurveSample | Op::CurveDirection => {
+            let Value::Curve(curve) = &args["curve"] else {
+                return Err("curve operation requires Curve(...)".into());
+            };
+            match op {
+                Op::CurveDuration => Ok(Value::duration(curve.duration().ok_or(
+                    "geometric points curves have no clock; use Keyframe timestamps to define duration",
+                )?)),
+                Op::CurveAt => curve.at(args["progress"].number()?.value),
+                Op::CurveSample => curve.sample_time(args["time"].number()?.value),
+                Op::CurveDirection => curve.direction(math::to_f64(args["progress"].number()?.value)?),
+                _ => unreachable!(),
+            }
+        }
     }
 }
 
@@ -211,21 +201,15 @@ pub fn work(op: Op, args: &OrdMap<String, Value>) -> Result<usize, String> {
         && let Some(keys) = args.get("keys")
     {
         let keys = keys.list()?;
-        if keys.len() > crate::curve::MAX_KEYS {
+        if keys.len() > MAX_KEYS {
             return Err("Curve exceeds its keyframe budget".into());
         }
         let channels = keys
             .get(0)
-            .and_then(|value| {
-                if let Value::Record(fields) = value {
-                    fields.get("value")
-                } else {
-                    None
-                }
-            })
-            .map_or(1, |value| {
-                if let Value::List(values) = value {
-                    values.len()
+            .and_then(|v| v.fields().ok()?.get("value"))
+            .map_or(1, |v| {
+                if let Value::List(list) = v {
+                    list.len()
                 } else {
                     1
                 }

@@ -1,8 +1,11 @@
 //! Desktop export using Ika's Vulkan compositor and FFmpeg hardware encoders.
-use crate::video::{self, FrameTiming, RenderedFrame, VideoBackend, settings};
+use crate::video::{
+    self, VideoBackend,
+    settings::{self, EncoderKind},
+};
 use ffmpeg_next::{self as ffmpeg, format::Pixel, sys};
 use shrimply_preview_render_vulkan::{Compositor, Rendered};
-use shrimply_project_document::project::{Project, Time};
+use shrimply_project_document::project::Project;
 use std::sync::{Arc, OnceLock, atomic::AtomicBool};
 
 pub use crate::video::{ExportProgress, ExportRateControl, ExportVideoCodec};
@@ -23,24 +26,29 @@ pub fn configure(
     }
 }
 
+fn hardware_pixel_format(encoder: settings::VideoEncoder) -> Option<Pixel> {
+    match encoder.kind() {
+        EncoderKind::Nvenc => Some(Pixel::CUDA),
+        EncoderKind::Qsv => Some(Pixel::QSV),
+        EncoderKind::Amf => Some(Pixel::D3D11),
+        EncoderKind::VideoToolbox => Some(Pixel::VIDEOTOOLBOX),
+        EncoderKind::Vaapi => Some(Pixel::VAAPI),
+        _ => None,
+    }
+}
+
 pub fn settings_backend() -> &'static settings::Encoders {
     static ENCODERS: OnceLock<settings::Encoders> = OnceLock::new();
     ENCODERS.get_or_init(|| {
         settings::Encoders::probe(|encoder| {
-            let format = match encoder {
-                #[cfg(target_os = "linux")]
-                settings::VideoEncoder::H264Vaapi | settings::VideoEncoder::H265Vaapi => {
-                    Pixel::VAAPI
-                }
-                #[cfg(target_os = "macos")]
-                _ if encoder.format().hardware => Pixel::VIDEOTOOLBOX,
-                _ if encoder.is_nvenc() => Pixel::CUDA,
-                _ => return false,
+            let Some(fmt) = hardware_pixel_format(encoder) else {
+                return false;
             };
-            video::hardware_encoder_opens(encoder.format().ffmpeg, format, |context, _| {
-                HardwareFrames::new(format, Pixel::NV12, context.width(), context.height())?
-                    .configure_encoder(context)
+            video::probe_encoder(encoder.format().ffmpeg, fmt, |ctx, _| {
+                HardwareFrames::new(fmt, Pixel::NV12, ctx.width(), ctx.height())?
+                    .configure_encoder(ctx)
             })
+            .is_ok()
         })
     })
 }
@@ -51,15 +59,17 @@ pub fn export_project(
     cancelled: Arc<AtomicBool>,
     progress: impl FnMut(ExportProgress) + Send,
 ) -> Result<(), String> {
-    video::export_project(
+    let backend = Backend {
+        options: settings.configuration.encoder,
+        frames: None,
+    };
+    let limit = settings.resources.maximum_temporal_decoders;
+    video::export_project_to(
         project,
         settings.configuration.common,
-        Backend {
-            options: settings.configuration.encoder,
-            resources: settings.resources,
-            compositor: None,
-            frames: None,
-        },
+        backend,
+        limit,
+        None,
         cancelled,
         progress,
     )
@@ -67,29 +77,7 @@ pub fn export_project(
 
 struct Backend {
     options: settings::EncoderOptions,
-    resources: RenderResourceConfig,
-    compositor: Option<Compositor>,
     frames: Option<HardwareFrames>,
-}
-
-impl Backend {
-    fn render(
-        &mut self,
-        project: &Project,
-        settings: &video::ExportSettings,
-        position: Time,
-        cancelled: &AtomicBool,
-    ) -> Result<Rendered, String> {
-        self.compositor
-            .as_mut()
-            .ok_or("Export compositor is unavailable")?
-            .render_accurate(
-                project,
-                position,
-                u32::from_le_bytes([0, 0, 0, settings.background_alpha]),
-                cancelled,
-            )
-    }
 }
 
 impl VideoBackend for Backend {
@@ -97,34 +85,22 @@ impl VideoBackend for Backend {
         "vulkan"
     }
 
-    fn validate(&self, project: &Project, settings: &video::ExportSettings) -> Result<(), String> {
-        if !settings.video_encoder.format().hardware {
+    fn validate(&self, project: &Project, s: &video::ExportSettings) -> Result<(), String> {
+        if !s.video_encoder.format().hardware {
             return Ok(());
         }
-        let size = project.canvas_size;
-        if !size.width.is_multiple_of(2) || !size.height.is_multiple_of(2) {
+        let sz = project.canvas_size;
+        if !sz.width.is_multiple_of(2) || !sz.height.is_multiple_of(2) {
             return Err("Hardware export requires even canvas dimensions".into());
         }
         if self.options.profile == settings::ExportProfile::Main10
-            && settings.video_encoder.codec() == ExportVideoCodec::H264
+            && s.video_encoder.codec() == ExportVideoCodec::H264
         {
             return Err("Main10 requires an H.265 or AV1 encoder".into());
         }
-        if settings.rate_control == ExportRateControl::ConstantQuality {
+        if s.rate_control == ExportRateControl::ConstantQuality {
             return Err("The hardware encoder does not support CRF".into());
         }
-        Ok(())
-    }
-
-    fn prepare(
-        &mut self,
-        _project: &Project,
-        _settings: &video::ExportSettings,
-        _cancelled: &AtomicBool,
-    ) -> Result<(), String> {
-        let mut compositor = Compositor::new()?;
-        compositor.set_decoder_limit(self.resources.maximum_temporal_decoders);
-        self.compositor = Some(compositor);
         Ok(())
     }
 
@@ -134,93 +110,47 @@ impl VideoBackend for Backend {
         settings: &video::ExportSettings,
         global_header: bool,
     ) -> Result<video::OpenVideoEncoder, String> {
-        let format = if cfg!(target_os = "macos") {
-            Pixel::VIDEOTOOLBOX
-        } else if settings.video_encoder.is_nvenc() {
-            Pixel::CUDA
-        } else if cfg!(windows) {
-            Pixel::D3D11
-        } else {
-            Pixel::VAAPI
-        };
+        let fmt = hardware_pixel_format(settings.video_encoder)
+            .ok_or("Unsupported hardware video encoder")?;
         let layout = if self.options.profile == settings::ExportProfile::Main10 {
             Pixel::P010LE
         } else {
             Pixel::NV12
         };
-        let frames = self.frames.insert(HardwareFrames::new(
-            format,
-            layout,
-            project.canvas_size.width,
-            project.canvas_size.height,
-        )?);
-        video::open_video_encoder(
-            settings.video_encoder.format().ffmpeg,
-            |encoder, options| {
-                video::configure_video_encoder(encoder, project, settings, format, global_header)?;
-                frames.configure_encoder(encoder)?;
-                encoder.set_max_bit_rate(
-                    if settings.rate_control == ExportRateControl::ConstantBitrate {
-                        settings.bitrate_kbps
-                    } else {
-                        settings.max_bitrate_kbps
-                    } as usize
-                        * 1000,
-                );
-                *options = encoder_options(settings, &self.options, format);
-                Ok(())
-            },
-        )
+        let sz = project.canvas_size;
+        let frames = self
+            .frames
+            .insert(HardwareFrames::new(fmt, layout, sz.width, sz.height)?);
+        video::open_video_encoder(settings.video_encoder.format().ffmpeg, |enc, opts| {
+            video::configure_video_encoder(enc, project, settings, fmt, global_header)?;
+            frames.configure_encoder(enc)?;
+            let max_kbps = if settings.rate_control == ExportRateControl::ConstantBitrate {
+                settings.bitrate_kbps
+            } else {
+                settings.max_bitrate_kbps
+            };
+            enc.set_max_bit_rate(max_kbps as usize * 1_000);
+            *opts = encoder_options(settings, &self.options, fmt);
+            Ok(())
+        })
     }
 
-    fn render_video_frame(
+    fn encode_frame(
         &mut self,
-        project: &Project,
-        settings: &video::ExportSettings,
-        position: Time,
-        cancelled: &AtomicBool,
-    ) -> Result<RenderedFrame, String> {
-        let rendered = self.render(project, settings, position, cancelled)?;
+        compositor: &mut Compositor,
+        rendered: &Rendered,
+        _settings: &video::ExportSettings,
+    ) -> Result<ffmpeg::frame::Video, String> {
         let mut frame = self
             .frames
             .as_ref()
             .ok_or("Encoder frame pool is unavailable")?
             .frame()?;
-        self.compositor
-            .as_mut()
-            .expect("export compositor")
+        compositor
             .renderer
             .write_video(&rendered.buffer, &mut frame)?;
         video::set_bt709_frame_metadata(&mut frame);
-        Ok(RenderedFrame {
-            frame,
-            timing: FrameTiming::default(),
-        })
-    }
-
-    fn render_rgba_frame(
-        &mut self,
-        project: &Project,
-        settings: &video::ExportSettings,
-        position: Time,
-        cancelled: &AtomicBool,
-    ) -> Result<RenderedFrame, String> {
-        let rendered = self.render(project, settings, position, cancelled)?;
-        let pixels = self
-            .compositor
-            .as_ref()
-            .expect("export compositor")
-            .renderer
-            .readback(&rendered.buffer)?;
-        Ok(RenderedFrame {
-            frame: video::rgba_frame(rendered.width, rendered.height, &pixels)?,
-            timing: FrameTiming::default(),
-        })
-    }
-
-    fn shutdown(&mut self) {
-        self.compositor = None;
-        self.frames = None;
+        Ok(frame)
     }
 }
 
@@ -232,30 +162,23 @@ struct HardwareFrames {
 
 impl HardwareFrames {
     fn new(format: Pixel, layout: Pixel, width: u32, height: u32) -> Result<Self, String> {
-        let coded_width = i32::try_from(width).map_err(|_| "Encoder width is too large")?;
-        let coded_height = i32::try_from(height).map_err(|_| "Encoder height is too large")?;
-        let hw_type = match format {
+        let w = i32::try_from(width).map_err(|_| "Encoder width is too large")?;
+        let h = i32::try_from(height).map_err(|_| "Encoder height is too large")?;
+        let hw = match format {
             Pixel::VAAPI => sys::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI,
             Pixel::CUDA => sys::AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA,
             Pixel::VIDEOTOOLBOX => sys::AVHWDeviceType::AV_HWDEVICE_TYPE_VIDEOTOOLBOX,
             Pixel::D3D11 => sys::AVHWDeviceType::AV_HWDEVICE_TYPE_D3D11VA,
+            Pixel::QSV => sys::AVHWDeviceType::AV_HWDEVICE_TYPE_QSV,
             _ => return Err("Unsupported hardware encoder pixel format".into()),
         };
-        let mut device = std::ptr::null_mut();
-        video::ffmpeg_check(
-            unsafe {
-                sys::av_hwdevice_ctx_create(
-                    &mut device,
-                    hw_type,
-                    std::ptr::null(),
-                    std::ptr::null_mut(),
-                    0,
-                )
-            },
-            "Create hardware encoder device",
-        )?;
-        let frames = unsafe { sys::av_hwframe_ctx_alloc(device) };
-        unsafe { sys::av_buffer_unref(&mut device) };
+        let mut dev = std::ptr::null_mut();
+        let rc = unsafe {
+            sys::av_hwdevice_ctx_create(&mut dev, hw, std::ptr::null(), std::ptr::null_mut(), 0)
+        };
+        video::ffmpeg_check(rc, "Create hardware encoder device")?;
+        let frames = unsafe { sys::av_hwframe_ctx_alloc(dev) };
+        unsafe { sys::av_buffer_unref(&mut dev) };
         if frames.is_null() {
             return Err("Could not allocate the hardware encoder frame pool".into());
         }
@@ -265,12 +188,14 @@ impl HardwareFrames {
             layout,
         };
         unsafe {
-            let context = &mut *(*frames).data.cast::<sys::AVHWFramesContext>();
-            context.format = format.into();
-            context.sw_format = layout.into();
-            context.width = coded_width;
-            context.height = coded_height;
-            context.initial_pool_size = 32;
+            let ctx = &mut *(*frames).data.cast::<sys::AVHWFramesContext>();
+            (
+                ctx.format,
+                ctx.sw_format,
+                ctx.width,
+                ctx.height,
+                ctx.initial_pool_size,
+            ) = (format.into(), layout.into(), w, h, 32);
             video::ffmpeg_check(
                 sys::av_hwframe_ctx_init(frames),
                 "Initialize hardware encoder frame pool",
@@ -281,13 +206,13 @@ impl HardwareFrames {
 
     fn configure_encoder(
         &self,
-        encoder: &mut ffmpeg::codec::encoder::video::Video,
+        enc: &mut ffmpeg::codec::encoder::video::Video,
     ) -> Result<(), String> {
         unsafe {
-            let context = &mut *encoder.as_mut_ptr();
-            context.sw_pix_fmt = self.layout.into();
-            context.hw_frames_ctx = sys::av_buffer_ref(self.frames);
-            if context.hw_frames_ctx.is_null() {
+            let ctx = &mut *enc.as_mut_ptr();
+            ctx.sw_pix_fmt = self.layout.into();
+            ctx.hw_frames_ctx = sys::av_buffer_ref(self.frames);
+            if ctx.hw_frames_ctx.is_null() {
                 return Err("Could not retain the hardware encoder frame pool".into());
             }
         }
@@ -296,10 +221,8 @@ impl HardwareFrames {
 
     fn frame(&self) -> Result<ffmpeg::frame::Video, String> {
         let mut frame = ffmpeg::frame::Video::empty();
-        video::ffmpeg_check(
-            unsafe { sys::av_hwframe_get_buffer(self.frames, frame.as_mut_ptr(), 0) },
-            "Allocate hardware encoder frame",
-        )?;
+        let rc = unsafe { sys::av_hwframe_get_buffer(self.frames, frame.as_mut_ptr(), 0) };
+        video::ffmpeg_check(rc, "Allocate hardware encoder frame")?;
         frame.set_width(self.size[0]);
         frame.set_height(self.size[1]);
         Ok(frame)
@@ -313,100 +236,107 @@ impl Drop for HardwareFrames {
 }
 
 fn encoder_options(
-    settings: &video::ExportSettings,
-    options: &settings::EncoderOptions,
+    s: &video::ExportSettings,
+    opt: &settings::EncoderOptions,
     format: Pixel,
 ) -> ffmpeg::Dictionary<'static> {
-    use settings::{ExportMultipass::*, ExportPreset::*, ExportProfile::*, ExportTuning::*};
-
+    use ExportRateControl::*;
+    let flag = |b| if b { "1" } else { "0" };
     let mut dict = ffmpeg::Dictionary::new();
-    let rate = settings.rate_control;
-    let lossless = rate == ExportRateControl::Lossless;
-    if format == Pixel::VAAPI {
-        dict.set(
-            "rc_mode",
-            match rate {
-                ExportRateControl::ConstantQp => "CQP",
-                ExportRateControl::ConstantBitrate => "CBR",
-                _ => "VBR",
-            },
-        );
-    } else {
-        let preset = match options.preset {
-            P1 => "p1",
-            P2 => "p2",
-            P3 => "p3",
-            P4 => "p4",
-            P5 => "p5",
-            P6 => "p6",
-            P7 => "p7",
-        };
-        let tune = if lossless {
-            "lossless"
-        } else {
-            match options.tuning {
-                UltraHighQuality => "uhq",
-                HighQuality => "hq",
-                LowLatency => "ll",
-                UltraLowLatency => "ull",
+    let (rate, codec) = (s.rate_control, s.video_encoder.codec());
+    let lossless = rate == Lossless;
+    let rc_mode = |cqp, cbr, vbr| match rate {
+        ConstantQp => cqp,
+        ConstantBitrate => cbr,
+        _ => vbr,
+    };
+    match format {
+        Pixel::VAAPI => dict.set("rc_mode", rc_mode("CQP", "CBR", "VBR")),
+        Pixel::D3D11 => dict.set("rc", rc_mode("cqp", "cbr", "vbr_peak")),
+        Pixel::CUDA => {
+            let aq = flag(opt.adaptive_quantization && !lossless);
+            let bref = if opt.b_frame_as_reference && s.b_frames > 0 {
+                "middle"
+            } else {
+                "disabled"
+            };
+            let nv_rc = if lossless {
+                "constqp"
+            } else {
+                rc_mode("constqp", "cbr", "vbr")
+            };
+            for (k, v) in [
+                ("preset", opt.preset.as_ffmpeg()),
+                (
+                    "tune",
+                    if lossless {
+                        "lossless"
+                    } else {
+                        opt.tuning.as_ffmpeg()
+                    },
+                ),
+                ("multipass", opt.multipass.as_ffmpeg()),
+                ("rc", nv_rc),
+                ("b_ref_mode", bref),
+                ("spatial-aq", aq),
+                ("temporal-aq", aq),
+                ("rc-lookahead", if opt.look_ahead { "8" } else { "0" }),
+            ] {
+                dict.set(k, v);
             }
-        };
-        let multipass = match options.multipass {
-            SinglePass => "disabled",
-            QuarterResolution => "qres",
-            FullResolution => "fullres",
-        };
-        let rc = match rate {
-            ExportRateControl::ConstantQp | ExportRateControl::Lossless => "constqp",
-            ExportRateControl::ConstantBitrate => "cbr",
-            _ => "vbr",
-        };
-        let aq = if options.adaptive_quantization && !lossless {
-            "1"
+        }
+        #[cfg(target_os = "macos")]
+        Pixel::VIDEOTOOLBOX => {
+            for (k, v) in [
+                ("allow_sw", "0"),
+                ("prio_speed", flag(opt.prioritize_speed)),
+                ("power_efficient", flag(opt.power_efficient)),
+                ("spatial_aq", flag(opt.spatial_aq)),
+            ] {
+                dict.set(k, v);
+            }
+            if opt.max_reference_frames > 0 {
+                dict.set("max_ref_frames", &opt.max_reference_frames.to_string());
+            }
+            if codec == ExportVideoCodec::H264 {
+                dict.set("profile", &opt.videotoolbox_h264_profile);
+                dict.set(
+                    "coder",
+                    if opt.videotoolbox_cabac {
+                        "cabac"
+                    } else {
+                        "cavlc"
+                    },
+                );
+            }
+        }
+        _ => {}
+    }
+    let vt_h264 = cfg!(target_os = "macos")
+        && format == Pixel::VIDEOTOOLBOX
+        && codec == ExportVideoCodec::H264;
+    if codec != ExportVideoCodec::Av1 && !vt_h264 {
+        dict.set("profile", opt.profile.as_ffmpeg());
+    }
+    if matches!(rate, ConstantQp | Lossless) {
+        let qp = if lossless { 0 } else { s.constant_qp }.to_string();
+        if format == Pixel::D3D11 {
+            for k in ["qp_i", "qp_p", "qp_b"] {
+                dict.set(k, &qp);
+            }
         } else {
-            "0"
-        };
-        for (k, v) in [
-            ("preset", preset),
-            ("tune", tune),
-            ("multipass", multipass),
-            ("rc", rc),
-            (
-                "b_ref_mode",
-                if options.b_frame_as_reference && settings.b_frames > 0 {
-                    "middle"
+            dict.set(
+                if format == Pixel::QSV {
+                    "global_quality"
                 } else {
-                    "disabled"
+                    "qp"
                 },
-            ),
-            ("spatial-aq", aq),
-            ("temporal-aq", aq),
-            ("rc-lookahead", if options.look_ahead { "8" } else { "0" }),
-        ] {
-            dict.set(k, v);
+                &qp,
+            );
         }
     }
-    if settings.video_encoder.codec() != ExportVideoCodec::Av1 {
-        dict.set(
-            "profile",
-            if options.profile == Main10 {
-                "main10"
-            } else {
-                "main"
-            },
-        );
-    }
-    if matches!(
-        rate,
-        ExportRateControl::ConstantQp | ExportRateControl::Lossless
-    ) {
-        dict.set(
-            "qp",
-            &if lossless { 0 } else { settings.constant_qp }.to_string(),
-        );
-    }
-    if rate == ExportRateControl::VariableBitrateTargetQuality {
-        dict.set("cq", &settings.target_quality.to_string());
+    if rate == VariableBitrateTargetQuality {
+        dict.set("cq", &s.target_quality.to_string());
     }
     dict
 }

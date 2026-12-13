@@ -1,5 +1,4 @@
 //! Native event-driven dependency tracking. Watches are installed before reads.
-use super::Command;
 use ebi_core::cache::Cache;
 use ebi_lang::{FileSources, Sources};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
@@ -12,9 +11,8 @@ use std::{
 pub(crate) struct WatchedSources {
     root: PathBuf,
     sources: OnceLock<FileSources>,
-    watcher: Mutex<RecommendedWatcher>,
+    watches: Mutex<(RecommendedWatcher, BTreeMap<PathBuf, DirectoryIdentity>)>,
     state: Arc<Mutex<WatchState>>,
-    directories: Mutex<BTreeMap<PathBuf, DirectoryIdentity>>,
     #[cfg(test)]
     reads: std::sync::atomic::AtomicUsize,
     #[cfg(test)]
@@ -55,6 +53,28 @@ impl WatchState {
             .expect("Ebi resource generation overflow");
         self.next_version
     }
+    fn check_budget(&self, already_tracked: bool) -> Result<(), String> {
+        if !already_tracked && self.dependencies.len() + self.remote.len() >= MAX_WATCHED_RESOURCES
+        {
+            return Err(format!(
+                "Ebi dependency watch budget exceeds {MAX_WATCHED_RESOURCES} resources"
+            ));
+        }
+        Ok(())
+    }
+    fn remove_dependency(&mut self, path: &str) {
+        if let Some(old) = self.dependencies.remove(path) {
+            for alias in &old.paths {
+                if let Some(names) = self.aliases.get_mut(alias) {
+                    names.remove(path);
+                    if names.is_empty() {
+                        self.aliases.remove(alias);
+                    }
+                }
+            }
+        }
+        self.cache.remove(&path.to_owned());
+    }
     fn register(
         &mut self,
         path: &str,
@@ -68,17 +88,8 @@ impl WatchState {
         {
             return Ok(());
         }
-        if !self.dependencies.contains_key(path)
-            && self.dependencies.len() + self.remote.len() >= MAX_WATCHED_RESOURCES
-        {
-            return Err(format!(
-                "Ebi dependency watch budget exceeds {MAX_WATCHED_RESOURCES} resources"
-            ));
-        }
-        if let Some(old) = self.dependencies.remove(path) {
-            self.remove_aliases(path, &old.paths);
-        }
-        self.cache.remove(&path.to_owned());
+        self.check_budget(self.dependencies.contains_key(path))?;
+        self.remove_dependency(path);
         for alias in &paths {
             self.aliases
                 .entry(alias.clone())
@@ -95,16 +106,6 @@ impl WatchState {
             },
         );
         Ok(())
-    }
-    fn remove_aliases(&mut self, path: &str, aliases: &BTreeSet<PathBuf>) {
-        for alias in aliases {
-            if let Some(names) = self.aliases.get_mut(alias) {
-                names.remove(path);
-                if names.is_empty() {
-                    self.aliases.remove(alias);
-                }
-            }
-        }
     }
     fn affected(&self, event: &Path) -> BTreeSet<String> {
         self.aliases
@@ -135,10 +136,7 @@ impl WatchState {
             .cloned()
             .collect::<Vec<_>>()
         {
-            if let Some(old) = self.dependencies.remove(&path) {
-                self.remove_aliases(&path, &old.paths);
-            }
-            self.cache.remove(&path);
+            self.remove_dependency(&path);
         }
     }
 }
@@ -149,20 +147,15 @@ type DirectoryIdentity = (u64, u64, i64, i64);
 type DirectoryIdentity = std::time::SystemTime;
 
 fn directory_identity(path: &Path) -> Result<DirectoryIdentity, String> {
-    let metadata = std::fs::metadata(path).map_err(|e| e.to_string())?;
+    let m = std::fs::metadata(path).map_err(|e| e.to_string())?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
-        Ok((
-            metadata.dev(),
-            metadata.ino(),
-            metadata.ctime(),
-            metadata.ctime_nsec(),
-        ))
+        Ok((m.dev(), m.ino(), m.ctime(), m.ctime_nsec()))
     }
     #[cfg(not(unix))]
     {
-        metadata.created().map_err(|e| e.to_string())
+        m.created().map_err(|e| e.to_string())
     }
 }
 
@@ -174,7 +167,7 @@ impl WatchedSources {
     pub fn new(
         root: PathBuf,
         entry: &str,
-        changed: impl Fn(Command) + Send + Sync + 'static,
+        changed: impl Fn(Option<String>) + Send + Sync + 'static,
     ) -> Result<Self, String> {
         let state = Arc::new(Mutex::new(WatchState::new()));
         let entry_path = root.join(entry);
@@ -185,7 +178,7 @@ impl WatchedSources {
         )?;
         let dependencies = state.clone();
         let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
-            let command = match event {
+            let error = match event {
                 Ok(event) => {
                     if matches!(event.kind, notify::EventKind::Access(_)) {
                         return;
@@ -204,40 +197,39 @@ impl WatchedSources {
                         let affected: BTreeSet<_> = event
                             .paths
                             .iter()
-                            .filter(|path| {
-                                if metadata && path.is_dir() {
-                                    recheck |= !state.affected(path).is_empty();
+                            .filter(|p| {
+                                if metadata && p.is_dir() {
+                                    recheck |= !state.affected(p).is_empty();
                                     false
                                 } else {
                                     true
                                 }
                             })
-                            .flat_map(|path| state.affected(path))
+                            .flat_map(|p| state.affected(p))
                             .collect();
                         if affected.is_empty() && !recheck {
                             return;
                         }
                         state.invalidate(affected);
                     }
-                    Command::Changed
+                    None
                 }
                 Err(error) => {
                     dependencies
                         .lock()
                         .expect("Ebi watch dependencies poisoned")
                         .clear();
-                    Command::WatchError(error.to_string())
+                    Some(error.to_string())
                 }
             };
-            changed(command);
+            changed(error);
         })
         .map_err(|e| format!("Ebi file watcher: {e}"))?;
         let sources = Self {
             sources: OnceLock::new(),
             root,
-            watcher: Mutex::new(watcher),
+            watches: Mutex::new((watcher, BTreeMap::new())),
             state,
-            directories: Mutex::new(BTreeMap::new()),
             #[cfg(test)]
             reads: std::sync::atomic::AtomicUsize::new(0),
             #[cfg(test)]
@@ -250,12 +242,12 @@ impl WatchedSources {
     }
 
     fn sources(&self) -> Result<&FileSources, String> {
-        if self.sources.get().is_none() {
-            let sources = FileSources::new(&self.root)
-                .map_err(|e| format!("Ebi source directory {}: {e}", self.root.display()))?;
-            let _ = self.sources.set(sources);
+        if let Some(sources) = self.sources.get() {
+            return Ok(sources);
         }
-        Ok(self.sources.get().expect("initialized Ebi file sources"))
+        let sources = FileSources::new(&self.root)
+            .map_err(|e| format!("Ebi source directory {}: {e}", self.root.display()))?;
+        Ok(self.sources.get_or_init(|| sources))
     }
 
     fn watch(&self, path: &str) -> Result<(), String> {
@@ -271,10 +263,7 @@ impl WatchedSources {
             }
             paths.insert(canonical);
         }
-        let mut watched = self
-            .directories
-            .lock()
-            .expect("Ebi watch directories poisoned");
+        let (watcher, watched) = &mut *self.watches.lock().expect("Ebi watcher poisoned");
         self.lock_state().register(path, paths.clone(), present)?;
         let mut directories: BTreeSet<_> = paths
             .iter()
@@ -299,7 +288,6 @@ impl WatchedSources {
                     let affected = state.affected(&dir);
                     state.invalidate(affected);
                 }
-                let mut watcher = self.watcher.lock().expect("Ebi watcher poisoned");
                 if watched.contains_key(&dir) {
                     let _ = watcher.unwatch(&dir);
                 }
@@ -328,23 +316,17 @@ impl WatchedSources {
             state.retain(&active);
             state.aliases.keys().cloned().collect::<BTreeSet<_>>()
         };
-        let mut watched = self
-            .directories
-            .lock()
-            .expect("Ebi watch directories poisoned");
-        for dir in watched
-            .keys()
-            .filter(|d| !affects(&paths, d))
-            .cloned()
-            .collect::<Vec<_>>()
-        {
-            let _ = self
-                .watcher
-                .lock()
-                .expect("Ebi watcher poisoned")
-                .unwatch(&dir);
-            watched.remove(&dir);
-        }
+        let (watcher, watched) = &mut *self.watches.lock().expect("Ebi watcher poisoned");
+        watched.retain(|dir, _| {
+            let keep = paths
+                .range::<Path, _>(dir.as_path()..)
+                .next()
+                .is_some_and(|p| p.starts_with(dir));
+            if !keep {
+                let _ = watcher.unwatch(dir);
+            }
+            keep
+        });
     }
 
     fn observe_resource(&self, path: &str) -> Result<(), String> {
@@ -352,13 +334,7 @@ impl WatchedSources {
             return self.watch(path);
         }
         let mut state = self.lock_state();
-        if !state.remote.contains(path)
-            && state.remote.len() + state.dependencies.len() >= MAX_WATCHED_RESOURCES
-        {
-            return Err(format!(
-                "Ebi dependency budget exceeds {MAX_WATCHED_RESOURCES} resources"
-            ));
-        }
+        state.check_budget(state.remote.contains(path))?;
         state.remote.insert(path.to_owned());
         Ok(())
     }
@@ -431,14 +407,6 @@ fn directory_replaced(old: &DirectoryIdentity, current: &DirectoryIdentity) -> b
     }
 }
 
-fn affects(dependencies: &BTreeSet<PathBuf>, event: &Path) -> bool {
-    dependencies.contains(event)
-        || dependencies
-            .range(event.to_owned()..)
-            .next()
-            .is_some_and(|p| p.starts_with(event))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -468,7 +436,7 @@ mod tests {
 
     fn settle_source_edit(
         sources: &WatchedSources,
-        receiver: &mpsc::Receiver<Command>,
+        receiver: &mpsc::Receiver<Option<String>>,
         previous: u64,
     ) {
         const EVENT_TIMEOUT: Duration = Duration::from_secs(5);
@@ -485,7 +453,7 @@ mod tests {
             match receiver
                 .recv_timeout(QUIET.min(deadline.saturating_duration_since(Instant::now())))
             {
-                Ok(Command::WatchError(error)) => panic!("native watch failed: {error}"),
+                Ok(Some(error)) => panic!("native watch failed: {error}"),
                 Ok(_) => assert!(
                     Instant::now() < deadline,
                     "native notifications did not settle"
@@ -498,7 +466,7 @@ mod tests {
     fn replace_source(
         files: &Files,
         sources: &WatchedSources,
-        receiver: &mpsc::Receiver<Command>,
+        receiver: &mpsc::Receiver<Option<String>>,
         source: &str,
     ) {
         let previous = sources.state.lock().unwrap().dependencies["main.ebi"].version;

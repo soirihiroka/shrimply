@@ -27,7 +27,7 @@ shrimply-resource-pipeline = { path = "../core/crates/resource-pipeline" }
 shrimply-rpc = { path = "../core/crates/rpc" }
 tokio = { version = "1", features = ["io-std", "macros", "rt-multi-thread"] }
 tokio-util = "0.7"
-tonic = "0.14.9"
+tonic = "0.14"
 tower = "0.5"
 url = "2"
 uuid = "1"

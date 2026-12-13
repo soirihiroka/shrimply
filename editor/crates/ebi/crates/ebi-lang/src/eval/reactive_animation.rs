@@ -10,49 +10,40 @@ impl Runtime<'_, '_> {
         values: &mut Vec<(Option<String>, Value)>,
         span: Span,
     ) {
-        let Some((start, binding)) = &self.named_constructor else {
-            return;
-        };
-        if *start != span.start {
-            return;
-        }
-        let Some(builtin) =
-            prelude::builtin(name).filter(|builtin| builtin.result == Type::Element)
+        let Some((_, binding)) = self
+            .named_constructor
+            .as_ref()
+            .filter(|(s, _)| *s == span.start)
         else {
             return;
         };
-        let Some(index) = builtin
-            .parameters
-            .iter()
-            .position(|parameter| parameter.name == "id")
+        let Some(index) = prelude::builtin(name)
+            .filter(|b| b.result == Type::Element)
+            .and_then(|b| b.parameters.iter().position(|p| p.name == "id"))
         else {
             return;
         };
-        if args.iter().any(|(name, _)| name.as_deref() == Some("id"))
-            || args.iter().filter(|(name, _)| name.is_none()).count() > index
+        if args.iter().any(|(n, _)| n.as_deref() == Some("id"))
+            || args.iter().filter(|(n, _)| n.is_none()).count() > index
         {
             return;
         }
-        let binding = if self
-            .loaded
-            .last()
-            .is_some_and(|root| root.id == self.module)
-        {
+        let qualified = if self.loaded.last().is_some_and(|r| r.id == self.module) {
             binding.clone()
         } else {
             format!("{}::{binding}", self.module)
         };
         let id = if self.identity.is_empty() {
-            binding
+            qualified
         } else {
-            format!("{binding}@{}", self.identity.join("/"))
+            format!("{qualified}@{}", self.identity.join("/"))
         };
         values.push((Some("id".into()), Value::String(id.into())));
     }
     pub(super) fn ensure_animated_cell(&mut self, id: Id, span: Span) -> Result<(), Diagnostic> {
         self.refresh_cell(id, span)?;
         if !self.animation.reactive.has_cell(id) {
-            let Some(Stored::Cell(cell)) = self.reactive.nodes.get(&id) else {
+            let Some(Stored::Cell(cell)) = self.cp.reactive.nodes.get(&id) else {
                 return Err(self.error("S140", "animation target must be a mutable cell", span));
             };
             self.animation
@@ -66,7 +57,7 @@ impl Runtime<'_, '_> {
                     )
                 })?;
         }
-        self.reactive.retain(id);
+        self.cp.reactive.retain(id);
         Ok(())
     }
     pub(super) fn cell_animation(
@@ -80,16 +71,13 @@ impl Runtime<'_, '_> {
         let mut target = None;
         let mut values = Values::new();
         for (label, expression) in args {
-            let name = if let Some(label) = label {
-                label.as_str()
-            } else {
-                let name = builtin
-                    .parameters
-                    .get(positional)
-                    .expect("checked animation argument")
-                    .name;
-                positional += 1;
-                name
+            let name = match label {
+                Some(label) => label.as_str(),
+                None => {
+                    let name = builtin.parameters[positional].name;
+                    positional += 1;
+                    name
+                }
             };
             if name == builtin.parameters[0].name {
                 let ExprKind::Name(name) = &expression.kind else {
@@ -124,22 +112,31 @@ impl Runtime<'_, '_> {
             }
             None => None,
         };
-        let duration = if let Some(curve)=&curve {
-            let natural=curve.duration().ok_or_else(||self.error("S140","animate(curve=...) requires Keyframe timestamps, not geometric points",span))?;
-            if values.contains_key("ease"){return Err(self.error("S140","keyframed curves define their own time handles; remove ease= or adjust Keyframe handles",span));}
-            if values.contains_key("duration"){builtin.timing.value(values.get("duration"))}else{Ok(natural)}
-        }else{builtin.timing.value(values.get("duration"))}
-            .map_err(|message| self.error("S304", message, span))?;
-        let easing = crate::timing::easing(values.get("ease"))
-            .map_err(|message| self.error("S304", message, span))?;
-        let to = if let Some(curve) = &curve {
-            curve
-                .at(1.into())
-                .map_err(|e| self.error("S140", e, span))?
+        let natural = if let Some(curve) = &curve {
+            let d = curve.duration().ok_or_else(|| {
+                self.error(
+                    "S140",
+                    "animate(curve=...) requires Keyframe timestamps, not geometric points",
+                    span,
+                )
+            })?;
+            if values.contains_key("ease") {
+                return Err(self.error("S140", "keyframed curves define their own time handles; remove ease= or adjust Keyframe handles", span));
+            }
+            Some(d)
         } else {
-            values
+            None
+        };
+        let duration = match (natural, values.get("duration")) {
+            (Some(d), None) => d,
+            (_, arg) => builtin.timing.value(arg).map_err(self.err("S304", span))?,
+        };
+        let easing = crate::timing::easing(values.get("ease")).map_err(self.err("S304", span))?;
+        let to = match &curve {
+            Some(curve) => curve.at(1.into()).map_err(self.err("S140", span))?,
+            None => values
                 .remove("to")
-                .ok_or_else(|| self.error("S140", "animate requires to=... or curve=...", span))?
+                .ok_or_else(|| self.error("S140", "animate requires to=... or curve=...", span))?,
         };
         Ok(Value::Animation(
             self.cell_plan(id, to, duration, easing, curve, span),
@@ -162,84 +159,49 @@ impl Runtime<'_, '_> {
             easing,
             curve,
         });
-        animation.origin = Some(plan::Origin {
-            checkpoint: self.root_statement,
-            location: self.source_location(span),
-            binding: None,
-        });
+        animation.origin = Some(self.plan_origin(span, None));
         Arc::new(animation)
     }
     pub(super) fn signal_in(&self, expr: &Expr, env: &Env) -> bool {
-        fn binding<'b>(
-            runtime: &'b Runtime<'_, '_>,
-            expr: &Expr,
-            env: &'b Env,
-        ) -> Option<&'b Binding> {
-            match &expr.kind {
-                ExprKind::Name(name) => env.get(name),
-                ExprKind::Member(base, name) => {
-                    if let Some(Binding::Module(module)) = binding(runtime, base, env) {
-                        runtime
-                            .globals
-                            .get(module)
-                            .and_then(|scope| scope.get(name))
-                    } else {
-                        None
-                    }
-                }
-                _ => None,
-            }
-        }
-        fn node(
-            runtime: &Runtime<'_, '_>,
-            expr: &Expr,
-            env: &Env,
-            visited: &mut BTreeSet<String>,
-        ) -> bool {
-            if matches!(
-                binding(runtime, expr, env),
-                Some(Binding::Reactive(_) | Binding::Value(Value::Signal(_)))
-            ) {
-                return true;
-            }
-            if let ExprKind::Call { callee, .. } = &expr.kind
-                && let Some(Binding::Value(Value::Function { key, .. })) =
-                    binding(runtime, callee, env)
-                && visited.insert(key.clone())
-                && let Some(group) = runtime.function_group(key)
-            {
-                for function in &group.clauses {
-                    if let Some(scope) = runtime.globals.get(&function.module) {
-                        let mut found = false;
-                        for statement in &function.body {
-                            statement.visit_expressions(&mut |expr| {
-                                if !found {
-                                    found = node(runtime, expr, scope, visited);
-                                }
-                            });
-                        }
-                        if found {
-                            return true;
-                        }
-                    }
-                }
-            }
-            false
-        }
-        fn inspect(
+        fn check(
             runtime: &Runtime<'_, '_>,
             expr: &Expr,
             env: &Env,
             visited: &mut BTreeSet<String>,
         ) -> bool {
             let mut found = false;
-            expr.visit_while(&mut |expr| {
-                found |= node(runtime, expr, env, visited);
+            expr.visit_while(&mut |node| {
+                if runtime
+                    .resolve_binding(node, env)
+                    .is_some_and(Binding::is_dynamic)
+                {
+                    found = true;
+                } else if let ExprKind::Call { callee, .. } = &node.kind
+                    && let Some(Binding::Value(Value::Function { key, .. })) =
+                        runtime.resolve_binding(callee, env)
+                    && visited.insert(key.clone())
+                    && let Some(group) = runtime.function_group(key)
+                {
+                    found = group.clauses.iter().any(|function| {
+                        runtime.globals.get(&function.module).is_some_and(|scope| {
+                            let mut hit = false;
+                            for statement in &function.body {
+                                statement.visit_expressions(&mut |e| {
+                                    hit = hit || check(runtime, e, scope, visited);
+                                });
+                                if hit {
+                                    break;
+                                }
+                            }
+                            hit
+                        })
+                    });
+                }
                 !found
             });
             found
         }
-        inspect(self, expr, env, &mut BTreeSet::new())
+        check(self, expr, env, &mut BTreeSet::new())
     }
     pub(super) fn retain_constructor_signals(
         &mut self,
@@ -256,16 +218,14 @@ impl Runtime<'_, '_> {
         let Some(builtin) = prelude::builtin(name) else {
             return Ok(());
         };
-        for (index, ((label, expr), observed)) in args.iter().zip(observed).enumerate() {
-            let label = label
+        let offset = usize::from(has_receiver);
+        let arg_name = |index, label: &Option<String>| {
+            label
                 .as_deref()
-                .or_else(|| {
-                    builtin
-                        .parameters
-                        .get(index + usize::from(has_receiver))
-                        .map(|parameter| parameter.name)
-                })
-                .unwrap_or("");
+                .or_else(|| builtin.parameters.get(index + offset).map(|p| p.name))
+        };
+        for (index, ((label, expr), observed)) in args.iter().zip(observed).enumerate() {
+            let label = arg_name(index, label).unwrap_or("");
             let projection = crate::spatial::retained_property(name, label)
                 .or_else(|| crate::charts::retained_property(name, label));
             if label == "children" && projection.is_none() {
@@ -316,16 +276,8 @@ impl Runtime<'_, '_> {
                 ));
             }
             if matches!(name, "Axes.plot" | "FunctionGraph") && label == "parameter" {
-                let function = args
-                    .iter()
-                    .enumerate()
-                    .find(|(index, (name, _))| {
-                        name.as_deref()
-                            .unwrap_or(if *index == 0 { "function" } else { "" })
-                            == "function"
-                    })
-                    .map(|(_, (_, value))| value)
-                    .expect("checked plot function");
+                let function =
+                    crate::timing::argument(args, 0, "function").expect("checked plot function");
                 let parameter = self.lower_retained_argument(expr, observed, env)?;
                 self.retain_plot_parameter(element, function, parameter, env)?;
                 continue;
@@ -343,17 +295,13 @@ impl Runtime<'_, '_> {
                 ]
                 .into_iter()
                 .filter(|(axis, _)| {
-                    !args.iter().enumerate().any(|(index, (name, _))| {
-                        name.as_deref().or_else(|| {
-                            builtin
-                                .parameters
-                                .get(index + usize::from(has_receiver))
-                                .map(|parameter| parameter.name)
-                        }) == Some(*axis)
-                    })
+                    !args
+                        .iter()
+                        .enumerate()
+                        .any(|(i, (l, _))| arg_name(i, l) == Some(*axis))
                 })
                 .map(|(_, property)| property)
-                .collect::<Vec<_>>()
+                .collect()
             } else {
                 vec![Property::from_name(label).ok_or_else(||self.error("S140",format!("'{label}' is not a retained animation property; snapshot dynamic topology/metadata with let, and retain scalar properties such as radius, width, position or fill"),expr.span))?]
             };
@@ -404,10 +352,7 @@ impl Runtime<'_, '_> {
         result
     }
     fn graph_node(&mut self, node: Node, span: Span) -> Result<NodeId, Diagnostic> {
-        self.animation
-            .reactive
-            .set_native_byte_limit(self.limits.data.max_bytes)
-            .map_err(|error| self.error("S140", error, span))?;
+        self.sync_reactive_byte_limit(span)?;
         let mut work = 0;
         let node = self
             .animation
@@ -418,10 +363,44 @@ impl Runtime<'_, '_> {
                 &mut work,
                 self.limits
                     .max_native_work
-                    .saturating_sub(self.logical_native_work),
+                    .saturating_sub(self.cp.logical_native_work),
             )
-            .map_err(|e| self.error("S140", e, span))?;
+            .map_err(self.err("S140", span))?;
         self.charge_native_work(work, span)?;
+        Ok(node)
+    }
+    fn lower_reactive(&mut self, id: Id, span: Span, depth: usize) -> Result<NodeId, Diagnostic> {
+        if let Some(node) = self.cp.reactive.lowered.get(&id) {
+            return Ok(*node);
+        }
+        let stored =
+            self.cp.reactive.nodes.get(&id).cloned().ok_or_else(|| {
+                self.error("S140", "signal refers to an expired local binding", span)
+            })?;
+        let node = match stored {
+            Stored::Cell(_) => {
+                self.ensure_animated_cell(id, span)?;
+                self.graph_node(Node::Cell(id), span)?
+            }
+            Stored::Signal(signal) => {
+                if signal.dependencies.is_empty()
+                    && !signal.temporal
+                    && let Some(value) = signal.cached
+                {
+                    self.graph_node(Node::Constant(value), span)?
+                } else {
+                    self.with_module_types(signal.module, signal.types, |rt| {
+                        rt.lower_expression(
+                            &signal.expression,
+                            &signal.scope,
+                            &BTreeMap::new(),
+                            depth + 1,
+                        )
+                    })?
+                }
+            }
+        };
+        self.cp.reactive.lowered.insert(id, node);
         Ok(node)
     }
     fn lower_binding(
@@ -430,10 +409,10 @@ impl Runtime<'_, '_> {
         span: Span,
         depth: usize,
     ) -> Result<NodeId, Diagnostic> {
+        if let Some(id) = binding.reactive_id() {
+            return self.lower_reactive(id, span, depth);
+        }
         match binding {
-            Binding::Value(Value::Signal(signal)) => {
-                self.lower_binding(&Binding::Reactive(signal.id), span, depth)
-            }
             Binding::Value(value) => self.graph_node(Node::Constant(value.clone()), span),
             Binding::Deferred(_) => {
                 let value = self.binding_value(binding, span)?;
@@ -444,40 +423,7 @@ impl Runtime<'_, '_> {
                 "a module namespace cannot be retained as an animated property",
                 span,
             )),
-            Binding::Reactive(id) => {
-                if let Some(node) = self.reactive.lowered.get(id) {
-                    return Ok(*node);
-                }
-                let node = self.reactive.nodes.get(id).cloned().ok_or_else(|| {
-                    self.error("S140", "signal refers to an expired local binding", span)
-                })?;
-                let node = match node {
-                    Stored::Cell(_) => {
-                        self.ensure_animated_cell(*id, span)?;
-                        self.graph_node(Node::Cell(*id), span)?
-                    }
-                    Stored::Signal(signal) => {
-                        if signal.dependencies.is_empty()
-                            && !signal.temporal
-                            && let Some(value) = signal.cached
-                        {
-                            let node = self.graph_node(Node::Constant(value), span)?;
-                            self.reactive.lowered.insert(*id, node);
-                            return Ok(node);
-                        }
-                        self.with_module_types(signal.module, signal.types, |rt| {
-                            rt.lower_expression(
-                                &signal.expression,
-                                &signal.scope,
-                                &BTreeMap::new(),
-                                depth + 1,
-                            )
-                        })?
-                    }
-                };
-                self.reactive.lowered.insert(*id, node);
-                Ok(node)
-            }
+            Binding::Reactive(_) => unreachable!(),
         }
     }
     fn lower_expression(
@@ -517,7 +463,7 @@ impl Runtime<'_, '_> {
             ));
         }
         if let Some(signal) = self.observed_signal(expr) {
-            return self.lower_binding(&Binding::Reactive(signal.id), expr.span, depth + 1);
+            return self.lower_reactive(signal.id, expr.span, depth + 1);
         }
         match &expr.kind {
             ExprKind::List(values) => {
@@ -529,16 +475,7 @@ impl Runtime<'_, '_> {
                 self.graph_node(Node::Record { fields }, expr.span)
             }
             ExprKind::Template(parts) => {
-                let parts = parts.iter().map(|part| {
-                    Ok(match part {
-                        ebi_core::TemplatePart::Text(text) => ebi_core::TemplatePart::Text(text.clone()),
-                        ebi_core::TemplatePart::Hole { value, format, conversion } => ebi_core::TemplatePart::Hole {
-                            value: self.lower_expression(value, env, locals, depth + 1)?,
-                            format: format.as_ref().map(|format| self.lower_expression(format, env, locals, depth + 1)).transpose()?,
-                            conversion: *conversion,
-                        },
-                    })
-                }).collect::<Result<Vec<_>, Diagnostic>>()?;
+                let parts = templates::map_parts(parts, |e| self.lower_expression(e, env, locals, depth + 1))?;
                 self.graph_node(Node::Template { parts: parts.into() }, expr.span)
             }
             ExprKind::Name(name)=>{
@@ -561,9 +498,7 @@ impl Runtime<'_, '_> {
                 self.graph_node(Node::Index{list,index},expr.span)
             }
             ExprKind::Member(base,name)=>{
-                let mut names = BTreeSet::new();
-                dependencies(base, &mut names);
-                if names.iter().any(|name| locals.contains_key(name)) {
+                if references_any(base, locals) {
                     let record = self.lower_expression(base, env, locals, depth + 1)?;
                     return self.graph_node(Node::Field { record, name: name.clone() }, expr.span);
                 }
@@ -680,13 +615,9 @@ impl Runtime<'_, '_> {
                 }
             }
             if let ExprKind::Call { args, .. } = &value.kind {
-                for (name, argument) in args.iter() {
-                    let mut dependencies_of_argument = BTreeSet::new();
-                    dependencies(argument, &mut dependencies_of_argument);
+                for (name, argument) in args {
                     if let Some(name) = name
-                        && dependencies_of_argument
-                            .iter()
-                            .any(|name| locals.contains_key(name))
+                        && references_any(argument, locals)
                     {
                         live_inputs.insert(
                             name.clone(),
@@ -698,15 +629,15 @@ impl Runtime<'_, '_> {
         }
         let callback = self.expression(value, &scope)?;
         let program = self.shader_program(&callback, value.span, target)?;
+        let (entries, bound) = program.into_entries();
         let mut arguments = BTreeMap::new();
-        for (name, setting) in std::iter::once(("wgsl", program.source)).chain(program.settings) {
+        for (name, setting) in entries {
             arguments.insert(
                 name.into(),
                 self.graph_node(Node::Constant(setting), value.span)?,
             );
         }
-        let fields = program
-            .bound
+        let fields = bound
             .into_iter()
             .map(|(name, input)| {
                 let node = match live_inputs.remove(&name) {
@@ -768,38 +699,25 @@ impl Runtime<'_, '_> {
                 .ok_or_else(|| self.error("S140", "invalid retained helper argument", span))?;
             inputs.insert(name, node);
         }
-        let scope = group.captures.clone().unwrap_or_else(|| {
-            self.globals
-                .get(&function.module)
-                .cloned()
-                .unwrap_or_default()
-        });
+        let scope = self.function_scope(&group, &function.module);
         let bindings = self.call_type_bindings(span, &group.types);
         self.with_module_types(function.module.clone(), bindings, |rt| {
             for parameter in &function.parameters {
                 let name = &parameter.name;
-                let default = &parameter.default;
                 if !inputs.contains_key(name) {
-                    let default = default.as_ref().ok_or_else(|| {
-                        rt.error(
-                            "S140",
-                            format!("retained helper is missing argument '{name}'"),
-                            span,
-                        )
+                    let default = parameter.default.as_ref().ok_or_else(|| {
+                        rt.error("S140", format!("retained helper is missing argument '{name}'"), span)
                     })?;
-                    inputs.insert(
-                        name.clone(),
-                        rt.lower_expression(default, &scope, &inputs, depth + 1)?,
-                    );
+                    let node = rt.lower_expression(default, &scope, &inputs, depth + 1)?;
+                    inputs.insert(name.clone(), node);
                 }
             }
             for statement in &function.body {
                 match &statement.kind {
-                    StatementKind::Bind { kind: BindingKind::Let | BindingKind::Mut, name, value, .. } => {
-                        let node = rt.lower_expression(value, &scope, &inputs, depth + 1)?;
-                        inputs.insert(name.clone(), node);
-                    }
-                    StatementKind::Assign { name, value } if inputs.contains_key(name) => {
+                    StatementKind::Bind { kind: BindingKind::Let | BindingKind::Mut, name, value, .. }
+                    | StatementKind::Assign { name, value }
+                        if matches!(statement.kind, StatementKind::Bind { .. }) || inputs.contains_key(name) =>
+                    {
                         let node = rt.lower_expression(value, &scope, &inputs, depth + 1)?;
                         inputs.insert(name.clone(), node);
                     }
@@ -841,13 +759,7 @@ impl Runtime<'_, '_> {
         for &[x, _] in plane.points.iter() {
             let value = math::chart::coordinates::sample_fraction(x)
                 .map_err(|error| self.error("S140", error, function.span))?;
-            let x = self.graph_node(
-                Node::Constant(Value::Number(Number {
-                    value,
-                    unit: Unit::Number,
-                })),
-                function.span,
-            )?;
+            let x = self.graph_node(Node::Constant(Value::scalar(value)), function.span)?;
             let y =
                 self.lower_function(&key, vec![(None, x), (None, parameter)], function.span, 0)?;
             values.push(self.graph_node(Node::List { values: vec![x, y] }, function.span)?);
@@ -861,4 +773,13 @@ impl Runtime<'_, '_> {
             .bind(element.id.clone(), Property::PlotPoints, node)
             .map_err(|error| self.error("S140", error, function.span))
     }
+}
+
+fn references_any(expr: &Expr, locals: &BTreeMap<String, NodeId>) -> bool {
+    if locals.is_empty() {
+        return false;
+    }
+    let mut names = BTreeSet::new();
+    dependencies(expr, &mut names);
+    names.iter().any(|name| locals.contains_key(name))
 }

@@ -19,12 +19,14 @@ pub(super) enum Coordinate {
     Percent(Fraction),
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum Interpolation {
-    Linear,
-    #[default]
-    Centripetal,
+define_string_enum! {
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum Interpolation ("Curve interpolation") {
+        Linear => "linear",
+        #[default]
+        Centripetal => "centripetal",
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -48,11 +50,13 @@ pub struct Path {
     #[serde(skip)]
     compiled: OnceLock<Result<Compiled, String>>,
 }
+
 impl PartialEq for Path {
     fn eq(&self, other: &Self) -> bool {
         self.revision == other.revision || self.definition == other.definition
     }
 }
+
 impl<'de> Deserialize<'de> for Path {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
@@ -60,13 +64,8 @@ impl<'de> Deserialize<'de> for Path {
         struct Encoded {
             definition: Definition,
         }
-        let Encoded { definition } = Encoded::deserialize(deserializer)?;
-        Self::new(
-            definition.points,
-            definition.interpolation,
-            definition.closed,
-        )
-        .map_err(serde::de::Error::custom)
+        let Encoded { definition: d } = Encoded::deserialize(deserializer)?;
+        Self::new(d.points, d.interpolation, d.closed).map_err(serde::de::Error::custom)
     }
 }
 
@@ -75,6 +74,7 @@ struct Entry {
     distance: f64,
     parameter: f64,
 }
+
 #[derive(Debug)]
 struct Compiled {
     points: Vec<DVec3>,
@@ -110,9 +110,11 @@ impl Path {
             compiled: OnceLock::new(),
         })
     }
+
     pub fn revision(&self) -> u64 {
         self.revision
     }
+
     /// Includes the maximum lazy lookup so memoization cannot grow outside its memory charge.
     pub fn resident_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
@@ -122,6 +124,7 @@ impl Path {
             + (self.definition.points.len() * SAMPLES_PER_SEGMENT + 1)
                 * std::mem::size_of::<Entry>()
     }
+
     pub(super) fn sample(&self, progress: f64, sample: Sample) -> Result<[f64; 3], String> {
         if !progress.is_finite() {
             return Err("Curve progress must be finite".into());

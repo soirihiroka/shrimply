@@ -99,8 +99,48 @@ impl Runtime<'_, '_> {
         self.statistics.cache_key_micros = self
             .statistics
             .cache_key_micros
-            .saturating_add(started.elapsed().as_micros().try_into().unwrap_or(u64::MAX));
+            .saturating_add(crate::elapsed_micros(started));
         result
+    }
+    pub(super) fn memo_probe(
+        &mut self,
+        function: &Function,
+        group: &FunctionGroup,
+        scope: &Env,
+    ) -> Result<(Option<Env>, String, Option<String>, Option<Value>), Diagnostic> {
+        let memo_scope = self.pure_result_type(function).then(|| scope.clone());
+        let marker = format!("pure-eligible:{}:{}", group.fingerprint, function.clause);
+        let key = if memo_scope.is_some() && self.values.get(&marker).is_some() {
+            self.pure_call_key(function, group, scope)?
+        } else {
+            None
+        };
+        let hit = key.as_ref().and_then(|k| self.values.get(k));
+        Ok((memo_scope, marker, key, hit))
+    }
+    pub(super) fn memo_store(
+        &mut self,
+        function: &Function,
+        group: &FunctionGroup,
+        (memo_scope, marker, key): (Option<Env>, String, Option<String>),
+        value: Option<&Value>,
+        ops_before: u64,
+    ) -> Result<(), Diagnostic> {
+        let mut nodes = MAX_MEMO_INPUT_NODES;
+        if let (Some(entry_scope), Some(value)) = (memo_scope.as_ref(), value)
+            && self.statistics.operations.saturating_sub(ops_before) >= MIN_MEMO_OPERATIONS
+            && supported(value, &mut nodes, self.limits.max_cache_bytes)
+        {
+            let key = match key {
+                Some(k) => Some(k),
+                None => self.pure_call_key(function, group, entry_scope)?,
+            };
+            if let Some(key) = key {
+                self.values.insert(marker, Value::Unit);
+                self.values.insert(key, value.clone());
+            }
+        }
+        Ok(())
     }
     fn pure_call_key_inner(
         &mut self,
@@ -138,7 +178,8 @@ impl Runtime<'_, '_> {
                     Binding::Value(value) => value.clone(),
                     Binding::Deferred(id) => {
                         let Some(value) =
-                            self.reactive
+                            self.cp
+                                .reactive
                                 .cached(*id, self.cursor, &self.animation.reactive)
                         else {
                             return Ok(None);
@@ -176,9 +217,7 @@ impl Runtime<'_, '_> {
                         .clauses
                         .iter()
                         .filter_map(|function| {
-                            self.loaded
-                                .iter()
-                                .find(|module| module.id == function.module)
+                            self.module_by_id(&function.module)
                                 .map(|module| module.interface_key.clone())
                         })
                         .collect::<Vec<_>>();
@@ -191,11 +230,7 @@ impl Runtime<'_, '_> {
                         ),
                     );
                     for function in &dependency.clauses {
-                        let captures = dependency
-                            .captures
-                            .clone()
-                            .or_else(|| self.globals.get(&function.module).cloned())
-                            .unwrap_or_default();
+                        let captures = self.function_scope(&dependency, &function.module);
                         pending.push((function.clone(), captures, key.clone(), false));
                     }
                 } else {
@@ -208,13 +243,7 @@ impl Runtime<'_, '_> {
         }
         let inputs: BTreeMap<_, _> = inputs
             .iter()
-            .map(|(name, value)| {
-                let value = match value {
-                    Value::Font(font) => CacheDependency::Font(self.font_keys.key(font)),
-                    value => CacheDependency::Value(ebi_core::value_key::ValueKey(value)),
-                };
-                (name, value)
-            })
+            .map(|(name, value)| (name, CacheDependency::of(value, &mut self.font_keys)))
             .collect();
         let mut bytes = [0u8; MAX_MEMO_KEY_BYTES];
         let mut output = std::io::Cursor::new(bytes.as_mut_slice());
@@ -225,9 +254,7 @@ impl Runtime<'_, '_> {
                 SEMANTICS_VERSION,
                 &group.fingerprint,
                 function.clause,
-                self.loaded
-                    .iter()
-                    .find(|module| module.id == function.module)
+                self.module_by_id(&function.module)
                     .map(|module| &module.interface_key),
                 &self.type_bindings,
                 self.limits.data,

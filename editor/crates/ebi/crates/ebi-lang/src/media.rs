@@ -1,63 +1,32 @@
 //! Native image elements share layout and source watching with other elements.
 use crate::{
     native,
-    prelude::{Builtin, Parameter, corner_radius_parameter, element_parameters, opt, req},
+    prelude::{Builtin, builtins, corner_radius_parameter, element_parameters},
 };
 use ebi_core::{args::Args, *};
 use std::sync::Arc;
 
 pub(crate) fn register(output: &mut Vec<Builtin>) {
-    let params = |source: Parameter, extra: Vec<Parameter>| {
-        let mut parameters = vec![source];
-        parameters.extend(element_parameters());
-        parameters.push(corner_radius_parameter());
-        parameters.extend(extra);
-        parameters
+    let fit = || Type::string_choices(["fill", "cover"]);
+    let base = || {
+        let mut p = element_parameters();
+        p.push(corner_radius_parameter());
+        p
     };
-    let fit = || opt("fit", Type::string_choices(["fill", "cover"]));
-    output.extend([
-        Builtin::source(
-            "Image",
-            r#"Render an image or texture. Use fit="cover" to fill its frame with a centered crop."#,
-            params(req("src", Type::union_of([Type::String, Type::Texture, Type::Shader])), vec![fit()]),
-            Type::Element,
-            image,
-        ),
-        Builtin::source(
-            "Video",
-            "Play a seekable video on the scene timeline. Offset is the starting source time, rate defaults to 1, and loop defaults to false.",
-            params(
-                req("src", Type::String),
-                vec![
-                    fit(),
-                    opt("offset", Type::duration()),
-                    opt("rate", Type::number()),
-                    opt("loop", Type::Bool),
-                ],
-            ),
-            Type::Element,
-            image,
-        ),
-        Builtin::pure(
-            "Icon",
-            concat!(
+    builtins! { output;
+        source "Image"("src": Type::union_of([Type::String, Type::Texture, Type::Shader]), ..base(), ?"fit": fit())
+            -> Type::Element, image, r#"Render an image or texture. Use fit="cover" to fill its frame with a centered crop."#;
+        source "Video"("src": Type::String, ..base(), ?"fit": fit(), ?"offset": Type::duration(), ?"rate": Type::number(), ?"loop": Type::Bool)
+            -> Type::Element, image, "Play a seekable video on the scene timeline. Offset is the starting source time, rate defaults to 1, and loop defaults to false.";
+        pure "Icon"("name": Type::String, ..base(), ?"set": Type::string_choices(media::IconSet::NAMES), ?"variant": Type::String)
+            -> Type::Element, icon, concat!(
                 "Draw a bundled Adwaita, Fluent UI System, or Material Symbols icon with a color or gradient fill. ",
                 "The artwork scales to fit its layout frame while keeping its proportions.\n",
                 "@param name Icon name within the selected set.\n",
                 "@param set Choose \"adw\" (default), \"fluent\", or \"material\".\n",
                 "@param variant Artwork style within the selected set. Fluent defaults to regular and Material defaults to outlined."
-            ),
-            params(
-                req("name", Type::String),
-                vec![
-                    opt("set", Type::string_choices(media::IconSet::NAMES)),
-                    opt("variant", Type::String),
-                ],
-            ),
-            Type::Element,
-            icon,
-        ),
-    ]);
+            );
+    }
 }
 
 pub(crate) fn resource(path: &str, asset: Arc<media::Asset>) -> Result<Value, String> {
@@ -92,16 +61,14 @@ fn image(
     context: native::Context<'_>,
 ) -> Result<Value, String> {
     let a = Args::new(args);
-    let asset = match a.get("src") {
-        Some(Value::Texture(texture)) => Arc::new(media::Asset::from_texture(texture.clone())),
-        Some(Value::Shader(kernel)) => Arc::new(media::Asset::from_kernel(kernel.clone())),
-        _ => match a.get("asset") {
-            Some(Value::Element(source)) => match source.geometry.as_ref() {
-                Geometry::Media { asset, .. } => asset.clone(),
-                _ => return Err(format!("{name} requires a supported media source")),
-            },
+    let asset = match (a.get("src"), a.get("asset")) {
+        (Some(Value::Texture(texture)), _) => Arc::new(media::Asset::from_texture(texture.clone())),
+        (Some(Value::Shader(kernel)), _) => Arc::new(media::Asset::from_kernel(kernel.clone())),
+        (_, Some(Value::Element(source))) => match source.geometry.as_ref() {
+            Geometry::Media { asset, .. } => asset.clone(),
             _ => return Err(format!("{name} requires a supported media source")),
         },
+        _ => return Err(format!("{name} requires a supported media source")),
     };
     let fit = match a.opt_str("fit")? {
         None | Some("fill") => media::Fit::Fill,

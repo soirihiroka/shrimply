@@ -6,9 +6,7 @@ pub(super) fn arguments<'a>(
     span: Span,
     original: &'a [(Option<String>, Expr)],
 ) -> &'a [(Option<String>, Expr)] {
-    lowered
-        .get(&(span.start, span.end))
-        .map_or(original, AsRef::as_ref)
+    lowered.get(&span_key(span)).map_or(original, AsRef::as_ref)
 }
 
 impl Checker<'_> {
@@ -29,13 +27,9 @@ impl Checker<'_> {
         let parameter = |name: &str| {
             parameters
                 .iter()
-                .find(|(argument, _)| *argument == name)
-                .map(|(_, ty)| ty)
+                .find_map(|(arg, ty)| (*arg == name).then_some(ty))
         };
-        let supplied = |name: &str| {
-            args.iter()
-                .any(|(argument, _)| argument.as_deref() == Some(name))
-        };
+        let supplied = |name: &str| args.iter().any(|(arg, _)| arg.as_deref() == Some(name));
         let target = callee.qualified_name().expect("named markup callable");
         let supports_gradient =
             parameter("fill").is_some_and(|ty| ty.accepts(&ebi_core::Paint::gradient_type()));
@@ -46,11 +40,11 @@ impl Checker<'_> {
             span,
         } in attributes
         {
-            let named_value = attribute
+            let named = attribute
                 .split_once('-')
                 .and_then(|(name, value)| Some((name, value, parameter(name)?)));
-            if let Some((name, kind)) = named_value
-                .and_then(|(name, value, ty)| shorthand_value(value, ty).map(|kind| (name, kind)))
+            if let Some((name, kind)) = named
+                .and_then(|(name, value, ty)| shorthand_value(value, ty).map(|k| (name, k)))
                 .or_else(|| {
                     let ty = parameter(attribute)?;
                     (ty.accepts(&Type::Bool) || matches!(ty, Type::Variable(_)))
@@ -62,22 +56,26 @@ impl Checker<'_> {
             }
             if !gradient
                 .apply(&target, attribute, *span, supports_gradient)
-                .map_err(|error| self.error("S124", error, *span))?
+                .map_err(self.err("S124", *span))?
             {
-                let arguments = crate::utilities::lower(&target, attribute, *span, |name| {
+                let lowered = crate::utilities::lower(&target, attribute, *span, |name| {
                     parameter(name).is_some()
-                }).map_err(|error| {
-                    let message = named_value.map_or(error, |(name, _, ty)| {
-                        format!("'{attribute}' is not a shorthand value for {name}: {ty}; use {name}={{value}}")
-                    });
-                    self.error("S124", message, *span)
+                })
+                .map_err(|err| {
+                    self.error(
+                        "S124",
+                        named.map_or(err, |(name, _, ty)| {
+                            format!("'{attribute}' is not a shorthand value for {name}: {ty}; use {name}={{value}}")
+                        }),
+                        *span,
+                    )
                 })?;
-                shorthand.extend(arguments);
+                shorthand.extend(lowered);
             }
         }
         if let Some(fill) = gradient
             .finish(supplied("fill"))
-            .map_err(|(message, span)| self.error("S124", message, span))?
+            .map_err(|(msg, span)| self.error("S124", msg, span))?
         {
             shorthand.insert("fill".into(), fill);
         }
@@ -93,7 +91,7 @@ impl Checker<'_> {
                     .or_insert_with(|| Expr::new(ExprKind::Bool(false), implicit_span));
             }
         }
-        let color_argument = |name: &Option<String>, value: &Expr| {
+        let color_arg = |name: &Option<String>, value: &Expr| {
             let ExprKind::String(text) = &value.kind else {
                 return false;
             };
@@ -103,23 +101,16 @@ impl Checker<'_> {
                     && !ty.string_literal_choices().contains(&text.as_str())
             })
         };
-        if shorthand.is_empty() && !args.iter().any(|(name, value)| color_argument(name, value)) {
+        if shorthand.is_empty() && !args.iter().any(|(n, v)| color_arg(n, v)) {
             return Ok(None);
         }
         let lowered: CallArguments = args
             .iter()
             .map(|(name, value)| {
-                let value = if color_argument(name, value) {
-                    Expr::new(
-                        ExprKind::Call {
-                            callee: Box::new(Expr::new(
-                                ExprKind::Name("Color".into()),
-                                implicit_span,
-                            )),
-                            types: Vec::new(),
-                            args: [(None, value.clone())].into(),
-                            markup: None,
-                        },
+                let value = if color_arg(name, value) {
+                    Expr::call(
+                        Expr::name("Color", implicit_span),
+                        [(None, value.clone())].into(),
                         value.span,
                     )
                 } else {
@@ -127,18 +118,15 @@ impl Checker<'_> {
                 };
                 (name.clone(), value)
             })
-            .chain(
-                shorthand
-                    .into_iter()
-                    .map(|(name, value)| (Some(name), value)),
-            )
+            .chain(shorthand.into_iter().map(|(n, v)| (Some(n), v)))
             .collect();
         self.environment_bytes(
             lowered.len() * std::mem::size_of::<(Option<String>, Expr)>(),
             expr.span,
         )?;
-        self.markup_arguments
-            .insert((expr.span.start, expr.span.end), Arc::clone(&lowered));
+        self.checked
+            .markup_arguments
+            .insert(span_key(expr.span), Arc::clone(&lowered));
         Ok(Some(lowered))
     }
 }

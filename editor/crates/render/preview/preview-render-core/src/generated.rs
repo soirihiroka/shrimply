@@ -158,13 +158,24 @@ impl Scene {
             );
         }
         let masks = shrimply_visual_core::text::take_masks(&mut operations);
+        let identity = ComposedTransform2D {
+            matrix: panko::Mat3::IDENTITY,
+        };
+        if !masks.is_empty()
+            && !matches!(
+                item.content,
+                VideoItemContent::Shape(_) | VideoItemContent::Text(_)
+            )
+        {
+            return Err("TextMask requires a text source".into());
+        }
         let (visual, source_offset, morph_scene): (Box<dyn GeneratedVisual>, _, _) =
             match item.content {
                 VideoItemContent::Shape(_) | VideoItemContent::Text(_) => {
                     let prepared = shrimply_visual_core::generated::prepare_vector(
                         native,
                         item,
-                        evaluation.clone(),
+                        evaluation,
                         transition,
                         &mut self.expressions,
                         masks,
@@ -173,30 +184,18 @@ impl Scene {
                     (prepared.visual, prepared.offset, prepared.morph_scene)
                 }
                 VideoItemContent::Paint(_) => {
-                    if !masks.is_empty() {
-                        return Err("TextMask requires a text source".into());
-                    }
                     let paint = shrimply_visual_core::paint::prepare(
                         native,
                         item,
-                        evaluation.clone(),
+                        evaluation,
                         transition,
                         &mut self.expressions,
                         self.paint_caches.entry(item.id).or_default().clone(),
                     )?;
                     let morph_scene = morph_endpoint.then(|| paint.morph_scene()).flatten();
-                    (
-                        Box::new(paint),
-                        ComposedTransform2D {
-                            matrix: panko::Mat3::IDENTITY,
-                        },
-                        morph_scene,
-                    )
+                    (Box::new(paint), identity, morph_scene)
                 }
                 VideoItemContent::Svg | VideoItemContent::Image => {
-                    if !masks.is_empty() {
-                        return Err("TextMask requires a text source".into());
-                    }
                     let svg = svg.ok_or("Vector source was not prepared")?;
                     let root_size = svg.size;
                     let morph_scene = morph_endpoint
@@ -208,9 +207,7 @@ impl Scene {
                             root_size,
                             transition,
                         }),
-                        ComposedTransform2D {
-                            matrix: panko::Mat3::IDENTITY,
-                        },
+                        identity,
                         morph_scene,
                     )
                 }

@@ -366,6 +366,14 @@ impl ScrollbarStyle {
             outline: outline.alpha_multiply(0.35 + 0.25 * expansion),
         }
     }
+
+    pub fn alpha_multiply(self, opacity: f32) -> Self {
+        Self {
+            track: self.track.alpha_multiply(opacity),
+            thumb: self.thumb.alpha_multiply(opacity),
+            outline: self.outline.alpha_multiply(opacity),
+        }
+    }
 }
 
 pub(crate) fn rgb(hex: u32) -> Color {

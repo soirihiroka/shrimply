@@ -293,6 +293,9 @@ impl VirtualList {
         if !delta.is_finite() || !self.limit.is_finite() {
             return false;
         }
+        if delta != 0.0 {
+            self.overlay.slider.reveal();
+        }
         let old = self.offset;
         self.release = None;
         self.wheel_pull = false;
@@ -360,6 +363,17 @@ impl VirtualList {
         )
     }
 
+    pub fn visible_overscan(
+        &mut self,
+        rows: usize,
+        row_height: f32,
+        viewport: f32,
+        overscan: usize,
+    ) -> Range<usize> {
+        let range = self.visible(rows, row_height, viewport);
+        range.start.saturating_sub(overscan)..(range.end + overscan).min(rows)
+    }
+
     /// Project an already measured list into an immutable drawing pass.
     pub fn cells_at(
         viewport: Rect,
@@ -379,5 +393,201 @@ impl VirtualList {
                 ),
             )
         })
+    }
+}
+
+/// Lazy O(log N) prefix-sum height index (Fenwick tree) for variable-height virtual lists.
+/// Unmeasured items lazily retain `estimated` until they enter the visible + overscan window.
+#[derive(Default)]
+pub struct VariableHeights {
+    heights: Vec<f32>,
+    tree: Vec<f32>,
+    estimated: f32,
+    gap: f32,
+    total: f32,
+}
+
+impl VariableHeights {
+    pub fn reset(&mut self, count: usize, estimated: f32, gap: f32) {
+        let stride = (estimated + gap).max(1.0);
+        if self.heights.len() == count
+            && (self.estimated - estimated).abs() <= f32::EPSILON
+            && (self.gap - gap).abs() <= f32::EPSILON
+        {
+            return;
+        }
+        self.estimated = estimated;
+        self.gap = gap;
+        self.heights.clear();
+        self.heights.resize(count, stride);
+        self.tree.clear();
+        self.tree.resize(count + 1, 0.0);
+        for i in 1..=count {
+            self.tree[i] += stride;
+            let parent = i + (i & i.wrapping_neg());
+            if parent <= count {
+                self.tree[parent] += self.tree[i];
+            }
+        }
+        self.total = count as f32 * stride;
+    }
+
+    pub fn len(&self) -> usize {
+        self.heights.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.heights.is_empty()
+    }
+
+    pub fn total(&self) -> f32 {
+        if self.heights.is_empty() {
+            0.0
+        } else {
+            (self.total - self.gap).max(0.0)
+        }
+    }
+
+    pub fn height(&self, index: usize) -> f32 {
+        (self.heights[index] - self.gap).max(0.0)
+    }
+
+    /// Update an item's measured height in O(log N) and return the height delta.
+    pub fn set(&mut self, index: usize, height: f32) -> f32 {
+        let stride = (height + self.gap).max(1.0);
+        let delta = stride - self.heights[index];
+        if delta.abs() <= 0.01 {
+            return 0.0;
+        }
+        self.heights[index] = stride;
+        self.total += delta;
+        let mut i = index + 1;
+        let len = self.tree.len();
+        while i < len {
+            self.tree[i] += delta;
+            i += i & i.wrapping_neg();
+        }
+        delta
+    }
+
+    /// Cumulative offset before `index` in O(log N).
+    pub fn offset_of(&self, index: usize) -> f32 {
+        let mut i = index.min(self.heights.len());
+        let mut sum = 0.0;
+        while i > 0 {
+            sum += self.tree[i];
+            i -= i & i.wrapping_neg();
+        }
+        sum
+    }
+
+    /// First item index whose bottom edge exceeds `y`, found via O(log N) binary lifting.
+    pub fn index_at(&self, y: f32) -> usize {
+        let n = self.heights.len();
+        if n == 0 || y <= 0.0 {
+            return 0;
+        }
+        let mut idx = 0;
+        let mut acc = 0.0;
+        let mut bit = n.next_power_of_two();
+        while bit > 0 {
+            let next = idx + bit;
+            if next <= n && acc + self.tree[next] <= y {
+                idx = next;
+                acc += self.tree[next];
+            }
+            bit >>= 1;
+        }
+        idx.min(n)
+    }
+
+    /// O(log N) visible range with overscan rows above and below the viewport.
+    pub fn visible_range(&self, offset: f32, viewport: f32, overscan: usize) -> Range<usize> {
+        let n = self.heights.len();
+        if n == 0 || viewport <= 0.0 {
+            return 0..0;
+        }
+        let start = self.index_at(offset).saturating_sub(overscan);
+        let end = (self.index_at(offset + viewport) + 1 + overscan).min(n);
+        start.min(n)..end
+    }
+}
+
+/// Bounded slot arena that recycles off-screen row state in O(visible) with zero per-frame allocations.
+pub struct RecyclePool<S> {
+    slots: Vec<S>,
+    free: Vec<usize>,
+    active: Vec<(usize, usize)>,
+}
+
+impl<S> Default for RecyclePool<S> {
+    fn default() -> Self {
+        Self {
+            slots: Vec::new(),
+            free: Vec::new(),
+            active: Vec::new(),
+        }
+    }
+}
+
+impl<S> RecyclePool<S> {
+    /// Synchronize active slots with `visible`. Off-screen slots return to the free list;
+    /// still-visible items keep their exact slot without reallocation or rebinding.
+    pub fn sync(
+        &mut self,
+        visible: Range<usize>,
+        mut create: impl FnMut() -> S,
+        mut on_recycle: impl FnMut(&mut S, usize),
+    ) -> &[(usize, usize)] {
+        let free = &mut self.free;
+        self.active.retain(|&(item, slot)| {
+            if visible.contains(&item) {
+                true
+            } else {
+                free.push(slot);
+                false
+            }
+        });
+        let mut added = false;
+        for item in visible {
+            if self.active.binary_search_by_key(&item, |&(i, _)| i).is_ok() {
+                continue;
+            }
+            let slot = if let Some(slot) = self.free.pop() {
+                on_recycle(&mut self.slots[slot], item);
+                slot
+            } else {
+                let slot = self.slots.len();
+                let mut value = create();
+                on_recycle(&mut value, item);
+                self.slots.push(value);
+                slot
+            };
+            self.active.push((item, slot));
+            added = true;
+        }
+        if added {
+            self.active.sort_unstable_by_key(|&(item, _)| item);
+        }
+        &self.active
+    }
+
+    pub fn slot_mut(&mut self, slot: usize) -> &mut S {
+        &mut self.slots[slot]
+    }
+
+    pub fn active(&self) -> &[(usize, usize)] {
+        &self.active
+    }
+
+    pub fn clear(&mut self) {
+        self.free
+            .extend(self.active.drain(..).map(|(_, slot)| slot));
+    }
+
+    pub fn for_each_slot_mut(&mut self, mut f: impl FnMut(&mut S)) {
+        for slot in &mut self.slots {
+            f(slot);
+        }
     }
 }

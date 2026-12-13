@@ -24,6 +24,8 @@ mod math;
 pub mod modal;
 mod property_row;
 pub use property_row::{PropertyLayout, PropertyRow};
+mod recycled_list;
+pub use recycled_list::RecycledList;
 mod row_group;
 pub use row_group::RowGroup;
 pub mod scale;
@@ -59,7 +61,7 @@ pub use label::{Label, Readout};
 pub use list_item::ListItem;
 pub use modal::Modal;
 pub use nori::input::drag;
-pub use nori::virtual_list::VirtualList;
+pub use nori::virtual_list::{RecyclePool, VariableHeights, VirtualList};
 pub use nori_frame as frame;
 pub use nori_input::{
     AutoScroll, ControlEvent, Dispatch, Pointer, Progress, Role, ScrollAxes, accesskit,

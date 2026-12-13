@@ -91,15 +91,16 @@ pub(super) fn evaluate(
         ink: &ink,
         width,
     };
+    let breaks = || {
+        a.opt("discontinuities")
+            .map(f64_list)
+            .transpose()
+            .map(Option::unwrap_or_default)
+    };
     match op {
         Op::AxisLabels | Op::XLabel | Op::YLabel => plot.labels(op)?,
         Op::Derivative | Op::Integral | Op::Polar | Op::Parametric => {
-            let breaks = a
-                .opt("discontinuities")
-                .map(f64_list)
-                .transpose()?
-                .unwrap_or_default();
-            plot.path(&sampled, &breaks)?;
+            plot.path(&sampled, &breaks()?)?;
         }
         Op::Implicit => {
             for (i, line) in sampled.iter().enumerate() {
@@ -113,13 +114,10 @@ pub(super) fn evaluate(
         Op::Plot | Op::Line | Op::Scatter => {
             use ebi_core::math::projection::{Plane, Plot as ProjectionPlot, read_points};
             let (points, breaks) = if op == Op::Plot {
-                let points = sampled.iter().map(|row| [row[0], row[1]]).collect();
-                let breaks = a
-                    .opt("discontinuities")
-                    .map(f64_list)
-                    .transpose()?
-                    .unwrap_or_default();
-                (points, breaks)
+                (
+                    sampled.iter().map(|row| [row[0], row[1]]).collect(),
+                    breaks()?,
+                )
             } else {
                 let points = read_points(a.req("points")?, Unit::Number)?;
                 context.charge_work(points.len())?;
@@ -325,7 +323,11 @@ struct Plot<'a, 'b> {
     width: f64,
 }
 
-impl Plot<'_, '_> {
+impl<'a> Plot<'a, '_> {
+    fn axis_style(&self, a: Args<'_>) -> Result<AxisStyle<'a>, String> {
+        AxisStyle::read(a, self.ink, self.width, 12., false)
+    }
+
     fn path(&mut self, points: &[Vec<f64>], breaks: &[f64]) -> Result<(), String> {
         let mut y_span = self.axes.y().span();
         y_span.reverse();
@@ -405,7 +407,7 @@ impl Plot<'_, '_> {
         if colors.is_some_and(|c| c.is_empty()) {
             return Err("colors must contain at least one color".into());
         }
-        let style = AxisStyle::read(a, self.ink, self.width, 12., false)?;
+        let style = self.axis_style(a)?;
         for (index, &[x, y]) in values.iter().enumerate() {
             let ink = colors.map_or(self.ink, |c| &c[index % c.len()]);
             self.rectangle(
@@ -495,7 +497,7 @@ impl Plot<'_, '_> {
                 axis.coordinate(axis.baseline())
             }
         };
-        let mut style = AxisStyle::read(a, ink, self.width, 12., false)?;
+        let mut style = self.axis_style(a)?;
         style.tips &= !edge_axes;
         if op != Op::YAxis {
             style.draw_graph(self.chart, "x", axes.x(), baseline(axes.y())?, false, false)?;
@@ -519,7 +521,7 @@ impl Plot<'_, '_> {
 
     fn labels(&mut self, op: Op) -> Result<(), String> {
         let a = Args::new(self.args);
-        let style = AxisStyle::read(a, self.ink, self.width, 12., false)?;
+        let style = self.axis_style(a)?;
         for (vertical, name, fallback) in [(false, "x_label", "x"), (true, "y_label", "y")] {
             if (op == Op::XLabel && vertical) || (op == Op::YLabel && !vertical) {
                 continue;
@@ -562,29 +564,24 @@ pub(super) fn layout(args: &ArgMap, context: Context<'_>) -> Result<Value, Strin
                 settings.insert(key.into(), value.clone());
             }
         }
-        if edge_axes && axes_plane(a)? != "cartesian" {
+        let mut make_layer = |suffix: &str, layer| {
             settings.insert(
                 "id".into(),
-                Value::String(format!("{}/grid", chart.id).into()),
+                Value::String(format!("{}/{suffix}", chart.id).into()),
             );
-            children.push(frame(
-                "Axes.frame",
-                &settings,
-                &context,
-                Op::Frame,
-                FrameLayer::Grid,
-            )?);
-        }
-        settings.insert(
-            "id".into(),
-            Value::String(format!("{}/axes", chart.id).into()),
-        );
-        let layer = if edge_axes {
-            FrameLayer::Axes
-        } else {
-            FrameLayer::Complete
+            frame("Axes.frame", &settings, &context, Op::Frame, layer)
         };
-        let axes = frame("Axes.frame", &settings, &context, Op::Frame, layer)?;
+        if edge_axes && axes_plane(a)? != "cartesian" {
+            children.push(make_layer("grid", FrameLayer::Grid)?);
+        }
+        let axes = make_layer(
+            "axes",
+            if edge_axes {
+                FrameLayer::Axes
+            } else {
+                FrameLayer::Complete
+            },
+        )?;
         if edge_axes {
             Some(axes)
         } else {

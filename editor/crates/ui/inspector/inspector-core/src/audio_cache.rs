@@ -1,209 +1,382 @@
-use shrimply_audio_modifiers::{CacheFormat, CacheModifier, OpusCacheQuality};
+//! Unified audio & visual modifier cache presentation, editing, and status polling.
 
-use crate::{CacheStatus, ControlKind, InspectorControl, InspectorSection};
+use std::collections::HashMap;
+use std::path::PathBuf;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AudioCachePreset {
-    OpusCompact,
-    OpusBalanced,
-    OpusHigh,
-    Flac,
+use shrimply_audio_modifiers::{
+    AudioModifierEffect, CacheFormat, CacheModifier as AudioCacheModifier, OpusCacheQuality,
+};
+use shrimply_editor_state::player_state::{self, ProjectChange};
+use shrimply_project_document::project::ItemAddress;
+use shrimply_visual_modifiers::{
+    ModifierEffect, RasterModifierEffect,
+    cache::{CacheModifier as VisualCacheModifier, CacheQuality},
+};
+use uuid::Uuid;
+
+use crate::{
+    AnalysisControlPresentation, AnalysisTooltip, ControlKind, InspectorControl,
+    InspectorController, InspectorSection, InspectorTarget,
+};
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(crate) enum CacheStatus {
+    Missing,
+    Baking { completed: u64, total: u64 },
+    Ready,
+    Failed(String),
 }
 
-impl AudioCachePreset {
-    pub const OPTIONS: &[(Self, &'static str)] = &[
-        (Self::OpusCompact, "Opus · Compact"),
-        (Self::OpusBalanced, "Opus · Balanced"),
-        (Self::OpusHigh, "Opus · High"),
-        (Self::Flac, "FLAC · Lossless"),
-    ];
-
-    pub fn key(self) -> &'static str {
-        match self {
-            Self::OpusCompact => "opus_compact",
-            Self::OpusBalanced => "opus_balanced",
-            Self::OpusHigh => "opus_high",
-            Self::Flac => "flac",
-        }
-    }
-
-    pub fn from_key(key: &str) -> Option<Self> {
-        Self::OPTIONS
-            .iter()
-            .map(|(preset, _)| *preset)
-            .find(|preset| preset.key() == key)
-    }
-
-    pub fn apply(self, value: &mut CacheModifier) -> bool {
-        let (format, quality) = match self {
-            Self::OpusCompact => (CacheFormat::Opus, OpusCacheQuality::Compact),
-            Self::OpusBalanced => (CacheFormat::Opus, OpusCacheQuality::Balanced),
-            Self::OpusHigh => (CacheFormat::Opus, OpusCacheQuality::High),
-            Self::Flac => (CacheFormat::Flac, value.opus_quality),
-        };
-        if value.format == format && value.opus_quality == quality {
-            return false;
-        }
-        value.format = format;
-        value.opus_quality = quality;
-        true
-    }
-}
-
-pub fn audio_cache_preset(value: &CacheModifier) -> AudioCachePreset {
-    match (value.format, value.opus_quality) {
-        (CacheFormat::Flac, _) => AudioCachePreset::Flac,
-        (CacheFormat::Opus, OpusCacheQuality::Compact) => AudioCachePreset::OpusCompact,
-        (CacheFormat::Opus, OpusCacheQuality::Balanced) => AudioCachePreset::OpusBalanced,
-        (CacheFormat::Opus, OpusCacheQuality::High) => AudioCachePreset::OpusHigh,
+pub(crate) fn cache_analysis(status: CacheStatus) -> AnalysisControlPresentation {
+    let (label, progress, tooltip, baking) = match status {
+        CacheStatus::Missing => ("Bake", -1.0, String::new(), false),
+        CacheStatus::Baking { completed, total } => (
+            "Baking…",
+            if total == 0 {
+                -1.0
+            } else {
+                completed as f64 / total as f64
+            },
+            String::new(),
+            true,
+        ),
+        CacheStatus::Ready => ("Rebake", -1.0, String::new(), false),
+        CacheStatus::Failed(error) => ("Bake", -1.0, error, false),
+    };
+    AnalysisControlPresentation {
+        label: label.into(),
+        progress,
+        tooltip: AnalysisTooltip::RawError(tooltip),
+        sensitive: true,
+        running: baking,
+        cancelling: false,
+        terminal: !baking,
+        suggested: !baking,
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub fn audio_cache_status(id: uuid::Uuid) -> CacheStatus {
-    match shrimply_audio_engine::modifier_cache::status(id) {
-        shrimply_audio_engine::modifier_cache::Status::Missing => CacheStatus::Missing,
-        shrimply_audio_engine::modifier_cache::Status::Baking { completed, total } => {
-            CacheStatus::Baking { completed, total }
-        }
-        shrimply_audio_engine::modifier_cache::Status::Ready => CacheStatus::Ready,
-        shrimply_audio_engine::modifier_cache::Status::Failed(error) => CacheStatus::Failed(error),
-    }
+#[derive(Default)]
+pub(crate) struct ActiveCaches {
+    project_path: PathBuf,
+    items: HashMap<(ItemAddress, Uuid), CacheStatus>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub fn audio_cache_presentation(value: &CacheModifier, id: uuid::Uuid) -> InspectorSection {
-    let control = crate::cache_control_presentation(audio_cache_status(id), "");
+const AUDIO_FORMATS: &[(&str, &str)] = &[
+    ("opus_compact", "Opus · Compact"),
+    ("opus_balanced", "Opus · Balanced"),
+    ("opus_high", "Opus · High"),
+    ("flac", "FLAC · Lossless"),
+];
+
+const VISUAL_FORMATS: &[(&str, &str)] = &[
+    ("compact", "H.265 · Compact"),
+    ("balanced", "H.265 · Balanced"),
+    ("high", "H.265 · High"),
+    ("lossless", "H.265 · Lossless"),
+];
+
+fn cache_section(
+    cache_kind: ControlKind,
+    format_path: String,
+    bake_path: String,
+    value: &str,
+    options: &[(&str, &str)],
+    status: CacheStatus,
+    id: Uuid,
+    commit: &'static str,
+) -> InspectorSection {
+    let analysis = cache_analysis(status);
+    let baking = analysis.running;
     let mut section = InspectorSection::default();
     section.add(
-        InspectorControl::new(ControlKind::AudioCachePreset, "", "Format")
+        InspectorControl::new(ControlKind::CacheFormat, format_path, "Format")
             .target(id)
-            .value(audio_cache_preset(value).key())
+            .value(value)
             .choices(
-                AudioCachePreset::OPTIONS
-                    .iter()
-                    .map(|(preset, _)| preset.key().to_string())
-                    .collect(),
-                AudioCachePreset::OPTIONS
-                    .iter()
-                    .map(|(_, label)| (*label).to_string())
-                    .collect(),
+                options.iter().map(|&(k, _)| k.to_string()).collect(),
+                options.iter().map(|&(_, l)| l.to_string()).collect(),
             )
-            .sensitive(!control.baking)
-            .immediate_commit("audio-cache-format"),
+            .sensitive(!baking)
+            .immediate_commit(commit),
     );
     section.add(
-        InspectorControl::new(ControlKind::AudioCache, "", "")
+        InspectorControl::new(cache_kind, bake_path, "")
             .target(id)
-            .value(control.label)
-            .components(vec![
-                control.progress.to_string(),
-                u8::from(control.baking).to_string(),
-            ])
-            .tooltip(control.tooltip),
+            .value(&analysis.label)
+            .tooltip(analysis.tooltip.as_str()),
     );
     section
 }
 
-pub struct CacheStatusTracker<K> {
-    statuses: Vec<(K, uuid::Uuid, CacheStatus)>,
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn audio_cache_presentation(value: &AudioCacheModifier, id: Uuid) -> InspectorSection {
+    let key = match (value.format, value.opus_quality) {
+        (CacheFormat::Flac, _) => "flac",
+        (CacheFormat::Opus, OpusCacheQuality::Compact) => "opus_compact",
+        (CacheFormat::Opus, OpusCacheQuality::Balanced) => "opus_balanced",
+        (CacheFormat::Opus, OpusCacheQuality::High) => "opus_high",
+    };
+    cache_section(
+        ControlKind::AudioCache,
+        String::new(),
+        String::new(),
+        key,
+        AUDIO_FORMATS,
+        cache_status_for(
+            &ItemAddress::Audio {
+                sequence_path: Vec::new(),
+                track_id: Uuid::nil(),
+                item_id: Uuid::nil(),
+            },
+            id,
+        ),
+        id,
+        "audio-cache-format",
+    )
 }
 
-impl<K> Default for CacheStatusTracker<K> {
-    fn default() -> Self {
-        Self {
-            statuses: Vec::new(),
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn visual_cache_presentation(
+    value: &VisualCacheModifier,
+    index: usize,
+    id: Uuid,
+    address: &ItemAddress,
+) -> InspectorSection {
+    let base = format!("/modifiers/{index}/effect/effect/config");
+    let key = crate::present::enum_text(value.quality);
+    cache_section(
+        ControlKind::VisualCache,
+        format!("{base}/quality"),
+        format!("{base}/bake"),
+        &key,
+        VISUAL_FORMATS,
+        cache_status_for(address, id),
+        id,
+        "visual-cache-format",
+    )
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn cache_status_for(address: &ItemAddress, id: Uuid) -> CacheStatus {
+    match address {
+        ItemAddress::Audio { .. } => match shrimply_audio_engine::modifier_cache::status(id) {
+            shrimply_audio_engine::modifier_cache::Status::Missing => CacheStatus::Missing,
+            shrimply_audio_engine::modifier_cache::Status::Baking { completed, total } => {
+                CacheStatus::Baking { completed, total }
+            }
+            shrimply_audio_engine::modifier_cache::Status::Ready => CacheStatus::Ready,
+            shrimply_audio_engine::modifier_cache::Status::Failed(error) => {
+                CacheStatus::Failed(error)
+            }
+        },
+        ItemAddress::Video { .. } => {
+            match shrimply_visual_core::modifier_cache::status(address, id) {
+                shrimply_visual_core::modifier_cache::Status::Missing => CacheStatus::Missing,
+                shrimply_visual_core::modifier_cache::Status::Baking { completed, total } => {
+                    CacheStatus::Baking { completed, total }
+                }
+                shrimply_visual_core::modifier_cache::Status::Ready => CacheStatus::Ready,
+                shrimply_visual_core::modifier_cache::Status::Failed(error) => {
+                    CacheStatus::Failed(error)
+                }
+            }
         }
+        _ => CacheStatus::Failed("cache requires an audio or video item".into()),
     }
 }
 
-impl<K: Clone + Eq> CacheStatusTracker<K> {
-    pub fn observe(&mut self, kind: K, id: uuid::Uuid, status: CacheStatus) -> CacheStatus {
-        if let Some((_, _, stored)) = self
-            .statuses
-            .iter_mut()
-            .find(|(stored_kind, stored_id, _)| *stored_kind == kind && *stored_id == id)
-        {
-            *stored = status.clone();
-        } else {
-            self.statuses.push((kind, id, status.clone()));
+impl InspectorController {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn observe_cache(&self, target: &InspectorTarget, id: Uuid) -> CacheStatus {
+        let InspectorTarget::Item(address) = target else {
+            return CacheStatus::Failed("cache requires an item".into());
+        };
+        let status = cache_status_for(address, id);
+        if matches!(status, CacheStatus::Baking { .. }) {
+            let mut active = self.cache_transitions.borrow_mut();
+            let path = shrimply_project_document::project::active_project_path();
+            if active.project_path != path {
+                active.items.clear();
+                active.project_path = path;
+            }
+            active
+                .items
+                .entry((address.clone(), id))
+                .or_insert_with(|| status.clone());
         }
         status
     }
 
-    pub fn tracked(&self, kind: K, id: uuid::Uuid) -> Option<&CacheStatus> {
-        self.statuses
-            .iter()
-            .find(|(stored_kind, stored_id, _)| *stored_kind == kind && *stored_id == id)
-            .map(|(_, _, status)| status)
-    }
-
-    pub fn poll(
-        &mut self,
-        mut status: impl FnMut(K, uuid::Uuid) -> CacheStatus,
-    ) -> CacheStatusPoll<K> {
-        let mut changed = false;
-        let mut finished = Vec::new();
-        for (kind, id, stored) in &mut self.statuses {
-            if !matches!(stored, CacheStatus::Baking { .. }) {
-                continue;
-            }
-            let current = status(kind.clone(), *id);
-            changed |= *stored != current;
-            if !matches!(current, CacheStatus::Baking { .. }) && !finished.contains(kind) {
-                finished.push(kind.clone());
-            }
-            *stored = current;
-        }
-        CacheStatusPoll { changed, finished }
-    }
-
-    pub fn retain(&mut self, mut keep: impl FnMut(K, uuid::Uuid) -> bool) {
-        self.statuses
-            .retain(|(kind, id, _)| keep(kind.clone(), *id));
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct CacheStatusPoll<K> {
-    pub changed: bool,
-    pub finished: Vec<K>,
-}
-
-impl crate::InspectorController {
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn poll_audio_caches(&self) -> bool {
+    pub(crate) fn poll_caches(&self) -> bool {
+        let mut active = self.cache_transitions.borrow_mut();
+        if active.project_path != shrimply_project_document::project::active_project_path() {
+            active.items.clear();
+            return false;
+        }
         let project = self.project.borrow();
-        let mut active = self.audio_cache_transitions.borrow_mut();
-        active.retain(|target, id| {
-            crate::audio_modifiers::audio_item_address(&target)
-                .ok()
-                .and_then(|address| project.audio_item(address))
-                .is_some_and(|item| item.modifiers.iter().any(|modifier| modifier.id == id))
+        let (mut changed, mut audio_done, mut video_done) = (false, false, false);
+        active.items.retain(|(address, id), previous| {
+            let exists = match address {
+                ItemAddress::Audio { .. } => project
+                    .audio_item(address)
+                    .is_some_and(|i| i.modifiers.iter().any(|m| m.id == *id)),
+                ItemAddress::Video { .. } => project
+                    .video_item(address)
+                    .is_some_and(|i| i.modifiers.iter().any(|m| m.id == *id)),
+                _ => false,
+            };
+            if !exists {
+                return false;
+            }
+            let status = cache_status_for(address, *id);
+            changed |= *previous != status;
+            let baking = matches!(status, CacheStatus::Baking { .. });
+            *previous = status;
+            if !baking {
+                match address {
+                    ItemAddress::Audio { .. } => audio_done = true,
+                    ItemAddress::Video { .. } => video_done = true,
+                    _ => {}
+                }
+            }
+            baking
         });
-        let poll = active.poll(|_, id| audio_cache_status(id));
-        drop(active);
         drop(project);
-        if !poll.finished.is_empty() {
-            self.refresh_audio_cache();
+        drop(active);
+        if audio_done || video_done {
+            player_state::refresh_project(
+                &self.player_state,
+                ProjectChange {
+                    audio: audio_done,
+                    audio_waveforms: audio_done,
+                    video: video_done,
+                    inspector: true,
+                    ..Default::default()
+                },
+            );
         }
-        poll.changed
+        changed
+    }
+
+    pub(crate) fn set_cache_format(
+        &self,
+        target: &InspectorTarget,
+        id: Uuid,
+        value: &str,
+    ) -> Result<(), String> {
+        let InspectorTarget::Item(address) = target else {
+            return Err("cache format requires an item".into());
+        };
+        let mut project = self.project.borrow_mut();
+        let (changed, commit) = match address {
+            ItemAddress::Audio { .. } => {
+                let cache = project
+                    .audio_item_mut(address)
+                    .and_then(|item| item.modifiers.iter_mut().find(|m| m.id == id))
+                    .and_then(|m| match &mut m.effect {
+                        AudioModifierEffect::Cache(cache) => Some(cache),
+                        _ => None,
+                    })
+                    .ok_or("audio cache modifier is no longer available")?;
+                let (format, quality) = match value {
+                    "opus_compact" => (CacheFormat::Opus, OpusCacheQuality::Compact),
+                    "opus_balanced" => (CacheFormat::Opus, OpusCacheQuality::Balanced),
+                    "opus_high" => (CacheFormat::Opus, OpusCacheQuality::High),
+                    "flac" => (CacheFormat::Flac, cache.opus_quality),
+                    _ => return Err(format!("unknown audio cache preset: {value}")),
+                };
+                let changed = cache.format != format || cache.opus_quality != quality;
+                cache.format = format;
+                cache.opus_quality = quality;
+                (changed, "audio-cache-format")
+            }
+            ItemAddress::Video { .. } => {
+                let quality: CacheQuality =
+                    serde_json::from_value(serde_json::Value::String(value.to_string()))
+                        .map_err(|_| format!("unknown visual cache quality: {value}"))?;
+                let cache = project
+                    .video_item_mut(address)
+                    .and_then(|item| item.modifiers.iter_mut().find(|m| m.id == id))
+                    .and_then(|m| match &mut m.effect {
+                        ModifierEffect::Raster(e) => match &mut **e {
+                            RasterModifierEffect::Cache(c) => Some(c),
+                            _ => None,
+                        },
+                        _ => None,
+                    })
+                    .ok_or("visual cache modifier is no longer available")?;
+                let changed = cache.quality != quality;
+                cache.quality = quality;
+                (changed, "visual-cache-format")
+            }
+            _ => return Err("cache format requires an audio or video item".into()),
+        };
+        if changed {
+            shrimply_project_document::project::commit_edit(&project, commit);
+            drop(project);
+            player_state::refresh_project(
+                &self.player_state,
+                ProjectChange {
+                    inspector: true,
+                    ..Default::default()
+                },
+            );
+        }
+        Ok(())
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn cache_status(
-        &self,
-        target: &crate::InspectorTarget,
-        kind: ControlKind,
-        id: uuid::Uuid,
-    ) -> CacheStatus {
-        match kind {
-            ControlKind::AudioCache => audio_cache_status(id),
-            ControlKind::VisualCache => match target {
-                crate::InspectorTarget::Item(address) => crate::visual_cache_status(address, id),
-                _ => CacheStatus::Failed("visual cache requires a video item".into()),
-            },
-            _ => CacheStatus::Failed("control is not a cache".into()),
+    pub(crate) fn toggle_cache(&self, target: &InspectorTarget, id: Uuid) -> Result<(), String> {
+        let InspectorTarget::Item(address) = target else {
+            return Err("cache requires an audio or video item".into());
+        };
+        let is_audio = matches!(address, ItemAddress::Audio { .. });
+        let baking = matches!(cache_status_for(address, id), CacheStatus::Baking { .. });
+        if is_audio {
+            if baking {
+                shrimply_audio_engine::modifier_cache::invalidate(id)?;
+            } else {
+                shrimply_audio_engine::modifier_cache::bake(
+                    self.project.borrow().clone(),
+                    address.clone(),
+                    id,
+                )?;
+            }
+        } else {
+            let project = self.project.borrow();
+            let exists = project.video_item(address).is_some_and(|item| {
+                item.modifiers.iter().any(|m| {
+                    m.id == id && matches!(&m.effect, ModifierEffect::Raster(e) if matches!(&**e, RasterModifierEffect::Cache(_)))
+                })
+            });
+            if !exists {
+                return Err("visual cache modifier is no longer available".into());
+            }
+            if baking {
+                drop(project);
+                shrimply_visual_core::modifier_cache::invalidate(address, id)?;
+            } else {
+                let bake = self
+                    .analysis_backend
+                    .visual_cache
+                    .ok_or("visual cache baking is unavailable on this renderer")?;
+                let cloned = project.clone();
+                drop(project);
+                bake(cloned, address.clone(), id)?;
+            }
         }
+        self.observe_cache(target, id);
+        player_state::refresh_project(
+            &self.player_state,
+            ProjectChange {
+                audio: is_audio,
+                audio_waveforms: is_audio,
+                video: !is_audio,
+                inspector: true,
+                ..Default::default()
+            },
+        );
+        Ok(())
     }
 }

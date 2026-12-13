@@ -4,37 +4,20 @@ use crate::cache::SharedCache;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::sync::Arc;
 
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum IconSet {
-    #[default]
-    #[serde(rename = "adw")]
-    Adwaita,
-    Fluent,
-    Material,
+define_string_enum! {
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum IconSet ("icon set") {
+        #[default]
+        #[serde(rename = "adw")]
+        Adwaita => "adw" | "adwaita",
+        Fluent => "fluent",
+        Material => "material",
+    }
 }
 
 impl IconSet {
     pub const NAMES: [&str; 4] = ["adw", "adwaita", "fluent", "material"];
-
-    pub fn parse(name: &str) -> Result<Self, String> {
-        match name {
-            "adw" | "adwaita" => Ok(Self::Adwaita),
-            "fluent" => Ok(Self::Fluent),
-            "material" => Ok(Self::Material),
-            _ => Err(format!("unknown icon set '{name}'")),
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Self::Adwaita => "adw",
-            Self::Fluent => "fluent",
-            Self::Material => "material",
-        }
-    }
 
     fn variants(self) -> &'static [&'static str] {
         match self {
@@ -76,22 +59,22 @@ impl PartialEq for Icon {
 
 impl Icon {
     pub(super) fn fingerprint(&self) -> String {
-        let Key { set, variant, name } = &self.key;
-        format!("icon:{}:{variant}:{name}", set.name())
+        format!(
+            "icon:{}:{}:{}",
+            self.key.set.name(),
+            self.key.variant,
+            self.key.name
+        )
     }
-
     pub(crate) fn retained_bytes(&self) -> usize {
         self.retained
     }
-
     pub fn tree(&self) -> &Arc<usvg::Tree> {
         &self.tree
     }
-
     pub fn dimensions(&self) -> [u32; 2] {
         crate::math::media::svg_dimensions(&self.tree)
     }
-
     pub(crate) fn drawing_cost(&self) -> (usize, usize) {
         (self.points, self.layers)
     }
@@ -129,7 +112,7 @@ pub(super) fn load(set: IconSet, variant: Option<&str>, name: &str) -> Result<Ar
         let mut options = usvg::Options::default();
         options.image_href_resolver.resolve_string = Box::new(|_, _| None);
         let tree = usvg::Tree::from_str(source, &options)
-            .map_err(|error| format!("parse icon '{name}': {error}"))?;
+            .map_err(|e| format!("parse icon '{name}': {e}"))?;
         let mut points = 0;
         let layers = inspect(tree.root(), &mut points)
             .ok_or_else(|| format!("icon '{name}' requires SVG artwork beyond symbolic paths"))?;
@@ -164,7 +147,7 @@ fn inspect(group: &usvg::Group, points: &mut usize) -> Option<usize> {
                 if fill
                     .into_iter()
                     .chain(stroke)
-                    .any(|paint| !matches!(paint, usvg::Paint::Color(_)))
+                    .any(|p| !matches!(p, usvg::Paint::Color(_)))
                 {
                     return None;
                 }

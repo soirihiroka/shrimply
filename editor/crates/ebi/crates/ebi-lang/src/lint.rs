@@ -28,6 +28,21 @@ pub struct LintDiagnostic {
 }
 
 impl LintDiagnostic {
+    pub(crate) fn new(
+        severity: LintSeverity,
+        code: &str,
+        message: impl Into<String>,
+        source: &str,
+        span: Span,
+    ) -> Self {
+        Self {
+            severity,
+            code: code.into(),
+            message: message.into(),
+            source: source.into(),
+            span,
+        }
+    }
     pub fn is_unnecessary(&self) -> bool {
         self.severity == LintSeverity::Unused || matches!(self.code.as_str(), "L001" | "S112")
     }
@@ -108,12 +123,7 @@ impl Engine {
             diagnostics.sort_by(|a, b| {
                 (&a.source, a.span.start, &a.code).cmp(&(&b.source, b.span.start, &b.code))
             });
-            statistics.prepare_micros = reporter
-                .started
-                .elapsed()
-                .as_micros()
-                .try_into()
-                .unwrap_or(u64::MAX);
+            statistics.prepare_micros = crate::elapsed_micros(reporter.started);
             Ok(LintReport {
                 source: entry,
                 diagnostics,
@@ -140,19 +150,15 @@ fn expensive(expression: &Expr, checked: &crate::CheckedModule) -> Option<&'stat
     let ExprKind::Call { callee, .. } = &expression.kind else {
         return None;
     };
+    let method = checked
+        .native_methods
+        .get(&(callee.span.start, callee.span.end));
     let builtin = match &callee.kind {
         ExprKind::Name(name) => prelude::builtin(name),
-        ExprKind::Member(_, _) => checked
-            .native_methods
-            .get(&(callee.span.start, callee.span.end))
-            .and_then(|method| prelude::builtin(&method.name)),
+        ExprKind::Member(_, _) => method.and_then(|method| prelude::builtin(&method.name)),
         _ => None,
     }?;
-    if checked
-        .native_methods
-        .get(&(callee.span.start, callee.span.end))
-        .is_some_and(|method| method.materializes)
-    {
+    if method.is_some_and(|method| method.materializes) {
         return Some("SQLite DataFrame/Series materialization");
     }
 
@@ -174,29 +180,46 @@ fn expensive(expression: &Expr, checked: &crate::CheckedModule) -> Option<&'stat
 
 fn advice(module: &Loaded, budget: u64, diagnostics: &mut Vec<LintDiagnostic>) {
     let mut warn = |code: &str, message: String, span| {
-        diagnostics.push(LintDiagnostic {
-            severity: LintSeverity::Warning,
-            code: code.into(),
+        diagnostics.push(LintDiagnostic::new(
+            LintSeverity::Warning,
+            code,
             message,
-            source: module.id.clone(),
+            &module.id,
             span,
-        })
+        ))
     };
     let mut loops = Vec::new();
     for statement in &module.ast.statements {
         statement.visit(&mut |statement| {
             match &statement.kind {
-                StatementKind::For { .. } | StatementKind::Repeat { .. } => loops.push(statement.span),
-                _ => {},
+                StatementKind::For { .. } | StatementKind::Repeat { .. } => {
+                    loops.push(statement.span);
+                }
+                _ => {}
             }
-            if let StatementKind::Repeat { count: Expr { kind: ExprKind::Number(text), .. }, .. } = &statement.kind
+            if let StatementKind::Repeat {
+                count: Expr { kind: ExprKind::Number(text), .. },
+                ..
+            } = &statement.kind
                 && let Ok(count) = Number::parse(text)
-                && count.unit == Unit::Number && count.value >= ebi_core::Fraction::from(budget)
+                && count.unit == Unit::Number
+                && count.value >= ebi_core::Fraction::from(budget)
             {
                 warn("P102", format!("this repeat has {text} iterations, at least the {budget}-operation warning budget before its body is counted. Profile preparation and prefer shared data or native chart/list operations where appropriate"), statement.span);
             }
-
         });
+        if let StatementKind::Function { body, .. } = &statement.kind {
+            for stmt in body {
+                stmt.visit(&mut |stmt| {
+                    if let StatementKind::Expr(expression) = &stmt.kind
+                        && crate::analysis::lookup(expression, module.checked.as_ref())
+                            == Some(&ebi_core::Type::Animation)
+                    {
+                        warn("L003", "this function discards an Animation value; construction has no playback side effect. Return or bind the plan. Only unassigned Animation expressions at script entry are collected".into(), expression.span);
+                    }
+                });
+            }
+        }
     }
     loops.sort_by_key(|span| span.start);
     let mut furthest = 0;
@@ -222,39 +245,6 @@ fn advice(module: &Loaded, budget: u64, diagnostics: &mut Vec<LintDiagnostic>) {
         }
     };
     for statement in &module.ast.statements {
-        statement.visit_expressions(&mut inspect);
-        // Function declarations are skipped by visit_expressions. Visit their
-        // bodies separately, so every expression is inspected once, including
-        // nested functions, without another AST or repeated subtree traversal.
-        statement.visit(&mut |statement| {
-            if let StatementKind::Function {
-                body, parameters, ..
-            } = &statement.kind
-            {
-                for parameter in parameters {
-                    let default = &parameter.default;
-                    if let Some(default) = default {
-                        default.visit(&mut inspect);
-                    }
-                }
-                for statement in body {
-                    statement.visit_expressions(&mut inspect);
-                }
-            }
-        });
-    }
-
-    for declaration in &module.ast.statements {
-        if let StatementKind::Function { body, .. } = &declaration.kind {
-            for statement in body {
-                statement.visit(&mut |statement| {
-                    if let StatementKind::Expr(expression)=&statement.kind
-                        && crate::analysis::lookup(expression,module.checked.as_ref())==Some(&ebi_core::Type::Animation)
-                    {
-                        warn("L003","this function discards an Animation value; construction has no playback side effect. Return or bind the plan. Only unassigned Animation expressions at script entry are collected".into(),expression.span);
-                    }
-                });
-            }
-        }
+        statement.visit_all_expressions(&mut inspect);
     }
 }

@@ -1,20 +1,19 @@
-use panko::{Vec2, Vec3};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use shrimply_project_document::project::{ItemAddress, PaintDrawing, Time, VideoItem};
 use shrimply_property_model::Color;
 use shrimply_property_model::timeline_value::{
-    CurveEditPolicy, CurveKeyframeInsert, TextInterpolation, TimelineBase, TimelineBool,
-    TimelineCurveKeyframe, TimelineExpressionValue, TimelineStep, TimelineValue, TimelineValueType,
-    edit_curve_value,
+    CurveEditPolicy, CurveKeyframeInsert, DiscreteEditPolicy, TextInterpolation, TimelineBase,
+    TimelineBool, TimelineCurveKeyframe, TimelineExpressionValue, TimelineStep, TimelineValue,
+    TimelineValueType, edit_curve_value, edit_discrete_value,
 };
 
 use crate::audio_modifiers::{audio_item_address, audio_modifier_evaluation_time};
-use crate::model::EditKind;
+use crate::model::{AudioModifierKeyframeMove, EditKind};
 use crate::{
-    AudioModifierKeyframeMove, InspectorCommit, InspectorController, InspectorExpressionOutput,
-    InspectorRuntime, InspectorTarget,
+    InspectorCommit, InspectorController, InspectorExpressionOutput, InspectorRuntime,
+    InspectorTarget,
 };
 
 /// Dispatch any step-timeline path to its concrete `TimelineStep` type `T`.
@@ -118,6 +117,66 @@ macro_rules! dispatch_step {
     }};
 }
 
+/// Dispatch any layered control to its concrete `TimelineValueType` `T`.
+macro_rules! dispatch_layered {
+    (curve: $controller:expr, $control:expr, $ty:ident, $body:expr, $err:expr) => {{
+        use crate::{ControlKind, section::ScalarStorage};
+        macro_rules! go {
+            ($t:ty) => {{
+                type $ty = $t;
+                $body
+            }};
+        }
+        if $control.scalar_storage == ScalarStorage::UnsignedInteger {
+            go!(u32)
+        } else {
+            match $control.kind {
+                ControlKind::LayeredNumber => go!(f32),
+                ControlKind::LayeredVector2 => go!(panko::Vec2),
+                ControlKind::LayeredVector3 => go!(panko::Vec3),
+                ControlKind::LayeredColor => go!(shrimply_property_model::Color<u8>),
+                ControlKind::LayeredText => go!(String),
+                ControlKind::LayeredDrawing => {
+                    go!(shrimply_project_document::project::PaintDrawing)
+                }
+                _ => Err($err.into()),
+            }
+        }
+    }};
+    ($controller:expr, $target:expr, $path:expr, $control:expr, $ty:ident, $body:expr, $err:expr) => {{
+        use crate::{ControlKind, section::ScalarStorage};
+        macro_rules! go {
+            ($t:ty) => {{
+                type $ty = $t;
+                $body
+            }};
+        }
+        if $control.scalar_storage == ScalarStorage::UnsignedInteger {
+            go!(u32)
+        } else {
+            match $control.kind {
+                ControlKind::LayeredNumber => go!(f32),
+                ControlKind::LayeredVector2 => go!(panko::Vec2),
+                ControlKind::LayeredVector3 => go!(panko::Vec3),
+                ControlKind::LayeredColor => go!(shrimply_property_model::Color<u8>),
+                ControlKind::LayeredText => go!(String),
+                ControlKind::LayeredDrawing => {
+                    go!(shrimply_project_document::project::PaintDrawing)
+                }
+                ControlKind::LayeredBoolean => {
+                    go!(shrimply_property_model::timeline_value::TimelineBool)
+                }
+                ControlKind::LayeredSelector => {
+                    crate::timeline::dispatch_step!($controller, $target, $path, $ty, $body)
+                }
+                _ => Err($err.into()),
+            }
+        }
+    }};
+}
+pub(crate) use dispatch_layered;
+pub(crate) use dispatch_step;
+
 impl InspectorController {
     pub(crate) fn commit_timeline_json(
         &self,
@@ -150,7 +209,7 @@ impl InspectorController {
             return Err("inspector target changed".to_string());
         }
         let project = self.project.borrow();
-        let (_, root) = crate::model::target_value(&project, target)
+        let root = crate::model::target_value(&project, target)
             .ok_or_else(|| format!("{label} is no longer available: {path}"))?;
         let runtime = crate::model::target_runtime(&project, &self.player_state, target);
         let value = serde_json::from_value(
@@ -190,11 +249,7 @@ impl InspectorController {
             return 0;
         };
         let project = self.project.borrow();
-        if !crate::keyframe_model::normalize_clipboard_times(
-            &project,
-            Some(address),
-            &mut clipboard,
-        ) {
+        if !crate::keyframe_model::normalize_clipboard_times(&project, address, &mut clipboard) {
             self.keyframe_clipboard.replace(None);
             return 0;
         }
@@ -214,7 +269,7 @@ impl InspectorController {
         };
         let project = self.project.borrow();
         let times =
-            crate::keyframe_model::clipboard_paste_times(&project, Some(address), &clipboard, time)
+            crate::keyframe_model::clipboard_paste_times(&project, address, &clipboard, time)
                 .ok_or_else(|| err.to_string())?;
         Ok(Some((clipboard, times)))
     }
@@ -328,6 +383,7 @@ impl InspectorController {
         path: &str,
         times: &[Time],
         use_frame_step: bool,
+        fallback: Option<T>,
         commit: InspectorCommit<'_>,
     ) -> Result<(), String>
     where
@@ -341,7 +397,10 @@ impl InspectorController {
             };
             crate::keyframe_model::edit_keyframe_selection(v, times, |v, time| {
                 Ok(crate::keyframe_model::delete_discrete_keyframe(
-                    v, time, step,
+                    v,
+                    time,
+                    step,
+                    fallback.clone(),
                 ))
             })
         })
@@ -522,11 +581,19 @@ impl InspectorController {
             let time = rt
                 .keyframe_playhead
                 .ok_or("color keyframe time is no longer available")?;
-            Ok(crate::timeline_color::set_value(
+            Ok(shrimply_property_model::timeline_value::edit_curve_value(
                 v,
-                rt.local_time.unwrap_or(Time::ZERO),
                 time,
                 next,
+                PartialEq::eq,
+                CurveEditPolicy {
+                    unchanged_keyframe_is_noop: true,
+                    insert: if v.value_at(rt.local_time.unwrap_or(Time::ZERO)) == next {
+                        CurveKeyframeInsert::Skip
+                    } else {
+                        CurveKeyframeInsert::Default
+                    },
+                },
             ))
         })
     }
@@ -542,12 +609,7 @@ impl InspectorController {
             let time = rt
                 .keyframe_playhead
                 .ok_or("text keyframe time is no longer available")?;
-            Ok(crate::timeline_text::set_value(
-                v,
-                time,
-                next,
-                rt.frame_step,
-            ))
+            Ok(edit_text_value(v, time, next, rt.frame_step))
         })
     }
 
@@ -560,24 +622,9 @@ impl InspectorController {
     ) -> Result<(), String> {
         let time = self.canonical_keyframe_time(video_item_address(target)?, time)?;
         self.edit_json_timeline::<String>(target, path, EditKind::Structural, commit, |v, rt| {
-            Ok(crate::timeline_text::add_keyframe(v, time, rt.frame_step))
-        })
-    }
-
-    pub(crate) fn set_text_keyframe_interpolation(
-        &self,
-        target: &InspectorTarget,
-        path: &str,
-        owner_id: uuid::Uuid,
-        index: usize,
-        commit: InspectorCommit<'_>,
-    ) -> Result<(), String> {
-        let interpolation = crate::keyframe_model::interpolation(index)?;
-        self.edit_json_timeline::<String>(target, path, EditKind::Structural, commit, |v, _| {
-            Ok(
-                crate::timeline_text::set_interpolation(v, owner_id, interpolation)
-                    .unwrap_or(false),
-            )
+            let current = v.value_at(time);
+            Ok(matches!(&v.base, TimelineBase::Keyframes(_))
+                && edit_text_value(v, time, current, rt.frame_step))
         })
     }
 
@@ -588,7 +635,13 @@ impl InspectorController {
         owner_id: uuid::Uuid,
     ) -> Result<usize, String> {
         let (value, _) = self.snapshot_json_timeline::<String>(target, path, "text timeline")?;
-        let interpolation = crate::timeline_text::text_interpolation(&value, owner_id)
+        let TimelineBase::Keyframes(keyframes) = &value.base else {
+            return Err("text keyframe is no longer available".into());
+        };
+        let interpolation = keyframes
+            .iter()
+            .find(|k| k.id == owner_id)
+            .map(|k| k.text_interpolation_to_next)
             .ok_or("text keyframe is no longer available")?;
         TextInterpolation::ALL
             .iter()
@@ -609,44 +662,18 @@ impl InspectorController {
             .copied()
             .ok_or("text interpolation is invalid")?;
         self.edit_json_timeline::<String>(target, path, EditKind::Structural, commit, |v, _| {
-            crate::timeline_text::set_text_interpolation(v, owner_id, interpolation)
-        })
-    }
-
-    pub(crate) fn set_u32_value(
-        &self,
-        target: &InspectorTarget,
-        path: &str,
-        next: u32,
-        commit: InspectorCommit<'_>,
-    ) -> Result<(), String> {
-        self.edit_json_timeline::<u32>(target, path, EditKind::Live, commit, |v, rt| {
-            let time = rt
-                .keyframe_playhead
-                .ok_or("integer keyframe time is unavailable")?;
-            Ok(match &mut v.base {
-                TimelineBase::Const(c) if *c == next => false,
-                TimelineBase::Const(c) => {
-                    *c = next;
-                    true
-                }
-                TimelineBase::Keyframes(keys) => {
-                    if let Some(k) = keys
-                        .iter_mut()
-                        .find(|k| crate::keyframe_model::same_frame(k.time, time, rt.frame_step))
-                    {
-                        let changed = k.time != time || k.value != next;
-                        k.time = time;
-                        k.value = next;
-                        keys.sort_by_key(|k| k.time);
-                        changed
-                    } else {
-                        keys.push(u32::keyframe(time, next));
-                        keys.sort_by_key(|k| k.time);
-                        true
-                    }
-                }
-            })
+            let TimelineBase::Keyframes(keyframes) = &mut v.base else {
+                return Err("text keyframes are no longer enabled".into());
+            };
+            let keyframe = keyframes
+                .iter_mut()
+                .find(|k| k.id == owner_id)
+                .ok_or("text keyframe is no longer available")?;
+            if keyframe.text_interpolation_to_next == interpolation {
+                return Ok(false);
+            }
+            keyframe.text_interpolation_to_next = interpolation;
+            Ok(true)
         })
     }
 
@@ -730,7 +757,10 @@ impl InspectorController {
             "integer keyframe move contains stale source keys",
             commit,
             |val| {
-                if !val.is_finite() || val.fract() != 0.0 || !(0.0..=f64::from(u32::MAX)).contains(&val) {
+                if !val.is_finite()
+                    || val.fract() != 0.0
+                    || !(0.0..=f64::from(u32::MAX)).contains(&val)
+                {
                     return Err(format!("invalid background integer: {val}"));
                 }
                 Ok(val as u32)
@@ -755,22 +785,15 @@ impl InspectorController {
             "scalar keyframe move contains invalid values or stale source keys",
             commit,
             |val| Ok(val as f32),
-            |v, moves| crate::timeline_value::move_stored_scalar_keyframes(v, moves, constraint),
+            |v, moves| {
+                let clamped: Vec<_> = moves
+                    .iter()
+                    .map(|&(old, time, stored)| (old, time, constraint.clamp_f32(stored)))
+                    .collect();
+                clamped.iter().all(|(_, _, stored)| stored.is_finite())
+                    && crate::keyframe_model::update_keyframes(v, &clamped)
+            },
         )
-    }
-
-    pub(crate) fn delete_scalar_keyframes(
-        &self,
-        target: &InspectorTarget,
-        path: &str,
-        times: &[Time],
-        commit: InspectorCommit<'_>,
-    ) -> Result<(), String> {
-        self.edit_json_timeline::<f32>(target, path, EditKind::Structural, commit, |v, _| {
-            crate::keyframe_model::edit_keyframe_selection(v, times, |v, time| {
-                Ok(crate::keyframe_model::delete_scalar_keyframe(v, time))
-            })
-        })
     }
 
     pub(crate) fn add_paint_drawing_keyframe(
@@ -806,38 +829,13 @@ impl InspectorController {
         )
     }
 
-    // --- Step timeline dispatch ---
-
-    pub(crate) fn set_step_keyframes_enabled(&self, t: &InspectorTarget, p: &str, on: bool, c: InspectorCommit<'_>) -> Result<(), String> {
-        dispatch_step!(self, t, p, T, self.set_json_keyframes_enabled::<T>(t, p, on, c, |_| {}))
-    }
-    pub(crate) fn move_step_keyframes(&self, t: &InspectorTarget, p: &str, m: &[(Time, Time)], c: InspectorCommit<'_>) -> Result<Vec<Time>, String> {
-        dispatch_step!(self, t, p, T, self.move_json_keyframes::<T>(t, p, m, c))
-    }
-    pub(crate) fn delete_step_keyframes(&self, t: &InspectorTarget, p: &str, times: &[Time], c: InspectorCommit<'_>) -> Result<(), String> {
-        dispatch_step!(self, t, p, T, self.delete_discrete_json_keyframes::<T>(t, p, times, true, c))
-    }
-    pub(crate) fn add_step_keyframe(&self, t: &InspectorTarget, p: &str, time: Time, c: InspectorCommit<'_>) -> Result<(), String> {
-        dispatch_step!(self, t, p, T, self.add_discrete_json_keyframe::<T>(t, p, time, c))
-    }
-    pub(crate) fn copy_step_keyframes(&self, t: &InspectorTarget, p: &str, sel: &[Time]) -> Result<usize, String> {
-        dispatch_step!(self, t, p, T, self.copy_json_keyframes::<T>(t, p, sel))
-    }
-    pub(crate) fn paste_step_keyframes(&self, t: &InspectorTarget, p: &str, time: Time, c: InspectorCommit<'_>) -> Result<usize, String> {
-        dispatch_step!(self, t, p, T, self.paste_json_keyframes::<T>(t, p, time, c, |_, _| {}))
-    }
-
     // --- Expression evaluation ---
 
     pub(crate) fn step_expression_output(
         &self,
         target: &InspectorTarget,
         path: &str,
-        timeline_id: Option<uuid::Uuid>,
     ) -> Result<InspectorExpressionOutput<String>, String> {
-        if let Some(id) = timeline_id {
-            self.ensure_timeline(target, path, id)?;
-        }
         dispatch_step!(self, target, path, T, {
             let outcome = self.video_expression_output::<T>(target, path)?;
             let value = T::variants()
@@ -853,37 +851,13 @@ impl InspectorController {
         })
     }
 
-    pub(crate) fn video_or_modifier_expression_output<T: TimelineExpressionValue + DeserializeOwned>(
-        &self,
-        target: &InspectorTarget,
-        path: &str,
-        timeline_id: Option<uuid::Uuid>,
-        modifier_lookup: for<'a> fn(&'a VideoItem, &str, uuid::Uuid) -> Option<&'a TimelineValue<T>>,
-    ) -> Result<InspectorExpressionOutput<T>, String> {
-        if path.starts_with("/modifiers/")
-            && let Some(id) = timeline_id
-        {
-            return self.video_modifier_expression_output(target, path, id, modifier_lookup);
-        }
-        if let Some(id) = timeline_id {
-            self.ensure_timeline(target, path, id)?;
-        }
-        self.video_expression_output(target, path)
-    }
-
     pub(crate) fn scalar_expression_output(
         &self,
         target: &InspectorTarget,
         path: &str,
-        timeline_id: Option<uuid::Uuid>,
     ) -> Result<InspectorExpressionOutput, String> {
         if matches!(target, InspectorTarget::Item(ItemAddress::Video { .. })) {
-            return self.video_or_modifier_expression_output(
-                target,
-                path,
-                timeline_id,
-                crate::visual_modifiers::visual_modifier_number,
-            );
+            return self.video_expression_output(target, path);
         }
         let (value, _) = self.snapshot_json_timeline::<f32>(target, path, "inspector timeline")?;
         let project = self.project.borrow();
@@ -905,22 +879,6 @@ impl InspectorController {
         })
     }
 
-    pub(crate) fn vector2_expression_output(&self, t: &InspectorTarget, p: &str, id: Option<uuid::Uuid>) -> Result<InspectorExpressionOutput<Vec2>, String> {
-        self.video_or_modifier_expression_output(t, p, id, crate::visual_modifiers::visual_modifier_vector2)
-    }
-    pub(crate) fn vector3_expression_output(&self, t: &InspectorTarget, p: &str, id: uuid::Uuid) -> Result<InspectorExpressionOutput<Vec3>, String> {
-        self.video_or_modifier_expression_output(t, p, Some(id), crate::visual_modifiers::visual_modifier_vector3)
-    }
-    pub(crate) fn color_expression_output(&self, t: &InspectorTarget, p: &str, id: uuid::Uuid) -> Result<InspectorExpressionOutput<Color<u8>>, String> {
-        self.video_modifier_expression_output(t, p, id, video_color_value)
-    }
-    pub(crate) fn text_expression_output(&self, t: &InspectorTarget, p: &str, id: uuid::Uuid) -> Result<InspectorExpressionOutput<String>, String> {
-        self.video_modifier_expression_output(t, p, id, crate::timeline_text::video_value)
-    }
-    pub(crate) fn u32_expression_output(&self, t: &InspectorTarget, p: &str, id: uuid::Uuid) -> Result<InspectorExpressionOutput<u32>, String> {
-        self.video_modifier_expression_output(t, p, id, video_integer_value)
-    }
-
     pub(crate) fn video_expression_output<T>(
         &self,
         target: &InspectorTarget,
@@ -929,41 +887,6 @@ impl InspectorController {
     where
         T: TimelineExpressionValue + DeserializeOwned,
     {
-        self.eval_video_item(target, |item| {
-            let serialized = transform_expression_value(item, path).unwrap_or_else(|| {
-                serde_json::to_value(item)
-                    .expect("video item must serialize")
-                    .pointer(path)
-                    .cloned()
-                    .unwrap_or(Value::Null)
-            });
-            serde_json::from_value(serialized)
-                .map_err(|error| format!("invalid timeline expression value at {path}: {error}"))
-        })
-    }
-
-    pub(crate) fn video_modifier_expression_output<T>(
-        &self,
-        target: &InspectorTarget,
-        path: &str,
-        timeline_id: uuid::Uuid,
-        timeline: for<'a> fn(&'a VideoItem, &str, uuid::Uuid) -> Option<&'a TimelineValue<T>>,
-    ) -> Result<InspectorExpressionOutput<T>, String>
-    where
-        T: TimelineExpressionValue,
-    {
-        self.eval_video_item(target, |item| {
-            timeline(item, path, timeline_id)
-                .cloned()
-                .ok_or_else(|| format!("expression timeline is unavailable: {path}"))
-        })
-    }
-
-    fn eval_video_item<T: TimelineExpressionValue>(
-        &self,
-        target: &InspectorTarget,
-        extract: impl FnOnce(&VideoItem) -> Result<TimelineValue<T>, String>,
-    ) -> Result<InspectorExpressionOutput<T>, String> {
         if &self.target() != target {
             return Err("inspector target changed".to_string());
         }
@@ -976,7 +899,15 @@ impl InspectorController {
         let item = project
             .video_item(address)
             .ok_or("expression item is no longer available")?;
-        let value = extract(item)?;
+        let serialized = transform_expression_value(item, path).unwrap_or_else(|| {
+            serde_json::to_value(item)
+                .expect("video item must serialize")
+                .pointer(path)
+                .cloned()
+                .unwrap_or(Value::Null)
+        });
+        let value: TimelineValue<T> = serde_json::from_value(serialized)
+            .map_err(|error| format!("invalid timeline expression value at {path}: {error}"))?;
         let audio = self.sample_audio(&project, player.position, player.revision);
         let evaluation = shrimply_project_evaluation::VisualEvaluation::for_item_with_audio(
             &project, item, position, &audio,
@@ -997,6 +928,24 @@ pub(crate) fn serialize_value<T: Serialize>(value: &T) -> Value {
     serde_json::to_value(value).expect("timeline value must serialize")
 }
 
+fn edit_text_value(
+    value: &mut TimelineValue<String>,
+    time: Time,
+    next: String,
+    frame_step: Time,
+) -> bool {
+    edit_discrete_value(
+        value,
+        time,
+        next,
+        |left, right| crate::keyframe_model::same_frame(left, right, frame_step),
+        DiscreteEditPolicy {
+            unchanged_is_noop: true,
+            sort_updated_keyframe: true,
+        },
+    )
+}
+
 fn transform_expression_value(item: &VideoItem, path: &str) -> Option<Value> {
     let value = match path {
         "/transform/position" => serde_json::to_value(&item.transform.position),
@@ -1007,41 +956,6 @@ fn transform_expression_value(item: &VideoItem, path: &str) -> Option<Value> {
         _ => return None,
     };
     Some(value.expect("transform timeline must serialize"))
-}
-
-fn video_color_value<'a>(
-    item: &'a VideoItem,
-    path: &str,
-    timeline_id: uuid::Uuid,
-) -> Option<&'a TimelineValue<Color<u8>>> {
-    if path.starts_with("/content/generator/") {
-        crate::background::color_value(item, timeline_id)
-    } else if path.starts_with("/content/") {
-        crate::paint::color_value(item, path, timeline_id)
-            .or_else(|| crate::generated::color_value(item, path, timeline_id))
-            .or_else(|| {
-                let shrimply_project_document::project::VideoItemContent::Obj(scene) =
-                    &item.content
-                else {
-                    return None;
-                };
-                crate::scene_3d::color(scene, timeline_id)
-            })
-    } else {
-        crate::visual_modifiers::visual_modifier_color(item, path, timeline_id)
-    }
-}
-
-fn video_integer_value<'a>(
-    item: &'a VideoItem,
-    path: &str,
-    timeline_id: uuid::Uuid,
-) -> Option<&'a TimelineValue<u32>> {
-    if path.starts_with("/content/generator/") {
-        crate::background::integer_value(item, timeline_id)
-    } else {
-        crate::generated::integer_value(item, path, timeline_id)
-    }
 }
 
 pub(crate) fn video_item_address(target: &InspectorTarget) -> Result<&ItemAddress, String> {

@@ -1,13 +1,14 @@
 //! Reflection identity and presentation metadata, shared by compiler and hosts.
-use crate::{Span, Type};
+use crate::{Diagnostic, Span, Type};
 use serde::{Deserialize, Serialize};
-use std::sync::Arc;
+use std::{collections::BTreeMap, sync::Arc};
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 pub struct Options {
     pub key: Option<String>,
     pub label: Option<String>,
 }
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Declaration {
     pub key: String,
@@ -18,6 +19,7 @@ pub struct Declaration {
     pub span: Span,
     pub ty: Arc<Type>,
 }
+
 impl Options {
     pub fn resolve(
         &self,
@@ -51,26 +53,21 @@ impl Options {
 /// Split snake_case, camelCase, acronym boundaries and numeric suffixes without a dependency.
 pub fn display_name(name: &str) -> String {
     let chars: Vec<_> = name.chars().collect();
-    let mut words = Vec::new();
-    let mut word = String::new();
-    for (index, &ch) in chars.iter().enumerate() {
+    let (mut words, mut word) = (Vec::new(), String::new());
+    for (i, &ch) in chars.iter().enumerate() {
         if !ch.is_alphanumeric() {
             if !word.is_empty() {
                 words.push(std::mem::take(&mut word));
             }
             continue;
         }
-        let previous = index.checked_sub(1).map(|i| chars[i]);
-        let next = chars.get(index + 1);
-        let boundary = previous.is_some_and(|prev| {
-            (prev.is_lowercase() && ch.is_uppercase())
-                || (prev.is_uppercase()
-                    && ch.is_uppercase()
-                    && next.is_some_and(|c| c.is_lowercase()))
-                || (prev.is_alphabetic() && ch.is_numeric())
-                || (prev.is_numeric()
-                    && ch.is_uppercase()
-                    && next.is_some_and(|c| c.is_lowercase()))
+        let prev = i.checked_sub(1).map(|j| chars[j]);
+        let next_lower = chars.get(i + 1).is_some_and(|c| c.is_lowercase());
+        let boundary = prev.is_some_and(|p| {
+            (p.is_lowercase() && ch.is_uppercase())
+                || (p.is_uppercase() && ch.is_uppercase() && next_lower)
+                || (p.is_alphabetic() && ch.is_numeric())
+                || (p.is_numeric() && ch.is_uppercase() && next_lower)
         });
         if boundary && !word.is_empty() {
             words.push(std::mem::take(&mut word));
@@ -95,81 +92,76 @@ pub fn display_name(name: &str) -> String {
 #[derive(Clone, Debug)]
 pub struct Schema {
     entry: String,
-    declarations: std::collections::BTreeMap<String, Arc<Declaration>>,
+    declarations: BTreeMap<String, Arc<Declaration>>,
 }
+
 impl Schema {
     pub fn new(
         entry: &str,
         declarations: impl IntoIterator<Item = Arc<Declaration>>,
-    ) -> Result<Self, crate::Diagnostic> {
+    ) -> Result<Self, Diagnostic> {
         let mut schema = Self {
             entry: entry.into(),
-            declarations: Default::default(),
+            declarations: BTreeMap::new(),
         };
-        for declaration in declarations {
-            if let Some(previous) = schema
-                .declarations
-                .insert(declaration.key.clone(), declaration.clone())
-            {
-                return Err(crate::Diagnostic::new(
+        for decl in declarations {
+            if let Some(prev) = schema.declarations.insert(decl.key.clone(), decl.clone()) {
+                return Err(Diagnostic::new(
                     "S113",
                     format!(
                         "duplicate reflection key '{}': '{}::{}' at {}:{} and '{}::{}' use the same config key. Choose distinct key= strings, or omit key to use each file's variable name.",
-                        declaration.key,
-                        previous.source,
-                        previous.name,
-                        previous.span.line,
-                        previous.span.column,
-                        declaration.source,
-                        declaration.name
+                        decl.key,
+                        prev.source,
+                        prev.name,
+                        prev.span.line,
+                        prev.span.column,
+                        decl.source,
+                        decl.name
                     ),
-                    &declaration.source,
-                    declaration.span,
+                    &decl.source,
+                    decl.span,
                 ));
             }
         }
         Ok(schema)
     }
-    pub fn declaration(&self, provided: &str) -> Result<&Arc<Declaration>, crate::Diagnostic> {
-        if let Some(declaration) = self.declarations.get(provided) {
-            return Ok(declaration);
-        }
-        Err(crate::Diagnostic::new(
-            "S302",
-            format!(
-                "unknown reflected input '{provided}'; available config keys: {}. Use a key reported by the reflection metadata.",
-                self.declarations
-                    .keys()
-                    .map(String::as_str)
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            ),
-            &self.entry,
-            Span::default(),
-        ))
+
+    pub fn declaration(&self, provided: &str) -> Result<&Arc<Declaration>, Diagnostic> {
+        self.declarations.get(provided).ok_or_else(|| {
+            Diagnostic::new(
+                "S302",
+                format!(
+                    "unknown reflected input '{provided}'; available config keys: {}. Use a key reported by the reflection metadata.",
+                    self.declarations.keys().map(String::as_str).collect::<Vec<_>>().join(", ")
+                ),
+                &self.entry,
+                Span::default(),
+            )
+        })
     }
+
     pub fn normalize<T>(
         &self,
-        supplied: &std::collections::BTreeMap<String, T>,
+        supplied: &BTreeMap<String, T>,
         convert: impl Fn(&Type, &T) -> Result<crate::Value, String>,
-    ) -> Result<std::collections::BTreeMap<String, crate::Value>, crate::Diagnostic> {
-        let mut normalized = std::collections::BTreeMap::new();
-        for (provided, value) in supplied {
-            let declaration = self.declaration(provided)?;
-            let key = &declaration.key;
-            let value = convert(&declaration.ty, value).map_err(|message| {
-                crate::Diagnostic::new(
-                    "S302",
-                    format!(
-                        "reflected input '{}' ({}): expected {}; {message}",
-                        declaration.key, declaration.label, declaration.ty
-                    ),
-                    &declaration.source,
-                    declaration.span,
-                )
-            })?;
-            normalized.insert(key.clone(), value);
-        }
-        Ok(normalized)
+    ) -> Result<BTreeMap<String, crate::Value>, Diagnostic> {
+        supplied
+            .iter()
+            .map(|(provided, value)| {
+                let decl = self.declaration(provided)?;
+                let value = convert(&decl.ty, value).map_err(|msg| {
+                    Diagnostic::new(
+                        "S302",
+                        format!(
+                            "reflected input '{}' ({}): expected {}; {msg}",
+                            decl.key, decl.label, decl.ty
+                        ),
+                        &decl.source,
+                        decl.span,
+                    )
+                })?;
+                Ok((decl.key.clone(), value))
+            })
+            .collect()
     }
 }

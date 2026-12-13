@@ -1,5 +1,6 @@
 //! Composing gradient utilities lower once to the existing LinearGradient constructor.
-use crate::ast::{Expr, ExprKind, TypeExpr};
+use super::{ast_call as call, ast_color as color};
+use crate::ast::{Expr, ExprKind};
 use ebi_core::{Color, Fraction, Span, math};
 
 const DIRECTIONS: &[(&str, i32)] = &[
@@ -127,25 +128,19 @@ impl Gradient {
         };
         check_fill(element, token, supports_fill)?;
         self.first.get_or_insert(span);
-        match part {
-            Token::Direction(angle) => {
-                if self.direction.replace((angle, span)).is_some() {
-                    return Err("multiple gradient directions on one element; keep one bg-linear-to-DIRECTION utility".into());
-                }
-            }
-            Token::Color(index, color) => {
-                if self.colors[index].replace((color, span)).is_some() {
-                    return Err(format!(
-                        "duplicate {} gradient color; keep one {}-COLOR utility",
-                        STOP_NAMES[index], STOP_NAMES[index]
-                    ));
-                }
-            }
-            Token::Position(index, position) => {
-                if self.positions[index].replace((position, span)).is_some() {
-                    return Err(format!("duplicate {} gradient position", STOP_NAMES[index]));
-                }
-            }
+        let duplicate = match part {
+            Token::Direction(angle) => self.direction.replace((angle, span)).map(|_| {
+                "multiple gradient directions on one element; keep one bg-linear-to-DIRECTION utility".into()
+            }),
+            Token::Color(i, c) => self.colors[i].replace((c, span)).map(|_| {
+                format!("duplicate {} gradient color; keep one {}-COLOR utility", STOP_NAMES[i], STOP_NAMES[i])
+            }),
+            Token::Position(i, p) => self.positions[i].replace((p, span)).map(|_| {
+                format!("duplicate {} gradient position", STOP_NAMES[i])
+            }),
+        };
+        if let Some(error) = duplicate {
+            return Err(error);
         }
         Ok(true)
     }
@@ -197,26 +192,11 @@ impl Gradient {
             color(to, span)
         } else {
             let source = self.colors[1].as_ref().map_or(from, |(color, _)| color);
-            let mut channels = Color::parse(source)
+            let [r, g, b, _] = Color::parse(source)
                 .expect("validated utility color")
-                .0
-                .to_array();
-            channels[3] = Fraction::from(0);
-            let channels = Expr::new(
-                ExprKind::List(
-                    channels
-                        .into_iter()
-                        .map(|value| Expr::new(ExprKind::String(value.to_string()), span))
-                        .collect(),
-                ),
-                span,
-            );
-            call(
-                "decode",
-                vec![TypeExpr::Named("Color".into(), vec![])],
-                vec![(None, call("Data", vec![], vec![(None, channels)], span))],
-                span,
-            )
+                .rgba8()
+                .expect("8-bit RGB channels");
+            color(&format!("#{r:02x}{g:02x}{b:02x}00"), span)
         };
         let mut arguments = Vec::new();
         if angle != 0 {
@@ -230,7 +210,7 @@ impl Gradient {
                 (Some("from".into()), stops.remove(0).1),
                 (Some("to".into()), last),
             ]);
-            return Ok(Some(call("LinearGradient", vec![], arguments, span)));
+            return Ok(Some(call("LinearGradient", arguments, span)));
         }
         stops.push((end, last));
         if start != Fraction::from(0) {
@@ -255,40 +235,16 @@ impl Gradient {
             })
             .collect();
         arguments.push((Some("stops".into()), Expr::new(ExprKind::List(stops), span)));
-        Ok(Some(call("LinearGradient", vec![], arguments, span)))
+        Ok(Some(call("LinearGradient", arguments, span)))
     }
 }
-fn call(name: &str, types: Vec<TypeExpr>, args: Vec<(Option<String>, Expr)>, span: Span) -> Expr {
-    Expr::new(
-        ExprKind::Call {
-            callee: Box::new(Expr::new(ExprKind::Name(name.into()), span)),
-            types,
-            args: args.into(),
-            markup: None,
-        },
-        span,
-    )
-}
-fn color(value: &str, span: Span) -> Expr {
-    call(
-        "Color",
-        vec![],
-        vec![(None, Expr::new(ExprKind::String(value.into()), span))],
-        span,
-    )
-}
 fn fraction(value: Fraction, span: Span) -> Expr {
+    let num = |n: &u64| Box::new(Expr::new(ExprKind::Number(n.to_string()), span));
     Expr::new(
         ExprKind::Binary(
             "/".into(),
-            Box::new(Expr::new(
-                ExprKind::Number(value.numer().expect("finite offset").to_string()),
-                span,
-            )),
-            Box::new(Expr::new(
-                ExprKind::Number(value.denom().expect("finite offset").to_string()),
-                span,
-            )),
+            num(value.numer().expect("finite offset")),
+            num(value.denom().expect("finite offset")),
         ),
         span,
     )

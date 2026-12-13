@@ -30,8 +30,8 @@ impl TryFrom<ListViewsData> for ListViews {
             views: data.views.clone(),
             ..Default::default()
         };
-        let (mut bytes, mut values) = (crate::reactive::MAX_REACTIVE_BYTES, MAX_LIST_EVENTS);
-        let mut events = 0usize;
+        let (mut bytes, mut values, mut events) =
+            (crate::reactive::MAX_REACTIVE_BYTES, MAX_LIST_EVENTS, 0usize);
         for (cell, channel) in &data.channels {
             crate::type_budget::charge(&channel.initial.items.element_type, &mut bytes)?;
             if !channel.initial.items.element_type.is_concrete() {
@@ -39,12 +39,9 @@ impl TryFrom<ListViewsData> for ListViews {
             }
             let mut state = &channel.initial;
             let mut previous_end = Fraction::from(0);
-            for (event, snapshot) in std::iter::once((None, &channel.initial)).chain(
-                channel
-                    .transitions
-                    .iter()
-                    .map(|event| (Some(event), &event.to)),
-            ) {
+            for (event, snapshot) in std::iter::once((None, &channel.initial))
+                .chain(channel.transitions.iter().map(|e| (Some(e), &e.to)))
+            {
                 if snapshot.items.element_type != channel.initial.items.element_type {
                     return Err("list snapshot changes its static element type".into());
                 }
@@ -56,10 +53,7 @@ impl TryFrom<ListViewsData> for ListViews {
                     crate::reactive::MAX_REACTIVE_DEPTH,
                 )?;
                 crate::validate_value(
-                    &Type::List(
-                        Box::new(snapshot.items.element_type.as_ref().clone()),
-                        crate::ListLength::Unknown,
-                    ),
+                    &Type::list(snapshot.items.element_type.as_ref().clone()),
                     &value,
                 )?;
                 if let Some(event) = event {
@@ -107,8 +101,7 @@ impl TryFrom<ListViewsData> for ListViews {
                 } else {
                     OrdMap::new()
                 };
-                let ids: OrdSet<_> = additions.keys().cloned().collect();
-                if snapshot.ids != ids {
+                if snapshot.ids != additions.keys().cloned().collect() {
                     return Err("list snapshot identity index does not match its values".into());
                 }
                 checked.retain(*cell, additions);
@@ -131,7 +124,7 @@ impl ListViews {
     pub(super) fn validate_view_graph(&self, bound: &BTreeSet<u64>) -> Result<(), String> {
         let mut edges = std::collections::BTreeMap::<u64, BTreeSet<u64>>::new();
         let mut degrees: std::collections::BTreeMap<_, usize> =
-            bound.iter().map(|cell| (*cell, 0)).collect();
+            bound.iter().map(|c| (*c, 0)).collect();
         for (view, target) in &self.views {
             if let Some(owner) = self.owners.get(view)
                 && edges.entry(*owner).or_default().insert(*target)
@@ -140,11 +133,11 @@ impl ListViews {
             }
         }
         let mut depths: std::collections::BTreeMap<_, usize> =
-            bound.iter().map(|cell| (*cell, 1)).collect();
+            bound.iter().map(|c| (*c, 1)).collect();
         let mut ready: Vec<_> = degrees
             .iter()
-            .filter(|(_, degree)| **degree == 0)
-            .map(|(cell, _)| *cell)
+            .filter(|(_, d)| **d == 0)
+            .map(|(c, _)| *c)
             .collect();
         let mut visited = 0;
         while let Some(cell) = ready.pop() {
@@ -155,11 +148,11 @@ impl ListViews {
             visited += 1;
             if let Some(targets) = edges.get(&cell) {
                 for target in targets {
-                    let next_depth = depths.get_mut(target).expect("bound depth");
-                    *next_depth = (*next_depth).max(depth + 1);
-                    let degree = degrees.get_mut(target).expect("bound edge");
-                    *degree -= 1;
-                    if *degree == 0 {
+                    let next = depths.get_mut(target).expect("bound depth");
+                    *next = (*next).max(depth + 1);
+                    let deg = degrees.get_mut(target).expect("bound edge");
+                    *deg -= 1;
+                    if *deg == 0 {
                         ready.push(*target);
                     }
                 }

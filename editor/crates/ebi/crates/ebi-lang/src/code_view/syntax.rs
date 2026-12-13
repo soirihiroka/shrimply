@@ -67,38 +67,28 @@ fn parse_ebi(mut document: Document) -> Result<Document, String> {
                     );
                 }
             });
-            let (label, bodies): (String, Vec<&[Statement]>) = match &statement.kind {
-                StatementKind::Function { name, body, .. } => (
-                    format!(
-                        "function:{}",
-                        if name.starts_with('$') {
-                            "anonymous"
-                        } else {
-                            name
-                        }
-                    ),
-                    vec![body],
+            let label = match &statement.kind {
+                StatementKind::Function { name, .. } => format!(
+                    "function:{}",
+                    if name.starts_with('$') {
+                        "anonymous"
+                    } else {
+                        name
+                    }
                 ),
-                StatementKind::If { yes, no, .. } => ("if".into(), vec![yes, no]),
-                StatementKind::For { body, .. } => ("for".into(), vec![body]),
-                StatementKind::Repeat { body, .. } => ("repeat".into(), vec![body]),
-                StatementKind::Match { cases, .. } => (
-                    "match".into(),
-                    cases.iter().map(|case| case.body.as_slice()).collect(),
-                ),
+                StatementKind::If { .. } => "if".into(),
+                StatementKind::For { .. } => "for".into(),
+                StatementKind::Repeat { .. } => "repeat".into(),
+                StatementKind::Match { .. } => "match".into(),
                 _ => continue,
             };
-            let index = names.entry(label.clone()).or_default();
-            *index += 1;
-            let id = format!(
-                "{}{label}#{}",
-                if parent.is_empty() {
-                    String::new()
-                } else {
-                    format!("{parent}/")
-                },
-                index
-            );
+            let count = names.entry(label.clone()).or_default();
+            *count += 1;
+            let id = if parent.is_empty() {
+                format!("{label}#{count}")
+            } else {
+                format!("{parent}/{label}#{count}")
+            };
             let end_line = line_ends.partition_point(|end| *end < statement.span.end) + 1;
             scopes.push(Scope {
                 id: Arc::from(id.as_str()),
@@ -109,7 +99,8 @@ fn parse_ebi(mut document: Document) -> Result<Document, String> {
                 end_byte: statement.span.end,
                 depth,
             });
-            for (branch, body) in bodies.into_iter().enumerate() {
+            let mut branch = 0;
+            statement.visit_child_blocks(|body| {
                 walk(
                     body,
                     line_ends,
@@ -117,7 +108,8 @@ fn parse_ebi(mut document: Document) -> Result<Document, String> {
                     depth + 1,
                     scopes,
                 );
-            }
+                branch += 1;
+            });
         }
     }
     let module = Arc::new(recovery.module);

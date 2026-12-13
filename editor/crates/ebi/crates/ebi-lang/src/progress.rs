@@ -83,6 +83,15 @@ impl Reporter {
     pub fn enabled(&self) -> bool {
         self.observer.is_some()
     }
+    fn publish(&self, mut progress: Progress) {
+        let Some(observer) = &self.observer else {
+            return;
+        };
+        progress.elapsed_micros = crate::elapsed_micros(self.started);
+        // Release the borrow before invoking user code, including reentrant observers.
+        self.last.replace(progress.clone());
+        observer(progress);
+    }
     pub fn emit(
         &self,
         phase: Phase,
@@ -90,30 +99,22 @@ impl Reporter {
         total: Option<u64>,
         resource: Option<&str>,
     ) {
-        let Some(observer) = &self.observer else {
+        if self.observer.is_none() {
             return;
-        };
-        let progress = Progress {
+        }
+        self.publish(Progress {
             state: State::Running,
             phase,
             completed,
             total,
             resource: resource.map(str::to_owned),
-            elapsed_micros: self
-                .started
-                .elapsed()
-                .as_micros()
-                .try_into()
-                .unwrap_or(u64::MAX),
-        };
-        // Release the borrow before invoking user code, including reentrant observers.
-        self.last.replace(progress.clone());
-        observer(progress);
+            elapsed_micros: 0,
+        });
     }
     pub fn finish(&self, error: Option<&ebi_core::Diagnostic>) {
-        let Some(observer) = &self.observer else {
+        if self.observer.is_none() {
             return;
-        };
+        }
         let mut progress = self.last.borrow().clone();
         progress.state = if error.is_some() {
             State::Failed
@@ -125,14 +126,7 @@ impl Reporter {
         {
             progress.resource = Some(error.source.clone());
         }
-        progress.elapsed_micros = self
-            .started
-            .elapsed()
-            .as_micros()
-            .try_into()
-            .unwrap_or(u64::MAX);
-        self.last.replace(progress.clone());
-        observer(progress);
+        self.publish(progress);
     }
 }
 

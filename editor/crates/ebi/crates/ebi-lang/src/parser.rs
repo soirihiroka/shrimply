@@ -5,29 +5,40 @@ mod markup;
 
 macro_rules! keywords {
     ($($variant:ident => $text:literal),* $(,)?) => {
-        #[derive(Clone,Copy,Debug,PartialEq,Eq)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub(crate) enum Keyword { $($variant),* }
         impl Keyword {
-            pub fn text(self)->&'static str {match self {$(Self::$variant=>$text),*}}
-            pub fn from_name(name:&str)->Option<Self>{match name {$($text=>Some(Self::$variant)),*,_=>None}}
+            pub const ALL: &'static [Self] = &[$(Self::$variant),*];
+            pub fn text(self) -> &'static str { match self { $(Self::$variant => $text),* } }
+            pub fn from_name(name: &str) -> Option<Self> { match name { $($text => Some(Self::$variant)),*, _ => None } }
         }
     };
 }
 keywords! { Let=>"let",Mut=>"mut",Sig=>"sig",Reflect=>"reflect",Ref=>"ref",Fn=>"fn",Type=>"type",Enum=>"enum",Import=>"import",As=>"as",If=>"if",Else=>"else",For=>"for",In=>"in",Return=>"return",Match=>"match",Case=>"case",And=>"and",Or=>"or",Not=>"not",Repeat=>"repeat",True=>"true",False=>"false",None=>"None" }
 
-/// Parse source directly into the AST. No token list or intermediate syntax tree.
-pub fn parse(source: &str, text: &str, max_steps: usize) -> Result<Module, Diagnostic> {
+fn parse_module<'a>(
+    source: &'a str,
+    text: &'a str,
+    max_steps: usize,
+    formatting: Option<crate::formatter::Sink>,
+) -> Result<(Vec<Statement>, Parser<'a>), Diagnostic> {
     let mut parser = Parser::new(source, text, max_steps, false);
+    parser.formatting = formatting;
     parser.trivia();
     let statements = parser.statements(false)?;
-    if let Some(error) = parser.failure {
-        return Err(error);
-    }
+    parser.check_failure()?;
+    Ok((statements, parser))
+}
+
+/// Parse source directly into the AST. No token list or intermediate syntax tree.
+pub fn parse(source: &str, text: &str, max_steps: usize) -> Result<Module, Diagnostic> {
+    let (statements, parser) = parse_module(source, text, max_steps, None)?;
     Ok(Module {
         statements,
         comments: parser.meta.comments,
     })
 }
+
 /// The ordinary grammar emits layout directly only when source formatting is requested.
 pub(crate) fn format(
     source: &str,
@@ -35,13 +46,12 @@ pub(crate) fn format(
     options: crate::formatter::FormatOptions,
     max_steps: usize,
 ) -> Result<String, Diagnostic> {
-    let mut parser = Parser::new(source, text, max_steps, false);
-    parser.formatting = Some(crate::formatter::Sink::new(options));
-    parser.trivia();
-    parser.statements(false)?;
-    if let Some(error) = parser.failure {
-        return Err(error);
-    }
+    let (_, mut parser) = parse_module(
+        source,
+        text,
+        max_steps,
+        Some(crate::formatter::Sink::new(options)),
+    )?;
     parser
         .formatting
         .take()
@@ -368,19 +378,48 @@ impl Parser<'_> {
             column: self.column,
         }
     }
+    fn span_to(&self, span: Span, end: usize) -> Span {
+        Span { end, ..span }
+    }
+    fn span_now(&self, span: Span) -> Span {
+        Span {
+            end: self.offset,
+            ..span
+        }
+    }
     fn spanned_expr(&self, kind: ExprKind, span: Span) -> Expr {
-        Expr::new(
-            kind,
-            Span {
-                end: self.offset,
-                ..span
-            },
-        )
+        Expr::new(kind, self.span_now(span))
     }
     fn fmt(&mut self, f: impl FnOnce(&mut crate::formatter::Sink)) {
         if let Some(sink) = &mut self.formatting {
             f(sink);
         }
+    }
+    fn fmt_role(&mut self, role: crate::formatter::Role) {
+        self.fmt(|sink| sink.role(role));
+    }
+    fn check_failure(&self) -> Result<(), Diagnostic> {
+        if self.failure.is_some() {
+            return Err(self.error("parser work limit exceeded"));
+        }
+        Ok(())
+    }
+    fn consume_punct(&mut self, len: usize) {
+        self.highlight(self.offset, self.offset + len, "punctuation");
+        self.advance(len);
+    }
+    fn push_decl(&mut self, name: String, span: Span, scope: Span, kind: DeclarationKind) {
+        if let Some(declarations) = &mut self.meta.declarations {
+            declarations.push(Declaration {
+                name,
+                span,
+                scope,
+                kind,
+            });
+        }
+    }
+    fn eol_len(text: &str) -> usize {
+        if text.starts_with("\r\n") { 2 } else { 1 }
     }
     fn rest(&self) -> &str {
         &self.text[self.offset..]
@@ -497,17 +536,22 @@ impl Parser<'_> {
     }
     fn consume_line(&mut self) {
         self.fmt(crate::formatter::Sink::source_line);
-        self.advance(if self.rest().starts_with("\r\n") {
-            2
-        } else {
-            1
-        });
+        self.advance(Self::eol_len(self.rest()));
     }
     fn skip_lines(&mut self) {
         while self.line_break() {
             self.consume_line();
             self.trivia();
         }
+    }
+    fn is_kw(&self, kw: Keyword) -> bool {
+        self.is(kw.text())
+    }
+    fn eat_kw(&mut self, kw: Keyword) -> bool {
+        self.eat(kw.text())
+    }
+    fn expect_kw(&mut self, kw: Keyword) -> Result<(), Diagnostic> {
+        self.expect(kw.text())
     }
     fn is(&self, text: &str) -> bool {
         if !self.rest().starts_with(text) {
@@ -573,14 +617,10 @@ impl Parser<'_> {
         self.skip_lines();
         if text == ">" && self.rest().starts_with('>') {
             self.charge();
-            self.highlight(self.offset, self.offset + 1, "punctuation");
             self.fmt(|sink| sink.token(">"));
-            self.advance(1);
+            self.consume_punct(1);
             self.trivia();
-            if self.failure.is_some() {
-                return Err(self.error("parser work limit exceeded"));
-            }
-            return Ok(());
+            return self.check_failure();
         }
         if self.eat(text) {
             Ok(())
@@ -635,15 +675,42 @@ impl Parser<'_> {
         self.trivia();
         Ok(name)
     }
-    fn string(&mut self) -> Result<String, Diagnostic> {
-        let expression = self.string_expression()?;
-        if let ExprKind::String(value) = expression.kind {
-            Ok(value)
+    fn with_depth<T>(
+        &mut self,
+        limit: usize,
+        message: &str,
+        f: impl FnOnce(&mut Self) -> Result<T, Diagnostic>,
+    ) -> Result<T, Diagnostic> {
+        if self.depth >= limit {
+            return Err(self.error(message));
+        }
+        self.depth += 1;
+        let result = f(self);
+        self.depth -= 1;
+        result
+    }
+    fn digit_start(&self) -> bool {
+        self.rest()
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_digit)
+    }
+    fn eat_binding_kind(&mut self, allow_let: bool) -> Option<BindingKind> {
+        if allow_let && self.eat_kw(Keyword::Let) {
+            Some(BindingKind::Let)
+        } else if self.eat_kw(Keyword::Mut) {
+            Some(BindingKind::Mut)
+        } else if self.eat_kw(Keyword::Sig) {
+            Some(BindingKind::Sig)
         } else {
-            Err(self.error_at(
-                "an import path must be a literal string; interpolation is not allowed in module paths",
-                expression.span,
-            ))
+            None
+        }
+    }
+    fn literal_string(&mut self, message: &str) -> Result<String, Diagnostic> {
+        let expression = self.string_expression()?;
+        match expression.kind {
+            ExprKind::String(value) => Ok(value),
+            _ => Err(self.error_at(message, expression.span)),
         }
     }
     fn string_expression(&mut self) -> Result<Expr, Diagnostic> {
@@ -696,85 +763,74 @@ impl Parser<'_> {
         raw: bool,
         span: Span,
     ) -> Result<Expr, Diagnostic> {
-        self.depth += 1;
-        if self.depth > 96 {
-            return Err(self.error("string interpolation nesting limit exceeded"));
-        }
-        let mut value = String::new();
-        let mut parts = Vec::new();
-        let mut literal_span = self.span();
-        while !self.eof()
-            && !quote.map_or_else(
-                || self.rest().starts_with('}'),
-                |quote| self.rest().starts_with(quote),
-            )
-        {
-            self.charge();
-            if self.failure.is_some() {
-                return Err(self.error("parser work limit exceeded"));
-            }
-            if self.line_break() {
-                if quote.is_none_or(|quote| quote.len() == 1) {
-                    return Err(self.error_at(
-                        "newline in string literal; use triple quotes (\"\"\"…\"\"\") for multiline text or \\n for a line break",
-                        span,
-                    ));
-                }
-                let count = if self.rest().starts_with("\r\n") {
-                    2
-                } else {
-                    1
-                };
-                value.push_str(&self.rest()[..count]);
-                self.advance(count);
-                continue;
-            }
-            let character_span = self.span();
-            let ch = self.rest().chars().next().expect("nonempty source");
-            self.advance(ch.len_utf8());
-            if !raw && matches!(ch, '{' | '}') {
-                if self.rest().starts_with(ch) {
-                    self.advance(1);
-                    value.push(ch);
+        self.with_depth(96, "string interpolation nesting limit exceeded", |p| {
+            let mut value = String::new();
+            let mut parts = Vec::new();
+            let mut literal_span = p.span();
+            while !p.eof()
+                && !quote.map_or_else(
+                    || p.rest().starts_with('}'),
+                    |quote| p.rest().starts_with(quote),
+                )
+            {
+                p.charge();
+                p.check_failure()?;
+                if p.line_break() {
+                    if quote.is_none_or(|quote| quote.len() == 1) {
+                        return Err(p.error_at(
+                            "newline in string literal; use triple quotes (\"\"\"…\"\"\") for multiline text or \\n for a line break",
+                            span,
+                        ));
+                    }
+                    let count = Self::eol_len(p.rest());
+                    value.push_str(&p.rest()[..count]);
+                    p.advance(count);
                     continue;
                 }
-                if ch == '}' {
-                    return Err(self.error("unmatched '}' in formatted string; use '}}' for a literal brace, or prefix the string with r"));
+                let character_span = p.span();
+                let ch = p.rest().chars().next().expect("nonempty source");
+                p.advance(ch.len_utf8());
+                if !raw && matches!(ch, '{' | '}') {
+                    if p.rest().starts_with(ch) {
+                        p.advance(1);
+                        value.push(ch);
+                        continue;
+                    }
+                    if ch == '}' {
+                        return Err(p.error("unmatched '}' in formatted string; use '}}' for a literal brace, or prefix the string with r"));
+                    }
+                    if !value.is_empty() {
+                        parts.push(ebi_core::TemplatePart::Text(std::mem::take(&mut value).into()));
+                    }
+                    parts.push(p.string_interpolation(character_span)?);
+                    literal_span = p.span();
+                } else if ch == '\\' {
+                    let Some(escape) = p.rest().chars().next() else {
+                        return Err(p.error("unterminated string escape"));
+                    };
+                    p.advance(escape.len_utf8());
+                    value.push(match escape {
+                        'n' => '\n',
+                        'r' => '\r',
+                        't' => '\t',
+                        '\\' => '\\',
+                        '\'' => '\'',
+                        '"' => '"',
+                        _ => return Err(p.error("unsupported string escape")),
+                    });
+                } else {
+                    value.push(ch);
                 }
-                if !value.is_empty() {
-                    parts.push(ebi_core::TemplatePart::Text(
-                        std::mem::take(&mut value).into(),
-                    ));
-                }
-                parts.push(self.string_interpolation(character_span)?);
-                literal_span = self.span();
-            } else if ch == '\\' {
-                let Some(escape) = self.rest().chars().next() else {
-                    return Err(self.error("unterminated string escape"));
-                };
-                self.advance(escape.len_utf8());
-                value.push(match escape {
-                    'n' => '\n',
-                    'r' => '\r',
-                    't' => '\t',
-                    '\\' => '\\',
-                    '\'' => '\'',
-                    '"' => '"',
-                    _ => return Err(self.error("unsupported string escape")),
-                });
-            } else {
-                value.push(ch);
             }
-        }
-        self.depth -= 1;
-        literal_span.end = self.offset;
-        if parts.is_empty() {
-            return Ok(Expr::string(value, literal_span));
-        }
-        if !value.is_empty() {
-            parts.push(ebi_core::TemplatePart::Text(value.into()));
-        }
-        Ok(self.spanned_expr(ExprKind::Template(parts), span))
+            literal_span.end = p.offset;
+            if parts.is_empty() {
+                return Ok(Expr::string(value, literal_span));
+            }
+            if !value.is_empty() {
+                parts.push(ebi_core::TemplatePart::Text(value.into()));
+            }
+            Ok(p.spanned_expr(ExprKind::Template(parts), span))
+        })
     }
     fn string_interpolation(
         &mut self,
@@ -874,19 +930,7 @@ impl Parser<'_> {
     }
     fn block(&mut self) -> Result<Vec<Statement>, Diagnostic> {
         self.expect("{")?;
-        self.nested_block(|parser| parser.statements(true))
-    }
-    fn nested_block<T>(
-        &mut self,
-        parse: impl FnOnce(&mut Self) -> Result<T, Diagnostic>,
-    ) -> Result<T, Diagnostic> {
-        if self.depth >= 64 {
-            return Err(self.error("block nesting limit exceeded"));
-        }
-        self.depth += 1;
-        let result = parse(self);
-        self.depth -= 1;
-        result
+        self.with_depth(64, "block nesting limit exceeded", |p| p.statements(true))
     }
     fn delimited<T>(
         &mut self,
@@ -926,30 +970,17 @@ impl Parser<'_> {
     fn generics(&mut self, scope: Span) -> Result<Vec<GenericParameter<TypeExpr>>, Diagnostic> {
         let mut names = vec![];
         if self.eat("<") {
+            let full_scope = self.span_to(scope, self.text.len());
             loop {
-                let mut location = None;
-                let name = self.declared_name(&mut location)?;
-                if let Some(declarations) = &mut self.meta.declarations {
-                    declarations.push(Declaration {
-                        name: name.clone(),
-                        span: location.expect("parsed generic identifier"),
-                        scope: Span {
-                            end: self.text.len(),
-                            ..scope
-                        },
-                        kind: DeclarationKind::TypeParameter,
-                    });
-                }
-                let constraint = if self.eat(":") {
-                    Some(self.ty()?)
-                } else {
-                    None
-                };
-                let default = if self.eat("=") {
-                    Some(self.ty()?)
-                } else {
-                    None
-                };
+                let (name, location) = self.declared_name()?;
+                self.push_decl(
+                    name.clone(),
+                    location,
+                    full_scope,
+                    DeclarationKind::TypeParameter,
+                );
+                let constraint = self.eat(":").then(|| self.ty()).transpose()?;
+                let default = self.eat("=").then(|| self.ty()).transpose()?;
                 names.push(GenericParameter {
                     name,
                     constraint,
@@ -1045,52 +1076,6 @@ impl Parser<'_> {
             Ok(pair)
         })
     }
-    fn reflection_options(
-        &self,
-        args: Vec<(Option<String>, Expr)>,
-    ) -> Result<ebi_core::reflection::Options, Diagnostic> {
-        let mut options = ebi_core::reflection::Options::default();
-        for (name, value) in args {
-            let field = match name.as_deref() {
-                None => {
-                    return Err(self.error_at(
-                        "reflect takes one positional default value; metadata must use label=\"Display Color\" and key=\"palette.accent\"",
-                        value.span,
-                    ));
-                }
-                Some("key") => "key",
-                Some("label") => "label",
-                Some(other) => {
-                    return Err(self.error_at(
-                        format!(
-                            "unknown reflection option '{other}'; supported options are key and label"
-                        ),
-                        value.span,
-                    ));
-                }
-            };
-            let ExprKind::String(text) = value.kind else {
-                return Err(self.error_at(
-                    format!(
-                        "reflection {field} must be a string literal, for example reflect(Color(), label=\"Display Color\", key=\"palette.accent\")"
-                    ),
-                    value.span,
-                ));
-            };
-            let slot = if field == "key" {
-                &mut options.key
-            } else {
-                &mut options.label
-            };
-            if slot.replace(text).is_some() {
-                return Err(self.error_at(
-                    format!("reflection {field} was supplied more than once; provide it only once"),
-                    value.span,
-                ));
-            }
-        }
-        Ok(options)
-    }
     fn reflected_value(
         &self,
         args: Vec<(Option<String>, Expr)>,
@@ -1103,7 +1088,41 @@ impl Parser<'_> {
                 span,
             ));
         };
-        let options = self.reflection_options(args.collect())?;
+        let mut options = ebi_core::reflection::Options::default();
+        for (name, arg) in args {
+            let (field, slot) = match name.as_deref() {
+                None => {
+                    return Err(self.error_at(
+                        "reflect takes one positional default value; metadata must use label=\"Display Color\" and key=\"palette.accent\"",
+                        arg.span,
+                    ));
+                }
+                Some("key") => ("key", &mut options.key),
+                Some("label") => ("label", &mut options.label),
+                Some(other) => {
+                    return Err(self.error_at(
+                        format!(
+                            "unknown reflection option '{other}'; supported options are key and label"
+                        ),
+                        arg.span,
+                    ));
+                }
+            };
+            let ExprKind::String(text) = arg.kind else {
+                return Err(self.error_at(
+                    format!(
+                        "reflection {field} must be a string literal, for example reflect(Color(), label=\"Display Color\", key=\"palette.accent\")"
+                    ),
+                    arg.span,
+                ));
+            };
+            if slot.replace(text).is_some() {
+                return Err(self.error_at(
+                    format!("reflection {field} was supplied more than once; provide it only once"),
+                    arg.span,
+                ));
+            }
+        }
         Ok(Expr::new(
             ExprKind::Reflect {
                 value: Box::new(value),
@@ -1112,67 +1131,68 @@ impl Parser<'_> {
             span,
         ))
     }
-    fn declared_name(&mut self, location: &mut Option<Span>) -> Result<String, Diagnostic> {
+    fn declared_name(&mut self) -> Result<(String, Span), Diagnostic> {
         let start = self.span();
         let name = self.name()?;
-        *location = Some(Span {
-            end: start.start + name.len(),
-            ..start
-        });
-        Ok(name)
+        let span = self.span_to(start, start.start + name.len());
+        Ok((name, span))
+    }
+    fn dotted_name(&mut self, highlight: Option<&str>) -> Result<(String, Span), Diagnostic> {
+        let mut span = self.span();
+        let mut name = self.name()?;
+        span.end = span.start + name.len();
+        if let Some(kind) = highlight {
+            self.highlight(span.start, span.end, kind);
+        }
+        while self.eat(".") {
+            name.push('.');
+            let start = self.offset;
+            let part = self.name()?;
+            span.end = start + part.len();
+            if let Some(kind) = highlight {
+                self.highlight(start, span.end, kind);
+            }
+            name.push_str(&part);
+        }
+        Ok((name, span))
     }
     // Keep else-if chains out of the much larger general statement frame.
     // Each branch still consumes the same block nesting budget.
     fn conditional(&mut self) -> Result<Statement, Diagnostic> {
-        let mut span = self.span();
-        self.expect(Keyword::If.text())?;
+        let span = self.span();
+        self.expect_kw(Keyword::If)?;
         let condition = self.expr(0)?;
         let yes = self.block()?;
         self.skip_lines();
-        let no = if self.eat(Keyword::Else.text()) {
+        let no = if self.eat_kw(Keyword::Else) {
             self.skip_lines();
-            if self.is(Keyword::If.text()) {
-                vec![self.nested_block(Self::conditional)?]
+            if self.is_kw(Keyword::If) {
+                vec![self.with_depth(64, "block nesting limit exceeded", Self::conditional)?]
             } else {
                 self.block()?
             }
         } else {
             vec![]
         };
-        span.end = self.offset;
         Ok(Statement {
             kind: StatementKind::If { condition, yes, no },
-            span,
+            span: self.span_now(span),
             name_span: None,
         })
     }
     fn statement(&mut self) -> Result<Statement, Diagnostic> {
-        if self.failure.is_some() {
-            return Err(self.error("parser work limit exceeded"));
-        }
-        if self.is(Keyword::If.text()) {
+        self.check_failure()?;
+        if self.is_kw(Keyword::If) {
             return self.conditional();
         }
         let span = self.span();
         let declaration_start = self.meta.declarations.as_ref().map_or(0, Vec::len);
         let mut name_span = None;
-        let binding = if self.eat(Keyword::Let.text()) {
-            Some(BindingKind::Let)
-        } else if self.eat(Keyword::Mut.text()) {
-            Some(BindingKind::Mut)
-        } else if self.eat(Keyword::Sig.text()) {
-            Some(BindingKind::Sig)
-        } else {
-            None
-        };
-        let kind = if let Some(kind) = binding {
-            let name = self.declared_name(&mut name_span)?;
+        let kind = if let Some(kind) = self.eat_binding_kind(true) {
+            let (name, loc) = self.declared_name()?;
+            name_span = Some(loc);
             self.skip_lines();
-            let annotation = if self.eat(":") {
-                Some(self.ty()?)
-            } else {
-                None
-            };
+            let annotation = self.eat(":").then(|| self.ty()).transpose()?;
             self.expect("=")?;
             let value = self.expr(0)?;
             self.end_statement()?;
@@ -1182,15 +1202,17 @@ impl Parser<'_> {
                 annotation,
                 value,
             }
-        } else if self.eat(Keyword::Type.text()) {
-            let name = self.declared_name(&mut name_span)?;
+        } else if self.eat_kw(Keyword::Type) {
+            let (name, loc) = self.declared_name()?;
+            name_span = Some(loc);
             let generics = self.generics(span)?;
             self.expect("=")?;
             let ty = self.ty()?;
             self.end_statement()?;
             StatementKind::Alias { name, generics, ty }
-        } else if self.eat(Keyword::Enum.text()) {
-            let name = self.declared_name(&mut name_span)?;
+        } else if self.eat_kw(Keyword::Enum) {
+            let (name, loc) = self.declared_name()?;
+            name_span = Some(loc);
             let qualifier = self
                 .meta
                 .declarations
@@ -1198,20 +1220,15 @@ impl Parser<'_> {
                 .map(|_| std::sync::Arc::<str>::from(name.as_str()));
             self.expect("{")?;
             let variants = self.delimited("}", true, |p| {
-                let mut location = None;
-                let variant = p.declared_name(&mut location)?;
-                if let Some(declarations) = &mut p.meta.declarations {
-                    declarations.push(Declaration {
-                        name: variant.clone(),
-                        span: location.expect("parsed enum variant identifier"),
-                        scope: Span {
-                            end: p.text.len(),
-                            ..Default::default()
-                        },
-                        kind: DeclarationKind::EnumVariant(
-                            qualifier.as_ref().expect("enabled editor metadata").clone(),
-                        ),
-                    });
+                let (variant, location) = p.declared_name()?;
+                if let Some(qualifier) = &qualifier {
+                    let scope = p.span_to(Span::default(), p.text.len());
+                    p.push_decl(
+                        variant.clone(),
+                        location,
+                        scope,
+                        DeclarationKind::EnumVariant(qualifier.clone()),
+                    );
                 }
                 let fields = if p.eat("(") {
                     p.delimited(")", false, Self::ty)?
@@ -1222,25 +1239,29 @@ impl Parser<'_> {
             })?;
             self.end_statement()?;
             StatementKind::Enum { name, variants }
-        } else if self.is(Keyword::Fn.text()) && {
+        } else if self.is_kw(Keyword::Fn) && {
             let mark = self.mark();
-            self.eat(Keyword::Fn.text());
+            self.eat_kw(Keyword::Fn);
             self.function_capabilities()?;
             let named = self.name_start();
             self.restore(mark);
             named
         } {
-            self.expect(Keyword::Fn.text())?;
+            self.expect_kw(Keyword::Fn)?;
             let capabilities = self.function_capabilities()?;
-            let name = self.declared_name(&mut name_span)?;
+            let (name, loc) = self.declared_name()?;
+            name_span = Some(loc);
             self.function_kind(name, capabilities, span)?
-        } else if self.eat(Keyword::Import.text()) {
-            let path = self.string()?;
-            self.expect(Keyword::As.text())?;
-            let alias = self.declared_name(&mut name_span)?;
+        } else if self.eat_kw(Keyword::Import) {
+            let path = self.literal_string(
+                "an import path must be a literal string; interpolation is not allowed in module paths",
+            )?;
+            self.expect_kw(Keyword::As)?;
+            let (alias, loc) = self.declared_name()?;
+            name_span = Some(loc);
             self.end_statement()?;
             StatementKind::Import { path, alias }
-        } else if self.eat(Keyword::Return.text()) {
+        } else if self.eat_kw(Keyword::Return) {
             let value = if self.line_break() || self.eof() || self.is(";") || self.is("}") {
                 None
             } else {
@@ -1248,9 +1269,10 @@ impl Parser<'_> {
             };
             self.end_statement()?;
             StatementKind::Return(value)
-        } else if self.eat(Keyword::For.text()) {
-            let name = self.declared_name(&mut name_span)?;
-            self.expect(Keyword::In.text())?;
+        } else if self.eat_kw(Keyword::For) {
+            let (name, loc) = self.declared_name()?;
+            name_span = Some(loc);
+            self.expect_kw(Keyword::In)?;
             let iterable = self.expr(0)?;
             let body = self.block()?;
             StatementKind::For {
@@ -1258,45 +1280,31 @@ impl Parser<'_> {
                 iterable,
                 body,
             }
-        } else if self.eat(Keyword::Repeat.text()) {
+        } else if self.eat_kw(Keyword::Repeat) {
             let count = self.expr(0)?;
             let body = self.block()?;
             StatementKind::Repeat { count, body }
-        } else if self.eat(Keyword::Match.text()) {
+        } else if self.eat_kw(Keyword::Match) {
             let value = self.expr(0)?;
             self.expect("{")?;
             let mut cases = vec![];
             loop {
-                while self.line_break() {
-                    self.consume_line();
-                    self.trivia();
-                }
+                self.skip_lines();
                 if self.eat("}") {
                     break;
                 }
                 let case_span = self.span();
-                self.expect(Keyword::Case.text())?;
+                self.expect_kw(Keyword::Case)?;
                 let mut bindings = vec![];
                 let pattern = if self.eat("_") {
                     Pattern::Wildcard
                 } else if self.quoted() {
-                    let literal = self.string_expression()?;
-                    let ExprKind::String(value) = literal.kind else {
-                        return Err(
-                            self.error_at("a case pattern must be a literal string", literal.span)
-                        );
-                    };
-                    Pattern::String(value)
+                    Pattern::String(self.literal_string("a case pattern must be a literal string")?)
                 } else {
-                    let mut path = self.name()?;
-                    while self.eat(".") {
-                        path.push('.');
-                        path.push_str(&self.name()?);
-                    }
-                    let (qualifier, tag) = if let Some((prefix, tag)) = path.rsplit_once('.') {
-                        (Some(prefix.to_string()), tag.to_string())
-                    } else {
-                        (None, path)
+                    let (path, _) = self.dotted_name(None)?;
+                    let (qualifier, tag) = match path.rsplit_once('.') {
+                        Some((prefix, tag)) => (Some(prefix.to_owned()), tag.to_owned()),
+                        None => (None, path),
                     };
                     if self.eat("(") {
                         bindings = self.delimited(")", false, Self::name)?;
@@ -1334,10 +1342,7 @@ impl Parser<'_> {
                         value.span,
                     ));
                 };
-                name_span = Some(Span {
-                    end: value.span.start + name.len(),
-                    ..value.span
-                });
+                name_span = Some(self.span_to(value.span, value.span.start + name.len()));
                 StatementKind::Assign {
                     name,
                     value: self.expr(0)?,
@@ -1348,8 +1353,7 @@ impl Parser<'_> {
             self.end_statement()?;
             kind
         };
-        let mut span = span;
-        span.end = self.offset;
+        let span = self.span_now(span);
         if let Some(declarations) = &mut self.meta.declarations {
             for declaration in &mut declarations[declaration_start..] {
                 if declaration.kind == DeclarationKind::TypeParameter
@@ -1370,142 +1374,102 @@ impl Parser<'_> {
         self.type_expression(0)
     }
     fn type_expression(&mut self, minimum: u8) -> Result<TypeExpr, Diagnostic> {
-        self.depth += 1;
-        if self.depth > 64 {
-            return Err(self.error("type nesting limit exceeded"));
-        }
-        let mut out = if self.eat(Keyword::Fn.text()) {
-            let capabilities = self.function_capabilities()?;
-            let (parameters, result) = self.function_signature()?;
-            if parameters
-                .iter()
-                .any(|parameter| parameter.default.is_some())
-            {
-                return Err(self.error("function type parameters do not define default values; put defaults on the function value"));
-            }
-            TypeExpr::Function(
-                capabilities,
-                parameters
-                    .into_iter()
-                    .map(|parameter| (parameter.kind, parameter.name, parameter.ty))
-                    .collect(),
-                Box::new(result),
-            )
-        } else if self.eat(Keyword::Sig.text()) {
-            TypeExpr::Signal(Box::new(self.type_expression(3)?))
-        } else if Self::after_numeric_literal(self.rest()).is_some() {
-            TypeExpr::NumericArgument(self.numeric_type_literal()?)
-        } else if self.quoted() {
-            let expression = self.string_expression()?;
-            match expression.kind {
-                ExprKind::String(value) => TypeExpr::StringLiteral(value),
-                _ => {
-                    return Err(self.error_at(
-                        "a string literal type must contain a fixed string; interpolation is not allowed in types",
-                        expression.span,
-                    ));
+        self.with_depth(64, "type nesting limit exceeded", |p| {
+            let mut out = if p.eat_kw(Keyword::Fn) {
+                let capabilities = p.function_capabilities()?;
+                let (parameters, result) = p.function_signature()?;
+                if parameters.iter().any(|parameter| parameter.default.is_some()) {
+                    return Err(p.error("function type parameters do not define default values; put defaults on the function value"));
                 }
-            }
-        } else if self.eat("(") {
-            let value = self.ty()?;
-            self.expect(")")?;
-            value
-        } else if self.eat_collection() {
-            TypeExpr::Record(self.delimited("}", true, |p| {
-                let name = p.name()?;
-                p.expect(":")?;
-                Ok((name, p.ty()?))
-            })?)
-        } else {
-            let type_start = self.offset;
-            let mut type_span = self.span();
-            let mut name = self.name()?;
-            type_span.end = type_start + name.len();
-            self.highlight(type_start, type_start + name.len(), "type");
-            while self.eat(".") {
-                name.push('.');
-                let start = self.offset;
-                let part = self.name()?;
-                type_span.end = start + part.len();
-                self.highlight(start, type_span.end, "type");
-                name.push_str(&part);
-            }
-            if let Some(references) = &mut self.meta.type_references {
-                references.push(TypeReference {
-                    name: name.clone(),
-                    span: type_span,
-                });
-            }
-            let args = if self.is("<")
-                && (self.numeric_range_ahead() || !self.numeric_refinement_ahead())
-            {
-                self.call_type_arguments()?.0
+                TypeExpr::Function(
+                    capabilities,
+                    parameters
+                        .into_iter()
+                        .map(|parameter| (parameter.kind, parameter.name, parameter.ty))
+                        .collect(),
+                    Box::new(result),
+                )
+            } else if p.eat_kw(Keyword::Sig) {
+                TypeExpr::Signal(Box::new(p.type_expression(3)?))
+            } else if Self::after_numeric_literal(p.rest()).is_some() {
+                TypeExpr::NumericArgument(p.numeric_type_literal()?)
+            } else if p.quoted() {
+                TypeExpr::StringLiteral(p.literal_string(
+                    "a string literal type must contain a fixed string; interpolation is not allowed in types",
+                )?)
+            } else if p.eat("(") {
+                let value = p.ty()?;
+                p.expect(")")?;
+                value
+            } else if p.eat_collection() {
+                TypeExpr::Record(p.delimited("}", true, |p| {
+                    let name = p.name()?;
+                    p.expect(":")?;
+                    Ok((name, p.ty()?))
+                })?)
             } else {
-                vec![]
+                let (name, type_span) = p.dotted_name(Some("type"))?;
+                if let Some(references) = &mut p.meta.type_references {
+                    references.push(TypeReference {
+                        name: name.clone(),
+                        span: type_span,
+                    });
+                }
+                let args = if p.is("<")
+                    && (p.numeric_range_ahead() || !p.numeric_refinement_ahead())
+                {
+                    p.call_type_arguments()?.0
+                } else {
+                    vec![]
+                };
+                TypeExpr::Named(name, args)
             };
-            TypeExpr::Named(name, args)
-        };
-        while self.numeric_refinement_ahead() {
-            let operator = ["<=", ">=", "==", "<", ">"]
+            while p.numeric_refinement_ahead() {
+                let operator = ["<=", ">=", "==", "<", ">"]
+                    .into_iter()
+                    .find(|operator| p.is(operator))
+                    .expect("numeric comparison");
+                p.fmt_role(crate::formatter::Role::Binary);
+                p.expect(operator)?;
+                out = TypeExpr::Refined(Box::new(out), operator.into(), p.numeric_type_literal()?);
+            }
+            while let Some((operator, precedence)) = [("|", 1), ("&", 2), ("-", 2)]
                 .into_iter()
-                .find(|operator| self.is(operator))
-                .expect("numeric comparison");
-            self.fmt(|sink| sink.role(crate::formatter::Role::Binary));
-            self.expect(operator)?;
-            out = TypeExpr::Refined(Box::new(out), operator.into(), self.numeric_type_literal()?);
-        }
-        loop {
-            let operator = if self.is("|") {
-                "|"
-            } else if self.is("&") {
-                "&"
-            } else if self.is("-") {
-                "-"
-            } else {
-                break;
-            };
-            let precedence = if operator == "|" { 1 } else { 2 };
-            if precedence < minimum {
-                break;
+                .find(|(op, prec)| *prec >= minimum && p.is(op))
+            {
+                p.expect(operator)?;
+                let right = p.type_expression(precedence + 1)?;
+                out = match operator {
+                    "|" => match out {
+                        TypeExpr::Union(mut values) => {
+                            values.push(right);
+                            TypeExpr::Union(values)
+                        }
+                        left => TypeExpr::Union(vec![left, right]),
+                    },
+                    "&" => match out {
+                        TypeExpr::Intersection(mut values) => {
+                            values.push(right);
+                            TypeExpr::Intersection(values)
+                        }
+                        left => TypeExpr::Intersection(vec![left, right]),
+                    },
+                    _ => TypeExpr::Difference(Box::new(out), Box::new(right)),
+                };
             }
-            self.expect(operator)?;
-            let right = self.type_expression(precedence + 1)?;
-            out = match operator {
-                "|" => match out {
-                    TypeExpr::Union(mut values) => {
-                        values.push(right);
-                        TypeExpr::Union(values)
-                    }
-                    left => TypeExpr::Union(vec![left, right]),
-                },
-                "&" => match out {
-                    TypeExpr::Intersection(mut values) => {
-                        values.push(right);
-                        TypeExpr::Intersection(values)
-                    }
-                    left => TypeExpr::Intersection(vec![left, right]),
-                },
-                _ => TypeExpr::Difference(Box::new(out), Box::new(right)),
-            };
-        }
-        self.depth -= 1;
-        Ok(out)
+            Ok(out)
+        })
     }
     fn numeric_type_literal(&mut self) -> Result<ebi_core::Number, Diagnostic> {
         self.skip_lines();
         if self.is("-") || self.is("+") {
-            self.fmt(|sink| sink.role(crate::formatter::Role::Unary));
+            self.fmt_role(crate::formatter::Role::Unary);
         }
         let negative = self.eat("-");
         if !negative {
             self.eat("+");
         }
-        if !self
-            .rest()
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_digit)
-        {
+        if !self.digit_start() {
             return Err(self.error("numeric types require a fixed numeric literal"));
         }
         let ExprKind::Number(text) = self.atom()?.kind else {
@@ -1561,68 +1525,51 @@ impl Parser<'_> {
         }
     }
     fn expr(&mut self, min: u8) -> Result<Expr, Diagnostic> {
-        if self.failure.is_some() {
-            return Err(self.error("parser work limit exceeded"));
-        }
-        self.depth += 1;
-        if self.depth > 96 {
-            return Err(self.error("expression nesting limit exceeded"));
-        }
-        self.skip_lines();
-        let start = self
-            .formatting
-            .as_ref()
-            .and_then(crate::formatter::Sink::start_expression);
-        let span = self.span();
-        let left = if self.is("-") || self.is("+") || self.is(Keyword::Not.text()) || self.is("!") {
-            let op = ["-", "+", Keyword::Not.text(), "!"]
+        self.check_failure()?;
+        self.with_depth(96, "expression nesting limit exceeded", |p| {
+            p.skip_lines();
+            let start = p
+                .formatting
+                .as_ref()
+                .and_then(crate::formatter::Sink::start_expression);
+            let span = p.span();
+            let left = if let Some(op) = ["-", "+", Keyword::Not.text(), "!"]
                 .into_iter()
-                .find(|op| self.is(op))
-                .expect("unary operator")
-                .to_owned();
-            self.fmt(|sink| sink.role(crate::formatter::Role::Unary));
-            self.expect(&op)?;
-            let operand = self.expr(7)?;
-            self.spanned_expr(ExprKind::Unary(op, Box::new(operand)), span)
-        } else {
-            self.atom()?
-        };
-        let result = self.expr_tail(left, min, span);
-        self.fmt(|sink| sink.end_expression(start));
-        self.depth -= 1;
-        result
+                .find(|op| p.is(op))
+            {
+                p.fmt_role(crate::formatter::Role::Unary);
+                p.expect(op)?;
+                let operand = p.expr(7)?;
+                p.spanned_expr(ExprKind::Unary(op.into(), Box::new(operand)), span)
+            } else {
+                p.atom()?
+            };
+            let result = p.expr_tail(left, min, span);
+            p.fmt(|sink| sink.end_expression(start));
+            result
+        })
     }
     fn binary_operator(&self) -> (&'static str, u8) {
-        let op = [
-            Keyword::Or.text(),
-            Keyword::And.text(),
-            "==",
-            "!=",
-            "<=",
-            ">=",
-            "<",
-            ">",
-            "+",
-            "-",
-            "**",
-            "*",
-            "/",
-            "%",
-        ]
-        .into_iter()
-        .find(|op| self.is(op))
-        .unwrap_or("");
-        let precedence = match op {
-            "or" => 1,
-            "and" => 2,
-            "==" | "!=" => 3,
-            "<" | ">" | "<=" | ">=" => 4,
-            "+" | "-" => 5,
-            "*" | "/" | "%" => 6,
-            "**" => 7,
-            _ => 0,
-        };
-        (op, precedence)
+        const OPS: &[(&str, u8)] = &[
+            ("or", 1),
+            ("and", 2),
+            ("==", 3),
+            ("!=", 3),
+            ("<=", 4),
+            (">=", 4),
+            ("<", 4),
+            (">", 4),
+            ("+", 5),
+            ("-", 5),
+            ("**", 7),
+            ("*", 6),
+            ("/", 6),
+            ("%", 6),
+        ];
+        OPS.iter()
+            .copied()
+            .find(|(op, _)| self.is(op))
+            .unwrap_or(("", 0))
     }
     fn starts_markup(&self) -> bool {
         let Some(after_open) = self.rest().strip_prefix('<') else {
@@ -1719,7 +1666,7 @@ impl Parser<'_> {
                 if !self.is(":") {
                     break;
                 }
-                self.fmt(|sink| sink.role(crate::formatter::Role::SliceColon));
+                self.fmt_role(crate::formatter::Role::SliceColon);
                 self.expect(":")?;
                 if !self.is(":") && !self.is("]") {
                     args.push((Some(name.into()), self.expr(0)?));
@@ -1810,22 +1757,15 @@ impl Parser<'_> {
             let types =
                 if self.is("<") && matches!(left.kind, ExprKind::Name(_) | ExprKind::Member(..)) {
                     let saved = self.mark();
-                    let saved_depth = self.depth;
-                    let attempt = (|| {
-                        let (out, _) = self.call_type_arguments()?;
-                        if !self.is("(") {
-                            return Err(self.error("expected call after type arguments"));
-                        }
-                        Ok(out)
-                    })();
-                    match attempt {
-                        Ok(v) => v,
-                        Err(_) => {
-                            self.restore(saved);
-                            self.depth = saved_depth;
-                            vec![]
-                        }
-                    }
+                    let attempt = self.call_type_arguments().and_then(|(out, _)| {
+                        self.is("(")
+                            .then_some(out)
+                            .ok_or_else(|| self.error("expected call after type arguments"))
+                    });
+                    attempt.unwrap_or_else(|_| {
+                        self.restore(saved);
+                        vec![]
+                    })
                 } else {
                     vec![]
                 };
@@ -1846,10 +1786,10 @@ impl Parser<'_> {
             self.fmt(|sink| sink.end_chain(&mut links));
             continue_lookup = false;
             if min == 0 && self.is("?") {
-                self.fmt(|sink| sink.role(crate::formatter::Role::Continuation));
+                self.fmt_role(crate::formatter::Role::Continuation);
                 self.expect("?")?;
                 let yes = self.expr(0)?;
-                self.fmt(|sink| sink.role(crate::formatter::Role::Continuation));
+                self.fmt_role(crate::formatter::Role::Continuation);
                 self.expect(":")?;
                 let no = self.expr(0)?;
                 left = Expr::new(
@@ -1867,7 +1807,7 @@ impl Parser<'_> {
                 break;
             }
             let op = op.to_string();
-            self.fmt(|sink| sink.role(crate::formatter::Role::Continuation));
+            self.fmt_role(crate::formatter::Role::Continuation);
             self.expect(&op)?;
             let right = self.expr(if op == "**" {
                 precedence
@@ -1887,15 +1827,8 @@ impl Parser<'_> {
     fn function_signature(&mut self) -> Result<(Vec<Parameter>, TypeExpr), Diagnostic> {
         self.expect("(")?;
         let parameters = self.delimited(")", false, |p| {
-            let kind = if p.eat(Keyword::Sig.text()) {
-                BindingKind::Sig
-            } else if p.eat(Keyword::Mut.text()) {
-                BindingKind::Mut
-            } else {
-                BindingKind::Let
-            };
-            let mut location = None;
-            let name = p.declared_name(&mut location)?;
+            let kind = p.eat_binding_kind(false).unwrap_or(BindingKind::Let);
+            let (name, name_span) = p.declared_name()?;
             p.expect(":")?;
             let type_span = p.span();
             let ty = p.ty()?;
@@ -1903,11 +1836,11 @@ impl Parser<'_> {
                 end: p.offset,
                 ..type_span
             };
-            let default = if p.eat("=") { Some(p.expr(0)?) } else { None };
+            let default = p.eat("=").then(|| p.expr(0)).transpose()?;
             Ok(Parameter {
                 kind,
                 name,
-                name_span: location.expect("parsed parameter identifier"),
+                name_span,
                 ty,
                 type_span,
                 default,
@@ -1963,12 +1896,7 @@ impl Parser<'_> {
     }
     fn atom(&mut self) -> Result<Expr, Diagnostic> {
         let span = self.span();
-        let kind = if self
-            .rest()
-            .as_bytes()
-            .first()
-            .is_some_and(u8::is_ascii_digit)
-        {
+        let kind = if self.digit_start() {
             let count = ebi_core::math::number_literal_len(self.rest());
             let value = self.rest()[..count].to_owned();
             self.highlight(self.offset, self.offset + count, "number");
@@ -1983,18 +1911,15 @@ impl Parser<'_> {
             return Ok(expression);
         } else if self.quoted() {
             return self.string_expression();
-        } else if self.eat(Keyword::Fn.text()) {
+        } else if self.eat_kw(Keyword::Fn) {
             let capabilities = self.function_capabilities()?;
             let kind = self.function_kind(format!("$fn{}", span.start), capabilities, span)?;
             ExprKind::Function(Box::new(Statement {
                 kind,
-                span: Span {
-                    end: self.offset,
-                    ..span
-                },
+                span: self.span_now(span),
                 name_span: None,
             }))
-        } else if self.eat(Keyword::Reflect.text()) {
+        } else if self.eat_kw(Keyword::Reflect) {
             if !self.eat("(") {
                 return Err(self.error_at(
                     "reflection declarations have been removed; write let name = reflect(default_value, label=\"Display Name\") instead",
@@ -2002,13 +1927,8 @@ impl Parser<'_> {
                 ));
             }
             let args = self.arguments(None)?;
-            return self.reflected_value(
-                args,
-                Span {
-                    end: self.offset,
-                    ..span
-                },
-            );
+            let full_span = self.span_now(span);
+            return self.reflected_value(args, full_span);
         } else if self.name_start() {
             let name = self.name()?;
             match Keyword::from_name(&name) {

@@ -41,9 +41,7 @@ impl Runtime<'_, '_> {
         }
         let fingerprint = if cacheable(expr) {
             let contexts = self
-                .loaded
-                .iter()
-                .find(|module| module.id == self.module)
+                .current_module()
                 .into_iter()
                 .flat_map(|module| {
                     module
@@ -54,10 +52,10 @@ impl Runtime<'_, '_> {
                 .filter(|((_, end), _)| *end <= expr.span.end)
                 .map(|(&(start, end), ty)| ((start - expr.span.start, end - expr.span.start), ty))
                 .collect::<Vec<_>>();
-            Some(digest(
-                &serde_json::to_vec(&(&expr.kind, contexts))
-                    .map_err(|error| self.error("S301", error.to_string(), expr.span))?,
-            ))
+            Some(
+                digest_json(&(&expr.kind, contexts))
+                    .map_err(|error| self.error("S301", error, expr.span))?,
+            )
         } else {
             None
         };

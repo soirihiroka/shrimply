@@ -289,11 +289,3 @@ pub(crate) fn methods() -> &'static [Builtin] {
             .collect()
     })
 }
-pub(crate) fn methods_for(receiver: &Type) -> impl Iterator<Item = &'static Builtin> {
-    methods().iter().filter(move |method| {
-        method
-            .parameters
-            .first()
-            .is_some_and(|parameter| parameter.ty.accepts(receiver))
-    })
-}

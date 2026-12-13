@@ -1,8 +1,5 @@
 //! Present browser editor primitives and cached browser glyphs through Ika.
-use crate::{
-    Graphics, acquire_frame, browser_instance, browser_surface, request_adapter, request_device,
-    validate_surface_size,
-};
+use crate::{Graphics, WebGpuSurface, js_err, request_adapter, request_device};
 use ebi_core::cache::Cache;
 use ebi_render::wgpu;
 use ika::{
@@ -26,11 +23,11 @@ pub struct EditorGpu {
 #[wasm_bindgen]
 impl EditorGpu {
     pub async fn create(probe: web_sys::HtmlCanvasElement) -> Result<EditorGpu, JsError> {
-        let instance = browser_instance();
-        let adapter = request_adapter(&instance).await?;
-        let (_, configuration) = browser_surface(&instance, &adapter, probe)?;
+        let (instance, adapter) = request_adapter().await?;
+        let format = WebGpuSurface::create(&instance, &adapter, probe)?
+            .config
+            .format;
         let (device, queue) = request_device(&adapter).await?;
-        let format = configuration.format;
         Ok(Self {
             adapter,
             format,
@@ -42,18 +39,15 @@ impl EditorGpu {
     pub fn attach(&self, element: web_sys::HtmlCanvasElement) -> Result<EditorCanvas, JsError> {
         let graphics = self.graphics.borrow();
         graphics.playback.ready()?;
-        let (surface, configuration) =
-            browser_surface(&graphics._instance, &self.adapter, element)?;
-        if configuration.format != self.format {
+        let surface = WebGpuSurface::create(&graphics.instance, &self.adapter, element)?;
+        if surface.config.format != self.format {
             return Err(JsError::new(
                 "The WebGPU editor canvas uses a different surface format",
             ));
         }
-        validate_surface_size(&graphics.device, configuration.width, configuration.height)?;
-        surface.configure(&graphics.device, &configuration);
+        surface.configure(&graphics.device)?;
         Ok(EditorCanvas {
             surface,
-            configuration,
             graphics: self.graphics.clone(),
             glyphs: self.glyphs.clone(),
             canvas: None,
@@ -63,8 +57,7 @@ impl EditorGpu {
 
 #[wasm_bindgen]
 pub struct EditorCanvas {
-    surface: wgpu::Surface<'static>,
-    configuration: wgpu::SurfaceConfiguration,
+    surface: WebGpuSurface,
     graphics: Rc<RefCell<Graphics>>,
     glyphs: Rc<RefCell<Glyphs>>,
     canvas: Option<Canvas>,
@@ -73,15 +66,8 @@ pub struct EditorCanvas {
 #[wasm_bindgen]
 impl EditorCanvas {
     pub fn begin(&mut self, width: u32, height: u32, scale: f32) -> Result<(), JsError> {
-        let graphics = self.graphics.borrow();
-        graphics.playback.ready()?;
-        if (width, height) != (self.configuration.width, self.configuration.height) {
-            validate_surface_size(&graphics.device, width, height)?;
-            self.configuration.width = width;
-            self.configuration.height = height;
-            self.surface
-                .configure(&graphics.device, &self.configuration);
-        }
+        self.surface
+            .resize(&self.graphics.borrow(), width, height)?;
         let canvas = Canvas::new([width, height]);
         canvas.transform(Affine2::from_scale(Vec2::splat(scale)));
         self.canvas = Some(canvas);
@@ -147,7 +133,7 @@ impl EditorCanvas {
         pixels: Vec<u8>,
     ) -> Result<(), JsError> {
         let bytes = pixels.len();
-        let bitmap = Bitmap::new([width, height], pixels).map_err(|error| JsError::new(&error))?;
+        let bitmap = Bitmap::new([width, height], pixels).map_err(js_err)?;
         self.canvas().image(rectangle(bounds), &bitmap, 1.);
         self.glyphs
             .borrow_mut()
@@ -157,17 +143,14 @@ impl EditorCanvas {
 
     pub fn present(&mut self) -> Result<bool, JsError> {
         let mut graphics = self.graphics.borrow_mut();
-        let Some(texture) = acquire_frame(&self.surface, &graphics, &self.configuration)? else {
-            return Ok(false);
-        };
-        let canvas = self.canvas.take().expect("begun WebGPU editor frame");
-        let view = texture.texture.create_view(&Default::default());
-        graphics
-            .gpu
-            .render_canvas(&canvas, &view)
-            .map_err(|error| JsError::new(&error))?;
-        graphics.queue.present(texture);
-        Ok(true)
+        let canvas = &mut self.canvas;
+        Ok(self
+            .surface
+            .present(&mut graphics, |gpu, view| {
+                let canvas = canvas.take().expect("begun WebGPU editor frame");
+                gpu.render_canvas(&canvas, view)
+            })?
+            .is_some())
     }
 }
 

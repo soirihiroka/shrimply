@@ -65,10 +65,9 @@ fn reply(id: Value, err_code: i32, result: Result<Value, String>) -> Vec<Value> 
     }]
 }
 fn check_source_len(text: &str) -> Result<(), String> {
-    if text.len() > ebi_lang::Limits::default().max_source_bytes {
-        return Err("document exceeds Ebi's source-byte limit".into());
-    }
-    Ok(())
+    (text.len() <= ebi_lang::Limits::default().max_source_bytes)
+        .then_some(())
+        .ok_or_else(|| "document exceeds Ebi's source-byte limit".into())
 }
 
 impl Server<'_> {
@@ -84,50 +83,9 @@ impl Server<'_> {
                 vec![error(req_id(), -32600, "request requires method")]
             };
         };
-        let id = message.get("id").cloned();
-        let params = &message["params"];
+        let (id, params) = (message.get("id").cloned(), &message["params"]);
         if method == "initialize" {
-            let Some(id) = id else {
-                return vec![log("initialize requires a request ID")];
-            };
-            if self.initialized {
-                return vec![error(id, -32600, "server was already initialized")];
-            }
-            let roots = params["workspaceFolders"]
-                .as_array()
-                .map(|folders| {
-                    folders
-                        .iter()
-                        .filter_map(|f| f["uri"].as_str())
-                        .collect::<Vec<_>>()
-                })
-                .unwrap_or_else(|| params["rootUri"].as_str().into_iter().collect());
-            for uri in roots {
-                match text::path(uri).and_then(|p| p.canonicalize().map_err(|e| e.to_string())) {
-                    Ok(root) => self.workspace.roots.push(root),
-                    Err(msg) => return vec![error(id, -32602, format!("workspace root: {msg}"))],
-                }
-            }
-            self.workspace.snippet_support = params["capabilities"]["textDocument"]["completion"]["completionItem"]["snippetSupport"]
-                .as_bool()
-                .unwrap_or(false);
-            self.initialized = true;
-            return vec![response(
-                id,
-                json!({
-                    "serverInfo":{"name":"ebi-lsp","version":env!("CARGO_PKG_VERSION")},
-                    "capabilities":{
-                        "positionEncoding":"utf-16",
-                        "textDocumentSync":{"openClose":true,"change":2,"save":{"includeText":true}},
-                        "experimental":{"ebiRuntime":self.runtime.is_some()},
-                        "completionProvider":{"triggerCharacters":[".","-","<","/"," ","=","\""]},
-                        "hoverProvider":true,"definitionProvider":true,
-                        "signatureHelpProvider":{"triggerCharacters":["(",","]},
-                        "documentSymbolProvider":true,"inlayHintProvider":true,"documentFormattingProvider":true,
-                        "semanticTokensProvider":{"legend":{"tokenTypes":features::TOKEN_TYPES,"tokenModifiers":["declaration"]},"full":true}
-                    }
-                }),
-            )];
+            return self.handle_initialize(id, params);
         }
         if !self.initialized {
             return id.map_or_else(Vec::new, |id| {
@@ -139,45 +97,86 @@ impl Server<'_> {
                 vec![error(id, -32600, "server has shut down; send exit")]
             });
         }
-        let doc = &params["textDocument"];
         match method {
-            "ebi/stdlib" => {
-                id.map_or_else(Vec::new, |id| vec![response(id, json!(stdlib::content()))])
-            }
-            "ebi/runtime" => {
-                let Some(id) = id else { return Vec::new() };
-                let Some(query) = self.runtime.as_mut() else {
-                    return vec![error(
-                        id,
-                        -32601,
-                        "Runtime queries require shrimply ebi lsp",
-                    )];
-                };
-                let result = doc["uri"]
-                    .as_str()
-                    .ok_or_else(|| "request requires textDocument.uri".to_owned())
-                    .and_then(|uri| self.workspace.open_doc(uri))
-                    .and_then(|opened| query(&opened.path));
-                reply(id, -32603, result)
-            }
             "initialized" | "$/cancelRequest" | "$/setTrace" => Vec::new(),
-            "shutdown" => {
-                self.shutdown = true;
-                id.map_or_else(Vec::new, |id| vec![response(id, Value::Null)])
+            "textDocument/didOpen"
+            | "textDocument/didChange"
+            | "textDocument/didSave"
+            | "textDocument/didClose" => self
+                .handle_doc_notification(method, params)
+                .unwrap_or_else(|msg| vec![log(msg)]),
+            "workspace/didChangeWatchedFiles" => params["changes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|c| c["uri"].as_str().map(str::to_owned))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .flat_map(|uri| self.workspace.refresh(Some(&uri)))
+                .collect(),
+            _ => id.map_or_else(Vec::new, |id| self.handle_request(id, method, params)),
+        }
+    }
+
+    fn handle_initialize(&mut self, id: Option<Value>, params: &Value) -> Vec<Value> {
+        let Some(id) = id else {
+            return vec![log("initialize requires a request ID")];
+        };
+        if self.initialized {
+            return vec![error(id, -32600, "server was already initialized")];
+        }
+        let roots: Vec<_> = params["workspaceFolders"]
+            .as_array()
+            .map(|f| f.iter().filter_map(|v| v["uri"].as_str()).collect())
+            .unwrap_or_else(|| params["rootUri"].as_str().into_iter().collect());
+        for uri in roots {
+            match text::path(uri).and_then(|p| p.canonicalize().map_err(|e| e.to_string())) {
+                Ok(root) => self.workspace.roots.push(root),
+                Err(msg) => return vec![error(id, -32602, format!("workspace root: {msg}"))],
             }
-            "textDocument/didOpen" => (|| {
-                let uri = doc["uri"].as_str().ok_or("didOpen requires URI")?;
+        }
+        self.workspace.snippet_support = params["capabilities"]["textDocument"]["completion"]
+            ["completionItem"]["snippetSupport"]
+            .as_bool()
+            .unwrap_or(false);
+        self.initialized = true;
+        vec![response(
+            id,
+            json!({
+                "serverInfo":{"name":"ebi-lsp","version":env!("CARGO_PKG_VERSION")},
+                "capabilities":{
+                    "positionEncoding":"utf-16",
+                    "textDocumentSync":{"openClose":true,"change":2,"save":{"includeText":true}},
+                    "experimental":{"ebiRuntime":self.runtime.is_some()},
+                    "completionProvider":{"triggerCharacters":[".","-","<","/"," ","=","\""]},
+                    "hoverProvider":true,"definitionProvider":true,
+                    "signatureHelpProvider":{"triggerCharacters":["(",","]},
+                    "documentSymbolProvider":true,"inlayHintProvider":true,"documentFormattingProvider":true,
+                    "semanticTokensProvider":{"legend":{"tokenTypes":features::TOKEN_TYPES,"tokenModifiers":["declaration"]},"full":true}
+                }
+            }),
+        )]
+    }
+
+    fn handle_doc_notification(
+        &mut self,
+        method: &str,
+        params: &Value,
+    ) -> Result<Vec<Value>, String> {
+        let doc = &params["textDocument"];
+        let uri = doc["uri"]
+            .as_str()
+            .ok_or_else(|| format!("{} requires URI", &method[13..]))?;
+        match method {
+            "textDocument/didOpen" => {
                 let text = doc["text"].as_str().ok_or("didOpen requires text")?;
                 let version = doc["version"]
                     .as_i64()
                     .ok_or("didOpen requires integer version")?;
                 check_source_len(text)?;
                 self.workspace.open(uri, text.into(), version)?;
-                Ok(self.workspace.refresh(Some(uri)))
-            })()
-            .unwrap_or_else(|msg: String| vec![log(msg)]),
-            "textDocument/didChange" => (|| {
-                let uri = doc["uri"].as_str().ok_or("didChange requires URI")?;
+            }
+            "textDocument/didChange" => {
                 let version = doc["version"]
                     .as_i64()
                     .ok_or("didChange requires integer version")?;
@@ -195,37 +194,42 @@ impl Server<'_> {
                 let changed = opened.document.changed(version, changes)?;
                 check_source_len(&changed.text)?;
                 opened.document = changed;
-                Ok(self.workspace.refresh(Some(uri)))
-            })()
-            .unwrap_or_else(|msg: String| vec![log(msg)]),
+            }
             "textDocument/didSave" => {
-                let Some(uri) = doc["uri"].as_str() else {
-                    return vec![log("didSave requires URI")];
-                };
                 if let Some(text) = params["text"].as_str()
                     && let Some(opened) = self.workspace.documents.get_mut(uri)
                 {
                     opened.document = text::Document::new(text.into(), opened.document.version);
                 }
-                self.workspace.refresh(Some(uri))
             }
-            "textDocument/didClose" => {
-                let Some(uri) = doc["uri"].as_str() else {
-                    return vec![log("didClose requires URI")];
+            _ => self.workspace.close(uri),
+        }
+        Ok(self.workspace.refresh(Some(uri)))
+    }
+
+    fn handle_request(&mut self, id: Value, method: &str, params: &Value) -> Vec<Value> {
+        let doc = &params["textDocument"];
+        match method {
+            "ebi/stdlib" => vec![response(id, json!(stdlib::content()))],
+            "ebi/runtime" => {
+                let Some(query) = self.runtime.as_mut() else {
+                    return vec![error(
+                        id,
+                        -32601,
+                        "Runtime queries require shrimply ebi lsp",
+                    )];
                 };
-                self.workspace.close(uri);
-                self.workspace.refresh(Some(uri))
+                let result = doc["uri"]
+                    .as_str()
+                    .ok_or_else(|| "request requires textDocument.uri".to_owned())
+                    .and_then(|uri| self.workspace.open_doc(uri))
+                    .and_then(|opened| query(&opened.path));
+                reply(id, -32603, result)
             }
-            "workspace/didChangeWatchedFiles" => params["changes"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|c| c["uri"].as_str())
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-                .into_iter()
-                .flat_map(|uri| self.workspace.refresh(Some(&uri)))
-                .collect(),
+            "shutdown" => {
+                self.shutdown = true;
+                vec![response(id, Value::Null)]
+            }
             "textDocument/completion"
             | "textDocument/hover"
             | "textDocument/definition"
@@ -234,12 +238,10 @@ impl Server<'_> {
             | "textDocument/inlayHint"
             | "textDocument/formatting"
             | "textDocument/semanticTokens/full" => {
-                let Some(id) = id else { return Vec::new() };
-                let result = (|| {
-                    let uri = doc["uri"]
-                        .as_str()
-                        .ok_or("request requires textDocument.uri")?;
-                    match method {
+                let result = doc["uri"]
+                    .as_str()
+                    .ok_or_else(|| "request requires textDocument.uri".to_owned())
+                    .and_then(|uri| match method {
                         "textDocument/completion" => features::completion(
                             &self.workspace,
                             uri,
@@ -282,17 +284,14 @@ impl Server<'_> {
                             features::semantic_tokens(&self.workspace, uri)
                         }
                         _ => features::document_symbols(&self.workspace, uri),
-                    }
-                })();
+                    });
                 reply(id, -32602, result)
             }
-            _ => id.map_or_else(Vec::new, |id| {
-                vec![error(
-                    id,
-                    -32601,
-                    format!("method '{method}' is not implemented"),
-                )]
-            }),
+            _ => vec![error(
+                id,
+                -32601,
+                format!("method '{method}' is not implemented"),
+            )],
         }
     }
 }

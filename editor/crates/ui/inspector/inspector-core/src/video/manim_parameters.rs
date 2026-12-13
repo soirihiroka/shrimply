@@ -1,38 +1,19 @@
-use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
-use std::sync::{Mutex, OnceLock, mpsc};
+use std::sync::{Mutex, OnceLock};
 
-use shrimply_editor_state::player_state;
 use shrimply_project_document::project::{
-    Asset, AssetSnapshot, Color, MANIM_ANTI_ALIASING_KEY, ManimItem, ManimParameter,
-    ManimParameterValue, VideoItem, VideoItemContent,
+    Asset, Color, MANIM_ANTI_ALIASING_KEY, ManimItem, ManimParameter, ManimParameterValue,
+    VideoItem, VideoItemContent,
 };
 
 use crate::{
-    ControlKind, InspectorControl, InspectorController, InspectorSection, InspectorTarget,
-    VideoCard,
-    item::HeaderAction,
-    present,
-    video::{ReloadKind, VideoCardAction},
+    BasicInspectorAction, ControlKind, InspectorControl, InspectorController, InspectorItem,
+    InspectorSection, InspectorTarget, item::HeaderAction, model_catalog::AsyncAssetCache, present,
+    video::ReloadKind,
 };
 
 pub const SCENE_PATH: &str = "/manim/scene";
 pub const PARAMETER_PATH_PREFIX: &str = "/manim/parameters/";
-const RELOAD_ICON: &str = "view-refresh-symbolic";
-const RELOAD_TOOLTIP: &str = "Reload Python source and rebuild Manim scene states";
-
-const LOADING_SCENES: &str = "Loading scenes...";
-const SCENE_ERROR: &str = "Could not parse scenes";
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct ManimPresentation {
-    pub main: VideoCard,
-    pub parameters: Option<VideoCard>,
-    pub main_reset: ManimReset,
-    pub parameters_reset: Option<ManimParametersReset>,
-    pub current_scene: String,
-    pub source: String,
-}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ManimReset {
@@ -47,62 +28,27 @@ pub struct ManimParametersReset {
     pub commit_name: &'static str,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ManimSceneDiscovery {
-    pub selected: String,
-    pub options: Vec<String>,
-    pub changed: bool,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ManimScenes {
-    Loading,
-    Ready(ManimSceneDiscovery),
-    Failed(String),
-}
-
-#[derive(Clone, Debug, Eq, Hash, PartialEq)]
-struct SceneCacheKey {
-    path: PathBuf,
-    revision: u64,
-}
-
-struct LoadedScenes {
-    key: SceneCacheKey,
-    snapshot: AssetSnapshot,
-    result: Result<Vec<String>, String>,
-}
-
-struct SceneCache {
-    results: HashMap<SceneCacheKey, Result<Vec<String>, String>>,
-    pending: HashSet<SceneCacheKey>,
-    errors: Vec<String>,
-    sender: mpsc::Sender<LoadedScenes>,
-    receiver: mpsc::Receiver<LoadedScenes>,
-}
-
-impl Default for SceneCache {
-    fn default() -> Self {
-        let (sender, receiver) = mpsc::channel();
-        Self {
-            results: HashMap::new(),
-            pending: HashSet::new(),
-            errors: Vec::new(),
-            sender,
-            receiver,
-        }
-    }
+#[cfg(not(target_arch = "wasm32"))]
+fn scene_cache() -> &'static Mutex<AsyncAssetCache<PathBuf, Result<Vec<String>, String>>> {
+    static CACHE: OnceLock<Mutex<AsyncAssetCache<PathBuf, Result<Vec<String>, String>>>> =
+        OnceLock::new();
+    CACHE.get_or_init(Default::default)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn presentation(item: &VideoItem) -> Option<ManimPresentation> {
+pub fn poll_scenes() -> bool {
+    scene_cache()
+        .lock()
+        .expect("Manim scene cache poisoned")
+        .poll()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn cards(item: &VideoItem) -> Option<(Vec<InspectorItem>, Option<String>)> {
     let VideoItemContent::Manim(manim) = &item.content else {
         return None;
     };
-    let source_revision = item
-        .file
-        .snapshot()
-        .map_or(0, |snapshot| snapshot.revision());
+    let source_revision = item.file.snapshot().map_or(0, |s| s.revision());
     let reflected = shrimply_editor_state::manim_status::parameters(
         item.id,
         source_revision,
@@ -110,11 +56,11 @@ pub fn presentation(item: &VideoItem) -> Option<ManimPresentation> {
         &manim.parameters,
     )
     .unwrap_or_default();
-    let anti_aliasing = reflected
-        .iter()
-        .find(|parameter| parameter.key == MANIM_ANTI_ALIASING_KEY);
+    let anti_aliasing = reflected.iter().find(|p| p.key == MANIM_ANTI_ALIASING_KEY);
     let mut section = InspectorSection::default();
-    section.add(scene_control(&item.file, manim));
+    let scene = scene_control(&item.file, manim);
+    let auto_scene = (scene.sensitive && scene.value != manim.scene).then(|| scene.value.clone());
+    section.add(scene);
     if let Some(control) = anti_aliasing.and_then(parameter_control) {
         section.add(control);
     }
@@ -126,131 +72,110 @@ pub fn presentation(item: &VideoItem) -> Option<ManimPresentation> {
     ) {
         section.add(InspectorControl::new(ControlKind::ReadOnly, "", "").value(error));
     }
-
-    let parameters = reflected
+    let mut parameter_controls = Vec::new();
+    let mut parameter_keys = Vec::new();
+    for p in reflected
         .iter()
-        .filter(|parameter| parameter.key != MANIM_ANTI_ALIASING_KEY)
-        .filter_map(parameter_control)
-        .collect::<Vec<_>>();
-    let parameter_keys = reflected
-        .iter()
-        .filter(|parameter| parameter.key != MANIM_ANTI_ALIASING_KEY)
-        .map(|parameter| parameter.key.clone())
-        .collect::<Vec<_>>();
-    let parameter_card = (!parameter_keys.is_empty()).then(|| {
-        let section = InspectorSection {
-            controls: parameters,
-        };
-        VideoCard::new("manim-parameters", "Parameters", section)
-    });
-
-    let main = VideoCard::new("manim", "Manim", section).actions([HeaderAction {
-        icon: RELOAD_ICON,
-        tooltip: RELOAD_TOOLTIP,
-        sensitive: true,
-        activate: VideoCardAction::ReloadAsset {
-            asset: item.file.path().to_string_lossy().into_owned(),
-            kind: ReloadKind::Manim,
-        },
-    }]);
-    Some(ManimPresentation {
-        main,
-        parameters: parameter_card,
-        main_reset: ManimReset {
-            scene: ManimItem::default().scene,
-            anti_aliasing_key: anti_aliasing.map(|parameter| parameter.key.clone()),
-            commit_name: "reset-manim-scene",
-        },
-        parameters_reset: (!parameter_keys.is_empty()).then_some(ManimParametersReset {
-            keys: parameter_keys,
-            commit_name: "reset-manim-parameters",
-        }),
-        current_scene: manim.scene.clone(),
-        source: item.file.path().to_string_lossy().into_owned(),
-    })
+        .filter(|p| p.key != MANIM_ANTI_ALIASING_KEY)
+    {
+        parameter_keys.push(p.key.clone());
+        if let Some(c) = parameter_control(p) {
+            parameter_controls.push(c);
+        }
+    }
+    let mut items = vec![
+        InspectorItem::new("manim", "Manim", section)
+            .reset(BasicInspectorAction::ResetManim(ManimReset {
+                scene: ManimItem::default().scene,
+                anti_aliasing_key: anti_aliasing.map(|p| p.key.clone()),
+                commit_name: "reset-manim-scene",
+            }))
+            .actions([HeaderAction {
+                icon: "view-refresh-symbolic",
+                tooltip: "Reload Python source and rebuild Manim scene states",
+                sensitive: true,
+                activate: BasicInspectorAction::ReloadAsset {
+                    asset: item.file.path().to_string_lossy().into_owned(),
+                    kind: ReloadKind::Manim,
+                },
+            }]),
+    ];
+    if !parameter_keys.is_empty() {
+        items.push(
+            InspectorItem::new(
+                "manim-parameters",
+                "Parameters",
+                InspectorSection {
+                    controls: parameter_controls,
+                },
+            )
+            .reset(BasicInspectorAction::ResetManimParameters(
+                ManimParametersReset {
+                    keys: parameter_keys,
+                    commit_name: "reset-manim-parameters",
+                },
+            )),
+        );
+    }
+    Some((items, auto_scene))
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub fn scenes(source: &Asset, current: &str) -> ManimScenes {
+fn scene_control(source: &Asset, manim: &ManimItem) -> InspectorControl {
+    let disabled = |label: &str, tooltip: &str| {
+        crate::selector::selector(
+            SCENE_PATH,
+            "Scene",
+            label,
+            [(label.to_string(), label.to_string())],
+        )
+        .tooltip(tooltip)
+        .sensitive(false)
+        .immediate_commit("manim-scene")
+    };
     let snapshot = match source.snapshot() {
-        Ok(snapshot) => snapshot,
-        Err(error) => return ManimScenes::Failed(error),
+        Ok(s) => s,
+        Err(error) => return disabled("Could not parse scenes", &error),
     };
-    let key = SceneCacheKey {
-        path: snapshot.path().to_path_buf(),
-        revision: snapshot.revision(),
-    };
-    let cache = scene_cache();
-    let mut cache = cache.lock().expect("Manim scene cache mutex poisoned");
-    receive_scenes(&mut cache);
-    if let Some(result) = cache.results.get(&key) {
-        return match result {
-            Ok(options) => ManimScenes::Ready(
-                resolve_scenes(options.clone(), current)
-                    .expect("cached Manim scene list must not be empty"),
-            ),
-            Err(error) => ManimScenes::Failed(error.clone()),
-        };
-    }
-    if cache.pending.insert(key.clone()) {
-        let sender = cache.sender.clone();
-        std::thread::spawn(move || {
-            let result = shrimply_manim_bridge::discover_scenes(snapshot.asset());
-            let _ = sender.send(LoadedScenes {
-                key,
-                snapshot,
-                result,
-            });
+    let key = snapshot.path().to_path_buf();
+    let asset = snapshot.asset().clone();
+    let cached = scene_cache()
+        .lock()
+        .expect("Manim scene cache poisoned")
+        .get_or_spawn(key, snapshot, move || {
+            shrimply_manim_bridge::discover_scenes(&asset)
         });
+    match cached {
+        None => disabled(
+            if manim.scene.is_empty() {
+                "Loading scenes..."
+            } else {
+                &manim.scene
+            },
+            "",
+        ),
+        Some(Err(error)) => disabled("Could not parse scenes", &error),
+        Some(Ok(options)) => {
+            let Some(first) = options.first() else {
+                return disabled(
+                    "Could not parse scenes",
+                    "Manim scene discovery returned no scenes",
+                );
+            };
+            let selected = options
+                .iter()
+                .find(|s| s.as_str() == manim.scene)
+                .unwrap_or(first)
+                .clone();
+            crate::selector::selector(
+                SCENE_PATH,
+                "Scene",
+                selected,
+                options.into_iter().map(|s| (s.clone(), s)),
+            )
+            .immediate_commit("manim-scene")
+        }
     }
-    ManimScenes::Loading
-}
-
-pub fn poll_scenes() -> bool {
-    let cache = scene_cache();
-    receive_scenes(&mut cache.lock().expect("Manim scene cache mutex poisoned"))
-}
-
-fn resolve_scenes(options: Vec<String>, current: &str) -> Result<ManimSceneDiscovery, String> {
-    let Some(first) = options.first() else {
-        return Err("Manim scene discovery returned no scenes".to_string());
-    };
-    let selected = options
-        .iter()
-        .find(|scene| scene.as_str() == current)
-        .cloned()
-        .unwrap_or_else(|| first.clone());
-    Ok(ManimSceneDiscovery {
-        changed: selected != current,
-        selected,
-        options,
-    })
-}
-
-pub fn discovered_scene_control(discovery: &ManimSceneDiscovery) -> InspectorControl {
-    crate::selector::selector(
-        SCENE_PATH,
-        "Scene",
-        discovery.selected.clone(),
-        discovery
-            .options
-            .iter()
-            .cloned()
-            .map(|scene| (scene.clone(), scene)),
-    )
-    .immediate_commit("manim-scene")
-}
-
-pub fn failed_scene_control(error: &str) -> InspectorControl {
-    crate::selector::selector(
-        SCENE_PATH,
-        "Scene",
-        SCENE_ERROR,
-        [(SCENE_ERROR.to_string(), SCENE_ERROR.to_string())],
-    )
-    .tooltip(error)
-    .sensitive(false)
-    .immediate_commit("manim-scene")
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -259,23 +184,21 @@ pub fn reload_source(source: &Asset) -> Result<(), String> {
     let dirty = source.mark_dirty();
     match (invalidate, dirty) {
         (Ok(()), Ok(())) => Ok(()),
-        (Err(invalidate), Ok(())) => {
-            Err(format!("could not invalidate Manim source: {invalidate}"))
-        }
-        (Ok(()), Err(dirty)) => Err(format!("could not mark Manim source dirty: {dirty}")),
-        (Err(invalidate), Err(dirty)) => Err(format!(
-            "could not invalidate Manim source: {invalidate}; could not mark it dirty: {dirty}"
+        (Err(i), Ok(())) => Err(format!("could not invalidate Manim source: {i}")),
+        (Ok(()), Err(d)) => Err(format!("could not mark Manim source dirty: {d}")),
+        (Err(i), Err(d)) => Err(format!(
+            "could not invalidate Manim source: {i}; could not mark it dirty: {d}"
         )),
     }
 }
 
-pub fn parameter_key(path: &str) -> Option<&str> {
+fn parameter_key(path: &str) -> Option<&str> {
     path.strip_prefix(PARAMETER_PATH_PREFIX)
         .filter(|key| !key.is_empty())
 }
 
 impl InspectorController {
-    pub fn set_manim_text_field(
+    pub(crate) fn set_manim_text_field(
         &self,
         target: &InspectorTarget,
         path: &str,
@@ -286,24 +209,15 @@ impl InspectorController {
             return Some(self.set_manim_scene(target, text.to_string(), commit_name));
         }
         let key = parameter_key(path)?;
-        Some(self.set_manim_parameter_text(target, key, text, commit_name))
+        Some((|| {
+            let parameter = self.manim_parameter(target, key)?;
+            let expect_int = matches!(parameter.default, ManimParameterValue::Integer(_));
+            let value = parameter.validate(parameter.control.parse_text(text, expect_int)?)?;
+            self.store_manim_parameter(target, key, value, commit_name)
+        })())
     }
 
-    pub fn set_manim_parameter_text(
-        &self,
-        target: &InspectorTarget,
-        key: &str,
-        text: &str,
-        commit_name: &str,
-    ) -> Result<(), String> {
-        let parameter = self.manim_parameter(target, key)?;
-        let expect_int = matches!(parameter.default, ManimParameterValue::Integer(_));
-        let value = parameter.control.parse_text(text, expect_int)?;
-        let value = parameter.validate(value)?;
-        self.store_manim_parameter(target, key, value, commit_name)
-    }
-
-    pub fn set_manim_fraction(
+    pub(crate) fn set_manim_fraction(
         &self,
         target: &InspectorTarget,
         path: &str,
@@ -322,7 +236,7 @@ impl InspectorController {
         ))
     }
 
-    pub fn set_manim_color(
+    pub(crate) fn set_manim_color(
         &self,
         target: &InspectorTarget,
         path: &str,
@@ -333,35 +247,30 @@ impl InspectorController {
         Some(self.set_manim_parameter(target, key, ManimParameterValue::Color(value), commit_name))
     }
 
-    pub fn set_manim_scene(
+    pub(crate) fn set_manim_scene(
         &self,
         target: &InspectorTarget,
         scene: String,
         commit_name: &str,
     ) -> Result<(), String> {
-        validate_target(target, commit_name)?;
-        let mut project = self.project.borrow_mut();
-        let manim = manim_mut(&mut project, target)?;
-        if manim.scene == scene {
-            return Ok(());
-        }
-        manim.scene = scene;
-        manim.parameters.clear();
-        shrimply_project_document::project::commit_edit(&project, commit_name);
-        drop(project);
-        refresh(&self.player_state, false);
-        Ok(())
+        self.edit_manim(target, commit_name, false, |manim| {
+            if manim.scene == scene {
+                return false;
+            }
+            manim.scene = scene;
+            manim.parameters.clear();
+            true
+        })
     }
 
-    pub fn set_manim_parameter(
+    fn set_manim_parameter(
         &self,
         target: &InspectorTarget,
         key: &str,
         value: ManimParameterValue,
         commit_name: &str,
     ) -> Result<(), String> {
-        let definition = self.manim_parameter(target, key)?;
-        let value = definition.validate(value)?;
+        let value = self.manim_parameter(target, key)?.validate(value)?;
         self.store_manim_parameter(target, key, value, commit_name)
     }
 
@@ -372,56 +281,63 @@ impl InspectorController {
         value: ManimParameterValue,
         commit_name: &str,
     ) -> Result<(), String> {
-        validate_target(target, commit_name)?;
-        let mut project = self.project.borrow_mut();
-        let manim = manim_mut(&mut project, target)?;
-        if manim.parameters.get(key) == Some(&value) {
-            return Ok(());
-        }
-        manim.parameters.insert(key.to_string(), value);
-        shrimply_project_document::project::commit_edit(&project, commit_name);
-        drop(project);
-        refresh(&self.player_state, false);
-        Ok(())
+        self.edit_manim(target, commit_name, false, |manim| {
+            if manim.parameters.get(key) == Some(&value) {
+                return false;
+            }
+            manim.parameters.insert(key.to_string(), value);
+            true
+        })
     }
 
-    pub fn reset_manim(&self, target: &InspectorTarget, reset: &ManimReset) -> Result<(), String> {
-        validate_target(target, reset.commit_name)?;
-        let mut project = self.project.borrow_mut();
-        let manim = manim_mut(&mut project, target)?;
-        let scene_changed = manim.scene != reset.scene;
-        let anti_aliasing_changed = reset
-            .anti_aliasing_key
-            .as_ref()
-            .is_some_and(|key| manim.parameters.contains_key(key));
-        if !scene_changed && !anti_aliasing_changed {
-            return Ok(());
-        }
-        if scene_changed {
-            manim.scene.clone_from(&reset.scene);
-            manim.parameters.clear();
-        } else if let Some(key) = &reset.anti_aliasing_key {
-            manim.parameters.remove(key);
-        }
-        shrimply_project_document::project::commit_edit(&project, reset.commit_name);
-        drop(project);
-        refresh(&self.player_state, false);
-        Ok(())
+    pub(crate) fn reset_manim(
+        &self,
+        target: &InspectorTarget,
+        reset: &ManimReset,
+    ) -> Result<(), String> {
+        self.edit_manim(target, reset.commit_name, false, |manim| {
+            let scene_changed = manim.scene != reset.scene;
+            let aa_changed = reset
+                .anti_aliasing_key
+                .as_ref()
+                .is_some_and(|k| manim.parameters.contains_key(k));
+            if !scene_changed && !aa_changed {
+                return false;
+            }
+            if scene_changed {
+                manim.scene.clone_from(&reset.scene);
+                manim.parameters.clear();
+            } else if let Some(key) = &reset.anti_aliasing_key {
+                manim.parameters.remove(key);
+            }
+            true
+        })
     }
 
-    pub fn reset_manim_parameters(
+    pub(crate) fn reset_manim_parameters(
         &self,
         target: &InspectorTarget,
         reset: &ManimParametersReset,
     ) -> Result<(), String> {
-        validate_target(target, reset.commit_name)?;
-        let mut project = self.project.borrow_mut();
-        let manim = manim_mut(&mut project, target)?;
-        manim.parameters.retain(|key, _| !reset.keys.contains(key));
-        shrimply_project_document::project::commit_edit(&project, reset.commit_name);
-        drop(project);
-        refresh(&self.player_state, true);
-        Ok(())
+        self.edit_manim(target, reset.commit_name, true, |manim| {
+            manim.parameters.retain(|key, _| !reset.keys.contains(key));
+            true
+        })
+    }
+
+    fn edit_manim(
+        &self,
+        target: &InspectorTarget,
+        commit_name: &str,
+        inspector: bool,
+        edit: impl FnOnce(&mut ManimItem) -> bool,
+    ) -> Result<(), String> {
+        self.edit_video_item(target, commit_name, inspector, |item| {
+            let VideoItemContent::Manim(manim) = &mut item.content else {
+                return Err("inspector target is not a Manim item".into());
+            };
+            Ok(edit(manim))
+        })
     }
 
     fn manim_parameter(
@@ -435,136 +351,32 @@ impl InspectorController {
         let project = self.project.borrow();
         let item = project
             .video_item(address)
-            .ok_or_else(|| "Manim item is no longer available".to_string())?;
+            .ok_or("Manim item is no longer available")?;
         let VideoItemContent::Manim(manim) = &item.content else {
             return Err("inspector target is not a Manim item".to_string());
         };
-        let source_revision = item
-            .file
-            .snapshot()
-            .map_or(0, |snapshot| snapshot.revision());
+        let rev = item.file.snapshot().map_or(0, |s| s.revision());
         shrimply_editor_state::manim_status::parameters(
             item.id,
-            source_revision,
+            rev,
             &manim.scene,
             &manim.parameters,
         )
-        .and_then(|parameters| {
-            parameters
-                .into_iter()
-                .find(|parameter| parameter.key == key)
-        })
+        .and_then(|params| params.into_iter().find(|p| p.key == key))
         .ok_or_else(|| format!("Manim parameter {key:?} is no longer available"))
-    }
-}
-
-fn loading_scene_control(manim: &ManimItem) -> InspectorControl {
-    let placeholder = if manim.scene.is_empty() {
-        LOADING_SCENES
-    } else {
-        &manim.scene
-    };
-    crate::selector::selector(
-        SCENE_PATH,
-        "Scene",
-        placeholder,
-        [(placeholder.to_string(), placeholder.to_string())],
-    )
-    .sensitive(false)
-    .immediate_commit("manim-scene")
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-fn scene_control(source: &Asset, manim: &ManimItem) -> InspectorControl {
-    match scenes(source, &manim.scene) {
-        ManimScenes::Loading => loading_scene_control(manim),
-        ManimScenes::Ready(discovery) => discovered_scene_control(&discovery),
-        ManimScenes::Failed(error) => failed_scene_control(&error),
     }
 }
 
 fn parameter_control(parameter: &ManimParameter) -> Option<InspectorControl> {
     let control = present::dynamic_control(
-        parameter_path(&parameter.key),
+        format!("{PARAMETER_PATH_PREFIX}{}", parameter.key),
         &parameter.label,
         &parameter.control,
         &parameter.value,
         "manim-parameter",
     );
     if control.is_none() {
-        tracing::warn!(
-            key = %parameter.key,
-            "Ignoring mismatched reflected Manim parameter metadata"
-        );
+        tracing::warn!(key = %parameter.key, "Ignoring mismatched reflected Manim parameter metadata");
     }
     control
-}
-
-fn parameter_path(key: &str) -> String {
-    format!("{PARAMETER_PATH_PREFIX}{key}")
-}
-
-fn validate_target(target: &InspectorTarget, commit_name: &str) -> Result<(), String> {
-    if commit_name.is_empty() {
-        return Err("Manim edit has no commit name".to_string());
-    }
-    if matches!(
-        target,
-        InspectorTarget::Item(shrimply_project_document::project::ItemAddress::Video { .. })
-    ) {
-        Ok(())
-    } else {
-        Err("inspector target is not a video item".to_string())
-    }
-}
-
-fn manim_mut<'a>(
-    project: &'a mut shrimply_project_document::project::Project,
-    target: &InspectorTarget,
-) -> Result<&'a mut ManimItem, String> {
-    let InspectorTarget::Item(address) = target else {
-        return Err("inspector target is not a video item".to_string());
-    };
-    let item = project
-        .video_item_mut(address)
-        .ok_or_else(|| "Manim item is no longer available".to_string())?;
-    let VideoItemContent::Manim(manim) = &mut item.content else {
-        return Err("inspector target is not a Manim item".to_string());
-    };
-    Ok(manim)
-}
-
-fn refresh(player: &shrimply_editor_state::player_state::SharedPlayerState, inspector: bool) {
-    player_state::refresh_project(
-        player,
-        player_state::ProjectChange {
-            video: true,
-            inspector,
-            ..player_state::ProjectChange::default()
-        },
-    );
-}
-
-fn receive_scenes(cache: &mut SceneCache) -> bool {
-    let mut changed = false;
-    while let Ok(loaded) = cache.receiver.try_recv() {
-        cache.pending.remove(&loaded.key);
-        changed = true;
-        if !loaded.snapshot.is_current() {
-            continue;
-        }
-        if let Err(error) = &loaded.result {
-            cache.errors.push(error.clone());
-        }
-        cache
-            .results
-            .retain(|key, _| key.path != loaded.key.path || key == &loaded.key);
-        cache.results.insert(loaded.key, loaded.result);
-    }
-    changed
-}
-
-fn scene_cache() -> &'static Mutex<SceneCache> {
-    static CACHE: OnceLock<Mutex<SceneCache>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(SceneCache::default()))
 }

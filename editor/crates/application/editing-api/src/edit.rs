@@ -771,7 +771,7 @@ fn set_clip_transitions(
                 .transition
                 .map(|t| {
                     if t.duration_frames == 0 {
-                        return Err("transition duration_frames must be positive".into());
+                        return Err("transition duration_frames must be positive".to_string());
                     }
                     Ok((frame(project, t.duration_frames)?, t))
                 })

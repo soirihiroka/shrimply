@@ -1,5 +1,5 @@
 use super::Compositor;
-use crate::gpu_compositor::{ExternalMasks, RasterLayer, materialize_morph_endpoint};
+use crate::compositor::{ExternalMasks, RasterLayer, materialize_morph_endpoint};
 use ika_video_render::{OpticalFlow, Submission};
 use shrimply_preview_render_core::RasterMorph;
 
@@ -17,7 +17,7 @@ impl Compositor {
         masks: &ExternalMasks,
         submissions: &mut Vec<Submission>,
     ) -> Result<Vec<RasterLayer>, String> {
-        let cached = match self.morphs.remove(&morph.key) {
+        let cached = match self.morphs.map.remove(&morph.key) {
             Some(cached) => cached,
             None => {
                 let source =
@@ -38,28 +38,27 @@ impl Compositor {
             }
         };
         let progress = morph.progress.clamp(0.0, 1.0);
-        let (source, submission) = self.renderer.mesh_flow_buffer(
+        let (source, sub_a) = self.renderer.mesh_flow_buffer(
             cached.source.1.clone(),
             size,
             cached.flow.grid,
             cached.flow.forward.clone(),
             -progress,
         )?;
-        submissions.push(submission);
-        let (target, submission) = self.renderer.mesh_flow_buffer(
+        let (target, sub_b) = self.renderer.mesh_flow_buffer(
             cached.target.1.clone(),
             size,
             cached.flow.grid,
             cached.flow.backward.clone(),
             -(1.0 - progress),
         )?;
-        submissions.push(submission);
+        submissions.extend([sub_a, sub_b]);
         let source_parameters = cached.source.0;
         let mut target_parameters = cached.target.0;
         target_parameters.opacity *= progress;
         if morph.cacheable {
-            self.used_morphs.insert(morph.key.clone());
-            self.morphs.insert(morph.key.clone(), cached);
+            self.morphs.mark(morph.key.clone());
+            self.morphs.map.insert(morph.key.clone(), cached);
         }
         Ok(vec![
             (source_parameters, source),

@@ -1,5 +1,6 @@
 use super::{
-    Completion, CompletionCandidate, CompletionKind, collect_symbols, local_callee, visible,
+    Completion, CompletionCandidate, CompletionKind, builtin_short_name, collect_symbols,
+    find_statement, local_callee, visible,
 };
 use crate::{
     ast::{Expr, ExprKind, StatementKind, TypeExpr},
@@ -8,6 +9,11 @@ use crate::{
     prelude, utilities,
 };
 use std::ops::Range;
+
+fn is_literal_markup(name: &str) -> bool {
+    prelude::builtin(name)
+        .is_some_and(|builtin| matches!(builtin.content, prelude::MarkupContent::Literal { .. }))
+}
 
 pub fn markup_opening_at(openings: &[MarkupOpening], offset: usize) -> Option<&MarkupOpening> {
     let mut index = openings
@@ -19,9 +25,7 @@ pub fn markup_opening_at(openings: &[MarkupOpening], offset: usize) -> Option<&M
             && (contains(opening.name_span, offset)
                 || contains(opening.span, offset)
                 || opening.closing.is_some_and(|span| contains(span, offset))
-                || prelude::builtin(&opening.name).is_some_and(|builtin| {
-                    matches!(builtin.content, prelude::MarkupContent::Literal { .. })
-                }))
+                || is_literal_markup(&opening.name))
         {
             return Some(opening);
         }
@@ -132,27 +136,23 @@ fn binding_type(
                 && visible(symbol, cursor)
         })
         .max_by_key(|symbol| (symbol.scope.start, symbol.span.start))?;
-    let mut result = symbol.ty;
-    for statement in &recovery.module.statements {
-        statement.visit(&mut |statement| {
-            if statement.span != symbol.span {
-                return;
-            }
-            if let StatementKind::Bind {
-                annotation, value, ..
-            } = &statement.kind
-            {
-                result = match annotation {
-                    Some(TypeExpr::Named(name, _)) => prelude::types()
-                        .get(name.as_str())
-                        .and_then(|entry| entry.definition.instantiate(Vec::new()).ok()),
-                    _ => None,
-                }
-                .or_else(|| receiver_type(source, recovery, value, depth));
-            }
-        });
+    let Some(statement) = find_statement(recovery, |s| s.span == symbol.span) else {
+        return symbol.ty;
+    };
+    if let StatementKind::Bind {
+        annotation, value, ..
+    } = &statement.kind
+    {
+        match annotation {
+            Some(TypeExpr::Named(name, _)) => prelude::types()
+                .get(name.as_str())
+                .and_then(|entry| entry.definition.instantiate(Vec::new()).ok()),
+            _ => None,
+        }
+        .or_else(|| receiver_type(source, recovery, value, depth))
+    } else {
+        symbol.ty
     }
-    result
 }
 
 fn receiver_type(
@@ -198,7 +198,7 @@ fn resolve_native_callee(
         ExprKind::Member(base, method) => {
             let ty = receiver_type(source, recovery, base, depth)?;
             prelude::methods_for(&ty)
-                .find(|entry| entry.name.rsplit('.').next() == Some(method))
+                .find(|entry| builtin_short_name(entry) == method)
                 .map(|builtin| (builtin, true))
         }
         _ => None,
@@ -451,9 +451,7 @@ pub(super) fn completion(
                 utilities.chain(parameters),
             )));
         }
-        if prelude::builtin(&opening.name)
-            .is_some_and(|entry| matches!(entry.content, prelude::MarkupContent::Literal { .. }))
-        {
+        if is_literal_markup(&opening.name) {
             return Some(Exclusive(None));
         }
     }
@@ -542,14 +540,7 @@ pub(super) fn completion(
         };
         let names = qualified
             .chain(ty.iter().flat_map(prelude::methods_for))
-            .map(|builtin| {
-                builtin
-                    .name
-                    .rsplit('.')
-                    .next()
-                    .unwrap_or(builtin.name)
-                    .to_owned()
-            });
+            .map(|builtin| builtin_short_name(builtin).to_owned());
         let prefix = &source[identifier.start..cursor];
         return Some(Exclusive(candidates(
             source,

@@ -217,19 +217,11 @@ pub(crate) fn execute(
             context.limits.data.max_values
         ));
     }
-    let (mut budget_bytes, mut budget_items) = (
-        context.limits.data.max_bytes,
-        context.limits.data.max_values,
-    );
+    let (mut budget_bytes, mut budget_items) = context.value_budget();
     if let Some(value) = edit.added() {
         ebi_core::validate_value(&edit.output().element_type, value)
             .map_err(|reason| format!("{name}: inserted value is invalid: {reason}"))?;
-        ebi_core::value_budget::charge(
-            value,
-            &mut budget_bytes,
-            &mut budget_items,
-            context.limits.data.max_depth,
-        )?;
+        context.charge_value(value, &mut budget_bytes, &mut budget_items)?;
     }
     let cow_bytes = if edit.changed() {
         copied_path_bytes(edit.output().len(), if edit.moved() { 4 } else { 2 })?

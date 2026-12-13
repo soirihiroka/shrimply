@@ -1,7 +1,7 @@
 //! Scroll operations use the same tracks, native layout and viewport bounds as rendering.
 use crate::{
     native::Context,
-    prelude::{Builtin, accepting_methods, opt, req},
+    prelude::{Builtin, params},
 };
 use ebi_core::{args::Args, *};
 use std::sync::OnceLock;
@@ -13,16 +13,10 @@ pub(crate) fn methods() -> &'static [Builtin] {
         let mut method = Builtin::pure(
             "Element.scroll_to",
             "Animate a scroll container to a coordinate, line, or source range.",
-            vec![
-                req("view", Type::Element),
-                opt("to", Type::coordinates()),
-                opt("x", dimension.clone()),
-                opt("y", dimension),
-                opt("line", Type::number()),
-                opt("range", code::values::range_type()),
-                opt("align", alignment_type()),
-                opt("duration", crate::animation_plan::duration_type()),
-                opt("ease", easing_type()),
+            params![
+                "view": Type::Element, ?"to": Type::coordinates(), ?"x": dimension.clone(), ?"y": dimension,
+                ?"line": Type::number(), ?"range": code::values::range_type(), ?"align": alignment_type(),
+                ?"duration": crate::animation_plan::duration_type(), ?"ease": easing_type(),
             ],
             Type::Animation,
             execute,
@@ -37,10 +31,6 @@ pub(crate) fn methods() -> &'static [Builtin] {
 }
 pub(crate) fn alignment_type() -> Type {
     Type::string_choices(["nearest", "start", "center", "end"])
-}
-
-pub(crate) fn methods_for(receiver: &Type) -> impl Iterator<Item = &'static Builtin> {
-    accepting_methods(methods(), receiver)
 }
 
 fn layout_work(elements: &[Element]) -> usize {
@@ -87,12 +77,7 @@ pub(crate) fn execute_effect(
             view.id
         ));
     }
-    if context
-        .animation
-        .reactive
-        .binding(&view.id, Property::Scroll)
-        .is_some()
-    {
+    if context.is_reactive(&view.id, Property::Scroll) {
         return Err(format!(
             "{}.scroll is signal-owned; animate the mutable offset instead of calling scroll_to",
             view.id
@@ -127,20 +112,15 @@ pub(crate) fn execute_effect(
         .layout
         .scroll
         .expect("scroll viewport retained by native layout");
-    let as_percent = |v: Vec2| {
-        Vec2::new(
-            if maximum[0] == 0. {
+    let as_percent = |v: Vec2| Vec2 {
+        values: std::array::from_fn(|i| {
+            if maximum[i] == 0. {
                 0.
             } else {
-                v.values[0] / maximum[0]
-            },
-            if maximum[1] == 0. {
-                0.
-            } else {
-                v.values[1] / maximum[1]
-            },
-            Unit::Percent,
-        )
+                v.values[i] / maximum[i]
+            }
+        }),
+        unit: Unit::Percent,
     };
     let mut to = from;
     if let Some(target) = a.opt_vec2("to")? {

@@ -164,26 +164,15 @@ pub struct SignalRef {
     pub ty: Arc<Type>,
 }
 
-/// Explicit effects a function may observe. An empty set is a pure contract.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum FnCapability {
-    Mut,
-    Sig,
-    Ref,
+// Explicit effects a function may observe. An empty set is a pure contract.
+define_string_enum! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum FnCapability ("function capability") { Mut => "mut", Sig => "sig", Ref => "ref" }
 }
 impl FnCapability {
     pub const ALL: [Self; 3] = [Self::Mut, Self::Sig, Self::Ref];
-    pub fn name(self) -> &'static str {
-        match self {
-            Self::Mut => "mut",
-            Self::Sig => "sig",
-            Self::Ref => "ref",
-        }
-    }
     pub fn named(name: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|capability| capability.name() == name)
+        Self::parse(name).ok()
     }
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -620,17 +609,56 @@ impl Type {
     pub fn without_list_lengths(self) -> Self {
         self.widen(Widening::ListLengths)
     }
+    pub(crate) fn try_visit_children<E>(
+        &self,
+        f: &mut impl FnMut(&Type) -> Result<(), E>,
+    ) -> Result<(), E> {
+        match self {
+            Self::List(t, _)
+            | Self::Option(t)
+            | Self::Array(t)
+            | Self::Series(t)
+            | Self::Signal(t)
+            | Self::Curve(t)
+            | Self::DataFrame { row: t, .. } => f(t),
+            Self::Record(fields) => fields.values().try_for_each(f),
+            Self::Union(alts) => alts.iter().try_for_each(f),
+            Self::Enum { variants, .. } => variants.values().flatten().try_for_each(f),
+            _ => Ok(()),
+        }
+    }
+    fn map_children(self, f: &mut impl FnMut(Type) -> Type) -> Self {
+        match self {
+            Self::List(t, length) => Self::List(Box::new(f(*t)), length),
+            Self::Option(t) => Self::Option(Box::new(f(*t))),
+            Self::Array(t) => Self::Array(Box::new(f(*t))),
+            Self::Signal(t) => Self::Signal(Box::new(f(*t))),
+            Self::Curve(t) => Self::Curve(Box::new(f(*t))),
+            Self::Series(t) => Self::Series(Box::new(f(*t))),
+            Self::DataFrame { row, groups } => Self::DataFrame {
+                row: Box::new(f(*row)),
+                groups,
+            },
+            Self::Union(alts) => {
+                Self::union(alts.into_iter().map(f)).expect("nonempty checked union")
+            }
+            Self::Record(fields) => {
+                Self::Record(fields.into_iter().map(|(k, v)| (k, f(v))).collect())
+            }
+            other => other,
+        }
+    }
     fn widen(self, mode: Widening) -> Self {
-        let editable = mode != Widening::Literals;
-        let literals = mode != Widening::ListLengths;
-        let live = mode == Widening::Signal;
+        let (editable, literals, live) = (
+            mode != Widening::Literals,
+            mode != Widening::ListLengths,
+            mode == Widening::Signal,
+        );
         match self {
             Self::StringLiteral(_) if literals => Self::String,
-            Self::RefinedNumeric(domain) if live || literals && domain.is_singleton() => {
-                Self::Numeric(domain.unit)
+            Self::RefinedNumeric(d) if live || literals && d.is_singleton() => {
+                Self::Numeric(d.unit)
             }
-            Self::Union(types) => Self::union(types.into_iter().map(|ty| ty.widen(mode)))
-                .expect("nonempty checked union"),
             Self::List(inner, length) => Self::List(
                 Box::new(inner.widen(mode)),
                 if editable {
@@ -639,17 +667,9 @@ impl Type {
                     length
                 },
             ),
-            Self::Option(inner) => Self::Option(Box::new(inner.widen(mode))),
-            Self::Array(inner) => Self::Array(Box::new(inner.widen(mode))),
-            Self::Signal(inner) => Self::Signal(Box::new(inner.widen(mode))),
             Self::Curve(inner) => Self::Curve(Box::new(inner.widen(Widening::Literals))),
-            Self::Record(fields) => Self::Record(
-                fields
-                    .into_iter()
-                    .map(|(name, ty)| (name, ty.widen(mode)))
-                    .collect(),
-            ),
-            ty => ty,
+            Self::Series(_) | Self::DataFrame { .. } => self,
+            other => other.map_children(&mut |ty| ty.widen(mode)),
         }
     }
     pub fn unresolved(&self) -> bool {
@@ -660,19 +680,8 @@ impl Type {
         !self.incomplete(false)
     }
     fn any_child(&self, predicate: &impl Fn(&Type) -> bool) -> bool {
-        match self {
-            Self::List(t, _)
-            | Self::Option(t)
-            | Self::Array(t)
-            | Self::Series(t)
-            | Self::Signal(t)
-            | Self::Curve(t) => predicate(t),
-            Self::DataFrame { row, .. } => predicate(row),
-            Self::Record(fields) => fields.values().any(predicate),
-            Self::Union(alternatives) => alternatives.iter().any(predicate),
-            Self::Enum { variants, .. } => variants.values().flatten().any(predicate),
-            _ => false,
-        }
+        self.try_visit_children(&mut |ty| if predicate(ty) { Err(()) } else { Ok(()) })
+            .is_err()
     }
     fn incomplete(&self, symbolic_parameters: bool) -> bool {
         match self {
@@ -775,16 +784,13 @@ impl Type {
                 TypeBound::Readable => !external,
                 TypeBound::Type(ty) => ty.check_readable(external),
             },
-            Self::Enum { variants, .. } => variants
-                .values()
-                .flatten()
-                .all(|ty| ty.check_readable(external)),
-            Self::List(t, _) | Self::Array(t) | Self::Option(t) => t.check_readable(external),
-            Self::Record(fields) => fields.values().all(|ty| ty.check_readable(external)),
-            Self::Union(alternatives) => {
-                !alternatives.is_empty()
-                    && alternatives.iter().all(|ty| ty.check_readable(external))
-            }
+            Self::Union(alts) if alts.is_empty() => false,
+            Self::Enum { .. }
+            | Self::List(..)
+            | Self::Array(_)
+            | Self::Option(_)
+            | Self::Record(_)
+            | Self::Union(_) => !self.any_child(&|ty| !ty.check_readable(external)),
             _ => false,
         }
     }
@@ -805,34 +811,13 @@ impl Type {
                     Self::BoundedVariable(name.clone(), Box::new(bound.substitute(bindings)))
                 })
             }
-            Self::Function(signature) => Self::Function(signature.substitute(bindings)),
-            Self::Overloaded(signatures) => Self::Overloaded(
-                signatures
-                    .iter()
-                    .map(|signature| signature.substitute(bindings))
-                    .collect(),
-            ),
-            Self::List(t, length) => Self::List(Box::new(t.substitute(bindings)), *length),
-            Self::Option(t) => Self::Option(Box::new(t.substitute(bindings))),
-            Self::Array(t) => Self::Array(Box::new(t.substitute(bindings))),
-            Self::Signal(t) => Self::Signal(Box::new(t.substitute(bindings))),
-            Self::Curve(t) => Self::Curve(Box::new(t.substitute(bindings))),
-            Self::Series(t) => Self::Series(Box::new(t.substitute(bindings))),
-            Self::DataFrame { row, groups } => Self::DataFrame {
-                row: Box::new(row.substitute(bindings)),
-                groups: groups.clone(),
-            },
-            Self::Union(alternatives) => {
-                Self::union(alternatives.iter().map(|ty| ty.substitute(bindings)))
-                    .expect("nonempty checked union")
+            Self::Function(sig) => Self::Function(sig.substitute(bindings)),
+            Self::Overloaded(sigs) => {
+                Self::Overloaded(sigs.iter().map(|s| s.substitute(bindings)).collect())
             }
-            Self::Record(fields) => Self::Record(
-                fields
-                    .iter()
-                    .map(|(k, v)| (k.clone(), v.substitute(bindings)))
-                    .collect(),
-            ),
-            _ => self.clone(),
+            other => other
+                .clone()
+                .map_children(&mut |ty| ty.substitute(bindings)),
         }
     }
 }
@@ -932,42 +917,36 @@ impl std::fmt::Display for Type {
             Self::Series(t) => write!(f, "Series<{t}>"),
             Self::List(t, ListLength::Unknown) => write!(f, "List<{t}>"),
             Self::List(t, ListLength::Exact(length)) => write!(f, "List<{t},{length}>"),
-            Self::Union(alternatives) => {
-                for (index, ty) in alternatives.iter().enumerate() {
-                    if index > 0 {
-                        write!(f, " | ")?;
-                    }
-                    write!(f, "{ty}")?;
-                }
-                Ok(())
-            }
+            Self::Union(alts) => fmt_joined(f, alts, " | ", |f, ty| write!(f, "{ty}")),
             Self::Option(t) => write!(f, "Option<{t}>"),
             Self::Array(t) => write!(f, "Array<{t}>"),
             Self::Record(fields) => {
                 write!(f, "{{ ")?;
-                for (i, (name, ty)) in fields.iter().enumerate() {
-                    if i > 0 {
-                        write!(f, ", ")?;
-                    }
-                    write!(f, "{name}: {ty}")?;
-                }
+                fmt_joined(f, fields, ", ", |f, (name, ty)| write!(f, "{name}: {ty}"))?;
                 write!(f, " }}")
             }
             Self::Enum { name, .. } | Self::Variable(name) | Self::BoundedVariable(name, _) => {
                 write!(f, "{name}")
             }
             Self::Function(sig) => fmt_signature(f, sig),
-            Self::Overloaded(signatures) => {
-                for (index, signature) in signatures.iter().enumerate() {
-                    if index > 0 {
-                        write!(f, " | ")?;
-                    }
-                    fmt_signature(f, signature)?;
-                }
-                Ok(())
-            }
+            Self::Overloaded(sigs) => fmt_joined(f, sigs, " | ", fmt_signature),
         }
     }
+}
+
+fn fmt_joined<I: IntoIterator>(
+    f: &mut std::fmt::Formatter<'_>,
+    items: I,
+    sep: &str,
+    mut write_item: impl FnMut(&mut std::fmt::Formatter<'_>, I::Item) -> std::fmt::Result,
+) -> std::fmt::Result {
+    for (i, item) in items.into_iter().enumerate() {
+        if i > 0 {
+            f.write_str(sep)?;
+        }
+        write_item(f, item)?;
+    }
+    Ok(())
 }
 
 fn fmt_signature(f: &mut std::fmt::Formatter<'_>, sig: &Signature) -> std::fmt::Result {
@@ -976,23 +955,20 @@ fn fmt_signature(f: &mut std::fmt::Formatter<'_>, sig: &Signature) -> std::fmt::
         write!(f, "<{}>", sig.capabilities)?;
     }
     write!(f, "(")?;
-    for (i, parameter) in sig.parameters.iter().enumerate() {
-        if i > 0 {
-            write!(f, ", ")?;
-        }
-        if parameter.kind != BindingKind::Let {
+    fmt_joined(f, &sig.parameters, ", ", |f, p| {
+        if p.kind != BindingKind::Let {
             write!(
                 f,
                 "{} ",
-                if parameter.kind == BindingKind::Sig {
+                if p.kind == BindingKind::Sig {
                     "sig"
                 } else {
                     "mut"
                 }
             )?;
         }
-        write!(f, "{}: {}", parameter.name, parameter.ty)?;
-    }
+        write!(f, "{}: {}", p.name, p.ty)
+    })?;
     write!(f, "): {}", sig.result)
 }
 
@@ -1362,7 +1338,7 @@ impl Value {
             },
             _ => self.list()?.get(key.number()?.usize()?).cloned(),
         };
-        Ok(value.map(|v| Self::Some(Arc::new(v))).unwrap_or(Self::None))
+        Ok(Self::opt(value))
     }
 }
 

@@ -40,167 +40,88 @@ pub(crate) struct Definition {
     pub materialization: MaterializationEffect,
     receivers: u8,
 }
-const fn def(
-    name: &'static str,
-    documentation: &'static str,
-    parameters: &'static [(&'static str, bool)],
-    receivers: u8,
-    materialization: MaterializationEffect,
-) -> Definition {
-    Definition {
-        name,
-        documentation,
-        parameters,
-        materialization,
-        receivers,
-    }
+
+macro_rules! df_def {
+    (ctor $name:literal, $doc:literal, [$($p:expr),*]) => {
+        Definition { name: $name, documentation: $doc, parameters: &[$($p),*], receivers: 0, materialization: MaterializationEffect::Never }
+    };
+    (agg $method:literal, $doc:literal) => {
+        Definition {
+            name: concat!("DataFrame.", $method),
+            documentation: $doc,
+            parameters: &[("frame", true)],
+            receivers: FRAME | SERIES | GROUPED_FRAME,
+            materialization: MaterializationEffect::SeriesOnly,
+        }
+    };
+    ($method:literal, $doc:literal $(, [$($p:expr),*])? $(; recv: $r:expr)? $(; mat: $m:ident)?) => {
+        Definition {
+            name: concat!("DataFrame.", $method),
+            documentation: $doc,
+            parameters: &[("frame", true) $(, $($p),*)?],
+            receivers: df_def!(@or FRAME $(, $r)?),
+            materialization: df_def!(@mat $($m)?),
+        }
+    };
+    (@or $d:expr) => { $d };
+    (@or $d:expr, $v:expr) => { $v };
+    (@mat) => { MaterializationEffect::Never };
+    (@mat $m:ident) => { MaterializationEffect::$m };
 }
+
 const DEFINITIONS: &[Definition] = &[
-    def(
-        "DataFrame",
-        "Build a table from rows. The row type describes its columns.",
-        &[("rows", true)],
-        0,
-        MaterializationEffect::Never,
-    ),
-    def(
-        "DataFrame.to_list",
-        "Return the table's rows as an Ebi list.",
-        &[("frame", true)],
-        FRAME | SERIES,
-        MaterializationEffect::Always,
-    ),
-    def(
-        "DataFrame.select",
+    df_def!(ctor "DataFrame", "Build a table from rows. The row type describes its columns.", [("rows", true)]),
+    df_def!("to_list", "Return the table's rows as an Ebi list."; recv: FRAME | SERIES; mat: Always),
+    df_def!(
+        "select",
         "Keep the named columns in the requested order.",
-        &[("frame", true), ("columns", true)],
-        FRAME,
-        MaterializationEffect::Never,
+        [("columns", true)]
     ),
-    def(
-        "DataFrame.drop",
-        "Remove named columns.",
-        &[("frame", true), ("columns", true)],
-        FRAME,
-        MaterializationEffect::Never,
-    ),
-    def(
-        "DataFrame.rename",
+    df_def!("drop", "Remove named columns.", [("columns", true)]),
+    df_def!(
+        "rename",
         "Rename columns according to the supplied mapping.",
-        &[("frame", true), ("columns", true)],
-        FRAME,
-        MaterializationEffect::Never,
+        [("columns", true)]
     ),
-    def(
-        "DataFrame.assign",
+    df_def!(
+        "assign",
         "Add or replace columns with the provided values.",
-        &[("frame", true), ("columns", true)],
-        FRAME,
-        MaterializationEffect::Never,
+        [("columns", true)]
     ),
-    def(
-        "DataFrame.head",
-        "Keep the first n rows.",
-        &[("frame", true), ("n", false)],
-        FRAME,
-        MaterializationEffect::Never,
-    ),
-    def(
-        "DataFrame.tail",
-        "Keep the last n rows.",
-        &[("frame", true), ("n", false)],
-        FRAME,
-        MaterializationEffect::Never,
-    ),
-    def(
-        "DataFrame.sort_values",
+    df_def!("head", "Keep the first n rows.", [("n", false)]),
+    df_def!("tail", "Keep the last n rows.", [("n", false)]),
+    df_def!(
+        "sort_values",
         "Sort rows by selected columns in ascending or descending order.",
-        &[("frame", true), ("by", true), ("ascending", false)],
-        FRAME,
-        MaterializationEffect::Never,
+        [("by", true), ("ascending", false)]
     ),
-    def(
-        "DataFrame.groupby",
+    df_def!(
+        "groupby",
         "Group rows by one or more columns for later aggregation.",
-        &[("frame", true), ("by", true)],
-        FRAME,
-        MaterializationEffect::Never,
+        [("by", true)]
     ),
-    def(
-        "DataFrame.agg",
-        "Aggregate selected columns according to the specified operations, respecting groups.",
-        &[("frame", true), ("operations", true)],
-        FRAME | GROUPED_FRAME,
-        MaterializationEffect::Never,
-    ),
-    def(
-        "DataFrame.mean",
-        "Calculate column means, respecting groups.",
-        &[("frame", true)],
-        FRAME | SERIES | GROUPED_FRAME,
-        MaterializationEffect::SeriesOnly,
-    ),
-    def(
-        "DataFrame.sum",
-        "Sum numeric columns, respecting groups.",
-        &[("frame", true)],
-        FRAME | SERIES | GROUPED_FRAME,
-        MaterializationEffect::SeriesOnly,
-    ),
-    def(
-        "DataFrame.count",
-        "Count present values in the table's columns or groups.",
-        &[("frame", true)],
-        FRAME | SERIES | GROUPED_FRAME,
-        MaterializationEffect::SeriesOnly,
-    ),
-    def(
-        "DataFrame.min",
-        "Calculate column minima, respecting groups.",
-        &[("frame", true)],
-        FRAME | SERIES | GROUPED_FRAME,
-        MaterializationEffect::SeriesOnly,
-    ),
-    def(
-        "DataFrame.max",
-        "Calculate column maxima, respecting groups.",
-        &[("frame", true)],
-        FRAME | SERIES | GROUPED_FRAME,
-        MaterializationEffect::SeriesOnly,
-    ),
-    def(
-        "DataFrame.merge",
+    df_def!("agg", "Aggregate selected columns according to the specified operations, respecting groups.", [("operations", true)]; recv: FRAME | GROUPED_FRAME),
+    df_def!(agg "mean", "Calculate column means, respecting groups."),
+    df_def!(agg "sum", "Sum numeric columns, respecting groups."),
+    df_def!(agg "count", "Count present values in the table's columns or groups."),
+    df_def!(agg "min", "Calculate column minima, respecting groups."),
+    df_def!(agg "max", "Calculate column maxima, respecting groups."),
+    df_def!(
+        "merge",
         "Join another table on key columns using the selected join strategy and collision suffixes.",
-        &[
-            ("frame", true),
+        [
             ("right", true),
             ("on", true),
             ("how", false),
-            ("suffixes", false),
-        ],
-        FRAME,
-        MaterializationEffect::Never,
+            ("suffixes", false)
+        ]
     ),
-    def(
-        "DataFrame.isna",
-        "Return a table of flags marking missing values.",
-        &[("frame", true)],
-        SERIES,
-        MaterializationEffect::Never,
-    ),
-    def(
-        "DataFrame.fillna",
-        "Replace missing values with a supplied value.",
-        &[("frame", true), ("value", true)],
-        SERIES,
-        MaterializationEffect::Never,
-    ),
-    def(
-        "DataFrame.dropna",
+    df_def!("isna", "Return a table of flags marking missing values."; recv: SERIES),
+    df_def!("fillna", "Replace missing values with a supplied value.", [("value", true)]; recv: SERIES),
+    df_def!(
+        "dropna",
         "Drop rows with missing values, optionally checking just the selected columns.",
-        &[("frame", true), ("subset", false)],
-        FRAME,
-        MaterializationEffect::Never,
+        [("subset", false)]
     ),
 ];
 
@@ -381,23 +302,20 @@ pub(crate) fn execute(
                 .map(strings)
                 .transpose()?
                 .unwrap_or_else(|| frame.schema.keys().cloned().collect());
-            let mut mask = None;
-            for name in names {
+            let mask = names.into_iter().try_fold(None::<Series>, |prev, name| {
                 let present = frame.column(&name)?.isna()?.unary("not")?;
-                mask = Some(if let Some(previous) = mask {
-                    Series::binary(
+                Ok::<_, String>(Some(match prev {
+                    Some(previous) => Series::binary(
                         "and",
                         Value::Series(Arc::new(previous)),
                         Value::Series(Arc::new(present)),
-                    )?
-                } else {
-                    present
-                });
-            }
-            if let Some(mask) = mask {
-                frame.filter(&mask)
-            } else {
-                Ok(frame.clone())
+                    )?,
+                    None => present,
+                }))
+            })?;
+            match mask {
+                Some(mask) => frame.filter(&mask),
+                None => Ok(frame.clone()),
             }
         }
         _ => Err(format!(
@@ -411,6 +329,17 @@ pub(crate) struct Materialization {
     pub frame: Frame,
     pub series: Option<Series>,
     pub scalar: bool,
+}
+impl Materialization {
+    fn scalar_agg(frame: &Frame, column: &str, op: &str) -> Result<Self, String> {
+        let aggregate = frame.aggregate(&BTreeMap::from([(column.into(), op.into())]))?;
+        let series = aggregate.column(column)?;
+        Ok(Self {
+            frame: aggregate,
+            series: Some(series),
+            scalar: true,
+        })
+    }
 }
 pub(crate) fn materialization(
     name: &str,
@@ -426,18 +355,12 @@ pub(crate) fn materialization(
             if !frame.groups.is_empty() {
                 return Err("aggregate a grouped DataFrame before requesting its length".into());
             }
-            let name = frame
+            let column = frame
                 .schema
                 .keys()
                 .next()
                 .ok_or("DataFrame has no columns")?;
-            let aggregate = frame.aggregate(&BTreeMap::from([(name.clone(), "size".into())]))?;
-            let series = aggregate.column(name)?;
-            return Ok(Some(Materialization {
-                frame: aggregate,
-                series: Some(series),
-                scalar: true,
-            }));
+            return Ok(Some(Materialization::scalar_agg(frame, column, "size")?));
         }
     }
     let Some(definition) = definition(name) else {
@@ -464,14 +387,9 @@ pub(crate) fn materialization(
         })),
         ("mean" | "sum" | "count" | "min" | "max", Value::Series(series)) => {
             let selected = series.frame.project_series("value", series)?;
-            let aggregate =
-                selected.aggregate(&BTreeMap::from([("value".into(), operation.into())]))?;
-            let column = aggregate.column("value")?;
-            Ok(Some(Materialization {
-                frame: aggregate,
-                series: Some(column),
-                scalar: true,
-            }))
+            Ok(Some(Materialization::scalar_agg(
+                &selected, "value", operation,
+            )?))
         }
         _ => Ok(None),
     }

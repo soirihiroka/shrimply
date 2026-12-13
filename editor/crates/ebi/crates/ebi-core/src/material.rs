@@ -1,6 +1,6 @@
 //! Authored Box surface materials and their retained native constructors.
 
-use std::sync::{Arc, OnceLock};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 
@@ -71,89 +71,162 @@ pub enum Material {
     },
 }
 
+define_native_ops! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Op {
+        Glass => ("Material.glass", "Blur, refract and tint the previously drawn scene inside a Box."),
+        Shader => ("Material.shader", "Use an Ebi GPU function from ShaderContext to Color as a Box surface. The function runs directly in the surface render pass."),
+        Paper => ("Material.paper", "Draw smooth matte paper with fine pulp fibers and subtle grain. Animate seed to blend between repeatable patterns."),
+        Eggshell => ("Material.eggshell", "Draw a softly textured eggshell finish with a base color. Grain controls contrast from 0 to 1. Scale changes the texture size from 0.01 to 100."),
+        Marble => ("Material.marble", "Draw still, softly veined stone with a base color and vein color. Contrast sets vein strength and scale sets the size of the pattern."),
+        Hatches => ("Material.hatches", "Draw overlapping bundles of fine ink strokes. Density is measured in lines per 100 points. Roughness varies stroke direction. Crosshatch alternates between perpendicular directions."),
+    }
+}
+
+impl_variant_enum!(Op, "Material", "Material.", fn material_type, "material requires a Material constructor");
+
 macro_rules! mat_field {
-    (@ty num($unit:expr, $range:expr, $def:expr)) => {
-        Type::num($unit)
+    (@ty num($u:expr, $r:expr, $d:expr)) => {
+        Type::num($u)
     };
-    (@ty color($name:expr, $alpha:expr)) => {
+    (@ty color($n:expr, $a:expr)) => {
         Type::Color
     };
-    (@ty bool($def:expr)) => {
+    (@ty bool($d:expr)) => {
         Type::Bool
     };
-
-    (@parse $v:expr, $field:ident, num($unit:expr, $range:expr, $def:expr)) => {
-        parse_scalar($v, stringify!($field), $unit, $range)?
+    (@parse $v:expr, $f:ident, num($u:expr, $r:expr, $d:expr)) => {
+        parse_scalar($v, stringify!($f), $u, $r)?
     };
-    (@parse $v:expr, $field:ident, color($name:expr, $alpha:expr)) => {
-        parse_color($v, stringify!($field))?
+    (@parse $v:expr, $f:ident, color($n:expr, $a:expr)) => {
+        parse_color($v, stringify!($f))?
     };
-    (@parse $v:expr, $field:ident, bool($def:expr)) => {
+    (@parse $v:expr, $f:ident, bool($d:expr)) => {
         $v.boolean()?
     };
-
-    (@val $field:ident, num($unit:expr, $range:expr, $def:expr)) => {
-        Value::num(math::functions::approximate(f64::from(*$field))?, $unit)
+    (@val $f:ident, num($u:expr, $r:expr, $d:expr)) => {
+        Value::num(math::functions::approximate(f64::from(*$f))?, $u)
     };
-    (@val $field:ident, color($name:expr, $alpha:expr)) => {
-        Value::Color($field.clone())
+    (@val $f:ident, color($n:expr, $a:expr)) => {
+        Value::Color($f.clone())
     };
-    (@val $field:ident, bool($def:expr)) => {
-        Value::Bool(*$field)
+    (@val $f:ident, bool($d:expr)) => {
+        Value::Bool(*$f)
     };
-
-    (@def num($unit:expr, $range:expr, $def:expr)) => {
-        Ok::<Value, String>(Value::num($def, $unit))
+    (@def num($u:expr, $r:expr, $d:expr)) => {
+        Ok::<Value, String>(Value::num($d, $u))
     };
-    (@def color($name:expr, $alpha:expr)) => {
-        Color::parse($name).map(|c| Value::Color(Color(c.0.with_alpha($alpha))))
+    (@def color($n:expr, $a:expr)) => {
+        Color::parse($n).map(|c| Value::Color(Color(c.0.with_alpha($a))))
     };
-    (@def bool($def:expr)) => {
-        Ok::<Value, String>(Value::Bool($def))
+    (@def bool($d:expr)) => {
+        Ok::<Value, String>(Value::Bool($d))
     };
 }
 
-macro_rules! define_standard_materials {
+macro_rules! define_materials {
     ($( $variant:ident ($tag:literal) { $( $field:ident : $kind:ident ( $($arg:expr),+ ) ),+ $(,)? } ),+ $(,)?) => {
-        fn parse_standard(tag: &str, fields: &[Value]) -> Result<Option<Material>, String> {
-            match (tag, fields) {
-                $( ($tag, [$($field),+]) => Ok(Some(Material::$variant {
-                    $( $field: mat_field!(@parse $field, $field, $kind($($arg),+)) ),+
-                })), )+
-                _ => Ok(None),
+        impl Material {
+            pub fn ty() -> Type {
+                material_type().as_ref().clone()
+            }
+            pub fn from_value(value: &Value) -> Result<Self, String> {
+                let (tag, fields) = expect_variant(value)?;
+                match (tag, fields) {
+                    $( ($tag, [$($field),+]) => Ok(Self::$variant {
+                        $( $field: mat_field!(@parse $field, $field, $kind($($arg),+)) ),+
+                    }), )+
+                    ("shader", [Value::String(source), inputs, backdrop, work]) => {
+                        validate_shader_source(source)?;
+                        let inputs = inputs.list()?;
+                        if inputs.len() != SHADER_INPUT_COMPONENTS {
+                            return Err("invalid packed Material.shader inputs".into());
+                        }
+                        let mut params = [[0.0; 4]; INPUT_COUNT];
+                        for (slot, input) in params.iter_mut().flatten().zip(inputs.iter()) {
+                            let bits = u32::try_from(input.number()?.usize()?)
+                                .map_err(|_| "invalid packed Material.shader input")?;
+                            *slot = f32::from_bits(bits);
+                            if !slot.is_finite() {
+                                return Err("invalid packed Material.shader input".into());
+                            }
+                        }
+                        Ok(Self::Shader {
+                            source: source.clone(),
+                            inputs: params,
+                            backdrop: backdrop.boolean()?,
+                            work: work.number()?.usize()?,
+                        })
+                    }
+                    _ => Err(format!("invalid Material.{tag} value")),
+                }
+            }
+            pub fn value(&self) -> Result<Value, String> {
+                let (op, fields) = match self {
+                    $( Self::$variant { $($field),+ } => (
+                        Op::$variant,
+                        vec![$( mat_field!(@val $field, $kind($($arg),+)) ),+],
+                    ), )+
+                    Self::Shader { source, inputs, backdrop, work } => (
+                        Op::Shader,
+                        vec![Value::String(source.clone()), packed_values(inputs), Value::Bool(*backdrop), Value::scalar(*work)],
+                    ),
+                };
+                Ok(op.value(fields))
             }
         }
-        fn value_standard(material: &Material) -> Result<Option<(Op, Vec<Value>)>, String> {
-            match material {
-                $( Material::$variant { $($field),+ } => Ok(Some((Op::$variant, vec![
-                    $( mat_field!(@val $field, $kind($($arg),+)) ),+
-                ]))), )+
-                _ => Ok(None),
+        impl Op {
+            fn parameters(self) -> Vec<(&'static str, Type, bool)> {
+                match self {
+                    $( Self::$variant => vec![$( (stringify!($field), mat_field!(@ty $kind($($arg),+)), false) ),+], )+
+                    Self::Shader => vec![
+                        ("source", Type::String, true),
+                        ("inputs", Type::vec(Type::number(), SHADER_INPUT_COMPONENTS), false),
+                        ("backdrop", Type::Bool, false),
+                        ("work", Type::number(), true),
+                    ],
+                }
             }
-        }
-        fn parameters_standard(op: Op) -> Option<Vec<(&'static str, Type, bool)>> {
-            match op {
-                $( Op::$variant => Some(vec![
-                    $( (stringify!($field), mat_field!(@ty $kind($($arg),+)), false) ),+
-                ]), )+
-                _ => None,
+            pub fn signature(self) -> (Vec<(&'static str, Type, bool)>, Type) {
+                let parameters = if self == Self::Shader {
+                    vec![("wgsl", Type::String, true), ("dpi", Type::number(), true), ("work", Type::number(), true), ("inputs", Type::Unknown, false)]
+                } else {
+                    self.parameters()
+                };
+                (parameters, Material::ty())
             }
-        }
-        fn execute_standard(op: Op, args: &imbl::OrdMap<String, Value>) -> Result<Option<Vec<Value>>, String> {
-            match op {
-                $( Op::$variant => Ok(Some(vec![
-                    $( match args.get(stringify!($field)) {
-                        Some(v) => v.clone(),
-                        None => mat_field!(@def $kind($($arg),+))?,
-                    } ),+
-                ])), )+
-                _ => Ok(None),
+            pub fn execute(self, args: &imbl::OrdMap<String, Value>) -> Result<Value, String> {
+                if self == Self::Shader {
+                    let Some(Value::String(source)) = args.get("wgsl") else {
+                        return Err("Material.shader needs a compiled GPU function".into());
+                    };
+                    validate_shader_source(source)?;
+                    let work = args.get("work").ok_or("a compiled material shader needs work evidence")?;
+                    let components = crate::math::texture::shader::packed_inputs(args, SHADER_INPUT_COMPONENTS)?;
+                    let mut inputs = [[0.0; 4]; INPUT_COUNT];
+                    for (slot, component) in inputs.iter_mut().flatten().zip(components) {
+                        *slot = component;
+                    }
+                    return Ok(self.value(vec![Value::String(source.clone()), packed_values(&inputs), Value::Bool(false), work.clone()]));
+                }
+                let fields = match self {
+                    $( Self::$variant => vec![$(
+                        match args.get(stringify!($field)) {
+                            Some(v) => v.clone(),
+                            None => mat_field!(@def $kind($($arg),+))?,
+                        }
+                    ),+], )+
+                    Self::Shader => unreachable!(),
+                };
+                let value = self.value(fields);
+                Material::from_value(&value)?;
+                Ok(value)
             }
         }
     };
 }
 
-define_standard_materials! {
+define_materials! {
     Glass ("glass") {
         blur: num(Unit::Length, 0.0..=f32::MAX, 4.into()),
         refraction: num(Unit::Length, 0.0..=f32::MAX, 3.into()),
@@ -187,177 +260,6 @@ define_standard_materials! {
     },
 }
 
-impl Material {
-    pub fn ty() -> Type {
-        material_type().as_ref().clone()
-    }
-
-    pub fn from_value(value: &Value) -> Result<Self, String> {
-        let Value::Variant { ty, tag, fields } = value else {
-            return Err("material requires a Material constructor".into());
-        };
-        if ty.as_ref() != material_type().as_ref() {
-            return Err("material requires a Material constructor".into());
-        }
-        if let Some(material) = parse_standard(tag.as_str(), fields.as_ref())? {
-            return Ok(material);
-        }
-        match (tag.as_str(), fields.as_ref()) {
-            ("shader", [Value::String(source), inputs, backdrop, work]) => {
-                validate_shader_source(source)?;
-                let inputs = inputs.list()?;
-                if inputs.len() != SHADER_INPUT_COMPONENTS {
-                    return Err("invalid packed Material.shader inputs".into());
-                }
-                let mut params = [[0.0; 4]; INPUT_COUNT];
-                for (slot, input) in params.iter_mut().flatten().zip(inputs.iter()) {
-                    let bits = u32::try_from(input.number()?.usize()?)
-                        .map_err(|_| "invalid packed Material.shader input")?;
-                    *slot = f32::from_bits(bits);
-                    if !slot.is_finite() {
-                        return Err("invalid packed Material.shader input".into());
-                    }
-                }
-                Ok(Self::Shader {
-                    source: source.clone(),
-                    inputs: params,
-                    backdrop: backdrop.boolean()?,
-                    work: work.number()?.usize()?,
-                })
-            }
-            _ => Err(format!("invalid Material.{tag} value")),
-        }
-    }
-
-    pub fn value(&self) -> Result<Value, String> {
-        let (op, fields) = match value_standard(self)? {
-            Some(pair) => pair,
-            None => match self {
-                Self::Shader {
-                    source,
-                    inputs,
-                    backdrop,
-                    work,
-                } => (
-                    Op::Shader,
-                    vec![
-                        Value::String(source.clone()),
-                        packed_values(inputs),
-                        Value::Bool(*backdrop),
-                        Value::scalar(*work),
-                    ],
-                ),
-                _ => unreachable!("standard material"),
-            },
-        };
-        Ok(op.value(fields))
-    }
-}
-
-define_native_ops! {
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-    pub enum Op {
-        Glass => ("Material.glass", "Blur, refract and tint the previously drawn scene inside a Box."),
-        Shader => ("Material.shader", "Use an Ebi GPU function from ShaderContext to Color as a Box surface. The function runs directly in the surface render pass."),
-        Paper => ("Material.paper", "Draw smooth matte paper with fine pulp fibers and subtle grain. Animate seed to blend between repeatable patterns."),
-        Eggshell => ("Material.eggshell", "Draw a softly textured eggshell finish with a base color. Grain controls contrast from 0 to 1. Scale changes the texture size from 0.01 to 100."),
-        Marble => ("Material.marble", "Draw still, softly veined stone with a base color and vein color. Contrast sets vein strength and scale sets the size of the pattern."),
-        Hatches => ("Material.hatches", "Draw overlapping bundles of fine ink strokes. Density is measured in lines per 100 points. Roughness varies stroke direction. Crosshatch alternates between perpendicular directions."),
-    }
-}
-
-impl Op {
-    fn tag(self) -> &'static str {
-        self.declaration()
-            .0
-            .split_once('.')
-            .expect("qualified material constructor")
-            .1
-    }
-
-    fn parameters(self) -> Vec<(&'static str, Type, bool)> {
-        parameters_standard(self).unwrap_or_else(|| {
-            vec![
-                ("source", Type::String, true),
-                (
-                    "inputs",
-                    Type::vec(Type::number(), SHADER_INPUT_COMPONENTS),
-                    false,
-                ),
-                ("backdrop", Type::Bool, false),
-                ("work", Type::number(), true),
-            ]
-        })
-    }
-
-    pub fn signature(self) -> (Vec<(&'static str, Type, bool)>, Type) {
-        let parameters = if self == Self::Shader {
-            vec![
-                ("wgsl", Type::String, true),
-                ("dpi", Type::number(), true),
-                ("work", Type::number(), true),
-                ("inputs", Type::Unknown, false),
-            ]
-        } else {
-            self.parameters()
-        };
-        (parameters, Material::ty())
-    }
-
-    fn value(self, fields: Vec<Value>) -> Value {
-        Value::Variant {
-            ty: material_type().clone(),
-            tag: self.tag().into(),
-            fields: fields.into(),
-        }
-    }
-
-    pub fn execute(self, args: &imbl::OrdMap<String, Value>) -> Result<Value, String> {
-        if let Some(fields) = execute_standard(self, args)? {
-            let value = self.value(fields);
-            Material::from_value(&value)?;
-            return Ok(value);
-        }
-        let Some(Value::String(source)) = args.get("wgsl") else {
-            return Err("Material.shader needs a compiled GPU function".into());
-        };
-        validate_shader_source(source)?;
-        let work = args
-            .get("work")
-            .ok_or("a compiled material shader needs work evidence")?;
-        let components =
-            crate::math::texture::shader::packed_inputs(args, SHADER_INPUT_COMPONENTS)?;
-        let mut inputs = [[0.0; 4]; INPUT_COUNT];
-        for (slot, component) in inputs.iter_mut().flatten().zip(components) {
-            *slot = component;
-        }
-        Ok(self.value(vec![
-            Value::String(source.clone()),
-            packed_values(&inputs),
-            Value::Bool(false),
-            work.clone(),
-        ]))
-    }
-}
-
-fn material_type() -> &'static Arc<Type> {
-    static MATERIAL: OnceLock<Arc<Type>> = OnceLock::new();
-    MATERIAL.get_or_init(|| {
-        Arc::new(Type::Enum {
-            name: "Material".into(),
-            variants: Op::ALL
-                .into_iter()
-                .map(|op| {
-                    (
-                        op.tag().into(),
-                        op.parameters().into_iter().map(|(_, ty, _)| ty).collect(),
-                    )
-                })
-                .collect(),
-        })
-    })
-}
-
 fn packed_values(inputs: &[[f32; 4]; INPUT_COUNT]) -> Value {
     // Preserve every finite f32, including subnormal values, through Ebi's
     // exact rational transport without converting floats back to fractions.
@@ -366,7 +268,7 @@ fn packed_values(inputs: &[[f32; 4]; INPUT_COUNT]) -> Value {
         inputs
             .iter()
             .flatten()
-            .map(|value| Value::scalar(u64::from(value.to_bits())))
+            .map(|v| Value::scalar(u64::from(v.to_bits())))
             .collect(),
     ))
 }

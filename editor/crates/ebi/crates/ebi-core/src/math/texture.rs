@@ -56,27 +56,27 @@ impl Op {
         } else {
             vec![("texture", Type::Texture, true)]
         };
-        let space = || Type::string_choices(math::color::MixSpace::ALL.map(|space| space.name()));
-        let channels = || Type::string_choices(image::MASK_CHANNELS);
+        let p = pair_type();
+        let n = Type::number();
         args.extend(match self {
             Self::Shader => vec![
-                ("size", pair_type(), false),
+                ("size", p.clone(), false),
                 ("wgsl", Type::String, true),
-                ("dpi", Type::number(), true),
-                ("work", Type::number(), true),
+                ("dpi", n.clone(), true),
+                ("work", n.clone(), true),
                 ("inputs", Type::Unknown, false),
             ],
             Self::Texture => vec![
-                ("size", pair_type(), true),
+                ("size", p.clone(), true),
                 ("pixels", Type::list(Type::Color), false),
                 ("fill", Type::Color, false),
             ],
             Self::Size | Self::Grayscale | Self::Invert => vec![],
-            Self::Pixel => vec![("at", pair_type(), true)],
-            Self::Sample => vec![("uv", pair_type(), true), ("repeat_x", Type::Bool, false)],
-            Self::Crop => vec![("min", pair_type(), true), ("size", pair_type(), true)],
+            Self::Pixel => vec![("at", p.clone(), true)],
+            Self::Sample => vec![("uv", p.clone(), true), ("repeat_x", Type::Bool, false)],
+            Self::Crop => vec![("min", p.clone(), true), ("size", p.clone(), true)],
             Self::Resize => vec![
-                ("size", pair_type(), true),
+                ("size", p.clone(), true),
                 (
                     "filter",
                     Type::string_choices(image::FILTERS.map(|(n, _)| n)),
@@ -95,67 +95,66 @@ impl Op {
                 ("fill", Type::Color, false),
             ],
             Self::Pad => vec![
-                ("size", pair_type(), true),
-                ("at", pair_type(), false),
+                ("size", p.clone(), true),
+                ("at", p.clone(), false),
                 ("fill", Type::Color, false),
             ],
-            Self::Tile => vec![("size", pair_type(), true)],
-            Self::Blur => vec![("radius", Type::number(), false)],
+            Self::Tile => vec![("size", p.clone(), true)],
+            Self::Blur => vec![("radius", n.clone(), false)],
             Self::Sharpen => vec![
-                ("radius", Type::number(), false),
-                ("amount", Type::number(), false),
-                ("threshold", Type::number(), false),
+                ("radius", n.clone(), false),
+                ("amount", n.clone(), false),
+                ("threshold", n.clone(), false),
             ],
             Self::Brightness | Self::Contrast | Self::Saturation => {
-                vec![("factor", Type::number(), false)]
+                vec![("factor", n.clone(), false)]
             }
             Self::Hue => vec![("angle", Type::angle(), true)],
             Self::Blend => vec![
                 ("other", Type::Texture, true),
-                ("amount", Type::number(), false),
-                ("space", space(), false),
+                ("amount", n.clone(), false),
+                (
+                    "space",
+                    Type::string_choices(math::color::MixSpace::ALL.map(|s| s.name())),
+                    false,
+                ),
             ],
             Self::Composite => vec![
                 ("over", Type::Texture, true),
-                ("at", pair_type(), false),
+                ("at", p.clone(), false),
                 (
                     "mode",
-                    Type::string_choices(panko::LayerBlendMode::ALL.iter().map(|mode| {
-                        serde_json::to_value(mode)
-                            .expect("registered layer blend mode")
+                    Type::string_choices(panko::LayerBlendMode::ALL.iter().map(|m| {
+                        serde_json::to_value(m)
+                            .unwrap()
                             .as_str()
-                            .expect("layer blend mode has a string representation")
+                            .unwrap()
                             .to_owned()
                     })),
                     false,
                 ),
-                ("opacity", Type::number(), false),
+                ("opacity", n.clone(), false),
             ],
             Self::Mask => vec![
                 ("mask", Type::Texture, true),
-                ("channel", channels(), false),
+                ("channel", Type::string_choices(image::MASK_CHANNELS), false),
             ],
             Self::WithAlpha => vec![
-                (
-                    "alpha",
-                    Type::union_of([Type::Texture, Type::number()]),
-                    true,
-                ),
-                ("channel", channels(), false),
+                ("alpha", Type::union_of([Type::Texture, n.clone()]), true),
+                ("channel", Type::string_choices(image::MASK_CHANNELS), false),
             ],
-            Self::Cutout => vec![("threshold", Type::number(), false)],
+            Self::Cutout => vec![("threshold", n.clone(), false)],
             Self::Draw => vec![("content", Type::Element, true)],
         });
-        (
-            args,
-            match self {
-                Self::Size => pair_type(),
-                Self::Pixel => Type::Color,
-                Self::Sample => Type::vec(Type::number(), 4),
-                _ => Type::Texture,
-            },
-        )
+        let ret = match self {
+            Self::Size => p,
+            Self::Pixel => Type::Color,
+            Self::Sample => Type::vec(n, 4),
+            _ => Type::Texture,
+        };
+        (args, ret)
     }
+
     pub fn check(
         self,
         args: &std::collections::BTreeMap<String, Type>,
@@ -168,9 +167,34 @@ impl Op {
         }
         Ok(result)
     }
+
     pub fn execute(self, args: &Arguments) -> Result<Value, String> {
         self.evaluate(args, |_| Ok(()))
     }
+
+    fn charge(
+        self,
+        cost: Cost,
+        reserve: &mut impl FnMut(Cost) -> Result<(), String>,
+    ) -> Result<Cost, String> {
+        if cost.bytes.max(cost.output_bytes) > MAX_BYTES {
+            return Err(format!(
+                "{} requires {} temporary bytes, exceeding the texture byte budget {MAX_BYTES}",
+                self.name(),
+                cost.bytes
+            ));
+        }
+        if cost.work > MAX_WORK {
+            return Err(format!(
+                "{} requires {} work units, exceeding the texture work budget {MAX_WORK}",
+                self.name(),
+                cost.work
+            ));
+        }
+        reserve(cost)?;
+        Ok(cost)
+    }
+
     pub fn evaluate(
         self,
         args: &Arguments,
@@ -188,7 +212,9 @@ impl Op {
         let key = if self == Self::Draw {
             draw::key(args)?
         } else {
-            self.cached().then(|| cache::key(self, args)).transpose()?
+            (!matches!(self, Self::Size | Self::Pixel | Self::Sample))
+                .then(|| cache::key(self, args))
+                .transpose()?
         };
         if let Some(key) = &key
             && let Some(texture) = cache::get(key)
@@ -200,94 +226,59 @@ impl Op {
             })?;
             return Ok(Value::Texture(texture));
         }
-        let mut prepared = None;
-        let cost = match self {
-            Self::Texture => raster::cost(args)?,
-            Self::Draw => draw::cost(args)?,
-            Self::Shader => shader::cost(args)?,
-            _ => {
-                let (cost, edit) = edit::prepare(self, args)?;
-                prepared = Some(edit);
-                cost
-            }
-        };
-        if cost.bytes.max(cost.output_bytes) > MAX_BYTES {
-            return Err(format!(
-                "{} requires {} temporary bytes, exceeding the texture byte budget {MAX_BYTES}",
-                self.name(),
-                cost.bytes
-            ));
-        }
-        if cost.work > MAX_WORK {
-            return Err(format!(
-                "{} requires {} work units, exceeding the texture work budget {MAX_WORK}",
-                self.name(),
-                cost.work
-            ));
-        }
-        reserve(cost)?;
         let value = match self {
-            Self::Texture => raster::execute(args),
-            Self::Draw => draw::execute(args, cost),
-            Self::Shader => shader::execute(args, key.as_deref().expect("cached shader")),
-            _ => prepared.expect("prepared texture edit").run(),
-        }?;
+            Self::Texture => {
+                self.charge(raster::cost(args)?, &mut reserve)?;
+                raster::execute(args)?
+            }
+            Self::Draw => {
+                let cost = self.charge(draw::cost(args)?, &mut reserve)?;
+                draw::execute(args, cost)?
+            }
+            Self::Shader => {
+                self.charge(shader::cost(args)?, &mut reserve)?;
+                shader::execute(args, key.as_deref().expect("cached shader"))?
+            }
+            _ => edit::evaluate(self, args, |c| self.charge(c, &mut reserve).map(|_| ()))?,
+        };
         if let (Some(key), Value::Texture(texture)) = (key, &value)
             && !args
                 .values()
-                .any(|value| matches!(value,Value::Texture(input)if Arc::ptr_eq(input,texture)))
+                .any(|v| matches!(v, Value::Texture(input) if Arc::ptr_eq(input, texture)))
         {
             return Ok(Value::Texture(cache::publish(key, texture.clone())));
         }
         Ok(value)
     }
-    fn cached(self) -> bool {
-        !matches!(self, Self::Size | Self::Pixel | Self::Sample)
-    }
 }
+
 fn pair_type() -> Type {
     Type::vec(Type::number(), 2)
 }
-fn required<'a>(args: &'a Arguments, name: &str) -> Result<&'a Value, String> {
-    args.get(name)
-        .ok_or_else(|| format!("texture missing '{name}'"))
-}
-fn number(args: &Arguments, name: &str, default: f64) -> Result<f64, String> {
-    Args::new(args).f64_or(name, default)
-}
-fn text<'a>(args: &'a Arguments, name: &str, default: &'a str) -> Result<&'a str, String> {
-    Args::new(args).str_or(name, default)
-}
-fn boolean(args: &Arguments, name: &str, default: bool) -> Result<bool, String> {
-    Args::named(args, "texture").bool_or(name, default)
-}
+
 fn pair(value: &Value) -> Result<[u32; 2], String> {
     let values = value.list()?;
     if values.len() != 2 {
         return Err("texture coordinates require two integer values [x,y]".into());
     }
-    Ok([
-        u32::try_from(values[0].number()?.usize()?)
-            .map_err(|_| "texture coordinate exceeds u32")?,
-        u32::try_from(values[1].number()?.usize()?)
-            .map_err(|_| "texture coordinate exceeds u32")?,
-    ])
+    let coord = |v: &Value| {
+        u32::try_from(v.number()?.usize()?).map_err(|_| "texture coordinate exceeds u32".to_string())
+    };
+    Ok([coord(&values[0])?, coord(&values[1])?])
 }
-fn texture<'a>(args: &'a Arguments, name: &str) -> Result<&'a Arc<Texture>, String> {
-    required(args, name)?
-        .texture()
-        .map_err(|_| format!("{name} requires Texture"))
-}
+
 fn publish(size: [u32; 2], pixels: Vec<u8>) -> Result<Value, String> {
-    Texture::new(size[0], size[1], pixels.into()).map(|texture| Value::Texture(Arc::new(texture)))
+    Texture::new(size[0], size[1], pixels.into()).map(|t| Value::Texture(Arc::new(t)))
 }
+
 fn color(args: &Arguments, name: &str) -> Result<[u8; 4], String> {
     match args.get(name) {
-        Some(Value::Color(color)) => color.rgba8(),
+        Some(Value::Color(c)) => c.rgba8(),
         None => Ok([0; 4]),
         _ => Err(format!("texture {name} requires Color")),
     }
 }
+
 fn checked_product(a: usize, b: usize) -> Result<usize, String> {
     a.checked_mul(b)
         .ok_or_else(|| "texture resource budget overflow".into())

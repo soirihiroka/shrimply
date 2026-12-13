@@ -1,13 +1,64 @@
 use crate::gpu::{Buffer, ImportedFrame, Renderer, Submission};
 use shrimply_preview_render_core::{DecodedImage, Layer, Raster, Source};
 use shrimply_render_core::{
-    LayerBlendMode, LayerKind, Nv12LayerParams, Region, RetainedLayers, VideoSampleMethod,
+    CubeLut, LayerBlendMode, LayerKind, Nv12LayerParams, Region, RetainedLayers, VideoSampleMethod,
     aligned_rgba_region, math::Mat3, normal_rgba_layer, place_canvas_region,
 };
 use shrimply_visual_frame::{GpuFrame, VideoFrame};
 use std::collections::{HashMap, HashSet};
+use std::hash::Hash;
 use std::rc::Rc;
 use std::sync::{Arc, Weak};
+
+/// Frame-scoped cache that retains only entries touched during the current frame.
+pub(crate) struct FrameCache<K, V> {
+    pub(crate) map: HashMap<K, V>,
+    used: HashSet<K>,
+}
+
+impl<K, V> Default for FrameCache<K, V> {
+    fn default() -> Self {
+        Self {
+            map: HashMap::new(),
+            used: HashSet::new(),
+        }
+    }
+}
+
+impl<K: Eq + Hash + Clone, V> FrameCache<K, V> {
+    pub(crate) fn begin_frame(&mut self) {
+        self.used.clear();
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.map.clear();
+        self.used.clear();
+    }
+
+    pub(crate) fn mark(&mut self, key: K) {
+        self.used.insert(key);
+    }
+
+    pub(crate) fn retain_used(&mut self) {
+        self.map.retain(|k, _| self.used.contains(k));
+    }
+
+    pub(crate) fn retain_with(&mut self, mut keep: impl FnMut(&K, &mut V, bool) -> bool) {
+        self.map.retain(|k, v| keep(k, v, self.used.contains(k)));
+    }
+
+    pub(crate) fn get_or_try_insert(
+        &mut self,
+        key: K,
+        create: impl FnOnce() -> Result<V, String>,
+    ) -> Result<&mut V, String> {
+        self.used.insert(key.clone());
+        match self.map.entry(key) {
+            std::collections::hash_map::Entry::Occupied(entry) => Ok(entry.into_mut()),
+            std::collections::hash_map::Entry::Vacant(entry) => Ok(entry.insert(create()?)),
+        }
+    }
+}
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
 struct SampledImage {
@@ -18,57 +69,83 @@ struct SampledImage {
 
 #[derive(Default)]
 pub(super) struct Sources {
-    images: HashMap<u64, Buffer>,
+    images: FrameCache<u64, Buffer>,
     sampled_images: RetainedLayers<SampledImage, Buffer>,
     previous_samples: HashSet<SampledImage>,
     frame_samples: HashSet<SampledImage>,
-    videos: HashMap<usize, Rc<ImportedFrame>>,
-    live_rgba: HashMap<u64, Buffer>,
-    luts: HashMap<usize, (Weak<shrimply_render_core::CubeLut>, Buffer)>,
-    used_images: HashSet<u64>,
-    used_videos: HashSet<usize>,
-    used_live_rgba: HashSet<u64>,
-    used_luts: HashSet<usize>,
+    videos: FrameCache<usize, Rc<ImportedFrame>>,
+    live_rgba: FrameCache<u64, Buffer>,
+    luts: FrameCache<usize, (Weak<CubeLut>, Buffer)>,
 }
 
 impl Sources {
     pub(super) fn begin_frame(&mut self) {
         std::mem::swap(&mut self.previous_samples, &mut self.frame_samples);
         self.frame_samples.clear();
-        self.used_images.clear();
-        self.used_videos.clear();
-        self.used_live_rgba.clear();
-        self.used_luts.clear();
+        self.images.begin_frame();
+        self.videos.begin_frame();
+        self.live_rgba.begin_frame();
+        self.luts.begin_frame();
     }
 
     pub(super) fn retain_used(&mut self) {
-        self.images.retain(|k, _| self.used_images.contains(k));
-        self.videos.retain(|k, frame| {
+        self.images.retain_used();
+        self.videos.retain_with(|_, frame, used| {
             // Dropping an in-flight import would wait on the GPU.
-            self.used_videos.contains(k) || !frame.completed().expect("poll imported video frame")
+            used || !frame.completed().expect("poll imported video frame")
         });
-        self.live_rgba
-            .retain(|k, _| self.used_live_rgba.contains(k));
+        self.live_rgba.retain_used();
         self.luts
-            .retain(|k, (lut, _)| self.used_luts.contains(k) && lut.strong_count() > 0);
+            .retain_with(|_, (lut, _), used| used && lut.strong_count() > 0);
+    }
+
+    pub(super) fn has_image(&self, identity: u64) -> bool {
+        self.images.map.contains_key(&identity)
+    }
+
+    fn get_lut(&self, lut: &Arc<CubeLut>) -> Option<&Buffer> {
+        let key = Arc::as_ptr(lut) as usize;
+        self.luts.map.get(&key).and_then(|(cached, buffer)| {
+            cached
+                .upgrade()
+                .is_some_and(|existing| Arc::ptr_eq(&existing, lut))
+                .then_some(buffer)
+        })
+    }
+
+    pub(super) fn has_lut(&self, lut: &Arc<CubeLut>) -> bool {
+        self.get_lut(lut).is_some()
+    }
+
+    pub(super) fn insert_lut(
+        &mut self,
+        renderer: &Renderer,
+        lut: &Arc<CubeLut>,
+        bytes: &[u8],
+    ) -> Result<(), String> {
+        let key = Arc::as_ptr(lut) as usize;
+        self.luts.mark(key);
+        if self.get_lut(lut).is_none() {
+            let buffer = renderer.upload(bytes)?;
+            self.luts.map.insert(key, (Arc::downgrade(lut), buffer));
+        }
+        Ok(())
     }
 
     pub(super) fn lut(
         &mut self,
         renderer: &Renderer,
-        lut: &Arc<shrimply_render_core::CubeLut>,
+        lut: &Arc<CubeLut>,
     ) -> Result<Buffer, String> {
         let key = Arc::as_ptr(lut) as usize;
-        self.used_luts.insert(key);
-        if let Some((cached, buffer)) = self.luts.get(&key)
-            && cached
-                .upgrade()
-                .is_some_and(|existing| Arc::ptr_eq(&existing, lut))
-        {
+        self.luts.mark(key);
+        if let Some(buffer) = self.get_lut(lut) {
             return Ok(buffer.clone());
         }
         let buffer = renderer.upload(&lut.pack_rgba32f_bytes())?;
-        self.luts.insert(key, (Arc::downgrade(lut), buffer.clone()));
+        self.luts
+            .map
+            .insert(key, (Arc::downgrade(lut), buffer.clone()));
         Ok(buffer)
     }
 
@@ -78,24 +155,19 @@ impl Sources {
         serial: u64,
         rgba: &[u8],
     ) -> Result<Buffer, String> {
-        self.used_live_rgba.insert(serial);
-        if let Some(buffer) = self.live_rgba.get(&serial) {
-            return Ok(buffer.clone());
-        }
-        let buffer = renderer.upload(rgba)?;
-        self.live_rgba.insert(serial, buffer.clone());
-        Ok(buffer)
+        Ok(self
+            .live_rgba
+            .get_or_try_insert(serial, || renderer.upload(rgba))?
+            .clone())
     }
 
     pub(super) fn image(&mut self, renderer: &Renderer, image: &Raster) -> Result<Buffer, String> {
-        let key = image.identity();
-        self.used_images.insert(key);
-        if let Some(buffer) = self.images.get(&key) {
-            return Ok(buffer.clone());
-        }
-        let buffer = renderer.upload(image.rgba8()?.as_ref())?;
-        self.images.insert(key, buffer.clone());
-        Ok(buffer)
+        Ok(self
+            .images
+            .get_or_try_insert(image.identity(), || {
+                renderer.upload(image.rgba8()?.as_ref())
+            })?
+            .clone())
     }
 
     /// Rasterize stable stills into their clipped canvas region once per transform.
@@ -190,18 +262,14 @@ impl Sources {
         video: &Arc<VideoFrame>,
     ) -> Result<Buffer, String> {
         let key = Arc::as_ptr(video) as usize;
-        self.used_videos.insert(key);
-        if let Some(imported) = self.videos.get(&key) {
-            return Ok(imported.output.clone());
-        }
-        let imported = ImportedFrame::import(renderer, video.clone())?;
-        let buffer = imported.output.clone();
-        self.videos.insert(key, Rc::new(imported));
-        Ok(buffer)
+        let imported = self.videos.get_or_try_insert(key, || {
+            Ok(Rc::new(ImportedFrame::import(renderer, video.clone())?))
+        })?;
+        Ok(imported.output.clone())
     }
 
     pub(super) fn video_import(&self, video: &Arc<VideoFrame>) -> Rc<ImportedFrame> {
-        self.videos[&(Arc::as_ptr(video) as usize)].clone()
+        self.videos.map[&(Arc::as_ptr(video) as usize)].clone()
     }
 
     pub(super) fn decoded(

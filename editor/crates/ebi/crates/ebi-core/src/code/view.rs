@@ -20,12 +20,14 @@ impl Style {
         take!(fill, background, bold, italic, underline, strike, opacity);
     }
 }
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RangeOrigin {
     pub owner: Arc<str>,
     pub revision: Arc<str>,
     pub scope_id: Option<Arc<str>>,
 }
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Range {
     pub start_line: usize,
@@ -50,10 +52,13 @@ impl Range {
             && (line, column) < (self.end_line, self.end_column)
     }
     pub fn validate(&self) -> Result<(), String> {
-        if self.start_line == 0
-            || self.start_column == 0
-            || self.end_line == 0
-            || self.end_column == 0
+        if [
+            self.start_line,
+            self.start_column,
+            self.end_line,
+            self.end_column,
+        ]
+        .contains(&0)
             || (self.start_line, self.start_column) > (self.end_line, self.end_column)
         {
             return Err("CodeRange uses 1-based line/Unicode-column positions and an exclusive end; end must follow start".into());
@@ -61,6 +66,7 @@ impl Range {
         Ok(())
     }
 }
+
 /// A content revision ignores paths and parser artifacts: only source language
 /// and authored text determine whether an existing selection still names it.
 pub fn source_revision(document: &Document) -> Arc<str> {
@@ -83,15 +89,11 @@ impl<'a> SourceIndex<'a> {
         let mut lines = Vec::new();
         let mut start = 0;
         for line in source.split_inclusive('\n') {
-            let end = start + line.len();
-            let body = line.strip_suffix('\n').unwrap_or(line);
-            let body = if line.ends_with('\n') {
-                body.strip_suffix('\r').unwrap_or(body)
-            } else {
-                body
-            };
+            let body = line
+                .strip_suffix('\n')
+                .map_or(line, |b| b.strip_suffix('\r').unwrap_or(b));
             lines.push(start..start + body.len());
-            start = end;
+            start += line.len();
         }
         if source.is_empty() || source.ends_with('\n') {
             lines.push(source.len()..source.len());
@@ -180,24 +182,24 @@ impl<'a> SourceIndex<'a> {
         if end && column == usize::MAX {
             return Ok(bounds.end);
         }
-        let column = column
+        let col = column
             .checked_sub(1)
             .ok_or("CodeRange Unicode columns start at 1")?;
         let offsets = if let Some(global) = &self.characters {
-            let start = global
+            let s = global
                 .binary_search(&bounds.start)
                 .expect("line start is a Unicode boundary");
-            let end = global
+            let e = global
                 .binary_search(&bounds.end)
                 .expect("line end is a Unicode boundary");
-            &global[start..=end]
+            &global[s..=e]
         } else {
             self.offsets(line)
         };
-        offsets.get(column).copied().ok_or_else(|| {
+        offsets.get(col).copied().ok_or_else(|| {
             format!(
                 "CodeRange column {} exceeds line {line}; the line has {} Unicode characters",
-                column + 1,
+                col + 1,
                 offsets.len() - 1
             )
         })
@@ -214,7 +216,7 @@ impl<'a> SourceIndex<'a> {
         }
         let row = self
             .lines
-            .partition_point(|line| line.start <= at)
+            .partition_point(|l| l.start <= at)
             .saturating_sub(1);
         let bounds = self.lines[row].clone();
         if at > bounds.end {
@@ -262,6 +264,7 @@ impl<'a> SourceIndex<'a> {
         Ok(start..end)
     }
 }
+
 /// Validate and resolve a whole operation against one source index and revision.
 /// Column tables are built once per referenced line, avoiding quadratic scans
 /// when a search returns many ranges in the same long Unicode line.
@@ -273,7 +276,7 @@ pub fn resolve_ranges(
     if ranges.is_empty() {
         return Ok(Vec::new());
     }
-    for origin in ranges.iter().filter_map(|range| range.origin.as_ref()) {
+    for origin in ranges.iter().filter_map(|r| r.origin.as_ref()) {
         if origin.owner.as_ref() != owner {
             return Err(format!(
                 "this code range belongs to Code {:?}, not {owner:?}; query the target Code for its own range",
@@ -283,21 +286,16 @@ pub fn resolve_ranges(
     }
     let revision = ranges
         .iter()
-        .any(|range| range.origin.is_some())
+        .any(|r| r.origin.is_some())
         .then(|| source_revision(document));
     let scopes = ranges
         .iter()
-        .any(|range| {
-            range
-                .origin
-                .as_ref()
-                .is_some_and(|origin| origin.scope_id.is_some())
-        })
+        .any(|r| r.origin.as_ref().is_some_and(|o| o.scope_id.is_some()))
         .then(|| {
             document
                 .scopes
                 .iter()
-                .map(|scope| (scope.id.as_ref(), scope))
+                .map(|s| (s.id.as_ref(), s))
                 .collect::<BTreeMap<_, _>>()
         });
     let mut lines = SourceIndex::new(&document.text);
@@ -314,7 +312,8 @@ pub fn resolve_ranges(
         if let Some(origin) = &range.origin
             && let Some(id) = &origin.scope_id
         {
-            let scope=scopes.as_ref().and_then(|scopes|scopes.get(id.as_ref())).ok_or_else(||format!("scope {id:?} no longer exists in Code {owner:?}; query the current syntax tree again"))?;
+            let scope = scopes.as_ref().and_then(|s| s.get(id.as_ref()))
+                .ok_or_else(|| format!("scope {id:?} no longer exists in Code {owner:?}; query the current syntax tree again"))?;
             if bytes != (scope.start_byte..scope.end_byte) {
                 return Err(format!(
                     "range coordinates no longer match scope {id:?} in Code {owner:?}; use the exact range returned by the scope query"
@@ -325,6 +324,7 @@ pub fn resolve_ranges(
     }
     Ok(resolved)
 }
+
 pub fn validate_ranges(owner: &str, document: &Document, ranges: &[Range]) -> Result<(), String> {
     resolve_ranges(owner, document, ranges).map(|_| ())
 }
@@ -334,6 +334,7 @@ pub struct Override {
     pub range: Range,
     pub style: Style,
 }
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Theme {
     pub styles: BTreeMap<String, Style>,
@@ -358,22 +359,22 @@ impl Default for Theme {
         };
         Self {
             styles: [
-                ("text", style("#c0bfbc", false)),
-                ("comment", style("#777777", false)),
-                ("string", style("#5bc8af", false)),
-                ("number", style("#7d8ac7", false)),
-                ("boolean", style("#7d8ac7", false)),
-                ("constant", style("#7d8ac7", false)),
-                ("keyword", style("#ffa348", true)),
-                ("type", style("#5bc8af", true)),
-                ("function", style("#62a0ea", false)),
-                ("operator", style("#c0bfbc", false)),
-                ("punctuation", style("#c0bfbc", false)),
-                ("property", style("#ff7800", false)),
-                ("tag", style("#33b2a4", false)),
+                ("text", "#c0bfbc", false),
+                ("comment", "#777777", false),
+                ("string", "#5bc8af", false),
+                ("number", "#7d8ac7", false),
+                ("boolean", "#7d8ac7", false),
+                ("constant", "#7d8ac7", false),
+                ("keyword", "#ffa348", true),
+                ("type", "#5bc8af", true),
+                ("function", "#62a0ea", false),
+                ("operator", "#c0bfbc", false),
+                ("punctuation", "#c0bfbc", false),
+                ("property", "#ff7800", false),
+                ("tag", "#33b2a4", false),
             ]
             .into_iter()
-            .map(|(name, value)| (name.into(), value))
+            .map(|(n, hex, bold)| (n.into(), style(hex, bold)))
             .collect(),
             selection: Color::parse("#3584e455").expect("Adwaita selection"),
             selection_radius: selection_radius(),
@@ -382,6 +383,7 @@ impl Default for Theme {
         }
     }
 }
+
 impl Theme {
     pub fn style(&self, kind: &str) -> Style {
         let mut output = self.styles.get("text").cloned().unwrap_or_default();
@@ -398,6 +400,7 @@ impl Theme {
         output
     }
 }
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Options {
     pub font: Font,
@@ -427,7 +430,6 @@ impl Options {
             spans: Vec::new(),
         }
     }
-
     /// Both stable visual keys and native layout caches use this recipe. The
     /// caller supplies its asset-font identity without copying font bytes.
     pub fn visual_recipe<'a>(&'a self, font: impl Serialize + 'a) -> impl Serialize + 'a {
@@ -458,6 +460,7 @@ impl Options {
 fn automatic_line_height() -> bool {
     true
 }
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Token {
     /// Source revision distinguishes folding/layout changes from actual edits.
@@ -477,6 +480,7 @@ impl Token {
         self.key.starts_with("selection:")
     }
 }
+
 /// Immutable source and presentation settings at one scheduled operation boundary.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Snapshot {
@@ -495,51 +499,44 @@ pub enum PatchAnimation {
     Collapse,
 }
 impl PatchAnimation {
-    const MORPH: (&'static str, Self) = ("morph", Self::Morph);
-    const EDIT_OPTIONS: [(&'static str, Self); 2] = [Self::MORPH, ("type", Self::Typewriter)];
-
-    pub fn ty() -> crate::Type {
-        crate::Type::string_choices(Self::EDIT_OPTIONS.map(|(name, _)| name))
-    }
-
-    pub fn parse(name: &str) -> Result<Self, String> {
-        Self::parse_choice(name, Self::EDIT_OPTIONS, "text edit")
-    }
-
+    const EDIT_OPTIONS: [(&'static str, Self); 2] =
+        [("morph", Self::Morph), ("type", Self::Typewriter)];
     fn fold_options(unfolding: bool) -> [(&'static str, Self); 3] {
         [
             (
                 if unfolding { "expand" } else { "collapse" },
                 Self::Collapse,
             ),
-            Self::MORPH,
+            ("morph", Self::Morph),
             ("fade", Self::Fade),
         ]
     }
-
-    pub fn fold_ty(unfolding: bool) -> crate::Type {
-        crate::Type::string_choices(Self::fold_options(unfolding).map(|(name, _)| name))
+    pub fn ty() -> Type {
+        Type::string_choices(Self::EDIT_OPTIONS.map(|(n, _)| n))
     }
-
+    pub fn parse(name: &str) -> Result<Self, String> {
+        Self::parse_choice(name, Self::EDIT_OPTIONS, "text edit")
+    }
+    pub fn fold_ty(unfolding: bool) -> Type {
+        Type::string_choices(Self::fold_options(unfolding).map(|(n, _)| n))
+    }
     pub fn parse_fold(name: Option<&str>, unfolding: bool) -> Result<Self, String> {
-        match name {
-            Some(name) => Self::parse_choice(name, Self::fold_options(unfolding), "fold"),
-            None => Ok(Self::Collapse),
-        }
+        name.map_or(Ok(Self::Collapse), |n| {
+            Self::parse_choice(n, Self::fold_options(unfolding), "fold")
+        })
     }
-
     fn parse_choice<const N: usize>(
         name: &str,
         options: [(&str, Self); N],
-        operation: &str,
+        op: &str,
     ) -> Result<Self, String> {
         options
             .into_iter()
-            .find_map(|(choice, animation)| (name == choice).then_some(animation))
+            .find_map(|(c, a)| (name == c).then_some(a))
             .ok_or_else(|| {
                 format!(
-                    "unknown {operation} animation '{name}'; use {}",
-                    options.map(|(choice, _)| choice).join(", ")
+                    "unknown {op} animation '{name}'; use {}",
+                    options.map(|(c, _)| c).join(", ")
                 )
             })
     }
@@ -577,6 +574,7 @@ impl Presentation {
         }
     }
 }
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct State {
     pub document: Arc<Document>,
@@ -587,7 +585,6 @@ pub struct State {
     /// Persistent time index; duplicate instant operations at one time keep their final state.
     pub events: imbl::OrdMap<Fraction, PresentationEvent>,
 }
-
 impl State {
     /// Conservatively count retained event/snapshot roots, excluding shared
     /// document/options payloads charged by the host's ordinary value budget.
@@ -616,14 +613,13 @@ impl State {
             selection: self.selection.clone(),
         })
     }
-
     /// O(log n) predecessor lookup, independent of seek direction or previous samples.
     pub fn presentation(&self, time: Fraction) -> Result<Option<Presentation>, String> {
         let time = self
             .events
             .range(..=time)
             .next_back()
-            .and_then(|(_, event)| event.cycle)
+            .and_then(|(_, e)| e.cycle)
             .map_or(Ok(time), |cycle| cycle.time(time))?;
         let Some((_, event)) = self.events.range(..=time).next_back() else {
             return Ok(None);
@@ -632,13 +628,13 @@ impl State {
             return Err("Code presentation ends before it starts".into());
         }
         let (start, end) = event.interpolation.unwrap_or((event.start, event.end));
-        let time = time.min(event.end);
-        let raw = if time >= end {
+        let t = time.min(event.end);
+        let raw = if t >= end {
             1.into()
         } else {
-            crate::math::progress(time, start, end)?
+            math::progress(t, start, end)?
         };
-        let (progress, appearance) = crate::math::eased_progress(event.easing, raw)?;
+        let (progress, appearance) = math::eased_progress(event.easing, raw)?;
         Ok(Some(Presentation {
             from: event.from.clone(),
             to: event.to.clone(),
@@ -662,19 +658,11 @@ pub const INPUTS: &[(&str, Property)] = &[
     ("line_numbers", Property::CodeLineNumbers),
     ("scope_indicators", Property::CodeScopeIndicators),
 ];
+
 pub fn input_type(property: Property) -> Option<Type> {
-    Some(match property {
-        Property::Code => Type::String,
-        Property::CodeLanguage => super::Language::ty(),
-        Property::CodeTheme => super::values::theme_type(),
-        Property::CodeSpans => Type::list(super::values::span_type()),
-        Property::Font => Type::Font,
-        Property::FontSize | Property::CodeLineHeight => Type::length(),
-        Property::CodeTabSize => Type::number(),
-        Property::CodeLineNumbers | Property::CodeScopeIndicators => Type::Bool,
-        _ => return None,
-    })
+    property.code_input_type()
 }
+
 pub fn property(geometry: &Geometry, property: Property) -> Result<Value, String> {
     let Geometry::Code {
         document, options, ..
@@ -698,6 +686,7 @@ pub fn property(geometry: &Geometry, property: Property) -> Result<Value, String
         _ => return Err("unknown Code input property".into()),
     })
 }
+
 fn apply_to_code(
     geometry: &mut Geometry,
     is_source: bool,
@@ -719,16 +708,17 @@ fn apply_to_code(
     if is_source {
         *source_changed |= changed;
     }
-    if let Some(presentation) = presentation {
-        for endpoint in [&mut presentation.from, &mut presentation.to] {
-            let endpoint = Arc::make_mut(endpoint);
-            if apply(&mut endpoint.document, &mut endpoint.options)? && is_source {
-                endpoint.selection = Arc::from([]);
+    if let Some(pres) = presentation {
+        for ep in [&mut pres.from, &mut pres.to] {
+            let ep = Arc::make_mut(ep);
+            if apply(&mut ep.document, &mut ep.options)? && is_source {
+                ep.selection = Arc::from([]);
             }
         }
     }
     Ok(())
 }
+
 fn set_opt<T: PartialEq + Clone>(
     options: &mut Arc<Options>,
     get: impl Fn(&Options) -> &T,
@@ -741,6 +731,7 @@ fn set_opt<T: PartialEq + Clone>(
     set(Arc::make_mut(options), value.clone());
     Ok(true)
 }
+
 pub fn set(geometry: &mut Geometry, property: Property, value: Value) -> Result<(), String> {
     let positive_length = |value: &Value| -> Result<Fraction, String> {
         let n = value.number()?;

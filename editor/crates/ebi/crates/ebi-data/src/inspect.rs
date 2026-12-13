@@ -62,10 +62,15 @@ fn scalar(text: impl AsRef<str>, tone: &'static str) -> Node {
     Node::Scalar { text, tone }
 }
 
+fn scalar_res(res: Result<String, String>, tone: &'static str) -> Node {
+    match res {
+        Ok(text) => scalar(text, tone),
+        Err(message) => scalar(message, "muted"),
+    }
+}
+
 fn indexed<T>(items: impl Iterator<Item = T>) -> impl Iterator<Item = (String, T)> {
-    items
-        .enumerate()
-        .map(|(index, item)| (index.to_string(), item))
+    items.enumerate().map(|(i, item)| (i.to_string(), item))
 }
 
 impl Inspector {
@@ -74,23 +79,18 @@ impl Inspector {
             Value::Some(value) => self.value(value),
             Value::None => scalar("None", "muted"),
             Value::Unit => scalar("()", "muted"),
-            Value::Bool(value) => scalar(value.to_string(), "boolean"),
-            Value::String(value) => scalar(value, "string"),
+            Value::Bool(v) => scalar(v.to_string(), "boolean"),
+            Value::String(v) => scalar(v, "string"),
             Value::Number(number) => {
                 let text = if number.unit == ebi_core::Unit::Duration {
                     math::format::value(value, "", None)
                 } else {
-                    number
-                        .display_parts()
-                        .map(|(value, suffix)| format!("{value}{suffix}"))
+                    number.display_parts().map(|(v, s)| format!("{v}{s}"))
                 };
                 scalar(text.unwrap_or_else(|_| number.value.to_string()), "number")
             }
-            Value::Fraction(value) => scalar(value.to_string(), "number"),
-            Value::Color(color) => color_hex(color).map_or_else(
-                |message| scalar(message, "muted"),
-                |text| scalar(text, "color"),
-            ),
+            Value::Fraction(v) => scalar(v.to_string(), "number"),
+            Value::Color(c) => scalar_res(color_hex(c), "color"),
             Value::List(list) => self.tree(
                 format!("List ({})", list.len()),
                 list.len(),
@@ -113,7 +113,7 @@ impl Inspector {
             Value::Record(fields) => self.tree(
                 format!("Record ({})", fields.len()),
                 fields.len(),
-                fields.iter().map(|(key, item)| (key.clone(), item)),
+                fields.iter().map(|(k, v)| (k.clone(), v)),
                 Self::value,
             ),
             Value::Variant { tag, fields, .. } if !fields.is_empty() => self.tree(
@@ -122,14 +122,12 @@ impl Inspector {
                 indexed(fields.iter()),
                 Self::value,
             ),
-            Value::Variant { tag, .. } => scalar(tag, "muted"),
-            Value::Data(value) => self.json(value),
+            Value::Variant { tag, .. } | Value::Function { key: tag, .. } => scalar(tag, "muted"),
+            Value::Data(v) => self.json(v),
             Value::Dict(fields) => self.tree(
                 format!("Dict ({})", fields.len()),
                 fields.len(),
-                fields
-                    .iter()
-                    .map(|(key, item)| (key.clone(), item.as_ref())),
+                fields.iter().map(|(k, v)| (k.clone(), v.as_ref())),
                 Self::json,
             ),
             Value::DataFrame(frame) if !frame.groups.is_empty() => scalar(
@@ -142,24 +140,17 @@ impl Inspector {
                     Expression::Column(name) => name,
                     _ => "Value",
                 };
-                series.frame.project_series(name, series).map_or_else(
-                    |message| scalar(message, "muted"),
-                    |frame| self.table(&frame),
-                )
+                series
+                    .frame
+                    .project_series(name, series)
+                    .map_or_else(|msg| scalar(msg, "muted"), |frame| self.table(&frame))
             }
-            Value::Texture(texture) => scalar(
-                format!("Texture {} × {}", texture.width(), texture.height()),
-                "muted",
-            ),
-            Value::Code(code) => scalar(&code.text, "plain"),
+            Value::Texture(t) => scalar(format!("Texture {} × {}", t.width(), t.height()), "muted"),
+            Value::Code(c) => scalar(&c.text, "plain"),
             Value::Random(seed) => scalar(format!("Random({seed})"), "muted"),
-            Value::Sql(sql) => scalar(&sql.text, "plain"),
+            Value::Sql(s) => scalar(&s.text, "plain"),
             Value::SqlIdent(name) => scalar(name, "plain"),
-            Value::Template(template) => template.render(self.limits.max_bytes).map_or_else(
-                |message| scalar(message, "muted"),
-                |text| scalar(text, "plain"),
-            ),
-            Value::Function { key, .. } => scalar(key, "muted"),
+            Value::Template(t) => scalar_res(t.render(self.limits.max_bytes), "plain"),
             value => scalar(value.ty().to_string(), "muted"),
         }
     }

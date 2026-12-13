@@ -3,12 +3,44 @@ use shrimply_project_document::project::{
     AudioItem, AudioSource, ItemAddress, ItemKind, ProjectItem, Time, TrackAddress, TrackMut,
     TrackRef, Transform, VideoItemContent,
 };
+use shrimply_video_generation::GenerationResult;
+
+pub(super) struct Generated {
+    path: Option<PathBuf>,
+    pub metadata: GenerationResult,
+}
+
+impl Generated {
+    pub(super) fn new(path: PathBuf, metadata: GenerationResult) -> Self {
+        Self {
+            path: Some(path),
+            metadata,
+        }
+    }
+    pub fn path(&self) -> &Path {
+        self.path.as_deref().expect("unclaimed generated video")
+    }
+    pub fn keep(mut self) {
+        self.path.take();
+    }
+}
+
+impl Drop for Generated {
+    fn drop(&mut self) {
+        if let Some(path) = &self.path
+            && let Err(error) = std::fs::remove_file(path)
+        {
+            tracing::error!(%error, "Could not remove unclaimed generated video");
+        }
+    }
+}
+
 impl InspectorController {
     pub(super) fn apply_generated_video(
         &self,
         target: &InspectorTarget,
         settings: &VideoGenerationSettings,
-        generated: worker::Generated,
+        generated: Generated,
     ) -> Result<(), String> {
         let InspectorTarget::Item(address @ ItemAddress::Video { .. }) = target else {
             return Err("Video-generation item is no longer available".into());

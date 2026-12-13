@@ -46,7 +46,7 @@ turso_core = { version = "=0.8.4", default-features = false, features = ["fs", "
 turso_parser = "=0.8.4"
 serde_yaml_ng = "0.10"
 notify = "9"
-imbl = { version = "7.0.2", features = ["serde"] }
+imbl = { version = "7", features = ["serde"] }
 regex = "1"
 
 [profile.release]

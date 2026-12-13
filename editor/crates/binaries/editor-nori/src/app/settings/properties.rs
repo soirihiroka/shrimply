@@ -307,7 +307,10 @@ impl Dialog {
                 ControlKind::InfoHeading | ControlKind::InfoArtwork
             );
             if !grouped || control.kind != ControlKind::ReadOnly {
-                groups.push(Group::new(if heading { title.as_str() } else { "" }, Vec::new()));
+                groups.push(Group::new(
+                    if heading { title.as_str() } else { "" },
+                    Vec::new(),
+                ));
             }
             grouped = matches!(
                 control.kind,
@@ -586,13 +589,7 @@ mod revisions {
                 move || {
                     let _ = proxy.send_event(Event::Wake);
                 },
-                move || {
-                    history::page(
-                        &workspace,
-                        before,
-                        crate::editor::format_date,
-                    )
-                },
+                move || history::page(&workspace, before, crate::editor::format_date),
             ));
         }
 
@@ -608,9 +605,12 @@ mod revisions {
                     self.entries
                         .iter()
                         .map(|entry| Row::Action {
-                            choice: Choice::new(&entry.title, Command::History(Some(entry.revision)))
-                                .selector(format!("revision.{}", entry.revision))
-                                .push_to(choices),
+                            choice: Choice::new(
+                                &entry.title,
+                                Command::History(Some(entry.revision)),
+                            )
+                            .selector(format!("revision.{}", entry.revision))
+                            .push_to(choices),
                             subtitle: entry.subtitle.clone(),
                             icon: "window-new-symbolic",
                             tooltip: "Open read-only version",

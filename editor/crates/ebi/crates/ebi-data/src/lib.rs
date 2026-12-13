@@ -139,262 +139,270 @@ fn toml_json(value: toml::Value) -> Result<Json, String> {
     })
 }
 
-pub fn validate(value: &Json, ty: &Type, limits: Limits) -> Result<Value, String> {
-    let mut budget = limits.max_values;
-    convert(value, ty, "$", 0, limits.max_depth, &mut budget)
+pub(crate) fn validate_columns<'a>(
+    actual: impl IntoIterator<Item = &'a str>,
+    expected: &std::collections::BTreeMap<String, Type>,
+    prefix: &str,
+    noun: &str,
+) -> Result<(), String> {
+    let mut seen = std::collections::BTreeSet::new();
+    for name in actual {
+        if !seen.insert(name) {
+            return Err(format!("{prefix}duplicate {noun} '{name}'"));
+        }
+        if !expected.contains_key(name) {
+            return Err(format!("{prefix}unknown {noun} '{name}'"));
+        }
+    }
+    for name in expected.keys() {
+        if !seen.contains(name.as_str()) {
+            return Err(format!("{prefix}missing {noun} '{name}'"));
+        }
+    }
+    Ok(())
 }
 
-fn convert(
-    value: &Json,
-    ty: &Type,
-    path: &str,
-    depth: usize,
+pub fn validate(value: &Json, ty: &Type, limits: Limits) -> Result<Value, String> {
+    Decoder::new(limits).convert(value, ty, "$", 0)
+}
+
+pub(crate) struct Decoder {
     max_depth: usize,
-    budget: &mut usize,
-) -> Result<Value, String> {
-    if depth > max_depth {
-        return Err(format!("{path}: nesting limit exceeded"));
+    budget: usize,
+}
+
+impl Decoder {
+    pub(crate) fn new(limits: Limits) -> Self {
+        Self {
+            max_depth: limits.max_depth,
+            budget: limits.max_values,
+        }
     }
-    consume(budget, 1, "decoded value limit exceeded")?;
-    let bad = || format!("{path}: expected {ty}, got {}", preview(value));
-    match ty {
-        Type::Union(alternatives) => {
-            let mut reasons = vec![];
-            for alternative in alternatives {
-                match convert(value, alternative, path, depth, max_depth, budget) {
-                    Ok(value) => return Ok(value),
-                    Err(error) => {
-                        if reasons.len() < 4 {
-                            reasons.push(error);
-                        }
+
+    pub(crate) fn charge(&mut self) -> Result<(), String> {
+        consume(&mut self.budget, 1, "decoded value limit exceeded")
+    }
+
+    pub(crate) fn convert(
+        &mut self,
+        value: &Json,
+        ty: &Type,
+        path: &str,
+        depth: usize,
+    ) -> Result<Value, String> {
+        if depth > self.max_depth {
+            return Err(format!("{path}: nesting limit exceeded"));
+        }
+        self.charge()?;
+        let bad = || format!("{path}: expected {ty}, got {}", preview(value));
+        match ty {
+            Type::Union(alternatives) => {
+                let mut reasons = vec![];
+                for alternative in alternatives {
+                    match self.convert(value, alternative, path, depth) {
+                        Ok(value) => return Ok(value),
+                        Err(error) if reasons.len() < 4 => reasons.push(error),
+                        Err(_) => {}
                     }
                 }
-            }
-            Err(format!(
-                "{path}: value does not match union {ty}; alternative errors: {}{}",
-                reasons.join("; "),
-                if alternatives.len() > reasons.len() {
-                    format!(
-                        "; {} more alternatives failed",
-                        alternatives.len() - reasons.len()
-                    )
-                } else {
-                    String::new()
-                }
-            ))
-        }
-        Type::Data | Type::Dict => {
-            validate_dynamic(value, depth, max_depth, budget)?;
-            if *ty == Type::Dict {
-                Ok(Value::Dict(
-                    value
-                        .as_object()
-                        .ok_or_else(bad)?
-                        .iter()
-                        .map(|(k, v)| (k.clone(), Arc::new(v.clone())))
-                        .collect(),
+                let extra = alternatives
+                    .len()
+                    .checked_sub(reasons.len())
+                    .filter(|&n| n > 0)
+                    .map_or(String::new(), |n| format!("; {n} more alternatives failed"));
+                Err(format!(
+                    "{path}: value does not match union {ty}; alternative errors: {}{extra}",
+                    reasons.join("; "),
                 ))
-            } else {
-                Ok(Value::Data(value.clone().into()))
             }
-        }
-        Type::Bool => value.as_bool().map(Value::Bool).ok_or_else(bad),
-        Type::String | Type::StringLiteral(_) => {
-            let decoded = value
-                .as_str()
-                .map(|value| Value::String(value.into()))
-                .ok_or_else(bad)?;
-            if matches!(ty, Type::StringLiteral(_)) {
+            Type::Data | Type::Dict => {
+                self.validate_dynamic(value, depth)?;
+                if *ty == Type::Dict {
+                    Ok(Value::Dict(
+                        value
+                            .as_object()
+                            .ok_or_else(bad)?
+                            .iter()
+                            .map(|(k, v)| (k.clone(), Arc::new(v.clone())))
+                            .collect(),
+                    ))
+                } else {
+                    Ok(Value::Data(value.clone().into()))
+                }
+            }
+            Type::Bool => value.as_bool().map(Value::Bool).ok_or_else(bad),
+            Type::String | Type::StringLiteral(_) => {
+                let decoded = value
+                    .as_str()
+                    .map(|v| Value::String(v.into()))
+                    .ok_or_else(bad)?;
+                if matches!(ty, Type::StringLiteral(_)) {
+                    ebi_core::validate_value(ty, &decoded)
+                        .map_err(|error| format!("{path}: {error}"))?;
+                }
+                Ok(decoded)
+            }
+            ty if let Some(unit) = ty.numeric_unit() => {
+                let n = match value {
+                    Json::Number(v) => Number::parse(&expand_exponent(&v.to_string())?),
+                    Json::String(v) => Number::parse(v),
+                    _ => return Err(bad()),
+                }
+                .map_err(|e| format!("{path}: expected {ty}: {e}"))?;
+                if n.unit != unit {
+                    return Err(bad());
+                }
+                let decoded = Value::Number(n);
                 ebi_core::validate_value(ty, &decoded)
                     .map_err(|error| format!("{path}: {error}"))?;
+                Ok(decoded)
             }
-            Ok(decoded)
-        }
-        ty if ty.numeric_unit().is_some() => {
-            let unit = ty.numeric_unit().expect("numeric type");
-            let n = match value {
-                Json::Number(v) => Number::parse(&expand_exponent(&v.to_string())?)
-                    .map_err(|e| format!("{path}: expected {ty}: {e}"))?,
-                Json::String(v) => {
-                    Number::parse(v).map_err(|e| format!("{path}: expected {ty}: {e}"))?
+            Type::Color => {
+                if let Some(text) = value.as_str() {
+                    return Ok(Value::Color(Color::parse(text)?));
                 }
-                _ => return Err(bad()),
-            };
-            if n.unit != unit {
-                return Err(bad());
+                let values = value.as_array().filter(|v| v.len() == 4).ok_or_else(bad)?;
+                let mut channels = [ebi_core::Fraction::from(0); 4];
+                for (i, item) in values.iter().enumerate() {
+                    let Value::Fraction(ch) =
+                        self.convert(item, &Type::Fraction, &format!("{path}[{i}]"), depth + 1)?
+                    else {
+                        unreachable!()
+                    };
+                    if !(ebi_core::Fraction::from(0)..=ebi_core::Fraction::from(1)).contains(&ch) {
+                        return Err(format!("{path}[{i}]: color channel must be in [0,1]"));
+                    }
+                    channels[i] = ch;
+                }
+                Ok(Value::Color(Color::from(channels)))
             }
-            let decoded = Value::Number(n);
-            ebi_core::validate_value(ty, &decoded).map_err(|error| format!("{path}: {error}"))?;
-            Ok(decoded)
-        }
-        Type::Color => {
-            if let Some(text) = value.as_str() {
-                return Ok(Value::Color(Color::parse(text)?));
-            }
-            let values = value.as_array().filter(|v| v.len() == 4).ok_or_else(bad)?;
-            let mut channels = [ebi_core::Fraction::from(0); 4];
-            for (i, value) in values.iter().enumerate() {
-                let Value::Fraction(channel) = convert(
-                    value,
-                    &Type::Fraction,
-                    &format!("{path}[{i}]"),
-                    depth + 1,
-                    max_depth,
-                    budget,
-                )?
-                else {
-                    unreachable!()
+            Type::Enum { variants, .. } => {
+                let (tag, fields) = if let Some(tag) = value.as_str() {
+                    (tag, &[][..])
+                } else {
+                    let object = value.as_object().ok_or_else(bad)?;
+                    if object.len() != 2 {
+                        return Err(format!(
+                            "{path}: enum data needs exactly 'variant' and 'fields'"
+                        ));
+                    }
+                    (
+                        object
+                            .get("variant")
+                            .and_then(Json::as_str)
+                            .ok_or_else(bad)?,
+                        object
+                            .get("fields")
+                            .and_then(Json::as_array)
+                            .ok_or_else(bad)?
+                            .as_slice(),
+                    )
                 };
-                if channel < ebi_core::Fraction::from(0) || channel > ebi_core::Fraction::from(1) {
-                    return Err(format!("{path}[{i}]: color channel must be in [0,1]"));
-                }
-                channels[i] = channel;
-            }
-            Ok(Value::Color(Color::from(channels)))
-        }
-        Type::Enum { variants, .. } => {
-            let (tag, fields) = if let Some(tag) = value.as_str() {
-                (tag, &[][..])
-            } else {
-                let object = value.as_object().ok_or_else(bad)?;
-                if object.len() != 2 {
+                let types = variants.get(tag).ok_or_else(|| {
+                    format!(
+                        "{path}: unknown variant '{tag}'; expected {}",
+                        variants.keys().cloned().collect::<Vec<_>>().join(", ")
+                    )
+                })?;
+                if fields.len() != types.len() {
                     return Err(format!(
-                        "{path}: enum data needs exactly 'variant' and 'fields'"
+                        "{path}: variant '{tag}' needs {} fields",
+                        types.len()
                     ));
                 }
-                (
-                    object
-                        .get("variant")
-                        .and_then(Json::as_str)
-                        .ok_or_else(bad)?,
-                    object
-                        .get("fields")
-                        .and_then(Json::as_array)
-                        .ok_or_else(bad)?
-                        .as_slice(),
-                )
-            };
-            let types = variants.get(tag).ok_or_else(|| {
-                format!(
-                    "{path}: unknown variant '{tag}'; expected {}",
-                    variants.keys().cloned().collect::<Vec<_>>().join(", ")
-                )
-            })?;
-            if fields.len() != types.len() {
-                return Err(format!(
-                    "{path}: variant '{tag}' needs {} fields",
-                    types.len()
-                ));
-            }
-            let fields = fields
-                .iter()
-                .zip(types)
-                .enumerate()
-                .map(|(i, (value, ty))| {
-                    convert(
-                        value,
-                        ty,
-                        &format!("{path}.fields[{i}]"),
-                        depth + 1,
-                        max_depth,
-                        budget,
-                    )
+                let fields = fields
+                    .iter()
+                    .zip(types)
+                    .enumerate()
+                    .map(|(i, (v, ty))| {
+                        self.convert(v, ty, &format!("{path}.fields[{i}]"), depth + 1)
+                    })
+                    .collect::<Result<_, _>>()?;
+                Ok(Value::Variant {
+                    ty: ty.clone().into(),
+                    tag: tag.into(),
+                    fields,
                 })
-                .collect::<Result<_, _>>()?;
-            Ok(Value::Variant {
-                ty: ty.clone().into(),
-                tag: tag.into(),
-                fields,
-            })
-        }
-        Type::Fraction => {
-            let text = match value {
-                Json::String(v) => v.clone(),
-                Json::Number(v) => expand_exponent(&v.to_string())?,
-                _ => return Err(bad()),
-            };
-            let fraction = if let Some((a, b)) = text.split_once('/') {
-                ebi_core::math::arithmetic(
-                    "/",
-                    ebi_core::math::decimal(a)?,
-                    ebi_core::math::decimal(b)?,
-                )?
-            } else {
-                ebi_core::math::decimal(&text)?
-            };
-            Ok(Value::Fraction(fraction))
-        }
-        Type::Option(_) if value.is_null() => Ok(Value::None),
-        Type::Option(inner) => Ok(Value::some(convert(
-            value,
-            inner,
-            path,
-            depth + 1,
-            max_depth,
-            budget,
-        )?)),
-        Type::Record(fields) => {
-            let object = value.as_object().ok_or_else(bad)?;
-            for field in object.keys() {
-                if !fields.contains_key(field) {
-                    return Err(format!("{path}: unknown field '{field}'"));
+            }
+            Type::Fraction => {
+                let text = match value {
+                    Json::String(v) => v.clone(),
+                    Json::Number(v) => expand_exponent(&v.to_string())?,
+                    _ => return Err(bad()),
+                };
+                let fraction = if let Some((a, b)) = text.split_once('/') {
+                    ebi_core::math::arithmetic(
+                        "/",
+                        ebi_core::math::decimal(a)?,
+                        ebi_core::math::decimal(b)?,
+                    )?
+                } else {
+                    ebi_core::math::decimal(&text)?
+                };
+                Ok(Value::Fraction(fraction))
+            }
+            Type::Option(_) if value.is_null() => Ok(Value::None),
+            Type::Option(inner) => Ok(Value::some(self.convert(value, inner, path, depth + 1)?)),
+            Type::Record(fields) => {
+                let object = value.as_object().ok_or_else(bad)?;
+                validate_columns(
+                    object.keys().map(String::as_str),
+                    fields,
+                    &format!("{path}: "),
+                    "field",
+                )?;
+                let out = fields
+                    .iter()
+                    .map(|(name, ty)| {
+                        Ok((
+                            name.clone(),
+                            self.convert(&object[name], ty, &format!("{path}.{name}"), depth + 1)?,
+                        ))
+                    })
+                    .collect::<Result<Vec<_>, String>>()?;
+                Ok(Value::record(out))
+            }
+            Type::List(inner, _) | Type::Array(inner) => {
+                let rows = value.as_array().ok_or_else(bad)?;
+                if let Type::List(_, length) = ty
+                    && !length.allows(rows.len())
+                {
+                    return Err(format!(
+                        "{path}: expected {ty}, found List with {} items",
+                        rows.len()
+                    ));
                 }
-            }
-            let out = fields
-                .iter()
-                .map(|(name, ty)| {
-                    let value = object
-                        .get(name)
-                        .ok_or_else(|| format!("{path}: missing field '{name}'"))?;
-                    Ok((
-                        name.clone(),
-                        convert(
-                            value,
-                            ty,
-                            &format!("{path}.{name}"),
-                            depth + 1,
-                            max_depth,
-                            budget,
-                        )?,
-                    ))
+                let values = rows
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| self.convert(v, inner, &format!("{path}[{i}]"), depth + 1))
+                    .collect::<Result<Vec<_>, _>>()?;
+                Ok(match ty {
+                    Type::Array(_) => Value::Array {
+                        element_type: inner.clone().into(),
+                        shape: vec![values.len()],
+                        values: values.into(),
+                    },
+                    _ => Value::List(ebi_core::List::typed(inner.as_ref().clone(), values)),
                 })
-                .collect::<Result<Vec<_>, String>>()?;
-            Ok(Value::record(out))
-        }
-        Type::List(inner, _) | Type::Array(inner) => {
-            let rows = value.as_array().ok_or_else(bad)?;
-            if let Type::List(_, length) = ty
-                && !length.allows(rows.len())
-            {
-                return Err(format!(
-                    "{path}: expected {ty}, found List with {} items",
-                    rows.len()
-                ));
             }
-            let values = rows
-                .iter()
-                .enumerate()
-                .map(|(i, value)| {
-                    convert(
-                        value,
-                        inner,
-                        &format!("{path}[{i}]"),
-                        depth + 1,
-                        max_depth,
-                        budget,
-                    )
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            Ok(match ty {
-                Type::Array(_) => Value::Array {
-                    element_type: inner.clone().into(),
-                    shape: vec![values.len()],
-                    values: values.into(),
-                },
-                _ => Value::List(ebi_core::List::typed(inner.as_ref().clone(), values)),
-            })
+            _ => Err(format!("{path}: {ty:?} cannot be decoded from this format")),
         }
-        _ => Err(format!("{path}: {ty:?} cannot be decoded from this format")),
+    }
+
+    fn validate_dynamic(&mut self, value: &Json, depth: usize) -> Result<(), String> {
+        if depth > self.max_depth {
+            return Err("dynamic data nesting limit exceeded".into());
+        }
+        let mut visit = |item| {
+            self.charge()?;
+            self.validate_dynamic(item, depth + 1)
+        };
+        match value {
+            Json::Array(items) => items.iter().try_for_each(&mut visit),
+            Json::Object(fields) => fields.values().try_for_each(&mut visit),
+            _ => Ok(()),
+        }
     }
 }
 
@@ -402,40 +410,18 @@ fn preview(value: &Json) -> String {
     match value {
         Json::String(value) => {
             let short = value.chars().take(120).collect::<String>();
-            format!(
-                "string {short:?}{}",
-                if value.chars().count() > 120 {
-                    "…"
-                } else {
-                    ""
-                }
-            )
+            let suffix = if value.chars().count() > 120 {
+                "…"
+            } else {
+                ""
+            };
+            format!("string {short:?}{suffix}")
         }
         Json::Array(values) => format!("array with {} items", values.len()),
         Json::Object(values) => format!("object with {} fields", values.len()),
         Json::Null => "null".into(),
         Json::Bool(value) => value.to_string(),
         Json::Number(_) => "a number".into(),
-    }
-}
-
-fn validate_dynamic(
-    value: &Json,
-    depth: usize,
-    max_depth: usize,
-    budget: &mut usize,
-) -> Result<(), String> {
-    if depth > max_depth {
-        return Err("dynamic data nesting limit exceeded".into());
-    }
-    let mut visit = |item| {
-        consume(budget, 1, "decoded value limit exceeded")?;
-        validate_dynamic(item, depth + 1, max_depth, budget)
-    };
-    match value {
-        Json::Array(items) => items.iter().try_for_each(&mut visit),
-        Json::Object(fields) => fields.values().try_for_each(&mut visit),
-        _ => Ok(()),
     }
 }
 

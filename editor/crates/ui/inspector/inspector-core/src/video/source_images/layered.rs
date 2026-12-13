@@ -1,5 +1,4 @@
 use super::*;
-use crate::LayeredState;
 const PREFIX: &str = "/content/layers/";
 fn normalized(item: &VideoItem, layers: &[Layer]) -> Vec<LayerVisibility> {
     let VideoItemContent::LayeredImage(image) = &item.content else {
@@ -47,20 +46,8 @@ pub(super) fn controls(
                     .filter(|character| *character != '\0')
                     .collect::<String>()
             );
-            InspectorControl::new(ControlKind::LayeredBoolean, &path, label)
-                .value(
-                    visibility
-                        .value_at(runtime.local_time.unwrap_or(panko_core::Time::ZERO))
-                        .get()
-                        .to_string(),
-                )
-                .layered(&path, LayeredState::from(visibility))
+            crate::present::layered_bool(&path, label, visibility, runtime, "visual-bool")
                 .target(value.id)
-                .timeline(
-                    visibility.id,
-                    crate::selector::step_graph(visibility, runtime),
-                )
-                .live_commit("visual-bool")
                 .timeline_commits("visual-bool-keyframes", "visual-bool-expression")
         })
         .collect();

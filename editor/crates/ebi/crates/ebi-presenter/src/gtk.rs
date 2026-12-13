@@ -14,11 +14,7 @@ pub fn run(title: &str, player: Player) -> Result<(), String> {
         Some("dev.shrimply.EbiPresenter"),
         gio::ApplicationFlags::NON_UNIQUE,
     );
-    let stage = Rc::new(Stage {
-        player: RefCell::new(player),
-        ticking: Cell::new(false),
-        failure: RefCell::new(None),
-    });
+    let stage = Rc::new((RefCell::new(player), Cell::new(false)));
     let title = title.to_owned();
     app.connect_activate({
         let stage = stage.clone();
@@ -48,8 +44,8 @@ pub fn run(title: &str, player: Player) -> Result<(), String> {
             let keys = gtk::EventControllerKey::new();
             keys.connect_key_released({
                 let (stage, picture) = (stage.clone(), picture.clone());
-                move |controller, key, _, modifiers| {
-                    if modifiers.intersects(
+                move |controller, key, _, mods| {
+                    if mods.intersects(
                         gdk::ModifierType::CONTROL_MASK
                             | gdk::ModifierType::ALT_MASK
                             | gdk::ModifierType::SUPER_MASK,
@@ -59,37 +55,35 @@ pub fn run(title: &str, player: Player) -> Result<(), String> {
                     let now = Instant::now();
                     match key {
                         gdk::Key::Right | gdk::Key::Page_Down | gdk::Key::space => {
-                            stage.player.borrow_mut().next(now)
+                            stage.0.borrow_mut().next(now)
                         }
-                        gdk::Key::Left | gdk::Key::Page_Up => stage.player.borrow_mut().previous(),
+                        gdk::Key::Left | gdk::Key::Page_Up => stage.0.borrow_mut().previous(),
                         gdk::Key::F11 | gdk::Key::Escape => {
-                            let window = controller
+                            let w = controller
                                 .widget()
                                 .and_downcast::<gtk::ApplicationWindow>()
                                 .expect("presenter window");
-                            if window.is_fullscreen() {
-                                window.unfullscreen();
+                            if w.is_fullscreen() {
+                                w.unfullscreen();
                             } else if key == gdk::Key::F11 {
-                                window.fullscreen();
+                                w.fullscreen();
                             }
                             return;
                         }
                         _ => return,
                     }
-                    stage.refresh(&picture, now);
+                    refresh(&stage, &picture, now);
                 }
             });
             window.add_controller(keys);
             window.present();
             let now = Instant::now();
-            stage.player.borrow_mut().next(now);
-            stage.refresh(&picture, now);
+            stage.0.borrow_mut().next(now);
+            refresh(&stage, &picture, now);
         }
     });
     let exit = app.run_with_args(&["ebi-presenter"]);
-    if let Some(error) = stage.failure.borrow_mut().take() {
-        return Err(error);
-    }
+    stage.0.borrow_mut().finish()?;
     if exit != glib::ExitCode::SUCCESS {
         return Err(format!("GTK exited with status {}", exit.get()));
     }
@@ -103,50 +97,39 @@ impl AsRef<[u8]> for PixelBytes {
     }
 }
 
-struct Stage {
-    player: RefCell<Player>,
-    ticking: Cell<bool>,
-    failure: RefCell<Option<String>>,
+fn draw(player: &RefCell<Player>, picture: &gtk::Picture, now: Instant) -> bool {
+    player.borrow_mut().step(
+        now,
+        |frame| {
+            let (w, h) = (frame.width, frame.height);
+            let texture = gdk::MemoryTexture::new(
+                w as i32,
+                h as i32,
+                gdk::MemoryFormat::R8g8b8a8,
+                &glib::Bytes::from_owned(PixelBytes(frame)),
+                w as usize * 4,
+            );
+            picture.set_paintable(Some(&texture));
+            Ok(())
+        },
+        || {
+            if let Some(w) = picture.root().and_downcast::<gtk::ApplicationWindow>() {
+                w.close();
+            }
+        },
+    )
 }
 
-impl Stage {
-    fn refresh(self: &Rc<Self>, picture: &gtk::Picture, now: Instant) {
-        if self.draw(picture, now) && !self.ticking.replace(true) {
-            let stage = self.clone();
-            picture.add_tick_callback(move |picture, _| {
-                if stage.draw(picture, Instant::now()) {
-                    glib::ControlFlow::Continue
-                } else {
-                    stage.ticking.set(false);
-                    glib::ControlFlow::Break
-                }
-            });
-        }
-    }
-
-    fn draw(&self, picture: &gtk::Picture, now: Instant) -> bool {
-        let mut player = self.player.borrow_mut();
-        match player.frame(now) {
-            Ok(Some(frame)) => {
-                let (w, h) = (frame.width, frame.height);
-                let texture = gdk::MemoryTexture::new(
-                    w as i32,
-                    h as i32,
-                    gdk::MemoryFormat::R8g8b8a8,
-                    &glib::Bytes::from_owned(PixelBytes(frame)),
-                    w as usize * 4,
-                );
-                picture.set_paintable(Some(&texture));
+fn refresh(stage: &Rc<(RefCell<Player>, Cell<bool>)>, picture: &gtk::Picture, now: Instant) {
+    if draw(&stage.0, picture, now) && !stage.1.replace(true) {
+        let stage = stage.clone();
+        picture.add_tick_callback(move |picture, _| {
+            if draw(&stage.0, picture, Instant::now()) {
+                glib::ControlFlow::Continue
+            } else {
+                stage.1.set(false);
+                glib::ControlFlow::Break
             }
-            Ok(None) => {}
-            Err(error) => {
-                self.failure.replace(Some(error));
-                if let Some(window) = picture.root().and_downcast::<gtk::ApplicationWindow>() {
-                    window.close();
-                }
-                return false;
-            }
-        }
-        player.needs_frames()
+        });
     }
 }

@@ -33,7 +33,12 @@ pub(super) fn presentation(
             format!("{base}/model"),
             "Model",
             enum_text(value.model),
-            &[("tiny", "Tiny"), ("small", "Small"), ("base_plus", "Base+"), ("large", "Large")],
+            &[
+                ("tiny", "Tiny"),
+                ("small", "Small"),
+                ("base_plus", "Base+"),
+                ("large", "Large"),
+            ],
             EDIT_COMMIT,
         )
         .action(InspectorControlAction::SetSam2Model { modifier_id }),
@@ -311,7 +316,10 @@ impl InspectorController {
         box_id: uuid::Uuid,
     ) -> Result<(), String> {
         self.edit_sam2(target, modifier_id, false, |sam2| {
-            if sam2.box_prompt.is_none_or(|box_prompt| box_prompt.id != box_id) {
+            if sam2
+                .box_prompt
+                .is_none_or(|box_prompt| box_prompt.id != box_id)
+            {
                 return Err("SAM2 box is no longer available".into());
             }
             sam2.box_prompt = None;
@@ -334,7 +342,13 @@ impl InspectorController {
             modifier_id,
         };
         let mut project = self.project.borrow_mut();
-        let sam2 = sam2_modifier_mut(&mut project, target, modifier_id)?;
+        let sam2 = Self::modifier_mut(
+            &mut project,
+            target,
+            modifier_id,
+            "SAM2 modifier is no longer available",
+            extract_sam2,
+        )?;
         let current_generation = sam2.analysis_generation;
         let prompt_signature = sam2.prompt_signature();
         if let Some((run_id, _)) =
@@ -342,7 +356,7 @@ impl InspectorController {
             && sam2_analysis::cancel(&analysis_target, run_id)
         {
             drop(project);
-            super::refresh(&self.player_state);
+            self.refresh_analysis_output();
             return Ok(());
         }
         if sam2.points.is_empty() && sam2.box_prompt.is_none() {
@@ -367,7 +381,7 @@ impl InspectorController {
         self.sam2_analysis_transitions
             .borrow_mut()
             .insert(analysis_target, (next_generation, prompt_signature));
-        super::refresh(&self.player_state);
+        self.refresh_analysis_output();
         Ok(())
     }
 
@@ -383,46 +397,38 @@ impl InspectorController {
             address: super::video_address(target)?.clone(),
             modifier_id,
         };
-        let mut project = self.project.borrow_mut();
-        let sam2 = sam2_modifier_mut(&mut project, target, modifier_id)?;
-        if !edit(sam2)? {
-            return Ok(());
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if invalidate {
-            sam2_analysis::invalidate_if_stale(
-                &analysis_target,
-                sam2.analysis_generation,
-                sam2.prompt_signature(),
-            );
-        }
         #[cfg(target_arch = "wasm32")]
         let _ = invalidate;
-        shrimply_project_document::project::commit_edit(&project, EDIT_COMMIT);
-        drop(project);
-        super::refresh(&self.player_state);
-        Ok(())
+        self.edit_visual_modifier(
+            target,
+            modifier_id,
+            EDIT_COMMIT,
+            "SAM2 modifier is no longer available",
+            extract_sam2,
+            |sam2| {
+                if !edit(sam2)? {
+                    return Ok(false);
+                }
+                #[cfg(not(target_arch = "wasm32"))]
+                if invalidate {
+                    sam2_analysis::invalidate_if_stale(
+                        &analysis_target,
+                        sam2.analysis_generation,
+                        sam2.prompt_signature(),
+                    );
+                }
+                Ok(true)
+            },
+        )
     }
 }
 
-fn sam2_modifier_mut<'a>(
-    project: &'a mut shrimply_project_document::project::Project,
-    target: &InspectorTarget,
-    modifier_id: uuid::Uuid,
-) -> Result<&'a mut Sam2Modifier, String> {
-    project
-        .video_item_mut(super::video_address(target)?)
-        .and_then(|item| {
-            item.modifiers
-                .iter_mut()
-                .find(|modifier| modifier.id == modifier_id)
-        })
-        .and_then(|modifier| match &mut modifier.effect {
-            ModifierEffect::Raster(effect) => match &mut **effect {
-                RasterModifierEffect::Sam2(sam2) => Some(sam2),
-                _ => None,
-            },
+fn extract_sam2(effect: &mut ModifierEffect) -> Option<&mut Sam2Modifier> {
+    match effect {
+        ModifierEffect::Raster(e) => match &mut **e {
+            RasterModifierEffect::Sam2(v) => Some(v),
             _ => None,
-        })
-        .ok_or_else(|| "SAM2 modifier is no longer available".to_string())
+        },
+        _ => None,
+    }
 }

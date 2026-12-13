@@ -1,10 +1,11 @@
 //! One schema for editable key values and relative incoming/outgoing handles.
 use crate::{
-    Fraction, ListLength, Type, Unit, Value,
+    ListLength, Type, Unit, Value,
     curve::{Handle, KeyInterpolation, Keyframe, MAX_CHANNELS, Tangents},
 };
 use imbl::OrdMap;
 use std::sync::OnceLock;
+
 pub fn value_type() -> Type {
     let number = Type::union_of(
         [
@@ -19,9 +20,11 @@ pub fn value_type() -> Type {
     );
     Type::union_of([number.clone(), Type::list(number)])
 }
+
 pub fn handle_type(value: Type) -> Type {
     Type::record([("time", Type::duration()), ("value", value)])
 }
+
 /// Constructor arguments and materialized record fields use this same schema.
 pub fn parameters(value: Type) -> Vec<(&'static str, Type, bool)> {
     vec![
@@ -29,31 +32,27 @@ pub fn parameters(value: Type) -> Vec<(&'static str, Type, bool)> {
         ("value", value.clone(), true),
         ("handle_in", handle_type(value.clone()), false),
         ("handle_out", handle_type(value), false),
-        (
-            "interpolation",
-            Type::string_choices(["bezier", "linear", "hold"]),
-            false,
-        ),
-        (
-            "tangents",
-            Type::string_choices(["auto", "auto_clamped", "manual"]),
-            false,
-        ),
+        ("interpolation", KeyInterpolation::ty(), false),
+        ("tangents", Tangents::ty(), false),
     ]
 }
+
 pub fn keyframe_type(value: Type) -> Type {
-    Type::record(parameters(value).into_iter().map(|(name, ty, _)| {
-        let ty = if matches!(name, "handle_in" | "handle_out") {
-            Type::opt(ty)
-        } else {
-            ty
-        };
-        (name, ty)
+    Type::record(parameters(value).into_iter().map(|(n, ty, _)| {
+        (
+            n,
+            if matches!(n, "handle_in" | "handle_out") {
+                Type::opt(ty)
+            } else {
+                ty
+            },
+        )
     }))
 }
+
 pub fn checked_value(ty: &Type) -> Result<(), String> {
     if ty.numeric_unit().is_some()
-        || matches!(ty,Type::List(inner,ListLength::Exact(n)) if *n>0&&*n<=MAX_CHANNELS&&numeric(inner))
+        || matches!(ty, Type::List(inner, ListLength::Exact(n)) if *n > 0 && *n <= MAX_CHANNELS && numeric(inner))
     {
         Ok(())
     } else {
@@ -62,9 +61,11 @@ pub fn checked_value(ty: &Type) -> Result<(), String> {
         ))
     }
 }
+
 fn numeric(ty: &Type) -> bool {
-    ty.numeric_unit().is_some() || matches!(ty,Type::Union(values) if values.iter().all(numeric))
+    ty.numeric_unit().is_some() || matches!(ty, Type::Union(values) if values.iter().all(numeric))
 }
+
 pub fn keyframe(args: &OrdMap<String, Value>) -> Result<Value, String> {
     let value = args["value"].clone();
     checked_value(&value.ty())?;
@@ -84,6 +85,7 @@ pub fn keyframe(args: &OrdMap<String, Value>) -> Result<Value, String> {
     parse(&record)?;
     Ok(record)
 }
+
 pub fn parse(value: &Value) -> Result<Keyframe, String> {
     static SCHEMA: OnceLock<Type> = OnceLock::new();
     crate::validate_value(SCHEMA.get_or_init(|| keyframe_type(value_type())), value)?;
@@ -93,20 +95,18 @@ pub fn parse(value: &Value) -> Result<Keyframe, String> {
     let handle = |name: &str| -> Result<Option<Handle>, String> {
         match &fields[name] {
             Value::None => Ok(None),
-            Value::Some(value) => {
-                let Value::Record(record) = value.as_ref() else {
-                    return Err("keyframe handle must be {time=...,value=...} offsets".into());
-                };
-                Ok(Some(Handle {
-                    time: record["time"].number()?.value,
-                    value: record["value"].clone(),
-                }))
-            }
+            Value::Some(v) => match v.as_ref() {
+                Value::Record(r) => Ok(Some(Handle {
+                    time: r["time"].number()?.value,
+                    value: r["value"].clone(),
+                })),
+                _ => Err("keyframe handle must be {time=...,value=...} offsets".into()),
+            },
             _ => Err("keyframe handle must be optional".into()),
         }
     };
     let time = fields["time"].number()?.value;
-    if !crate::math::finite(&time) || time < Fraction::from(0) {
+    if !crate::math::finite(&time) || time < 0.into() {
         return Err("keyframe time must be a finite nonnegative Duration".into());
     }
     Ok(Keyframe {
@@ -114,20 +114,7 @@ pub fn parse(value: &Value) -> Result<Keyframe, String> {
         value: fields["value"].clone(),
         handle_in: handle("handle_in")?,
         handle_out: handle("handle_out")?,
-        interpolation: match fields["interpolation"].string()? {
-            "linear" => KeyInterpolation::Linear,
-            "hold" => KeyInterpolation::Hold,
-            "bezier" => KeyInterpolation::Bezier,
-            _ => return Err("keyframe interpolation must be bezier, linear, or hold".into()),
-        },
-        tangents: match fields["tangents"].string()? {
-            "auto" => Tangents::Auto,
-            "auto_clamped" => Tangents::AutoClamped,
-            "manual" => Tangents::Manual,
-            _ => return Err("keyframe tangents must be auto, auto_clamped, or manual".into()),
-        },
+        interpolation: KeyInterpolation::parse(fields["interpolation"].string()?)?,
+        tangents: Tangents::parse(fields["tangents"].string()?)?,
     })
-}
-pub fn duration_value(time: Fraction) -> Value {
-    Value::duration(time)
 }

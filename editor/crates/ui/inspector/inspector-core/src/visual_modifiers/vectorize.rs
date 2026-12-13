@@ -67,7 +67,9 @@ pub(super) fn presentation(
             "edit-vectorize-option",
         ),
     ] {
-        section.add(choice(format!("{base}/{field}"), label, selected, opts, commit).sensitive(sensitive));
+        section.add(
+            choice(format!("{base}/{field}"), label, selected, opts, commit).sensitive(sensitive),
+        );
     }
     let add_int = |section: &mut InspectorSection, field, label, val: u32, min, max, sensitive| {
         section.add(
@@ -79,7 +81,14 @@ pub(super) fn presentation(
         );
     };
     for (field, label, val, min, max, sensitive) in [
-        ("speckle_size", "Speckle size", value.speckle_size, 0, MAX_SPECKLE_SIZE, true),
+        (
+            "speckle_size",
+            "Speckle size",
+            value.speckle_size,
+            0,
+            MAX_SPECKLE_SIZE,
+            true,
+        ),
         (
             "color_precision",
             "Color precision",
@@ -88,7 +97,14 @@ pub(super) fn presentation(
             MAX_COLOR_PRECISION,
             color,
         ),
-        ("gradient_step", "Gradient step", value.gradient_step, 0, MAX_GRADIENT_STEP, color),
+        (
+            "gradient_step",
+            "Gradient step",
+            value.gradient_step,
+            0,
+            MAX_GRADIENT_STEP,
+            color,
+        ),
         (
             "binary_threshold",
             "B&W threshold",
@@ -109,14 +125,31 @@ pub(super) fn presentation(
         add_int(&mut section, field, label, val, min, max, sensitive);
     }
     section.add(
-        InspectorControl::new(ControlKind::Number, format!("{base}/segment_length"), "Segment length")
-            .value(value.segment_length.to_string())
-            .number(num(f64::from(MIN_SEGMENT_LENGTH), f64::from(MAX_SEGMENT_LENGTH), 0.1, 1, ""))
-            .sensitive(spline)
-            .live_commit("edit-vectorize-value"),
+        InspectorControl::new(
+            ControlKind::Number,
+            format!("{base}/segment_length"),
+            "Segment length",
+        )
+        .value(value.segment_length.to_string())
+        .number(num(
+            f64::from(MIN_SEGMENT_LENGTH),
+            f64::from(MAX_SEGMENT_LENGTH),
+            0.1,
+            1,
+            "",
+        ))
+        .sensitive(spline)
+        .live_commit("edit-vectorize-value"),
     );
     for (field, label, val, min, max, sensitive) in [
-        ("max_iterations", "Max iterations", value.max_iterations, 0, MAX_ITERATIONS, spline),
+        (
+            "max_iterations",
+            "Max iterations",
+            value.max_iterations,
+            0,
+            MAX_ITERATIONS,
+            spline,
+        ),
         (
             "splice_threshold_degrees",
             "Splice threshold",
@@ -125,7 +158,14 @@ pub(super) fn presentation(
             MAX_ANGLE_DEGREES,
             spline,
         ),
-        ("path_precision", "Path precision", value.path_precision, 0, MAX_PATH_PRECISION, true),
+        (
+            "path_precision",
+            "Path precision",
+            value.path_precision,
+            0,
+            MAX_PATH_PRECISION,
+            true,
+        ),
     ] {
         add_int(&mut section, field, label, val, min, max, sensitive);
     }
@@ -181,7 +221,7 @@ pub(super) fn set_field(
         }};
     }
     let changed = match field {
-        "preset" => match enum_value(text) {
+        "preset" => match crate::present::parse_enum(text, "Vectorize option") {
             Err(e) => return Some(Err(e)),
             Ok(preset) if value.preset == preset => false,
             Ok(VectorizePreset::Custom) => {
@@ -193,14 +233,31 @@ pub(super) fn set_field(
                 true
             }
         },
-        "color_mode" => set_custom!(color_mode, enum_value(text)),
-        "hierarchy" => set_custom!(hierarchy, enum_value(text)),
-        "path_mode" => set_custom!(path_mode, enum_value(text)),
+        "color_mode" => set_custom!(
+            color_mode,
+            crate::present::parse_enum(text, "Vectorize option")
+        ),
+        "hierarchy" => set_custom!(
+            hierarchy,
+            crate::present::parse_enum(text, "Vectorize option")
+        ),
+        "path_mode" => set_custom!(
+            path_mode,
+            crate::present::parse_enum(text, "Vectorize option")
+        ),
         "speckle_size" => set_custom!(speckle_size, int_value(text, 0, MAX_SPECKLE_SIZE)),
-        "color_precision" => set_custom!(color_precision, int_value(text, MIN_COLOR_PRECISION, MAX_COLOR_PRECISION)),
+        "color_precision" => set_custom!(
+            color_precision,
+            int_value(text, MIN_COLOR_PRECISION, MAX_COLOR_PRECISION)
+        ),
         "gradient_step" => set_custom!(gradient_step, int_value(text, 0, MAX_GRADIENT_STEP)),
-        "binary_threshold" => set_custom!(binary_threshold, int_value(text, 0, MAX_BINARY_THRESHOLD)),
-        "corner_threshold_degrees" => set_custom!(corner_threshold_degrees, int_value(text, 0, MAX_ANGLE_DEGREES)),
+        "binary_threshold" => {
+            set_custom!(binary_threshold, int_value(text, 0, MAX_BINARY_THRESHOLD))
+        }
+        "corner_threshold_degrees" => set_custom!(
+            corner_threshold_degrees,
+            int_value(text, 0, MAX_ANGLE_DEGREES)
+        ),
         "segment_length" => set_custom!(
             segment_length,
             text.parse::<f32>()
@@ -209,16 +266,14 @@ pub(super) fn set_field(
                 .ok_or_else(|| format!("invalid Vectorize value: {text}"))
         ),
         "max_iterations" => set_custom!(max_iterations, int_value(text, 0, MAX_ITERATIONS)),
-        "splice_threshold_degrees" => set_custom!(splice_threshold_degrees, int_value(text, 0, MAX_ANGLE_DEGREES)),
+        "splice_threshold_degrees" => set_custom!(
+            splice_threshold_degrees,
+            int_value(text, 0, MAX_ANGLE_DEGREES)
+        ),
         "path_precision" => set_custom!(path_precision, int_value(text, 0, MAX_PATH_PRECISION)),
         _ => unreachable!(),
     };
     Some(Ok(changed))
-}
-
-fn enum_value<T: serde::de::DeserializeOwned>(text: &str) -> Result<T, String> {
-    serde_json::from_value(serde_json::Value::String(text.to_string()))
-        .map_err(|_| format!("invalid Vectorize option: {text}"))
 }
 
 fn int_value(text: &str, min: u32, max: u32) -> Result<u32, String> {

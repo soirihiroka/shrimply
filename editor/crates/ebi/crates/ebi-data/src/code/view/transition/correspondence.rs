@@ -63,7 +63,6 @@ pub(super) fn matches(
     ordered(
         old_end - old_start,
         new_end - new_start,
-        0,
         &mut output[new_start..new_end],
         |old, new| {
             identity(&from[old_start + old], typing) == identity(&to[new_start + new], typing)
@@ -78,33 +77,34 @@ pub(super) fn matches(
 
     // A unique moved identifier can still morph across the ordered edit path.
     // Repeated words never use this fallback: their identity requires context.
-    type Occurrences = (Option<usize>, usize, Option<usize>, usize);
-    let mut unique: BTreeMap<_, Occurrences> = BTreeMap::new();
-    for (index, token) in from.iter().enumerate() {
-        let entry = unique.entry(identity(token, false)).or_default();
-        entry.0 = Some(index);
-        entry.1 += 1;
+    let mut unique: BTreeMap<_, [(Option<usize>, usize); 2]> = BTreeMap::new();
+    for (side, tokens) in [from, to].into_iter().enumerate() {
+        for (index, token) in tokens.iter().enumerate() {
+            let slot = &mut unique.entry(identity(token, false)).or_default()[side];
+            slot.0 = Some(index);
+            slot.1 += 1;
+        }
     }
-    for (index, token) in to.iter().enumerate() {
-        let entry = unique.entry(identity(token, false)).or_default();
-        entry.2 = Some(index);
-        entry.3 += 1;
-    }
-    for (old, old_count, new, new_count) in unique.into_values() {
-        if let (Some(old), 1, Some(new), 1) = (old, old_count, new, new_count) {
+    for [(old, oc), (new, nc)] in unique.into_values() {
+        if let (Some(old), 1, Some(new), 1) = (old, oc, new, nc) {
             output[new] = Some(old);
         }
     }
     output
 }
 
-fn ordered(
-    n: usize,
-    m: usize,
-    start: usize,
-    output: &mut [Option<usize>],
-    equal: impl Fn(usize, usize) -> bool,
-) {
+fn predecessors(
+    previous: &[isize],
+    diagonal: usize,
+    distance: usize,
+) -> impl Iterator<Item = (isize, usize)> {
+    (diagonal < distance)
+        .then(|| (previous[diagonal], diagonal))
+        .into_iter()
+        .chain(diagonal.checked_sub(1).map(|i| (previous[i], i)))
+}
+
+fn ordered(n: usize, m: usize, output: &mut [Option<usize>], equal: impl Fn(usize, usize) -> bool) {
     let (n, m) = (n as isize, m as isize);
     if n == 0 || m == 0 {
         return;
@@ -122,16 +122,10 @@ fn ordered(
             let mut x = if distance == 0 {
                 0
             } else {
-                let previous = &trace[distance - 1];
-                let down = (diagonal < distance).then(|| previous[diagonal]);
-                let right = diagonal
-                    .checked_sub(1)
-                    .map(|index| previous[index])
-                    .filter(|&x| x >= 0)
-                    .map(|x| x + 1);
-                down.into_iter()
-                    .chain(right)
-                    .filter(|&x| x >= 0 && x <= n && x - k >= 0 && x - k <= m)
+                predecessors(&trace[distance - 1], diagonal, distance)
+                    .filter(|&(old_x, _)| old_x >= 0)
+                    .map(|(old_x, index)| old_x + isize::from(index < diagonal))
+                    .filter(|&x| x <= n && x - k >= 0 && x - k <= m)
                     .max()
                     .unwrap_or(-1)
             };
@@ -145,7 +139,7 @@ fn ordered(
                     return;
                 }
                 work -= 1;
-                if !equal(start + x as usize, start + y as usize) {
+                if !equal(x as usize, y as usize) {
                     break;
                 }
                 x += 1;
@@ -154,7 +148,7 @@ fn ordered(
             frontier.push(x);
             if x == n && y == m {
                 trace.push(frontier);
-                restore(&trace, start, n, m, output);
+                restore(&trace, n, m, output);
                 return;
             }
         }
@@ -162,47 +156,33 @@ fn ordered(
     }
 }
 
-fn restore(
-    trace: &[Vec<isize>],
-    start: usize,
-    mut x: isize,
-    mut y: isize,
-    output: &mut [Option<usize>],
-) {
+fn restore(trace: &[Vec<isize>], mut x: isize, mut y: isize, output: &mut [Option<usize>]) {
     for distance in (1..trace.len()).rev() {
         let diagonal = ((x - y + distance as isize) / 2) as usize;
-        let previous = &trace[distance - 1];
-        let down = (diagonal < distance).then(|| (previous[diagonal], diagonal));
-        let right = diagonal
-            .checked_sub(1)
-            .map(|index| (previous[index], index));
-        let (old_x, previous_diagonal) = down
-            .into_iter()
-            .chain(right)
-            .filter(|&(old_x, index)| {
-                let old_y = old_x - (2 * index as isize - (distance - 1) as isize);
-                old_x >= 0 && old_y >= 0 && old_x <= x && old_y <= y
+        let prev_y = |old_x: isize, i: usize| old_x - (2 * i as isize - (distance - 1) as isize);
+        let (old_x, prev_d) = predecessors(&trace[distance - 1], diagonal, distance)
+            .filter(|&(ox, i)| {
+                let oy = prev_y(ox, i);
+                ox >= 0 && oy >= 0 && ox <= x && oy <= y
             })
-            .max_by_key(|&(old_x, index)| old_x + isize::from(index < diagonal))
+            .max_by_key(|&(ox, i)| ox + isize::from(i < diagonal))
             .expect("reachable Myers predecessor");
-        let old_y = old_x - (2 * previous_diagonal as isize - (distance - 1) as isize);
-        let (edge_x, edge_y) = if previous_diagonal < diagonal {
-            (old_x + 1, old_y)
-        } else {
-            (old_x, old_y + 1)
-        };
+        let old_y = prev_y(old_x, prev_d);
+        let (edge_x, edge_y) = (
+            old_x + isize::from(prev_d < diagonal),
+            old_y + isize::from(prev_d >= diagonal),
+        );
         while x > edge_x && y > edge_y {
             x -= 1;
             y -= 1;
-            output[start + y as usize] = Some(start + x as usize);
+            output[y as usize] = Some(x as usize);
         }
-        x = old_x;
-        y = old_y;
+        (x, y) = (old_x, old_y);
     }
     while x > 0 && y > 0 {
         x -= 1;
         y -= 1;
-        output[start + y as usize] = Some(start + x as usize);
+        output[y as usize] = Some(x as usize);
     }
 }
 
@@ -213,7 +193,7 @@ mod tests {
     fn ordered_paths_bound_work_for_wholesale_unrelated_rewrites() {
         let comparisons = std::cell::Cell::new(0usize);
         let mut output = vec![None; 10_000];
-        ordered(10_000, output.len(), 0, &mut output, |_, _| {
+        ordered(10_000, output.len(), &mut output, |_, _| {
             comparisons.set(comparisons.get() + 1);
             false
         });
@@ -241,9 +221,7 @@ mod tests {
                     }
                 }
                 let mut actual = vec![None; to.len()];
-                ordered(from.len(), to.len(), 0, &mut actual, |i, j| {
-                    from[i] == to[j]
-                });
+                ordered(from.len(), to.len(), &mut actual, |i, j| from[i] == to[j]);
                 let mut previous = None;
                 for (j, i) in actual.iter().enumerate() {
                     if let Some(i) = i {

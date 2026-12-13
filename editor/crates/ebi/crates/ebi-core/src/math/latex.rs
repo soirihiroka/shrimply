@@ -40,8 +40,7 @@ impl MathFont {
     pub fn parse(name: &str) -> Result<Self, String> {
         Self::OPTIONS
             .iter()
-            .find(|(option, _)| *option == name)
-            .map(|(_, font)| *font)
+            .find_map(|&(k, v)| (k == name).then_some(v))
             .ok_or_else(|| format!("unknown Tex math font {name:?}"))
     }
 
@@ -73,8 +72,8 @@ pub fn content(element: &Element) -> Result<&Element, String> {
     element
         .geometry
         .children()
-        .and_then(|children| children.front())
-        .filter(|child| child.layout.latex.is_some())
+        .and_then(|c| c.front())
+        .filter(|c| c.layout.latex.is_some())
         .ok_or_else(|| format!("'{}' is not a Tex Box", element.id))
 }
 
@@ -100,20 +99,18 @@ pub fn part(source: &str, text: &str, occurrence: usize) -> Result<Range<usize>,
     if text.is_empty() || occurrence == 0 {
         return Err("Tex part requires nonempty source and a one-based occurrence".into());
     }
-    let mut matches = source.match_indices(text).filter(|(start, matched)| {
-        // A plain letter inside a command name is not a formula term. Likewise,
-        // stop \alpha matching the prefix of a longer command such as \alphaup.
-        let prefix = &source[..*start];
-        let command = prefix.trim_end_matches(|ch: char| ch.is_ascii_alphabetic());
-        let after = &source[*start + matched.len()..];
-        (matched.starts_with('\\') || !command.ends_with('\\'))
-            && !(matched.starts_with('\\')
-                && matched[1..].chars().all(|ch| ch.is_ascii_alphabetic())
-                && after.starts_with(|ch: char| ch.is_ascii_alphabetic()))
-    });
-    matches
+    source
+        .match_indices(text)
+        .filter(|(start, matched)| {
+            let command = source[..*start].trim_end_matches(|c: char| c.is_ascii_alphabetic());
+            let after = &source[*start + matched.len()..];
+            (matched.starts_with('\\') || !command.ends_with('\\'))
+                && !(matched.starts_with('\\')
+                    && matched[1..].chars().all(|c| c.is_ascii_alphabetic())
+                    && after.starts_with(|c: char| c.is_ascii_alphabetic()))
+        })
         .nth(occurrence - 1)
-        .map(|(start, text)| start..start + text.len())
+        .map(|(start, t)| start..start + t.len())
         .ok_or_else(|| format!("Tex could not find occurrence {occurrence} of {text:?}"))
 }
 
@@ -140,15 +137,11 @@ fn display(
             "Tex requires between 1 and {MAX_SOURCE_BYTES} source bytes"
         ));
     }
-    let mut ast = ratex_parser::parse(source).map_err(|error| error.to_string())?;
+    let mut ast = ratex_parser::parse(source).map_err(|e| e.to_string())?;
     if let Some(command) = formula.font.command(formula.bold) {
-        for node in &mut ast {
-            style_math(
-                node,
-                command,
-                formula.font == MathFont::SansSerif && formula.bold,
-            );
-        }
+        let sans_bold = formula.font == MathFont::SansSerif && formula.bold;
+        ast.iter_mut()
+            .for_each(|n| style_math(n, command, sans_bold));
     }
     let boxes = layout(&ast, options);
     validate_layout(&boxes)?;
@@ -160,7 +153,7 @@ fn display(
 }
 
 fn style_math(node: &mut ParseNode, command: &str, sans_bold: bool) {
-    let style = |node: &mut ParseNode| style_math(node, command, sans_bold);
+    let style = |n: &mut ParseNode| style_math(n, command, sans_bold);
     match node {
         ParseNode::MathOrd {
             mode: Mode::Math,
@@ -172,17 +165,14 @@ fn style_math(node: &mut ParseNode, command: &str, sans_bold: bool) {
             text,
             ..
         } => {
-            // Preserve authors' Unicode math alphabets as well as explicit TeX font groups.
             if text
                 .chars()
                 .next()
-                .is_some_and(|ch| matches!(ch, '\u{2100}'..='\u{214f}' | '\u{1d400}'..='\u{1d7ff}'))
+                .is_some_and(|c| matches!(c, '\u{2100}'..='\u{214f}' | '\u{1d400}'..='\u{1d7ff}'))
             {
                 return;
             }
             if sans_bold && let [letter] = text.as_bytes() {
-                // Mathematical Sans-Serif Bold alphanumerics select the bundled
-                // face and its metrics in RaTeX, including in scripts and arrays.
                 let symbol = match letter {
                     b'A'..=b'Z' => char::from_u32(0x1d5d4 + u32::from(letter - b'A')),
                     b'a'..=b'z' => char::from_u32(0x1d5ee + u32::from(letter - b'a')),
@@ -229,12 +219,10 @@ fn style_math(node: &mut ParseNode, command: &str, sans_bold: bool) {
                 .for_each(style);
         }
         ParseNode::SupSub { base, sup, sub, .. } => {
-            for child in [base, sup, sub]
+            [base, sup, sub]
                 .into_iter()
-                .filter_map(|node| node.as_deref_mut())
-            {
-                style(child);
-            }
+                .filter_map(|n| n.as_deref_mut())
+                .for_each(style);
         }
         ParseNode::GenFrac { numer, denom, .. } => {
             style(numer);
@@ -245,8 +233,8 @@ fn style_math(node: &mut ParseNode, command: &str, sans_bold: bool) {
             body, below: index, ..
         } => {
             style(body);
-            if let Some(index) = index {
-                style(index);
+            if let Some(i) = index {
+                style(i);
             }
         }
         ParseNode::Accent { base: body, .. }
@@ -271,6 +259,11 @@ fn ink(item: &mut DisplayItem) -> &mut Ink {
         | DisplayItem::Rect { color, .. }
         | DisplayItem::Path { color, .. } => color,
     }
+}
+
+fn tag_ink(index: usize) -> Ink {
+    let [_, _, g, b] = (index as u32).to_be_bytes();
+    Ink::rgb(0., f32::from(g) / 255., f32::from(b) / 255.)
 }
 
 fn shape_key(item: &DisplayItem) -> Result<String, String> {
@@ -298,9 +291,6 @@ fn shape_key(item: &DisplayItem) -> Result<String, String> {
     }
 }
 
-// Paint the same display items from the unmodified expression. The temporary
-// color tells us which outlines the math parser assigned to the selected group,
-// even when wrapping a binary operator in a color command changes its spacing.
 fn highlight(
     formula: &Formula,
     list: &mut DisplayList,
@@ -309,49 +299,43 @@ fn highlight(
     color: &Color,
     max_items: usize,
 ) -> Result<(), String> {
-    let mut marker = 1..=MAX_DRAW_ITEMS + 1;
-    let (marker, marker_ink) = marker
-        .find_map(|index| {
-            let [_, _, green, blue] = (index as u32).to_be_bytes();
-            let candidate = Ink::rgb(0., f32::from(green) / 255., f32::from(blue) / 255.);
+    let (marker, marker_ink) = (1..=MAX_DRAW_ITEMS + 1)
+        .find_map(|i| {
+            let candidate = tag_ink(i);
             list.items
                 .iter_mut()
                 .all(|item| *ink(item) != candidate)
-                .then_some((index, candidate))
+                .then_some((i, candidate))
         })
         .ok_or("Tex selection color table exhausted")?;
-    let source = &formula.source;
-    let marked = format!(
+    let src = &formula.source;
+    let marked_src = format!(
         "{}\\textcolor{{#{marker:06x}}}{{{}}}{}",
-        &source[..range.start],
-        &source[range.clone()],
-        &source[range.end..],
+        &src[..range.start],
+        &src[range.clone()],
+        &src[range.end..]
     );
-    let mut marked = display(&marked, formula, options, max_items)
-        .map_err(|error| format!("Tex selection must form a complete math fragment: {error}"))?;
+    let mut marked = display(&marked_src, formula, options, max_items)
+        .map_err(|e| format!("Tex selection must form a complete math fragment: {e}"))?;
+    let mismatch = "Tex selection changed the formula structure; select a complete math fragment";
     if list.items.len() != marked.items.len() {
-        return Err(
-            "Tex selection changed the formula structure; select a complete math fragment".into(),
-        );
+        return Err(mismatch.into());
     }
     let [r, g, b, a] = color.srgba()?;
     let mut selected = false;
-    for (original, marked) in list.items.iter_mut().zip(&mut marked.items) {
-        let matching = match (&*original, &*marked) {
+    for (orig, mark) in list.items.iter_mut().zip(&mut marked.items) {
+        let same = match (&*orig, &*mark) {
             (
                 DisplayItem::GlyphPath { char_code: a, .. },
                 DisplayItem::GlyphPath { char_code: b, .. },
             ) => a == b,
             (a, b) => std::mem::discriminant(a) == std::mem::discriminant(b),
         };
-        if !matching {
-            return Err(
-                "Tex selection changed the formula structure; select a complete math fragment"
-                    .into(),
-            );
+        if !same {
+            return Err(mismatch.into());
         }
-        if *ink(marked) == marker_ink {
-            *ink(original) = Ink::new(r, g, b, a);
+        if *ink(mark) == marker_ink {
+            *ink(orig) = Ink::new(r, g, b, a);
             selected = true;
         }
     }
@@ -386,31 +370,22 @@ pub fn typeset(
     if let Some((range, color)) = selection {
         highlight(formula, &mut list, &options, range, color, max_items)?;
     }
-    let size = [list.width, list.total_height()].map(|size| (size * font_size).max(0.));
-    // A positive SVG viewport also accommodates zero-width constructs such as \llap.
+    let size = [list.width, list.total_height()].map(|s| (s * font_size).max(0.));
     list.width = list.width.max(0.);
     list.depth = list.total_height().max(0.) - list.height;
     list.items.retain(|item| {
-        !matches!(
-            *item,
-            DisplayItem::GlyphPath { char_code, .. }
-                if char::from_u32(char_code).is_some_and(char::is_whitespace)
-        )
+        !matches!(*item, DisplayItem::GlyphPath { char_code, .. } if char::from_u32(char_code).is_some_and(char::is_whitespace))
     });
     let mut table = Vec::with_capacity(list.items.len());
     let mut occurrences = BTreeMap::<String, usize>::new();
     for (index, item) in list.items.iter_mut().enumerate() {
         let key = shape_key(item)?;
-        let occurrence = occurrences.entry(key.clone()).or_default();
-        *occurrence += 1;
-        let ink = ink(item);
-        let color = super::color::from_rgba([ink.r, ink.g, ink.b, ink.a])?;
-        table.push((format!("{key}/{occurrence}"), color));
-
-        // RaTeX produces one or more SVG outlines per drawing item. Carry the
-        // item identity through that conversion using its temporary SVG paint.
-        let [_, _, g, b] = (index as u32).to_be_bytes();
-        *ink = Ink::rgb(0., f32::from(g) / 255., f32::from(b) / 255.);
+        let occ = occurrences.entry(key.clone()).or_default();
+        *occ += 1;
+        let item_ink = ink(item);
+        let color = super::color::from_rgba([item_ink.r, item_ink.g, item_ink.b, item_ink.a])?;
+        table.push((format!("{key}/{occ}"), color));
+        *item_ink = tag_ink(index);
     }
     let svg = render_to_svg_with_color_syntax(
         &list,
@@ -426,26 +401,29 @@ pub fn typeset(
     if svg.len() > max_bytes {
         return Err("Tex exceeds its outline byte budget".into());
     }
-    let xml = usvg::roxmltree::Document::parse(&svg).map_err(|error| error.to_string())?;
+    let xml = usvg::roxmltree::Document::parse(&svg).map_err(|e| e.to_string())?;
     if xml
         .descendants()
-        .any(|node| node.has_tag_name("text") || node.has_tag_name("image"))
+        .any(|n| n.has_tag_name("text") || n.has_tag_name("image"))
     {
         return Err("Tex contains a glyph with no available vector outline".into());
     }
-    let options = usvg::Options {
-        dpi: 72.,
-        ..Default::default()
-    };
-    let tree = usvg::Tree::from_xmltree(&xml, &options).map_err(|error| error.to_string())?;
+    let tree = usvg::Tree::from_xmltree(
+        &xml,
+        &usvg::Options {
+            dpi: 72.,
+            ..Default::default()
+        },
+    )
+    .map_err(|e| e.to_string())?;
     let mut shapes = Vec::new();
     let mut subpaths = BTreeMap::<usize, usize>::new();
     let mut nodes: Vec<_> = tree.root().children().iter().rev().collect();
     while let Some(node) = nodes.pop() {
         let path = match node {
-            usvg::Node::Path(path) => path,
-            usvg::Node::Group(group) => {
-                nodes.extend(group.children().iter().rev());
+            usvg::Node::Path(p) => p,
+            usvg::Node::Group(g) => {
+                nodes.extend(g.children().iter().rev());
                 continue;
             }
             _ => return Err("Tex produced an unsupported SVG primitive".into()),
@@ -460,10 +438,10 @@ pub fn typeset(
         } else {
             continue;
         };
-        let usvg::Paint::Color(color) = paint else {
+        let usvg::Paint::Color(c) = paint else {
             return Err("Tex produced a non-solid outline".into());
         };
-        let index = usize::from(u16::from_be_bytes([color.green, color.blue]));
+        let index = usize::from(u16::from_be_bytes([c.green, c.blue]));
         let (key, color) = table
             .get(index)
             .ok_or("Tex outline lost its drawing item")?;
@@ -479,21 +457,19 @@ pub fn typeset(
             "Tex exceeds its {max_items}-outline drawing budget"
         ));
     }
-    // Include overhanging glyphs so normal Box layout can contain the formula.
-    let mut min = [0.0_f64; 2];
-    let mut max = size;
-    for shape in &shapes {
-        let Geometry::Outline { bounds, .. } = &shape.geometry else {
+    let (mut min, mut max) = ([0.0_f64; 2], size);
+    for s in &shapes {
+        let Geometry::Outline { bounds, .. } = &s.geometry else {
             unreachable!()
         };
-        for axis in 0..2 {
-            min[axis] = min[axis].min(shape.position.values[axis]);
-            max[axis] = max[axis].max(shape.position.values[axis] + bounds.max.values[axis]);
+        for ax in 0..2 {
+            min[ax] = min[ax].min(s.position.values[ax]);
+            max[ax] = max[ax].max(s.position.values[ax] + bounds.max.values[ax]);
         }
     }
-    for shape in &mut shapes {
-        for (value, origin) in shape.position.values.iter_mut().zip(min) {
-            *value -= origin;
+    for s in &mut shapes {
+        for (v, o) in s.position.values.iter_mut().zip(min) {
+            *v -= o;
         }
     }
     Ok(Typeset {
@@ -507,7 +483,7 @@ pub fn typeset(
 
 fn shape(key: String, color: Color, path: &Path) -> Shape {
     let bounds = path.compute_tight_bounds().unwrap_or_else(|| path.bounds());
-    let point = |p: usvg::tiny_skia_path::Point| {
+    let pt = |p: usvg::tiny_skia_path::Point| {
         [
             f64::from(p.x - bounds.left()),
             f64::from(p.y - bounds.top()),
@@ -515,29 +491,24 @@ fn shape(key: String, color: Color, path: &Path) -> Shape {
     };
     let mut outline = Vec::new();
     let mut current = [0.; 2];
-    for segment in path.segments() {
-        let (segment, end) = match segment {
-            PathSegment::MoveTo(to) => (TextSegment::Move(point(to)), point(to)),
-            PathSegment::LineTo(to) => (TextSegment::Line(point(to)), point(to)),
+    for seg in path.segments() {
+        let (seg, end) = match seg {
+            PathSegment::MoveTo(to) => (TextSegment::Move(pt(to)), pt(to)),
+            PathSegment::LineTo(to) => (TextSegment::Line(pt(to)), pt(to)),
             PathSegment::QuadTo(via, to) => {
-                let to = point(to);
-                let via = point(via);
-                let cubic =
-                    |p: [f64; 2]| std::array::from_fn(|axis| (p[axis] + 2. * via[axis]) / 3.);
+                let (to, via) = (pt(to), pt(via));
+                let cubic = |p: [f64; 2]| std::array::from_fn(|ax| (p[ax] + 2. * via[ax]) / 3.);
                 (TextSegment::Curve(cubic(current), cubic(to), to), to)
             }
-            PathSegment::CubicTo(a, b, to) => {
-                (TextSegment::Curve(point(a), point(b), point(to)), point(to))
-            }
+            PathSegment::CubicTo(a, b, to) => (TextSegment::Curve(pt(a), pt(b), pt(to)), pt(to)),
             PathSegment::Close => (TextSegment::Close, current),
         };
         current = end;
-        outline.push(segment);
+        outline.push(seg);
     }
     Shape {
         key,
         color,
-        // Remove the SVG viewport padding. Ebi Box padding is applied separately.
         position: Vec2::length(
             f64::from(bounds.left()) - SVG_PADDING,
             f64::from(bounds.top()) - SVG_PADDING,

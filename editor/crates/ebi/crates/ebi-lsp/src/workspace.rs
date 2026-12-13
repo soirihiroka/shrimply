@@ -3,6 +3,7 @@ use crate::text::{self, Document};
 use ebi_lang::{AnalyzedModule, Engine, FileSources, LintSeverity, Sources};
 use serde_json::{Value, json};
 use std::{
+    cell::{Ref, RefCell},
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
     sync::Arc,
@@ -11,7 +12,7 @@ use std::{
 pub(crate) struct OpenDocument {
     pub path: PathBuf,
     pub document: Document,
-    pub syntax: std::cell::RefCell<Option<Syntax>>,
+    pub syntax: RefCell<Option<Syntax>>,
 }
 pub(crate) struct Syntax {
     version: i64,
@@ -21,7 +22,7 @@ pub(crate) struct Syntax {
     pub declarations: Vec<ebi_lang::parser::Declaration>,
 }
 impl OpenDocument {
-    pub fn syntax(&self) -> std::cell::Ref<'_, Syntax> {
+    pub fn syntax(&self) -> Ref<'_, Syntax> {
         if self
             .syntax
             .borrow()
@@ -30,7 +31,7 @@ impl OpenDocument {
         {
             self.parse_syntax();
         }
-        std::cell::Ref::map(self.syntax.borrow(), |s| {
+        Ref::map(self.syntax.borrow(), |s| {
             s.as_ref().expect("computed parser metadata")
         })
     }
@@ -47,6 +48,7 @@ impl OpenDocument {
     }
 }
 
+#[derive(Default)]
 pub(crate) struct Analysis {
     pub root: PathBuf,
     pub entry: String,
@@ -173,20 +175,7 @@ impl Workspace {
     }
 
     pub fn open(&mut self, uri: &str, text: String, version: i64) -> Result<(), String> {
-        let path = text::path(uri)?;
-        let path = path
-            .canonicalize()
-            .or_else(|_| {
-                let parent = path
-                    .parent()
-                    .ok_or_else(|| std::io::Error::other("document requires a parent directory"))?
-                    .canonicalize()?;
-                let name = path
-                    .file_name()
-                    .ok_or_else(|| std::io::Error::other("document requires a filename"))?;
-                Ok::<_, std::io::Error>(parent.join(name))
-            })
-            .map_err(|error| error.to_string())?;
+        let path = try_canonical(&text::path(uri)?).map_err(|e| e.to_string())?;
         self.documents.insert(
             uri.into(),
             OpenDocument {
@@ -202,11 +191,11 @@ impl Workspace {
         self.documents.remove(uri);
         self.analyses.remove(uri);
         self.layouts.remove(&uri.to_owned());
-        let used = self
+        let used: BTreeSet<_> = self
             .documents
             .values()
             .map(|d| self.root(&d.path))
-            .collect::<BTreeSet<_>>();
+            .collect();
         self.engines.retain(|root, _| used.contains(root));
     }
 
@@ -232,25 +221,17 @@ impl Workspace {
             self.layouts.remove(&uri);
             if let Err(error) = self.analyze(&uri) {
                 let doc = &self.documents[&uri];
+                let range = doc.document.range(Default::default());
                 self.analyses.insert(
                     uri.clone(),
                     Analysis {
                         root: self.root(&doc.path),
-                        entry: String::new(),
-                        modules: BTreeMap::new(),
-                        dependencies: BTreeSet::new(),
-                        pending_calls: Vec::new(),
                         diagnostics: BTreeMap::from([(
                             uri,
-                            vec![diagnostic_json(
-                                doc.document.range(Default::default()),
-                                1,
-                                "LSP001",
-                                &error,
-                                false,
-                            )],
+                            vec![diagnostic_json(range, 1, "LSP001", &error, false)],
                         )]),
                         failed: true,
+                        ..Default::default()
                     },
                 );
             }
@@ -288,7 +269,7 @@ impl Workspace {
     }
 
     fn analyze(&mut self, uri: &str) -> Result<(), String> {
-        let document = self.open_doc(uri)?;
+        let document = self.documents.get(uri).ok_or("document is not open")?;
         let root = self.root(&document.path);
         let entry = document
             .path
@@ -310,53 +291,48 @@ impl Workspace {
         let mut analysis = Analysis {
             root: root.clone(),
             entry: entry.clone(),
-            modules: BTreeMap::new(),
-            dependencies: BTreeSet::new(),
-            pending_calls: Vec::new(),
-            diagnostics: BTreeMap::new(),
-            failed: false,
+            ..Default::default()
         };
         let mut closed = BTreeMap::new();
+        let mut push_diag = |source: &str,
+                             span,
+                             severity,
+                             code: &str,
+                             msg: &str,
+                             unnecessary|
+         -> Result<(), String> {
+            let diag_uri = self.uri_for_path(&root.join(source))?;
+            let range = self.diagnostic_range(&diag_uri, span, &mut closed);
+            analysis
+                .diagnostics
+                .entry(diag_uri)
+                .or_default()
+                .push(diagnostic_json(range, severity, code, msg, unnecessary));
+            Ok(())
+        };
         match result {
             Ok(report) => {
                 analysis.modules = report.modules;
                 analysis.dependencies = dependency_paths(&root, &report.dependencies);
                 for d in report.diagnostics {
-                    let diag_uri = self.uri_for_path(&root.join(&d.source))?;
-                    let range = self.diagnostic_range(&diag_uri, d.span, &mut closed);
                     let severity = match d.severity {
                         LintSeverity::Error => 1,
                         LintSeverity::Warning => 2,
                         LintSeverity::Unused => 4,
                     };
-                    analysis
-                        .diagnostics
-                        .entry(diag_uri)
-                        .or_default()
-                        .push(diagnostic_json(
-                            range,
-                            severity,
-                            &d.code,
-                            &d.message,
-                            d.is_unnecessary(),
-                        ));
+                    push_diag(
+                        &d.source,
+                        d.span,
+                        severity,
+                        &d.code,
+                        &d.message,
+                        d.is_unnecessary(),
+                    )?;
                 }
             }
             Err(d) => {
                 analysis.failed = true;
-                let diag_uri = self.uri_for_path(&root.join(&d.source))?;
-                let range = self.diagnostic_range(&diag_uri, d.span, &mut closed);
-                analysis
-                    .diagnostics
-                    .entry(diag_uri)
-                    .or_default()
-                    .push(diagnostic_json(
-                        range,
-                        1,
-                        &d.code,
-                        &d.message,
-                        d.code == "S112",
-                    ));
+                push_diag(&d.source, d.span, 1, &d.code, &d.message, d.code == "S112")?;
                 let recovery = document.parse_syntax();
                 let prefix_end = ebi_lang::editing::recovery_prefix(&recovery, &d, &entry);
                 let recovered = (prefix_end > 0)
@@ -382,7 +358,7 @@ impl Workspace {
                     analysis.dependencies = dependency_paths(&root, &report.dependencies);
                 } else {
                     analysis.modules.insert(
-                        entry.clone(),
+                        entry,
                         AnalyzedModule {
                             ast: Arc::new(recovery.module),
                             checked: Arc::default(),
@@ -391,64 +367,23 @@ impl Workspace {
                 }
             }
         }
-        for opening in &document.syntax().markup {
-            let explicit: BTreeSet<_> = opening
-                .attributes
-                .iter()
-                .filter(|a| !a.utility)
-                .map(|a| a.name.as_str())
-                .collect();
-            let mut properties =
-                BTreeMap::<String, (&ebi_lang::parser::MarkupAttribute, String)>::new();
-            for attribute in opening.attributes.iter().filter(|a| a.utility) {
-                let Ok(utility) = ebi_lang::utilities::describe(&opening.name, &attribute.name)
-                else {
-                    continue;
-                };
-                let mut replaced = BTreeMap::<
-                    (usize, usize),
-                    (&ebi_lang::parser::MarkupAttribute, Vec<String>, bool),
-                >::new();
-                for (key, value) in utility.properties {
-                    if explicit.contains(key.as_str()) {
-                        continue;
-                    }
-                    if let Some((previous, old_value)) =
-                        properties.insert(key.clone(), (attribute, value.clone()))
-                    {
-                        let entry = replaced
-                            .entry((previous.span.start, previous.span.end))
-                            .or_insert((previous, vec![], true));
-                        entry.1.push(key);
-                        entry.2 &= old_value == value;
-                    }
-                }
-                for (previous, keys, redundant) in replaced.into_values() {
-                    analysis.diagnostics.entry(uri.into()).or_default().push(json!({
-                        "range":document.document.range(previous.span),"severity":2,"source":"ebi","code":"U001",
-                        "message":format!("utility '{}' is {} by later '{}' for {}; remove the unnecessary setting",
-                            previous.name, if redundant {"repeated"} else {"overridden"}, attribute.name, keys.join(", ")),
-                        "relatedInformation":[{"location":{"uri":uri,"range":document.document.range(attribute.span)},"message":"Later utility takes precedence here"}],
-                    }));
-                }
-            }
-        }
+        collect_utility_diagnostics(uri, document, &mut analysis.diagnostics);
         self.analyses.insert(uri.into(), analysis);
         Ok(())
     }
 
     pub fn document_text(&self, uri: &str) -> Option<String> {
-        if let Some(doc) = self.documents.get(uri) {
-            return Some(doc.document.text.clone());
-        }
-        let path = canonical(&text::path(uri).ok()?);
-        if let Some(doc) = self.documents.values().find(|d| d.path == path) {
+        let opened = self.documents.get(uri).or_else(|| {
+            let path = canonical(&text::path(uri).ok()?);
+            self.documents.values().find(|d| d.path == path)
+        });
+        if let Some(doc) = opened {
             return Some(doc.document.text.clone());
         }
         use std::io::Read;
         let max = ebi_lang::Limits::default().max_source_bytes;
         let mut bytes = Vec::new();
-        std::fs::File::open(path)
+        std::fs::File::open(canonical(&text::path(uri).ok()?))
             .ok()?
             .take(max as u64 + 1)
             .read_to_end(&mut bytes)
@@ -488,10 +423,7 @@ impl Workspace {
         if let Some(layout) = self.layouts.get(&uri.to_owned()) {
             return Some(layout);
         }
-        let analysis = self.analyses.get(uri)?;
-        if analysis.failed {
-            return None;
-        }
+        let analysis = self.analyses.get(uri).filter(|a| !a.failed)?;
         let overlay = Overlay {
             files: FileSources::new(&analysis.root).ok()?,
             root: &analysis.root,
@@ -502,28 +434,28 @@ impl Workspace {
             modules: &analysis.modules,
         };
         let engine = self.engines.get_mut(&analysis.root)?;
-        let (limits, preparation, available) = (
-            engine.limits.clone(),
-            engine.preparation,
-            engine.available_duration,
+        let mut bounded = engine.limits.clone();
+        let (ops, ops_u, bytes) = (
+            STATIC_LAYOUT_OPERATIONS,
+            STATIC_LAYOUT_OPERATIONS as usize,
+            STATIC_LAYOUT_BYTES,
         );
-        engine.preparation = ebi_lang::Preparation::Demand;
-        engine.available_duration = None;
-        let ops = STATIC_LAYOUT_OPERATIONS;
-        let ops_usize = ops as usize;
-        let lim = &mut engine.limits;
-        lim.max_operations = lim.max_operations.min(ops);
-        lim.max_iterations = lim.max_iterations.min(ops_usize);
-        lim.max_elements = lim.max_elements.min(ops_usize);
-        lim.max_time_map_bytes = lim.max_time_map_bytes.min(STATIC_LAYOUT_BYTES);
-        lim.max_cache_bytes = lim.max_cache_bytes.min(STATIC_LAYOUT_BYTES);
-        lim.data.max_bytes = lim.data.max_bytes.min(STATIC_LAYOUT_BYTES);
-        lim.data.max_values = lim.data.max_values.min(ops_usize);
-        lim.data.max_sql_steps = lim.data.max_sql_steps.min(ops);
+        bounded.max_operations = bounded.max_operations.min(ops);
+        bounded.max_iterations = bounded.max_iterations.min(ops_u);
+        bounded.max_elements = bounded.max_elements.min(ops_u);
+        bounded.max_time_map_bytes = bounded.max_time_map_bytes.min(bytes);
+        bounded.max_cache_bytes = bounded.max_cache_bytes.min(bytes);
+        bounded.data.max_bytes = bounded.data.max_bytes.min(bytes);
+        bounded.data.max_values = bounded.data.max_values.min(ops_u);
+        bounded.data.max_sql_steps = bounded.data.max_sql_steps.min(ops);
+        let saved = (
+            std::mem::replace(&mut engine.limits, bounded),
+            std::mem::replace(&mut engine.preparation, ebi_lang::Preparation::Demand),
+            engine.available_duration.take(),
+        );
         let result = engine.duration(&analysis.entry, &sources, &BTreeMap::new());
-        (engine.limits, engine.preparation, engine.available_duration) =
-            (limits, preparation, available);
-        let layout = match result {
+        (engine.limits, engine.preparation, engine.available_duration) = saved;
+        let layout = Arc::new(match result {
             Ok(report) => StaticLayout {
                 duration: Some(if report.indefinite {
                     ebi_lang::core::plan::Extent::Infinite
@@ -544,7 +476,7 @@ impl Workspace {
                     "Duration: unresolved without runtime inputs."
                 }),
             },
-        };
+        });
         let bytes = std::mem::size_of::<StaticLayout>()
             + uri.len()
             + layout
@@ -557,7 +489,6 @@ impl Workspace {
                         })
                 })
                 .sum::<usize>();
-        let layout = Arc::new(layout);
         self.layouts.insert(uri.to_owned(), layout.clone(), bytes);
         Some(layout)
     }
@@ -568,11 +499,66 @@ impl Workspace {
     }
 }
 
-fn canonical(path: &Path) -> PathBuf {
-    path.canonicalize().unwrap_or_else(|_| {
-        path.parent()
-            .and_then(|p| p.canonicalize().ok())
-            .and_then(|p| path.file_name().map(|n| p.join(n)))
-            .unwrap_or_else(|| path.to_owned())
+fn collect_utility_diagnostics(
+    uri: &str,
+    document: &OpenDocument,
+    diagnostics: &mut BTreeMap<String, Vec<Value>>,
+) {
+    for opening in &document.syntax().markup {
+        let explicit: BTreeSet<_> = opening
+            .attributes
+            .iter()
+            .filter(|a| !a.utility)
+            .map(|a| a.name.as_str())
+            .collect();
+        let mut props = BTreeMap::<String, (&ebi_lang::parser::MarkupAttribute, String)>::new();
+        for attr in opening.attributes.iter().filter(|a| a.utility) {
+            let Ok(utility) = ebi_lang::utilities::describe(&opening.name, &attr.name) else {
+                continue;
+            };
+            let mut replaced = BTreeMap::<
+                (usize, usize),
+                (&ebi_lang::parser::MarkupAttribute, Vec<String>, bool),
+            >::new();
+            for (key, value) in utility.properties {
+                if explicit.contains(key.as_str()) {
+                    continue;
+                }
+                if let Some((prev, old_val)) = props.insert(key.clone(), (attr, value.clone())) {
+                    let entry = replaced.entry((prev.span.start, prev.span.end)).or_insert((
+                        prev,
+                        vec![],
+                        true,
+                    ));
+                    entry.1.push(key);
+                    entry.2 &= old_val == value;
+                }
+            }
+            for (prev, keys, redundant) in replaced.into_values() {
+                diagnostics.entry(uri.into()).or_default().push(json!({
+                    "range":document.document.range(prev.span),"severity":2,"source":"ebi","code":"U001",
+                    "message":format!("utility '{}' is {} by later '{}' for {}; remove the unnecessary setting",
+                        prev.name, if redundant {"repeated"} else {"overridden"}, attr.name, keys.join(", ")),
+                    "relatedInformation":[{"location":{"uri":uri,"range":document.document.range(attr.span)},"message":"Later utility takes precedence here"}],
+                }));
+            }
+        }
+    }
+}
+
+fn try_canonical(path: &Path) -> std::io::Result<PathBuf> {
+    path.canonicalize().or_else(|_| {
+        let parent = path
+            .parent()
+            .ok_or_else(|| std::io::Error::other("document requires a parent directory"))?
+            .canonicalize()?;
+        let name = path
+            .file_name()
+            .ok_or_else(|| std::io::Error::other("document requires a filename"))?;
+        Ok(parent.join(name))
     })
+}
+
+fn canonical(path: &Path) -> PathBuf {
+    try_canonical(path).unwrap_or_else(|_| path.to_owned())
 }

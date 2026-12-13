@@ -1,7 +1,7 @@
 const DEFAULT_MINIMUM: f64 = -1_000_000.0;
 const DEFAULT_MAXIMUM: f64 = 1_000_000.0;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum ControlKind {
     Boolean,
     Number,
@@ -9,6 +9,7 @@ pub enum ControlKind {
     Text,
     Tags,
     MultilineText,
+    #[default]
     ReadOnly,
     Color,
     LayeredColor,
@@ -25,12 +26,10 @@ pub enum ControlKind {
     LayeredBoolean,
     LayeredSelector,
     AudioCache,
-    AudioCachePreset,
     VisualCache,
-    VisualCacheQuality,
+    CacheFormat,
     Analysis,
-    AudioModifierMenu,
-    VisualModifierMenu,
+    ModifierMenu,
     BeatDetection,
     LayeredVector2,
     LayeredVector3,
@@ -52,7 +51,7 @@ impl ControlKind {
     }
 
     pub const fn is_modifier_menu(self) -> bool {
-        matches!(self, Self::AudioModifierMenu | Self::VisualModifierMenu)
+        self == Self::ModifierMenu
     }
 
     pub const fn is_selector(self) -> bool {
@@ -62,17 +61,16 @@ impl ControlKind {
                 | Self::OptionalSelector
                 | Self::OptionalNumberSelector
                 | Self::VoiceModel
-                | Self::AudioCachePreset
-                | Self::VisualCacheQuality
+                | Self::CacheFormat
                 | Self::LayeredSelector
         )
     }
 
     pub const fn default_expression(self) -> &'static str {
         match self {
-            Self::LayeredVector2 => crate::timeline_value::VECTOR2_EXPRESSION_DEFAULT,
-            Self::LayeredVector3 => crate::timeline_value::VECTOR3_EXPRESSION_DEFAULT,
-            _ => crate::timeline_value::SCALAR_EXPRESSION_DEFAULT,
+            Self::LayeredVector2 => "[x, y]",
+            Self::LayeredVector3 => "[x, y, z]",
+            _ => "value",
         }
     }
 }
@@ -142,47 +140,42 @@ impl AnalysisControlPresentation {
         cancelled_label: &str,
     ) -> Self {
         use shrimply_resource_pipeline::process::ProcessState;
-        let default_tooltip = AnalysisTooltip::MessageKey(tooltip_key);
+        let base = Self {
+            label: idle_label.to_string(),
+            progress: -1.0,
+            tooltip: AnalysisTooltip::MessageKey(tooltip_key),
+            sensitive: can_run,
+            running: false,
+            cancelling: false,
+            terminal: false,
+            suggested: true,
+        };
         match state {
             ProcessState::Running { label, progress } => Self {
                 label,
                 progress,
-                tooltip: default_tooltip,
                 sensitive: true,
                 running: true,
-                cancelling: false,
-                terminal: false,
                 suggested: false,
+                ..base
             },
             ProcessState::Cancelling => Self {
                 label: "Cancelling…".to_string(),
-                progress: -1.0,
-                tooltip: default_tooltip,
                 sensitive: false,
-                running: false,
                 cancelling: true,
-                terminal: false,
                 suggested: false,
+                ..base
             },
             ProcessState::Ready => Self {
                 label: ready_label.to_string(),
-                progress: -1.0,
-                tooltip: default_tooltip,
-                sensitive: can_run,
-                running: false,
-                cancelling: false,
                 terminal: true,
                 suggested: false,
+                ..base
             },
             ProcessState::Cancelled => Self {
                 label: cancelled_label.to_string(),
-                progress: -1.0,
-                tooltip: default_tooltip,
-                sensitive: can_run,
-                running: false,
-                cancelling: false,
                 terminal: true,
-                suggested: true,
+                ..base
             },
             ProcessState::Failed(error) => Self {
                 label: if error == "Compute server connection failed" {
@@ -190,24 +183,11 @@ impl AnalysisControlPresentation {
                 } else {
                     idle_label.to_string()
                 },
-                progress: -1.0,
                 tooltip: AnalysisTooltip::RawError(error),
-                sensitive: can_run,
-                running: false,
-                cancelling: false,
                 terminal: true,
-                suggested: true,
+                ..base
             },
-            ProcessState::Idle => Self {
-                label: idle_label.to_string(),
-                progress: -1.0,
-                tooltip: default_tooltip,
-                sensitive: can_run,
-                running: false,
-                cancelling: false,
-                terminal: false,
-                suggested: true,
-            },
+            ProcessState::Idle => base,
         }
     }
 
@@ -413,7 +393,7 @@ use crate::LayeredState;
 use crate::keyframe_graph::ScalarGraph;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct TextKeyframeCommits {
+pub struct KeyframeCommits {
     pub toggle: &'static str,
     pub add: &'static str,
     pub delete: &'static str,
@@ -423,18 +403,7 @@ pub struct TextKeyframeCommits {
     pub text_interpolation: &'static str,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct KeyframeCommits {
-    pub toggle: &'static str,
-    pub edit: &'static str,
-    pub add: &'static str,
-    pub delete: &'static str,
-    pub move_keyframe: &'static str,
-    pub paste: &'static str,
-    pub interpolation: &'static str,
-}
-
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct InspectorControl {
     pub path: String,
     pub timeline_path: Option<String>,
@@ -469,13 +438,11 @@ pub struct InspectorControl {
     pub store_multiplier: f64,
     pub number_mapping: NumberMapping,
     pub target_id: Option<uuid::Uuid>,
-    pub audio_modifier: bool,
     pub commit_name: String,
     pub commit_immediately: bool,
     pub keyframe_commit_name: String,
     pub expression_commit_name: String,
     pub keyframe_commits: Option<KeyframeCommits>,
-    pub text_keyframe_commits: Option<TextKeyframeCommits>,
     pub timeline_id: Option<uuid::Uuid>,
     pub scalar_graph: Option<ScalarGraph>,
     pub analysis: Option<AnalysisControlPresentation>,
@@ -495,85 +462,36 @@ impl InspectorControl {
         self.editable && self.sensitive
     }
 
-    pub fn background_integer(&self) -> bool {
-        let path = self.timeline_path.as_deref().unwrap_or(&self.path);
-        self.integer && (path == "/content/star_points" || path.starts_with("/content/generator/"))
-    }
     pub fn new(kind: ControlKind, path: impl Into<String>, label: impl Into<String>) -> Self {
         Self {
             path: path.into(),
-            timeline_path: None,
             label: label.into(),
-            subtitle: String::new(),
-            tooltip: String::new(),
-            value: String::new(),
-            artwork: None,
-            components: Vec::new(),
             kind,
             editable: true,
             sensitive: true,
             visible: true,
-            number: NumberSpec::default(),
-            number_constraint: NumberConstraint::default(),
-            accepted_range: None,
-            integer: false,
-            scalar_storage: ScalarStorage::Float,
             width_characters: 8,
-            prefixes: Vec::new(),
-            prefix_icon: String::new(),
-            values: Vec::new(),
-            labels: Vec::new(),
-            icons: Vec::new(),
-            search_terms: Vec::new(),
-            layered: LayeredState::default(),
-            automatic: None,
-            lock: false,
             with_alpha: true,
             store_multiplier: 1.0,
-            number_mapping: NumberMapping::Linear,
-            target_id: None,
-            audio_modifier: false,
-            commit_name: String::new(),
-            commit_immediately: false,
-            keyframe_commit_name: String::new(),
-            expression_commit_name: String::new(),
-            keyframe_commits: None,
-            text_keyframe_commits: None,
-            timeline_id: None,
-            scalar_graph: None,
-            analysis: None,
-            speech: None,
-            project_settings: None,
-            media_access: None,
-            action: None,
             action_sensitive: true,
-            action_style: ActionButtonStyle::Default,
-            drag_payload: String::new(),
-            busy: false,
-            preview_focus: None,
+            ..Self::default()
         }
     }
 
-    pub fn value(mut self, value: impl Into<String>) -> Self {
-        self.value = value.into();
-        self
+    pub fn immediate_commit(self, name: impl Into<String>) -> Self {
+        self.set_commit(name, true)
     }
 
-    pub fn immediate_commit(mut self, name: impl Into<String>) -> Self {
+    pub fn live_commit(self, name: impl Into<String>) -> Self {
+        self.set_commit(name, false)
+    }
+
+    fn set_commit(mut self, name: impl Into<String>, immediately: bool) -> Self {
         let name = name.into();
         self.keyframe_commit_name.clone_from(&name);
         self.expression_commit_name.clone_from(&name);
         self.commit_name = name;
-        self.commit_immediately = true;
-        self
-    }
-
-    pub fn live_commit(mut self, name: impl Into<String>) -> Self {
-        let name = name.into();
-        self.keyframe_commit_name.clone_from(&name);
-        self.expression_commit_name.clone_from(&name);
-        self.commit_name = name;
-        self.commit_immediately = false;
+        self.commit_immediately = immediately;
         self
     }
 
@@ -587,75 +505,78 @@ impl InspectorControl {
         self
     }
 
-    pub fn text_keyframe_commits(mut self, commits: TextKeyframeCommits) -> Self {
-        self.keyframe_commit_name = commits.toggle.to_string();
-        self.text_keyframe_commits = Some(commits);
-        self
-    }
-
     pub fn keyframe_commits(mut self, commits: KeyframeCommits) -> Self {
         self.keyframe_commit_name = commits.toggle.to_string();
         self.keyframe_commits = Some(commits);
         self
     }
 
-    pub fn action(mut self, action: InspectorControlAction) -> Self {
-        self.action = Some(action);
+    pub fn value(mut self, v: impl Into<String>) -> Self {
+        self.value = v.into();
         self
     }
-
-    pub fn action_sensitive(mut self, sensitive: bool) -> Self {
-        self.action_sensitive = sensitive;
+    pub fn subtitle(mut self, v: impl Into<String>) -> Self {
+        self.subtitle = v.into();
         self
     }
-
-    pub fn action_style(mut self, style: ActionButtonStyle) -> Self {
-        self.action_style = style;
+    pub fn tooltip(mut self, v: impl Into<String>) -> Self {
+        self.tooltip = v.into();
         self
     }
-
-    pub fn drag_payload(mut self, payload: impl Into<String>) -> Self {
-        self.drag_payload = payload.into();
+    pub fn drag_payload(mut self, v: impl Into<String>) -> Self {
+        self.drag_payload = v.into();
         self
     }
-
-    pub fn busy(mut self, busy: bool) -> Self {
-        self.busy = busy;
+    pub fn action(mut self, v: InspectorControlAction) -> Self {
+        self.action = Some(v);
         self
     }
-
-    pub fn subtitle(mut self, subtitle: impl Into<String>) -> Self {
-        self.subtitle = subtitle.into();
+    pub fn action_sensitive(mut self, v: bool) -> Self {
+        self.action_sensitive = v;
         self
     }
-
-    pub fn tooltip(mut self, tooltip: impl Into<String>) -> Self {
-        self.tooltip = tooltip.into();
+    pub fn action_style(mut self, v: ActionButtonStyle) -> Self {
+        self.action_style = v;
         self
     }
-
-    pub fn components(mut self, components: Vec<String>) -> Self {
-        self.components = components;
+    pub fn busy(mut self, v: bool) -> Self {
+        self.busy = v;
         self
     }
-
+    pub fn components(mut self, v: Vec<String>) -> Self {
+        self.components = v;
+        self
+    }
     pub fn read_only(mut self) -> Self {
         self.editable = false;
         self
     }
-
-    pub fn sensitive(mut self, sensitive: bool) -> Self {
-        self.sensitive = sensitive;
+    pub fn sensitive(mut self, v: bool) -> Self {
+        self.sensitive = v;
         self
     }
-
-    pub fn visible(mut self, visible: bool) -> Self {
-        self.visible = visible;
+    pub fn visible(mut self, v: bool) -> Self {
+        self.visible = v;
         self
     }
-
-    pub fn number(mut self, number: NumberSpec) -> Self {
-        self.number = number;
+    pub fn number(mut self, v: NumberSpec) -> Self {
+        self.number = v;
+        self
+    }
+    pub fn number_mapping(mut self, v: NumberMapping) -> Self {
+        self.number_mapping = v;
+        self
+    }
+    pub fn lock(mut self) -> Self {
+        self.lock = true;
+        self
+    }
+    pub fn without_alpha(mut self) -> Self {
+        self.with_alpha = false;
+        self
+    }
+    pub fn target(mut self, id: uuid::Uuid) -> Self {
+        self.target_id = Some(id);
         self
     }
 
@@ -684,7 +605,6 @@ impl InspectorControl {
     }
 
     pub fn unsigned_integer_timeline(mut self) -> Self {
-        self.integer = true;
         self.scalar_storage = ScalarStorage::UnsignedInteger;
         self.integer()
     }
@@ -715,7 +635,7 @@ impl InspectorControl {
         assert_eq!(
             self.values.len(),
             icons.len(),
-            "selector values must have icon entries",
+            "selector values must have icon entries"
         );
         self.icons = icons;
         self
@@ -725,7 +645,7 @@ impl InspectorControl {
         assert_eq!(
             self.values.len(),
             search_terms.len(),
-            "selector values must have search entries",
+            "selector values must have search entries"
         );
         self.search_terms = search_terms;
         self
@@ -737,24 +657,9 @@ impl InspectorControl {
         self
     }
 
-    pub fn lock(mut self) -> Self {
-        self.lock = true;
-        self
-    }
-
-    pub fn without_alpha(mut self) -> Self {
-        self.with_alpha = false;
-        self
-    }
-
     pub fn store_multiplier(mut self, multiplier: f64) -> Self {
         assert!(multiplier.is_finite(), "storage multiplier must be finite");
         self.store_multiplier = multiplier;
-        self
-    }
-
-    pub fn number_mapping(mut self, mapping: NumberMapping) -> Self {
-        self.number_mapping = mapping;
         self
     }
 
@@ -796,11 +701,6 @@ impl InspectorControl {
     pub fn store_number(&self, displayed: f64) -> f64 {
         self.number_constraint
             .clamp(self.map_number_for_storage(displayed))
-    }
-
-    pub fn target(mut self, id: uuid::Uuid) -> Self {
-        self.target_id = Some(id);
-        self
     }
 
     pub fn timeline(mut self, id: uuid::Uuid, graph: Option<ScalarGraph>) -> Self {

@@ -13,9 +13,9 @@ pub enum Segment {
 pub(crate) fn curve_count(segments: &[Segment]) -> usize {
     segments
         .iter()
-        .map(|segment| match segment {
+        .map(|s| match s {
             Segment::Line(_) => 1,
-            Segment::Arc { .. } => 8, // Lyon approximates a full circle with eight quadratics.
+            Segment::Arc { .. } => 8,
         })
         .sum()
 }
@@ -25,10 +25,10 @@ pub fn point_type() -> Type {
 }
 
 fn segment_type() -> Type {
-    let point = point_type();
+    let pt = point_type();
     Type::union_of([
-        Type::record([("to", point.clone())]),
-        Type::record([("center", point), ("sweep", Type::angle())]),
+        Type::record([("to", pt.clone())]),
+        Type::record([("center", pt), ("sweep", Type::angle())]),
     ])
 }
 
@@ -73,12 +73,13 @@ pub fn parse(value: &Value) -> Result<Vec<Segment>, String> {
 }
 
 pub fn value(segments: &[Segment]) -> Result<Value, String> {
+    let pt = |p: Vec2| Value::from_vector(p.values.to_vec(), p.unit);
     let items = segments
         .iter()
-        .map(|segment| match *segment {
-            Segment::Line(to) => Ok(Value::record([("to", point_value(to)?)])),
+        .map(|seg| match *seg {
+            Segment::Line(to) => Ok(Value::record([("to", pt(to)?)])),
             Segment::Arc { center, sweep } => Ok(Value::record([
-                ("center", point_value(center)?),
+                ("center", pt(center)?),
                 ("sweep", Value::num(sweep, Unit::Angle)),
             ])),
         })
@@ -86,36 +87,33 @@ pub fn value(segments: &[Segment]) -> Result<Value, String> {
     Ok(Value::List(List::typed(segment_type(), items)))
 }
 
-fn point_value(point: Vec2) -> Result<Value, String> {
-    Value::from_vector(point.values.to_vec(), point.unit)
-}
-
 pub fn build(start: Vec2, segments: &[Segment], closed: bool) -> Result<Path, String> {
-    fn point(value: Vec2) -> Result<Point, String> {
-        if value.unit != Unit::Length
-            || value
-                .values
+    let point = |v: Vec2| -> Result<Point, String> {
+        if v.unit != Unit::Length
+            || v.values
                 .iter()
-                .any(|value| !value.is_finite() || value.abs() > f64::from(f32::MAX) / 8.)
+                .any(|x| !x.is_finite() || x.abs() > f64::from(f32::MAX) / 8.)
         {
             return Err("path points must be finite parent-local Lengths".into());
         }
-        Ok(Point::new(value.values[0] as f32, value.values[1] as f32))
-    }
+        Ok(Point::new(v.values[0] as f32, v.values[1] as f32))
+    };
     let mut path = Path::builder();
     let mut current = point(start)?;
     path.begin(current);
-    for segment in segments {
-        current = match *segment {
+    for seg in segments {
+        current = match *seg {
             Segment::Line(to) => {
                 let to = point(to)?;
                 path.line_to(to);
                 to
             }
-            Segment::Arc { center, sweep } => {
-                let sweep = super::to_f64(sweep)?.to_radians() as f32;
-                draw::append_circular_arc(&mut path, current, point(center)?, sweep)?
-            }
+            Segment::Arc { center, sweep } => draw::append_circular_arc(
+                &mut path,
+                current,
+                point(center)?,
+                super::to_f64(sweep)?.to_radians() as f32,
+            )?,
         };
     }
     path.end(closed);
@@ -123,10 +121,10 @@ pub fn build(start: Vec2, segments: &[Segment], closed: bool) -> Result<Path, St
 }
 
 pub fn bounds(path: &Path) -> Bounds {
-    let bounds = draw::bounds(path);
+    let b = draw::bounds(path);
     let to_vec = |p: [f32; 2]| Vec2::length(f64::from(p[0]), f64::from(p[1]));
     Bounds {
-        min: to_vec(bounds.min.to_array()),
-        max: to_vec(bounds.max.to_array()),
+        min: to_vec(b.min.to_array()),
+        max: to_vec(b.max.to_array()),
     }
 }

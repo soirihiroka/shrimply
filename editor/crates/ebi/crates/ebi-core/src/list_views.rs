@@ -1,7 +1,9 @@
 //! Persistent list snapshots and indexed transitions; sampling never replays list edits.
 mod fingerprint;
 mod serialization;
-use crate::{Animation, Easing, Element, Fraction, Geometry, List, Type, Value, math};
+use crate::{
+    Animation, Easing, Element, Fraction, Geometry, List, Type, Value, math, timeline_diff,
+};
 use imbl::{OrdMap, OrdSet, Vector};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -9,17 +11,7 @@ use std::collections::BTreeSet;
 fn same_snapshot(a: &List, b: &List) -> bool {
     a.element_type == b.element_type && a.shares_values(b)
 }
-fn transition_slot(transitions: &Vector<Transition>, time: Fraction) -> usize {
-    transitions
-        .binary_search_by(|event| {
-            if event.start <= time {
-                std::cmp::Ordering::Less
-            } else {
-                std::cmp::Ordering::Greater
-            }
-        })
-        .unwrap_err()
-}
+
 fn flow_ids(
     items: &List,
     reactive: &crate::reactive::ReactiveGraph,
@@ -48,16 +40,19 @@ pub struct ListViews {
     owners: OrdMap<String, u64>,
     events: usize,
 }
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Channel {
     initial: Snapshot,
     transitions: Vector<Transition>,
 }
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Snapshot {
     items: List,
     ids: OrdSet<String>,
 }
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 struct Transition {
     #[serde(default)]
@@ -72,6 +67,19 @@ struct Transition {
     /// The same operation supplies proof checking and compact visual keys.
     operation: Option<crate::ListEdit>,
 }
+
+impl timeline_diff::TimedEvent for Transition {
+    fn start(&self) -> Fraction {
+        self.start
+    }
+    fn end(&self) -> Fraction {
+        self.end
+    }
+    fn cycle(&self) -> Option<crate::math::cycle::Cycle> {
+        self.cycle
+    }
+}
+
 pub(crate) struct Selection<'a> {
     pub from: &'a List,
     pub to: &'a List,
@@ -79,6 +87,7 @@ pub(crate) struct Selection<'a> {
     pub appearance: Fraction,
     pub active: bool,
 }
+
 pub(crate) fn elements(items: &List) -> Result<impl Iterator<Item = &Element>, String> {
     if items.element_type.as_ref() != &Type::Element {
         return Err(format!(
@@ -93,42 +102,35 @@ pub(crate) fn elements(items: &List) -> Result<impl Iterator<Item = &Element>, S
     {
         return Err("live list contains a non-element value".into());
     }
-    Ok(items.values.iter().map(|value| match value {
-        Value::Element(element) => element.as_ref(),
+    Ok(items.values.iter().map(|v| match v {
+        Value::Element(e) => e.as_ref(),
         _ => unreachable!("validated element list"),
     }))
 }
+
 impl Channel {
-    fn time(&self, time: Fraction) -> Result<Fraction, String> {
-        self.transition(time)
-            .and_then(|event| event.cycle)
-            .map_or(Ok(time), |cycle| cycle.time(time))
-    }
-    fn transition(&self, time: Fraction) -> Option<&Transition> {
-        transition_slot(&self.transitions, time)
-            .checked_sub(1)
-            .map(|index| &self.transitions[index])
-    }
-    fn endpoints(&self, time: Fraction) -> (&List, &List, Option<&Transition>) {
-        match self.transition(time) {
-            Some(event)
-                if time < event.end
-                    || event.interpolation.is_some_and(|(_, end)| end > event.end) =>
-            {
-                (&event.from.items, &event.to.items, Some(event))
+    fn endpoints(
+        &self,
+        time: Fraction,
+    ) -> Result<(Fraction, &List, &List, Option<&Transition>), String> {
+        let (local, event) = timeline_diff::at_with_time(&self.transitions, time)?;
+        let (from, to, active) = match event {
+            Some(e) if local < e.end || e.interpolation.is_some_and(|(_, end)| end > e.end) => {
+                (&e.from.items, &e.to.items, Some(e))
             }
-            Some(event) => (&event.to.items, &event.to.items, None),
+            Some(e) => (&e.to.items, &e.to.items, None),
             None => (&self.initial.items, &self.initial.items, None),
-        }
+        };
+        Ok((local, from, to, active))
     }
+
     fn at(&self, time: Fraction) -> Result<Selection<'_>, String> {
-        let time = self.time(time)?;
-        let (from, to, event) = self.endpoints(time);
-        let (progress, appearance, active) = if let Some(event) = event {
-            let (start, end) = event.interpolation.unwrap_or((event.start, event.end));
-            let time = math::progress(time.min(event.end), start, end)?;
-            let (progress, appearance) = math::eased_progress(event.easing, time)?;
-            (progress, appearance, true)
+        let (local, from, to, event) = self.endpoints(time)?;
+        let (progress, appearance, active) = if let Some(e) = event {
+            let (start, end) = e.interpolation.unwrap_or((e.start, e.end));
+            let (p, a) =
+                math::eased_progress(e.easing, math::progress(local.min(e.end), start, end)?)?;
+            (p, a, true)
         } else {
             (1.into(), 1.into(), false)
         };
@@ -141,6 +143,7 @@ impl Channel {
         })
     }
 }
+
 /// A mounted element or a future item of a mounted live view.
 #[derive(Clone, Copy)]
 pub struct ReachableElement<'a> {
@@ -149,12 +152,13 @@ pub struct ReachableElement<'a> {
     pub root: usize,
     pub parent: Option<&'a Element>,
 }
+
 impl ListViews {
     fn snapshot_ids(&self, items: &List) -> Result<OrdSet<String>, String> {
-        fn visit(element: &Element, views: &OrdMap<String, u64>, ids: &mut OrdSet<String>) {
-            ids.insert(element.id.clone());
-            if !views.contains_key(&element.id)
-                && let Some(children) = element.geometry.children()
+        fn visit(el: &Element, views: &OrdMap<String, u64>, ids: &mut OrdSet<String>) {
+            ids.insert(el.id.clone());
+            if !views.contains_key(&el.id)
+                && let Some(children) = el.geometry.children()
             {
                 for child in children {
                     visit(child, views, ids);
@@ -167,6 +171,7 @@ impl ListViews {
         }
         Ok(ids)
     }
+
     /// Reachability is prepared once from static roots and catalog ownership.
     /// Future children may themselves contain live views; their clocks must not
     /// disappear merely because they were absent from the initial scene tree.
@@ -175,16 +180,14 @@ impl ListViews {
         roots: impl Iterator<Item = &'a Element>,
     ) -> BTreeSet<&'a str> {
         let mut views = BTreeSet::new();
-        self.visit_reachable(
-            roots.map(|element| (element, Fraction::from(0))),
-            |reachable| {
-                if self.views.contains_key(&reachable.element.id) {
-                    views.insert(reachable.element.id.as_str());
-                }
-            },
-        );
+        self.visit_reachable(roots.map(|e| (e, 0.into())), |r| {
+            if self.views.contains_key(&r.element.id) {
+                views.insert(r.element.id.as_str());
+            }
+        });
         views
     }
+
     /// Visit static and future catalog children once, at the earliest birth of
     /// any mounted view which can expose them. Catalog-only items stay absent.
     /// The callback also receives the input root index, preserving paint order.
@@ -208,7 +211,7 @@ impl ListViews {
                 parent: None,
             })
             .collect();
-        pending.sort_unstable_by_key(|entry| std::cmp::Reverse(entry.birth));
+        pending.sort_unstable_by_key(|e| std::cmp::Reverse(e.birth));
         let mut seen = BTreeSet::new();
         while let Some(reachable) = pending.pop() {
             let ReachableElement {
@@ -229,7 +232,7 @@ impl ListViews {
                     parent: Some(element),
                 });
             };
-            if let Some(children) = self.views.get(&element.id).and_then(|cell| owned.get(cell)) {
+            if let Some(children) = self.views.get(&element.id).and_then(|c| owned.get(c)) {
                 children.iter().copied().for_each(&mut push);
             }
             if let Some(children) = element.geometry.children() {
@@ -237,6 +240,7 @@ impl ListViews {
             }
         }
     }
+
     pub fn has_cell(&self, cell: u64) -> bool {
         self.channels.contains_key(&cell)
     }
@@ -260,6 +264,7 @@ impl ListViews {
     pub(crate) fn view_cell(&self, id: &str) -> Option<u64> {
         self.views.get(id).copied()
     }
+
     pub(crate) fn selection(
         &self,
         view: &str,
@@ -275,16 +280,16 @@ impl ListViews {
             })
             .transpose()
     }
+
     pub fn sample(&self, cell: u64, time: Fraction) -> Result<Option<List>, String> {
-        if !math::finite(&time) || time < 0.into() {
-            return Err("list sample time must be finite and nonnegative".into());
-        }
+        timeline_diff::check_sample_time(time, "list sample time")?;
+        // Logical sampling is a step lookup: no easing or visual interpolation work.
         self.channels
             .get(&cell)
-            // Logical sampling is a step lookup: no easing or visual interpolation work.
-            .map(|channel| Ok(channel.endpoints(channel.time(time)?).0.clone()))
+            .map(|ch| Ok(ch.endpoints(time)?.1.clone()))
             .transpose()
     }
+
     pub(crate) fn visual_children(
         &self,
         view: &str,
@@ -293,23 +298,23 @@ impl ListViews {
         let Some(cell) = self.views.get(view) else {
             return Ok(None);
         };
-        let channel = self
+        let ch = self
             .channels
             .get(cell)
             .ok_or("list view references a missing channel")?;
-        let (from, to, event) = channel.endpoints(channel.time(time)?);
+        let (_, from, to, event) = ch.endpoints(time)?;
         let mut children: Vector<_> = elements(to)?.cloned().collect();
-        if event.is_none() {
-            return Ok(Some(children));
+        if event.is_some() {
+            let target: BTreeSet<_> = elements(to)?.map(|e| e.id.as_str()).collect();
+            children.extend(
+                elements(from)?
+                    .filter(|e| !target.contains(e.id.as_str()))
+                    .cloned(),
+            );
         }
-        let target: BTreeSet<_> = elements(to)?.map(|element| element.id.as_str()).collect();
-        children.extend(
-            elements(from)?
-                .filter(|element| !target.contains(element.id.as_str()))
-                .cloned(),
-        );
         Ok(Some(children))
     }
+
     pub(crate) fn events<'a>(
         &'a self,
         visible: impl Fn(&str) -> bool + 'a,
@@ -325,24 +330,19 @@ impl ListViews {
         let cells: BTreeSet<_> = self
             .views
             .iter()
-            .filter(|(view, _)| visible(view))
-            .map(|(_, cell)| *cell)
+            .filter(|(v, _)| visible(v))
+            .map(|(_, c)| *c)
             .collect();
         self.channels
             .iter()
-            .filter(move |(cell, _)| cells.contains(cell))
-            .flat_map(|(cell, channel)| {
-                channel.transitions.iter().map(move |event| {
-                    (
-                        *cell,
-                        event.start,
-                        event.end,
-                        event.from != event.to,
-                        event.cycle,
-                    )
-                })
+            .filter(move |(c, _)| cells.contains(c))
+            .flat_map(|(cell, ch)| {
+                ch.transitions
+                    .iter()
+                    .map(move |e| (*cell, e.start, e.end, e.from != e.to, e.cycle))
             })
     }
+
     pub(crate) fn changed_from(&self, next: &Self) -> Option<Fraction> {
         if self.views != next.views {
             return Some(0.into());
@@ -355,71 +355,57 @@ impl ListViews {
             if old.initial != new.initial {
                 return Some(0.into());
             }
-            if old.transitions == new.transitions {
-                continue;
-            }
-            let common = old
-                .transitions
-                .iter()
-                .zip(new.transitions.iter())
-                .take_while(|(a, b)| a == b)
-                .count();
             first = crate::earlier(
                 first,
-                old.transitions
-                    .get(common)
-                    .into_iter()
-                    .chain(new.transitions.get(common))
-                    .map(|event| event.start)
-                    .min(),
+                timeline_diff::first_change(&old.transitions, &new.transitions, |a, b| {
+                    Some(a.start.min(b.start))
+                }),
             );
         }
         first
     }
+
     fn validate(&self, cell: u64, items: &List) -> Result<OrdMap<String, Element>, String> {
         fn visit(
             cell: u64,
-            element: &Element,
+            el: &Element,
             state: &ListViews,
             additions: &mut OrdMap<String, Element>,
         ) -> Result<(), String> {
-            if let Some(owner) = state.owners.get(&element.id)
-                && *owner != cell
-            {
+            if state.owners.get(&el.id).is_some_and(|&owner| owner != cell) {
                 return Err(format!(
                     "list element '{}' is already owned by another list; construct a separate element for each view",
-                    element.id
+                    el.id
                 ));
             }
-            if let Some(existing) = state.catalog.get(&element.id)
-                && existing != element
+            if state
+                .catalog
+                .get(&el.id)
+                .is_some_and(|existing| existing != el)
             {
                 return Err(format!(
                     "list element '{}' changed its definition; reuse the original element to move it, or give the replacement a new stable identity",
-                    element.id
+                    el.id
                 ));
             }
             if additions.len() >= MAX_LIST_ELEMENTS {
                 return Err("retained list element limit exceeded".into());
             }
-            if additions
-                .insert(element.id.clone(), element.clone())
-                .is_some()
-            {
-                return Err(format!("duplicate list element identity '{}'", element.id));
+            if additions.insert(el.id.clone(), el.clone()).is_some() {
+                return Err(format!("duplicate list element identity '{}'", el.id));
             }
-            if !state.views.contains_key(&element.id)
-                && let Some(children) = element.geometry.children()
+            if !state.views.contains_key(&el.id)
+                && let Some(children) = el.geometry.children()
             {
                 for child in children {
-                    visit(cell, child, state, additions)?
+                    visit(cell, child, state, additions)?;
                 }
             }
             Ok(())
         }
         let mut additions = OrdMap::new();
         for element in elements(items)? {
-            visit(cell, element, self, &mut additions)?
+            visit(cell, element, self, &mut additions)?;
         }
         if self.catalog.len().saturating_add(
             additions
@@ -437,6 +423,7 @@ impl ListViews {
         }
         Ok(additions)
     }
+
     fn retain(&mut self, cell: u64, additions: OrdMap<String, Element>) {
         for (id, element) in additions {
             self.owners.insert(id.clone(), cell);
@@ -444,19 +431,27 @@ impl ListViews {
         }
     }
 }
+
 impl Animation {
-    fn check_flow_positions(&self, flow: &OrdSet<String>) -> Result<(), String> {
-        for id in flow {
-            if self
-                .reactive
-                .binding(id, crate::Property::Position)
-                .is_some()
+    fn check_list_additions(
+        &self,
+        cell: u64,
+        additions: &OrdMap<String, Element>,
+        view_id: Option<&str>,
+    ) -> Result<(), String> {
+        for (id, element) in additions {
+            if self.find(id).is_some_and(|existing| existing != element)
+                || self.find(id).is_some()
+                    && self.list_views.owner(id) != Some(cell)
+                    && view_id
+                        .is_none_or(|v| self.find(v).is_none_or(|root| root.find(id).is_none()))
             {
-                return Err(crate::scene::flow_position_error(id, &self.reactive));
+                return Err(format!("duplicate element identity '{id}'"));
             }
         }
         Ok(())
     }
+
     fn commit_list_additions(
         &mut self,
         cell: u64,
@@ -469,6 +464,7 @@ impl Animation {
         self.list_views.retain(cell, additions);
         self.flow_controlled.extend(flow);
     }
+
     pub fn set_list(&mut self, cell: u64, initial: List) -> Result<(), String> {
         if self.list_views.channels.contains_key(&cell) {
             return Err(format!("list cell {cell} is already registered"));
@@ -488,6 +484,7 @@ impl Animation {
         );
         Ok(())
     }
+
     pub fn bind_list(&mut self, cell: u64, view: &Element, initial: List) -> Result<(), String> {
         if !(view.layout.direction.is_some()
             && matches!(view.geometry.as_ref(), Geometry::Box { .. }))
@@ -497,7 +494,7 @@ impl Animation {
         if self.list_views.views.contains_key(&view.id) {
             return Err(format!("list view '{}' is already bound", view.id));
         }
-        if self.list_views.views.values().any(|owner| *owner == cell) {
+        if self.list_views.views.values().any(|&owner| owner == cell) {
             return Err("a mutable element list currently supports one live view; use a separate list for each view".into());
         }
         let lists: Vec<&List> = std::iter::once(&initial)
@@ -506,31 +503,19 @@ impl Animation {
                     .channels
                     .get(&cell)
                     .into_iter()
-                    .flat_map(|channel| {
-                        std::iter::once(&channel.initial.items)
-                            .chain(channel.transitions.iter().map(|event| &event.to.items))
+                    .flat_map(|ch| {
+                        std::iter::once(&ch.initial.items)
+                            .chain(ch.transitions.iter().map(|e| &e.to.items))
                     }),
             )
             .collect();
         let mut additions = OrdMap::new();
-        for list in &lists {
-            additions.extend(self.list_views.validate(cell, list)?);
-        }
-        for (id, element) in &additions {
-            if self.find(id).is_some_and(|existing| existing != element)
-                || self.find(id).is_some()
-                    && self.list_views.owner(id) != Some(cell)
-                    && self
-                        .find(&view.id)
-                        .is_none_or(|root| root.find(id).is_none())
-            {
-                return Err(format!("duplicate element identity '{id}'"));
-            }
-        }
         let mut flow = OrdSet::new();
         for list in &lists {
+            additions.extend(self.list_views.validate(cell, list)?);
             flow.extend(flow_ids(list, &self.reactive)?);
         }
+        self.check_list_additions(cell, &additions, Some(&view.id))?;
         self.check_flow_positions(&flow)?;
         if !self.list_views.channels.contains_key(&cell) {
             self.set_list(cell, initial)?;
@@ -551,6 +536,7 @@ impl Animation {
         self.list_views.views.insert(view.id.clone(), cell);
         Ok(())
     }
+
     pub fn write_list(
         &mut self,
         cell: u64,
@@ -606,12 +592,11 @@ impl Animation {
         end: Fraction,
         items: List,
         easing: Easing,
-        controls: (
+        (edit, window): (
             Option<&crate::ListEditResult>,
             crate::math::temporal::Window,
         ),
     ) -> Result<(), String> {
-        let (edit, window) = controls;
         let span = math::arithmetic("-", end, start)?;
         math::temporal::writer_end(start, span)?;
         let Some(interval) = window.interval(start, span)? else {
@@ -633,20 +618,12 @@ impl Animation {
         if items.element_type != channel.initial.items.element_type {
             return Err("list edit cannot change its static element type".into());
         }
-        if channel.transitions.back().is_some_and(|event| {
-            event.cycle.is_some_and(|previous| {
-                Some(previous) != cycle && previous.until().is_none_or(|until| until > start)
-            })
-        }) {
+        if timeline_diff::has_cycle_conflict(&channel.transitions, start, cycle) {
             return Err("list already has a repeat forever writer; use a separate mutable list or join a finite task".into());
         }
         let mut transitions = channel.transitions.clone();
-        let index = transition_slot(&transitions, start);
-        if index > 0 && transitions[index - 1].end > start
-            || transitions
-                .get(index)
-                .is_some_and(|event| event.start < end)
-        {
+        let index = timeline_diff::slot(&transitions, start);
+        if timeline_diff::overlaps_at(&transitions, index, start, end, cycle) {
             return Err("overlapping edits of the same list; sequence the edits or use separate mutable lists".into());
         }
         let from = if index > 0 {
@@ -654,44 +631,38 @@ impl Animation {
         } else {
             channel.initial.clone()
         };
-        let bound = self.list_views.views.values().any(|owner| *owner == cell);
+        let bound = self.list_views.views.values().any(|&owner| owner == cell);
         if let Some(edit) = edit
             && !same_snapshot(&from.items, edit.source())
         {
             return Err("list edit source differs from the state at its timeline start; schedule edits to the same list in chronological order".into());
         }
         let mut ids = from.ids.clone();
-        let changed_items;
-        let additions = if bound {
+        let (changed_items, additions) = if bound {
             if let Some(edit) = edit {
-                if let Some(Value::Element(element)) = edit.removed() {
-                    let removed = self.list_views.snapshot_ids(&List::typed(
+                if let Some(Value::Element(el)) = edit.removed() {
+                    for id in self.list_views.snapshot_ids(&List::typed(
                         Type::Element,
-                        vec![Value::Element(element.clone())],
-                    ))?;
-                    for id in removed {
+                        vec![Value::Element(el.clone())],
+                    ))? {
                         ids.remove(&id);
                     }
                 }
-                changed_items =
-                    List::typed(Type::Element, edit.added().cloned().into_iter().collect());
-                let additions = self.list_views.validate(cell, &changed_items)?;
+                let added = List::typed(Type::Element, edit.added().cloned().into_iter().collect());
+                let additions = self.list_views.validate(cell, &added)?;
                 for id in additions.keys() {
-                    if ids.contains(id) {
+                    if ids.insert(id.clone()).is_some() {
                         return Err(format!("duplicate list element identity '{id}'"));
                     }
-                    ids.insert(id.clone());
                 }
-                additions
+                (added, additions)
             } else {
                 let additions = self.list_views.validate(cell, &items)?;
                 ids = additions.keys().cloned().collect();
-                changed_items = items.clone();
-                additions
+                (items.clone(), additions)
             }
         } else {
-            changed_items = List::typed(Type::Element, vec![]);
-            OrdMap::new()
+            (List::typed(Type::Element, vec![]), OrdMap::new())
         };
         let flow = if bound {
             flow_ids(&changed_items, &self.reactive)?
@@ -699,13 +670,7 @@ impl Animation {
             OrdSet::new()
         };
         self.check_flow_positions(&flow)?;
-        for (id, element) in &additions {
-            if self.find(id).is_some_and(|existing| existing != element)
-                || self.find(id).is_some() && self.list_views.owner(id) != Some(cell)
-            {
-                return Err(format!("duplicate element identity '{id}'"));
-            }
-        }
+        self.check_list_additions(cell, &additions, None)?;
         transitions.insert(
             index,
             Transition {
@@ -719,7 +684,7 @@ impl Animation {
                     items: items.clone(),
                 },
                 easing,
-                operation: edit.map(|edit| edit.operation().clone()),
+                operation: edit.map(|e| e.operation().clone()),
             },
         );
         let next_from = transitions[index].to.clone();
@@ -739,6 +704,7 @@ impl Animation {
         self.duration = self.duration.max(end);
         Ok(())
     }
+
     pub fn sample_list(&self, cell: u64, time: Fraction) -> Result<Option<List>, String> {
         self.list_views.sample(cell, time)
     }
