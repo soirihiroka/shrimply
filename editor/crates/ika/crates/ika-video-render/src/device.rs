@@ -43,11 +43,12 @@ impl Device {
         } else {
             let instance =
                 wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
-            let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-                power_preference: wgpu::PowerPreference::HighPerformance,
-                ..Default::default()
-            }))
-            .map_err(|error| format!("No wgpu adapter for video renderer: {error}"))?;
+            let adapter =
+                pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+                    power_preference: wgpu::PowerPreference::HighPerformance,
+                    ..Default::default()
+                }))
+                .map_err(|error| format!("No wgpu adapter for video renderer: {error}"))?;
             pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
                 label: Some("Ika video renderer"),
                 required_limits: adapter.limits(),

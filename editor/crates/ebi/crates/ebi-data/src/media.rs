@@ -111,7 +111,7 @@ mod portable {
         let build = || {
             let (value, retained) = prepare()?;
             if retained > limits.max_bytes {
-                return Err("prepared media exceeds its byte budget".into());
+                return Err("prepared media exceeds its byte budget".to_string());
             }
             Ok((Arc::new(value), retained))
         };
