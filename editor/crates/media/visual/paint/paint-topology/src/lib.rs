@@ -45,7 +45,7 @@ pub struct Topology {
 }
 
 impl Topology {
-    pub fn empty(_canvas_size: Vec2) -> Self {
+    pub fn empty() -> Self {
         Self {
             faces: Vec::new(),
             epsilon: MINIMUM_VERTEX_EPSILON,
@@ -70,7 +70,7 @@ impl Topology {
 /// produces an empty topology.
 pub fn build(centerlines: &[Vec<Vec2>], canvas_size: Vec2, closure_tolerance: f32) -> Topology {
     if !canvas_size.is_finite() || canvas_size.cmple(Vec2::ZERO).any() {
-        return Topology::empty(canvas_size);
+        return Topology::empty();
     }
 
     let canvas = canvas_size.as_dvec2();

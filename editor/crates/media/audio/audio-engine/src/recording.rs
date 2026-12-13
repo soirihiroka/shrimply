@@ -134,6 +134,17 @@ fn probe_device_features(device: &cpal::Device) -> Vec<DeviceFeatureDescriptor> 
         )
         .collect();
 
+    let choice = |id, label, options, default: String| {
+        feature(
+            id,
+            label,
+            DeviceFeatureKind::Choice {
+                options,
+                default: default.clone(),
+            },
+            Some(DeviceFeatureValue::Choice(default)),
+        )
+    };
     let mut gain = feature(
         "gain_db",
         "Gain",
@@ -172,24 +183,8 @@ fn probe_device_features(device: &cpal::Device) -> Vec<DeviceFeatureDescriptor> 
             None,
         ),
         gain,
-        feature(
-            "channel_mode",
-            "Channels",
-            DeviceFeatureKind::Choice {
-                options: channel_options,
-                default: "auto".into(),
-            },
-            Some(DeviceFeatureValue::Choice("auto".into())),
-        ),
-        feature(
-            "sample_rate",
-            "Sample Rate",
-            DeviceFeatureKind::Choice {
-                options: rate_options,
-                default: String::new(),
-            },
-            Some(DeviceFeatureValue::Choice(String::new())),
-        ),
+        choice("channel_mode", "Channels", channel_options, "auto".into()),
+        choice("sample_rate", "Sample Rate", rate_options, String::new()),
         level,
     ]
 }

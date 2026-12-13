@@ -456,7 +456,6 @@ impl Playbar {
         mode: Mode,
     ) {
         if matches!(mode, Mode::Editor { fullscreen: true }) {
-            // preview-gtk/fullscreen.rs wraps the playbar in an .osd.
             let overlay = ui.theme.on_screen_display();
             ui.painter.rect_filled(
                 bounds.outset(Vec2::splat(-GAP)),
@@ -536,7 +535,6 @@ impl Playbar {
                 }
             })
         };
-        // Register targets in GTK reading order in both orientations.
         if !stacked {
             steps(ui);
         }

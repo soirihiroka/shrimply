@@ -191,8 +191,17 @@ pub(crate) fn check_dimensions(device: &wgpu::Device, size: [u32; 2]) -> Result<
     Ok(())
 }
 
-/// View a slice of zero-padding `#[repr(C)]` reflected shader structs as bytes.
-pub(crate) fn slice_bytes<T: Copy>(values: &[T]) -> &[u8] {
+/// Marker for zero-padding `#[repr(C)]` Slang-reflected shader structs safe to view as bytes.
+///
+/// # Safety
+/// Every byte in `Self` must be initialized (no uninitialized padding bytes).
+pub(crate) unsafe trait ReflectedBytes: Copy + Default {}
+
+unsafe impl ReflectedBytes for crate::shaders::geometry::Paint {}
+unsafe impl ReflectedBytes for crate::shaders::geometry::Stop {}
+unsafe impl ReflectedBytes for crate::shaders::geometry::Clip {}
+
+pub(crate) fn slice_bytes<T: ReflectedBytes>(values: &[T]) -> &[u8] {
     unsafe {
         std::slice::from_raw_parts(values.as_ptr().cast::<u8>(), std::mem::size_of_val(values))
     }

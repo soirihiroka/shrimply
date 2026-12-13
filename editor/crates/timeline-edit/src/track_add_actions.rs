@@ -121,20 +121,10 @@ pub fn prepare_track_add(
     };
     let frame_step = project.frame_step();
     let start = position.snapped(frame_step);
-    let Some((occupied, next_start)) = project.track(&track_address).map(|track| match track {
-        shrimply_project_document::project::TrackRef::Comment(track) => {
-            track_span(track.items.iter().map(|item| (item.start, item.end)), start)
-        }
-        shrimply_project_document::project::TrackRef::Caption(track) => {
-            track_span(track.items.iter().map(|item| (item.start, item.end)), start)
-        }
-        shrimply_project_document::project::TrackRef::Video(track) => {
-            track_span(track.items.iter().map(|item| (item.start, item.end)), start)
-        }
-        shrimply_project_document::project::TrackRef::Audio(track) => {
-            track_span(track.items.iter().map(|item| (item.start, item.end)), start)
-        }
-    }) else {
+    let Some((occupied, next_start)) = project
+        .track(&track_address)
+        .map(|track| track_span(track.items().map(|item| item.times()), start))
+    else {
         return Ok(None);
     };
     if occupied {
@@ -150,59 +140,50 @@ pub fn prepare_track_add(
         return Ok(None);
     }
 
-    let canvas_size = project.canvas_size;
-    let item =
-        match action {
-            TrackAddAction::Comment => ProjectItem::Comment(
-                shrimply_project_document::CommentItem::new(start, end, String::new()),
-            ),
-            TrackAddAction::Text => {
-                let mut item = VideoItem::text_item(canvas_size, start, end);
-                if let VideoItemContent::Text(text) = &mut item.content {
-                    text.font_families = vec![settings.default_text_font_family.clone()];
-                }
-                ProjectItem::Video(Box::new(item))
+    let video = |item| ProjectItem::Video(Box::new(item));
+    let audio = |item| ProjectItem::Audio(Box::new(item));
+    let canvas = project.canvas_size;
+    let item = match action {
+        TrackAddAction::Comment => ProjectItem::Comment(
+            shrimply_project_document::CommentItem::new(start, end, String::new()),
+        ),
+        TrackAddAction::Text => {
+            let mut item = VideoItem::text_item(canvas, start, end);
+            if let VideoItemContent::Text(text) = &mut item.content {
+                text.font_families = vec![settings.default_text_font_family.clone()];
             }
-            TrackAddAction::Shape => {
-                ProjectItem::Video(Box::new(VideoItem::shape_item(canvas_size, start, end)))
-            }
-            TrackAddAction::Paint => {
-                ProjectItem::Video(Box::new(VideoItem::paint_item(canvas_size, start, end)))
-            }
-            TrackAddAction::Background => ProjectItem::Video(Box::new(VideoItem::background_item(
-                canvas_size,
-                start,
-                end,
-            ))),
-            TrackAddAction::Scene3d => {
-                ProjectItem::Video(Box::new(VideoItem::obj_scene_item(canvas_size, start, end)))
-            }
-            TrackAddAction::VideoGeneration => ProjectItem::Video(Box::new(
-                VideoItem::video_generation_item(canvas_size, start, end),
-            )),
-            TrackAddAction::LiveVideo => ProjectItem::Video(Box::new(VideoItem::live_video_item(
-                canvas_size,
-                start,
-                end,
-                LiveInput::screen(),
-            ))),
-            TrackAddAction::TextToSpeech => ProjectItem::Audio(Box::new(
-                AudioItem::builder(start, end)
-                    .source(AudioSource::Tts(Box::default()))
-                    .build(),
-            )),
-            TrackAddAction::AudioGenerator => {
-                let mut item = AudioItem::builder(start, end)
-                    .source(AudioSource::Generator(Box::default()))
-                    .build();
-                item.gain.decibels = TimelineValue::new_const(DEFAULT_GENERATOR_GAIN_DB);
-                ProjectItem::Audio(Box::new(item))
-            }
-            TrackAddAction::LiveMicrophone => ProjectItem::Audio(Box::new(
-                AudioItem::live_audio_item(start, end, LiveInput::default()),
-            )),
-            TrackAddAction::Import => unreachable!(),
-        };
+            video(item)
+        }
+        TrackAddAction::Shape => video(VideoItem::shape_item(canvas, start, end)),
+        TrackAddAction::Paint => video(VideoItem::paint_item(canvas, start, end)),
+        TrackAddAction::Background => video(VideoItem::background_item(canvas, start, end)),
+        TrackAddAction::Scene3d => video(VideoItem::obj_scene_item(canvas, start, end)),
+        TrackAddAction::VideoGeneration => {
+            video(VideoItem::video_generation_item(canvas, start, end))
+        }
+        TrackAddAction::LiveVideo => video(VideoItem::live_video_item(
+            canvas,
+            start,
+            end,
+            LiveInput::screen(),
+        )),
+        TrackAddAction::TextToSpeech => audio(
+            AudioItem::builder(start, end)
+                .source(AudioSource::Tts(Box::default()))
+                .build(),
+        ),
+        TrackAddAction::AudioGenerator => {
+            let mut item = AudioItem::builder(start, end)
+                .source(AudioSource::Generator(Box::default()))
+                .build();
+            item.gain.decibels = TimelineValue::new_const(DEFAULT_GENERATOR_GAIN_DB);
+            audio(item)
+        }
+        TrackAddAction::LiveMicrophone => {
+            audio(AudioItem::live_audio_item(start, end, LiveInput::default()))
+        }
+        TrackAddAction::Import => unreachable!(),
+    };
     Ok(Some((track_address, item)))
 }
 
@@ -227,16 +208,16 @@ pub fn insert_track_add(
 }
 
 fn track_span(items: impl Iterator<Item = (Time, Time)>, start: Time) -> (bool, Option<Time>) {
-    let items = items.collect::<Vec<_>>();
-    (
-        items
-            .iter()
-            .any(|(item_start, item_end)| start >= *item_start && start < *item_end),
-        items
-            .iter()
-            .filter_map(|(item_start, _)| (*item_start > start).then_some(*item_start))
-            .min(),
-    )
+    items.fold((false, None), |(occupied, next), (item_start, item_end)| {
+        (
+            occupied || (start >= item_start && start < item_end),
+            if item_start > start {
+                Some(next.map_or(item_start, |cur: Time| cur.min(item_start)))
+            } else {
+                next
+            },
+        )
+    })
 }
 
 #[cfg(test)]

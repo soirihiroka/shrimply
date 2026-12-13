@@ -1,5 +1,9 @@
-use crate::items::{DragCollisionMode, DragPreviewStatus, DragTrackRow, hit_item_at};
-use crate::project::{AudioSource, ItemAddress, ItemRef, Project, SequenceReference, Time, TrackAddress, VideoItemContent};
+use crate::items::{DragCollisionMode, DragPreviewStatus, hit_item_at, sequence_range};
+use crate::project::{
+    AudioSource, ItemAddress, ItemRef, Project, SequenceReference, Time, TrackAddress,
+    VideoItemContent,
+};
+use crate::rows::DragTrackRow;
 use crate::selection_state;
 use crate::timeline_operation::SequenceTimeline;
 use crate::view::TimelineViewState;
@@ -62,15 +66,8 @@ pub fn root_item_drop(
 pub fn update_root_preview(context: DragDropContext<'_>, group: &mut crate::items::DraggedGroup) {
     if let Some(drop) = root_item_drop(context, group).filter(ItemDrop::is_nested) {
         group.valid_drop = drop.can_apply(context.project);
-        group.preview_status = if !group.valid_drop {
-            DragPreviewStatus::Blocked
-        } else {
-            match context.collision_mode {
-                DragCollisionMode::Overwrite => DragPreviewStatus::Overwrite,
-                DragCollisionMode::Block => DragPreviewStatus::Clear,
-                DragCollisionMode::NewTrack => DragPreviewStatus::NewTrack,
-            }
-        };
+        group.preview_status =
+            DragPreviewStatus::for_collision(group.valid_drop, context.collision_mode);
         group.cross_scope_preview_row = match group.hover_track {
             Some((_, DragTrackRow::Original(row))) => Some(row),
             _ => None,
@@ -131,7 +128,8 @@ impl ItemDrop {
         }
         match &self.destination {
             DropDestination::Track(track) => {
-                let Some((start, end)) = track_drop_range(project, track, (self.start, self.end)) else {
+                let Some((start, end)) = track_drop_range(project, track, (self.start, self.end))
+                else {
                     return false;
                 };
                 if !project.can_insert_item(track, self.source.kind())
@@ -151,18 +149,10 @@ impl ItemDrop {
                 }
             }
             DropDestination::NewTrack(path) => {
-                let Some(start) =
-                    project.timeline_time_to_sequence_path(self.source.kind(), path, self.start)
-                else {
-                    return false;
-                };
-                let Some(end) =
-                    project.timeline_time_to_sequence_path(self.source.kind(), path, self.end)
-                else {
-                    return false;
-                };
-                frame_aligned_range(start, end, project.frame_step()).is_some()
-                    && project.sequence_scope_for_path(self.source.kind(), path).is_some()
+                sequence_range(project, self.source.kind(), path, self.start, self.end).is_some()
+                    && project
+                        .sequence_scope_for_path(self.source.kind(), path)
+                        .is_some()
                     && !path.contains(&self.source.item_id())
                     && project.can_move_item_to_sequence_path(&self.source, path)
             }
@@ -170,7 +160,13 @@ impl ItemDrop {
     }
 
     pub fn apply(self, project: &mut Project) -> Option<ItemAddress> {
-        self.destination.move_item(project, &self.source, self.start, self.end, self.collision_mode)
+        self.destination.move_item(
+            project,
+            &self.source,
+            self.start,
+            self.end,
+            self.collision_mode,
+        )
     }
 }
 
@@ -196,9 +192,7 @@ impl DropDestination {
                 )
             }
             Self::NewTrack(path) => {
-                let start = project.timeline_time_to_sequence_path(source.kind(), path, start)?;
-                let end = project.timeline_time_to_sequence_path(source.kind(), path, end)?;
-                let (start, end) = frame_aligned_range(start, end, project.frame_step())?;
+                let (start, end) = sequence_range(project, source.kind(), path, start, end)?;
                 let moved = project.move_item_to_new_track(source, path, start, end)?;
                 if !project.expanded_sequence_paths.contains(path) {
                     project.expanded_sequence_paths.push(path.clone());
@@ -221,9 +215,7 @@ pub(crate) fn track_drop_range(
     track: &TrackAddress,
     (start, end): (Time, Time),
 ) -> Option<(Time, Time)> {
-    let start = project.timeline_time_to_sequence(track, start)?;
-    let end = project.timeline_time_to_sequence(track, end)?;
-    frame_aligned_range(start, end, project.frame_step())
+    sequence_range(project, track.kind(), track.sequence_path(), start, end)
 }
 
 fn folded_proxy_target(
@@ -278,11 +270,6 @@ fn destination_allowed(
         DropDestination::Track(target) => operation.allows_track_drop(project, source, target),
         DropDestination::NewTrack(path) => operation.allows_new_track_drop(project, source, path),
     }
-}
-
-fn frame_aligned_range(first: Time, second: Time, step: Time) -> Option<(Time, Time)> {
-    let (start, end) = (first.min(second).snapped(step), first.max(second).snapped(step));
-    (start < end).then_some((start, end))
 }
 
 pub(crate) fn folder_reference(

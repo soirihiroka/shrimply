@@ -35,15 +35,7 @@ pub(crate) struct Inline {
 }
 
 impl Inline {
-    pub(crate) fn new(context: PropertyExpression) -> Self {
-        Self::with_expression(Some(context))
-    }
-
-    pub(crate) fn script() -> Self {
-        Self::with_expression(None)
-    }
-
-    fn with_expression(expression: Option<PropertyExpression>) -> Self {
+    pub(crate) fn new(expression: Option<PropertyExpression>) -> Self {
         Self {
             view: NEXT_VIEW.fetch_add(1, Ordering::Relaxed),
             expression,

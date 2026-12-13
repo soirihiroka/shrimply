@@ -1,5 +1,5 @@
 use super::{Action, FontId, Rect, Ui, vec2};
-use crate::app::settings::{form::Form, model};
+use crate::app::settings::form::Form;
 use nori_ui::{ComboRow, Paragraph, RowGroup, TextField, Theme};
 
 pub(super) struct Layout {
@@ -13,7 +13,7 @@ pub(super) struct Layout {
 
 impl Layout {
     pub fn new(form: &Form, ui: &Ui<'_>, width: f32) -> Self {
-        let count = form.fields.len() + usize::from(form.discovery.is_object());
+        let count = form.fields.len() + usize::from(form.discovery.is_some());
         let group = RowGroup::form(&ui.theme);
         let minimum: f32 = if ui.theme.entry_style(false).filled_row.is_some() {
             56.
@@ -62,27 +62,26 @@ impl Layout {
             &rows,
             |_| self.entry,
             |ui, &index, slot| {
-                let discovery = form.discovery.is_object();
-                if discovery && index == 0 {
-                    let nearby = &form.discovery;
-                    let devices = model::items(&nearby["servers"]);
+                if let Some(nearby) = &form.discovery
+                    && index == 0
+                {
                     let selected = form
                         .selected_server()
-                        .map_or("", |i| model::text(&devices[i], "label"));
-                    let disabled = devices.is_empty() || form.pending;
+                        .map_or("", |i| nearby.servers[i].label.as_str());
+                    let disabled = nearby.servers.is_empty() || form.pending;
                     if !disabled {
                         focus(Action::Nearby, slot);
                     }
                     ui.draw(
                         ComboRow::new("Nearby Servers", selected, Action::Nearby)
-                            .subtitle(model::text(nearby, "message"))
+                            .subtitle(&nearby.message)
                             .disabled(disabled),
                         slot,
                     );
                     return;
                 }
-                let index = index - usize::from(discovery);
-                let label = model::text(&form.model["fields"][index], "label");
+                let index = index - usize::from(form.discovery.is_some());
+                let label = form.spec.fields[index].label.as_str();
                 let label = if label.is_empty() { title } else { label };
                 let action = Action::Field(index);
                 if !form.pending {

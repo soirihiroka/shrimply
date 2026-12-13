@@ -108,6 +108,23 @@ impl Connection {
             .send(json!({"jsonrpc":"2.0","id":id,"result":result}))
     }
 
+    fn cancel_where(&mut self, mut predicate: impl FnMut(Instant, &Reply) -> bool) -> Vec<Reply> {
+        let mut ids = Vec::new();
+        for (&id, &(deadline, ref reply)) in &self.pending {
+            if predicate(deadline, reply) {
+                ids.push(id);
+            }
+        }
+        let mut removed = Vec::with_capacity(ids.len());
+        for id in ids {
+            if let Some((_, reply)) = self.pending.remove(&id) {
+                let _ = self.notify("$/cancelRequest", json!({"id": id}));
+                removed.push(reply);
+            }
+        }
+        removed
+    }
+
     fn close_document(&mut self) -> Result<(), String> {
         if let Some(doc) = self.document.take() {
             self.notify(
@@ -239,9 +256,10 @@ impl Client {
         let Some(connection) = &self.connection else {
             return;
         };
-        if let Err(error) = connection.respond(browser.id, json!({"success":success})) {
-            self.failed(error);
-        } else if let Some(code) = self.login_code.take() {
+        let sent = connection.respond(browser.id, json!({"success":success}));
+        if self.try_or_fail(sent)
+            && let Some(code) = self.login_code.take()
+        {
             self.prompt = Some(DeviceCode {
                 code,
                 browser_link: (!success).then_some(browser.url),
@@ -259,8 +277,9 @@ impl Client {
             .map_err(|error| error.to_string())?;
         self.generation = self.generation.wrapping_add(1);
         self.enabled = enabled;
-        if !enabled && let Err(error) = self.clear_suggestions() {
-            self.failed(error);
+        if !enabled {
+            let result = self.clear_suggestions();
+            self.try_or_fail(result);
         }
         Ok(())
     }
@@ -281,6 +300,15 @@ impl Client {
         }
     }
 
+    fn try_or_fail(&mut self, result: Result<(), String>) -> bool {
+        if let Err(error) = result {
+            self.failed(error);
+            false
+        } else {
+            true
+        }
+    }
+
     fn connection_mut(&mut self) -> &mut Connection {
         self.connection
             .as_mut()
@@ -295,9 +323,8 @@ impl Client {
         loop {
             match incoming.try_recv() {
                 Ok(Ok(message)) => {
-                    if let Err(error) = self.dispatch(message) {
-                        self.failed(error);
-                    }
+                    let result = self.dispatch(message);
+                    self.try_or_fail(result);
                     if self.connection.is_none() {
                         return;
                     }
@@ -313,36 +340,31 @@ impl Client {
                 Err(TryRecvError::Empty) => break,
             }
         }
-        let pending = &self.connection_mut().pending;
-        if pending.is_empty() {
+        let connection = self.connection_mut();
+        if connection.pending.is_empty() {
             return;
         }
         let now = Instant::now();
-        let expired: Vec<_> = pending
-            .iter()
-            .filter_map(|(id, (deadline, _))| (*deadline <= now).then_some(*id))
-            .collect();
-        for id in expired {
-            let connection = self.connection_mut();
-            let (_, reply) = connection.pending.remove(&id).expect("pending request");
-            let _ = connection.notify("$/cancelRequest", json!({"id":id}));
-            if let Err(error) = self.reply(reply, Err("The Copilot request timed out.".into())) {
-                self.failed(error);
-            }
+        for reply in connection.cancel_where(|deadline, _| deadline <= now) {
+            let result = self.reply(reply, Err("The Copilot request timed out.".into()));
+            self.try_or_fail(result);
             if self.connection.is_none() {
                 break;
             }
         }
     }
 
-    fn dispatch(&mut self, message: Value) -> Result<(), String> {
-        let id = &message["id"];
-        let params = &message["params"];
-        match message["method"].as_str() {
+    fn dispatch(&mut self, mut message: Value) -> Result<(), String> {
+        let Some(obj) = message.as_object_mut() else {
+            return Ok(());
+        };
+        let id = obj.remove("id").unwrap_or(Value::Null);
+        match obj.get("method").and_then(Value::as_str) {
             Some("workspace/configuration") => {
                 let config = settings();
-                let items: Vec<_> = params["items"]
-                    .as_array()
+                let items: Vec<_> = obj
+                    .get("params")
+                    .and_then(|p| p["items"].as_array())
                     .into_iter()
                     .flatten()
                     .map(|item| {
@@ -351,40 +373,40 @@ impl Client {
                             .map_or_else(|| config.clone(), |name| config[name].clone())
                     })
                     .collect();
-                self.connection_mut().respond(id.clone(), json!(items))?;
+                self.connection_mut().respond(id, json!(items))?;
             }
             Some("workspace/workspaceFolders") => {
                 let connection = self.connection_mut();
-                connection.respond(id.clone(), connection.workspace_folders.clone())?;
+                connection.respond(id, connection.workspace_folders.clone())?;
             }
             Some("window/showDocument") => {
-                if self.account == Account::LoggingIn
-                    && let Some(url) = params["uri"]
-                        .as_str()
-                        .filter(|url| params["external"] == true && url.starts_with("https://"))
-                    && self.browser.is_none()
-                {
-                    self.browser = Some(Browser {
-                        id: id.clone(),
-                        url: url.into(),
-                    });
+                let url = (self.account == Account::LoggingIn && self.browser.is_none())
+                    .then(|| obj.get("params"))
+                    .flatten()
+                    .filter(|p| p["external"] == true)
+                    .and_then(|p| p["uri"].as_str())
+                    .filter(|url| url.starts_with("https://"))
+                    .map(String::from);
+                if let Some(url) = url {
+                    self.browser = Some(Browser { id, url });
                 } else {
                     self.connection_mut()
-                        .respond(id.clone(), json!({"success":false}))?;
+                        .respond(id, json!({"success":false}))?;
                 }
             }
             Some("window/showMessageRequest") => {
+                let params = obj.remove("params").unwrap_or(Value::Null);
                 if self.account == Account::LoggingIn
                     && self.message.is_none()
                     && params["message"].is_string()
                 {
-                    self.message = Some((id.clone(), params.clone()));
+                    self.message = Some((id, params));
                 } else {
-                    self.connection_mut().respond(id.clone(), Value::Null)?;
+                    self.connection_mut().respond(id, Value::Null)?;
                 }
             }
             Some(_) if !id.is_null() => {
-                self.connection_mut().process.send(json!({
+                self.connection_mut().send_rpc(json!({
                     "jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not supported"}
                 }))?;
             }
@@ -393,13 +415,12 @@ impl Client {
                 if let Some(id) = id.as_u64()
                     && let Some((_, reply)) = self.connection_mut().pending.remove(&id)
                 {
-                    let result = if message["error"].is_null() {
-                        Ok(message["result"].clone())
-                    } else {
-                        Err(message["error"]["message"]
+                    let result = match obj.remove("error").filter(|e| !e.is_null()) {
+                        None => Ok(obj.remove("result").unwrap_or(Value::Null)),
+                        Some(error) => Err(error["message"]
                             .as_str()
                             .unwrap_or("Copilot request failed")
-                            .into())
+                            .into()),
                     };
                     self.reply(reply, result)?;
                 }
@@ -488,10 +509,9 @@ impl Client {
     }
 
     pub fn suggest(&mut self, view: u64, document: CompletionDocument, manual: bool) {
-        if self.enabled()
-            && let Err(error) = self.request_suggestion(view, document, manual)
-        {
-            self.failed(error);
+        if self.enabled() {
+            let result = self.request_suggestion(view, document, manual);
+            self.try_or_fail(result);
         }
     }
 
@@ -560,13 +580,9 @@ impl Client {
             self.completion = None;
         }
         if let Some(connection) = &mut self.connection {
-            let cancel: Vec<_> = connection.pending.iter().filter_map(|(id, (_, reply))| {
-                matches!(reply, Reply::Completion(active, _) if view.is_none_or(|view| *active == view)).then_some(*id)
-            }).collect();
-            for id in cancel {
-                connection.pending.remove(&id);
-                let _ = connection.notify("$/cancelRequest", json!({"id":id}));
-            }
+            connection.cancel_where(|_, reply| {
+                matches!(reply, Reply::Completion(active, _) if view.is_none_or(|v| *active == v))
+            });
         }
     }
 
@@ -577,9 +593,9 @@ impl Client {
                 .document
                 .as_ref()
                 .is_some_and(|doc| doc.view == view)
-            && let Err(error) = connection.close_document()
         {
-            self.failed(error);
+            let result = connection.close_document();
+            self.try_or_fail(result);
         }
     }
 

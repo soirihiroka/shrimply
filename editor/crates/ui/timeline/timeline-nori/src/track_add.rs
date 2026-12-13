@@ -1,8 +1,8 @@
 use crate::TrackAddAction;
 use shrimply_player_core::{self as player_state, SharedPlayerState};
 use shrimply_project_document::Project;
-use shrimply_timeline_edit::selection_state::{self, SharedSelectionState};
 use shrimply_timeline_edit::TrackKey;
+use shrimply_timeline_edit::selection_state::{self, SharedSelectionState};
 use std::cell::RefCell;
 use std::rc::Rc;
 
@@ -28,8 +28,14 @@ pub fn activate_track_add_checked_at(
         return Ok(TrackAddOutcome::Import);
     }
     let mut edited = project.borrow().clone();
-    let Some(item) =
-        shrimply_timeline_edit::insert_track_add(&mut edited, key, action, position, settings, None)?
+    let Some(item) = shrimply_timeline_edit::insert_track_add(
+        &mut edited,
+        key,
+        action,
+        position,
+        settings,
+        None,
+    )?
     else {
         return Ok(TrackAddOutcome::Unchanged);
     };

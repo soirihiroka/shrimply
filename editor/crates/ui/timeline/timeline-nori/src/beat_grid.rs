@@ -50,15 +50,30 @@ pub(crate) fn draw(
         match marker.kind {
             MarkerKind::Bar => {
                 painter.line_segment(
-                    [vec2(x as f32, RULER_HEIGHT as f32), vec2(x as f32, content_height as f32)],
+                    [
+                        vec2(x as f32, RULER_HEIGHT as f32),
+                        vec2(x as f32, content_height as f32),
+                    ],
                     bar_stroke,
                 );
                 if let Some(row) = layout.row_for_track(TrackKind::Audio, marker.track_index) {
-                    painter.circle_filled(vec2(x as f32, (row_screen_y(row, view) + 4.0) as f32), 2.5, dot_color);
+                    painter.circle_filled(
+                        vec2(x as f32, (row_screen_y(row, view) + 4.0) as f32),
+                        2.5,
+                        dot_color,
+                    );
                 }
             }
             MarkerKind::Beat => {
-                draw_dashed_vertical_line(painter, x, RULER_HEIGHT, content_height, 4.0, 4.0, beat_stroke);
+                draw_dashed_vertical_line(
+                    painter,
+                    x,
+                    RULER_HEIGHT,
+                    content_height,
+                    4.0,
+                    4.0,
+                    beat_stroke,
+                );
             }
         }
     }
@@ -108,7 +123,11 @@ fn markers(
             }
         }
     }
-    markers.sort_by(|l, r| l.time.cmp(&r.time).then_with(|| priority(r.kind).cmp(&priority(l.kind))));
+    markers.sort_by(|l, r| {
+        l.time
+            .cmp(&r.time)
+            .then_with(|| priority(r.kind).cmp(&priority(l.kind)))
+    });
     markers.dedup_by(|right, left| {
         if right.time == left.time && right.track_index == left.track_index {
             if priority(right.kind) > priority(left.kind) {

@@ -102,22 +102,11 @@ fn draw_meter(painter: &TimelinePainter, width: f32, height: f32, channels: [Cha
         vec2(bars_right - PADDING_LEFT, bottom - top),
     );
     painter.rect_filled(meter, 1.0, colors.sidebar_bg);
-
-    let bar_left = meter.left();
-    let bar_top = meter.top();
-    let bar_bottom = meter.bottom();
-    let bars_width = (meter.right() - bar_left - CHANNEL_GAP).max(2.0);
-    let channel_width = bars_width / 2.0;
-    let bars = [
-        Rect::from_min_size(
-            vec2(bar_left, bar_top),
-            vec2(channel_width, bar_bottom - bar_top),
-        ),
-        Rect::from_min_size(
-            vec2(bar_left + channel_width + CHANNEL_GAP, bar_top),
-            vec2(channel_width, bar_bottom - bar_top),
-        ),
-    ];
+    let bars = nori_ui::layout::row(
+        meter,
+        CHANNEL_GAP,
+        [nori_ui::layout::Item::stretch(vec2(0., meter.height())); 2],
+    );
 
     for (bar, channel) in bars.into_iter().zip(channels) {
         for (low, high, color) in [
@@ -130,7 +119,7 @@ fn draw_meter(painter: &TimelinePainter, width: f32, height: f32, channels: [Cha
                 let top = db_y(active_high, bar.top(), bar.bottom());
                 let bottom = db_y(low, bar.top(), bar.bottom());
                 painter.rect_filled(
-                    Rect::from_min_size(vec2(bar.left(), top), vec2(bar.width(), bottom - top)),
+                    Rect::from_xywh(bar.left(), top, bar.width(), bottom - top),
                     0,
                     color,
                 );
@@ -144,7 +133,7 @@ fn draw_meter(painter: &TimelinePainter, width: f32, height: f32, channels: [Cha
                 Color::YELLOW1
             };
             painter.rect_filled(
-                Rect::from_min_size(vec2(bar.left(), peak_y - 1.0), vec2(bar.width(), 2.0)),
+                Rect::from_xywh(bar.left(), peak_y - 1.0, bar.width(), 2.0),
                 0,
                 peak_color,
             );
@@ -179,34 +168,31 @@ fn draw_ruler(
     };
     let tick_start = bars_right + 5.0;
     let tick_end = tick_start + 3.0;
-    let label_gap = 4.0;
+    let label_x = tick_end + 4.0;
     let font = FontId::proportional(FONT_SIZE);
-    let tick_color = foreground.alpha_multiply(RULER_TICK_ALPHA);
+    let max_label_width = width - PADDING_RIGHT - label_x;
+    let half_line = font.line_height() * 0.5;
     let label_color = foreground.alpha_multiply(RULER_LABEL_ALPHA);
-
     painter.stroke_segments(
         (0..=60).step_by(step).map(|db| {
             let y = db_y(-(db as f32), top, bottom);
             [vec2(tick_start, y), vec2(tick_end, y)]
         }),
-        Stroke::new(1.0, tick_color),
+        Stroke::new(1.0, foreground.alpha_multiply(RULER_TICK_ALPHA)),
     );
-    let max_label_width = width - PADDING_RIGHT - (tick_end + label_gap);
-    if max_label_width <= 0.0 {
-        return;
-    }
-    let half_line = font.line_height() * 0.5;
-    for db in (0..=60).step_by(step) {
-        let label = DB_LABELS[db / 3];
-        if font.width(label) <= max_label_width {
-            let y = db_y(-(db as f32), top, bottom);
-            painter.text(
-                vec2(tick_end + label_gap, y - half_line),
-                Align2::LEFT_TOP,
-                label,
-                font,
-                label_color,
-            );
+    if max_label_width > 0.0 {
+        for db in (0..=60).step_by(step) {
+            let label = DB_LABELS[db / 3];
+            if font.width(label) <= max_label_width {
+                let y = db_y(-(db as f32), top, bottom);
+                painter.text(
+                    vec2(label_x, y - half_line),
+                    Align2::LEFT_TOP,
+                    label,
+                    font,
+                    label_color,
+                );
+            }
         }
     }
 }

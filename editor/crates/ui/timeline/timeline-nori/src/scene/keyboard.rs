@@ -30,9 +30,13 @@ impl KeyAction {
             Command::ReplaceProperties => Self::ReplaceProperties,
             Command::Group => Self::Group,
             Command::Ungroup => Self::Ungroup,
-            Command::Split | Command::SplitLeft => Self::Split { select_left: command == Command::SplitLeft },
+            Command::Split | Command::SplitLeft => Self::Split {
+                select_left: command == Command::SplitLeft,
+            },
             Command::RippleTrim => Self::RippleTrim,
-            Command::Delete | Command::RippleCut => Self::Delete { ripple: command == Command::RippleCut },
+            Command::Delete | Command::RippleCut => Self::Delete {
+                ripple: command == Command::RippleCut,
+            },
             Command::Zoom => Self::ToggleZoom,
             _ => unreachable!("timeline shortcut"),
         }
@@ -46,8 +50,7 @@ impl Scene {
             return Ok(None);
         }
         self.context.folded_track = None;
-        let project_snapshot = self.project.borrow().clone();
-        self.capture_context_selection(&project_snapshot);
+        self.capture_context_selection();
         let context = match action {
             KeyAction::Copy => Some(ContextMenuAction::Copy),
             KeyAction::Cut => Some(ContextMenuAction::Cut),
@@ -64,21 +67,27 @@ impl Scene {
             self.toggle_zoom();
             return Ok(None);
         }
-        let mut edited = project_snapshot;
+        let mut edited = self.project.borrow().clone();
         let scope = SequenceTimeline::new(self.context.scope.clone());
         let position = player_state::current_time(&self.player);
         let mut seek = None;
         let (message, selected) = match action {
             KeyAction::Split { select_left } => {
                 let candidates = scope.items(&edited);
-                let selected = Self::split_spanning_in(&scope, &mut edited, candidates, position, select_left);
+                let selected =
+                    Self::split_spanning_in(&scope, &mut edited, candidates, position, select_left);
                 if selected.is_empty() {
                     return Ok(None);
                 }
                 ("split-timeline-item", selected)
             }
             KeyAction::RippleTrim => {
-                let Some(result) = items::ripple_trim_item_addresses(&scope, &mut edited, &self.context.selected, position) else {
+                let Some(result) = items::ripple_trim_item_addresses(
+                    &scope,
+                    &mut edited,
+                    &self.context.selected,
+                    position,
+                ) else {
                     return Ok(None);
                 };
                 seek = Some(result.shifted_position);
@@ -91,15 +100,20 @@ impl Scene {
                     }
                 } else if !self.context.selected.is_empty() {
                     if ripple {
-                        let Some(result) =
-                            items::ripple_delete_item_addresses(&scope, &mut edited, &self.context.selected, position)
-                        else {
+                        let Some(result) = items::ripple_delete_item_addresses(
+                            &scope,
+                            &mut edited,
+                            &self.context.selected,
+                            position,
+                        ) else {
                             return Ok(None);
                         };
                         seek = Some(result.shifted_position);
                     } else {
                         for address in &self.context.selected {
-                            edited.take_item(address).ok_or("Selected item no longer exists")?;
+                            edited
+                                .take_item(address)
+                                .ok_or("Selected item no longer exists")?;
                         }
                     }
                 } else {
@@ -142,7 +156,10 @@ impl Scene {
         }
     }
 
-    pub fn confirm_delete_selected_tracks(&mut self, deletion: TrackDeletion) -> Result<(), String> {
+    pub fn confirm_delete_selected_tracks(
+        &mut self,
+        deletion: TrackDeletion,
+    ) -> Result<(), String> {
         self.remove_tracks_and_commit(&deletion.tracks, "Selected track no longer exists")
     }
 

@@ -144,10 +144,7 @@ impl FontId {
         style
     }
 
-    fn with_resolved<R>(
-        self,
-        f: impl FnOnce(&TextStyle, f32, FontWeight, FontStyle) -> R,
-    ) -> R {
+    fn with_resolved<R>(self, f: impl FnOnce(&TextStyle, f32, FontWeight, FontStyle) -> R) -> R {
         TYPOGRAPHY.with_borrow(|typography| {
             let base = typography.resolve(self.role);
             let size = self.size.unwrap_or_else(|| sp(base.size)).max(1.);
@@ -362,6 +359,15 @@ impl Default for TextOptions {
     }
 }
 
+struct Restore<F: FnOnce()>(Option<F>);
+impl<F: FnOnce()> Drop for Restore<F> {
+    fn drop(&mut self) {
+        if let Some(f) = self.0.take() {
+            f();
+        }
+    }
+}
+
 impl TextOptions {
     pub fn new(scale: f32) -> Self {
         assert!(scale.is_finite() && scale > 0.);
@@ -372,13 +378,8 @@ impl TextOptions {
     }
 
     pub fn scope<R>(self, draw: impl FnOnce() -> R) -> R {
-        struct Restore(TextOptions);
-        impl Drop for Restore {
-            fn drop(&mut self) {
-                TEXT_OPTIONS.set(self.0);
-            }
-        }
-        let _restore = Restore(TEXT_OPTIONS.replace(self));
+        let prev = TEXT_OPTIONS.replace(self);
+        let _restore = Restore(Some(move || TEXT_OPTIONS.set(prev)));
         draw()
     }
 }
@@ -394,13 +395,8 @@ pub fn with_typography<R>(typography: impl Into<Arc<Typography>>, draw: impl FnO
     if TYPOGRAPHY.with_borrow(|current| Arc::ptr_eq(current, &typography)) {
         return draw();
     }
-    struct Restore(Option<Arc<Typography>>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            drop(TYPOGRAPHY.replace(self.0.take().expect("saved typography")));
-        }
-    }
-    let _restore = Restore(Some(TYPOGRAPHY.replace(typography)));
+    let prev = TYPOGRAPHY.replace(typography);
+    let _restore = Restore(Some(move || drop(TYPOGRAPHY.replace(prev))));
     draw()
 }
 
@@ -835,10 +831,7 @@ impl<'a> TimelinePainter<'a> {
     }
 
     pub fn system_text(&self, pos: Vec2, text: impl AsRef<str>, font: FontId, color: Color) {
-        let text = text.as_ref();
-        if !text.is_empty() && !color.is_transparent() {
-            self.draw_text(pos, &text_layout(text, font, None), color);
-        }
+        self.text(pos, Align2::LeftTop, text, font, color);
     }
 
     pub fn system_text_ellipsized(

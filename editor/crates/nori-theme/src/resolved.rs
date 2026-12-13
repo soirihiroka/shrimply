@@ -8,13 +8,11 @@ pub struct ResolvedTheme {
     pub colors: Colors,
     pub radius: f32,
     pub window_radius: f32,
-    list_radius: f32,
     material_seed: Option<Color<u8>>,
     pub(crate) material: Option<panko::perceptual::material::Expressive>,
-    pub bordered_surfaces: bool,
-    pub tonal_buttons: bool,
     button_appearance: ButtonAppearance,
     pub(crate) standalone_accent: Color,
+    palette: crate::Palette,
 }
 
 impl ResolvedTheme {
@@ -41,20 +39,64 @@ impl ResolvedTheme {
         } else {
             colors.accent_bg
         };
+        let palette = crate::Palette {
+            dark: colors.dark,
+            background: colors.window_bg,
+            foreground: colors.window_fg,
+            sidebar: colors.sidebar_bg,
+            on_sidebar: colors.sidebar_fg,
+            sidebar_border: if style == Style::LiquidGlass {
+                Color::TRANSPARENT
+            } else {
+                colors.sidebar_border
+            },
+            on_panel: colors.view_fg,
+            on_dialog: colors.dialog_fg,
+            header: colors.headerbar_bg,
+            on_header: colors.headerbar_fg,
+            popover: colors.popover_bg,
+            on_popover: colors.popover_fg,
+            panel: colors.view_bg,
+            dialog: colors.dialog_bg,
+            surface: colors.card_bg,
+            on_surface: colors.card_fg,
+            list_surface: if style == Style::MaterialExpressive {
+                colors.view_bg
+            } else {
+                colors.card_bg
+            },
+            on_list_surface: if style == Style::MaterialExpressive {
+                colors.view_fg
+            } else {
+                colors.card_fg
+            },
+            list_radius: shell.list_radius,
+            primary: colors.accent_bg,
+            on_primary: colors.accent_fg,
+            error: colors.destructive_bg,
+            on_error: colors.destructive_fg,
+            border: colors.border,
+            corner_radius: shell.corner_radius,
+            dialog_radius: match style {
+                Style::LiquidGlass => shell.window_radius,
+                Style::MaterialExpressive => crate::chrome::MATERIAL_DIALOG_RADIUS,
+                Style::Adwaita => shell.corner_radius,
+            },
+            bordered_surfaces: shell.bordered_surfaces,
+            tonal_surface: shell.tonal_buttons,
+        };
         Self {
             style,
             colors,
             radius: shell.corner_radius,
             window_radius: shell.window_radius,
-            list_radius: shell.list_radius,
             material_seed: tokens.material_seed,
             material: tokens
                 .material_seed
                 .map(|seed| crate::presets::material_roles(colors.dark, seed)),
-            bordered_surfaces: shell.bordered_surfaces,
-            tonal_buttons: shell.tonal_buttons,
             button_appearance: tokens.button,
             standalone_accent,
+            palette,
         }
     }
 
@@ -93,8 +135,10 @@ impl ResolvedTheme {
         if !active {
             self.colors.headerbar_bg = self.colors.headerbar_backdrop;
             self.colors.sidebar_bg = self.colors.sidebar_backdrop;
-            self.colors.secondary_sidebar_bg = self.colors.secondary_sidebar_backdrop;
             self.colors.headerbar_fg = self.colors.headerbar_fg.alpha_multiply(0.75);
+            self.palette.header = self.colors.headerbar_bg;
+            self.palette.on_header = self.colors.headerbar_fg;
+            self.palette.sidebar = self.colors.sidebar_bg;
         }
         self
     }
@@ -104,12 +148,12 @@ impl crate::Theme for ResolvedTheme {
     fn tooltip_colors(&self) -> (Color, Color, Color) {
         if self.style == Style::Adwaita {
             (
-                Color::<f32>::from(Color::from_rgb_u32(0x000006)).alpha_multiply(0.8),
+                crate::rgb(0x000006).alpha_multiply(0.8),
                 Color::WHITE,
                 Color::<f32>::WHITE.alpha_multiply(0.1),
             )
         } else {
-            self.palette().tooltip_colors()
+            self.palette.tooltip_colors()
         }
     }
 
@@ -470,7 +514,7 @@ impl crate::Theme for ResolvedTheme {
             return style;
         }
         // libadwaita's _switch.scss and the trough and slider colors in _colors.scss.
-        let shade = Color::<f32>::from(Color::from_rgb_u32(0x000006)).alpha_multiply(0.2);
+        let shade = crate::rgb(0x000006).alpha_multiply(0.2);
         if state.selected {
             style.state_layer = if state.pressed {
                 shade
@@ -508,52 +552,6 @@ impl crate::Theme for ResolvedTheme {
     }
 
     fn palette(&self) -> crate::Palette {
-        let colors = self.colors;
-        crate::Palette {
-            dark: colors.dark,
-            background: colors.window_bg,
-            foreground: colors.window_fg,
-            sidebar: colors.sidebar_bg,
-            on_sidebar: colors.sidebar_fg,
-            sidebar_border: if self.style == Style::LiquidGlass {
-                Color::TRANSPARENT
-            } else {
-                colors.sidebar_border
-            },
-            on_panel: colors.view_fg,
-            on_dialog: colors.dialog_fg,
-            header: colors.headerbar_bg,
-            on_header: colors.headerbar_fg,
-            popover: colors.popover_bg,
-            on_popover: colors.popover_fg,
-            panel: colors.view_bg,
-            dialog: colors.dialog_bg,
-            surface: colors.card_bg,
-            on_surface: colors.card_fg,
-            list_surface: if self.style == Style::MaterialExpressive {
-                colors.view_bg
-            } else {
-                colors.card_bg
-            },
-            on_list_surface: if self.style == Style::MaterialExpressive {
-                colors.view_fg
-            } else {
-                colors.card_fg
-            },
-            list_radius: self.list_radius,
-            primary: colors.accent_bg,
-            on_primary: colors.accent_fg,
-            error: colors.destructive_bg,
-            on_error: colors.destructive_fg,
-            border: colors.border,
-            corner_radius: self.radius,
-            dialog_radius: match self.style {
-                Style::LiquidGlass => self.window_radius,
-                Style::MaterialExpressive => crate::chrome::MATERIAL_DIALOG_RADIUS,
-                _ => self.radius,
-            },
-            bordered_surfaces: self.bordered_surfaces,
-            tonal_surface: self.tonal_buttons,
-        }
+        self.palette
     }
 }

@@ -30,24 +30,26 @@ impl Default for ProjectSettings {
     }
 }
 
+fn clamp_dimension(value: u32) -> u32 {
+    value.clamp(MIN_CANVAS_DIMENSION, MAX_CANVAS_DIMENSION)
+}
+
+fn common_rate_index(fps: Fraction) -> Option<usize> {
+    COMMON_FRAME_RATES.iter().position(|rate| rate.value == fps)
+}
+
 impl ProjectSettings {
     pub fn from_values(canvas_size: CanvasSize, frame_rate: Fraction) -> Self {
         let preset = PROJECT_PRESETS
             .iter()
             .position(|preset| preset.canvas_size == canvas_size && preset.fps == frame_rate)
             .unwrap_or(CUSTOM_PRESET_INDEX);
-        let common = COMMON_FRAME_RATES
-            .iter()
-            .position(|rate| rate.value == frame_rate);
+        let common = common_rate_index(frame_rate);
         Self {
             original: Some((canvas_size, frame_rate)),
             preset,
-            width: canvas_size
-                .width
-                .clamp(MIN_CANVAS_DIMENSION, MAX_CANVAS_DIMENSION),
-            height: canvas_size
-                .height
-                .clamp(MIN_CANVAS_DIMENSION, MAX_CANVAS_DIMENSION),
+            width: clamp_dimension(canvas_size.width),
+            height: clamp_dimension(canvas_size.height),
             frame_rate: common.unwrap_or(COMMON_FRAME_RATES.len()),
             custom_frame_rate: common.is_none().then_some(frame_rate),
         }
@@ -61,20 +63,18 @@ impl ProjectSettings {
         self.preset = index;
         self.width = preset.canvas_size.width;
         self.height = preset.canvas_size.height;
-        self.frame_rate = COMMON_FRAME_RATES
-            .iter()
-            .position(|rate| rate.value == preset.fps)
-            .expect("project preset frame rate must be listed");
+        self.frame_rate =
+            common_rate_index(preset.fps).expect("project preset frame rate must be listed");
         self.custom_frame_rate = None;
     }
 
     pub fn set_width(&mut self, width: u32) {
-        self.width = width.clamp(MIN_CANVAS_DIMENSION, MAX_CANVAS_DIMENSION);
+        self.width = clamp_dimension(width);
         self.preset = CUSTOM_PRESET_INDEX;
     }
 
     pub fn set_height(&mut self, height: u32) {
-        self.height = height.clamp(MIN_CANVAS_DIMENSION, MAX_CANVAS_DIMENSION);
+        self.height = clamp_dimension(height);
         self.preset = CUSTOM_PRESET_INDEX;
     }
 
@@ -130,7 +130,7 @@ impl ProjectSettings {
             .expect("project settings include frame rate")
             .0;
         validate_video_settings(canvas, fps)?;
-        if let Some(index) = COMMON_FRAME_RATES.iter().position(|rate| rate.value == fps) {
+        if let Some(index) = common_rate_index(fps) {
             self.set_frame_rate(index);
         } else {
             self.frame_rate = COMMON_FRAME_RATES.len();

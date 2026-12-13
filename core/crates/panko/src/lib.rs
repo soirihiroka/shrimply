@@ -7,15 +7,15 @@ pub use math::{
     affine::{Affine2, DAffine2},
     matrix::{DMat2, DMat4, Mat2, Mat3, Mat4},
     quaternion::{DQuat, EulerRot, Quat},
-    vector::{
-        DVec2, DVec3, DVec4, I64Vec2, IVec2, Mask, UVec2, Vec2, Vec3, Vec4, vec2, vec3, vec4,
-    },
+    vector::{DVec2, DVec3, DVec4, I64Vec2, IVec2, Mask, UVec2, Vec2, Vec3, Vec4, vec2, vec3},
 };
 pub use oklab::Oklab;
 pub mod math;
 pub mod perceptual;
 
-mod adw;
+mod adw {
+    include!(concat!(env!("OUT_DIR"), "/adw.rs"));
+}
 mod blend;
 mod css;
 pub use css::{css_color_names, parse_css_color};
@@ -241,28 +241,6 @@ impl Color<f32> {
     pub fn to_rgba_u32(self) -> u32 {
         let channel = |value: f32| (value.clamp(0.0, 1.0) * 255.0 + 0.5) as u32;
         channel(self.r) | (channel(self.g) << 8) | (channel(self.b) << 16) | (channel(self.a) << 24)
-    }
-
-    #[inline(always)]
-    pub fn corrected(self, params: ColorCorrectionParams) -> Self {
-        let exposure = 2.0_f32.powf(params.exposure);
-        let contrast = (1.0 + params.contrast).max(0.0);
-        let scaled = Self::new(
-            self.r * exposure + params.temperature * 0.1 + params.tint * 0.03,
-            self.g * exposure - params.tint * 0.08,
-            self.b * exposure - params.temperature * 0.1 + params.tint * 0.03,
-            self.a,
-        )
-        .map_rgb(|channel| ((channel - 0.5) * contrast + 0.5 + params.brightness).clamp(0.0, 1.0));
-        let [hue, saturation, value, alpha] = perceptual::rgba_to_hsv(scaled.to_array());
-        let adjusted = perceptual::hsv_to_rgba([
-            hue + params.hue_turns * 360.0,
-            (saturation * params.saturation.max(0.0)).clamp(0.0, 1.0),
-            (value * params.value.max(0.0)).clamp(0.0, 1.0),
-            alpha,
-        ]);
-        let inverse_gamma = 1.0 / params.gamma.max(0.01);
-        Self::from(adjusted).map_rgb(|channel| channel.powf(inverse_gamma))
     }
 
     #[inline]

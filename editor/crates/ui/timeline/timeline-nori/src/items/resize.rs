@@ -22,7 +22,9 @@ pub fn resize_drag_for_hit(
     members.dedup();
     let items: Vec<_> = members
         .into_iter()
-        .filter_map(|key| item_times(project, key).map(|(start, end)| ResizeDragItem { key, start, end }))
+        .filter_map(|key| {
+            item_times(project, key).map(|(start, end)| ResizeDragItem { key, start, end })
+        })
         .collect();
     if items.is_empty() {
         return None;
@@ -67,7 +69,9 @@ pub fn update_resize_drag(
                 .map(|i| i.start)
                 .min()
                 .expect("resize drag has no items");
-            let delta = target.signed_sub(drag.start).clamp(Time::ZERO.signed_sub(earliest), max_delta);
+            let delta = target
+                .signed_sub(drag.start)
+                .clamp(Time::ZERO.signed_sub(earliest), max_delta);
             drag.target_start = drag.start.saturating_add(delta);
             drag.target_end = drag.end;
         }
@@ -88,8 +92,16 @@ pub fn update_resize_drag(
 
 pub fn resize_item_times(drag: &ResizeDrag, item: &ResizeDragItem) -> Option<(Time, Time)> {
     let (start, end) = match drag.edge {
-        ItemEdge::Start => (item.start.saturating_add(drag.target_start.signed_sub(drag.start)), item.end),
-        ItemEdge::End => (item.start, item.end.saturating_add(drag.target_end.signed_sub(drag.end))),
+        ItemEdge::Start => (
+            item.start
+                .saturating_add(drag.target_start.signed_sub(drag.start)),
+            item.end,
+        ),
+        ItemEdge::End => (
+            item.start,
+            item.end
+                .saturating_add(drag.target_end.signed_sub(drag.end)),
+        ),
     };
     (start < end).then_some((start, end))
 }
@@ -104,25 +116,12 @@ pub fn apply_resize_drag(project: &mut Project, drag: ResizeDrag) -> Option<Vec<
                 project,
                 &placements,
                 |p| Some(p.target_track_index),
-                |k, t, i| is_resized_item(&drag, k, t, i),
+                |k, t, i| placement::drag_items_contain(&drag.items, k, t, i),
             ))
     {
         return None;
     }
-    let mut selection = Vec::with_capacity(placements.len());
-    for kind in ALL_TRACK_KINDS {
-        dispatch_track_kind!(kind, |T| {
-            commit_placements::<T>(
-                project,
-                &placements,
-                &[],
-                overwrite,
-                TimelineItem::resize_preserving_transitions,
-                &mut selection,
-            )?
-        });
-    }
-    Some(selection)
+    commit_placements_all(project, &placements, |_| Vec::new(), overwrite, false)
 }
 
 pub fn cut_time_for_address(
@@ -179,7 +178,7 @@ pub fn resolve_resize_drag(project: &Project, drag: &mut ResizeDrag) {
         project,
         &placements,
         |p| Some(p.target_track_index),
-        |k, t, i| items.iter().any(|item| item.key.kind == k && item.key.track_index == t && item.key.item_index == i),
+        |k, t, i| placement::drag_items_contain(items, k, t, i),
         out,
     );
     drag.valid = is_overwrite || out.is_empty();
@@ -208,10 +207,4 @@ fn resize_placements(drag: &ResizeDrag) -> Option<Vec<ItemPlacement>> {
             })
         })
         .collect()
-}
-
-fn is_resized_item(drag: &ResizeDrag, kind: TrackKind, track_index: usize, item_index: usize) -> bool {
-    drag.items.iter().any(|item| {
-        item.key.kind == kind && item.key.track_index == track_index && item.key.item_index == item_index
-    })
 }

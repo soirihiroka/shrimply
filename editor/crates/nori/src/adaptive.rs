@@ -1,6 +1,6 @@
 //! Adaptive panel and flex geometry in logical coordinates.
 use crate::{Rect, Vec2};
-use ika::layout::flow::{Align, Child, Direction, Flow, Justify};
+use ika::layout::flow::Justify;
 
 #[derive(Clone, Copy)]
 pub struct Item {
@@ -29,98 +29,103 @@ impl Item {
 }
 
 pub fn row<const N: usize>(bounds: Rect, gap: f32, items: [Item; N]) -> [Rect; N] {
-    fixed(bounds, gap, Direction::Row, items)
+    fixed(bounds, gap, 0, items)
 }
 
 pub fn column<const N: usize>(bounds: Rect, gap: f32, items: [Item; N]) -> [Rect; N] {
-    fixed(bounds, gap, Direction::Column, items)
+    fixed(bounds, gap, 1, items)
 }
 
 pub fn aligned_row(bounds: Rect, gap: f32, justify: Justify, items: &[Item]) -> Vec<Rect> {
-    resolve(bounds, gap, Direction::Row, justify, items)
+    let mut out = Vec::with_capacity(items.len());
+    layout_flex(bounds, gap, 0, justify, items, |rect| out.push(rect));
+    out
 }
 
 pub fn stack(bounds: Rect, gap: f32, items: &[Item]) -> Vec<Rect> {
-    resolve(bounds, gap, Direction::Column, Justify::Start, items)
+    let mut out = Vec::with_capacity(items.len());
+    layout_flex(bounds, gap, 1, Justify::Start, items, |rect| out.push(rect));
+    out
 }
 
-fn child(item: Item, size: Vec2) -> Child {
-    Child {
-        size: item
-            .size
-            .min(size)
-            .max(Vec2::ZERO)
-            .to_array()
-            .map(f64::from),
-        grow: if item.stretch { 1.0 } else { 0.0 },
-        shrink: 1.0,
-        basis: None,
-        absolute: false,
-    }
+fn fixed<const N: usize>(bounds: Rect, gap: f32, main: usize, items: [Item; N]) -> [Rect; N] {
+    let mut out = [Rect::from_min_size(Vec2::ZERO, Vec2::ZERO); N];
+    let mut i = 0;
+    layout_flex(bounds, gap, main, Justify::Start, &items, |rect| {
+        out[i] = rect;
+        i += 1;
+    });
+    out
 }
 
-fn rect_from_item(origin: Vec2, item: &ika::layout::flow::Item) -> Rect {
-    Rect::from_min_size(
-        origin + Vec2::from_array(item.position.map(|value| value as f32)),
-        Vec2::from_array(item.size.map(|value| value as f32)),
-    )
-}
-
-fn resolve_plan(
+/// Direct single-line flex layout matching CSS Flexbox (`nowrap`, `align-items: center`,
+/// `flex-shrink: 1`, `flex-grow: 0|1`) with zero heap allocation for fixed arrays.
+fn layout_flex(
     bounds: Rect,
     gap: f32,
-    direction: Direction,
-    justify: Justify,
-    children: &mut [Child],
-) -> std::sync::Arc<ika::layout::flow::Plan> {
-    let size = bounds.size();
-    let main = if direction == Direction::Row {
-        size.x
-    } else {
-        size.y
-    };
-    let gap = gap.min(main / children.len().saturating_sub(1).max(1) as f32);
-    Flow {
-        width: f64::from(size.x),
-        height: Some(f64::from(size.y)),
-        fit: false,
-        direction,
-        gap: f64::from(gap),
-        padding: 0.0,
-        justify,
-        align: Align::Center,
-        wrap: false,
-    }
-    .resolve(children, None)
-    .expect("valid Nori flex geometry")
-}
-
-fn fixed<const N: usize>(
-    bounds: Rect,
-    gap: f32,
-    direction: Direction,
-    items: [Item; N],
-) -> [Rect; N] {
-    let size = bounds.size();
-    let mut children = items.map(|item| child(item, size));
-    let plan = resolve_plan(bounds, gap, direction, Justify::Start, &mut children);
-    std::array::from_fn(|i| rect_from_item(bounds.min, &plan.items[i]))
-}
-
-/// Layout results are reused for paint, clipping, and input.
-fn resolve(
-    bounds: Rect,
-    gap: f32,
-    direction: Direction,
+    main: usize,
     justify: Justify,
     items: &[Item],
-) -> Vec<Rect> {
-    let size = bounds.size();
-    let mut children: Vec<_> = items.iter().map(|&item| child(item, size)).collect();
-    let plan = resolve_plan(bounds, gap, direction, justify, &mut children);
-    plan.items
-        .iter()
-        .map(|item| rect_from_item(bounds.min, item))
-        .collect()
+    mut emit: impl FnMut(Rect),
+) {
+    let n = items.len();
+    if n == 0 {
+        return;
+    }
+    let cross = 1 - main;
+    let size = bounds.size().max(Vec2::ZERO);
+    let gap = gap
+        .min(size[main] / n.saturating_sub(1).max(1) as f32)
+        .max(0.0);
+    let available = (size[main] - gap * n.saturating_sub(1) as f32).max(0.0);
+
+    let mut sum_main = 0.0_f32;
+    let mut grow_count = 0_usize;
+    for item in items {
+        sum_main += item.size[main].min(size[main]).max(0.0);
+        grow_count += usize::from(item.stretch);
+    }
+
+    let free = available - sum_main;
+    let (grow_delta, shrink_scale, remaining) = if free > 0.0 && grow_count > 0 {
+        (free / grow_count as f32, 1.0, 0.0)
+    } else if free < 0.0 && sum_main > 0.0 {
+        (0.0, available / sum_main, 0.0)
+    } else {
+        (0.0, 1.0, free.max(0.0))
+    };
+
+    let (lead, extra) = match justify {
+        Justify::Start => (0.0, 0.0),
+        Justify::End => (remaining, 0.0),
+        Justify::Center => (remaining * 0.5, 0.0),
+        Justify::SpaceBetween if n > 1 => (0.0, remaining / (n - 1) as f32),
+        Justify::SpaceBetween => (0.0, 0.0),
+        Justify::SpaceAround => {
+            let slot = remaining / n as f32;
+            (slot * 0.5, slot)
+        }
+        Justify::SpaceEvenly => {
+            let slot = remaining / (n + 1) as f32;
+            (slot, slot)
+        }
+    };
+
+    let mut cursor = bounds.min[main] + lead;
+    let step_gap = gap + extra;
+    for item in items {
+        let clamped = item.size.min(size).max(Vec2::ZERO);
+        let item_main = clamped[main] * shrink_scale + if item.stretch { grow_delta } else { 0.0 };
+        let item_cross = clamped[cross];
+        let mut pos = bounds.min;
+        pos[main] = cursor;
+        pos[cross] = bounds.min[cross] + (size[cross] - item_cross) * 0.5;
+        let mut item_size = Vec2::ZERO;
+        item_size[main] = item_main;
+        item_size[cross] = item_cross;
+        emit(Rect::from_min_size(pos, item_size));
+        cursor += item_main + step_gap;
+    }
 }
+
 pub use crate::math::clamp_size;

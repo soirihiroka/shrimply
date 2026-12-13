@@ -20,7 +20,7 @@ impl<'a> Converter<'a> {
         &mut self,
         active: Element<'a>,
         main_bin: Element<'a>,
-    ) -> Result<Vec<CommentTrack>, Box<dyn Error + Send + Sync>> {
+    ) -> Result<Vec<CommentTrack>, ImportError> {
         let mut colors = HashMap::new();
         if let Some(data) = main_bin
             .property("kdenlive:docproperties.guidesCategories")
@@ -96,7 +96,7 @@ impl<'a> Converter<'a> {
         })
         .collect::<Vec<_>>();
         if !tracks.is_empty() {
-            self.warnings.insert("Kdenlive markers were imported as independent comment items. Point markers use one frame; category colors use Shrimply's named palette. Clip and nested-sequence markers no longer follow their source clips.".to_owned());
+            self.warn("Kdenlive markers were imported as independent comment items. Point markers use one frame; category colors use Shrimply's named palette. Clip and nested-sequence markers no longer follow their source clips.");
         }
         Ok(tracks)
     }
@@ -107,7 +107,7 @@ impl<'a> Converter<'a> {
         colors: &HashMap<i64, CommentColor>,
         bin_markers: &HashMap<&str, &str>,
         visiting: &mut HashSet<Uuid>,
-    ) -> Result<Vec<CommentItem>, Box<dyn Error + Send + Sync>> {
+    ) -> Result<Vec<CommentItem>, ImportError> {
         let id = parse_uuid(
             tractor
                 .property("kdenlive:uuid")
@@ -183,7 +183,7 @@ fn markers(
     data: Option<&str>,
     colors: &HashMap<i64, CommentColor>,
     fps: Fraction,
-) -> Result<Vec<CommentItem>, Box<dyn Error + Send + Sync>> {
+) -> Result<Vec<CommentItem>, ImportError> {
     let Some(data) = data.filter(|data| !data.trim().is_empty()) else {
         return Ok(Vec::new());
     };

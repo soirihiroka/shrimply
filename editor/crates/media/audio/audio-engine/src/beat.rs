@@ -15,7 +15,7 @@ use shrimply_project_document::project::{
 use shrimply_resource_pipeline::fingerprint;
 use uuid::Uuid;
 
-pub(super) const SAMPLE_RATE: u32 = 22_050;
+const SAMPLE_RATE: u32 = 22_050;
 const ANALYSIS_CHUNK_SECONDS: i64 = 30;
 const MIN_CONFIDENCE: f32 = 0.35;
 const CACHE_VERSION: u32 = 2;

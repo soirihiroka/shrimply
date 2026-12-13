@@ -11,7 +11,6 @@ use preferences::{
     remote::{FormTarget, SettingsCommand, SettingsDocument},
     shortcuts::{Platform, ShortcutSettings},
 };
-use serde_json::{Value, json};
 use std::borrow::Cow;
 
 pub(crate) use model::{Panel, Row as SettingRow, RowControl};
@@ -33,18 +32,15 @@ pub(super) fn shortcuts_dialog(
 pub(super) fn shortcut_prompt(page: Page, model: &FormTarget) -> Dialog {
     let mut dialog = match model {
         FormTarget::Shortcut(prompt) => {
-            let mut apply = Choice::new(
+            let apply = Choice::new(
                 &prompt.confirm_label,
-                Command::SettingsApply(
-                    SettingsCommand::ShortcutSet {
-                        key: prompt.command_key.clone(),
-                        chord: None,
-                    }
-                    .to_value(),
-                ),
+                Command::SettingsApply(SettingsCommand::ShortcutSet {
+                    key: prompt.command_key.clone(),
+                    chord: None,
+                }),
             )
-            .enabled(false);
-            apply.primary = true;
+            .enabled(false)
+            .primary();
             Dialog::new(
                 &prompt.title,
                 vec![
@@ -61,9 +57,9 @@ pub(super) fn shortcut_prompt(page: Page, model: &FormTarget) -> Dialog {
         )
         .message(&prompt.body),
         FormTarget::Editor(_) => unreachable!("shortcut prompt requires shortcut or confirm model"),
-    };
+    }
+    .cancel();
     dialog.settings_return = Some(page);
-    dialog.cancel = true;
     dialog
 }
 
@@ -94,7 +90,9 @@ impl Choice {
     pub(crate) fn combo(&self) -> bool {
         match self.action {
             ChoiceAction::Run(Command::Settings(page)) => page.is_dropdown(),
-            ChoiceAction::Run(Command::SettingsChoices(..) | Command::PropertyOptions(_)) => true,
+            ChoiceAction::Run(
+                Command::Options(_) | Command::SettingsChoices(..) | Command::PropertyOptions(_),
+            ) => true,
             _ => false,
         }
     }
@@ -223,21 +221,18 @@ impl Accent {
 #[derive(Clone)]
 pub(super) enum NumberTarget {
     Preference(PreferenceId),
-    Export(Value),
+    Export(String),
     Caption(usize),
 }
 
 impl NumberTarget {
     fn command(&self, value: String) -> Command {
         match self {
-            Self::Preference(id) => {
-                Command::SettingsApply(SettingsCommand::SetNumber { id: *id, value }.to_value())
-            }
-            Self::Export(request) => {
-                let mut request = request.clone();
-                request["values"] = json!([value]);
-                Command::SettingsApply(request)
-            }
+            Self::Preference(id) => Command::SettingsApply(SettingsCommand::SetNumber {
+                id: *id,
+                value,
+            }),
+            Self::Export(key) => Command::ExportSet(key.clone(), serde_json::Value::String(value)),
             Self::Caption(i) => Command::Caption(caption::Edit::Value(*i, value)),
         }
     }
@@ -500,7 +495,7 @@ impl App {
                 } else {
                     self.settings.snapshot(&store)
                 };
-                model::dialog(category, &document)
+                model::panel_dialog(Page::Category(category), &document)
             }
             Page::Theme => {
                 let choices = Style::ALL
@@ -648,7 +643,11 @@ impl App {
             return;
         }
         let result = match target.command(value.to_string()) {
-            Command::SettingsApply(request) => self.settings_apply(request),
+            Command::SettingsApply(command) => self.apply_settings_command(command, None),
+            Command::ExportSet(key, value) => {
+                self.export_set(&key, &value);
+                Ok(())
+            }
             Command::Caption(edit) => self.edit_caption(edit),
             _ => unreachable!("numeric target"),
         };
@@ -781,25 +780,7 @@ impl App {
         })
     }
 
-    pub(super) fn settings_apply(&mut self, request: Value) -> Result<(), String> {
-        self.apply_settings_path(request, None)
-    }
-
-    pub(super) fn apply_settings_path(
-        &mut self,
-        request: Value,
-        path: Option<&std::path::Path>,
-    ) -> Result<(), String> {
-        if let Some(dialog) = self.ui.dialog.as_mut().filter(|d| d.export_page.is_some()) {
-            dialog.update_export(&request);
-            return Ok(());
-        }
-        let command: SettingsCommand =
-            serde_json::from_value(request).map_err(|error| error.to_string())?;
-        self.apply_settings_command(command, path)
-    }
-
-    fn apply_settings_command(
+    pub(super) fn apply_settings_command(
         &mut self,
         command: SettingsCommand,
         path: Option<&std::path::Path>,
@@ -851,7 +832,7 @@ impl App {
         };
         if self.ui.presenter.is_some() {
             if let Some(page) = self.settings.page {
-                self.ui.dialog = Some(model::dialog(page, &document));
+                self.ui.dialog = Some(model::panel_dialog(Page::Category(page), &document));
             }
             return Ok(());
         }
@@ -864,7 +845,8 @@ impl App {
                 .and_then(|d| d.panel.as_ref())
                 .is_some_and(|p| !p.server_config)
         {
-            self.ui.push_modal(model::dialog(category, &document));
+            self.ui
+                .push_modal(model::panel_dialog(Page::Category(category), &document));
             return Ok(());
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -879,20 +861,20 @@ impl App {
                 }
                 #[cfg(not(target_os = "macos"))]
                 {
-                    return self.browse_location(picker.to_value(), category);
+                    return self.browse_location(picker.clone(), category);
                 }
             } else {
                 nori_sys::Selection::Open
             };
             self.choose_file(
-                PathAction::Settings(picker.to_value()),
+                PathAction::Settings(Box::new(picker.clone())),
                 nori_sys::FileDialog::new().set_title(&picker.title),
                 mode,
                 None,
             );
             return Ok(());
         }
-        let mut dialog = model::dialog(category, &document);
+        let mut dialog = model::panel_dialog(Page::Category(category), &document);
         self.restore_settings_panel(&mut dialog);
         self.ui.dialog = Some(dialog);
         Ok(())
@@ -968,7 +950,7 @@ impl App {
             }
             return true;
         }
-        let mut dialog = model::dialog(page, &document);
+        let mut dialog = model::panel_dialog(Page::Category(page), &document);
         self.restore_settings_panel(&mut dialog);
         self.ui.controls.dispatch(nori_ui::ControlEvent::Cancel);
         self.ui.dialog = Some(dialog);
@@ -997,10 +979,6 @@ impl App {
     pub(super) fn open_settings_choices(&mut self, title: String, values: Vec<Choice>) {
         let page = self.settings.page.unwrap_or(PreferencePage::Appearance);
         self.ui.dialog = Some(Dialog::new(title, values).return_to(page));
-    }
-
-    pub(super) fn settings_choice_items(values: &[Choice]) -> Vec<Choice> {
-        values.to_vec()
     }
 
     pub(super) fn dismiss_settings(&mut self) -> Result<bool, String> {
@@ -1065,10 +1043,7 @@ impl App {
             self.ui.dialog = Some(
                 Dialog::new(
                     accent.label(),
-                    vec![Choice {
-                        primary: true,
-                        ..Choice::new("Apply", Command::ThemeColor(accent))
-                    }],
+                    vec![Choice::new("Apply", Command::ThemeColor(accent)).primary()],
                 )
                 .color(initial, false, true)
                 .return_to(PreferencePage::Appearance),

@@ -321,6 +321,7 @@ fn remux(input: &Path, output: &Path, cancellation: CancelToken) -> Result<(), S
     output_context
         .write_header()
         .map_err(|error| format!("could not write {} header: {error}", output.display()))?;
+    let output_time_bases: Vec<_> = output_context.streams().map(|s| s.time_base()).collect();
 
     loop {
         check_cancellation(&cancellation)?;
@@ -345,10 +346,10 @@ fn remux(input: &Path, output: &Path, cancellation: CancelToken) -> Result<(), S
                 input.display()
             ));
         }
-        let output_stream = output_context
-            .stream(input_index)
+        let output_time_base = *output_time_bases
+            .get(input_index)
             .ok_or_else(|| "remux output stream disappeared".to_string())?;
-        packet.rescale_ts(input_time_bases[input_index], output_stream.time_base());
+        packet.rescale_ts(input_time_bases[input_index], output_time_base);
         packet.set_position(-1);
         packet
             .write_interleaved(&mut output_context)

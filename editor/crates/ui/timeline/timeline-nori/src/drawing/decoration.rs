@@ -128,10 +128,6 @@ pub fn draw_track_divider(painter: &TimelinePainter, x: f64, y: f64, width: f64,
     painter.rect_filled(rect(x, y + TRACK_HEIGHT - 1.0, width, 1.0), 0, color);
 }
 
-pub fn draw_theme_track_divider(painter: &TimelinePainter, x: f64, y: f64, width: f64) {
-    draw_track_divider(painter, x, y, width, crate::theme::current().sidebar_shade);
-}
-
 pub fn draw_playhead(
     painter: &TimelinePainter,
     x: f64,
@@ -253,51 +249,26 @@ pub fn draw_natural_end_marker(
     view: TimelineViewState,
     color: Color,
 ) {
-    let Some(first_position) = marker.position else {
-        return;
-    };
     let scale = ruler_scale(view);
-    let mut position = first_position;
-    if let Some(interval) = marker.repeat_interval {
-        if interval <= Time::ZERO {
-            return;
-        }
-        let visible_left =
-            Time::from_seconds((view.scroll_seconds - 2.0 * view.seconds_per_pixel).floor() as i64);
-        let threshold = marker.start.max(visible_left);
-        let approx_steps =
-            panko_core::time_ratio_f64(threshold.signed_sub(first_position), interval).floor();
-        if approx_steps.is_finite() {
-            position = first_position
-                .saturating_add(interval.scaled(panko_core::Fraction::from(approx_steps as i64)));
-        }
-        while position > threshold {
-            let previous = position.signed_sub(interval);
-            if previous <= threshold {
-                break;
-            }
-            position = previous;
-        }
-        while position <= threshold {
-            position = position.saturating_add(interval);
-        }
-    } else if position <= marker.start {
-        return;
-    }
+    let visible_left =
+        Time::from_seconds((view.scroll_seconds - 2.0 * view.seconds_per_pixel).floor() as i64);
     let marker_color = color.alpha_multiply(0.9);
     let marker_height = (TRACK_HEIGHT - 6.0).max(1.0);
-    while position < marker.end {
-        let marker_x = scale.time_to_x(position, x);
-        painter.rect_filled(
-            rect(marker_x - 1.0, y + 3.0, 2.0, marker_height),
-            0,
-            marker_color,
-        );
-        let Some(interval) = marker.repeat_interval else {
-            break;
-        };
-        position = position.saturating_add(interval);
-    }
+    crate::math::for_each_natural_end(
+        marker.start,
+        marker.end,
+        visible_left,
+        marker.position,
+        marker.repeat_interval,
+        |position| {
+            let marker_x = scale.time_to_x(position, x);
+            painter.rect_filled(
+                rect(marker_x - 1.0, y + 3.0, 2.0, marker_height),
+                0,
+                marker_color,
+            );
+        },
+    );
 }
 
 pub fn draw_dashed_vertical_line(
@@ -326,19 +297,16 @@ pub fn draw_dashed_vertical_line(
 
 #[allow(clippy::too_many_arguments)]
 pub fn draw_item_transitions(
-    painter: &TimelinePainter,
+    draw: &crate::draw_state::TimelineDraw<'_>,
     key: &ItemAddress,
-    start: Time,
-    end: Time,
-    mut intro: Option<Time>,
-    mut outro: Option<Time>,
+    (start, end): (Time, Time),
+    (mut intro, mut outro): (Option<Time>, Option<Time>),
     focused: Option<&(ItemAddress, TransitionSide)>,
     drag: Option<&TransitionDrag>,
-    x: f64,
     y: f64,
-    view: TimelineViewState,
     color: Color,
 ) {
+    let (painter, x, view) = (draw.painter, draw.timeline_x, draw.view);
     if let Some(drag) = drag.filter(|drag| &drag.key == key) {
         let value = (!drag.remove).then_some(drag.target_timeline_duration);
         match drag.side {
@@ -364,8 +332,16 @@ pub fn draw_item_transitions(
         let boundary_x = time_to_x(boundary_time.as_secs_f64(), x, view);
         let boundary = vec2(boundary_x as f32, top);
         let points = match side {
-            TransitionSide::Intro => [vec2(start_x as f32, top), vec2(start_x as f32, bottom), boundary],
-            TransitionSide::Outro => [boundary, vec2(end_x as f32, top), vec2(end_x as f32, bottom)],
+            TransitionSide::Intro => [
+                vec2(start_x as f32, top),
+                vec2(start_x as f32, bottom),
+                boundary,
+            ],
+            TransitionSide::Outro => [
+                boundary,
+                vec2(end_x as f32, top),
+                vec2(end_x as f32, bottom),
+            ],
         };
         let selected = focused.is_some_and(|(f, s)| f == key && *s == side);
         painter.convex_polygon(
@@ -381,17 +357,16 @@ pub fn draw_item_transitions(
 
 #[allow(clippy::too_many_arguments)]
 pub fn draw_clip_transition(
-    painter: &TimelinePainter,
+    draw: &crate::draw_state::TimelineDraw<'_>,
     key: &ItemAddress,
     cut: Time,
     duration: Time,
     focused: Option<&(ItemAddress, TransitionSide)>,
     drag_duration: Option<Option<Time>>,
-    x: f64,
     y: f64,
-    view: TimelineViewState,
     color: Color,
 ) {
+    let (painter, x, view) = (draw.painter, draw.timeline_x, draw.view);
     let duration = match drag_duration {
         Some(Some(d)) => d,
         Some(None) => return,
@@ -467,7 +442,7 @@ impl<'a> TinyItems<'a> {
 
     pub fn add(&mut self, x: f64, width: f64, pixel_width: f64, selected: bool) -> bool {
         if self.normal.edges.is_empty() {
-            let mut cols = || TinyItemColumns {
+            let cols = || TinyItemColumns {
                 fill: self.scratch.slice(self.width, false),
                 edges: self.scratch.slice(self.width + 1, false),
             };
@@ -479,10 +454,15 @@ impl<'a> TinyItems<'a> {
             mark_fill(self.selected_subpixel, self.timeline_x, x, width);
             return true;
         }
-        let cols = if selected { &mut self.selected } else { &mut self.normal };
+        let cols = if selected {
+            &mut self.selected
+        } else {
+            &mut self.normal
+        };
         mark_fill(cols.fill, self.timeline_x, x, width);
         for edge_x in [x, x + width] {
-            let edge = ((edge_x - self.timeline_x).round().max(0.0) as usize).min(cols.edges.len() - 1);
+            let edge =
+                ((edge_x - self.timeline_x).round().max(0.0) as usize).min(cols.edges.len() - 1);
             cols.edges[edge] = true;
         }
         false

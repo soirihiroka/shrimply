@@ -12,7 +12,10 @@ pub fn decoder_backend(
 }
 
 impl Renderer {
-    pub(crate) fn import_video(&mut self, source: &VideoFrame) -> Result<(Buffer, Submission), String> {
+    pub(crate) fn import_video(
+        &mut self,
+        source: &VideoFrame,
+    ) -> Result<(Buffer, Submission), String> {
         let downloaded = source.download()?;
         let frame = downloaded.as_ref().unwrap_or_else(|| source.native());
         let width = frame.width();
@@ -46,7 +49,13 @@ impl Renderer {
                 let y_pitch = (width as usize * bpp).next_multiple_of(4);
                 let uv_pitch = (width.div_ceil(2) as usize * 2 * bpp).next_multiple_of(4);
                 let uv_h = height.div_ceil(2) as usize;
-                let y_bytes = copy_plane_rows_padded(frame, 0, width as usize * bpp, height as usize, y_pitch)?;
+                let y_bytes = copy_plane_rows_padded(
+                    frame,
+                    0,
+                    width as usize * bpp,
+                    height as usize,
+                    y_pitch,
+                )?;
                 let uv_bytes = copy_plane_rows_padded(
                     frame,
                     1,
@@ -146,7 +155,9 @@ impl Renderer {
         let sw_format = unsafe {
             let raw = &*destination.as_ptr();
             if !raw.hw_frames_ctx.is_null() {
-                Pixel::from((*((*raw.hw_frames_ctx).data.cast::<sys::AVHWFramesContext>())).sw_format)
+                Pixel::from(
+                    (*((*raw.hw_frames_ctx).data.cast::<sys::AVHWFramesContext>())).sw_format,
+                )
             } else {
                 destination.format()
             }
@@ -192,7 +203,7 @@ impl Renderer {
             let mut packed = ffmpeg::frame::Video::empty();
             unsafe {
                 let raw = packed.as_mut_ptr();
-                (*raw).format = Pixel::from(sw_format).into();
+                (*raw).format = sys::AVPixelFormat::from(sw_format) as i32;
                 (*raw).width = width as i32;
                 (*raw).height = height as i32;
                 (*raw).data[0] = y_bytes.as_mut_ptr();
@@ -235,7 +246,8 @@ fn copy_plane_rows_padded(
 ) -> Result<Vec<u8>, String> {
     let stride = frame.stride(plane);
     let data = frame.data(plane);
-    if stride < row_bytes || data.len() < stride.saturating_mul(rows.saturating_sub(1)) + row_bytes {
+    if stride < row_bytes || data.len() < stride.saturating_mul(rows.saturating_sub(1)) + row_bytes
+    {
         return Err("Decoded video plane is smaller than its frame dimensions".into());
     }
     let mut out = vec![0u8; dst_pitch * rows];

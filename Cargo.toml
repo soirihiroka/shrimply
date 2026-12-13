@@ -254,7 +254,6 @@ imbl = "7"
 good_lp = { version = "1", default-features = false, features = ["highs"] }
 glib = "0.22"
 gio = "0.22"
-glow = "0.18"
 half = "2"
 hashbrown = { version = "0.17", features = ["serde"] }
 itertools = "0.15"
@@ -273,14 +272,10 @@ objc2 = "0.6"
 block2 = "0.6"
 objc2-app-kit = "0.3"
 objc2-foundation = "0.3"
-objc2-metal = "0.3"
-objc2-metal-performance-shaders = { version = "0.3", default-features = false, features = ["std", "MPSRayIntersector", "MPSSVGF"] }
 objc2-core-video = "0.3"
-objc2-core-ml = "0.3"
 objc2-core-graphics = "0.3"
 objc2-core-media = "0.3"
 objc2-screen-capture-kit = { version = "0.3", default-features = false }
-objc2-vision = "0.3"
 shrimply-aac = { path = "vendor/libcodec/shrimply-aac" }
 shrimply-audio = { path = "vendor/libcodec/shrimply-audio" }
 shrimply-npm = { path = "vendor/npm" }

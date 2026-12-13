@@ -22,13 +22,27 @@ static METADATA_CACHE: LazyLock<Mutex<HashMap<DiscoveryKey, Metadata>>> =
     LazyLock::new(Mutex::default);
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
+struct FileStamp {
+    path: PathBuf,
+    modified: Option<SystemTime>,
+    size: u64,
+}
+
+impl FileStamp {
+    fn of(path: &Path) -> Self {
+        let meta = path.metadata().ok();
+        Self {
+            path: path.to_path_buf(),
+            modified: meta.as_ref().and_then(|m| m.modified().ok()),
+            size: meta.as_ref().map_or(0, std::fs::Metadata::len),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct DiscoveryKey {
-    binary: PathBuf,
-    binary_modified: Option<SystemTime>,
-    binary_size: u64,
-    blend: PathBuf,
-    blend_modified: Option<SystemTime>,
-    blend_size: u64,
+    binary: FileStamp,
+    blend: FileStamp,
 }
 
 pub fn require_support() -> Result<(), String> {
@@ -191,7 +205,7 @@ pub fn discover(binary: &Path, blend: &Path) -> Result<Metadata, String> {
     let mut cache = METADATA_CACHE
         .lock()
         .expect("Blender metadata cache lock poisoned");
-    cache.retain(|cached, _| cached.binary != binary || cached.blend != blend);
+    cache.retain(|cached, _| cached.binary.path != binary || cached.blend.path != blend);
     cache.insert(key, metadata.clone());
     Ok(metadata)
 }
@@ -200,24 +214,14 @@ pub fn invalidate_metadata(blend: &Path) {
     METADATA_CACHE
         .lock()
         .expect("Blender metadata cache lock poisoned")
-        .retain(|key, _| key.blend != blend);
+        .retain(|key, _| key.blend.path != blend);
 }
 
 impl DiscoveryKey {
     fn new(binary: &Path, blend: &Path) -> Self {
-        let binary_metadata = binary.metadata().ok();
-        let blend_metadata = blend.metadata().ok();
         Self {
-            binary: binary.to_path_buf(),
-            binary_modified: binary_metadata
-                .as_ref()
-                .and_then(|metadata| metadata.modified().ok()),
-            binary_size: binary_metadata.as_ref().map_or(0, std::fs::Metadata::len),
-            blend: blend.to_path_buf(),
-            blend_modified: blend_metadata
-                .as_ref()
-                .and_then(|metadata| metadata.modified().ok()),
-            blend_size: blend_metadata.as_ref().map_or(0, std::fs::Metadata::len),
+            binary: FileStamp::of(binary),
+            blend: FileStamp::of(blend),
         }
     }
 }
@@ -281,20 +285,17 @@ impl Session {
                         .try_wait()
                         .map_err(|error| format!("poll Blender worker: {error}"))?
                     {
-                        return Err(worker_exit_error(
-                            "Blender worker exited before connecting",
-                            status,
+                        return Err(with_worker_output(
+                            format!("Blender worker exited before connecting: {status}"),
                             &stderr_file,
                         ));
                     }
                     if started.elapsed() >= CONNECT_TIMEOUT {
-                        terminate(&mut child);
-                        let output = worker_output(&stderr_file);
-                        return Err(if output.is_empty() {
-                            "Blender worker did not connect within 30 seconds".into()
-                        } else {
-                            format!("Blender worker did not connect within 30 seconds\n\n{output}")
-                        });
+                        child.terminate();
+                        return Err(with_worker_output(
+                            "Blender worker did not connect within 30 seconds",
+                            &stderr_file,
+                        ));
                     }
                     std::thread::sleep(Duration::from_millis(10));
                 }
@@ -306,12 +307,8 @@ impl Session {
         // macOS inherits the listener's nonblocking mode on accepted sockets.
         socket
             .set_nonblocking(false)
-            .map_err(|error| format!("configure Blender worker socket: {error}"))?;
-        socket
-            .set_read_timeout(Some(MESSAGE_TIMEOUT))
-            .map_err(|error| format!("configure Blender worker socket: {error}"))?;
-        socket
-            .set_write_timeout(Some(MESSAGE_TIMEOUT))
+            .and_then(|()| socket.set_read_timeout(Some(MESSAGE_TIMEOUT)))
+            .and_then(|()| socket.set_write_timeout(Some(MESSAGE_TIMEOUT)))
             .map_err(|error| format!("configure Blender worker socket: {error}"))?;
         let mut session = Self {
             child,
@@ -442,42 +439,21 @@ impl Session {
 impl Drop for Session {
     fn drop(&mut self) {
         if self.child.try_wait().ok().flatten().is_none() {
-            terminate(&mut self.child);
+            self.child.terminate();
         }
     }
 }
 
-fn terminate(child: &mut Child) {
-    child.terminate();
-}
-
-fn worker_exit_error(
-    context: &str,
-    status: std::process::ExitStatus,
-    stderr: &tempfile::NamedTempFile,
-) -> String {
-    let output = worker_output(stderr);
-    if output.is_empty() {
-        format!("{context}: {status}")
-    } else {
-        format!("{context}: {status}\n\n{output}")
-    }
-}
-
-fn worker_output(stderr: &tempfile::NamedTempFile) -> String {
-    let Ok(bytes) = std::fs::read(stderr.path()) else {
-        return String::new();
-    };
+fn with_worker_output(message: impl std::fmt::Display, stderr: &tempfile::NamedTempFile) -> String {
     const MAX_CAPTURE_BYTES: usize = 16 * 1024;
-    let start = bytes.len().saturating_sub(MAX_CAPTURE_BYTES);
-    String::from_utf8_lossy(&bytes[start..]).trim().to_string()
-}
-
-pub fn binary_label(path: Option<&Path>) -> String {
-    path.map_or_else(
-        || "Not configured".to_string(),
-        |path| path.display().to_string(),
-    )
+    let output = std::fs::read(stderr.path()).ok().map(|bytes| {
+        let start = bytes.len().saturating_sub(MAX_CAPTURE_BYTES);
+        String::from_utf8_lossy(&bytes[start..]).trim().to_string()
+    });
+    match output {
+        Some(output) if !output.is_empty() => format!("{message}\n\n{output}"),
+        _ => message.to_string(),
+    }
 }
 
 pub fn canonical_binary(path: &Path) -> Result<PathBuf, String> {

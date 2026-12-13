@@ -1,5 +1,6 @@
 use serde_json::{Value, json};
 use shrimply_editing_api::commands::COMMANDS;
+use std::collections::BTreeSet;
 
 const MAX_MATCHES: usize = 5;
 const PATH_WEIGHT: usize = 8;
@@ -7,63 +8,54 @@ const SUMMARY_WEIGHT: usize = 3;
 const ARGUMENT_WEIGHT: usize = 1;
 
 pub fn search(query: &str) -> Value {
-    let terms = terms(query);
-    let mut matches: Vec<_> = COMMANDS
-        .iter()
-        .filter_map(|command| {
-            let path = terms_for(command.path);
-            let summary = terms_for(command.summary);
-            let schema = (command.schema)();
-            let arguments = terms_for(&schema.as_value().to_string());
-            let score: usize = terms
-                .iter()
-                .map(|term| {
-                    usize::from(path.contains(term)) * PATH_WEIGHT
-                        + usize::from(summary.contains(term)) * SUMMARY_WEIGHT
-                        + usize::from(arguments.contains(term)) * ARGUMENT_WEIGHT
-                })
-                .sum();
-            (score > 0).then_some((score, command.path.to_owned(), command.summary.to_owned()))
-        })
-        .collect();
-    let option_terms = terms_for(
+    let query = terms(query);
+    let mut matches = Vec::new();
+    let mut score_add = |path: String, summary: &str, path_text: &str, args: &BTreeSet<String>| {
+        let (pt, st) = (terms_for(path_text), terms_for(summary));
+        let score: usize = query
+            .iter()
+            .map(|t| {
+                usize::from(pt.contains(t)) * PATH_WEIGHT
+                    + usize::from(st.contains(t)) * SUMMARY_WEIGHT
+                    + usize::from(args.contains(t)) * ARGUMENT_WEIGHT
+            })
+            .sum();
+        if score > 0 {
+            matches.push((score, path, summary.to_owned()));
+        }
+    };
+    for cmd in COMMANDS {
+        let args = terms_for(&(cmd.schema)().as_value().to_string());
+        score_add(cmd.path.to_owned(), cmd.summary, cmd.path, &args);
+    }
+    let ebi_opts = terms_for(
         &ebi_cli::OPTIONS
             .iter()
-            .map(|option| format!("{} {}", option.name, option.summary))
+            .map(|o| format!("{} {}", o.name, o.summary))
             .collect::<Vec<_>>()
             .join(" "),
     );
-    matches.extend(ebi_cli::COMMANDS.iter().filter_map(|command| {
-        let path = format!("ebi {}", command.name);
-        let path_terms = terms_for(&path);
-        let summary = terms_for(command.summary);
-        let score = terms
-            .iter()
-            .map(|term| {
-                usize::from(path_terms.contains(term)) * PATH_WEIGHT
-                    + usize::from(summary.contains(term)) * SUMMARY_WEIGHT
-                    + usize::from(option_terms.contains(term)) * ARGUMENT_WEIGHT
-            })
-            .sum::<usize>();
-        (score > 0).then_some((score, path, command.summary.to_owned()))
-    }));
-    let score = terms
-        .iter()
-        .map(|term| {
-            usize::from(terms_for("ebi lsp language server").contains(term)) * PATH_WEIGHT
-                + usize::from(terms_for(crate::lsp::SUMMARY).contains(term)) * SUMMARY_WEIGHT
-        })
-        .sum::<usize>();
-    if score > 0 {
-        matches.push((score, "ebi lsp".into(), crate::lsp::SUMMARY.into()));
+    for cmd in ebi_cli::COMMANDS {
+        let path = format!("ebi {}", cmd.name);
+        score_add(path.clone(), cmd.summary, &path, &ebi_opts);
     }
-    matches.sort_by(|(score_a, path_a, _), (score_b, path_b, _)| {
-        score_b.cmp(score_a).then(path_a.cmp(path_b))
-    });
-    Value::Array(matches.into_iter().take(MAX_MATCHES).map(|(_, path, summary)| json!({"command":format!("shrimply {path}"),"summary":summary})).collect())
+    score_add(
+        "ebi lsp".into(),
+        crate::lsp::SUMMARY,
+        "ebi lsp language server",
+        &BTreeSet::new(),
+    );
+    matches.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    Value::Array(
+        matches
+            .into_iter()
+            .take(MAX_MATCHES)
+            .map(|(_, path, summary)| json!({"command":format!("shrimply {path}"),"summary":summary}))
+            .collect(),
+    )
 }
 
-fn terms_for(text: &str) -> std::collections::BTreeSet<String> {
+fn terms_for(text: &str) -> BTreeSet<String> {
     terms(text).into_iter().collect()
 }
 

@@ -225,13 +225,6 @@ pub struct Packet {
 }
 
 impl Packet {
-    pub fn new(body: PacketBody) -> Self {
-        Self {
-            schema_version: SCHEMA_VERSION,
-            body,
-        }
-    }
-
     pub fn validate(&self) -> Result<(), Error> {
         if self.schema_version != SCHEMA_VERSION {
             return Err(Error::message(format!(
@@ -249,12 +242,6 @@ impl Packet {
         }
         Ok(())
     }
-}
-
-pub fn encode_packet(packet: &Packet) -> Result<Vec<u8>, Error> {
-    packet.validate()?;
-    rmp_serde::to_vec_named(packet)
-        .map_err(|error| Error::message(format!("encode Manim IR packet: {error}")))
 }
 
 pub fn decode_packet(bytes: &[u8]) -> Result<Packet, Error> {
@@ -300,21 +287,116 @@ impl CompiledAnimation {
     }
 }
 
+trait Resource {
+    fn id(&self) -> u32;
+    fn content_hash(&self) -> u64;
+    fn content_eq(&self, other: &Self) -> bool;
+}
+
+macro_rules! impl_resource {
+    ($ty:ty, $($field:ident),+) => {
+        impl Resource for $ty {
+            fn id(&self) -> u32 {
+                self.id
+            }
+            fn content_hash(&self) -> u64 {
+                content_hash(&($(&self.$field,)+))
+            }
+            fn content_eq(&self, other: &Self) -> bool {
+                $(self.$field == other.$field)&&+
+            }
+        }
+    };
+}
+
+impl_resource!(
+    PipelineResource,
+    source,
+    state,
+    texture_names,
+    texture_kinds
+);
+impl_resource!(GeometryResource, bytes);
+impl_resource!(
+    TextureResource,
+    width,
+    height,
+    layers,
+    kind,
+    format,
+    filter,
+    address,
+    bytes
+);
+impl_resource!(UniformBlock, bytes);
+
+struct ResourceTable<T> {
+    items: HashMap<u32, T>,
+    candidates: HashMap<u64, Vec<u32>>,
+    ids: HashMap<u32, u32>,
+}
+
+impl<T> Default for ResourceTable<T> {
+    fn default() -> Self {
+        Self {
+            items: HashMap::new(),
+            candidates: HashMap::new(),
+            ids: HashMap::new(),
+        }
+    }
+}
+
+impl<T: Resource> ResourceTable<T> {
+    fn ingest_all(&mut self, incoming_items: Vec<T>, label: &str) -> Result<(), Error> {
+        for item in incoming_items {
+            let incoming = item.id();
+            let hash = item.content_hash();
+            let canonical = self
+                .candidates
+                .get(&hash)
+                .and_then(|ids| {
+                    ids.iter()
+                        .copied()
+                        .find(|id| self.items[id].content_eq(&item))
+                })
+                .unwrap_or_else(|| {
+                    self.candidates.entry(hash).or_default().push(incoming);
+                    self.items.insert(incoming, item);
+                    incoming
+                });
+            if self.ids.insert(incoming, canonical).is_some() {
+                return Err(Error::message(format!(
+                    "duplicate incoming Manim {label} {incoming}"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    fn remap(&self, id: u32, frame: u64, label: &str) -> Result<u32, Error> {
+        self.ids.get(&id).copied().ok_or_else(|| {
+            Error::message(format!(
+                "Manim frame {frame} references unknown incoming {label} {id}"
+            ))
+        })
+    }
+
+    fn require(&self, id: u32, frame: u64, label: &str) -> Result<(), Error> {
+        self.items.contains_key(&id).then_some(()).ok_or_else(|| {
+            Error::message(format!(
+                "Manim frame {frame} references missing {label} {id}"
+            ))
+        })
+    }
+}
+
 #[derive(Default)]
 pub struct CompiledAnimationBuilder {
     scene: Option<SceneHeader>,
-    pipelines: HashMap<u32, PipelineResource>,
-    geometry: HashMap<u32, GeometryResource>,
-    textures: HashMap<u32, TextureResource>,
-    uniforms: HashMap<u32, UniformBlock>,
-    pipeline_candidates: HashMap<u64, Vec<u32>>,
-    geometry_candidates: HashMap<u64, Vec<u32>>,
-    texture_candidates: HashMap<u64, Vec<u32>>,
-    uniform_candidates: HashMap<u64, Vec<u32>>,
-    pipeline_ids: HashMap<u32, u32>,
-    geometry_ids: HashMap<u32, u32>,
-    texture_ids: HashMap<u32, u32>,
-    uniform_ids: HashMap<u32, u32>,
+    pipelines: ResourceTable<PipelineResource>,
+    geometry: ResourceTable<GeometryResource>,
+    textures: ResourceTable<TextureResource>,
+    uniforms: ResourceTable<UniformBlock>,
     frames: Vec<Frame>,
     finished: bool,
 }
@@ -335,165 +417,27 @@ impl CompiledAnimationBuilder {
                 }
             }
             PacketBody::Resources(resources) => {
-                for pipeline in resources.pipelines {
-                    let incoming = pipeline.id;
-                    let hash = content_hash(&(
-                        &pipeline.source,
-                        pipeline.state,
-                        &pipeline.texture_names,
-                        &pipeline.texture_kinds,
-                    ));
-                    let canonical = self.pipeline_candidates.get(&hash).and_then(|ids| {
-                        ids.iter().copied().find(|id| {
-                            let existing = &self.pipelines[id];
-                            existing.source == pipeline.source
-                                && existing.state == pipeline.state
-                                && existing.texture_names == pipeline.texture_names
-                                && existing.texture_kinds == pipeline.texture_kinds
-                        })
-                    });
-                    let canonical = canonical.unwrap_or_else(|| {
-                        self.pipeline_candidates
-                            .entry(hash)
-                            .or_default()
-                            .push(incoming);
-                        self.pipelines.insert(incoming, pipeline);
-                        incoming
-                    });
-                    if self.pipeline_ids.insert(incoming, canonical).is_some() {
-                        return Err(Error::message(format!(
-                            "duplicate incoming Manim pipeline {incoming}"
-                        )));
-                    }
-                }
-                for geometry in resources.geometry {
-                    let incoming = geometry.id;
-                    let hash = content_hash(&geometry.bytes);
-                    let canonical = self.geometry_candidates.get(&hash).and_then(|ids| {
-                        ids.iter().copied().find(|id| {
-                            let existing = &self.geometry[id];
-                            existing.bytes == geometry.bytes
-                        })
-                    });
-                    let canonical = canonical.unwrap_or_else(|| {
-                        self.geometry_candidates
-                            .entry(hash)
-                            .or_default()
-                            .push(incoming);
-                        self.geometry.insert(incoming, geometry);
-                        incoming
-                    });
-                    if self.geometry_ids.insert(incoming, canonical).is_some() {
-                        return Err(Error::message(format!(
-                            "duplicate incoming Manim geometry {incoming}"
-                        )));
-                    }
-                }
-                for texture in resources.textures {
-                    let incoming = texture.id;
-                    let hash = content_hash(&(
-                        texture.width,
-                        texture.height,
-                        texture.layers,
-                        texture.kind,
-                        texture.format,
-                        texture.filter,
-                        texture.address,
-                        &texture.bytes,
-                    ));
-                    let canonical = self.texture_candidates.get(&hash).and_then(|ids| {
-                        ids.iter().copied().find(|id| {
-                            let existing = &self.textures[id];
-                            existing.width == texture.width
-                                && existing.height == texture.height
-                                && existing.layers == texture.layers
-                                && existing.kind == texture.kind
-                                && existing.format == texture.format
-                                && existing.filter == texture.filter
-                                && existing.address == texture.address
-                                && existing.bytes == texture.bytes
-                        })
-                    });
-                    let canonical = canonical.unwrap_or_else(|| {
-                        self.texture_candidates
-                            .entry(hash)
-                            .or_default()
-                            .push(incoming);
-                        self.textures.insert(incoming, texture);
-                        incoming
-                    });
-                    if self.texture_ids.insert(incoming, canonical).is_some() {
-                        return Err(Error::message(format!(
-                            "duplicate incoming Manim texture {incoming}"
-                        )));
-                    }
-                }
-                for uniforms in resources.uniforms {
-                    let incoming = uniforms.id;
-                    let hash = content_hash(&uniforms.bytes);
-                    let canonical = self.uniform_candidates.get(&hash).and_then(|ids| {
-                        ids.iter()
-                            .copied()
-                            .find(|id| self.uniforms[id].bytes == uniforms.bytes)
-                    });
-                    let canonical = canonical.unwrap_or_else(|| {
-                        self.uniform_candidates
-                            .entry(hash)
-                            .or_default()
-                            .push(incoming);
-                        self.uniforms.insert(incoming, uniforms);
-                        incoming
-                    });
-                    if self.uniform_ids.insert(incoming, canonical).is_some() {
-                        return Err(Error::message(format!(
-                            "duplicate incoming Manim uniforms {incoming}"
-                        )));
-                    }
-                }
+                self.pipelines.ingest_all(resources.pipelines, "pipeline")?;
+                self.geometry.ingest_all(resources.geometry, "geometry")?;
+                self.textures.ingest_all(resources.textures, "texture")?;
+                self.uniforms.ingest_all(resources.uniforms, "uniforms")?;
             }
             PacketBody::Frames(batch) => {
                 for mut frame in batch.frames {
                     for draw in &mut frame.draws {
                         draw.pipeline =
-                            self.pipeline_ids
-                                .get(&draw.pipeline)
-                                .copied()
-                                .ok_or_else(|| {
-                                    Error::message(format!(
-                                        "Manim frame {} references unknown incoming pipeline {}",
-                                        frame.index, draw.pipeline
-                                    ))
-                                })?;
+                            self.pipelines
+                                .remap(draw.pipeline, frame.index, "pipeline")?;
                         draw.geometry =
-                            self.geometry_ids
-                                .get(&draw.geometry)
-                                .copied()
-                                .ok_or_else(|| {
-                                    Error::message(format!(
-                                        "Manim frame {} references unknown incoming geometry {}",
-                                        frame.index, draw.geometry
-                                    ))
-                                })?;
+                            self.geometry
+                                .remap(draw.geometry, frame.index, "geometry")?;
                         draw.uniforms =
-                            self.uniform_ids
-                                .get(&draw.uniforms)
-                                .copied()
-                                .ok_or_else(|| {
-                                    Error::message(format!(
-                                        "Manim frame {} references unknown incoming uniforms {}",
-                                        frame.index, draw.uniforms
-                                    ))
-                                })?;
+                            self.uniforms
+                                .remap(draw.uniforms, frame.index, "uniforms")?;
                         for binding in &mut draw.textures {
                             binding.texture =
-                                self.texture_ids.get(&binding.texture).copied().ok_or_else(
-                                    || {
-                                        Error::message(format!(
-                                            "Manim frame {} references unknown incoming texture {}",
-                                            frame.index, binding.texture
-                                        ))
-                                    },
-                                )?;
+                                self.textures
+                                    .remap(binding.texture, frame.index, "texture")?;
                         }
                     }
                     self.frames.push(frame);
@@ -531,24 +475,12 @@ impl CompiledAnimationBuilder {
                 )));
             }
             for draw in &frame.draws {
-                if !self.pipelines.contains_key(&draw.pipeline) {
-                    return Err(Error::message(format!(
-                        "Manim frame {} references missing pipeline {}",
-                        frame.index, draw.pipeline
-                    )));
-                }
-                self.geometry.get(&draw.geometry).ok_or_else(|| {
-                    Error::message(format!(
-                        "Manim frame {} references missing geometry {}",
-                        frame.index, draw.geometry
-                    ))
-                })?;
-                if !self.uniforms.contains_key(&draw.uniforms) {
-                    return Err(Error::message(format!(
-                        "Manim frame {} references missing uniforms {}",
-                        frame.index, draw.uniforms
-                    )));
-                }
+                self.pipelines
+                    .require(draw.pipeline, frame.index, "pipeline")?;
+                self.geometry
+                    .require(draw.geometry, frame.index, "geometry")?;
+                self.uniforms
+                    .require(draw.uniforms, frame.index, "uniforms")?;
                 if draw.vertex_count == 0 {
                     return Err(Error::message(format!(
                         "Manim frame {} contains an empty draw",
@@ -556,21 +488,17 @@ impl CompiledAnimationBuilder {
                     )));
                 }
                 for binding in &draw.textures {
-                    if !self.textures.contains_key(&binding.texture) {
-                        return Err(Error::message(format!(
-                            "Manim frame {} references missing texture {}",
-                            frame.index, binding.texture
-                        )));
-                    }
+                    self.textures
+                        .require(binding.texture, frame.index, "texture")?;
                 }
             }
         }
         Ok(CompiledAnimation {
             scene,
-            pipelines: self.pipelines,
-            geometry: self.geometry,
-            textures: self.textures,
-            uniforms: self.uniforms,
+            pipelines: self.pipelines.items,
+            geometry: self.geometry.items,
+            textures: self.textures.items,
+            uniforms: self.uniforms.items,
             frames: self.frames,
         })
     }

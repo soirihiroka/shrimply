@@ -2,7 +2,7 @@ use ika::gpu::canvas::{Bitmap, Canvas, ImageSampling};
 
 use crate::{
     Vec2,
-    canvas::{Color, Rect, Stroke, TimelinePainter, ika_rect, vec2},
+    canvas::{Color, Rect, TimelinePainter, ika_rect, vec2},
 };
 
 pub struct SoftwareCursor {
@@ -68,7 +68,7 @@ pub fn draw_playhead(
         1,
         color,
     );
-    painter.convex_polygon(
+    painter.polygon_filled(
         &[
             vec2(handle_left as f32, handle_bottom as f32),
             vec2(
@@ -78,7 +78,6 @@ pub fn draw_playhead(
             vec2(playhead_x as f32, triangle_tip_y as f32),
         ],
         color,
-        Stroke::none(),
     );
     painter.rect_filled(rect(playhead_x, frame_y, frame_width, 4.0), 0, color);
     painter.rect_filled(

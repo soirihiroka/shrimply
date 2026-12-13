@@ -1,8 +1,8 @@
 use super::import::*;
 
 use crate::project::{
-    self, Asset, AudioItem, AudioTrack, Project, RepeatStrategy, ResolvedTransform, Time, Transform,
-    VideoItem, VideoItemContent, VideoTrack, default_playback_speed,
+    self, Asset, AudioItem, AudioTrack, Project, RepeatStrategy, ResolvedTransform, Time,
+    Transform, VideoItem, VideoItemContent, VideoTrack, default_playback_speed,
 };
 use shrimply_property_model::timeline_value::*;
 
@@ -136,7 +136,7 @@ pub fn preview(
     }
 }
 
-fn insert_imported<T: project::TimedItem>(
+fn insert_imported<T: items::TimelineItem>(
     items_vec: &mut Vec<T>,
     item: T,
     start: Time,
@@ -204,8 +204,13 @@ pub fn apply(project: &mut Project, info: &MediaInfo, preview: &ImportPreview) -
         let Some(track) = project.video_tracks.get_mut(track_index) else {
             continue;
         };
-        let item_index =
-            insert_imported(&mut track.items, item, preview.start, preview.end, overwrite);
+        let item_index = insert_imported(
+            &mut track.items,
+            item,
+            preview.start,
+            preview.end,
+            overwrite,
+        );
         selection.push(ItemKey {
             kind: TrackKind::Video,
             track_index,
@@ -225,8 +230,13 @@ pub fn apply(project: &mut Project, info: &MediaInfo, preview: &ImportPreview) -
         let Some(track) = project.audio_tracks.get_mut(track_index) else {
             continue;
         };
-        let item_index =
-            insert_imported(&mut track.items, item, preview.start, preview.end, overwrite);
+        let item_index = insert_imported(
+            &mut track.items,
+            item,
+            preview.start,
+            preview.end,
+            overwrite,
+        );
         selection.push(ItemKey {
             kind: TrackKind::Audio,
             track_index,

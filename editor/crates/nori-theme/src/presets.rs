@@ -390,8 +390,7 @@ pub(crate) fn palette(style: Style, dark: bool, seed: Color<u8>) -> Option<Platf
             })
         }
         Style::LiquidGlass => {
-            let color =
-                |light, dim| Color::from(Color::from_rgb_u32(if dark { dim } else { light }));
+            let color = |light, dim| crate::rgb(if dark { dim } else { light });
             let foreground = color(0x1e1e1e, 0xf3f3f3);
             Some(PlatformPalette {
                 window_bg: color(0xf7f7f7, 0x252525),

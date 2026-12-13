@@ -34,7 +34,9 @@ impl SequenceTimeline {
     }
 
     pub fn contains_track(&self, project: &Project, address: &TrackAddress) -> bool {
-        project.track_scope(address).is_some_and(|s| s == self.scope)
+        project
+            .track_scope(address)
+            .is_some_and(|s| s == self.scope)
     }
 
     pub fn contains_item(&self, project: &Project, address: &ItemAddress) -> bool {
@@ -44,8 +46,18 @@ impl SequenceTimeline {
     pub fn tracks(&self, project: &Project) -> Vec<TrackAddress> {
         let mut addresses = Vec::new();
         if self.scope.is_root() {
-            addresses.extend(project.comment_tracks.iter().map(|t| TrackAddress::Comment { track_id: t.id }));
-            addresses.extend(project.caption_tracks.iter().map(|t| TrackAddress::Caption { track_id: t.id }));
+            addresses.extend(
+                project
+                    .comment_tracks
+                    .iter()
+                    .map(|t| TrackAddress::Comment { track_id: t.id }),
+            );
+            addresses.extend(
+                project
+                    .caption_tracks
+                    .iter()
+                    .map(|t| TrackAddress::Caption { track_id: t.id }),
+            );
         }
         if let (Some(path), Some(tracks)) = (
             project.sequence_path_for_scope(ItemKind::Video, &self.scope),
@@ -78,7 +90,11 @@ impl SequenceTimeline {
         addresses
     }
 
-    pub fn timeline_item_times(&self, project: &Project, address: &ItemAddress) -> Option<(Time, Time)> {
+    pub fn timeline_item_times(
+        &self,
+        project: &Project,
+        address: &ItemAddress,
+    ) -> Option<(Time, Time)> {
         self.contains_item(project, address)
             .then(|| project.timeline_item_times(address))?
     }
@@ -93,7 +109,10 @@ impl SequenceTimeline {
         }
         match project.item(address)? {
             ItemRef::Video(item)
-                if !matches!(item.content, VideoItemContent::Obj(_) | VideoItemContent::Gaussian(_)) =>
+                if !matches!(
+                    item.content,
+                    VideoItemContent::Obj(_) | VideoItemContent::Gaussian(_)
+                ) =>
             {
                 Some((
                     item.transitions.intro.as_ref().map(|v| v.duration),
@@ -115,8 +134,12 @@ impl SequenceTimeline {
     ) -> Option<(Option<Time>, Option<Time>)> {
         let (intro, outro) = self.transition_durations(project, address)?;
         Some((
-            intro.and_then(|d| self.timeline_transition_duration(project, address, TransitionSide::Intro, d)),
-            outro.and_then(|d| self.timeline_transition_duration(project, address, TransitionSide::Outro, d)),
+            intro.and_then(|d| {
+                self.timeline_transition_duration(project, address, TransitionSide::Intro, d)
+            }),
+            outro.and_then(|d| {
+                self.timeline_transition_duration(project, address, TransitionSide::Outro, d)
+            }),
         ))
     }
 
@@ -149,7 +172,12 @@ impl SequenceTimeline {
         }
         let cut = project.item(address)?.times().1;
         let half = crate::math::clip_transition_half_duration(duration);
-        timeline_span(project, &address.track(), cut.saturating_sub(half), cut.saturating_add(half))
+        timeline_span(
+            project,
+            &address.track(),
+            cut.saturating_sub(half),
+            cut.saturating_add(half),
+        )
     }
 
     pub fn apply_transition(
@@ -180,8 +208,14 @@ impl SequenceTimeline {
             }};
         }
         match project.item_mut(address) {
-            Some(ItemMut::Video(item)) => set_slot!(item.transitions, |d| VisualTransition::new(side, d, canvas_size)),
-            Some(ItemMut::Audio(item)) => set_slot!(item.transitions, |d| AudioTransition::new(side, d)),
+            Some(ItemMut::Video(item)) => set_slot!(item.transitions, |d| VisualTransition::new(
+                side,
+                d,
+                canvas_size
+            )),
+            Some(ItemMut::Audio(item)) => {
+                set_slot!(item.transitions, |d| AudioTransition::new(side, d))
+            }
             _ => false,
         }
     }
@@ -205,7 +239,10 @@ impl SequenceTimeline {
                 let Some(idx) = $items.iter().position(|i| i.id == out_id) else {
                     return false;
                 };
-                if $items.get(idx + 1).is_none_or(|inc| inc.id != in_id || $items[idx].end != inc.start) {
+                if $items
+                    .get(idx + 1)
+                    .is_none_or(|inc| inc.id != in_id || $items[idx].end != inc.start)
+                {
                     return false;
                 }
                 $apply(&mut $items[idx].transitions.to_next);
@@ -213,24 +250,34 @@ impl SequenceTimeline {
             }};
         }
         match project.track_mut(&track) {
-            Some(TrackMut::Video(t)) => set_to_next!(t.items, |slot: &mut Option<VisualClipTransition>| {
-                match duration {
-                    None => *slot = None,
-                    Some(d) => match slot.as_mut() {
-                        Some(tr) => {
-                            tr.target_item_id = in_id;
-                            tr.duration = d;
-                        }
-                        None => *slot = Some(VisualClipTransition::new(in_id, d)),
-                    },
-                }
-            }),
-            Some(TrackMut::Audio(t)) => set_to_next!(t.items, |slot: &mut Option<Box<AudioClipTransition>>| {
-                *slot = duration.map(|d| {
-                    let curve = slot.as_ref().map_or(AudioClipTransitionCurve::EqualPower, |v| v.curve);
-                    Box::new(AudioClipTransition { target_item_id: in_id, duration: d, curve })
-                });
-            }),
+            Some(TrackMut::Video(t)) => {
+                set_to_next!(t.items, |slot: &mut Option<VisualClipTransition>| {
+                    match duration {
+                        None => *slot = None,
+                        Some(d) => match slot.as_mut() {
+                            Some(tr) => {
+                                tr.target_item_id = in_id;
+                                tr.duration = d;
+                            }
+                            None => *slot = Some(VisualClipTransition::new(in_id, d)),
+                        },
+                    }
+                })
+            }
+            Some(TrackMut::Audio(t)) => {
+                set_to_next!(t.items, |slot: &mut Option<Box<AudioClipTransition>>| {
+                    *slot = duration.map(|d| {
+                        let curve = slot
+                            .as_ref()
+                            .map_or(AudioClipTransitionCurve::EqualPower, |v| v.curve);
+                        Box::new(AudioClipTransition {
+                            target_item_id: in_id,
+                            duration: d,
+                            curve,
+                        })
+                    });
+                })
+            }
             _ => false,
         }
     }
@@ -261,7 +308,11 @@ impl SequenceTimeline {
                 };
                 if in_item.id != in_id
                     || out_item.end != in_item.start
-                    || out_item.transitions.to_next.as_ref().is_none_or(|t| t.target_item_id != in_id)
+                    || out_item
+                        .transitions
+                        .to_next
+                        .as_ref()
+                        .is_none_or(|t| t.target_item_id != in_id)
                     || cut <= out_item.start
                     || cut >= in_item.end
                 {
@@ -282,41 +333,61 @@ impl SequenceTimeline {
             }};
         }
         match project.track_mut(&track) {
-            Some(TrackMut::Video(t)) => roll_cut!(t.items, fit_visual_transitions, |inc: &mut crate::project::VideoItem| {
-                inc.animation_time_offset = Time {
-                    seconds: inc.animation_time_offset.seconds + cut.seconds - inc.start.seconds,
-                };
-            }),
+            Some(TrackMut::Video(t)) => roll_cut!(
+                t.items,
+                fit_visual_transitions,
+                |inc: &mut crate::project::VideoItem| {
+                    inc.animation_time_offset = Time {
+                        seconds: inc.animation_time_offset.seconds + cut.seconds
+                            - inc.start.seconds,
+                    };
+                }
+            ),
             Some(TrackMut::Audio(t)) => roll_cut!(t.items, fit_audio_transitions, |_| {}),
             _ => false,
         }
     }
 
-    pub fn allows_track_drop(&self, project: &Project, source: &ItemAddress, target: &TrackAddress) -> bool {
+    pub fn allows_track_drop(
+        &self,
+        project: &Project,
+        source: &ItemAddress,
+        target: &TrackAddress,
+    ) -> bool {
         self.contains_item(project, source)
             && source.kind() == target.kind()
             && project.track(target).is_some()
             && project.can_move_item_to_sequence_path(source, target.sequence_path())
     }
 
-    pub fn allows_new_track_drop(&self, project: &Project, source: &ItemAddress, path: &[uuid::Uuid]) -> bool {
+    pub fn allows_new_track_drop(
+        &self,
+        project: &Project,
+        source: &ItemAddress,
+        path: &[uuid::Uuid],
+    ) -> bool {
         self.contains_item(project, source)
-            && project.sequence_scope_for_path(source.kind(), path).is_some()
+            && project
+                .sequence_scope_for_path(source.kind(), path)
+                .is_some()
             && !path.contains(&source.item_id())
             && project.can_move_item_to_sequence_path(source, path)
     }
 
-    pub fn move_item_out(&self, project: &mut Project, address: &ItemAddress) -> Option<ItemAddress> {
+    pub fn move_item_out(
+        &self,
+        project: &mut Project,
+        address: &ItemAddress,
+    ) -> Option<ItemAddress> {
         if !self.contains_item(project, address) {
             return None;
         }
         let parent_scope = self.scope.parent()?;
         let parent_path = project.sequence_path_for_scope(address.kind(), &parent_scope)?;
         let (tl_start, tl_end) = project.timeline_item_times(address)?;
-        let step = project.frame_step();
-        let a = project.timeline_time_to_sequence_path(address.kind(), &parent_path, tl_start)?.snapped(step);
-        let b = project.timeline_time_to_sequence_path(address.kind(), &parent_path, tl_end)?.snapped(step);
-        project.move_item_to_new_top_track(address, &parent_path, a.min(b), a.max(b))
+        let (start, end) =
+            crate::items::sequence_range(project, address.kind(), &parent_path, tl_start, tl_end)?;
+        project.move_item_to_new_top_track(address, &parent_path, start, end)
     }
 }
 

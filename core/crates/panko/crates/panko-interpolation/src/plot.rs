@@ -7,6 +7,19 @@ pub const INTERPOLATIONS: [&str; 2] = ["linear", "monotone"];
 const NORMAL_FACTOR: f64 = 0.398_942_280_401_432_7;
 const SILVERMAN_FACTOR: f64 = 0.9;
 
+fn add(a: f64, b: f64) -> Result<f64, String> {
+    calc("+", a, b)
+}
+fn sub(a: f64, b: f64) -> Result<f64, String> {
+    calc("-", a, b)
+}
+fn mul(a: f64, b: f64) -> Result<f64, String> {
+    calc("*", a, b)
+}
+fn div(a: f64, b: f64) -> Result<f64, String> {
+    calc("/", a, b)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Normalization {
     Count,
@@ -47,15 +60,9 @@ fn linspace(domain: [f64; 2], intervals: usize, domain_error: &str) -> Result<Ve
     if domain.iter().any(|value| !value.is_finite()) || domain[0] >= domain[1] {
         return Err(domain_error.into());
     }
-    let width = calc("-", domain[1], domain[0])?;
+    let width = sub(domain[1], domain[0])?;
     (0..=intervals)
-        .map(|index| {
-            calc(
-                "+",
-                domain[0],
-                calc("*", width, index as f64 / intervals as f64)?,
-            )
-        })
+        .map(|i| add(domain[0], mul(width, i as f64 / intervals as f64)?))
         .collect()
 }
 
@@ -83,16 +90,14 @@ pub fn extent(values: &[f64], padding: f64, include_zero: bool) -> Result<[f64; 
             .expect("nonempty values"),
     );
     if include_zero {
-        low = low.min(0.);
-        high = high.max(0.);
+        (low, high) = (low.min(0.), high.max(0.));
     }
     let width = if low == high {
         low.abs().max(1.)
     } else {
-        calc("-", high, low)?
+        sub(high, low)?
     };
-    let margin = calc(
-        "*",
+    let margin = mul(
         width,
         if low == high {
             padding.max(0.05)
@@ -100,7 +105,7 @@ pub fn extent(values: &[f64], padding: f64, include_zero: bool) -> Result<[f64; 
             padding
         },
     )?;
-    let bounds = [calc("-", low, margin)?, calc("+", high, margin)?];
+    let bounds = [sub(low, margin)?, add(high, margin)?];
     if bounds[0] >= bounds[1] {
         return Err("DataRange is too narrow to represent; provide a wider explicit domain".into());
     }
@@ -128,8 +133,7 @@ fn validate_edges(edges: &[f64]) -> Result<(), String> {
             MAX_BINS + 1
         ));
     }
-    if edges.iter().any(|edge| !edge.is_finite()) || edges.windows(2).any(|pair| pair[0] >= pair[1])
-    {
+    if edges.iter().any(|e| !e.is_finite()) || edges.windows(2).any(|p| p[0] >= p[1]) {
         return Err("histogram edges must be finite and strictly increasing".into());
     }
     Ok(())
@@ -162,7 +166,7 @@ pub fn histogram(
         for (index, height) in heights.iter_mut().enumerate() {
             *height /= values.len() as f64;
             if normalization == Normalization::Density {
-                *height = calc("/", *height, calc("-", edges[index + 1], edges[index])?)?;
+                *height = div(*height, sub(edges[index + 1], edges[index])?)?;
             }
         }
     }
@@ -177,8 +181,7 @@ pub fn ecdf(values: &[f64]) -> Result<Vec<[f64; 2]>, String> {
     }
     let mut sorted = values.to_vec();
     sorted.sort_by(f64::total_cmp);
-    let mut points = Vec::new();
-    let mut at = 0;
+    let (mut points, mut at) = (Vec::new(), 0);
     while at < sorted.len() {
         let (x, start) = (sorted[at], at);
         while at < sorted.len() && sorted[at] == x {
@@ -232,11 +235,8 @@ pub fn normal_density(
     }
     grid.into_iter()
         .map(|x| {
-            let z = calc("/", calc("-", x, mean)?, deviation)?;
-            Ok([
-                x,
-                calc("/", NORMAL_FACTOR * (-0.5 * z * z).exp(), deviation)?,
-            ])
+            let z = div(sub(x, mean)?, deviation)?;
+            Ok([x, div(NORMAL_FACTOR * (-0.5 * z * z).exp(), deviation)?])
         })
         .collect()
 }
@@ -267,27 +267,15 @@ pub fn density(values: &[f64], options: DensityOptions) -> Result<Vec<[f64; 2]>,
                 return Err("automatic bandwidth requires at least two samples; provide bandwidth explicitly".into());
             }
             let center = values[0];
-            let mean = values.iter().try_fold(0., |sum, value| {
-                calc(
-                    "+",
-                    sum,
-                    calc("/", calc("-", *value, center)?, values.len() as f64)?,
-                )
+            let mean = values.iter().try_fold(0., |sum, &v| {
+                add(sum, div(sub(v, center)?, values.len() as f64)?)
             })?;
-            let variance = values.iter().try_fold(0., |sum, value| {
-                let residual = calc("-", calc("-", *value, center)?, mean)?;
-                calc(
-                    "+",
-                    sum,
-                    calc(
-                        "/",
-                        calc("*", residual, residual)?,
-                        (values.len() - 1) as f64,
-                    )?,
-                )
+            let variance = values.iter().try_fold(0., |sum, &v| {
+                let r = sub(sub(v, center)?, mean)?;
+                add(sum, div(mul(r, r)?, (values.len() - 1) as f64)?)
             })?;
             let stats = summary(values)?;
-            let iqr = calc("/", calc("-", stats[3], stats[1])?, 1.34)?;
+            let iqr = div(sub(stats[3], stats[1])?, 1.34)?;
             let sigma = variance.sqrt();
             let scale = if iqr > 0. { sigma.min(iqr) } else { sigma };
             let bandwidth = SILVERMAN_FACTOR * scale * (values.len() as f64).powf(-0.2);
@@ -297,18 +285,14 @@ pub fn density(values: &[f64], options: DensityOptions) -> Result<Vec<[f64; 2]>,
             bandwidth
         }
     };
-    let factor = calc(
-        "/",
-        calc("/", NORMAL_FACTOR, bandwidth)?,
-        values.len() as f64,
-    )?;
+    let factor = div(div(NORMAL_FACTOR, bandwidth)?, values.len() as f64)?;
     grid.into_iter()
         .map(|x| {
-            let sum = values.iter().try_fold(0., |sum, value| {
-                let z = calc("/", calc("-", x, *value)?, bandwidth)?;
-                calc("+", sum, (-0.5 * z * z).exp())
+            let sum = values.iter().try_fold(0., |sum, &v| {
+                let z = div(sub(x, v)?, bandwidth)?;
+                add(sum, (-0.5 * z * z).exp())
             })?;
-            Ok([x, calc("*", factor, sum)?])
+            Ok([x, mul(factor, sum)?])
         })
         .collect()
 }
@@ -349,20 +333,12 @@ pub fn curve(
         .and_then(|n| n.checked_add(1))
         .filter(|&n| n <= MAX_POINTS)
         .ok_or_else(|| {
-            format!(
-                "interpolated curve exceeds {MAX_POINTS} points; reduce subdivisions or input samples"
-            )
+            format!("interpolated curve exceeds {MAX_POINTS} points; reduce subdivisions or input samples")
         })?;
-    let secants = points
+    let secants: Vec<_> = points
         .windows(2)
-        .map(|pair| {
-            calc(
-                "/",
-                calc("-", pair[1][1], pair[0][1])?,
-                calc("-", pair[1][0], pair[0][0])?,
-            )
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+        .map(|p| div(sub(p[1][1], p[0][1])?, sub(p[1][0], p[0][0])?))
+        .collect::<Result<_, _>>()?;
     let mut slopes = Vec::with_capacity(points.len());
     slopes.push(secants[0]);
     for pair in secants.windows(2) {
@@ -380,8 +356,7 @@ pub fn curve(
     slopes.push(*secants.last().expect("nonempty secants"));
     let mut out = Vec::with_capacity(length);
     for (index, pair) in points.windows(2).enumerate() {
-        let width = calc("-", pair[1][0], pair[0][0])?;
-        let delta = calc("-", pair[1][1], pair[0][1])?;
+        let (width, delta) = (sub(pair[1][0], pair[0][0])?, sub(pair[1][1], pair[0][1])?);
         let (mut a, mut b) = (width * slopes[index], width * slopes[index + 1]);
         // Fritsch-Carlson circle limiter preserves each segment's value envelope.
         if delta == 0. {
@@ -390,8 +365,7 @@ pub fn curve(
             let radius = (a / delta).hypot(b / delta);
             if radius > 3. {
                 let factor = 3. / radius;
-                a *= factor;
-                b *= factor;
+                (a, b) = (a * factor, b * factor);
             }
         }
         let (low_y, high_y) = (pair[0][1].min(pair[1][1]), pair[0][1].max(pair[1][1]));
@@ -405,10 +379,7 @@ pub fn curve(
             if !y.is_finite() {
                 return Err("monotone interpolation overflow; rescale the data".into());
             }
-            out.push([
-                calc("+", pair[0][0], calc("*", width, t)?)?,
-                y.clamp(low_y, high_y),
-            ]);
+            out.push([add(pair[0][0], mul(width, t)?)?, y.clamp(low_y, high_y)]);
         }
     }
     out.push(*points.last().expect("nonempty points"));
@@ -430,7 +401,7 @@ pub fn summary(values: &[f64]) -> Result<[f64; 5], String> {
             .ok_or("quantile sample count overflow")?;
         let (index, fraction) = (rank / 4, (rank % 4) as f64 / 4.);
         let (a, b) = (sorted[index], sorted[(index + 1).min(sorted.len() - 1)]);
-        calc("+", calc("*", a, 1. - fraction)?, calc("*", b, fraction)?)
+        add(mul(a, 1. - fraction)?, mul(b, fraction)?)
     };
     Ok([
         sorted[0],
@@ -445,7 +416,7 @@ pub fn derivative(points: &mut [[f64; 2]]) -> Result<(), String> {
     let mut left = points[0];
     for i in 0..points.len() {
         let right = points[(i + 1).min(points.len() - 1)];
-        let slope = calc("/", right[1] - left[1], right[0] - left[0])?;
+        let slope = div(right[1] - left[1], right[0] - left[0])?;
         left = points[i];
         points[i][1] = slope;
     }
@@ -458,7 +429,7 @@ pub fn integral(points: &mut [[f64; 2]], value: f64) -> Result<(), String> {
     for i in 1..points.len() {
         let next = points[i];
         let area = (previous[1] / 2. + next[1] / 2.) * (next[0] - previous[0]);
-        points[i][1] = calc("+", points[i - 1][1], area)?;
+        points[i][1] = add(points[i - 1][1], area)?;
         previous = next;
     }
     Ok(())

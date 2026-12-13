@@ -2,7 +2,9 @@ use super::*;
 use crate::drawing::decoration::{
     Icon, draw_icon_with_stylesheet, draw_track_divider, draw_track_toggle_icon,
 };
-use crate::rows::{LayoutRow, TrackLayout, color, projected_track_index, track_at_y, track_kind_label_color};
+use crate::rows::{
+    LayoutRow, TrackLayout, color, projected_track_index, track_at_y, track_kind_label_color,
+};
 use nori::button;
 use renderer::Align2;
 use std::io::Write;
@@ -112,10 +114,22 @@ pub(crate) fn draw_track_label_pane(
             } else {
                 theme.view_fg
             };
-            let icon_bounds =
-                draw_track_icon_button(&row_painter, bounds, btn_color, (key, action), checked, controls);
+            let icon_bounds = draw_track_icon_button(
+                &row_painter,
+                bounds,
+                btn_color,
+                (key, action),
+                checked,
+                controls,
+            );
             if let Some(icon) = icon {
-                draw_icon_with_stylesheet(&row_painter, icon_bounds, Icon(icon), btn_color, stylesheet);
+                draw_icon_with_stylesheet(
+                    &row_painter,
+                    icon_bounds,
+                    Icon(icon),
+                    btn_color,
+                    stylesheet,
+                );
             } else {
                 draw_track_toggle_icon(&row_painter, icon_bounds, key.kind, checked, btn_color);
             }
@@ -187,7 +201,10 @@ fn draw_folded_track_label(
     painter.stroke_segments(
         [
             [vec2(branch_x, y as f32), vec2(branch_x, center_y)],
-            [vec2(branch_x, center_y), vec2(branch_x + BRANCH_LENGTH, center_y)],
+            [
+                vec2(branch_x, center_y),
+                vec2(branch_x + BRANCH_LENGTH, center_y),
+            ],
         ],
         stroke,
     );
@@ -218,12 +235,9 @@ fn draw_track_icon_button(
 }
 
 pub fn track_enabled(project: &Project, key: TrackKey) -> bool {
-    match key.kind {
-        TrackKind::Comment => project.comment_tracks.get(key.track_index).is_some_and(|t| t.enabled),
-        TrackKind::Caption => project.caption_tracks.get(key.track_index).is_some_and(|t| t.enabled),
-        TrackKind::Video => project.video_tracks.get(key.track_index).is_some_and(|t| t.enabled),
-        TrackKind::Audio => project.audio_tracks.get(key.track_index).is_some_and(|t| t.enabled),
-    }
+    selection_state::track_address(project, key)
+        .and_then(|address| project.track(&address))
+        .is_some_and(|track| track.enabled())
 }
 
 pub fn track_label_action_at(
@@ -282,8 +296,8 @@ fn track_buttons(kind: TrackKind) -> impl Iterator<Item = TrackLabelAction> {
 }
 
 pub fn toggle_track_enabled(project: &mut Project, key: TrackKey) -> bool {
-    let Some(track) =
-        selection_state::track_address(project, key).and_then(|address| project.track_mut(&address))
+    let Some(track) = selection_state::track_address(project, key)
+        .and_then(|address| project.track_mut(&address))
     else {
         return false;
     };

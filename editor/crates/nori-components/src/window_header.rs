@@ -202,56 +202,60 @@ pub(super) fn traffic_button<A: Copy + Eq + Hash, T: Theme>(
     show: bool,
     restore: bool,
 ) {
-    let active = ui.controls.window_active || show;
-    let state = ui.control_state(id, bounds, false, false);
-    ui.register_control(id, label, bounds, state, crate::Role::Button);
-    let (_, press, hover) = ui.control_motion(
+    ui.interactive_control(
         id,
         label,
-        state,
-        ui.theme.button_appearance().spatial_timing,
-    );
-    let scale = 1. + 0.20 * hover - 0.10 * press;
-    let painter = &ui.painter;
-    let rgb = match action {
-        Caption::Close => 0xff5f57,
-        Caption::Minimize => 0xfebc2e,
-        Caption::Maximize => 0x28c840,
-    };
-    let color = if active {
-        Color::from(Color::from_rgb_u32(rgb))
-    } else {
-        Color::<f32>::from(Color::from_rgb_u32(0x888888))
-    };
-    let center = bounds.center();
-    painter.circle_filled(center, bounds.height() * 0.30 * scale, color);
-    if show || state.focused {
-        let p = |x, y| center + vec2(x, y) * scale;
-        let pen = Stroke::new(1.4, Color::<f32>::BLACK.alpha_multiply(0.65));
-        match action {
-            Caption::Close => painter.line_segments(
-                &[p(-2.6, -2.6), p(2.6, 2.6), p(-2.6, 2.6), p(2.6, -2.6)],
-                pen,
-            ),
-            Caption::Minimize => painter.line_segment([p(-3.5, 0.), p(3.5, 0.)], pen),
-            Caption::Maximize => {
-                for sign in [-1., 1.] {
-                    let (edge, tip) = if restore {
-                        (0.5 * sign, 3.5 * sign)
-                    } else {
-                        (3. * sign, -sign)
-                    };
-                    painter.convex_polygon(
-                        &[p(edge, edge), p(tip, edge), p(edge, tip)],
-                        pen.color,
-                        Stroke::new(0., Color::TRANSPARENT),
-                    );
+        bounds,
+        crate::Role::Button,
+        false,
+        false,
+        4.0,
+        |ui, state| {
+            let active = ui.controls.window_active || show;
+            let (_, press, hover) = ui.control_motion(
+                id,
+                label,
+                state,
+                ui.theme.button_appearance().spatial_timing,
+            );
+            let scale = 1. + 0.20 * hover - 0.10 * press;
+            let painter = &ui.painter;
+            let rgb = match action {
+                Caption::Close => 0xff5f57,
+                Caption::Minimize => 0xfebc2e,
+                Caption::Maximize => 0x28c840,
+            };
+            let color =
+                Color::<f32>::from(Color::from_rgb_u32(if active { rgb } else { 0x888888 }));
+            let center = bounds.center();
+            painter.circle_filled(center, bounds.height() * 0.30 * scale, color);
+            if show || state.focused {
+                let p = |x, y| center + vec2(x, y) * scale;
+                let pen = Stroke::new(1.4, Color::<f32>::BLACK.alpha_multiply(0.65));
+                match action {
+                    Caption::Close => painter.line_segments(
+                        &[p(-2.6, -2.6), p(2.6, 2.6), p(-2.6, 2.6), p(2.6, -2.6)],
+                        pen,
+                    ),
+                    Caption::Minimize => painter.line_segment([p(-3.5, 0.), p(3.5, 0.)], pen),
+                    Caption::Maximize => {
+                        for sign in [-1., 1.] {
+                            let (edge, tip) = if restore {
+                                (0.5 * sign, 3.5 * sign)
+                            } else {
+                                (3. * sign, -sign)
+                            };
+                            painter.polygon_filled(
+                                &[p(edge, edge), p(tip, edge), p(edge, tip)],
+                                pen.color,
+                            );
+                        }
+                    }
                 }
             }
-        }
-    }
-
-    if state.focused {
-        painter.focus_ring(bounds, bounds.height() * 0.5, ui.colors().primary);
-    }
+            if state.focused {
+                painter.focus_ring(bounds, bounds.height() * 0.5, ui.colors().primary);
+            }
+        },
+    );
 }

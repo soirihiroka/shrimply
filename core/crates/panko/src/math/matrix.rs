@@ -93,7 +93,13 @@ macro_rules! mat2 {
     };
 }
 
-mat2!(#[repr(align(16))] Mat2, Vec2, f32, "[f32; 4]");
+mat2!(
+    #[repr(align(16))]
+    Mat2,
+    Vec2,
+    f32,
+    "[f32; 4]"
+);
 mat2!(DMat2, DVec2, f64, "[f64; 4]");
 
 // GPU motion buffers read these three packed columns directly.
@@ -285,35 +291,24 @@ macro_rules! mat4 {
             pub fn inverse(self) -> Self {
                 // Treat columns as rows on both sides of the elimination. The
                 // inverse of the transpose yields the inverse's columns.
-                let mut matrix = self.to_cols_array_2d();
-                let mut inverse = Self::IDENTITY.to_cols_array_2d();
-                for column in 0..4 {
-                    let pivot = (column..4)
-                        .max_by(|&a, &b| matrix[a][column].abs().total_cmp(&matrix[b][column].abs()))
-                        .unwrap();
-                    let divisor = matrix[pivot][column];
-                    if divisor == 0.0 || !divisor.is_finite() {
-                        return Self::from_cols_array_2d(&[[<$scalar>::NAN; 4]; 4]);
-                    }
-                    matrix.swap(column, pivot);
-                    inverse.swap(column, pivot);
-                    let pivot_row = matrix[column].map(|value| value / divisor);
-                    let inverse_row = inverse[column].map(|value| value / divisor);
-                    matrix[column] = pivot_row;
-                    inverse[column] = inverse_row;
-                    for row in 0..4 {
-                        if row != column {
-                            let factor = matrix[row][column];
-                            for c in column..4 {
-                                matrix[row][c] -= factor * pivot_row[c];
-                            }
-                            for c in 0..4 {
-                                inverse[row][c] -= factor * inverse_row[c];
-                            }
+                let cols = self.to_cols_array_2d();
+                let mut aug: [[$scalar; 8]; 4] = std::array::from_fn(|r| {
+                    std::array::from_fn(|c| {
+                        if c < 4 {
+                            cols[r][c]
+                        } else if c - 4 == r {
+                            1.0
+                        } else {
+                            0.0
                         }
-                    }
+                    })
+                });
+                if !super::gauss_jordan(&mut aug, 0.0) {
+                    return Self::from_cols_array_2d(&[[<$scalar>::NAN; 4]; 4]);
                 }
-                Self::from_cols_array_2d(&inverse)
+                Self::from_cols_array_2d(&std::array::from_fn(|r| {
+                    std::array::from_fn(|c| aug[r][c + 4])
+                }))
             }
         }
     };

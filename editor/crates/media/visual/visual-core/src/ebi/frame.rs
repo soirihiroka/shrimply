@@ -1,4 +1,5 @@
 use super::*;
+
 impl Source {
     pub(super) fn record_frame(
         &mut self,
@@ -7,17 +8,12 @@ impl Source {
         canvas: CanvasSize,
         mode: VideoMode,
     ) -> Result<Arc<Recording>, String> {
-        let key = format!(
-            "{}:{}:{}",
-            prepared.fingerprint, canvas.width, canvas.height
-        );
-        if self
-            .scene
-            .as_ref()
-            .is_none_or(|(previous, _)| previous != &key)
-        {
+        if self.scene.as_ref().is_none_or(|(fingerprint, size, _)| {
+            *size != canvas || fingerprint != &prepared.fingerprint
+        }) {
             self.scene = Some((
-                key,
+                prepared.fingerprint.clone(),
+                canvas,
                 self.renderer.prepare(
                     prepared
                         .animation_for_viewport(canvas.width, canvas.height)
@@ -25,12 +21,13 @@ impl Source {
                 )?,
             ));
         }
-        let scene = &self.scene.as_ref().expect("prepared Ebi scene").1;
+        let scene = &self.scene.as_ref().expect("prepared Ebi scene").2;
         let mut options = Options::for_animation(scene.animation());
         options.encode_png = false;
         self.renderer.record_gpu_video(scene, time, &options, mode)
     }
 }
+
 /// Preview and inspection must use exactly the same source clock.
 pub(super) fn sample_time(
     item: &VideoItem,

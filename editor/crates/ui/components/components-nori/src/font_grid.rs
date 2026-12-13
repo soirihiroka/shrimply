@@ -136,10 +136,7 @@ where
             std::mem::swap(&mut self.current_visible, &mut self.scratch_visible);
             self.pending
                 .retain(|key, _| self.current_visible.contains(key));
-            let mut visible = self
-                .visible
-                .lock()
-                .unwrap_or_else(|_| panic!("visible font lock died"));
+            let mut visible = self.visible.lock().expect("visible font lock died");
             visible.clear();
             visible.extend(
                 self.current_visible
@@ -199,14 +196,31 @@ where
         }
     }
 }
+struct GridMetrics {
+    columns: usize,
+    cell_width: f32,
+}
+
+impl GridMetrics {
+    fn new(width: f32) -> Self {
+        let columns = (((width - OUTER_PADDING * 2.0 + CELL_GAP) / (MIN_CELL_WIDTH + CELL_GAP))
+            .floor() as usize)
+            .max(1);
+        let usable = (width - OUTER_PADDING * 2.0).max(1.0);
+        let cell_width = (usable - CELL_GAP * (columns - 1) as f32) / columns as f32;
+        Self {
+            columns,
+            cell_width,
+        }
+    }
+}
+
 pub fn columns(width: f32) -> usize {
-    (((width - OUTER_PADDING * 2.0 + CELL_GAP) / (MIN_CELL_WIDTH + CELL_GAP)).floor() as usize)
-        .max(1)
+    GridMetrics::new(width).columns
 }
 
 pub fn content_height(width: f32, item_count: usize) -> f32 {
-    let rows = item_count.div_ceil(columns(width));
-    OUTER_PADDING * 2.0 + rows as f32 * CELL_HEIGHT
+    OUTER_PADDING * 2.0 + item_count.div_ceil(columns(width)) as f32 * CELL_HEIGHT
 }
 
 pub fn visible_range(
@@ -215,23 +229,21 @@ pub fn visible_range(
     viewport_height: f32,
     item_count: usize,
 ) -> Range<usize> {
-    let columns = columns(width);
+    let cols = columns(width);
     let first_row = ((scroll - OUTER_PADDING).max(0.0) / CELL_HEIGHT).floor() as usize;
     let last_row =
         ((scroll + viewport_height - OUTER_PADDING).max(0.0) / CELL_HEIGHT).ceil() as usize;
-    first_row.saturating_mul(columns).min(item_count)
-        ..last_row.saturating_mul(columns).min(item_count)
+    first_row.saturating_mul(cols).min(item_count)..last_row.saturating_mul(cols).min(item_count)
 }
 
 pub fn cell_bounds(width: f32, scroll: f32, index: usize) -> Rect {
-    let columns = columns(width);
-    let usable_width = (width - OUTER_PADDING * 2.0).max(1.0);
-    let cell_width = (usable_width - CELL_GAP * (columns - 1) as f32) / columns as f32;
-    let column = index % columns;
-    let row = index / columns;
+    let GridMetrics {
+        columns,
+        cell_width,
+    } = GridMetrics::new(width);
     Rect::from_xywh(
-        OUTER_PADDING + column as f32 * (cell_width + CELL_GAP),
-        OUTER_PADDING + row as f32 * CELL_HEIGHT - scroll,
+        OUTER_PADDING + (index % columns) as f32 * (cell_width + CELL_GAP),
+        OUTER_PADDING + (index / columns) as f32 * CELL_HEIGHT - scroll,
         cell_width,
         CELL_HEIGHT - CELL_GAP,
     )
@@ -331,17 +343,11 @@ pub fn draw_content(
     );
     painter.centered_text_ellipsized(label, name, FontId::proportional(LABEL_SIZE), foreground);
     if google {
-        ika::icons::draw(
-            canvas,
+        nori_ui::icon(
+            painter,
             "cloud-symbolic",
-            draw::rect([
-                bounds.max.x - 22.0,
-                bounds.max.y - 31.0,
-                bounds.max.x - 8.0,
-                bounds.max.y - 17.0,
-            ]),
+            Rect::from_xywh(bounds.max.x - 22.0, bounds.max.y - 31.0, 14.0, 14.0),
             foreground,
-        )
-        .expect("bundled Google Fonts cloud icon");
+        );
     }
 }

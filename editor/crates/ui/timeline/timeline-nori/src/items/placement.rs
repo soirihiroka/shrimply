@@ -2,8 +2,9 @@ use crate::project::{Project, Time, VisualTrack};
 use crate::timeline_search::{self, TimeSlice};
 
 use super::{
-    DragCollisionMode, DragIndicator, DraggedGroup, TimelineTrack, TrackKind, group_track_bounds,
-    set_track_offset, target_item_times, target_track_at_y, target_track_index, track_count,
+    DragCollisionMode, DragIndicator, DraggedGroup, DraggedGroupItem, ItemKey, TimelineTrack,
+    TrackKind, group_track_bounds, set_track_offset, target_item_times, target_track_at_y,
+    target_track_index, track_count,
 };
 
 #[derive(Clone, Copy)]
@@ -106,7 +107,13 @@ fn place_new_items_automatically(project: &Project, items: &NewItemGroup) -> New
     }
 }
 
-fn new_item_collides(project: &Project, kind: TrackKind, track: usize, start: Time, end: Time) -> bool {
+fn new_item_collides(
+    project: &Project,
+    kind: TrackKind,
+    track: usize,
+    start: Time,
+    end: Time,
+) -> bool {
     match kind {
         TrackKind::Comment | TrackKind::Caption => true,
         TrackKind::Video => project
@@ -140,15 +147,22 @@ pub fn choose_track_base(
     track_count
         .checked_sub(span)
         .and_then(|last| {
-            (0..=last)
-                .filter(|&b| fits(b))
-                .min_by_key(|&b| (footprint_collides_at(footprint, b, |t, s, e| obscures(t, s, e)), b))
+            (0..=last).filter(|&b| fits(b)).min_by_key(|&b| {
+                (
+                    footprint_collides_at(footprint, b, |t, s, e| obscures(t, s, e)),
+                    b,
+                )
+            })
         })
         .unwrap_or(track_count)
 }
 
 pub fn track_footprint_span(footprint: &[TrackFootprintItem]) -> usize {
-    footprint.iter().map(|item| item.track_offset + 1).max().unwrap_or(0)
+    footprint
+        .iter()
+        .map(|item| item.track_offset + 1)
+        .max()
+        .unwrap_or(0)
 }
 
 fn footprint_collides_at(
@@ -175,13 +189,16 @@ pub fn visual_track_is_obscured(
 
 #[derive(Clone, Copy)]
 pub struct ItemPlacement {
-    pub key: super::ItemKey,
+    pub key: ItemKey,
     pub target_track_index: usize,
     pub start: Time,
     pub end: Time,
 }
 
-pub fn dragged_group_placements(project: &Project, group: &DraggedGroup) -> Option<Vec<ItemPlacement>> {
+pub fn dragged_group_placements(
+    project: &Project,
+    group: &DraggedGroup,
+) -> Option<Vec<ItemPlacement>> {
     let mut new_counts = [0usize; 4];
     for &(kind, _) in &group.new_tracks {
         new_counts[crate::rows::kind_order(kind)] += 1;
@@ -189,8 +206,8 @@ pub fn dragged_group_placements(project: &Project, group: &DraggedGroup) -> Opti
     let mut placements = Vec::with_capacity(group.items.len());
     for item in &group.items {
         let target_track_index = target_track_index(group, item)?;
-        let final_count =
-            track_count(project, item.key.kind) + new_counts[crate::rows::kind_order(item.key.kind)];
+        let final_count = track_count(project, item.key.kind)
+            + new_counts[crate::rows::kind_order(item.key.kind)];
         if target_track_index >= final_count {
             return None;
         }
@@ -222,27 +239,30 @@ pub fn placements_collide(placements: &[ItemPlacement]) -> bool {
     })
 }
 
-pub(super) fn group_existing_track(group: &DraggedGroup, placement: ItemPlacement) -> Option<usize> {
+pub(super) fn existing_track_for(
+    new_tracks: &[(TrackKind, usize)],
+    placement: ItemPlacement,
+) -> Option<usize> {
     original_track_index(
         placement.target_track_index,
-        group
-            .new_tracks
+        new_tracks
             .iter()
             .filter_map(|&(k, i)| (k == placement.key.kind).then_some(i)),
     )
 }
 
-pub(super) fn group_ignores_item(
-    group: &DraggedGroup,
+pub(crate) fn drag_items_contain(
+    items: &[DraggedGroupItem],
     kind: TrackKind,
     track_index: usize,
     item_index: usize,
 ) -> bool {
-    group.items.iter().any(|item| {
-        item.key.kind == kind
-            && item.key.track_index == track_index
-            && item.key.item_index == item_index
-    })
+    let key = ItemKey {
+        kind,
+        track_index,
+        item_index,
+    };
+    items.iter().any(|item| item.key == key)
 }
 
 pub(super) fn group_collides_with_project(
@@ -253,8 +273,8 @@ pub(super) fn group_collides_with_project(
     collides_with_project_by(
         project,
         placements,
-        |p| group_existing_track(group, p),
-        |k, t, i| group_ignores_item(group, k, t, i),
+        |p| existing_track_for(&group.new_tracks, p),
+        |k, t, i| drag_items_contain(&group.items, k, t, i),
     )
 }
 
@@ -274,28 +294,26 @@ pub(super) fn collides_with_project_by(
         );
         dispatch_track_kind!(placement.key.kind, |T| {
             T::tracks(project).get(track_index).is_none_or(|track| {
-                timeline_search::overlapping(track.items(), range_start, range_end).any(|(i, item)| {
-                    !is_ignored(placement.key.kind, track_index, i)
-                        && item.start() < range_end
-                        && item.end() > range_start
-                })
+                timeline_search::overlapping(track.items(), range_start, range_end).any(
+                    |(i, item)| {
+                        !is_ignored(placement.key.kind, track_index, i)
+                            && item.start() < range_end
+                            && item.end() > range_start
+                    },
+                )
             })
         })
     })
 }
 
 pub fn new_track_indices(group: &DraggedGroup, kind: TrackKind) -> Vec<usize> {
-    let mut indices: Vec<_> = group
-        .new_tracks
-        .iter()
-        .filter_map(|&(k, i)| (k == kind).then_some(i))
-        .collect();
-    indices.sort_unstable();
-    indices.dedup();
-    indices
+    crate::rows::filtered_track_indices(&group.new_tracks, kind)
 }
 
-pub(super) fn fill_placement_indicators(placements: &[ItemPlacement], out: &mut Vec<DragIndicator>) {
+pub(super) fn fill_placement_indicators(
+    placements: &[ItemPlacement],
+    out: &mut Vec<DragIndicator>,
+) {
     out.clear();
     out.extend(placements.iter().map(|p| DragIndicator {
         kind: p.key.kind,
@@ -368,13 +386,17 @@ pub fn add_collision_tracks(project: &Project, group: &mut DraggedGroup) {
         group.new_tracks.retain(|&(k, _)| k != kind);
         let count = track_count(project, kind);
         if span > 0 && span <= count {
-            if let Some(existing_base) = (target_base.saturating_add(1)..=count - span).find(|&base| {
-                set_track_offset(group, kind, base as isize - source_base as isize);
-                dragged_group_placements(project, group).is_some_and(|ps| {
-                    let kind_ps: Vec<_> = ps.into_iter().filter(|p| p.key.kind == kind).collect();
-                    !placements_collide(&kind_ps) && !group_collides_with_project(project, group, &kind_ps)
+            if let Some(existing_base) =
+                (target_base.saturating_add(1)..=count - span).find(|&base| {
+                    set_track_offset(group, kind, base as isize - source_base as isize);
+                    dragged_group_placements(project, group).is_some_and(|ps| {
+                        let kind_ps: Vec<_> =
+                            ps.into_iter().filter(|p| p.key.kind == kind).collect();
+                        !placements_collide(&kind_ps)
+                            && !group_collides_with_project(project, group, &kind_ps)
+                    })
                 })
-            }) {
+            {
                 set_track_offset(group, kind, existing_base as isize - source_base as isize);
                 continue;
             }

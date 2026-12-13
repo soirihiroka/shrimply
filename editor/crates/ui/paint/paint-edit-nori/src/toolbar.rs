@@ -128,7 +128,16 @@ impl Cache {
 
 impl Presentation {
     fn new(state: &Tools, paint: &PaintItem, time: Time) -> Self {
-        let mut buttons = [
+        let button = |action, label, active, separator| Button {
+            action,
+            label,
+            icon: None,
+            text: None,
+            color: None,
+            active,
+            separator,
+        };
+        let mut buttons: Vec<_> = [
             (
                 Action::Pen,
                 "Pen (B)",
@@ -153,15 +162,15 @@ impl Presentation {
         ]
         .into_iter()
         .map(|(action, label, active)| Button {
-            action,
-            label: shrimply_i18n::text(label).into_owned(),
             icon: action.icon(),
-            text: None,
-            color: None,
-            active,
-            separator: action == Action::Pen,
+            ..button(
+                action,
+                shrimply_i18n::text(label).into_owned(),
+                active,
+                action == Action::Pen,
+            )
         })
-        .collect::<Vec<_>>();
+        .collect();
         let fill = state.mode == PaintPreviewMode::Fill;
         let size = Size {
             label: shrimply_i18n::text(if fill {
@@ -180,9 +189,6 @@ impl Presentation {
             digits: u32::from(!fill),
         };
         buttons.push(Button {
-            action: Action::Size,
-            label: size.label.clone(),
-            icon: None,
             text: Some(if fill {
                 format!("{:.0}", size.value)
             } else if size.value < 1.0 {
@@ -190,25 +196,23 @@ impl Presentation {
             } else {
                 format!("{:.0}x", size.value)
             }),
-            color: None,
-            active: false,
-            separator: false,
+            ..button(Action::Size, size.label.clone(), false, false)
         });
+        let selected_palette = state
+            .palette_index
+            .min(paint.palette.len().saturating_sub(1));
         for (index, entry) in paint.palette.iter().enumerate() {
             buttons.push(Button {
-                action: Action::Palette(entry.color.id),
-                label: shrimply_i18n::text_args(
-                    "Paint texture %{number}",
-                    &[("number", (index + 1).to_string())],
-                ),
-                icon: None,
-                text: None,
                 color: Some(entry.color.value_at(time).to_srgba()),
-                active: index
-                    == state
-                        .palette_index
-                        .min(paint.palette.len().saturating_sub(1)),
-                separator: index == 0,
+                ..button(
+                    Action::Palette(entry.color.id),
+                    shrimply_i18n::text_args(
+                        "Paint texture %{number}",
+                        &[("number", (index + 1).to_string())],
+                    ),
+                    index == selected_palette,
+                    index == 0,
+                )
             });
         }
         for (action, label, text, active) in [
@@ -226,13 +230,13 @@ impl Presentation {
             ),
         ] {
             buttons.push(Button {
-                action,
-                label: shrimply_i18n::text(label).into_owned(),
-                icon: None,
                 text: Some(text.into()),
-                color: None,
-                active,
-                separator: action == Action::Previous,
+                ..button(
+                    action,
+                    shrimply_i18n::text(label).into_owned(),
+                    active,
+                    action == Action::Previous,
+                )
             });
         }
         Self { buttons, size }

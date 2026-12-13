@@ -43,7 +43,11 @@ impl InspectorDocument for ClipAddress {
 
 impl InspectorDocument for TrackAddress {
     fn read(&self, project: &Project) -> Result<Value, String> {
-        encode(project.track(self).ok_or("inspector track is unavailable")?)
+        encode(
+            project
+                .track(self)
+                .ok_or("inspector track is unavailable")?,
+        )
     }
 
     fn replace(&self, project: &mut Project, value: Value) -> Result<(), String> {
@@ -85,7 +89,11 @@ enum Target {
     Clip(ClipAddress),
 }
 
-fn resolve(project: &Project, item_id: Option<Uuid>, track_id: Option<Uuid>) -> Result<Target, String> {
+fn resolve(
+    project: &Project,
+    item_id: Option<Uuid>,
+    track_id: Option<Uuid>,
+) -> Result<Target, String> {
     match (item_id, track_id) {
         (None, None) => Ok(Target::Project),
         (Some(_), Some(_)) => Err("provide either item_id or track_id".into()),
@@ -115,7 +123,11 @@ pub fn set(project: &mut Project, request: &SetInspectorRequest) -> Result<Mutat
     }
 }
 
-fn find_track(project: &Project, track_id: Option<Uuid>, item_id: Option<Uuid>) -> Option<TrackAddress> {
+fn find_track(
+    project: &Project,
+    track_id: Option<Uuid>,
+    item_id: Option<Uuid>,
+) -> Option<TrackAddress> {
     let matches = |tid: Uuid, mut items: &mut dyn Iterator<Item = Uuid>| {
         track_id.is_some_and(|id| tid == id)
             || item_id.is_some_and(|id| (&mut items).any(|i| i == id))
@@ -135,19 +147,19 @@ fn find_track(project: &Project, track_id: Option<Uuid>, item_id: Option<Uuid>) 
         return Some(TrackAddress::Caption { track_id: t.id });
     }
     for path in crate::query::concrete_scope_paths(project) {
-        if let Some(t) = project
-            .video_tracks_for_path(&path)
-            .and_then(|ts| ts.iter().find(|t| matches(t.id, &mut t.items.iter().map(|i| i.id))))
-        {
+        if let Some(t) = project.video_tracks_for_path(&path).and_then(|ts| {
+            ts.iter()
+                .find(|t| matches(t.id, &mut t.items.iter().map(|i| i.id)))
+        }) {
             return Some(TrackAddress::Video {
                 sequence_path: path,
                 track_id: t.id,
             });
         }
-        if let Some(t) = project
-            .audio_tracks_for_path(&path)
-            .and_then(|ts| ts.iter().find(|t| matches(t.id, &mut t.items.iter().map(|i| i.id))))
-        {
+        if let Some(t) = project.audio_tracks_for_path(&path).and_then(|ts| {
+            ts.iter()
+                .find(|t| matches(t.id, &mut t.items.iter().map(|i| i.id)))
+        }) {
             return Some(TrackAddress::Audio {
                 sequence_path: path,
                 track_id: t.id,
@@ -168,7 +180,11 @@ trait Catalog: InspectorDocument + Sized + 'static {
     }
 }
 
-fn get_target<T: Catalog>(target: &T, project: &Project, id: Option<&str>) -> Result<Value, String> {
+fn get_target<T: Catalog>(
+    target: &T,
+    project: &Project,
+    id: Option<&str>,
+) -> Result<Value, String> {
     let root = target.read(project)?;
     let props = properties(target, &root, id);
     if let Some(id) = id {
@@ -211,7 +227,12 @@ struct Edit<'a> {
 
 impl Edit<'_> {
     fn value<T: serde::de::DeserializeOwned>(&mut self) -> Result<T, String> {
-        decode(self.root.pointer_mut(self.path).expect("edited field").take())
+        decode(
+            self.root
+                .pointer_mut(self.path)
+                .expect("edited field")
+                .take(),
+        )
     }
 }
 
@@ -251,12 +272,24 @@ impl<T> Field<T> {
 impl Catalog for ProjectTarget {
     const WRITERS: &'static [Field<Self>] = &[
         Field::exact("/name", |_, project, mut edit| {
-            crate::extra::settings(project, &ProjectSettingsRequest { name: Some(edit.value()?), ..Default::default() })
-                .map(|_| ())
+            crate::extra::settings(
+                project,
+                &ProjectSettingsRequest {
+                    name: Some(edit.value()?),
+                    ..Default::default()
+                },
+            )
+            .map(|_| ())
         }),
         Field::exact("/fps", |_, project, mut edit| {
-            crate::extra::settings(project, &ProjectSettingsRequest { fps: Some(edit.value()?), ..Default::default() })
-                .map(|_| ())
+            crate::extra::settings(
+                project,
+                &ProjectSettingsRequest {
+                    fps: Some(edit.value()?),
+                    ..Default::default()
+                },
+            )
+            .map(|_| ())
         }),
         Field::exact("/canvas_size", |_, project, mut edit| {
             let size: shrimply_project_document::project::CanvasSize = edit.value()?;
@@ -305,7 +338,9 @@ impl Catalog for TrackAddress {
             .map(|_| ())
         }),
         Field::exact("/gain_db", |track, project, edit| {
-            use shrimply_project_document::project::{AUDIO_TRACK_GAIN_MAX_DB, AUDIO_TRACK_GAIN_MIN_DB};
+            use shrimply_project_document::project::{
+                AUDIO_TRACK_GAIN_MAX_DB, AUDIO_TRACK_GAIN_MIN_DB,
+            };
             let gain: f32 = decode(edit.root["gain_db"].clone())?;
             if !(AUDIO_TRACK_GAIN_MIN_DB..=AUDIO_TRACK_GAIN_MAX_DB).contains(&gain) {
                 return Err("audio track gain is out of range".into());
@@ -398,10 +433,21 @@ fn tts_field(root: &Value, id: &str, _: &Value) -> bool {
     )
 }
 
-fn set_tts_input(item: &ClipAddress, project: &mut Project, mut edit: Edit<'_>) -> Result<(), String> {
+fn set_tts_input(
+    item: &ClipAddress,
+    project: &mut Project,
+    mut edit: Edit<'_>,
+) -> Result<(), String> {
     let (input_path, _) = edit.path.rsplit_once('/').expect("TTS input path");
-    let key = input_path.strip_prefix("/source/inputs/").expect("TTS input key");
-    let value: TtsValue = decode(edit.root.pointer_mut(input_path).expect("edited TTS input").take())?;
+    let key = input_path
+        .strip_prefix("/source/inputs/")
+        .expect("TTS input key");
+    let value: TtsValue = decode(
+        edit.root
+            .pointer_mut(input_path)
+            .expect("edited TTS input")
+            .take(),
+    )?;
     if let TtsValue::Number { value } = &value
         && !panko_core::fraction_is_finite(*value)
     {
@@ -415,28 +461,72 @@ fn set_tts_input(item: &ClipAddress, project: &mut Project, mut edit: Edit<'_>) 
 
 fn clip_field(root: &Value, id: &str, value: &Value) -> bool {
     const FIELDS: &[&str] = &[
-        "/text", "/color", "/enabled", "/beat_detection", "/speed_method", "/styling_enabled",
-        "/layout_enabled", "/h_align", "/v_align", "/position_x", "/position_y", "/font",
-        "/font_scale", "/writing_direction", "/edge_style", "/text_color", "/background_color",
+        "/text",
+        "/color",
+        "/enabled",
+        "/beat_detection",
+        "/speed_method",
+        "/styling_enabled",
+        "/layout_enabled",
+        "/h_align",
+        "/v_align",
+        "/position_x",
+        "/position_y",
+        "/font",
+        "/font_scale",
+        "/writing_direction",
+        "/edge_style",
+        "/text_color",
+        "/background_color",
         "/edge_color",
     ];
     const GROUPS: &[&str] = &[
-        "transform", "compositing", "gain", "modifiers", "visibility", "motion_blur",
-        "sample_method", "transitions", "color",
+        "transform",
+        "compositing",
+        "gain",
+        "modifiers",
+        "visibility",
+        "motion_blur",
+        "sample_method",
+        "transitions",
+        "color",
     ];
     const CONTENT: &[&str] = &[
-        "text", "shape", "background", "pdf", "blender", "layered_image", "obj", "gaussian",
+        "text",
+        "shape",
+        "background",
+        "pdf",
+        "blender",
+        "layered_image",
+        "obj",
+        "gaussian",
     ];
     const READ_ONLY: &[&str] = &[
-        "id", "kind", "type", "file", "path", "project_path", "project_file", "image_path",
-        "environment_file", "target_item_id", "keyframes", "cache", "cache_key", "analysis",
-        "analysis_generation", "track_id", "expression",
+        "id",
+        "kind",
+        "type",
+        "file",
+        "path",
+        "project_path",
+        "project_file",
+        "image_path",
+        "environment_file",
+        "target_item_id",
+        "keyframes",
+        "cache",
+        "cache_key",
+        "analysis",
+        "analysis_generation",
+        "track_id",
+        "expression",
     ];
     let Some((group, _)) = id.strip_prefix('/').and_then(|s| s.split_once('/')) else {
         return FIELDS.contains(&id);
     };
     let content = group == "content"
-        && root["content"]["kind"].as_str().is_some_and(|k| CONTENT.contains(&k));
+        && root["content"]["kind"]
+            .as_str()
+            .is_some_and(|k| CONTENT.contains(&k));
     let generator = group == "source" && root["source"]["kind"] == "generator";
     (GROUPS.contains(&group) || content || generator)
         && !id.split('/').any(|seg| READ_ONLY.contains(&seg))
@@ -455,7 +545,10 @@ fn set_clip_field(item: &ClipAddress, project: &mut Project, edit: Edit<'_>) -> 
             _ => true,
         }
     }
-    let value = edit.root.pointer(edit.path).expect("edited inspector field");
+    let value = edit
+        .root
+        .pointer(edit.path)
+        .expect("edited inspector field");
     if !numbers_in_range(value) {
         return Err("inspector number is out of range".into());
     }

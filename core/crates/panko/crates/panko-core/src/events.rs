@@ -51,13 +51,7 @@ impl Builder {
             if !valid(value) {
                 return Err("event boundaries must be finite and nonnegative".into());
             }
-            if self.finite.insert(value) {
-                admit(
-                    &mut self.bytes,
-                    self.max_bytes,
-                    std::mem::size_of::<Fraction>(),
-                )?;
-            }
+            admit_insert(&mut self.finite, value, &mut self.bytes, self.max_bytes)?;
         }
         Ok(())
     }
@@ -89,13 +83,7 @@ impl Builder {
             if !valid(value) || value < start || value > end {
                 return Err("periodic event boundaries must lie within their first period".into());
             }
-            if boundaries.insert(value) {
-                admit(
-                    &mut self.bytes,
-                    self.max_bytes,
-                    std::mem::size_of::<Fraction>(),
-                )?;
-            }
+            admit_insert(boundaries, value, &mut self.bytes, self.max_bytes)?;
         }
         Ok(())
     }
@@ -118,6 +106,18 @@ impl Builder {
                 .collect(),
         })
     }
+}
+
+fn admit_insert(
+    set: &mut BTreeSet<Fraction>,
+    value: Fraction,
+    bytes: &mut usize,
+    max_bytes: usize,
+) -> Result<(), String> {
+    if set.insert(value) {
+        admit(bytes, max_bytes, std::mem::size_of::<Fraction>())?;
+    }
+    Ok(())
 }
 
 fn admit(bytes: &mut usize, max_bytes: usize, additional: usize) -> Result<(), String> {

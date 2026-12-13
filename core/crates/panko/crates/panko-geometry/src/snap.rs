@@ -122,6 +122,84 @@ impl Snap2d {
     }
 }
 
+struct SnapSearch {
+    nearest: Option<AxisSnap>,
+    sources: [f32; 3],
+    allowed: AxisFeatures,
+    radius: f32,
+}
+
+impl SnapSearch {
+    fn new(sources: [f32; 3], allowed: AxisFeatures, radius: f32) -> Self {
+        Self {
+            nearest: None,
+            sources,
+            allowed,
+            radius,
+        }
+    }
+
+    fn consider(&mut self, feature: AxisFeature, target: f32, kind: AxisSnapKind, priority: u8) {
+        if !self.allowed.contains(feature) {
+            return;
+        }
+        let source = self.sources[feature as usize];
+        let delta = target - source;
+        let kind_finite = match kind {
+            AxisSnapKind::Align => true,
+            AxisSnapKind::EqualGap {
+                first,
+                second,
+                cross,
+            } => [first.start, first.end, second.start, second.end, cross]
+                .into_iter()
+                .all(f32::is_finite),
+            AxisSnapKind::Mirror {
+                center,
+                peer,
+                cross,
+            } => [center, peer, cross].into_iter().all(f32::is_finite),
+        };
+        if !self.radius.is_finite()
+            || self.radius < 0.0
+            || !delta.is_finite()
+            || !source.is_finite()
+            || !target.is_finite()
+            || !kind_finite
+            || delta.abs() > self.radius
+        {
+            return;
+        }
+        let replace = self.nearest.is_none_or(|cur| {
+            delta.abs() < cur.delta.abs()
+                || (delta.abs() == cur.delta.abs() && priority < cur.priority)
+        });
+        if replace {
+            self.nearest = Some(AxisSnap {
+                delta,
+                source,
+                target,
+                feature,
+                kind,
+                priority,
+            });
+        }
+    }
+
+    fn align(&mut self, target: f32, priority: u8) {
+        if !target.is_finite() {
+            return;
+        }
+        for feature in [
+            AxisFeature::Minimum,
+            AxisFeature::Center,
+            AxisFeature::Maximum,
+        ] {
+            self.consider(feature, target, AxisSnapKind::Align, priority);
+        }
+    }
+}
+
 pub fn transformed_rect_lines(matrix: Mat3, bounds: Rect) -> ([f32; 3], [f32; 3]) {
     let bounds = transformed_rect(matrix, bounds);
     (SnapAxis::X.values(bounds), SnapAxis::Y.values(bounds))
@@ -160,23 +238,15 @@ pub fn nearest_rect_axis_snap(
         return None;
     }
 
-    let mut nearest = None;
     let source_values = axis.values(source);
-    let (source_min, source_max) = axis.range(source);
-    let source_center = source_values[1];
+    let [source_min, source_center, source_max] = source_values;
+    let mut search = SnapSearch::new(source_values, allowed_features, radius);
 
-    for target in explicit.iter().filter(|target| target.value.is_finite()) {
-        consider_align(
-            &mut nearest,
-            source_values,
-            target.value,
-            target.priority,
-            allowed_features,
-            radius,
-        );
+    for target in explicit {
+        search.align(target.value, target.priority);
     }
 
-    let eligible: Vec<_> = peers
+    let mut eligible: Vec<_> = peers
         .iter()
         .copied()
         .filter(|&peer| rect_is_valid(peer) && intervals_near(source, peer, axis.perp(), radius))
@@ -184,42 +254,27 @@ pub fn nearest_rect_axis_snap(
     let extent = axis.component(canvas_size);
     for &peer in &eligible {
         for target in axis.values(peer) {
-            consider_align(
-                &mut nearest,
-                source_values,
-                target,
-                RECT_PRIORITY,
-                allowed_features,
-                radius,
-            );
+            search.align(target, RECT_PRIORITY);
         }
-        if allowed_features.contains(AxisFeature::Center) && extent.is_finite() {
+        if extent.is_finite() {
             let peer_center = axis.center(peer);
-            let target = extent - peer_center;
-            add_axis_snap(
-                &mut nearest,
-                AxisSnap {
-                    delta: target - source_center,
-                    source: source_center,
-                    target,
-                    feature: AxisFeature::Center,
-                    kind: AxisSnapKind::Mirror {
-                        center: extent * 0.5,
-                        peer: peer_center,
-                        cross: relationship_cross(source, &[peer], axis),
-                    },
-                    priority: MIRROR_PRIORITY,
+            search.consider(
+                AxisFeature::Center,
+                extent - peer_center,
+                AxisSnapKind::Mirror {
+                    center: extent * 0.5,
+                    peer: peer_center,
+                    cross: relationship_cross(source, &[peer], axis),
                 },
-                radius,
+                MIRROR_PRIORITY,
             );
         }
     }
 
-    let mut ordered = eligible;
-    ordered.sort_by(|left, right| axis.range(*left).0.total_cmp(&axis.range(*right).0));
-    for (before_index, &before) in ordered.iter().enumerate() {
+    eligible.sort_by(|left, right| axis.range(*left).0.total_cmp(&axis.range(*right).0));
+    for (before_index, &before) in eligible.iter().enumerate() {
         let (before_min, before_max) = axis.range(before);
-        for (after_index, &after) in ordered.iter().enumerate().skip(before_index + 1) {
+        for (after_index, &after) in eligible.iter().enumerate().skip(before_index + 1) {
             if !intervals_near(before, after, axis.perp(), radius) {
                 continue;
             }
@@ -230,94 +285,74 @@ pub fn nearest_rect_axis_snap(
             }
             let cross = relationship_cross(source, &[before, after], axis);
             let excluded = [before_index, after_index];
-            if !gap_is_empty(&ordered, excluded, before_max, after_min, cross, axis) {
-                continue;
-            }
-            let shared_gap = AxisGap {
+            let shared = AxisGap {
                 start: before_max,
                 end: after_min,
             };
-            for (feature, src, target, first, second, check_start, check_end) in [
+            if !gap_is_empty(&eligible, excluded, shared, cross, axis) {
+                continue;
+            }
+            let right_outer = AxisGap {
+                start: after_max,
+                end: after_max + gap,
+            };
+            let left_outer = AxisGap {
+                start: before_min - gap,
+                end: before_min,
+            };
+            for (feature, target, first, second, check) in [
                 (
                     AxisFeature::Minimum,
-                    source_min,
-                    after_max + gap,
-                    shared_gap,
-                    AxisGap {
-                        start: after_max,
-                        end: after_max + gap,
-                    },
-                    after_max,
-                    after_max + gap,
+                    right_outer.end,
+                    shared,
+                    right_outer,
+                    right_outer,
                 ),
                 (
                     AxisFeature::Maximum,
-                    source_max,
-                    before_min - gap,
-                    AxisGap {
-                        start: before_min - gap,
-                        end: before_min,
-                    },
-                    shared_gap,
-                    before_min - gap,
-                    before_min,
+                    left_outer.start,
+                    left_outer,
+                    shared,
+                    left_outer,
                 ),
             ] {
-                if allowed_features.contains(feature)
-                    && gap_is_empty(&ordered, excluded, check_start, check_end, cross, axis)
-                {
-                    add_axis_snap(
-                        &mut nearest,
-                        AxisSnap {
-                            delta: target - src,
-                            source: src,
-                            target,
-                            feature,
-                            kind: AxisSnapKind::EqualGap {
-                                first,
-                                second,
-                                cross,
-                            },
-                            priority: GAP_PRIORITY,
+                if gap_is_empty(&eligible, excluded, check, cross, axis) {
+                    search.consider(
+                        feature,
+                        target,
+                        AxisSnapKind::EqualGap {
+                            first,
+                            second,
+                            cross,
                         },
-                        radius,
+                        GAP_PRIORITY,
                     );
                 }
             }
-
             let source_size = source_max - source_min;
-            if allowed_features.contains(AxisFeature::Center)
-                && source_size.is_finite()
-                && gap >= source_size
-            {
+            if source_size.is_finite() && gap >= source_size {
                 let target = midpoint(before_max, after_min);
                 let delta = target - source_center;
-                add_axis_snap(
-                    &mut nearest,
-                    AxisSnap {
-                        delta,
-                        source: source_center,
-                        target,
-                        feature: AxisFeature::Center,
-                        kind: AxisSnapKind::EqualGap {
-                            first: AxisGap {
-                                start: before_max,
-                                end: source_min + delta,
-                            },
-                            second: AxisGap {
-                                start: source_max + delta,
-                                end: after_min,
-                            },
-                            cross,
+                search.consider(
+                    AxisFeature::Center,
+                    target,
+                    AxisSnapKind::EqualGap {
+                        first: AxisGap {
+                            start: before_max,
+                            end: source_min + delta,
                         },
-                        priority: GAP_PRIORITY,
+                        second: AxisGap {
+                            start: source_max + delta,
+                            end: after_min,
+                        },
+                        cross,
                     },
-                    radius,
+                    GAP_PRIORITY,
                 );
             }
         }
     }
-    nearest
+    search.nearest
 }
 
 pub fn nearest_2d_snap(
@@ -328,84 +363,15 @@ pub fn nearest_2d_snap(
     radius: f32,
 ) -> Snap2d {
     let snap_axis = |sources: [f32; 3], targets: &mut dyn Iterator<Item = f32>| {
-        if !radius.is_finite() || radius < 0.0 {
-            return None;
+        let mut search = SnapSearch::new(sources, AxisFeatures::ALL, radius);
+        for target in targets {
+            search.align(target, 0);
         }
-        let mut nearest = None;
-        for target in targets.filter(|target| target.is_finite()) {
-            consider_align(&mut nearest, sources, target, 0, AxisFeatures::ALL, radius);
-        }
-        nearest
+        search.nearest
     };
     Snap2d {
         x: snap_axis(x_sources, &mut x_targets.into_iter()),
         y: snap_axis(y_sources, &mut y_targets.into_iter()),
-    }
-}
-
-fn consider_align(
-    nearest: &mut Option<AxisSnap>,
-    sources: [f32; 3],
-    target: f32,
-    priority: u8,
-    allowed: AxisFeatures,
-    radius: f32,
-) {
-    for (feature, source) in [
-        (AxisFeature::Minimum, sources[0]),
-        (AxisFeature::Center, sources[1]),
-        (AxisFeature::Maximum, sources[2]),
-    ] {
-        if allowed.contains(feature) {
-            add_axis_snap(
-                nearest,
-                AxisSnap {
-                    delta: target - source,
-                    source,
-                    target,
-                    feature,
-                    kind: AxisSnapKind::Align,
-                    priority,
-                },
-                radius,
-            );
-        }
-    }
-}
-
-fn add_axis_snap(nearest: &mut Option<AxisSnap>, candidate: AxisSnap, radius: f32) {
-    let kind_finite = match candidate.kind {
-        AxisSnapKind::Align => true,
-        AxisSnapKind::EqualGap {
-            first,
-            second,
-            cross,
-        } => [first.start, first.end, second.start, second.end, cross]
-            .into_iter()
-            .all(f32::is_finite),
-        AxisSnapKind::Mirror {
-            center,
-            peer,
-            cross,
-        } => [center, peer, cross].into_iter().all(f32::is_finite),
-    };
-    if !radius.is_finite()
-        || radius < 0.0
-        || !candidate.delta.is_finite()
-        || !candidate.source.is_finite()
-        || !candidate.target.is_finite()
-        || !kind_finite
-        || candidate.delta.abs() > radius
-    {
-        return;
-    }
-    let replace = nearest.is_none_or(|current| {
-        candidate.delta.abs() < current.delta.abs()
-            || (candidate.delta.abs() == current.delta.abs()
-                && candidate.priority < current.priority)
-    });
-    if replace {
-        *nearest = Some(candidate);
     }
 }
 
@@ -425,19 +391,23 @@ fn intervals_near(left: Rect, right: Rect, axis: SnapAxis, tolerance: f32) -> bo
 fn gap_is_empty(
     peers: &[Rect],
     excluded: [usize; 2],
-    start: f32,
-    end: f32,
+    gap: AxisGap,
     cross: f32,
     axis: SnapAxis,
 ) -> bool {
-    if !start.is_finite() || !end.is_finite() || !cross.is_finite() || start >= end {
+    if !gap.start.is_finite() || !gap.end.is_finite() || !cross.is_finite() || gap.start >= gap.end
+    {
         return false;
     }
     let cross_axis = axis.perp();
     peers.iter().enumerate().all(|(index, &peer)| {
         let (pmin, pmax) = axis.range(peer);
         let (cmin, cmax) = cross_axis.range(peer);
-        excluded.contains(&index) || pmax <= start || pmin >= end || cross < cmin || cross > cmax
+        excluded.contains(&index)
+            || pmax <= gap.start
+            || pmin >= gap.end
+            || cross < cmin
+            || cross > cmax
     })
 }
 
@@ -453,10 +423,7 @@ fn relationship_cross(source: Rect, peers: &[Rect], axis: SnapAxis) -> f32 {
         midpoint(min, max)
     } else {
         let weight = 1.0 / peers.len().max(1) as f32;
-        let peer_center = peers
-            .iter()
-            .map(|&peer| cross.center(peer) * weight)
-            .sum::<f32>();
+        let peer_center: f32 = peers.iter().map(|&peer| cross.center(peer) * weight).sum();
         midpoint(cross.center(source), peer_center)
     }
 }
@@ -471,12 +438,7 @@ pub fn nearest_angle_degrees(angle: f32, step: f32, radius: f32) -> Option<f32> 
 }
 
 pub fn rect_axis_feature(rect: Rect, axis: SnapAxis, feature: AxisFeature) -> f32 {
-    let (min, max) = axis.range(rect);
-    match feature {
-        AxisFeature::Minimum => min,
-        AxisFeature::Center => midpoint(min, max),
-        AxisFeature::Maximum => max,
-    }
+    axis.values(rect)[feature as usize]
 }
 
 pub fn resolve_axis_snap(mut snap: AxisSnap, rect: Rect, axis: SnapAxis) -> AxisSnap {

@@ -94,7 +94,10 @@ pub fn prepare(bytes: &[u8]) -> Result<Arc<Prepared>, String> {
         let size = svg.natural_size().map(|side| side.ceil() as u32);
         codecs::validate_size(size, MAX_PIXELS)?;
         (
-            Content::Svg { svg: Arc::new(svg), font_epoch },
+            Content::Svg {
+                svg: Arc::new(svg),
+                font_epoch,
+            },
             size,
             bytes.len().saturating_mul(8),
         )

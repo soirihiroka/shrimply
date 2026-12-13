@@ -7,7 +7,7 @@ license = "GPL-3.0-or-later"
 [features]
 default = ["renderer"]
 renderer = []
-android-media = ["renderer", "dep:glow", "dep:ndk", "dep:shrimply-video-decoder"]
+android-media = ["renderer"]
 preview = ["renderer"]
 
 [dependencies]
@@ -29,11 +29,6 @@ shrimply-scene-3d.workspace = true
 shrimply-visual-frame.workspace = true
 tracing.workspace = true
 wgpu.workspace = true
-
-[target.'cfg(target_os = "android")'.dependencies]
-glow = { workspace = true, optional = true }
-ndk = { version = "0.9.0", default-features = false, features = ["api-level-31"], optional = true }
-shrimply-video-decoder = { workspace = true, optional = true }
 
 [build-dependencies]
 shrimply-slang-build.workspace = true

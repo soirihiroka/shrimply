@@ -1,5 +1,6 @@
 use super::decoration::*;
 use super::items::*;
+use super::tracks::folder_icon;
 use super::*;
 use crate::project::{ItemKind, ItemRef, ProjectItem};
 use crate::rows::{LayoutRow, TrackLayout, kind_order, track_kind_label_color};
@@ -15,6 +16,7 @@ pub(super) fn draw_import_preview(
 ) {
     let preview = &import_preview.preview;
     let visual_icon = import_preview.visual_kind.map(visual_media_kind_icon);
+    let range = (preview.start, preview.end);
     for stream_index in 0..preview.video_streams {
         let Some(row) = layout.preview_row_for_track(
             virtual_tracks,
@@ -25,15 +27,13 @@ pub(super) fn draw_import_preview(
         };
         let y = row_screen_y(row, draw.view);
         draw_video_item(
-            draw.painter,
-            NaturalEndMarker::plain(preview.start, preview.end),
+            draw,
+            NaturalEndMarker::plain(range.0, range.1),
             visual_icon.expect("video import preview has no visual kind"),
-            draw.timeline_x,
             y,
-            draw.view,
             false,
         );
-        draw_status_box(draw.painter, (preview.start, preview.end), draw.timeline_x, y, draw.view, true, DragPreviewStatus::Clear, false);
+        draw_status_box(draw, range, y, true, DragPreviewStatus::Clear, false);
     }
     for stream_index in 0..preview.audio_streams {
         let Some(row) = layout.preview_row_for_track(
@@ -44,14 +44,14 @@ pub(super) fn draw_import_preview(
             continue;
         };
         let y = row_screen_y(row, draw.view);
-        let item = crate::project::AudioItem::builder(preview.start, preview.end)
+        let item = crate::project::AudioItem::builder(range.0, range.1)
             .id(uuid::Uuid::nil())
             .source_duration(import_preview.duration)
             .track_id(stream_index as u32)
             .file(import_preview.source.clone())
             .build();
-        draw_audio_preview(draw, &item, (item.start, item.end), PreviewTimeMode::Move, y, false, None);
-        draw_status_box(draw.painter, (preview.start, preview.end), draw.timeline_x, y, draw.view, true, DragPreviewStatus::Clear, false);
+        draw_audio_preview(draw, &item, range, PreviewTimeMode::Move, y, false, None);
+        draw_status_box(draw, range, y, true, DragPreviewStatus::Clear, false);
     }
 }
 
@@ -69,42 +69,43 @@ pub(super) fn draw_text_drop_preview(
         TrackKind::Comment => {
             let (fill, border) = comment_colors(crate::project::CommentColor::default());
             draw_labeled_clip(
-                draw.painter,
+                draw,
                 preview.start,
                 preview.end,
                 fill,
                 border,
                 &preview.text,
-                draw.timeline_x,
                 y,
-                draw.view,
                 false,
             );
         }
         TrackKind::Caption => draw_labeled_clip(
-            draw.painter,
+            draw,
             preview.start,
             preview.end,
             Color::YELLOW5,
             Color::YELLOW1,
             &preview.text,
-            draw.timeline_x,
             y,
-            draw.view,
             false,
         ),
         TrackKind::Video => draw_video_item(
-            draw.painter,
+            draw,
             NaturalEndMarker::plain(preview.start, preview.end),
             Icon("text-large-symbolic"),
-            draw.timeline_x,
             y,
-            draw.view,
             false,
         ),
         TrackKind::Audio => return,
     }
-    draw_status_box(draw.painter, (preview.start, preview.end), draw.timeline_x, y, draw.view, true, DragPreviewStatus::Clear, false);
+    draw_status_box(
+        draw,
+        (preview.start, preview.end),
+        y,
+        true,
+        DragPreviewStatus::Clear,
+        false,
+    );
 }
 
 #[derive(Default)]
@@ -216,17 +217,32 @@ impl MovePreview {
                 .ghosts
                 .entry(placement.index)
                 .or_insert_with(|| target.map(Transition::new));
-            let h_timing = if placement.snap_time { SNAP_TIMING } else { IMMEDIATE };
+            let h_timing = if placement.snap_time {
+                SNAP_TIMING
+            } else {
+                IMMEDIATE
+            };
             left.advance(now, target[0], h_timing);
             right.advance(now, target[1], h_timing);
             top.advance(now, target[2], SNAP_TIMING);
             let x = time_to_x(left.value() * scale, draw.timeline_x, draw.view);
             let width = ((right.value() - left.value()) * scale / draw.view.seconds_per_pixel)
                 .max(MIN_ITEM_PIXEL_WIDTH);
-            let bounds = rect(x - 1.0, top.value() - draw.view.scroll_y, width + 2.0, TRACK_HEIGHT - 1.0);
+            let bounds = rect(
+                x - 1.0,
+                top.value() - draw.view.scroll_y,
+                width + 2.0,
+                TRACK_HEIGHT - 1.0,
+            );
             let color = drag_status_color(true, placement.status);
-            draw.painter.rect_filled(bounds, 1, color.alpha_multiply(0.19));
-            draw.painter.rect_stroke(bounds, 1, Stroke::new(1.0, color.alpha_multiply(0.72)), StrokeKind::Inside);
+            draw.painter
+                .rect_filled(bounds, 1, color.alpha_multiply(0.19));
+            draw.painter.rect_stroke(
+                bounds,
+                1,
+                Stroke::new(1.0, color.alpha_multiply(0.72)),
+                StrokeKind::Inside,
+            );
         }
 
         let view = draw.view;
@@ -258,16 +274,7 @@ impl MovePreview {
                 projected.get(&placement.index),
             );
             if !placement.valid {
-                draw_status_box(
-                    shifted.painter,
-                    range,
-                    shifted.timeline_x,
-                    y,
-                    shifted.view,
-                    false,
-                    placement.status,
-                    false,
-                );
+                draw_status_box(&shifted, range, y, false, placement.status, false);
             }
         }
     }
@@ -283,8 +290,12 @@ pub(super) fn draw_dragged_group(
     snap_time: bool,
 ) {
     let status = match group.preview_status {
-        DragPreviewStatus::Blocked if !group.blocked_indicators.is_empty() => DragPreviewStatus::Clear,
-        DragPreviewStatus::Overwrite if !group.overwrite_indicators.is_empty() => DragPreviewStatus::Clear,
+        DragPreviewStatus::Blocked if !group.blocked_indicators.is_empty() => {
+            DragPreviewStatus::Clear
+        }
+        DragPreviewStatus::Overwrite if !group.overwrite_indicators.is_empty() => {
+            DragPreviewStatus::Clear
+        }
         status => status,
     };
     let placements = group.items.iter().enumerate().filter_map(|(index, item)| {
@@ -363,33 +374,34 @@ fn draw_preview_item(
     else {
         return;
     };
-    let folder_icon = projected
+    let icon = projected
         .and_then(|clip| clip.sequence_path.as_deref())
-        .map(|path| {
-            if folded_sequence::expanded(project, path) {
-                Icon("folder-open-symbolic")
-            } else {
-                Icon("folder-symbolic")
-            }
-        });
+        .map(|path| folder_icon(folded_sequence::expanded(project, path)));
     let color = match source {
         ItemRef::Comment(source) => {
             let (fill, border) = comment_colors(source.color);
-            draw_labeled_clip(draw.painter, start, end, fill, border, &source.text, draw.timeline_x, y, draw.view, false);
+            draw_labeled_clip(draw, start, end, fill, border, &source.text, y, false);
             return;
         }
         ItemRef::Caption(source) => {
-            draw_labeled_clip(draw.painter, start, end, Color::YELLOW5, Color::YELLOW1, &source.text, draw.timeline_x, y, draw.view, false);
+            draw_labeled_clip(
+                draw,
+                start,
+                end,
+                Color::YELLOW5,
+                Color::YELLOW1,
+                &source.text,
+                y,
+                false,
+            );
             return;
         }
         ItemRef::Video(source) => {
             draw_video_item(
-                draw.painter,
+                draw,
                 preview_video_marker(source, project.canvas_size, start, end, mode),
-                folder_icon.unwrap_or_else(|| video_item_icon(&source.content)),
-                draw.timeline_x,
+                icon.unwrap_or_else(|| video_item_icon(&source.content)),
                 y,
-                draw.view,
                 false,
             );
             if projected.is_some() {
@@ -411,20 +423,12 @@ fn draw_preview_item(
             Color::BLUE1
         }
         ItemRef::Audio(source) => {
-            draw_audio_preview(draw, source, (start, end), mode, y, false, folder_icon);
+            draw_audio_preview(draw, source, (start, end), mode, y, false, icon);
             Color::GREEN1
         }
     };
     if let Some(clip) = projected {
-        super::folded::draw_unplayed_item_ranges(
-            draw.painter,
-            start,
-            end,
-            clip.played_range,
-            y,
-            draw.timeline_x,
-            draw.view,
-        );
+        super::folded::draw_unplayed_item_ranges(draw, start, end, clip.played_range, y);
     }
     let Some((mut intro, mut outro)) = transition_durations(project, address) else {
         return;
@@ -433,17 +437,13 @@ fn draw_preview_item(
         (intro, outro) = fitted_transition_durations(end.saturating_sub(start), intro, outro);
     }
     draw_item_transitions(
-        draw.painter,
+        draw,
         address,
-        start,
-        end,
-        intro,
-        outro,
+        (start, end),
+        (intro, outro),
         None,
         None,
-        draw.timeline_x,
         y,
-        draw.view,
         color,
     );
 }
@@ -460,19 +460,15 @@ fn draw_collision_indicators(
         (blocked, DragPreviewStatus::Blocked),
     ] {
         for &indicator in indicators {
-            let Some(row) = layout.preview_row_for_track(
-                virtual_tracks,
-                indicator.kind,
-                indicator.track_index,
-            ) else {
+            let Some(row) =
+                layout.preview_row_for_track(virtual_tracks, indicator.kind, indicator.track_index)
+            else {
                 continue;
             };
             draw_status_box(
-                draw.painter,
+                draw,
                 (indicator.start, indicator.end),
-                draw.timeline_x,
                 row_screen_y(row, draw.view),
-                draw.view,
                 true,
                 status,
                 true,
@@ -497,7 +493,15 @@ pub(super) fn draw_cut_preview(
     for key in &cut.keys {
         if let Some(row) = layout.row_for_address(&key.track()) {
             let start_y = row_screen_y(row, view);
-            draw_dashed_vertical_line(painter, cut_x, start_y, start_y + TRACK_HEIGHT, 6.0, 4.0, stroke);
+            draw_dashed_vertical_line(
+                painter,
+                cut_x,
+                start_y,
+                start_y + TRACK_HEIGHT,
+                6.0,
+                4.0,
+                stroke,
+            );
         }
     }
 }
@@ -510,6 +514,7 @@ pub(super) fn draw_virtual_track_ghosts(
     height: f64,
     view: TimelineViewState,
 ) {
+    let divider_color = crate::theme::current().sidebar_shade;
     for (row, entry) in layout.entries.iter().enumerate() {
         let LayoutRow::Virtual(key) = entry else {
             continue;
@@ -522,14 +527,19 @@ pub(super) fn draw_virtual_track_ghosts(
         let color = track_kind_label_color(kind);
         let ghost = rect(timeline_x, y, timeline_width, TRACK_HEIGHT.min(height - y));
         painter.rect_filled(ghost, 0, color.alpha_multiply(0.10));
-        painter.rect_stroke(ghost, 0, Stroke::new(1.0, color.alpha_multiply(0.72)), StrokeKind::Inside);
+        painter.rect_stroke(
+            ghost,
+            0,
+            Stroke::new(1.0, color.alpha_multiply(0.72)),
+            StrokeKind::Inside,
+        );
         painter.system_text(
             vec2((timeline_x + 8.0) as f32, (y + 11.0) as f32),
             text_args("New %{kind}", &[("kind", text(kind.label()).into_owned())]),
             FontId::proportional(LABEL_FONT_SIZE),
             color.alpha_multiply(0.92),
         );
-        draw_theme_track_divider(painter, timeline_x, y, timeline_width);
+        draw_track_divider(painter, timeline_x, y, timeline_width, divider_color);
     }
 }
 
@@ -549,14 +559,20 @@ pub(super) fn draw_resize_drag(
         };
         let y = row_screen_y(row, draw.view);
         if let Some(address) = crate::selection_state::item_address(project, item.key) {
-            draw_preview_item(draw, project, &address, (start, end), PreviewTimeMode::Resize, y, None);
+            draw_preview_item(
+                draw,
+                project,
+                &address,
+                (start, end),
+                PreviewTimeMode::Resize,
+                y,
+                None,
+            );
         }
         draw_status_box(
-            draw.painter,
+            draw,
             (start, end),
-            draw.timeline_x,
             y,
-            draw.view,
             resize.valid,
             resize.preview_status,
             false,
@@ -586,34 +602,24 @@ pub fn active_virtual_tracks(
     tracks
 }
 
-pub fn draw_item_drag_status_outline(
-    painter: &TimelinePainter,
-    range: (Time, Time),
-    x: f64,
-    y: f64,
-    view: TimelineViewState,
-    valid_drop: bool,
-    status: DragPreviewStatus,
-) {
-    draw_status_box(painter, range, x, y, view, valid_drop, status, false);
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_status_box(
-    painter: &TimelinePainter,
+pub(super) fn draw_status_box(
+    draw: &TimelineDraw<'_>,
     (start, end): (Time, Time),
-    x: f64,
     y: f64,
-    view: TimelineViewState,
     valid_drop: bool,
     status: DragPreviewStatus,
     fill_background: bool,
 ) {
-    let (item_x, item_width) = item_rect(start, end, x, view);
+    let (item_x, item_width) = item_rect(start, end, draw.timeline_x, draw.view);
     if item_width <= 0.0 || TRACK_HEIGHT <= 0.0 {
         return;
     }
-    let bounds = rect(item_x + 0.5, y + 0.5, (item_width - 1.0).max(1.0), TRACK_HEIGHT - 2.0);
+    let bounds = rect(
+        item_x + 0.5,
+        y + 0.5,
+        (item_width - 1.0).max(1.0),
+        TRACK_HEIGHT - 2.0,
+    );
     if fill_background {
         let fill = match status {
             DragPreviewStatus::Overwrite => Color::new(1.0, 0.68, 0.20, 0.0),
@@ -622,9 +628,9 @@ fn draw_status_box(
                 Color::new(0.78, 0.88, 1.0, 0.12)
             }
         };
-        painter.rect_filled(bounds, 0, fill);
+        draw.painter.rect_filled(bounds, 0, fill);
     }
-    painter.rect_stroke(
+    draw.painter.rect_stroke(
         bounds,
         0,
         Stroke::new(2.0, drag_status_color(valid_drop, status)),

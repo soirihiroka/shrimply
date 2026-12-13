@@ -32,6 +32,39 @@ pub mod noise;
 pub(crate) mod quaternion;
 pub(crate) mod vector;
 
+/// In-place Gauss-Jordan elimination with partial pivoting over `ROWS` pivot columns.
+pub fn gauss_jordan<T: num_traits::Float, const ROWS: usize, const COLS: usize>(
+    matrix: &mut [[T; COLS]; ROWS],
+    epsilon: T,
+) -> bool {
+    for col in 0..ROWS {
+        let mut pivot = col;
+        for row in col + 1..ROWS {
+            if matrix[row][col].abs() > matrix[pivot][col].abs() {
+                pivot = row;
+            }
+        }
+        let divisor = matrix[pivot][col];
+        if !divisor.is_finite() || divisor.abs() <= epsilon {
+            return false;
+        }
+        matrix.swap(col, pivot);
+        for value in &mut matrix[col][col..] {
+            *value = *value / divisor;
+        }
+        let pivot_row = matrix[col];
+        for row in 0..ROWS {
+            if row != col {
+                let factor = matrix[row][col];
+                for c in col..COLS {
+                    matrix[row][c] = matrix[row][c] - factor * pivot_row[c];
+                }
+            }
+        }
+    }
+    true
+}
+
 /// Resolve missing natural dimensions using a source aspect ratio.
 pub fn intrinsic_size(
     dimensions: [Option<f32>; 2],

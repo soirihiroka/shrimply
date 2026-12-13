@@ -33,6 +33,10 @@ pub enum Event {
     },
     Leave,
     Scroll(TimelineScrollEvent),
+    Magnify {
+        delta: f64,
+        pointer: Vec2,
+    },
     Cancel,
 }
 
@@ -189,6 +193,12 @@ impl Scene {
             }
             Event::Leave => self.pointer_exited(),
             Event::Scroll(scroll) => self.pending_scrolls.push(scroll),
+            Event::Magnify { delta, pointer } => {
+                let factor = crate::math::pinch_zoom_factor(delta);
+                self.apply_gesture_zoom(|view, min| {
+                    crate::math::zoom_at_x(view, f64::from(pointer.x), factor, min);
+                });
+            }
             Event::Cancel => {
                 self.touch_input.cancel();
                 self.cancel_touch_drag();
@@ -204,16 +214,16 @@ impl Scene {
             if previous.is_none() {
                 let project = self.project.borrow();
                 self.touch_button =
-                    track_button_at(&project, self.view, origin.x.into(), origin.y.into()).and_then(
-                        |button| {
-                            let bounds = track_controls::track_button_bounds(&project, self.view, button)?;
+                    track_button_at(&project, self.view, origin.x.into(), origin.y.into())
+                        .and_then(|button| {
+                            let bounds =
+                                track_controls::track_button_bounds(&project, self.view, button)?;
                             Some(TouchButtonState {
                                 button,
                                 bounds,
                                 cancelled: false,
                             })
-                        },
-                    );
+                        });
             }
             if self
                 .touch_button
@@ -263,7 +273,10 @@ impl Scene {
                     self.update_input();
                 }
                 TouchAction::Release(point) => {
-                    if self.touch_button.is_some_and(|tb| !tb.bounds.contains(point)) {
+                    if self
+                        .touch_button
+                        .is_some_and(|tb| !tb.bounds.contains(point))
+                    {
                         self.pointer_cancelled();
                     }
                     if !self.touch_button.is_some_and(|tb| tb.cancelled) {
@@ -279,9 +292,7 @@ impl Scene {
                     }
                     self.touch_button = None;
                     self.pointer_exited();
-                    self.touch_selection = None;
-                    self.touch_playhead = None;
-                    self.touch_playing = None;
+                    self.clear_touch_snapshot();
                 }
                 TouchAction::Cancel(reason) => {
                     let playing = (reason == TouchCancelReason::GestureChange)
@@ -297,13 +308,23 @@ impl Scene {
                     center,
                     scale,
                 } => {
-                    self.cancel_scrollbars();
-                    let minimum = min_seconds_per_pixel(frame_step_seconds(&self.project.borrow()));
-                    crate::math::touch_transform(&mut self.view, previous_center, center, scale, minimum);
-                    self.save_zoom();
+                    self.apply_gesture_zoom(|view, min| {
+                        crate::math::touch_transform(view, previous_center, center, scale, min);
+                    });
                 }
             }
         }
+    }
+
+    fn apply_gesture_zoom(&mut self, update: impl FnOnce(&mut TimelineViewState, f64)) {
+        self.cancel_scrollbars();
+        let minimum = min_seconds_per_pixel(frame_step_seconds(&self.project.borrow()));
+        update(&mut self.view, minimum);
+        let viewport = self.track_viewport();
+        if viewport.timeline_width > 0.0 {
+            viewport.clamp(&mut self.view, minimum);
+        }
+        self.save_zoom();
     }
 
     fn cancel_touch_drag(&mut self) {
@@ -320,7 +341,11 @@ impl Scene {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn toggle_audio_recording_at(&mut self, key: TrackKey, position: Time) -> Result<(), String> {
+    pub fn toggle_audio_recording_at(
+        &mut self,
+        key: TrackKey,
+        position: Time,
+    ) -> Result<(), String> {
         if !self.recording_available.0 {
             return Err("Microphone recording is unavailable".into());
         }
@@ -449,14 +474,13 @@ impl Scene {
             let project = self.project.borrow();
             self.view.track_index_width = crate::math::track_index_width(&project);
             self.timeline_end = folded_sequence::expanded_timeline_end(&project);
-            self.expanded_paths.clone_from(&project.expanded_sequence_paths);
+            self.expanded_paths
+                .clone_from(&project.expanded_sequence_paths);
         }
         if self.revision != revision {
             self.revision = revision;
             self.touch_input.cancel();
-            self.touch_selection = None;
-            self.touch_playhead = None;
-            self.touch_playing = None;
+            self.clear_touch_snapshot();
             self.pointer_cancelled();
         }
     }
@@ -528,9 +552,12 @@ impl Scene {
         self.horizontal_scrollbar.end_drag();
         self.vertical_scrollbar.end_drag();
         self.cancel_scrollbars();
-        for id in [self.pressed_track_button.take(), self.hovered_track_button.take()]
-            .into_iter()
-            .flatten()
+        for id in [
+            self.pressed_track_button.take(),
+            self.hovered_track_button.take(),
+        ]
+        .into_iter()
+        .flatten()
         {
             self.track_buttons
                 .entry(id)
@@ -538,14 +565,7 @@ impl Scene {
                 .event(nori::button::Event::Cancelled);
         }
         self.pressed_track_selection = None;
-        self.dragged_group = None;
-        self.folded_drag = None;
-        self.move_preview.clear();
-        self.resize_drag = None;
-        self.transition_drag = None;
-        self.clip_transition_drag = None;
-        self.cut_preview = None;
-        self.view.selection = None;
+        self.clear_active_drags();
         self.view.drag_mode = DragMode::None;
         self.view.drag_moved = false;
         self.primary_down = false;
@@ -563,7 +583,8 @@ impl Scene {
             let mut project = self.project.borrow_mut();
             if track_controls::toggle_track_enabled(&mut project, key) {
                 project::commit_edit(&project, "toggle-track-enabled");
-                let change = project_change_for_kinds(Some(project.duration()), [key.kind], true, false);
+                let change =
+                    project_change_for_kinds(Some(project.duration()), [key.kind], true, false);
                 drop(project);
                 player_state::refresh_project(&self.player, change);
             }

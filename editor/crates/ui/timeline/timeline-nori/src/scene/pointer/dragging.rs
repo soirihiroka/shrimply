@@ -16,7 +16,14 @@ pub(super) fn update(runtime: &mut Scene, project: &Project, position: panko::DV
         return true;
     }
     if let Some(group) = runtime.dragged_group.as_mut() {
-        update_dragged_group(group, project, runtime.view, position.x, position.y, &runtime.snap_repository);
+        update_dragged_group(
+            group,
+            project,
+            runtime.view,
+            position.x,
+            position.y,
+            &runtime.snap_repository,
+        );
         drop_area::update_root_preview(
             drop_area::DragDropContext {
                 project,
@@ -29,7 +36,13 @@ pub(super) fn update(runtime: &mut Scene, project: &Project, position: panko::DV
         return true;
     }
     if let Some(resize) = runtime.resize_drag.as_mut() {
-        update_resize_drag(resize, project, runtime.view, position.x, &runtime.snap_repository);
+        update_resize_drag(
+            resize,
+            project,
+            runtime.view,
+            position.x,
+            &runtime.snap_repository,
+        );
         return true;
     }
     false
@@ -41,16 +54,46 @@ pub(super) fn finish(runtime: &mut Scene, position: panko::DVec2) -> bool {
         || finish_resize(runtime, position)
 }
 
-fn commit_and_refresh(
+fn commit_and_select_addresses(
     runtime: &Scene,
-    project: &mut Project,
+    mut project: std::cell::RefMut<'_, Project>,
     label: &str,
     change: ProjectChange,
+    selected: Vec<project::ItemAddress>,
+    focused: Option<project::ItemAddress>,
 ) {
     project.normalize_clip_transitions();
-    crate::project::commit_edit(project, label);
-    let _ = runtime;
-    let _ = change;
+    crate::project::commit_edit(&project, label);
+    drop(project);
+    selection_state::set_selected_item_addresses(
+        &runtime.selection,
+        &runtime.project.borrow(),
+        selected,
+        focused,
+    );
+    player_state::refresh_project(&runtime.player, change);
+}
+
+fn commit_and_select_keys(
+    runtime: &Scene,
+    mut project: std::cell::RefMut<'_, Project>,
+    label: &str,
+    change: ProjectChange,
+    selected: Vec<ItemKey>,
+    focused: Option<ItemKey>,
+    expand_groups: bool,
+) {
+    project.normalize_clip_transitions();
+    crate::project::commit_edit(&project, label);
+    drop(project);
+    set_selection(
+        &runtime.project.borrow(),
+        &runtime.selection,
+        selected,
+        focused,
+        expand_groups,
+    );
+    player_state::refresh_project(&runtime.player, change);
 }
 
 fn finish_nested(runtime: &mut Scene, position: panko::DVec2) -> bool {
@@ -75,20 +118,19 @@ fn finish_nested(runtime: &mut Scene, position: panko::DVec2) -> bool {
         return true;
     };
     let change = project_change_for_kinds(Some(project.duration()), [kind], true, false);
-    commit_and_refresh(runtime, &mut project, outcome.commit_name, change);
-    drop(project);
     let focused = outcome
         .selected
         .iter()
         .find(|a| a.item_id() == drag.key.item_id())
         .cloned();
-    selection_state::set_selected_item_addresses(
-        &runtime.selection,
-        &runtime.project.borrow(),
+    commit_and_select_addresses(
+        runtime,
+        project,
+        outcome.commit_name,
+        change,
         outcome.selected,
         focused,
     );
-    player_state::refresh_project(&runtime.player, change);
     true
 }
 
@@ -98,7 +140,13 @@ fn finish_root(runtime: &mut Scene, position: panko::DVec2) -> bool {
     };
     if !runtime.view.drag_moved {
         if !runtime.modifiers.ctrl && !runtime.modifiers.shift {
-            set_selection(&runtime.project.borrow(), &runtime.selection, vec![group.grabbed], Some(group.grabbed), true);
+            set_selection(
+                &runtime.project.borrow(),
+                &runtime.selection,
+                vec![group.grabbed],
+                Some(group.grabbed),
+                true,
+            );
         }
         return true;
     }
@@ -123,16 +171,16 @@ fn finish_root(runtime: &mut Scene, position: panko::DVec2) -> bool {
         let Some(moved) = item_drop.apply(&mut project) else {
             return true;
         };
-        let change = project_change_for_kinds(Some(project.duration()), [group.grabbed.kind], true, false);
-        commit_and_refresh(runtime, &mut project, "move-timeline-item-between-tracks", change);
-        drop(project);
-        selection_state::set_selected_item_addresses(
-            &runtime.selection,
-            &runtime.project.borrow(),
+        let change =
+            project_change_for_kinds(Some(project.duration()), [group.grabbed.kind], true, false);
+        commit_and_select_addresses(
+            runtime,
+            project,
+            "move-timeline-item-between-tracks",
+            change,
             vec![moved.clone()],
             Some(moved),
         );
-        player_state::refresh_project(&runtime.player, change);
         return true;
     }
     if !group.valid_drop {
@@ -149,10 +197,15 @@ fn finish_root(runtime: &mut Scene, position: panko::DVec2) -> bool {
         false,
         false,
     );
-    commit_and_refresh(runtime, &mut project, "move-timeline-items", change);
-    drop(project);
-    set_selection(&runtime.project.borrow(), &runtime.selection, selection, focused, false);
-    player_state::refresh_project(&runtime.player, change);
+    commit_and_select_keys(
+        runtime,
+        project,
+        "move-timeline-items",
+        change,
+        selection,
+        focused,
+        false,
+    );
     true
 }
 
@@ -163,7 +216,13 @@ fn finish_resize(runtime: &mut Scene, position: panko::DVec2) -> bool {
     if !runtime.view.drag_moved {
         return true;
     }
-    update_resize_drag(&mut resize, &runtime.project.borrow(), runtime.view, position.x, &runtime.snap_repository);
+    update_resize_drag(
+        &mut resize,
+        &runtime.project.borrow(),
+        runtime.view,
+        position.x,
+        &runtime.snap_repository,
+    );
     if !resize.valid {
         return true;
     }
@@ -179,9 +238,14 @@ fn finish_resize(runtime: &mut Scene, position: panko::DVec2) -> bool {
         false,
         false,
     );
-    commit_and_refresh(runtime, &mut project, "resize-timeline-item", change);
-    drop(project);
-    set_selection(&runtime.project.borrow(), &runtime.selection, selection, focused, true);
-    player_state::refresh_project(&runtime.player, change);
+    commit_and_select_keys(
+        runtime,
+        project,
+        "resize-timeline-item",
+        change,
+        selection,
+        focused,
+        true,
+    );
     true
 }

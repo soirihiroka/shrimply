@@ -1,16 +1,13 @@
 mod expressions;
-mod keyframes;
 
 pub use shrimply_project_document::project;
 
 use panko::Vec2;
-use panko::Vec3;
 use uuid::Uuid;
 
 pub use expressions::{
     ExpressionDiagnostic, PropertyExpression, TransformExpressionCache, expression_symbols,
 };
-pub use keyframes::{color_keyframes_value, scalar_keyframes_value, vec2_keyframes_value};
 use panko_core::Fraction;
 pub use panko_media::FrameVolumeMixer;
 pub use shrimply_lip_sync::{FrameAudioAnalysis, FrameMouthMixer, MouthShape, MouthValue};
@@ -48,19 +45,6 @@ impl VisualEvaluation {
         Self::for_item_with_audio(project, item, position, &audio)
     }
 
-    pub fn for_item_with_volume_mixer(
-        project: &Project,
-        item: &VideoItem,
-        position: Time,
-        volume_mixer: &FrameVolumeMixer,
-    ) -> Self {
-        let audio = FrameAudioAnalysis {
-            volume: volume_mixer.clone(),
-            mouth: FrameMouthMixer::silent(project.audio_tracks.len()),
-        };
-        Self::for_item_with_audio(project, item, position, &audio)
-    }
-
     pub fn for_item_with_audio(
         project: &Project,
         item: &VideoItem,
@@ -68,12 +52,13 @@ impl VisualEvaluation {
         audio: &FrameAudioAnalysis,
     ) -> Self {
         let local_time = generated_item_time(item, position).unwrap_or(Time::ZERO);
-        Self::for_item_at_local_time_with_audio(project, item, position, local_time, audio)
-    }
-
-    pub fn for_item_local_time(project: &Project, item: &VideoItem, local_time: Time) -> Self {
-        let audio = FrameAudioAnalysis::silent(project.audio_tracks.len());
-        Self::for_item_local_time_with_audio(project, item, local_time, &audio)
+        Self::with_times(
+            project,
+            item,
+            local_time,
+            generated_item_animation_time(item, position),
+            audio,
+        )
     }
 
     pub fn for_audio_item_local_time(
@@ -81,7 +66,7 @@ impl VisualEvaluation {
         item: &AudioItem,
         local_time: Time,
     ) -> Self {
-        let expression_nanos = local_time.as_nanos_i128() as u64;
+        let item_seed = item.id.as_u128() as u64;
         Self {
             item_id: item.id,
             local_time,
@@ -98,22 +83,9 @@ impl VisualEvaluation {
             source_height: 0,
             volume_mixer: FrameVolumeMixer::silent(project.audio_tracks.len()),
             mouth_mixer: FrameMouthMixer::silent(project.audio_tracks.len()),
-            seed: expression_nanos ^ item.id.as_u128() as u64,
-            item_seed: item.id.as_u128() as u64,
+            seed: local_time.as_nanos_i128() as u64 ^ item_seed,
+            item_seed,
         }
-    }
-
-    pub fn for_item_local_time_with_volume_mixer(
-        project: &Project,
-        item: &VideoItem,
-        local_time: Time,
-        volume_mixer: &FrameVolumeMixer,
-    ) -> Self {
-        let audio = FrameAudioAnalysis {
-            volume: volume_mixer.clone(),
-            mouth: FrameMouthMixer::silent(project.audio_tracks.len()),
-        };
-        Self::for_item_local_time_with_audio(project, item, local_time, &audio)
     }
 
     pub fn for_item_local_time_with_audio(
@@ -125,22 +97,6 @@ impl VisualEvaluation {
         Self::with_times(project, item, local_time, local_time, audio)
     }
 
-    pub fn for_item_at_local_time_with_audio(
-        project: &Project,
-        item: &VideoItem,
-        position: Time,
-        local_time: Time,
-        audio: &FrameAudioAnalysis,
-    ) -> Self {
-        Self::with_times(
-            project,
-            item,
-            local_time,
-            generated_item_animation_time(item, position),
-            audio,
-        )
-    }
-
     fn with_times(
         project: &Project,
         item: &VideoItem,
@@ -148,7 +104,7 @@ impl VisualEvaluation {
         expression_time: Time,
         audio: &FrameAudioAnalysis,
     ) -> Self {
-        let expression_nanos = expression_time.as_nanos_i128() as u64;
+        let item_seed = item.id.as_u128() as u64;
         let duration = generated_item_keyframe_span(item)
             .map(|(start, end)| end.saturating_sub(start))
             .unwrap_or_else(|| item.end.saturating_sub(item.start));
@@ -165,8 +121,8 @@ impl VisualEvaluation {
             source_height: item.source_height,
             volume_mixer: audio.volume.clone(),
             mouth_mixer: audio.mouth.clone(),
-            seed: expression_nanos ^ item.id.as_u128() as u64,
-            item_seed: item.id.as_u128() as u64,
+            seed: expression_time.as_nanos_i128() as u64 ^ item_seed,
+            item_seed,
         }
     }
 
@@ -178,12 +134,17 @@ impl VisualEvaluation {
         let mut evaluation = self.clone();
         evaluation.local_time = local_time;
         evaluation.expression_time = local_time;
-        evaluation.seed = local_time.as_nanos_i128() as u64 ^ evaluation.item_id.as_u128() as u64;
+        evaluation.seed = local_time.as_nanos_i128() as u64 ^ evaluation.item_seed;
         evaluation
     }
 }
 
 pub type TransformEvaluation = VisualEvaluation;
+
+pub struct ExpressionOutcome<T> {
+    pub value: T,
+    pub error: Option<String>,
+}
 
 pub fn resolve<T: TimelineExpressionValue>(
     value: &TimelineValue<T>,
@@ -193,17 +154,12 @@ pub fn resolve<T: TimelineExpressionValue>(
     resolve_with_error(value, eval, cache).value
 }
 
-pub struct ExpressionOutcome<T> {
-    pub value: T,
-    pub error: Option<String>,
-}
-
 pub fn resolve_with_error<T: TimelineExpressionValue>(
     value: &TimelineValue<T>,
     eval: &TransformEvaluation,
     cache: &mut TransformExpressionCache,
 ) -> ExpressionOutcome<T> {
-    let base = resolve_base(value, eval);
+    let base = value.value_at(eval.local_time);
     let Some(expression) = &value.expression else {
         return ExpressionOutcome {
             value: base,
@@ -225,13 +181,6 @@ pub fn resolve_with_error<T: TimelineExpressionValue>(
     }
 }
 
-pub fn resolve_base<T: TimelineExpressionValue>(
-    value: &TimelineValue<T>,
-    eval: &TransformEvaluation,
-) -> T {
-    value.value_at(eval.local_time)
-}
-
 pub fn resolve_paint_drawing(
     value: &TimelineValue<PaintDrawing>,
     eval: &TransformEvaluation,
@@ -241,26 +190,24 @@ pub fn resolve_paint_drawing(
     let base = value.value_at(eval.local_time);
     let drawing = resolve(value, eval, cache);
     let valid = palette_len > 0
-        && drawing
-            .strokes
-            .iter()
-            .all(|stroke| stroke.color_index < palette_len)
-        && drawing
-            .fills
-            .iter()
-            .all(|fill| fill.color_index < palette_len);
+        && drawing.strokes.iter().all(|s| s.color_index < palette_len)
+        && drawing.fills.iter().all(|f| f.color_index < palette_len);
     if valid { drawing } else { base }
 }
 
-/// Evaluates an expression value without exposing the expression engine to callers.
-pub fn evaluate_expression<T: TimelineExpressionValue>(
-    cache: &mut TransformExpressionCache,
-    eval: &TransformEvaluation,
-    value_id: Uuid,
-    source: &str,
-    base: &T,
-) -> Option<T> {
-    cache.eval_timeline_value(eval, value_id, source, base)
+macro_rules! resolve_struct {
+    ($dst:path, $src:expr, $eval:expr, $cache:expr;
+        $(copy: [$($c:ident),* $(,)?],)?
+        $(val: [$($v:ident),* $(,)?],)?
+        $(extra: { $($k:ident : $e:expr),* $(,)? },)?
+    ) => {{
+        let src = $src;
+        $dst {
+            $($($c: src.$c,)*)?
+            $($($v: resolve(&src.$v, $eval, $cache),)*)?
+            $($($k: $e,)*)?
+        }
+    }};
 }
 
 pub fn resolve_obj_scene(
@@ -274,219 +221,60 @@ pub fn resolve_obj_scene(
         ResolvedTransform3d,
     };
 
+    let toon = &scene.material.toon;
     ResolvedObjScene {
-        model: ResolvedTransform3d {
-            position: resolve_vec3(&scene.model.position, eval, cache),
-            anchor: resolve_vec3(&scene.model.anchor, eval, cache),
-            rotation_degrees: resolve_vec3(&scene.model.rotation_degrees, eval, cache),
-            rotation_order: resolve(&scene.model.rotation_order, eval, cache),
-            scale: resolve_vec3(&scene.model.scale, eval, cache),
-        },
-        camera: ResolvedCamera3d {
-            projection: scene.camera.projection,
-            anti_aliasing: scene.camera.anti_aliasing,
-            position: resolve_vec3(&scene.camera.position, eval, cache),
-            rotation_degrees: resolve_vec3(&scene.camera.rotation_degrees, eval, cache),
-            vertical_fov_degrees: resolve_scalar(&scene.camera.vertical_fov_degrees, eval, cache),
-            orthographic_height: resolve_scalar(&scene.camera.orthographic_height, eval, cache),
-            focus_distance: resolve_scalar(&scene.camera.focus_distance, eval, cache),
-            background_distance: resolve_scalar(&scene.camera.background_distance, eval, cache),
-            background_plane_enabled: scene.camera.background_plane_enabled,
-            background_intensity: resolve_scalar(&scene.camera.background_intensity, eval, cache),
-            background_address_mode: scene.camera.background_address_mode,
-            f_stop: resolve_scalar(&scene.camera.f_stop, eval, cache),
-            exposure_ev: resolve_scalar(&scene.camera.exposure_ev, eval, cache),
-        },
-        material: ResolvedPbrMaterial {
-            base_color: resolve_color(&scene.material.base_color, eval, cache),
-            metallic: resolve_scalar(&scene.material.metallic, eval, cache),
-            roughness: resolve_scalar(&scene.material.roughness, eval, cache),
-            subsurface: resolve_scalar(&scene.material.subsurface, eval, cache),
-            clearcoat: resolve_scalar(&scene.material.clearcoat, eval, cache),
-            sheen: resolve_scalar(&scene.material.sheen, eval, cache),
-            transmission: resolve_scalar(&scene.material.transmission, eval, cache),
-            ior: resolve_scalar(&scene.material.ior, eval, cache),
-            path_tracing: scene.material.path_tracing,
-            light_sampling_quality: scene.material.light_sampling_quality,
-            denoising: scene.material.denoising,
-            normal_mode: scene.material.normal_mode,
-            shading_model: scene.material.shading_model,
-            toon: ResolvedToonMaterial {
-                bands: resolve_scalar(&scene.material.toon.bands, eval, cache),
-                texture_filter: scene.material.toon.texture_filter,
-                color_levels: resolve_scalar(&scene.material.toon.color_levels, eval, cache),
-                kuwahara_radius: resolve_scalar(&scene.material.toon.kuwahara_radius, eval, cache),
-                kuwahara_strength: resolve_scalar(
-                    &scene.material.toon.kuwahara_strength,
-                    eval,
-                    cache,
+        model: resolve_struct!(ResolvedTransform3d, &scene.model, eval, cache;
+            val: [position, anchor, rotation_degrees, rotation_order, scale],
+        ),
+        camera: resolve_struct!(ResolvedCamera3d, &scene.camera, eval, cache;
+            copy: [projection, anti_aliasing, background_plane_enabled, background_address_mode],
+            val: [
+                position, rotation_degrees, vertical_fov_degrees, orthographic_height,
+                focus_distance, background_distance, background_intensity, f_stop, exposure_ev,
+            ],
+        ),
+        material: resolve_struct!(ResolvedPbrMaterial, &scene.material, eval, cache;
+            copy: [path_tracing, light_sampling_quality, denoising, normal_mode, shading_model],
+            val: [base_color, metallic, roughness, subsurface, clearcoat, sheen, transmission, ior],
+            extra: {
+                toon: resolve_struct!(ResolvedToonMaterial, toon, eval, cache;
+                    copy: [texture_filter, shadow_kind],
+                    val: [
+                        bands, color_levels, kuwahara_radius, kuwahara_strength,
+                        shadow_color, shadow_strength, shadow_darkest_tone,
+                        shadow_dot_size, shadow_dot_density, shadow_dot_distribution_randomness,
+                        shadow_dot_size_randomness, shadow_line_direction_degrees, shadow_line_width,
+                        shadow_line_density, shadow_line_distribution_randomness,
+                        shadow_line_width_randomness, shadow_pattern_softness,
+                        shadow_crosshatch_angle_degrees, shadow_crosshatch_max_directions,
+                        rim_color, rim_strength, rim_power, specular_size, specular_strength,
+                    ],
+                    extra: {
+                        outline: resolve_struct!(ResolvedToonOutline, &toon.outline, eval, cache;
+                            copy: [mode, method, quality],
+                            val: [
+                                color, width, opacity, depth_threshold, normal_angle_degrees,
+                                dog_inner_radius, dog_radius_ratio, dog_threshold, dog_sharpness,
+                                offset_variation, width_variation, offset_frequency,
+                                width_frequency, aggressiveness, noise_seed, noise_evolution,
+                            ],
+                        ),
+                    },
                 ),
-                shadow_kind: scene.material.toon.shadow_kind,
-                shadow_color: resolve_color(&scene.material.toon.shadow_color, eval, cache),
-                shadow_strength: resolve_scalar(&scene.material.toon.shadow_strength, eval, cache),
-                shadow_darkest_tone: resolve_scalar(
-                    &scene.material.toon.shadow_darkest_tone,
-                    eval,
-                    cache,
-                ),
-                shadow_dot_size: resolve_scalar(&scene.material.toon.shadow_dot_size, eval, cache),
-                shadow_dot_density: resolve_scalar(
-                    &scene.material.toon.shadow_dot_density,
-                    eval,
-                    cache,
-                ),
-                shadow_dot_distribution_randomness: resolve_scalar(
-                    &scene.material.toon.shadow_dot_distribution_randomness,
-                    eval,
-                    cache,
-                ),
-                shadow_dot_size_randomness: resolve_scalar(
-                    &scene.material.toon.shadow_dot_size_randomness,
-                    eval,
-                    cache,
-                ),
-                shadow_line_direction_degrees: resolve_scalar(
-                    &scene.material.toon.shadow_line_direction_degrees,
-                    eval,
-                    cache,
-                ),
-                shadow_line_width: resolve_scalar(
-                    &scene.material.toon.shadow_line_width,
-                    eval,
-                    cache,
-                ),
-                shadow_line_density: resolve_scalar(
-                    &scene.material.toon.shadow_line_density,
-                    eval,
-                    cache,
-                ),
-                shadow_line_distribution_randomness: resolve_scalar(
-                    &scene.material.toon.shadow_line_distribution_randomness,
-                    eval,
-                    cache,
-                ),
-                shadow_line_width_randomness: resolve_scalar(
-                    &scene.material.toon.shadow_line_width_randomness,
-                    eval,
-                    cache,
-                ),
-                shadow_pattern_softness: resolve_scalar(
-                    &scene.material.toon.shadow_pattern_softness,
-                    eval,
-                    cache,
-                ),
-                shadow_crosshatch_angle_degrees: resolve_scalar(
-                    &scene.material.toon.shadow_crosshatch_angle_degrees,
-                    eval,
-                    cache,
-                ),
-                shadow_crosshatch_max_directions: resolve_scalar(
-                    &scene.material.toon.shadow_crosshatch_max_directions,
-                    eval,
-                    cache,
-                ),
-                rim_color: resolve_color(&scene.material.toon.rim_color, eval, cache),
-                rim_strength: resolve_scalar(&scene.material.toon.rim_strength, eval, cache),
-                rim_power: resolve_scalar(&scene.material.toon.rim_power, eval, cache),
-                specular_size: resolve_scalar(&scene.material.toon.specular_size, eval, cache),
-                specular_strength: resolve_scalar(
-                    &scene.material.toon.specular_strength,
-                    eval,
-                    cache,
-                ),
-                outline: ResolvedToonOutline {
-                    mode: scene.material.toon.outline.mode,
-                    method: scene.material.toon.outline.method,
-                    quality: scene.material.toon.outline.quality,
-                    color: resolve_color(&scene.material.toon.outline.color, eval, cache),
-                    width: resolve_scalar(&scene.material.toon.outline.width, eval, cache),
-                    opacity: resolve_scalar(&scene.material.toon.outline.opacity, eval, cache),
-                    depth_threshold: resolve_scalar(
-                        &scene.material.toon.outline.depth_threshold,
-                        eval,
-                        cache,
-                    ),
-                    normal_angle_degrees: resolve_scalar(
-                        &scene.material.toon.outline.normal_angle_degrees,
-                        eval,
-                        cache,
-                    ),
-                    dog_inner_radius: resolve_scalar(
-                        &scene.material.toon.outline.dog_inner_radius,
-                        eval,
-                        cache,
-                    ),
-                    dog_radius_ratio: resolve_scalar(
-                        &scene.material.toon.outline.dog_radius_ratio,
-                        eval,
-                        cache,
-                    ),
-                    dog_threshold: resolve_scalar(
-                        &scene.material.toon.outline.dog_threshold,
-                        eval,
-                        cache,
-                    ),
-                    dog_sharpness: resolve_scalar(
-                        &scene.material.toon.outline.dog_sharpness,
-                        eval,
-                        cache,
-                    ),
-                    offset_variation: resolve_scalar(
-                        &scene.material.toon.outline.offset_variation,
-                        eval,
-                        cache,
-                    ),
-                    width_variation: resolve_scalar(
-                        &scene.material.toon.outline.width_variation,
-                        eval,
-                        cache,
-                    ),
-                    offset_frequency: resolve_scalar(
-                        &scene.material.toon.outline.offset_frequency,
-                        eval,
-                        cache,
-                    ),
-                    width_frequency: resolve_scalar(
-                        &scene.material.toon.outline.width_frequency,
-                        eval,
-                        cache,
-                    ),
-                    aggressiveness: resolve_scalar(
-                        &scene.material.toon.outline.aggressiveness,
-                        eval,
-                        cache,
-                    ),
-                    noise_seed: resolve_scalar(
-                        &scene.material.toon.outline.noise_seed,
-                        eval,
-                        cache,
-                    ),
-                    noise_evolution: resolve_scalar(
-                        &scene.material.toon.outline.noise_evolution,
-                        eval,
-                        cache,
-                    ),
-                },
             },
-        },
-        shadow_receiver: ResolvedShadowReceiverPlane3d {
-            enabled: resolve_bool(&scene.shadow_receiver.enabled, eval, cache),
-            composite_enabled: scene.shadow_receiver.composite_enabled,
-            intensity: resolve_scalar(&scene.shadow_receiver.intensity, eval, cache),
-            position: resolve_vec3(&scene.shadow_receiver.position, eval, cache),
-            rotation_degrees: resolve_vec3(&scene.shadow_receiver.rotation_degrees, eval, cache),
-            opacity: resolve_scalar(&scene.shadow_receiver.opacity, eval, cache),
-            shadow_strength: resolve_scalar(&scene.shadow_receiver.shadow_strength, eval, cache),
-            reflection: resolve_scalar(&scene.shadow_receiver.reflection, eval, cache),
-            roughness: resolve_scalar(&scene.shadow_receiver.roughness, eval, cache),
-        },
-        environment: ResolvedEnvironment3d {
-            source: scene.environment.effective_source(),
-            file: scene.environment.file.clone(),
-            solid_color: resolve_color(&scene.environment.solid_color, eval, cache),
-            rotation_degrees: resolve_vec3(&scene.environment.rotation_degrees, eval, cache),
-            intensity: resolve_scalar(&scene.environment.intensity, eval, cache),
-        },
+        ),
+        shadow_receiver: resolve_struct!(ResolvedShadowReceiverPlane3d, &scene.shadow_receiver, eval, cache;
+            copy: [composite_enabled],
+            val: [intensity, position, rotation_degrees, opacity, shadow_strength, reflection, roughness],
+            extra: { enabled: resolve_bool(&scene.shadow_receiver.enabled, eval, cache) },
+        ),
+        environment: resolve_struct!(ResolvedEnvironment3d, &scene.environment, eval, cache;
+            val: [solid_color, rotation_degrees, intensity],
+            extra: {
+                source: scene.environment.effective_source(),
+                file: scene.environment.file.clone(),
+            },
+        ),
     }
 }
 
@@ -495,58 +283,18 @@ pub fn resolve_gaussian_scene(
     eval: &VisualEvaluation,
     cache: &mut TransformExpressionCache,
 ) -> shrimply_3dgs_core::RenderParams {
-    let rotation_order = resolve(&scene.model.rotation_order, eval, cache);
     shrimply_3dgs_core::RenderParams {
-        model: shrimply_3dgs_core::Transform {
-            position: resolve_vec3(&scene.model.position, eval, cache),
-            anchor: resolve_vec3(&scene.model.anchor, eval, cache),
-            rotation_degrees: resolve_vec3(&scene.model.rotation_degrees, eval, cache),
-            rotation_order,
-            scale: resolve_vec3(&scene.model.scale, eval, cache),
-        },
-        camera: shrimply_3dgs_core::Camera {
-            projection: scene.camera.projection,
-            position: resolve_vec3(&scene.camera.position, eval, cache),
-            rotation_degrees: resolve_vec3(&scene.camera.rotation_degrees, eval, cache),
-            vertical_fov_degrees: resolve_scalar(&scene.camera.vertical_fov_degrees, eval, cache),
-            orthographic_height: resolve_scalar(&scene.camera.orthographic_height, eval, cache),
-            focus_distance: resolve_scalar(&scene.camera.focus_distance, eval, cache),
-            f_stop: resolve_scalar(&scene.camera.f_stop, eval, cache),
-            exposure_ev: resolve_scalar(&scene.camera.exposure_ev, eval, cache),
-        },
+        model: resolve_struct!(shrimply_3dgs_core::Transform, &scene.model, eval, cache;
+            val: [position, anchor, rotation_degrees, rotation_order, scale],
+        ),
+        camera: resolve_struct!(shrimply_3dgs_core::Camera, &scene.camera, eval, cache;
+            copy: [projection],
+            val: [
+                position, rotation_degrees, vertical_fov_degrees, orthographic_height,
+                focus_distance, f_stop, exposure_ev,
+            ],
+        ),
     }
-}
-
-fn resolve_vec3(
-    value: &TimelineValue<Vec3>,
-    eval: &VisualEvaluation,
-    cache: &mut TransformExpressionCache,
-) -> Vec3 {
-    resolve(value, eval, cache)
-}
-
-pub fn resolve_item_transform(
-    project: &Project,
-    item: &VideoItem,
-    position: Time,
-    cache: &mut TransformExpressionCache,
-) -> ResolvedTransform {
-    let volume_mixer = FrameVolumeMixer::silent(project.audio_tracks.len());
-    resolve_item_transform_with_volume_mixer(project, item, position, &volume_mixer, cache)
-}
-
-pub fn resolve_item_transform_with_volume_mixer(
-    project: &Project,
-    item: &VideoItem,
-    position: Time,
-    volume_mixer: &FrameVolumeMixer,
-    cache: &mut TransformExpressionCache,
-) -> ResolvedTransform {
-    let audio = FrameAudioAnalysis {
-        volume: volume_mixer.clone(),
-        mouth: FrameMouthMixer::silent(project.audio_tracks.len()),
-    };
-    resolve_item_transform_with_audio(project, item, position, &audio, cache)
 }
 
 pub fn resolve_item_transform_with_audio(
@@ -561,12 +309,18 @@ pub fn resolve_item_transform_with_audio(
 }
 
 pub fn resolve_item_base_transform(
-    project: &Project,
+    _project: &Project,
     item: &VideoItem,
     position: Time,
 ) -> ResolvedTransform {
-    let eval = TransformEvaluation::for_item(project, item, position);
-    resolve_base_transform(&item.transform, &eval)
+    let t = generated_item_time(item, position).unwrap_or(Time::ZERO);
+    ResolvedTransform {
+        position: item.transform.position.value_at(t),
+        anchor: item.transform.anchor.value_at(t),
+        scale: item.transform.scale.value_at(t),
+        shear: item.transform.shear.value_at(t),
+        rotation_degrees: item.transform.rotation_degrees.value_at(t),
+    }
 }
 
 pub fn resolve_transform(
@@ -574,26 +328,9 @@ pub fn resolve_transform(
     eval: &TransformEvaluation,
     cache: &mut TransformExpressionCache,
 ) -> ResolvedTransform {
-    ResolvedTransform {
-        position: resolve_vec2(&transform.position, eval, cache),
-        anchor: resolve_vec2(&transform.anchor, eval, cache),
-        scale: resolve_vec2(&transform.scale, eval, cache),
-        shear: resolve_vec2(&transform.shear, eval, cache),
-        rotation_degrees: resolve_scalar(&transform.rotation_degrees, eval, cache),
-    }
-}
-
-pub fn resolve_base_transform(
-    transform: &Transform,
-    eval: &TransformEvaluation,
-) -> ResolvedTransform {
-    ResolvedTransform {
-        position: resolve_base(&transform.position, eval),
-        anchor: resolve_base(&transform.anchor, eval),
-        scale: resolve_base(&transform.scale, eval),
-        shear: resolve_base(&transform.shear, eval),
-        rotation_degrees: resolve_base(&transform.rotation_degrees, eval),
-    }
+    resolve_struct!(ResolvedTransform, transform, eval, cache;
+        val: [position, anchor, scale, shear, rotation_degrees],
+    )
 }
 
 pub fn resolve_scalar(
@@ -605,7 +342,7 @@ pub fn resolve_scalar(
 }
 
 pub fn resolve_vec2(
-    value: &TimelineValue<panko::Vec2>,
+    value: &TimelineValue<Vec2>,
     eval: &TransformEvaluation,
     cache: &mut TransformExpressionCache,
 ) -> Vec2 {
@@ -641,20 +378,16 @@ pub fn resolve_paint_stroke_options(
     eval: &VisualEvaluation,
     cache: &mut TransformExpressionCache,
 ) -> ResolvedPaintStrokeOptions {
-    ResolvedPaintStrokeOptions {
-        width: resolve_scalar(&stroke.width, eval, cache),
-        thinning: resolve_scalar(&stroke.thinning, eval, cache),
-        smoothing: resolve_scalar(&stroke.smoothing, eval, cache),
-        streamline: resolve_scalar(&stroke.streamline, eval, cache),
-        simplification_tolerance: resolve_scalar(&stroke.simplification_tolerance, eval, cache),
-        maximum_subdivision_spacing: resolve_scalar(
-            &stroke.maximum_subdivision_spacing,
-            eval,
-            cache,
-        ),
-        start: resolve_paint_stroke_end(&stroke.start, eval, cache),
-        end: resolve_paint_stroke_end(&stroke.end, eval, cache),
-    }
+    resolve_struct!(ResolvedPaintStrokeOptions, stroke, eval, cache;
+        val: [
+            width, thinning, smoothing, streamline,
+            simplification_tolerance, maximum_subdivision_spacing,
+        ],
+        extra: {
+            start: resolve_paint_stroke_end(&stroke.start, eval, cache),
+            end: resolve_paint_stroke_end(&stroke.end, eval, cache),
+        },
+    )
 }
 
 pub fn resolve_paint_fill_options(
@@ -663,7 +396,7 @@ pub fn resolve_paint_fill_options(
     cache: &mut TransformExpressionCache,
 ) -> ResolvedPaintFillOptions {
     ResolvedPaintFillOptions {
-        closure_tolerance: resolve_scalar(&fill.closure_tolerance, eval, cache),
+        closure_tolerance: resolve(&fill.closure_tolerance, eval, cache),
     }
 }
 
@@ -672,10 +405,9 @@ pub fn resolve_paint_texture_options(
     eval: &VisualEvaluation,
     cache: &mut TransformExpressionCache,
 ) -> ResolvedPaintTextureOptions {
-    ResolvedPaintTextureOptions {
-        repeat_scale: resolve_scalar(&texture.repeat_scale, eval, cache),
-        rotation_degrees: resolve_scalar(&texture.rotation_degrees, eval, cache),
-    }
+    resolve_struct!(ResolvedPaintTextureOptions, texture, eval, cache;
+        val: [repeat_scale, rotation_degrees],
+    )
 }
 
 pub fn resolve_path_offset_modifier(
@@ -684,10 +416,10 @@ pub fn resolve_path_offset_modifier(
     cache: &mut TransformExpressionCache,
 ) -> shrimply_paint_geometry::ResolvedPathOffset {
     shrimply_paint_geometry::ResolvedPathOffset {
-        amplitude: resolve_scalar(&modifier.amplitude, eval, cache).max(0.0),
-        spacing: resolve_scalar(&modifier.spacing, eval, cache).max(0.1),
-        seed: resolve_scalar(&modifier.seed, eval, cache),
-        evolution: resolve_scalar(&modifier.evolution, eval, cache),
+        amplitude: resolve(&modifier.amplitude, eval, cache).max(0.0),
+        spacing: resolve(&modifier.spacing, eval, cache).max(0.1),
+        seed: resolve(&modifier.seed, eval, cache),
+        evolution: resolve(&modifier.evolution, eval, cache),
     }
 }
 
@@ -696,9 +428,8 @@ fn resolve_paint_stroke_end(
     eval: &VisualEvaluation,
     cache: &mut TransformExpressionCache,
 ) -> ResolvedPaintStrokeEndOptions {
-    ResolvedPaintStrokeEndOptions {
-        cap: resolve_bool(&end.cap, eval, cache),
-        taper: resolve(&end.taper, eval, cache),
-        taper_distance: resolve_scalar(&end.taper_distance, eval, cache),
-    }
+    resolve_struct!(ResolvedPaintStrokeEndOptions, end, eval, cache;
+        val: [taper, taper_distance],
+        extra: { cap: resolve_bool(&end.cap, eval, cache) },
+    )
 }

@@ -820,7 +820,7 @@ impl<'a> FlatFrame<'a> {
                             p.set_scissor_rect(x, y, w, h);
                             p.set_bind_group(
                                 blur_bindings::SOURCE_GROUP,
-                                bindings,
+                                bindings.as_ref(),
                                 &[material.offset],
                             );
                             p.draw(0..3, axis..axis + 1);

@@ -1,5 +1,4 @@
 use super::*;
-use crate::app::FocusTarget;
 use nori_ui::{Label, Role, Sheet, SheetResponse};
 
 pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Pointer) {
@@ -7,7 +6,7 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
         dialog.modal_bounds = Some(ui.surface_bounds(panel));
         let browser = dialog.location.as_mut().expect("directory");
         let input = dialog.input.as_mut().expect("location");
-        let label = crate::app::settings::model::text(&browser.request, "accept_label");
+        let label = browser.picker.accept_label.as_str();
         let enabled = !input.text().is_empty();
         let sheet = Sheet::with_response(
             ui,
@@ -53,8 +52,9 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
         if browser.focus_key != Some(key) {
             browser.focus_key = Some(key);
             dialog.focus_order.clear();
+            let push = &mut dialog.focus_order;
             let mut focus = |action, range| {
-                dialog.focus_order.push(FocusTarget {
+                push.push(crate::app::FocusTarget {
                     action,
                     range,
                     tab_stop: true,

@@ -12,51 +12,18 @@ use serde::Serialize;
 mod dependency_queue;
 pub use dependency_queue::DependencyQueue;
 
-pub trait Task<P> {
-    type Output;
-
-    /// Artifact indices released by this task before it completes.
-    const ARTIFACTS: usize = 0;
-
-    fn run(self, context: &TaskContext<'_, P>) -> Result<Self::Output, String>;
-}
-
-impl<P, T, F> Task<P> for F
-where
-    F: FnOnce(&TaskContext<'_, P>) -> Result<T, String>,
-{
-    type Output = T;
-
-    fn run(self, context: &TaskContext<'_, P>) -> Result<T, String> {
-        self(context)
-    }
-}
-
 #[derive(Clone, Copy)]
-pub struct Dependency(usize, Option<usize>);
+pub struct Dependency(usize);
 
-pub struct Output<T> {
-    job: usize,
-    artifacts: usize,
-    value: Arc<Mutex<Option<T>>>,
-}
+pub struct Output<T>(usize, Arc<Mutex<Option<T>>>);
 
 impl<T> Output<T> {
     pub fn completion(&self) -> Dependency {
-        Dependency(self.job, None)
-    }
-
-    pub fn artifact(&self, index: usize) -> Dependency {
-        assert!(index < self.artifacts, "undeclared task artifact");
-        Dependency(self.job, Some(index))
+        Dependency(self.0)
     }
 
     pub fn take(self) -> T {
-        self.value
-            .lock()
-            .unwrap()
-            .take()
-            .expect("task output ready")
+        self.1.lock().unwrap().take().expect("task output ready")
     }
 }
 
@@ -77,20 +44,13 @@ pub struct Progress<P> {
     pub value: Option<P>,
 }
 
-#[derive(Clone, Copy)]
-enum Lane {
-    Caller,
-    Worker,
-}
-
-type Operation<'a, P> = dyn FnOnce(&TaskContext<'_, P>) -> Result<(), String> + 'a;
-type WorkerOperation<'a, P> = dyn FnOnce(&TaskContext<'_, P>) -> Result<(), String> + Send + 'a;
-type Notify<'a, P> = dyn FnMut(&[Progress<P>]) + Send + 'a;
+type Op<'a, P> = Box<dyn FnOnce(&TaskContext<'_, P>) -> Result<(), String> + 'a>;
+type WorkerOp<'a, P> = Box<dyn FnOnce(&TaskContext<'_, P>) -> Result<(), String> + Send + 'a>;
 
 pub struct Scheduler<'a, P> {
     state: State<P>,
-    caller: HashMap<usize, Box<Operation<'a, P>>>,
-    worker: HashMap<usize, Box<WorkerOperation<'a, P>>>,
+    caller: HashMap<usize, Op<'a, P>>,
+    worker: HashMap<usize, WorkerOp<'a, P>>,
 }
 
 impl<'a, P> Default for Scheduler<'a, P> {
@@ -100,7 +60,6 @@ impl<'a, P> Default for Scheduler<'a, P> {
                 graph: DependencyQueue::new(),
                 ready: Default::default(),
                 progress: Vec::new(),
-                artifacts: Vec::new(),
                 unfinished: 0,
                 failure: None,
             },
@@ -111,35 +70,42 @@ impl<'a, P> Default for Scheduler<'a, P> {
 }
 
 impl<'a, P: 'a> Scheduler<'a, P> {
-    pub fn on_caller<T: Task<P> + 'a>(
+    pub fn on_caller<T: 'a>(
         &mut self,
         label: &'static str,
         dependencies: impl IntoIterator<Item = Dependency>,
-        task: T,
-    ) -> Output<T::Output> {
-        let output = self.state.register::<T>(label, Lane::Caller, dependencies);
-        self.caller
-            .insert(output.job, Box::new(bind(task, &output)));
-        output
+        task: impl FnOnce(&TaskContext<'_, P>) -> Result<T, String> + 'a,
+    ) -> Output<T> {
+        let out = self.state.register(label, 0, dependencies);
+        let slot = Arc::clone(&out.1);
+        self.caller.insert(
+            out.0,
+            Box::new(move |ctx| {
+                *slot.lock().unwrap() = Some(task(ctx)?);
+                Ok(())
+            }),
+        );
+        out
     }
 
-    pub fn on_worker<T: Task<P> + Send + 'a>(
+    pub fn on_worker<T: Send + 'a>(
         &mut self,
         label: &'static str,
         dependencies: impl IntoIterator<Item = Dependency>,
-        task: T,
-    ) -> Output<T::Output>
-    where
-        T::Output: Send,
-    {
-        let output = self.state.register::<T>(label, Lane::Worker, dependencies);
-        self.worker
-            .insert(output.job, Box::new(bind(task, &output)));
-        output
+        task: impl FnOnce(&TaskContext<'_, P>) -> Result<T, String> + Send + 'a,
+    ) -> Output<T> {
+        let out = self.state.register(label, 1, dependencies);
+        let slot = Arc::clone(&out.1);
+        self.worker.insert(
+            out.0,
+            Box::new(move |ctx| {
+                *slot.lock().unwrap() = Some(task(ctx)?);
+                Ok(())
+            }),
+        );
+        out
     }
 
-    /// Run ready tasks on scoped workers and on the calling thread.
-    /// Progress callbacks receive the entire graph in submission order.
     pub fn run(
         mut self,
         workers: NonZeroUsize,
@@ -151,85 +117,63 @@ impl<'a, P: 'a> Scheduler<'a, P> {
         self.state.graph.queue_finished();
         self.state.enqueue_ready();
         progress(&self.state.progress);
-        let workers = workers.get().min(self.worker.len());
+        let worker_count = workers.get().min(self.worker.len());
         let worker = Mutex::new(self.worker);
-        let runtime = Runtime {
-            state: Mutex::new((self.state, Box::new(progress))),
-            wake: Condvar::new(),
-        };
+        let shared: Shared<'_, P> = Mutex::new((self.state, Box::new(progress)));
+        let wake = Condvar::new();
         std::thread::scope(|scope| {
-            for _ in 0..workers {
-                let (runtime, worker) = (&runtime, &worker);
-                if let Err(error) = std::thread::Builder::new().spawn_scoped(scope, move || {
-                    runtime.execute(Lane::Worker, |job, context| {
+            for _ in 0..worker_count {
+                let (shared, wake, worker) = (&shared, &wake, &worker);
+                if let Err(e) = std::thread::Builder::new().spawn_scoped(scope, move || {
+                    execute(shared, wake, 1, |job, ctx| {
                         let task = worker
                             .lock()
                             .unwrap()
                             .remove(&job)
                             .expect("ready worker task");
-                        task(context)
+                        task(ctx)
                     });
                 }) {
-                    runtime.abort(format!("Start task worker: {error}"));
+                    abort(shared, wake, format!("Start task worker: {e}"));
                     return;
                 }
             }
-            runtime.execute(Lane::Caller, |job, context| {
-                self.caller.remove(&job).expect("ready caller task")(context)
+            execute(&shared, &wake, 0, |job, ctx| {
+                self.caller.remove(&job).expect("ready caller task")(ctx)
             });
         });
-        match runtime
-            .state
+        shared
             .into_inner()
-            .unwrap_or_else(|err| err.into_inner())
+            .unwrap_or_else(|e| e.into_inner())
             .0
             .failure
-        {
-            Some(error) => Err(error),
-            None => Ok(()),
-        }
-    }
-}
-
-fn bind<P, T: Task<P>>(
-    task: T,
-    output: &Output<T::Output>,
-) -> impl FnOnce(&TaskContext<'_, P>) -> Result<(), String> + use<P, T> {
-    let value = Arc::clone(&output.value);
-    move |context| {
-        let result = task.run(context)?;
-        *value.lock().unwrap() = Some(result);
-        Ok(())
+            .map_or(Ok(()), Err)
     }
 }
 
 struct State<P> {
-    graph: DependencyQueue<usize, Option<usize>, Lane>,
+    graph: DependencyQueue<usize, (), usize>,
     ready: [VecDeque<usize>; 2],
     progress: Vec<Progress<P>>,
-    artifacts: Vec<Vec<bool>>,
     unfinished: usize,
     failure: Option<String>,
 }
 
 impl<P> State<P> {
-    fn register<T: Task<P>>(
+    fn register<T>(
         &mut self,
         label: &'static str,
-        lane: Lane,
-        dependencies: impl IntoIterator<Item = Dependency>,
-    ) -> Output<T::Output> {
+        lane: usize,
+        deps: impl IntoIterator<Item = Dependency>,
+    ) -> Output<T> {
         let job = self.progress.len();
         self.graph.queue(
             job,
             lane,
-            dependencies
-                .into_iter()
-                .map(|Dependency(producer, artifact)| {
-                    assert!(producer < job, "task dependency must be registered first");
-                    assert!(artifact.is_none_or(|index| index < self.artifacts[producer].len()));
-                    (producer, artifact)
-                }),
+            deps.into_iter().map(|Dependency(p)| {
+                assert!(p < job, "task dependency must be registered first");
+                (p, ())
+            }),
             1,
         );
         self.progress.push(Progress {
@@ -238,148 +182,102 @@ impl<P> State<P> {
             waiting_for: Arc::default(),
             value: None,
         });
-        self.artifacts.push(vec![false; T::ARTIFACTS]);
         self.unfinished += 1;
-        Output {
-            job,
-            artifacts: T::ARTIFACTS,
-            value: Arc::default(),
-        }
+        Output(job, Arc::default())
     }
 
     fn enqueue_ready(&mut self) {
         while let Some((job, lane, _)) = self.graph.dequeue() {
-            self.ready[lane as usize].push_back(job);
+            self.ready[lane].push_back(job);
         }
         for job in 0..self.progress.len() {
             if self.progress[job].status == Status::Waiting {
-                let mut producers: Vec<_> = self
+                let mut deps: Vec<_> = self
                     .graph
                     .pending_dependencies(&job)
-                    .map(|(producer, _)| *producer)
+                    .map(|(&p, _)| p)
                     .collect();
-                producers.sort_unstable();
-                producers.dedup();
-                self.progress[job].waiting_for = producers
-                    .into_iter()
-                    .map(|producer| self.progress[producer].label)
-                    .collect();
+                deps.sort_unstable();
+                deps.dedup();
+                self.progress[job].waiting_for =
+                    deps.into_iter().map(|p| self.progress[p].label).collect();
             }
         }
     }
 }
 
-struct Runtime<'a, P> {
-    state: Mutex<(State<P>, Box<Notify<'a, P>>)>,
-    wake: Condvar,
+type Shared<'a, P> = Mutex<(State<P>, Box<dyn FnMut(&[Progress<P>]) + Send + 'a>)>;
+
+fn abort<P>(shared: &Shared<'_, P>, wake: &Condvar, error: String) {
+    shared
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .0
+        .failure
+        .get_or_insert(error);
+    wake.notify_all();
 }
 
-impl<P> Runtime<'_, P> {
-    fn abort(&self, error: String) {
-        let mut shared = self.state.lock().unwrap_or_else(|err| err.into_inner());
-        shared.0.failure.get_or_insert(error);
-        self.wake.notify_all();
-    }
-
-    fn execute(
-        &self,
-        lane: Lane,
-        mut run: impl FnMut(usize, &TaskContext<'_, P>) -> Result<(), String>,
-    ) {
-        if catch_unwind(AssertUnwindSafe(|| {
-            loop {
-                let mut shared = self.state.lock().unwrap();
-                let job = loop {
-                    let state = &mut shared.0;
-                    if state.failure.is_some() || state.unfinished == 0 {
-                        return;
-                    }
-                    if let Some(job) = state.ready[lane as usize].pop_front() {
-                        break job;
-                    }
-                    shared = self.wake.wait(shared).unwrap();
-                };
-                let (state, notify) = &mut *shared;
-                state.progress[job].status = Status::Running;
-                notify(&state.progress);
-                drop(shared);
-
-                let update = |event| {
-                    let mut shared = self.state.lock().unwrap();
-                    let (state, notify) = &mut *shared;
-                    if let Some(error) = &state.failure {
-                        return Err(error.clone());
-                    }
-                    match event {
-                        Update::Progress(value) => {
-                            state.progress[job].value = Some(value);
-                            notify(&state.progress);
-                        }
-                        Update::Artifact(index) => {
-                            let published = &mut state.artifacts[job][index];
-                            assert!(!*published, "task artifact already published");
-                            *published = true;
-                            state.graph.finish(&job, &Some(index));
-                            state.enqueue_ready();
-                            notify(&state.progress);
-                            self.wake.notify_all();
-                        }
-                    }
-                    Ok(())
-                };
-                let result = run(job, &TaskContext { update: &update });
-
-                let mut shared = self.state.lock().unwrap();
-                let (state, notify) = &mut *shared;
-                state.unfinished -= 1;
-                let result = result.and_then(|()| {
-                    if state.artifacts[job].contains(&false) {
-                        Err(format!(
-                            "Task {} did not publish all its artifacts",
-                            state.progress[job].label
-                        ))
-                    } else {
-                        Ok(())
-                    }
-                });
-                match result {
-                    Ok(()) => {
-                        state.progress[job].status = Status::Complete;
-                        state.graph.finish(&job, &None);
-                        state.enqueue_ready();
-                    }
-                    Err(error) => {
-                        state.progress[job].status = Status::Failed;
-                        state.failure.get_or_insert(error);
-                    }
+fn execute<P>(
+    shared: &Shared<'_, P>,
+    wake: &Condvar,
+    lane: usize,
+    mut run: impl FnMut(usize, &TaskContext<'_, P>) -> Result<(), String>,
+) {
+    if catch_unwind(AssertUnwindSafe(|| {
+        loop {
+            let mut guard = shared.lock().unwrap();
+            let job = loop {
+                if guard.0.failure.is_some() || guard.0.unfinished == 0 {
+                    return;
                 }
-                self.wake.notify_all();
-                notify(&state.progress);
+                if let Some(job) = guard.0.ready[lane].pop_front() {
+                    break job;
+                }
+                guard = wake.wait(guard).unwrap();
+            };
+            guard.0.progress[job].status = Status::Running;
+            (guard.1)(&guard.0.progress);
+            drop(guard);
+
+            let update = |value| {
+                let mut g = shared.lock().unwrap();
+                if let Some(error) = &g.0.failure {
+                    return Err(error.clone());
+                }
+                g.0.progress[job].value = Some(value);
+                (g.1)(&g.0.progress);
+                Ok(())
+            };
+            let result = run(job, &TaskContext(&update));
+
+            let mut g = shared.lock().unwrap();
+            g.0.unfinished -= 1;
+            match result {
+                Ok(()) => {
+                    g.0.progress[job].status = Status::Complete;
+                    g.0.graph.finish(&job, &());
+                    g.0.enqueue_ready();
+                }
+                Err(error) => {
+                    g.0.progress[job].status = Status::Failed;
+                    g.0.failure.get_or_insert(error);
+                }
             }
-        }))
-        .is_err()
-        {
-            self.abort("A scheduled task panicked".into());
+            wake.notify_all();
+            (g.1)(&g.0.progress);
         }
+    }))
+    .is_err()
+    {
+        abort(shared, wake, "A scheduled task panicked".into());
     }
 }
 
-enum Update<P> {
-    Progress(P),
-    Artifact(usize),
-}
-
-pub struct TaskContext<'a, P> {
-    update: &'a dyn Fn(Update<P>) -> Result<(), String>,
-}
+pub struct TaskContext<'a, P>(&'a dyn Fn(P) -> Result<(), String>);
 
 impl<P> TaskContext<'_, P> {
     pub fn progress(&self, value: P) -> Result<(), String> {
-        (self.update)(Update::Progress(value))
-    }
-
-    /// Release dependencies on data already published by this task.
-    pub fn publish(&self, index: usize) -> Result<(), String> {
-        (self.update)(Update::Artifact(index))
+        (self.0)(value)
     }
 }

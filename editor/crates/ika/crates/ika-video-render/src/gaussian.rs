@@ -130,7 +130,11 @@ impl State {
         }
     }
 
-    fn ensure_uploaded(&mut self, device: &wgpu::Device, session: &RenderSession) -> Result<(), String> {
+    fn ensure_uploaded(
+        &mut self,
+        device: &wgpu::Device,
+        session: &RenderSession,
+    ) -> Result<(), String> {
         if self
             .uploaded
             .as_ref()
@@ -148,20 +152,15 @@ impl State {
             .par_iter()
             .map(shader::GaussianSource::from_gaussian)
             .collect();
-        let sh_per = cloud.higher_order_coefficients_per_channel() * 3;
-        let higher_order_data: Vec<f32> = if sh_per > 0 {
-            cloud
-                .gaussians
-                .par_iter()
-                .flat_map_iter(|g| g.spherical_harmonics[3..3 + sh_per].iter().copied())
-                .collect()
+        let higher_order_slice: &[f32] = if cloud.higher_order_spherical_harmonics.is_empty() {
+            &[0.0]
         } else {
-            vec![0.0]
+            &cloud.higher_order_spherical_harmonics
         };
         let storage_rw = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
         let u32_bytes = u64::from(count) * 4;
         let group_count = count.div_ceil(SORT_THREADS);
-        let mk = |label, size, usage| {
+        let mk = |label, size: u64, usage| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: Some(label),
                 size: size.max(16),
@@ -178,7 +177,7 @@ impl State {
             }),
             higher_order: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
                 label: Some("3DGS SH"),
-                contents: pod_bytes(&higher_order_data),
+                contents: pod_bytes(higher_order_slice),
                 usage: wgpu::BufferUsages::STORAGE,
             }),
             sort_keys: mk("3DGS sort keys", u32_bytes, storage_rw),
@@ -221,6 +220,7 @@ impl State {
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                         | wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
                 .create_view(&Default::default())
         };
@@ -249,12 +249,8 @@ impl Renderer {
         let state = self.gaussian.get_or_insert_with(|| State::new(device));
         state.ensure_uploaded(device, session)?;
         state.ensure_target(device, (width, height));
-        let uniforms = shader::GaussianUniforms::from_render_params(
-            params,
-            session.cloud(),
-            width,
-            height,
-        )?;
+        let uniforms =
+            shader::GaussianUniforms::from_render_params(params, session.cloud(), width, height)?;
         queue.write_buffer(&state.uniform, 0, uniforms.as_bytes());
         let u = state.uploaded.as_ref().expect("uploaded 3DGS cloud");
         let t = state.target.as_ref().expect("3DGS render target");
@@ -286,12 +282,30 @@ impl Renderer {
                 label: Some("3DGS prepare"),
                 layout: &state.prepare_sort.get_bind_group_layout(0),
                 entries: &[
-                    wgpu::BindGroupEntry { binding: shader::GAUSSIANS_BINDING, resource: u.gaussians.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: shader::UNIFORMS_BINDING, resource: state.uniform.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: shader::SORT_KEYS_OUT_BINDING, resource: u.sort_keys.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: shader::SORT_INDICES_OUT_BINDING, resource: u.sorted_indices.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: shader::DRAW_INDIRECT_BINDING, resource: u.draw_indirect.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: shader::SORT_CONSTANTS_BINDING, resource: sc.as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: shader::GAUSSIANS_BINDING,
+                        resource: u.gaussians.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::UNIFORMS_BINDING,
+                        resource: state.uniform.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::SORT_KEYS_OUT_BINDING,
+                        resource: u.sort_keys.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::SORT_INDICES_OUT_BINDING,
+                        resource: u.sorted_indices.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::DRAW_INDIRECT_BINDING,
+                        resource: u.draw_indirect.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::SORT_CONSTANTS_BINDING,
+                        resource: sc.as_entire_binding(),
+                    },
                 ],
             });
             let mut pass = encoder.begin_compute_pass(&Default::default());
@@ -304,37 +318,80 @@ impl Renderer {
         for pass_idx in 0..RADIX_PASSES {
             let sc = sort_const_buf(pass_idx * RADIX_BITS);
             let (keys_in, indices_in, keys_out, indices_out) = if pass_idx % 2 == 0 {
-                (&u.sort_keys, &u.sorted_indices, &u.scratch_keys, &u.scratch_indices)
+                (
+                    &u.sort_keys,
+                    &u.sorted_indices,
+                    &u.scratch_keys,
+                    &u.scratch_indices,
+                )
             } else {
-                (&u.scratch_keys, &u.scratch_indices, &u.sort_keys, &u.sorted_indices)
+                (
+                    &u.scratch_keys,
+                    &u.scratch_indices,
+                    &u.sort_keys,
+                    &u.sorted_indices,
+                )
             };
             let hist_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("3DGS hist"),
                 layout: &state.radix_histogram.get_bind_group_layout(0),
                 entries: &[
-                    wgpu::BindGroupEntry { binding: shader::SORT_KEYS_IN_BINDING, resource: keys_in.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: shader::SORT_GROUP_OFFSETS_BINDING, resource: u.sort_group_offsets.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: shader::SORT_CONSTANTS_BINDING, resource: sc.as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: shader::SORT_KEYS_IN_BINDING,
+                        resource: keys_in.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::SORT_GROUP_OFFSETS_BINDING,
+                        resource: u.sort_group_offsets.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::SORT_CONSTANTS_BINDING,
+                        resource: sc.as_entire_binding(),
+                    },
                 ],
             });
             let pref_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("3DGS prefix"),
                 layout: &state.radix_prefix.get_bind_group_layout(0),
                 entries: &[
-                    wgpu::BindGroupEntry { binding: shader::SORT_GROUP_OFFSETS_BINDING, resource: u.sort_group_offsets.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: shader::SORT_CONSTANTS_BINDING, resource: sc.as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: shader::SORT_GROUP_OFFSETS_BINDING,
+                        resource: u.sort_group_offsets.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::SORT_CONSTANTS_BINDING,
+                        resource: sc.as_entire_binding(),
+                    },
                 ],
             });
             let scat_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("3DGS scatter"),
                 layout: &state.radix_scatter.get_bind_group_layout(0),
                 entries: &[
-                    wgpu::BindGroupEntry { binding: shader::SORT_KEYS_IN_BINDING, resource: keys_in.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: shader::SORT_INDICES_IN_BINDING, resource: indices_in.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: shader::SORT_KEYS_OUT_BINDING, resource: keys_out.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: shader::SORT_INDICES_OUT_BINDING, resource: indices_out.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: shader::SORT_GROUP_OFFSETS_BINDING, resource: u.sort_group_offsets.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: shader::SORT_CONSTANTS_BINDING, resource: sc.as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: shader::SORT_KEYS_IN_BINDING,
+                        resource: keys_in.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::SORT_INDICES_IN_BINDING,
+                        resource: indices_in.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::SORT_KEYS_OUT_BINDING,
+                        resource: keys_out.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::SORT_INDICES_OUT_BINDING,
+                        resource: indices_out.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::SORT_GROUP_OFFSETS_BINDING,
+                        resource: u.sort_group_offsets.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::SORT_CONSTANTS_BINDING,
+                        resource: sc.as_entire_binding(),
+                    },
                 ],
             });
             let mut pass = encoder.begin_compute_pass(&Default::default());
@@ -355,10 +412,22 @@ impl Renderer {
                 label: Some("3DGS draw"),
                 layout: &state.accumulation.get_bind_group_layout(0),
                 entries: &[
-                    wgpu::BindGroupEntry { binding: shader::GAUSSIANS_BINDING, resource: u.gaussians.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: shader::HIGHER_ORDER_SH_BINDING, resource: u.higher_order.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: shader::SORT_INDICES_IN_BINDING, resource: u.sorted_indices.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: shader::UNIFORMS_BINDING, resource: state.uniform.as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: shader::GAUSSIANS_BINDING,
+                        resource: u.gaussians.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::HIGHER_ORDER_SH_BINDING,
+                        resource: u.higher_order.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::SORT_INDICES_IN_BINDING,
+                        resource: u.sorted_indices.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::UNIFORMS_BINDING,
+                        resource: state.uniform.as_entire_binding(),
+                    },
                 ],
             });
             let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -408,7 +477,8 @@ impl Renderer {
         }
 
         // 5. Pack texture to straight RGBA storage buffer
-        self.compositor.pack_rgba(device, &mut encoder, &t.color, output.raw());
+        self.compositor
+            .pack_rgba(device, &mut encoder, &t.color, output.raw());
         queue.submit(Some(encoder.finish()));
         Ok(output)
     }

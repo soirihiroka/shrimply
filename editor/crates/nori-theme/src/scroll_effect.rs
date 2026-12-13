@@ -66,8 +66,13 @@ pub(crate) fn draw(
     behavior: ScrollBehavior,
     foreground: Color,
     surface: Color,
+    glyph: RefreshGlyph,
+    override_metrics: Option<(f32, f32)>,
 ) {
-    if effect.overscroll != 0.0 && (surface.is_transparent() || effect.overscroll < 0.0) {
+    if override_metrics.is_none()
+        && effect.overscroll != 0.0
+        && (surface.is_transparent() || effect.overscroll < 0.0)
+    {
         painter.edge(effect.overscroll, foreground);
     }
     if effect.pull_progress > 0.0 || effect.refreshing {
@@ -76,11 +81,11 @@ pub(crate) fn draw(
         } else {
             effect.pull_progress
         };
-        let (travel, diameter) = if surface.is_transparent() {
+        let (travel, diameter) = override_metrics.unwrap_or(if surface.is_transparent() {
             (32.0, 18.0)
         } else {
             (behavior.refresh_threshold, 40.0)
-        };
+        });
         painter.indicator(RefreshIndicator {
             travel: travel * progress,
             diameter,
@@ -88,7 +93,7 @@ pub(crate) fn draw(
             foreground,
             progress,
             refreshing: effect.refreshing,
-            glyph: RefreshGlyph::Circular,
+            glyph,
         });
     }
 }

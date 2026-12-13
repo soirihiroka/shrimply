@@ -11,38 +11,21 @@ fn switch_icon_path(checked: bool) -> &'static ika::draw::Path {
             .iter()
             .map(|&[x, y]| lyon_path::math::point(x - 480., y - 480.));
         path.begin(pts.next().unwrap());
-        for p in pts {
+        pts.for_each(|p| {
             path.line_to(p);
-        }
+        });
         path.end(true);
         path.build()
     }
-    static CHECK: LazyLock<ika::draw::Path> = LazyLock::new(|| {
-        build(&[
-            [382., 720.],
-            [154., 492.],
-            [211., 435.],
-            [382., 606.],
-            [749., 239.],
-            [806., 296.],
-        ])
-    });
-    static CROSS: LazyLock<ika::draw::Path> = LazyLock::new(|| {
-        build(&[
-            [256., 760.],
-            [200., 704.],
-            [424., 480.],
-            [200., 256.],
-            [256., 200.],
-            [480., 424.],
-            [704., 200.],
-            [760., 256.],
-            [536., 480.],
-            [760., 704.],
-            [704., 760.],
-            [480., 536.],
-        ])
-    });
+    #[rustfmt::skip]
+    static CHECK: LazyLock<ika::draw::Path> = LazyLock::new(|| build(&[
+        [382., 720.], [154., 492.], [211., 435.], [382., 606.], [749., 239.], [806., 296.],
+    ]));
+    #[rustfmt::skip]
+    static CROSS: LazyLock<ika::draw::Path> = LazyLock::new(|| build(&[
+        [256., 760.], [200., 704.], [424., 480.], [200., 256.], [256., 200.], [480., 424.],
+        [704., 200.], [760., 256.], [536., 480.], [760., 704.], [704., 760.], [480., 536.],
+    ]));
     if checked { &CHECK } else { &CROSS }
 }
 

@@ -240,12 +240,8 @@ impl Scene {
                 .spawn(move || runtime.block_on(generate))
                 .map_err(|error| format!("Could not start speech generation: {error}"))?;
         }
-        self.active_caption_speech = Some(ActiveJob::new(
-            receiver,
-            handle.clone(),
-            plan.revision,
-            (),
-        ));
+        self.active_caption_speech =
+            Some(ActiveJob::new(receiver, handle.clone(), plan.revision, ()));
         Ok(handle)
     }
 
@@ -450,11 +446,8 @@ async fn run_generation(
         }));
         let result = async {
             let request = shrimply_tts::speech_request(&options.model, &settings)?;
-            let speech = shrimply_tts::synthesize_async(
-                &options.server_url,
-                &guard,
-                &request,
-                |message| {
+            let speech =
+                shrimply_tts::synthesize_async(&options.server_url, &guard, &request, |message| {
                     let _ = sender.send(JobMessage::Progress(Progress {
                         current: index + 1,
                         total,
@@ -462,9 +455,8 @@ async fn run_generation(
                         preview: preview.clone(),
                     }));
                     !handle.is_cancelled()
-                },
-            )
-            .await?;
+                })
+                .await?;
             #[cfg(target_arch = "wasm32")]
             let file = GeneratedAudio::from_wav(&request.filename, speech.wav)?;
             #[cfg(not(target_arch = "wasm32"))]

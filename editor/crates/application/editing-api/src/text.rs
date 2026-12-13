@@ -7,7 +7,10 @@ use shrimply_property_model::timeline_value::TimelineBase;
 
 use crate::{edit::MutationResult, protocol::*, query, text};
 
-pub fn apply(project: &mut Project, request: &TextReplaceRequest) -> Result<MutationResult, String> {
+pub fn apply(
+    project: &mut Project,
+    request: &TextReplaceRequest,
+) -> Result<MutationResult, String> {
     if !request.all
         && request.addresses.as_ref().is_none_or(Vec::is_empty)
         && request.track_id.is_none()
@@ -15,7 +18,11 @@ pub fn apply(project: &mut Project, request: &TextReplaceRequest) -> Result<Muta
     {
         return Err("text replacement requires addresses, track_id, range, or all=true".into());
     }
-    if request.range.as_ref().is_some_and(|r| r.end_frame <= r.start_frame) {
+    if request
+        .range
+        .as_ref()
+        .is_some_and(|r| r.end_frame <= r.start_frame)
+    {
         return Err("range must have a positive duration".into());
     }
     let (regex, replacement, global, sed) = replacement(request)?;
@@ -55,7 +62,10 @@ pub fn apply(project: &mut Project, request: &TextReplaceRequest) -> Result<Muta
         let before = diffs.len();
         {
             let mut apply_text = |value: &mut String, addr: &ClipAddress, property: String| {
-                let count = regex.find_iter(value).take(if global { usize::MAX } else { 1 }).count();
+                let count = regex
+                    .find_iter(value)
+                    .take(if global { usize::MAX } else { 1 })
+                    .count();
                 if count == 0 {
                     return;
                 }
@@ -79,7 +89,10 @@ pub fn apply(project: &mut Project, request: &TextReplaceRequest) -> Result<Muta
                     *value = after;
                 }
             };
-            match project.item_mut(&address).ok_or("text target was not found")? {
+            match project
+                .item_mut(&address)
+                .ok_or("text target was not found")?
+            {
                 ItemMut::Comment(i) => apply_text(&mut i.text, &address, "/text".into()),
                 ItemMut::Caption(i) => apply_text(&mut i.text, &address, "/text".into()),
                 ItemMut::Video(i) => {
@@ -109,7 +122,9 @@ pub fn apply(project: &mut Project, request: &TextReplaceRequest) -> Result<Muta
     }
     Ok(MutationResult {
         changed_item_ids,
-        details: Some(json!({"matched_values": matched_values, "replacements": replacements, "changes": diffs})),
+        details: Some(
+            json!({"matched_values": matched_values, "replacements": replacements, "changes": diffs}),
+        ),
         ..Default::default()
     })
 }
@@ -165,7 +180,12 @@ fn replacement(request: &TextReplaceRequest) -> Result<(Regex, String, bool, boo
             .build()
             .map_err(text)?;
         validate_replacement(&parts[1], regex.captures_len())?;
-        Ok((regex, parts[1].clone(), request.global || flags.contains('g'), true))
+        Ok((
+            regex,
+            parts[1].clone(),
+            request.global || flags.contains('g'),
+            true,
+        ))
     } else {
         let find = request
             .find

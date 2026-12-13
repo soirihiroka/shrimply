@@ -1,6 +1,5 @@
-use crate::project::{
-    AudioSource, Project, SequenceReference, TrackAddress, TrackKey, TrackKind, VideoItemContent,
-};
+use crate::items::{ALL_TRACK_KINDS, MediaTrack, TimelineItem, TimelineTrack};
+use crate::project::{AudioTrack, Project, TrackAddress, TrackKey, TrackKind, VisualTrack};
 use crate::renderer::Color;
 use uuid::Uuid;
 
@@ -30,37 +29,19 @@ pub(crate) struct TrackLayout {
 
 impl TrackLayout {
     pub fn build(project: &Project, virtual_tracks: &[(TrackKind, usize)]) -> Self {
-        let mut entries = Vec::with_capacity(
-            project.comment_tracks.len()
-                + project.caption_tracks.len()
-                + project.video_tracks.len()
-                + project.audio_tracks.len()
-                + virtual_tracks.len(),
-        );
-        let mut root_rows = [
-            vec![0; project.comment_tracks.len()],
-            vec![0; project.caption_tracks.len()],
-            vec![0; project.video_tracks.len()],
-            vec![0; project.audio_tracks.len()],
-        ];
+        let total_root = ALL_TRACK_KINDS
+            .into_iter()
+            .map(|k| track_count(project, k))
+            .sum::<usize>();
+        let mut entries = Vec::with_capacity(total_root + virtual_tracks.len());
+        let mut root_rows = ALL_TRACK_KINDS.map(|k| vec![0; track_count(project, k)]);
         let mut stack = Vec::new();
-        for kind in [
-            TrackKind::Comment,
-            TrackKind::Caption,
-            TrackKind::Video,
-            TrackKind::Audio,
-        ] {
+        for kind in ALL_TRACK_KINDS {
             let count = track_count(project, kind);
-            let mut virtuals: Vec<usize> = virtual_tracks
-                .iter()
-                .filter_map(|&(k, i)| (k == kind).then_some(i))
-                .collect();
-            virtuals.sort_unstable();
-            virtuals.dedup();
+            let virtuals = filtered_track_indices(virtual_tracks, kind);
             let total = count + virtuals.len();
-            let ascending = kind == TrackKind::Audio;
             for step in 0..total {
-                let final_idx = if ascending { step } else { total - 1 - step };
+                let final_idx = visual_index(kind, total, step);
                 if virtuals.binary_search(&final_idx).is_ok() {
                     entries.push(LayoutRow::Virtual(TrackKey {
                         kind,
@@ -68,10 +49,8 @@ impl TrackLayout {
                     }));
                     continue;
                 }
-                let virtuals_before = virtuals.partition_point(|&v| v < final_idx);
-                let real_idx = final_idx - virtuals_before;
-                let row = entries.len();
-                root_rows[kind_order(kind)][real_idx] = row;
+                let real_idx = final_idx - virtuals.partition_point(|&v| v < final_idx);
+                root_rows[kind_order(kind)][real_idx] = entries.len();
                 push_root_track(project, kind, real_idx, &mut entries, &mut stack);
             }
         }
@@ -110,6 +89,14 @@ impl TrackLayout {
     }
 }
 
+pub(crate) fn visual_index(kind: TrackKind, count: usize, position: usize) -> usize {
+    if kind == TrackKind::Audio {
+        position
+    } else {
+        count - 1 - position
+    }
+}
+
 fn push_root_track(
     project: &Project,
     kind: TrackKind,
@@ -118,70 +105,51 @@ fn push_root_track(
     stack: &mut Vec<Uuid>,
 ) {
     let key = Some(TrackKey { kind, track_index });
+    let address = match kind {
+        TrackKind::Comment => TrackAddress::Comment {
+            track_id: project.comment_tracks[track_index].id,
+        },
+        TrackKind::Caption => TrackAddress::Caption {
+            track_id: project.caption_tracks[track_index].id,
+        },
+        TrackKind::Video => TrackAddress::Video {
+            sequence_path: Vec::new(),
+            track_id: project.video_tracks[track_index].id,
+        },
+        TrackKind::Audio => TrackAddress::Audio {
+            sequence_path: Vec::new(),
+            track_id: project.audio_tracks[track_index].id,
+        },
+    };
+    entries.push(LayoutRow::Real(TrackRow {
+        address,
+        root_key: key,
+        depth: 0,
+    }));
     match kind {
-        TrackKind::Comment => entries.push(LayoutRow::Real(TrackRow {
-            address: TrackAddress::Comment {
-                track_id: project.comment_tracks[track_index].id,
-            },
-            root_key: key,
-            depth: 0,
-        })),
-        TrackKind::Caption => entries.push(LayoutRow::Real(TrackRow {
-            address: TrackAddress::Caption {
-                track_id: project.caption_tracks[track_index].id,
-            },
-            root_key: key,
-            depth: 0,
-        })),
-        TrackKind::Video => {
-            let track = &project.video_tracks[track_index];
-            entries.push(LayoutRow::Real(TrackRow {
-                address: TrackAddress::Video {
-                    sequence_path: Vec::new(),
-                    track_id: track.id,
-                },
-                root_key: key,
-                depth: 0,
-            }));
-            append_nested(project, kind, video_folded_hosts(&track.items), &[], 1, entries, stack);
-        }
-        TrackKind::Audio => {
-            let track = &project.audio_tracks[track_index];
-            entries.push(LayoutRow::Real(TrackRow {
-                address: TrackAddress::Audio {
-                    sequence_path: Vec::new(),
-                    track_id: track.id,
-                },
-                root_key: key,
-                depth: 0,
-            }));
-            append_nested(project, kind, audio_folded_hosts(&track.items), &[], 1, entries, stack);
-        }
+        TrackKind::Video => append_nested::<VisualTrack>(
+            project,
+            project.video_tracks[track_index].items(),
+            &[],
+            1,
+            entries,
+            stack,
+        ),
+        TrackKind::Audio => append_nested::<AudioTrack>(
+            project,
+            project.audio_tracks[track_index].items(),
+            &[],
+            1,
+            entries,
+            stack,
+        ),
+        TrackKind::Comment | TrackKind::Caption => {}
     }
 }
 
-fn video_folded_hosts(
-    items: &[crate::project::VideoItem],
-) -> impl Iterator<Item = (Uuid, SequenceReference)> + '_ {
-    items.iter().filter_map(|item| match item.content {
-        VideoItemContent::FoldedSequence(reference) => Some((item.id, reference)),
-        _ => None,
-    })
-}
-
-fn audio_folded_hosts(
-    items: &[crate::project::AudioItem],
-) -> impl Iterator<Item = (Uuid, SequenceReference)> + '_ {
-    items.iter().filter_map(|item| match item.source {
-        AudioSource::FoldedSequence(reference) => Some((item.id, reference)),
-        _ => None,
-    })
-}
-
-fn append_nested(
+fn append_nested<T: MediaTrack>(
     project: &Project,
-    kind: TrackKind,
-    hosts: impl Iterator<Item = (Uuid, SequenceReference)>,
+    items: &[T::Item],
     path: &[Uuid],
     depth: usize,
     entries: &mut Vec<LayoutRow>,
@@ -192,61 +160,36 @@ fn append_nested(
     }
     let mut nested_path = Vec::with_capacity(path.len() + 1);
     nested_path.extend_from_slice(path);
-    for (id, reference) in hosts {
+    for host in items {
+        let Some(reference) = T::folded_reference(host) else {
+            continue;
+        };
         nested_path.truncate(path.len());
-        nested_path.push(id);
+        nested_path.push(host.id());
         if project
             .expanded_sequence_paths
             .iter()
-            .any(|expanded| expanded == &nested_path)
+            .any(|p| p == &nested_path)
             && !stack.contains(&reference.sequence_id)
             && let Some(sequence) = project.folded_sequence(reference.sequence_id)
         {
             stack.push(reference.sequence_id);
-            match kind {
-                TrackKind::Video => {
-                    for track in sequence.video_tracks.iter().rev() {
-                        entries.push(LayoutRow::Real(TrackRow {
-                            address: TrackAddress::Video {
-                                sequence_path: nested_path.clone(),
-                                track_id: track.id,
-                            },
-                            root_key: None,
-                            depth,
-                        }));
-                        append_nested(
-                            project,
-                            kind,
-                            video_folded_hosts(&track.items),
-                            &nested_path,
-                            depth + 1,
-                            entries,
-                            stack,
-                        );
-                    }
-                }
-                TrackKind::Audio => {
-                    for track in &sequence.audio_tracks {
-                        entries.push(LayoutRow::Real(TrackRow {
-                            address: TrackAddress::Audio {
-                                sequence_path: nested_path.clone(),
-                                track_id: track.id,
-                            },
-                            root_key: None,
-                            depth,
-                        }));
-                        append_nested(
-                            project,
-                            kind,
-                            audio_folded_hosts(&track.items),
-                            &nested_path,
-                            depth + 1,
-                            entries,
-                            stack,
-                        );
-                    }
-                }
-                TrackKind::Comment | TrackKind::Caption => {}
+            let tracks = T::folded_tracks(sequence);
+            for step in 0..tracks.len() {
+                let track = &tracks[visual_index(T::KIND, tracks.len(), step)];
+                entries.push(LayoutRow::Real(TrackRow {
+                    address: T::make_track_address(nested_path.clone(), track.id()),
+                    root_key: None,
+                    depth,
+                }));
+                append_nested::<T>(
+                    project,
+                    track.items(),
+                    &nested_path,
+                    depth + 1,
+                    entries,
+                    stack,
+                );
             }
             stack.pop();
         }
@@ -298,25 +241,41 @@ pub fn kind_order(kind: TrackKind) -> usize {
     }
 }
 
+pub(crate) fn track_index_in_path(project: &Project, track: &TrackAddress) -> Option<usize> {
+    match track {
+        TrackAddress::Comment { track_id } => project
+            .comment_tracks
+            .iter()
+            .position(|t| t.id == *track_id),
+        TrackAddress::Caption { track_id } => project
+            .caption_tracks
+            .iter()
+            .position(|t| t.id == *track_id),
+        TrackAddress::Video {
+            sequence_path,
+            track_id,
+        } => project
+            .video_tracks_for_path(sequence_path)?
+            .iter()
+            .position(|t| t.id == *track_id),
+        TrackAddress::Audio {
+            sequence_path,
+            track_id,
+        } => project
+            .audio_tracks_for_path(sequence_path)?
+            .iter()
+            .position(|t| t.id == *track_id),
+    }
+}
+
 pub fn track_at_y(project: &Project, y: f64) -> Option<(TrackKind, usize, usize)> {
     let row = crate::math::track_row_at_y(y)?;
     if project.expanded_sequence_paths.is_empty() {
         let mut cursor = 0;
-        for kind in [
-            TrackKind::Comment,
-            TrackKind::Caption,
-            TrackKind::Video,
-            TrackKind::Audio,
-        ] {
+        for kind in ALL_TRACK_KINDS {
             let count = track_count(project, kind);
             if row < cursor + count {
-                let offset = row - cursor;
-                let track_index = if kind == TrackKind::Audio {
-                    offset
-                } else {
-                    count - 1 - offset
-                };
-                return Some((kind, track_index, row));
+                return Some((kind, visual_index(kind, count, row - cursor), row));
             }
             cursor += count;
         }
@@ -392,22 +351,12 @@ pub fn row_for_track(project: &Project, kind: TrackKind, track_index: usize) -> 
         if track_index >= count {
             return None;
         }
-        let prior: usize = [
-            TrackKind::Comment,
-            TrackKind::Caption,
-            TrackKind::Video,
-            TrackKind::Audio,
-        ]
-        .into_iter()
-        .take_while(|&k| k != kind)
-        .map(|k| track_count(project, k))
-        .sum();
-        let offset = if kind == TrackKind::Audio {
-            track_index
-        } else {
-            count - 1 - track_index
-        };
-        return Some(prior + offset);
+        let prior: usize = ALL_TRACK_KINDS
+            .into_iter()
+            .take_while(|&k| k != kind)
+            .map(|k| track_count(project, k))
+            .sum();
+        return Some(prior + visual_index(kind, count, track_index));
     }
     TrackLayout::build(project, &[]).row_for_track(kind, track_index)
 }
@@ -416,34 +365,21 @@ pub fn row_for_address(project: &Project, address: &TrackAddress) -> Option<usiz
     TrackLayout::build(project, &[]).row_for_address(address)
 }
 
-pub fn projected_row_for_track(
-    project: &Project,
+pub(crate) fn filtered_track_indices(
+    virtual_tracks: &[(TrackKind, usize)],
     kind: TrackKind,
-    track_index: usize,
-    virtual_tracks: &[(TrackKind, usize)],
-) -> Option<usize> {
-    if virtual_tracks.is_empty() {
-        return row_for_track(project, kind, track_index);
-    }
-    TrackLayout::build(project, virtual_tracks).row_for_track(kind, track_index)
-}
-
-pub fn projected_row_for_virtual_track(
-    project: &Project,
-    virtual_tracks: &[(TrackKind, usize)],
-    virtual_track: (TrackKind, usize),
-) -> Option<usize> {
-    TrackLayout::build(project, virtual_tracks).row_for_virtual(virtual_track.0, virtual_track.1)
-}
-
-pub fn projected_track_index(key: TrackKey, virtual_tracks: &[(TrackKind, usize)]) -> usize {
+) -> Vec<usize> {
     let mut indices: Vec<usize> = virtual_tracks
         .iter()
-        .filter_map(|&(k, i)| (k == key.kind).then_some(i))
+        .filter_map(|&(k, i)| (k == kind).then_some(i))
         .collect();
     indices.sort_unstable();
     indices.dedup();
     indices
+}
+
+pub fn projected_track_index(key: TrackKey, virtual_tracks: &[(TrackKind, usize)]) -> usize {
+    filtered_track_indices(virtual_tracks, key.kind)
         .into_iter()
         .fold(key.track_index, |idx, ins| idx + usize::from(ins <= idx))
 }

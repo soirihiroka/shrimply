@@ -355,4 +355,34 @@ impl<T> MaskCache<T> {
     pub fn clear_key(&self, key: &str, label: &str) -> Result<(), String> {
         self.with_store(|s| s.clear_key(key, label))
     }
+
+    pub fn insert_batch(
+        &self,
+        key: &str,
+        version: u32,
+        sql: &str,
+        label: &str,
+        batch: &[(i64, Vec<u8>)],
+    ) -> Result<(), String> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        self.with_store(|store| {
+            let tx = store
+                .connection
+                .transaction()
+                .map_err(|e| format!("begin {label} write: {e}"))?;
+            {
+                let mut stmt = tx
+                    .prepare_cached(sql)
+                    .map_err(|e| format!("prepare {label} write: {e}"))?;
+                for (frame, data) in batch {
+                    stmt.execute(params![key, frame, data, version])
+                        .map_err(|e| format!("write {label} cache: {e}"))?;
+                }
+            }
+            tx.commit()
+                .map_err(|e| format!("commit {label} write: {e}"))
+        })
+    }
 }

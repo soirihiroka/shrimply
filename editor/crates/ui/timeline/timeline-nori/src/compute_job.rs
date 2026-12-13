@@ -4,6 +4,7 @@ use std::sync::{
     mpsc::{self, TryRecvError},
 };
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::project::Time;
 
 #[derive(Clone)]
@@ -99,7 +100,12 @@ impl<P, T, M> Drop for ActiveJob<P, T, M> {
 pub(crate) enum PollOutcome<P, T, M> {
     Idle,
     Running(Option<P>),
-    Finished { value: T, revision: u64, meta: M },
+    Finished {
+        value: T,
+        revision: u64,
+        #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
+        meta: M,
+    },
     Disconnected,
 }
 

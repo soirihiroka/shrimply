@@ -158,9 +158,6 @@ impl Sam2MaskCache {
     }
 
     pub fn insert_batch(&self, key: &str, batch: &[(i64, Vec<u8>)]) -> Result<(), String> {
-        if batch.is_empty() {
-            return Ok(());
-        }
         for (_, mask) in batch {
             if mask.len() != MASK_PIXELS {
                 return Err(format!(
@@ -169,29 +166,17 @@ impl Sam2MaskCache {
                 ));
             }
         }
-        self.0.with_store(|store| {
-            let tx = store
-                .connection
-                .transaction()
-                .map_err(|e| format!("begin SAM2 mask write: {e}"))?;
-            {
-                let mut stmt = tx
-                    .prepare_cached(
-                        "INSERT INTO masks (cache_key, frame, mask, cache_version, updated_at)
-                         VALUES (?1, ?2, ?3, ?4, CURRENT_TIMESTAMP)
-                         ON CONFLICT(cache_key, frame) DO UPDATE SET
-                             mask = excluded.mask, cache_version = excluded.cache_version,
-                             updated_at = CURRENT_TIMESTAMP",
-                    )
-                    .map_err(|e| format!("prepare SAM2 mask write: {e}"))?;
-                for (frame, mask) in batch {
-                    stmt.execute(params![key, frame, mask, MASK_CACHE_VERSION])
-                        .map_err(|e| format!("write SAM2 mask cache: {e}"))?;
-                }
-            }
-            tx.commit()
-                .map_err(|e| format!("commit SAM2 mask write: {e}"))
-        })
+        self.0.insert_batch(
+            key,
+            MASK_CACHE_VERSION,
+            "INSERT INTO masks (cache_key, frame, mask, cache_version, updated_at)
+             VALUES (?1, ?2, ?3, ?4, CURRENT_TIMESTAMP)
+             ON CONFLICT(cache_key, frame) DO UPDATE SET
+                 mask = excluded.mask, cache_version = excluded.cache_version,
+                 updated_at = CURRENT_TIMESTAMP",
+            "SAM2 mask",
+            batch,
+        )
     }
 
     pub fn complete_analysis(&self, key: &str) {

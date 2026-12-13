@@ -248,7 +248,7 @@ SLICE ?= slice
 nori-slice: prepare-winit
 	@$(NORI_ENV) $(CARGO) run --locked -p nori-components --example $(SLICE) -- $(ARGS)
 
-include editor/crates/ebi/web/wasm.mk
+-include editor/crates/ebi/web/wasm.mk
 NORI_WEB_TARGET := wasm32-unknown-unknown
 NORI_WEB_DIR ?= $(CARGO_TARGET_DIR)/nori-web
 NORI_WEB_OUT ?= $(NORI_WEB_DIR)/site

@@ -25,7 +25,8 @@ impl App {
                 window: self.window().id(),
                 id: request.id,
                 selector,
-                deadline: Instant::now() + Duration::from_millis(timeout_ms.min(60_000)),
+                deadline: Instant::now()
+                    + Duration::from_millis(timeout_ms.unwrap_or(5_000).min(60_000)),
             });
             self.window().request_redraw();
         } else {

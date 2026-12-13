@@ -43,17 +43,23 @@ pub fn decode_png(bytes: &[u8], max_pixels: usize) -> Result<Raster, String> {
     let frame = reader
         .next_frame(&mut rows)
         .map_err(|error| error.to_string())?;
-    let mut rgba = Vec::with_capacity(frame.width as usize * frame.height as usize * 4);
-    for pixel in rows[..frame.buffer_size()].chunks_exact(frame.color_type.samples()) {
-        let value = match pixel {
-            [r, g, b, a] => [*r, *g, *b, *a],
-            [r, g, b] => [*r, *g, *b, 255],
-            [gray, a] => [*gray, *gray, *gray, *a],
-            [gray] => [*gray, *gray, *gray, 255],
-            _ => return Err("unsupported PNG channel layout".into()),
-        };
-        rgba.extend_from_slice(&value);
-    }
+    let used = frame.buffer_size();
+    let rgba = if frame.color_type == png::ColorType::Rgba {
+        rows.truncate(used);
+        rows
+    } else {
+        let mut rgba = Vec::with_capacity(frame.width as usize * frame.height as usize * 4);
+        for pixel in rows[..used].chunks_exact(frame.color_type.samples()) {
+            let value = match pixel {
+                [r, g, b] => [*r, *g, *b, 255],
+                [gray, a] => [*gray, *gray, *gray, *a],
+                [gray] => [*gray, *gray, *gray, 255],
+                _ => return Err("unsupported PNG channel layout".into()),
+            };
+            rgba.extend_from_slice(&value);
+        }
+        rgba
+    };
     Raster::from_rgba8([frame.width, frame.height], rgba)
 }
 

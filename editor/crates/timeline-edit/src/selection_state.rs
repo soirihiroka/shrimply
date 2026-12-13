@@ -6,7 +6,7 @@ pub use crate::{
     TrackKind as SelectedItemKind,
 };
 use shrimply_project_document::project::{
-    ItemAddress, Project, SequenceScopeId, Time, TrackAddress,
+    ItemAddress, Project, SequenceScopeId, Time, TrackAddress, TransitionSide,
 };
 
 pub type SharedSelectionState = Rc<RefCell<SelectionState>>;
@@ -30,12 +30,23 @@ pub struct EditorSelection {
 
 impl EditorSelection {
     pub fn capture(selection: &SharedSelectionState, project: &Project) -> Self {
+        let gap = {
+            let state = selection.borrow();
+            state.data.gap_address.clone().or_else(|| {
+                let gap = state.data.legacy_gap?;
+                Some(TrackAddressGap {
+                    track: track_address(project, gap.track)?,
+                    start: gap.start,
+                    end: gap.end,
+                })
+            })
+        };
         Self {
             items: selected_item_addresses(selection, project),
             focused_item: focused_item_address(selection, project),
             tracks: selected_track_addresses(selection, project),
             focused_track: focused_track_address(selection, project),
-            gap: selected_gap_address(selection, project),
+            gap,
             active_scope: active_scope(selection),
         }
     }
@@ -58,39 +69,66 @@ impl EditorSelection {
     }
 
     pub fn restore(self, selection: &SharedSelectionState, project: &Project) {
-        let items = self.items;
-        let focused_item = self.focused_item;
-        let tracks = self.tracks;
-        let focused_track = self.focused_track;
-        if !items.is_empty() {
-            set_selected_item_addresses(selection, project, items, focused_item);
-        } else if !tracks.is_empty() {
-            set_selected_track_addresses(selection, project, tracks, focused_track);
-        } else if self.gap.is_some() {
-            set_selected_gap_address(selection, project, self.gap);
+        if !self.items.is_empty() {
+            set_selected_item_addresses(selection, project, self.items, self.focused_item);
+        } else if !self.tracks.is_empty() {
+            set_selected_track_addresses(selection, project, self.tracks, self.focused_track);
+        } else if let Some(gap) = self.gap {
+            assert!(
+                gap.start < gap.end,
+                "selected gap must have positive duration"
+            );
+            assert!(project.track(&gap.track).is_some(), "gap track must exist");
+            let scope = project
+                .track_scope(&gap.track)
+                .expect("gap track must have a valid sequence scope");
+            let legacy_gap = track_key(project, &gap.track).map(|track| SelectedGap {
+                track,
+                start: gap.start,
+                end: gap.end,
+            });
+            replace_selection(
+                selection,
+                SelectionData {
+                    gap_address: Some(gap),
+                    legacy_gap,
+                    ..SelectionData::default()
+                },
+                Some(scope),
+            );
         } else {
             set_selected_items(selection, Vec::new(), None);
-            set_active_scope(selection, self.active_scope);
+            mutate_selection(selection, |state| {
+                if state.active_scope == self.active_scope {
+                    return false;
+                }
+                state.active_scope = self.active_scope;
+                true
+            });
         }
     }
 }
 
-#[derive(Clone)]
-pub struct SelectionState {
-    selected_item_addresses: Vec<ItemAddress>,
+#[derive(Clone, Default, PartialEq)]
+struct SelectionData {
+    item_addresses: Vec<ItemAddress>,
     focused_item_address: Option<ItemAddress>,
     // Compatibility for callers that still select root items by vector index.
-    // New code must use the address APIs below.
-    legacy_selected_items: Vec<SelectedItem>,
+    legacy_items: Vec<SelectedItem>,
     legacy_focused_item: Option<SelectedItem>,
-    active_scope: SequenceScopeId,
-    focused_transition: Option<shrimply_project_document::project::TransitionSide>,
-    selected_track_addresses: Vec<TrackAddress>,
+    focused_transition: Option<TransitionSide>,
+    track_addresses: Vec<TrackAddress>,
     focused_track_address: Option<TrackAddress>,
-    legacy_selected_tracks: Vec<SelectedTrack>,
+    legacy_tracks: Vec<SelectedTrack>,
     legacy_focused_track: Option<SelectedTrack>,
-    selected_gap_address: Option<TrackAddressGap>,
-    legacy_selected_gap: Option<SelectedGap>,
+    gap_address: Option<TrackAddressGap>,
+    legacy_gap: Option<SelectedGap>,
+}
+
+#[derive(Clone)]
+pub struct SelectionState {
+    data: SelectionData,
+    active_scope: SequenceScopeId,
     listeners: Vec<SelectionListener>,
     performance_inspector: bool,
 }
@@ -130,31 +168,33 @@ pub fn snapshot(state: &SharedSelectionState) -> SelectionSnapshot {
     SelectionSnapshot(snapshot)
 }
 
-pub fn restore(state: &SharedSelectionState, snapshot: SelectionSnapshot) {
+fn mutate_selection(
+    state: &SharedSelectionState,
+    update: impl FnOnce(&mut SelectionState) -> bool,
+) {
     let listeners = {
         let mut state = state.borrow_mut();
-        let listeners = std::mem::take(&mut state.listeners);
-        *state = snapshot.0;
-        state.listeners = listeners;
+        if !update(&mut state) {
+            return;
+        }
         state.selection_changed()
     };
     notify_listeners(listeners);
 }
 
+pub fn restore(state: &SharedSelectionState, snapshot: SelectionSnapshot) {
+    mutate_selection(state, |state| {
+        let listeners = std::mem::take(&mut state.listeners);
+        *state = snapshot.0;
+        state.listeners = listeners;
+        true
+    });
+}
+
 pub fn new() -> SharedSelectionState {
     Rc::new(RefCell::new(SelectionState {
-        selected_item_addresses: Vec::new(),
-        focused_item_address: None,
-        legacy_selected_items: Vec::new(),
-        legacy_focused_item: None,
+        data: SelectionData::default(),
         active_scope: SequenceScopeId::root(),
-        focused_transition: None,
-        selected_track_addresses: Vec::new(),
-        focused_track_address: None,
-        legacy_selected_tracks: Vec::new(),
-        legacy_focused_track: None,
-        selected_gap_address: None,
-        legacy_selected_gap: None,
         listeners: Vec::new(),
         performance_inspector: false,
     }))
@@ -208,21 +248,22 @@ pub fn set_performance_inspector(state: &SharedSelectionState, visible: bool) {
 }
 
 pub fn focused_item(state: &SharedSelectionState) -> Option<SelectedItem> {
-    state.borrow().legacy_focused_item
+    state.borrow().data.legacy_focused_item
 }
 
 pub fn selected_items(state: &SharedSelectionState) -> Vec<SelectedItem> {
-    state.borrow().legacy_selected_items.clone()
+    state.borrow().data.legacy_items.clone()
 }
 
 pub fn has_selected_items(state: &SharedSelectionState) -> bool {
     let state = state.borrow();
-    !state.selected_item_addresses.is_empty() || !state.legacy_selected_items.is_empty()
+    !state.data.item_addresses.is_empty() || !state.data.legacy_items.is_empty()
 }
 
 pub fn focused_nested_item(state: &SharedSelectionState) -> Option<ItemAddress> {
     state
         .borrow()
+        .data
         .focused_item_address
         .clone()
         .filter(|item| !item.is_root())
@@ -231,7 +272,8 @@ pub fn focused_nested_item(state: &SharedSelectionState) -> Option<ItemAddress> 
 pub fn selected_nested_items(state: &SharedSelectionState) -> Vec<ItemAddress> {
     state
         .borrow()
-        .selected_item_addresses
+        .data
+        .item_addresses
         .iter()
         .filter(|item| !item.is_root())
         .cloned()
@@ -242,28 +284,16 @@ pub fn active_scope(state: &SharedSelectionState) -> SequenceScopeId {
     state.borrow().active_scope.clone()
 }
 
-pub fn set_active_scope(state: &SharedSelectionState, scope: SequenceScopeId) {
-    let listeners = {
-        let mut state = state.borrow_mut();
-        if state.active_scope == scope {
-            return;
-        }
-        state.active_scope = scope;
-        state.selection_changed()
-    };
-    notify_listeners(listeners);
-}
-
 pub fn selected_item_addresses(
     state: &SharedSelectionState,
     project: &Project,
 ) -> Vec<ItemAddress> {
     let state = state.borrow();
-    if !state.selected_item_addresses.is_empty() {
-        return state.selected_item_addresses.clone();
+    let data = &state.data;
+    if !data.item_addresses.is_empty() {
+        return data.item_addresses.clone();
     }
-    state
-        .legacy_selected_items
+    data.legacy_items
         .iter()
         .filter_map(|key| item_address(project, *key))
         .collect()
@@ -274,65 +304,55 @@ pub fn focused_item_address(
     project: &Project,
 ) -> Option<ItemAddress> {
     let state = state.borrow();
-    if let Some(item) = &state.focused_item_address {
-        return Some(item.clone());
-    }
-    item_address(project, state.legacy_focused_item?)
+    let data = &state.data;
+    data.focused_item_address
+        .clone()
+        .or_else(|| item_address(project, data.legacy_focused_item?))
+}
+
+pub fn focused_video_address(
+    state: &SharedSelectionState,
+    project: &Project,
+) -> Option<ItemAddress> {
+    focused_item_address(state, project).filter(|a| matches!(a, ItemAddress::Video { .. }))
 }
 
 pub fn focused_transition_address(
     state: &SharedSelectionState,
     project: &Project,
-) -> Option<(
-    ItemAddress,
-    shrimply_project_document::project::TransitionSide,
-)> {
-    let state = state.borrow();
-    let item = match &state.focused_item_address {
-        Some(item) => item.clone(),
-        None => item_address(project, state.legacy_focused_item?)?,
-    };
-    Some((item, state.focused_transition?))
+) -> Option<(ItemAddress, TransitionSide)> {
+    let side = state.borrow().data.focused_transition?;
+    Some((focused_item_address(state, project)?, side))
 }
 
-pub fn set_focused_transition(
-    state: &SharedSelectionState,
-    side: shrimply_project_document::project::TransitionSide,
-) {
-    let listeners = {
-        let mut state = state.borrow_mut();
-        if (state.legacy_focused_item.is_none() && state.focused_item_address.is_none())
-            || state.focused_transition == Some(side)
+pub fn set_focused_transition(state: &SharedSelectionState, side: TransitionSide) {
+    mutate_selection(state, |state| {
+        if (state.data.legacy_focused_item.is_none() && state.data.focused_item_address.is_none())
+            || state.data.focused_transition == Some(side)
         {
-            return;
+            return false;
         }
-        state.focused_transition = Some(side);
-        state.selection_changed()
-    };
-    notify_listeners(listeners);
+        state.data.focused_transition = Some(side);
+        true
+    });
 }
 
 pub fn clear_focused_transition(state: &SharedSelectionState) {
-    let listeners = {
-        let mut state = state.borrow_mut();
-        if state.focused_transition.take().is_none() {
-            return;
-        }
-        state.selection_changed()
-    };
-    notify_listeners(listeners);
+    mutate_selection(state, |state| {
+        state.data.focused_transition.take().is_some()
+    });
 }
 
 pub fn focused_track(state: &SharedSelectionState) -> Option<SelectedTrack> {
-    state.borrow().legacy_focused_track
+    state.borrow().data.legacy_focused_track
 }
 
 pub fn selected_tracks(state: &SharedSelectionState) -> Vec<SelectedTrack> {
-    state.borrow().legacy_selected_tracks.clone()
+    state.borrow().data.legacy_tracks.clone()
 }
 
 pub fn selected_gap(state: &SharedSelectionState) -> Option<SelectedGap> {
-    state.borrow().legacy_selected_gap
+    state.borrow().data.legacy_gap
 }
 
 pub fn focused_track_address(
@@ -340,10 +360,10 @@ pub fn focused_track_address(
     project: &Project,
 ) -> Option<TrackAddress> {
     let state = state.borrow();
-    state
-        .focused_track_address
+    let data = &state.data;
+    data.focused_track_address
         .clone()
-        .or_else(|| track_address(project, state.legacy_focused_track?))
+        .or_else(|| track_address(project, data.legacy_focused_track?))
 }
 
 pub fn selected_track_addresses(
@@ -351,29 +371,45 @@ pub fn selected_track_addresses(
     project: &Project,
 ) -> Vec<TrackAddress> {
     let state = state.borrow();
-    if !state.selected_track_addresses.is_empty() {
-        return state.selected_track_addresses.clone();
+    let data = &state.data;
+    if !data.track_addresses.is_empty() {
+        return data.track_addresses.clone();
     }
-    state
-        .legacy_selected_tracks
+    data.legacy_tracks
         .iter()
         .filter_map(|track| track_address(project, *track))
         .collect()
 }
 
-pub fn selected_gap_address(
+fn replace_selection(
     state: &SharedSelectionState,
-    project: &Project,
-) -> Option<TrackAddressGap> {
-    let state = state.borrow();
-    state.selected_gap_address.clone().or_else(|| {
-        let gap = state.legacy_selected_gap?;
-        Some(TrackAddressGap {
-            track: track_address(project, gap.track)?,
-            start: gap.start,
-            end: gap.end,
-        })
-    })
+    next: SelectionData,
+    scope: Option<SequenceScopeId>,
+) {
+    mutate_selection(state, |state| {
+        if state.data == next {
+            return false;
+        }
+        if let Some(scope) = scope {
+            state.active_scope = scope;
+        }
+        state.data = next;
+        true
+    });
+}
+
+fn single_scope<T>(
+    items: &[T],
+    label: &str,
+    mut scope_of: impl FnMut(&T) -> SequenceScopeId,
+) -> Option<SequenceScopeId> {
+    let mut scopes = items.iter().map(&mut scope_of);
+    let first = scopes.next()?;
+    assert!(
+        scopes.all(|scope| scope == first),
+        "{label} selection cannot span sequence scopes"
+    );
+    Some(first)
 }
 
 pub fn set_selected_items(
@@ -382,43 +418,19 @@ pub fn set_selected_items(
     focused_item: Option<SelectedItem>,
 ) {
     assert!(
-        focused_item.is_none_or(|focused_item| selected_items.contains(&focused_item)),
+        focused_item.is_none_or(|focused| selected_items.contains(&focused)),
         "focused item must be selected"
     );
-    let listeners = {
-        let mut state = state.borrow_mut();
-        if state.legacy_selected_items == selected_items
-            && state.legacy_focused_item == focused_item
-            && state.focused_transition.is_none()
-            && state.selected_item_addresses.is_empty()
-            && state.focused_item_address.is_none()
-            && state.selected_track_addresses.is_empty()
-            && state.focused_track_address.is_none()
-            && state.legacy_selected_tracks.is_empty()
-            && state.legacy_focused_track.is_none()
-            && state.selected_gap_address.is_none()
-            && state.legacy_selected_gap.is_none()
-        {
-            return;
-        }
-        if !selected_items.is_empty() {
-            state.active_scope = SequenceScopeId::root();
-        }
-        state.legacy_selected_items = selected_items;
-        state.legacy_focused_item = focused_item;
-        state.selected_item_addresses.clear();
-        state.focused_item_address = None;
-        state.focused_transition = None;
-        state.selected_track_addresses.clear();
-        state.focused_track_address = None;
-        state.legacy_selected_tracks.clear();
-        state.legacy_focused_track = None;
-        state.selected_gap_address = None;
-        state.legacy_selected_gap = None;
-        state.selection_changed()
-    };
-
-    notify_listeners(listeners);
+    let scope = (!selected_items.is_empty()).then(SequenceScopeId::root);
+    replace_selection(
+        state,
+        SelectionData {
+            legacy_items: selected_items,
+            legacy_focused_item: focused_item,
+            ..SelectionData::default()
+        },
+        scope,
+    );
 }
 
 pub fn set_selected_nested_items(
@@ -436,35 +448,15 @@ pub fn set_selected_nested_items(
             .is_none_or(|focused| selected_items.contains(focused)),
         "focused nested item must be selected"
     );
-    let listeners = {
-        let mut state = state.borrow_mut();
-        if state.selected_item_addresses == selected_items
-            && state.focused_item_address == focused_item
-            && state.legacy_selected_items.is_empty()
-            && state.legacy_focused_item.is_none()
-            && state.selected_track_addresses.is_empty()
-            && state.focused_track_address.is_none()
-            && state.legacy_selected_tracks.is_empty()
-            && state.legacy_focused_track.is_none()
-            && state.selected_gap_address.is_none()
-            && state.legacy_selected_gap.is_none()
-        {
-            return;
-        }
-        state.legacy_selected_items.clear();
-        state.legacy_focused_item = None;
-        state.selected_item_addresses = selected_items;
-        state.focused_item_address = focused_item;
-        state.focused_transition = None;
-        state.selected_track_addresses.clear();
-        state.focused_track_address = None;
-        state.legacy_selected_tracks.clear();
-        state.legacy_focused_track = None;
-        state.selected_gap_address = None;
-        state.legacy_selected_gap = None;
-        state.selection_changed()
-    };
-    notify_listeners(listeners);
+    replace_selection(
+        state,
+        SelectionData {
+            item_addresses: selected_items,
+            focused_item_address: focused_item,
+            ..SelectionData::default()
+        },
+        None,
+    );
 }
 
 pub fn select_item_address(state: &SharedSelectionState, project: &Project, item: ItemAddress) {
@@ -483,23 +475,13 @@ pub fn set_selected_item_addresses(
             .is_none_or(|focused| selected_items.contains(focused)),
         "focused item must be selected"
     );
-    let scopes = selected_items
-        .iter()
-        .map(|item| {
-            assert!(project.item(item).is_some(), "selected item must exist");
-            project
-                .item_scope(item)
-                .expect("selected item must have a valid sequence scope")
-        })
-        .collect::<Vec<_>>();
-    assert!(
-        scopes
-            .first()
-            .is_none_or(|first| scopes.iter().all(|scope| scope == first)),
-        "item selection cannot span sequence scopes"
-    );
-
-    let legacy_selected_items = selected_items
+    let scope = single_scope(&selected_items, "item", |item| {
+        assert!(project.item(item).is_some(), "selected item must exist");
+        project
+            .item_scope(item)
+            .expect("selected item must have a valid sequence scope")
+    });
+    let legacy_items = selected_items
         .iter()
         .map(|item| item_key(project, item))
         .collect::<Option<Vec<_>>>()
@@ -507,39 +489,17 @@ pub fn set_selected_item_addresses(
     let legacy_focused_item = focused_item
         .as_ref()
         .and_then(|item| item_key(project, item));
-    let listeners = {
-        let mut state = state.borrow_mut();
-        if state.selected_item_addresses == selected_items
-            && state.focused_item_address == focused_item
-            && state.legacy_selected_items == legacy_selected_items
-            && state.legacy_focused_item == legacy_focused_item
-            && state.focused_transition.is_none()
-            && state.selected_track_addresses.is_empty()
-            && state.focused_track_address.is_none()
-            && state.legacy_selected_tracks.is_empty()
-            && state.legacy_focused_track.is_none()
-            && state.selected_gap_address.is_none()
-            && state.legacy_selected_gap.is_none()
-        {
-            return;
-        }
-        if let Some(scope) = scopes.into_iter().next() {
-            state.active_scope = scope;
-        }
-        state.selected_item_addresses = selected_items;
-        state.focused_item_address = focused_item;
-        state.legacy_selected_items = legacy_selected_items;
-        state.legacy_focused_item = legacy_focused_item;
-        state.focused_transition = None;
-        state.selected_track_addresses.clear();
-        state.focused_track_address = None;
-        state.legacy_selected_tracks.clear();
-        state.legacy_focused_track = None;
-        state.selected_gap_address = None;
-        state.legacy_selected_gap = None;
-        state.selection_changed()
-    };
-    notify_listeners(listeners);
+    replace_selection(
+        state,
+        SelectionData {
+            item_addresses: selected_items,
+            focused_item_address: focused_item,
+            legacy_items,
+            legacy_focused_item,
+            ..SelectionData::default()
+        },
+        scope,
+    );
 }
 
 pub fn set_selected_tracks(
@@ -548,42 +508,19 @@ pub fn set_selected_tracks(
     focused_track: Option<SelectedTrack>,
 ) {
     assert!(
-        focused_track.is_none_or(|focused_track| selected_tracks.contains(&focused_track)),
+        focused_track.is_none_or(|focused| selected_tracks.contains(&focused)),
         "focused track must be selected"
     );
-    let listeners = {
-        let mut state = state.borrow_mut();
-        if state.legacy_selected_tracks == selected_tracks
-            && state.legacy_focused_track == focused_track
-            && state.selected_track_addresses.is_empty()
-            && state.focused_track_address.is_none()
-            && state.selected_item_addresses.is_empty()
-            && state.focused_item_address.is_none()
-            && state.legacy_selected_items.is_empty()
-            && state.legacy_focused_item.is_none()
-            && state.selected_gap_address.is_none()
-            && state.legacy_selected_gap.is_none()
-        {
-            return;
-        }
-        if !selected_tracks.is_empty() {
-            state.active_scope = SequenceScopeId::root();
-        }
-        state.selected_item_addresses.clear();
-        state.focused_item_address = None;
-        state.legacy_selected_items.clear();
-        state.legacy_focused_item = None;
-        state.focused_transition = None;
-        state.selected_track_addresses.clear();
-        state.focused_track_address = None;
-        state.legacy_selected_tracks = selected_tracks;
-        state.legacy_focused_track = focused_track;
-        state.selected_gap_address = None;
-        state.legacy_selected_gap = None;
-        state.selection_changed()
-    };
-
-    notify_listeners(listeners);
+    let scope = (!selected_tracks.is_empty()).then(SequenceScopeId::root);
+    replace_selection(
+        state,
+        SelectionData {
+            legacy_tracks: selected_tracks,
+            legacy_focused_track: focused_track,
+            ..SelectionData::default()
+        },
+        scope,
+    );
 }
 
 pub fn set_selected_track_addresses(
@@ -598,22 +535,13 @@ pub fn set_selected_track_addresses(
             .is_none_or(|focused| selected_tracks.contains(focused)),
         "focused track must be selected"
     );
-    let scopes = selected_tracks
-        .iter()
-        .map(|track| {
-            assert!(project.track(track).is_some(), "selected track must exist");
-            project
-                .track_scope(track)
-                .expect("selected track must have a valid sequence scope")
-        })
-        .collect::<Vec<_>>();
-    assert!(
-        scopes
-            .first()
-            .is_none_or(|first| scopes.iter().all(|scope| scope == first)),
-        "track selection cannot span sequence scopes"
-    );
-    let legacy_selected_tracks = selected_tracks
+    let scope = single_scope(&selected_tracks, "track", |track| {
+        assert!(project.track(track).is_some(), "selected track must exist");
+        project
+            .track_scope(track)
+            .expect("selected track must have a valid sequence scope")
+    });
+    let legacy_tracks = selected_tracks
         .iter()
         .map(|track| track_key(project, track))
         .collect::<Option<Vec<_>>>()
@@ -621,38 +549,17 @@ pub fn set_selected_track_addresses(
     let legacy_focused_track = focused_track
         .as_ref()
         .and_then(|track| track_key(project, track));
-    let listeners = {
-        let mut state = state.borrow_mut();
-        if state.selected_track_addresses == selected_tracks
-            && state.focused_track_address == focused_track
-            && state.legacy_selected_tracks == legacy_selected_tracks
-            && state.legacy_focused_track == legacy_focused_track
-            && state.selected_item_addresses.is_empty()
-            && state.focused_item_address.is_none()
-            && state.legacy_selected_items.is_empty()
-            && state.legacy_focused_item.is_none()
-            && state.selected_gap_address.is_none()
-            && state.legacy_selected_gap.is_none()
-        {
-            return;
-        }
-        if let Some(scope) = scopes.into_iter().next() {
-            state.active_scope = scope;
-        }
-        state.selected_item_addresses.clear();
-        state.focused_item_address = None;
-        state.legacy_selected_items.clear();
-        state.legacy_focused_item = None;
-        state.focused_transition = None;
-        state.selected_track_addresses = selected_tracks;
-        state.focused_track_address = focused_track;
-        state.legacy_selected_tracks = legacy_selected_tracks;
-        state.legacy_focused_track = legacy_focused_track;
-        state.selected_gap_address = None;
-        state.legacy_selected_gap = None;
-        state.selection_changed()
-    };
-    notify_listeners(listeners);
+    replace_selection(
+        state,
+        SelectionData {
+            track_addresses: selected_tracks,
+            focused_track_address: focused_track,
+            legacy_tracks,
+            legacy_focused_track,
+            ..SelectionData::default()
+        },
+        scope,
+    );
 }
 
 pub fn set_selected_gap(state: &SharedSelectionState, selected_gap: Option<SelectedGap>) {
@@ -660,97 +567,15 @@ pub fn set_selected_gap(state: &SharedSelectionState, selected_gap: Option<Selec
         selected_gap.is_none_or(|gap| gap.start < gap.end),
         "selected gap must have positive duration"
     );
-    let listeners = {
-        let mut state = state.borrow_mut();
-        if state.legacy_selected_gap == selected_gap
-            && state.selected_gap_address.is_none()
-            && state.selected_item_addresses.is_empty()
-            && state.focused_item_address.is_none()
-            && state.legacy_selected_items.is_empty()
-            && state.legacy_focused_item.is_none()
-            && state.focused_transition.is_none()
-            && state.selected_track_addresses.is_empty()
-            && state.focused_track_address.is_none()
-            && state.legacy_selected_tracks.is_empty()
-            && state.legacy_focused_track.is_none()
-        {
-            return;
-        }
-        if selected_gap.is_some() {
-            state.active_scope = SequenceScopeId::root();
-        }
-        state.selected_item_addresses.clear();
-        state.focused_item_address = None;
-        state.legacy_selected_items.clear();
-        state.legacy_focused_item = None;
-        state.focused_transition = None;
-        state.selected_track_addresses.clear();
-        state.focused_track_address = None;
-        state.legacy_selected_tracks.clear();
-        state.legacy_focused_track = None;
-        state.selected_gap_address = None;
-        state.legacy_selected_gap = selected_gap;
-        state.selection_changed()
-    };
-
-    notify_listeners(listeners);
-}
-
-pub fn set_selected_gap_address(
-    state: &SharedSelectionState,
-    project: &Project,
-    selected_gap: Option<TrackAddressGap>,
-) {
-    assert!(
-        selected_gap.as_ref().is_none_or(|gap| gap.start < gap.end),
-        "selected gap must have positive duration"
+    let scope = selected_gap.is_some().then(SequenceScopeId::root);
+    replace_selection(
+        state,
+        SelectionData {
+            legacy_gap: selected_gap,
+            ..SelectionData::default()
+        },
+        scope,
     );
-    let scope = selected_gap.as_ref().map(|gap| {
-        assert!(project.track(&gap.track).is_some(), "gap track must exist");
-        project
-            .track_scope(&gap.track)
-            .expect("gap track must have a valid sequence scope")
-    });
-    let legacy_selected_gap = selected_gap.as_ref().and_then(|gap| {
-        Some(SelectedGap {
-            track: track_key(project, &gap.track)?,
-            start: gap.start,
-            end: gap.end,
-        })
-    });
-    let listeners = {
-        let mut state = state.borrow_mut();
-        if state.selected_gap_address == selected_gap
-            && state.legacy_selected_gap == legacy_selected_gap
-            && state.selected_item_addresses.is_empty()
-            && state.focused_item_address.is_none()
-            && state.legacy_selected_items.is_empty()
-            && state.legacy_focused_item.is_none()
-            && state.focused_transition.is_none()
-            && state.selected_track_addresses.is_empty()
-            && state.focused_track_address.is_none()
-            && state.legacy_selected_tracks.is_empty()
-            && state.legacy_focused_track.is_none()
-        {
-            return;
-        }
-        if let Some(scope) = scope {
-            state.active_scope = scope;
-        }
-        state.selected_item_addresses.clear();
-        state.focused_item_address = None;
-        state.legacy_selected_items.clear();
-        state.legacy_focused_item = None;
-        state.focused_transition = None;
-        state.selected_track_addresses.clear();
-        state.focused_track_address = None;
-        state.legacy_selected_tracks.clear();
-        state.legacy_focused_track = None;
-        state.selected_gap_address = selected_gap;
-        state.legacy_selected_gap = legacy_selected_gap;
-        state.selection_changed()
-    };
-    notify_listeners(listeners);
 }
 
 fn notify_listeners(listeners: Vec<SelectionListener>) {
@@ -767,120 +592,28 @@ fn notify_listeners(listeners: Vec<SelectionListener>) {
     }
 }
 
-pub fn focused_caption(state: &SharedSelectionState) -> Option<SelectedItem> {
-    focused_kind(state, SelectedItemKind::Caption)
-}
-
-pub fn focused_video(state: &SharedSelectionState) -> Option<SelectedItem> {
-    focused_kind(state, SelectedItemKind::Video)
-}
-
-pub fn focused_video_address(
-    state: &SharedSelectionState,
-    project: &Project,
-) -> Option<ItemAddress> {
-    let address = focused_item_address(state, project)?;
-    matches!(address, ItemAddress::Video { .. }).then_some(address)
-}
-
-pub fn focused_audio(state: &SharedSelectionState) -> Option<SelectedItem> {
-    focused_kind(state, SelectedItemKind::Audio)
-}
-
-fn focused_kind(state: &SharedSelectionState, kind: SelectedItemKind) -> Option<SelectedItem> {
-    let item = state.borrow().legacy_focused_item?;
-    (item.kind == kind).then_some(item)
-}
-
 pub fn item_address(project: &Project, key: SelectedItem) -> Option<ItemAddress> {
-    match key.kind {
-        SelectedItemKind::Comment => {
-            let track = project.comment_tracks.get(key.track_index)?;
-            Some(ItemAddress::Comment {
-                track_id: track.id,
-                item_id: track.items.get(key.item_index)?.id,
-            })
-        }
-        SelectedItemKind::Caption => {
-            let track = project.caption_tracks.get(key.track_index)?;
-            Some(ItemAddress::Caption {
-                track_id: track.id,
-                item_id: track.items.get(key.item_index)?.id,
-            })
-        }
-        SelectedItemKind::Video => {
-            let track = project.video_tracks.get(key.track_index)?;
-            Some(ItemAddress::Video {
-                sequence_path: Vec::new(),
-                track_id: track.id,
-                item_id: track.items.get(key.item_index)?.id,
-            })
-        }
-        SelectedItemKind::Audio => {
-            let track = project.audio_tracks.get(key.track_index)?;
-            Some(ItemAddress::Audio {
-                sequence_path: Vec::new(),
-                track_id: track.id,
-                item_id: track.items.get(key.item_index)?.id,
-            })
-        }
-    }
+    let track = track_address(
+        project,
+        SelectedTrack {
+            kind: key.kind,
+            track_index: key.track_index,
+        },
+    )?;
+    let item = project.track(&track)?.items().nth(key.item_index)?;
+    Some(track.item(item.id()))
 }
 
 pub fn item_key(project: &Project, address: &ItemAddress) -> Option<SelectedItem> {
     if !address.is_root() {
         return None;
     }
-    let (kind, track_index, item_index) = match address {
-        ItemAddress::Comment { track_id, item_id } => {
-            let track_index = project
-                .comment_tracks
-                .iter()
-                .position(|track| track.id == *track_id)?;
-            let item_index = project.comment_tracks[track_index]
-                .items
-                .iter()
-                .position(|item| item.id == *item_id)?;
-            (SelectedItemKind::Comment, track_index, item_index)
-        }
-        ItemAddress::Caption { track_id, item_id } => {
-            let track_index = project
-                .caption_tracks
-                .iter()
-                .position(|track| track.id == *track_id)?;
-            let item_index = project.caption_tracks[track_index]
-                .items
-                .iter()
-                .position(|item| item.id == *item_id)?;
-            (SelectedItemKind::Caption, track_index, item_index)
-        }
-        ItemAddress::Video {
-            track_id, item_id, ..
-        } => {
-            let track_index = project
-                .video_tracks
-                .iter()
-                .position(|track| track.id == *track_id)?;
-            let item_index = project.video_tracks[track_index]
-                .items
-                .iter()
-                .position(|item| item.id == *item_id)?;
-            (SelectedItemKind::Video, track_index, item_index)
-        }
-        ItemAddress::Audio {
-            track_id, item_id, ..
-        } => {
-            let track_index = project
-                .audio_tracks
-                .iter()
-                .position(|track| track.id == *track_id)?;
-            let item_index = project.audio_tracks[track_index]
-                .items
-                .iter()
-                .position(|item| item.id == *item_id)?;
-            (SelectedItemKind::Audio, track_index, item_index)
-        }
-    };
+    let kind = address.kind();
+    let track_index = project.root_track_index(kind, address.track_id())?;
+    let item_index = project
+        .track(&address.track())?
+        .items()
+        .position(|item| item.id() == address.item_id())?;
     Some(SelectedItem {
         kind,
         track_index,

@@ -360,35 +360,6 @@ impl FrameGraphComponents {
         self.state.playhead
     }
 
-    pub fn replace_component_graph(&mut self, component: usize, graph: KeyframeGraph) {
-        assert_eq!(component, 0, "frame graph component is out of bounds");
-        self.state.replace_graph(graph);
-    }
-
-    pub fn set_item_range(&mut self, item_range: GraphDomain) {
-        self.state.set_item_range(item_range);
-    }
-
-    pub fn set_frame_step(&mut self, frame_step: Time) {
-        self.state.set_frame_step(frame_step);
-    }
-
-    pub fn set_playhead(&mut self, playhead: Time) {
-        self.state.set_playhead(playhead);
-    }
-
-    pub fn set_snapping(&mut self, enabled: bool, radius_px: f64) {
-        self.state.set_snapping(enabled, radius_px);
-    }
-
-    pub fn set_external_clipboard(&mut self, enabled: bool) {
-        self.state.set_external_clipboard(enabled);
-    }
-
-    pub fn set_text_interpolation(&mut self, enabled: bool) {
-        self.state.set_text_interpolation(enabled);
-    }
-
     pub fn active_actions(
         &mut self,
         action: impl FnOnce(&mut FrameGraphState) -> Vec<FrameGraphAction>,
@@ -400,16 +371,6 @@ impl FrameGraphComponents {
                 action,
             })
             .collect()
-    }
-
-    pub fn reconcile_component_moves(&mut self, component: usize, moves: &[(Time, Time, Time)]) {
-        assert_eq!(component, 0, "frame graph component is out of bounds");
-        self.state.reconcile_moves(moves);
-    }
-
-    pub fn rollback_component_moves(&mut self, component: usize, moves: &[(Time, Time)]) {
-        assert_eq!(component, 0, "frame graph component is out of bounds");
-        self.state.rollback_moves(moves);
     }
 }
 
@@ -571,7 +532,7 @@ impl FrameGraphState {
         self.text_interpolation = enabled;
     }
 
-    fn reconcile_moves(&mut self, moves: &[(Time, Time, Time)]) {
+    pub fn reconcile_moves(&mut self, moves: &[(Time, Time, Time)]) {
         let canonical = |source: Time| {
             moves
                 .iter()
@@ -621,7 +582,7 @@ impl FrameGraphState {
         points.sort_by_key(|point| point.time);
     }
 
-    fn rollback_moves(&mut self, moves: &[(Time, Time)]) {
+    pub fn rollback_moves(&mut self, moves: &[(Time, Time)]) {
         if let Some(PendingMove::Optimistic(graph)) = self.pending_move.take() {
             self.graph = graph;
         }
@@ -688,6 +649,7 @@ impl FrameGraphState {
                 self.frame_step,
                 x,
                 y,
+                &mut self.scratch.progresses,
             ) {
                 if !key_is_selected(&self.selected_keys, time) {
                     self.set_selection(vec![time], Some(time));
@@ -747,6 +709,7 @@ impl FrameGraphState {
                 self.frame_step,
                 x,
                 y,
+                &mut self.scratch.progresses,
             )
             .map(DragTarget::Point)
         };
@@ -829,6 +792,7 @@ impl FrameGraphState {
                     self.frame_step,
                     selection_box,
                     &self.selected_keys,
+                    &mut self.scratch.progresses,
                 );
                 let focused = selected.last().copied();
                 self.set_selection(selected, focused);
@@ -1274,17 +1238,23 @@ impl FrameGraphState {
         let domain = self.domain(width);
         let cursor = panko::DVec2::new(x, y);
         let mut closest: Option<(f64, Uuid, Interpolation)> = None;
-        let mut progresses = Vec::new();
+        let progresses = &mut self.scratch.progresses;
+        let range = match &self.graph {
+            KeyframeGraph::Step { .. } => return None,
+            KeyframeGraph::RawValue {
+                points, segments, ..
+            } => raw_range(points, segments, progresses),
+            KeyframeGraph::Speed { segments, .. } => speed_range(segments, progresses),
+        };
         let mut check_segment =
             |owner_id,
              interpolation,
              start: Time,
              end: Time,
-             range: (f64, f64),
              sample_value: &mut dyn FnMut(f64) -> Option<f64>| {
-                fill_curve_progresses(interpolation, &mut progresses);
+                fill_curve_progresses(interpolation, progresses);
                 let mut previous = None;
-                for &progress in &progresses {
+                for &progress in progresses.iter() {
                     let Some(value) = sample_value(progress) else {
                         previous = None;
                         continue;
@@ -1303,12 +1273,8 @@ impl FrameGraphState {
                 }
             };
         match &self.graph {
-            KeyframeGraph::Step { .. } => return None,
-            KeyframeGraph::RawValue {
-                points, segments, ..
-            } => {
-                let mut range_progresses = Vec::new();
-                let range = raw_range(points, segments, &mut range_progresses);
+            KeyframeGraph::Step { .. } => unreachable!(),
+            KeyframeGraph::RawValue { segments, .. } => {
                 for s in segments {
                     let mut f = |p| {
                         Some(
@@ -1316,15 +1282,13 @@ impl FrameGraphState {
                                 + (s.end_value - s.start_value) * s.interpolation.value(p),
                         )
                     };
-                    check_segment(s.owner_id, s.interpolation, s.start, s.end, range, &mut f);
+                    check_segment(s.owner_id, s.interpolation, s.start, s.end, &mut f);
                 }
             }
             KeyframeGraph::Speed { segments, .. } => {
-                let mut range_progresses = Vec::new();
-                let range = speed_range(segments, &mut range_progresses);
                 for s in segments {
                     let mut f = |p| segment_speed_at(s, p);
-                    check_segment(s.owner_id, s.interpolation, s.start, s.end, range, &mut f);
+                    check_segment(s.owner_id, s.interpolation, s.start, s.end, &mut f);
                 }
             }
         }
@@ -1371,6 +1335,7 @@ fn time_at_x(x: f64, width: f64, domain: GraphDomain) -> Time {
     segment_time(domain.0, domain.1, progress)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn hit_graph_point(
     graph: &KeyframeGraph,
     domain: GraphDomain,
@@ -1379,15 +1344,24 @@ fn hit_graph_point(
     frame_step: Time,
     x: f64,
     y: f64,
+    progresses: &mut Vec<f64>,
 ) -> Option<Time> {
     let cursor = panko::DVec2::new(x, y);
     let mut best: Option<(f64, Time)> = None;
-    for_each_keyframe_position(graph, domain, width, height, frame_step, |time, pos| {
-        let distance = pos.distance(cursor);
-        if distance <= HIT_RADIUS && best.is_none_or(|(d, _)| distance < d) {
-            best = Some((distance, time));
-        }
-    });
+    for_each_keyframe_position(
+        graph,
+        domain,
+        width,
+        height,
+        frame_step,
+        progresses,
+        |time, pos| {
+            let distance = pos.distance(cursor);
+            if distance <= HIT_RADIUS && best.is_none_or(|(d, _)| distance < d) {
+                best = Some((distance, time));
+            }
+        },
+    );
     best.map(|(_, time)| time)
 }
 
@@ -1395,6 +1369,7 @@ fn key_is_selected(selected_keys: &[Time], time: Time) -> bool {
     selected_keys.iter().any(|item| item.approx_eq(time))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn select_keys_in_box(
     graph: &KeyframeGraph,
     domain: GraphDomain,
@@ -1403,6 +1378,7 @@ fn select_keys_in_box(
     frame_step: Time,
     selection_box: GraphSelectionBox,
     previous_selection: &[Time],
+    progresses: &mut Vec<f64>,
 ) -> Vec<Time> {
     let (left, right, top, bottom) = selection_box.bounds();
     let mut selected = if selection_box.add_to_selection {
@@ -1410,14 +1386,22 @@ fn select_keys_in_box(
     } else {
         Vec::new()
     };
-    for_each_keyframe_position(graph, domain, width, height, frame_step, |time, pos| {
-        if (left..=right).contains(&pos.x)
-            && (top..=bottom).contains(&pos.y)
-            && !key_is_selected(&selected, time)
-        {
-            selected.push(time);
-        }
-    });
+    for_each_keyframe_position(
+        graph,
+        domain,
+        width,
+        height,
+        frame_step,
+        progresses,
+        |time, pos| {
+            if (left..=right).contains(&pos.x)
+                && (top..=bottom).contains(&pos.y)
+                && !key_is_selected(&selected, time)
+            {
+                selected.push(time);
+            }
+        },
+    );
     sort_dedup_times(&mut selected);
     selected
 }
@@ -1555,17 +1539,11 @@ fn update_graph_point(graph: &mut KeyframeGraph, old_time: Time, time: Time, val
 
 fn insert_graph_key(graph: &mut KeyframeGraph, point: KeyframePoint) {
     match graph {
-        KeyframeGraph::Step { points } => {
-            points.retain(|existing| !existing.time.approx_eq(point.time));
-            points.push(point);
-            points.sort_by_key(|p| p.time);
-        }
+        KeyframeGraph::Step { points } => upsert_point(points, point),
         KeyframeGraph::RawValue {
             points, segments, ..
         } => {
-            points.retain(|existing| !existing.time.approx_eq(point.time));
-            points.push(point);
-            points.sort_by_key(|p| p.time);
+            upsert_point(points, point);
             *segments = raw_segments_preserving(points, segments);
         }
         KeyframeGraph::Speed { keys, .. } => {
@@ -1574,6 +1552,12 @@ fn insert_graph_key(graph: &mut KeyframeGraph, point: KeyframePoint) {
             keys.sort();
         }
     }
+}
+
+fn upsert_point(points: &mut Vec<KeyframePoint>, point: KeyframePoint) {
+    points.retain(|existing| !existing.time.approx_eq(point.time));
+    points.push(point);
+    points.sort_by_key(|p| p.time);
 }
 
 fn delete_graph_key(graph: &mut KeyframeGraph, time: Time) {

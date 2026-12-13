@@ -1,9 +1,9 @@
 use super::*;
 use nori_sys::PathEntry;
-use serde_json::Value;
+use preferences::remote::{SettingsCommand, SourcePicker};
 
 pub(crate) struct Browser {
-    pub request: Value,
+    pub picker: SourcePicker,
     pub directory: PathBuf,
     pub entries: Vec<PathEntry>,
     pub pending: Option<nori_signals::Task<std::io::Result<Vec<PathEntry>>>>,
@@ -43,17 +43,17 @@ impl App {
     #[cfg(not(target_os = "macos"))]
     pub(super) fn browse_location(
         &mut self,
-        request: Value,
+        picker: SourcePicker,
         category: preferences::PreferencePage,
     ) -> Result<(), String> {
         let directory = std::env::home_dir()
             .map_or_else(std::env::current_dir, Ok)
             .map_err(|err| err.to_string())?;
-        let mut dialog = Dialog::new(settings::model::text(&request, "title"), vec![])
+        let mut dialog = Dialog::new(picker.title.clone(), vec![])
             .input(String::new())
             .return_to(category);
         dialog.location = Some(Box::new(Browser {
-            request,
+            picker,
             directory,
             entries: Vec::new(),
             pending: None,
@@ -95,9 +95,11 @@ impl App {
                     return Ok(());
                 }
                 let path = browser.path(field);
-                let mut command = browser.request["complete"].clone();
-                command["retry_on_error"] = true.into();
-                return self.apply_settings_path(command, Some(&path));
+                let mut command = browser.picker.complete.clone();
+                if let SettingsCommand::TrustAdd { retry_on_error, .. } = &mut command {
+                    *retry_on_error = true;
+                }
+                return self.apply_settings_command(command, Some(&path));
             }
             2 => (
                 browser

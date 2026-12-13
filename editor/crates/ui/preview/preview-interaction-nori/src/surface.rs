@@ -18,10 +18,12 @@ pub use shrimply_preview_provider_nori::{
     PreviewRefresh, PreviewResponse, PreviewTarget, PreviewViewport, Rect,
 };
 use shrimply_project_document::project::{
-    DEFAULT_PAINT_ERASER_SCALE, ItemAddress, PAINT_PREVIEW_STATE, PaintPreviewState, Project, Time,
+    DEFAULT_PAINT_ERASER_SCALE, ItemAddress, PAINT_PREVIEW_STATE, PaintItem, PaintPreviewState,
+    Project, Time, VideoItem, VideoItemContent, generated_item_time,
 };
 use shrimply_project_evaluation::{FrameAudioAnalysis, TransformExpressionCache};
 use shrimply_timeline_edit::selection_state::{self, SelectionState, SharedSelectionState};
+use uuid::Uuid;
 
 use crate::{
     captions::{self, CaptionAppearance},
@@ -52,27 +54,6 @@ pub struct Configuration {
     pub text_selection_color: Color<u8>,
 }
 
-impl Configuration {
-    fn fit(self, project: &Project) -> PreviewViewport {
-        guides::viewport(
-            self.size.round().as_ivec2(),
-            project.canvas_size,
-            self.padding,
-            self.guides_visible,
-            self.fullscreen,
-        )
-    }
-
-    fn bounds(self) -> Rect {
-        guides::bounds(
-            self.size,
-            self.padding,
-            self.guides_visible,
-            self.fullscreen,
-        )
-    }
-}
-
 #[derive(Clone, Copy, PartialEq)]
 pub struct Layout {
     pub fit: PreviewViewport,
@@ -96,21 +77,15 @@ pub fn video_sampling(
     upsample: shrimply_preferences_core::PreviewUpsampleMethod,
     downsample: shrimply_preferences_core::PreviewDownsampleMethod,
 ) -> ika::gpu::canvas::ImageSampling {
-    use ika::gpu::canvas::ImageSampling;
-    use shrimply_preferences_core::{PreviewDownsampleMethod, PreviewUpsampleMethod};
-    let smaller = content_size.x * pixel_scale < source_size[0] as f32
-        || content_size.y * pixel_scale < source_size[1] as f32;
-    if smaller {
-        match downsample {
-            PreviewDownsampleMethod::Nearest => ImageSampling::Nearest,
-            PreviewDownsampleMethod::Bilinear => ImageSampling::Linear,
-            PreviewDownsampleMethod::Trilinear => ImageSampling::Trilinear,
-        }
-    } else {
-        match upsample {
-            PreviewUpsampleMethod::Nearest => ImageSampling::Nearest,
-            PreviewUpsampleMethod::Bilinear => ImageSampling::Linear,
-        }
+    use ika::gpu::canvas::ImageSampling::*;
+    use shrimply_preferences_core::{PreviewDownsampleMethod as Down, PreviewUpsampleMethod as Up};
+    let smaller = (content_size * pixel_scale)
+        .cmplt(Vec2::new(source_size[0] as f32, source_size[1] as f32))
+        .any();
+    match (smaller, downsample, upsample) {
+        (true, Down::Nearest, _) | (false, _, Up::Nearest) => Nearest,
+        (true, Down::Bilinear, _) | (false, _, Up::Bilinear) => Linear,
+        (true, Down::Trilinear, _) => Trilinear,
     }
 }
 
@@ -119,6 +94,8 @@ pub enum Event<'a> {
     Pointer(PointerEvent<'a>),
     Keyboard(KeyboardEvent),
     Touch(&'a [TouchChange]),
+    Magnify { delta: f64, pointer: Vec2 },
+    Pan { delta: Vec2 },
 }
 
 impl<'a> From<PointerEvent<'a>> for Event<'a> {
@@ -143,10 +120,22 @@ enum PointerSequence {
     Suppressed,
 }
 
+struct PaintState(PaintPreviewState);
+
+impl Default for PaintState {
+    fn default() -> Self {
+        Self(PaintPreviewState {
+            eraser_scale: DEFAULT_PAINT_ERASER_SCALE,
+            ..Default::default()
+        })
+    }
+}
+
+#[derive(Default)]
 pub struct Surface {
     provider: Option<PreparedProvider>,
     retiring_provider: Option<PreparedProvider>,
-    paint_state: PaintPreviewState,
+    paint_state: PaintState,
     paint_tools: RefCell<paint_toolbar::Cache>,
     text: crate::ocr::State,
     selection_state: Weak<RefCell<SelectionState>>,
@@ -164,8 +153,8 @@ pub struct Surface {
     frame_pending: bool,
     live_base_pending: bool,
     live_base_in_flight: Option<u64>,
-    base_exclusion: Option<uuid::Uuid>,
-    presented_base_exclusion: Option<uuid::Uuid>,
+    base_exclusion: Option<Uuid>,
+    presented_base_exclusion: Option<Uuid>,
     history_revision: Option<u64>,
     pointer_input: Option<PointerInput>,
     pointer_moved: bool,
@@ -173,53 +162,11 @@ pub struct Surface {
     cursor: Cursor,
 }
 
-impl Default for Surface {
-    fn default() -> Self {
-        Self {
-            provider: None,
-            retiring_provider: None,
-            paint_state: PaintPreviewState {
-                eraser_scale: DEFAULT_PAINT_ERASER_SCALE,
-                ..Default::default()
-            },
-            paint_tools: RefCell::default(),
-            text: crate::ocr::State::default(),
-            selection_state: Weak::new(),
-            expressions: RefCell::default(),
-            audio: FrameAudioAnalysis::default(),
-            presented: None,
-            focused: None,
-            guides: Guides::default(),
-            touch: TouchInput::default(),
-            navigation: Navigation::default(),
-            last_selection: None,
-            last_configuration: None,
-            sequence: PointerSequence::Idle,
-            context_invalidated: false,
-            frame_pending: false,
-            live_base_pending: false,
-            live_base_in_flight: None,
-            base_exclusion: None,
-            presented_base_exclusion: None,
-            history_revision: None,
-            pointer_input: None,
-            pointer_moved: false,
-            committed: false,
-            cursor: Cursor::Default,
-        }
-    }
-}
-
 pub fn selected_paint(
     project: &Project,
     address: Option<ItemAddress>,
     position: Time,
-) -> Option<(
-    &shrimply_project_document::project::VideoItem,
-    &shrimply_project_document::project::PaintItem,
-    Time,
-)> {
-    use shrimply_project_document::project::{VideoItemContent, generated_item_time};
+) -> Option<(&VideoItem, &PaintItem, Time)> {
     let address = address?;
     let item = project.video_item(&address)?;
     let VideoItemContent::Paint(paint) = &item.content else {
@@ -233,17 +180,6 @@ pub fn selected_paint(
     ))
 }
 
-fn same_selection(
-    cached: Option<&(ItemAddress, PreviewTarget)>,
-    current: Option<(&ItemAddress, PreviewTarget)>,
-) -> bool {
-    match (cached, current) {
-        (Some((a, t1)), Some((b, t2))) => a == b && *t1 == t2,
-        (None, None) => true,
-        _ => false,
-    }
-}
-
 impl Surface {
     pub fn new(selection_state: &SharedSelectionState) -> Self {
         Self {
@@ -254,30 +190,25 @@ impl Surface {
 
     pub fn extension<T: 'static>(&self, key: PreviewExtensionKey) -> Option<&T> {
         (key == PAINT_PREVIEW_STATE)
-            .then(|| (&self.paint_state as &dyn Any).downcast_ref())
+            .then(|| (&self.paint_state.0 as &dyn Any).downcast_ref())
             .flatten()
     }
 
-    pub fn paint_toolbar(
-        &self,
-        paint: &shrimply_project_document::project::PaintItem,
-        time: Time,
-    ) -> Rc<paint_toolbar::Presentation> {
+    pub fn paint_toolbar(&self, paint: &PaintItem, time: Time) -> Rc<paint_toolbar::Presentation> {
         self.paint_tools
             .borrow_mut()
-            .resolve(&self.paint_state, paint, time)
+            .resolve(&self.paint_state.0, paint, time)
     }
 
     pub fn paint_toolbar_action(
         &mut self,
-        paint: &shrimply_project_document::project::PaintItem,
+        paint: &PaintItem,
         action: paint_toolbar::Action,
         value: Option<f32>,
     ) -> Result<(), String> {
         self.synchronize_history();
-        let result = paint_toolbar::apply(&mut self.paint_state, paint, action, value);
-        self.frame_pending = true;
-        self.context_invalidated = true;
+        let result = paint_toolbar::apply(&mut self.paint_state.0, paint, action, value);
+        self.invalidate();
         result
     }
 
@@ -288,20 +219,16 @@ impl Surface {
     }
 
     fn synchronize_history(&mut self) -> bool {
-        let revision = shrimply_project_document::project::history_revision();
-        let changed = self
-            .history_revision
-            .replace(revision)
-            .is_some_and(|before| before != revision);
+        let rev = shrimply_project_document::project::history_revision();
+        let changed = self.history_revision.replace(rev).is_some_and(|b| b != rev);
         if changed {
             self.provider = None;
             self.retiring_provider = None;
-            self.paint_state.focused = None;
-            self.paint_state.selected.clear();
-            self.paint_state.adjusting = false;
+            self.paint_state.0.focused = None;
+            self.paint_state.0.selected.clear();
+            self.paint_state.0.adjusting = false;
             self.reset_pointer();
-            self.context_invalidated = true;
-            self.frame_pending = true;
+            self.invalidate();
             self.live_base_pending = false;
             self.live_base_in_flight = None;
             self.guides = Guides::default();
@@ -313,15 +240,17 @@ impl Surface {
         changed
     }
 
-    pub fn layout(&self, project: &Project, configuration: Configuration) -> Layout {
-        let fit = configuration.fit(project);
-        let bounds = configuration.bounds();
+    pub fn layout(&self, project: &Project, cfg: Configuration) -> Layout {
+        let (fit, bounds) = (
+            guides::viewport(cfg, project.canvas_size),
+            guides::bounds(cfg),
+        );
         Layout {
             fit,
             bounds,
             viewport: self.navigation.viewport(fit, bounds),
-            clip_rect: self.navigation.clip_rect(bounds, configuration.size),
-            surface_rect: Rect::from_min_size(Vec2::ZERO, configuration.size),
+            clip_rect: self.navigation.clip_rect(bounds, cfg.size),
+            surface_rect: Rect::from_min_size(Vec2::ZERO, cfg.size),
         }
     }
 
@@ -340,9 +269,11 @@ impl Surface {
     pub fn take_frame_pending(&mut self) -> bool {
         std::mem::take(&mut self.frame_pending)
     }
-
     pub fn frame_pending(&self) -> bool {
         self.frame_pending
+    }
+    pub fn take_committed(&mut self) -> bool {
+        std::mem::take(&mut self.committed)
     }
 
     pub fn is_idle(&self) -> bool {
@@ -351,35 +282,33 @@ impl Surface {
 
     pub fn cursor(&self) -> Cursor {
         if self.navigation.active() {
-            return Cursor::Grabbing;
+            Cursor::Grabbing
+        } else {
+            self.guides.cursor().unwrap_or(self.cursor)
         }
-        self.guides.cursor().unwrap_or(self.cursor)
     }
 
     pub fn presented(
         &mut self,
         revision: u64,
         position: Time,
-        exclusion: Option<uuid::Uuid>,
+        exclusion: Option<Uuid>,
         audio: &FrameAudioAnalysis,
     ) -> bool {
         self.synchronize_history();
-        let overlay_changed = self.provider.is_some() || self.retiring_provider.is_some();
         if exclusion != self.base_exclusion {
             return false;
         }
+        let overlay_changed = self.provider.is_some() || self.retiring_provider.is_some();
         self.presented_base_exclusion = exclusion;
         self.retiring_provider = None;
-        if self
-            .live_base_in_flight
-            .is_some_and(|requested| revision >= requested)
-        {
+        if self.live_base_in_flight.is_some_and(|r| revision >= r) {
             self.live_base_in_flight = None;
         }
-        if let Some(provider) = self.provider.as_mut() {
-            provider.provider.on_base_frame_presented(revision);
+        if let Some(p) = self.provider.as_mut() {
+            p.provider.on_base_frame_presented(revision);
             self.context_invalidated |=
-                self.sequence == PointerSequence::Idle && revision >= provider.project_revision;
+                self.sequence == PointerSequence::Idle && revision >= p.project_revision;
         }
         self.frame_pending |= overlay_changed;
         self.presented = Some((revision, position));
@@ -392,8 +321,8 @@ impl Surface {
     pub fn displayed_position(&self, clock: Clock) -> Time {
         if clock.moving {
             self.presented
-                .filter(|(presented, _)| *presented == clock.revision)
-                .map_or(clock.position, |(_, position)| position)
+                .filter(|(rev, _)| *rev == clock.revision)
+                .map_or(clock.position, |(_, pos)| pos)
         } else {
             clock.position
         }
@@ -403,16 +332,16 @@ impl Surface {
         &mut self,
         project: &Project,
         selected: Option<&'a ItemAddress>,
-        configuration: Configuration,
+        cfg: Configuration,
     ) -> Result<Option<(&'a ItemAddress, PreviewTarget)>, String> {
         self.synchronize_history();
-        if !configuration.size.is_finite() || configuration.size.min_element() <= 0.0 {
+        if !cfg.size.is_finite() || cfg.size.min_element() <= 0.0 {
             return Err("Preview surface is empty".into());
         }
         if self
             .focused
             .as_ref()
-            .is_some_and(|(address, _)| Some(address) != selected)
+            .is_some_and(|(a, _)| Some(a) != selected)
         {
             self.focused = None;
         }
@@ -435,46 +364,46 @@ impl Surface {
         project: &Project,
         selection: Option<(&ItemAddress, PreviewTarget)>,
         clock: Clock,
-        configuration: Configuration,
+        cfg: Configuration,
     ) -> Result<Layout, String> {
         self.sync_text_selection();
-        if !configuration.navigation_enabled {
+        if !cfg.navigation_enabled {
             self.navigation.reset();
         }
-        if !same_selection(self.last_selection.as_ref(), selection) {
+        if self.last_selection.as_ref().map(|(a, t)| (a, *t)) != selection {
             self.last_selection = selection.map(|(a, t)| (a.clone(), t));
         }
-        self.last_configuration = Some(configuration);
-        let layout = self.layout(project, configuration);
+        self.last_configuration = Some(cfg);
+        let layout = self.layout(project, cfg);
         if self.sequence != PointerSequence::Idle {
             return Ok(layout);
         }
         let position = self.displayed_position(clock);
         let stale = self.context_invalidated
-            || self.provider.as_ref().is_some_and(|prepared| {
-                !prepared.audio_analysis.same_frame(&self.audio)
-                    || selection != Some((&prepared.item, prepared.target))
-                    || prepared.project_revision != clock.revision
-                    || prepared.timeline_position != position
-                    || prepared.viewport != layout.viewport
-                    || project.video_item(&prepared.item).is_some_and(|item| {
+            || self.provider.as_ref().is_some_and(|p| {
+                !p.audio_analysis.same_frame(&self.audio)
+                    || selection != Some((&p.item, p.target))
+                    || p.project_revision != clock.revision
+                    || p.timeline_position != position
+                    || p.viewport != layout.viewport
+                    || project.video_item(&p.item).is_some_and(|item| {
                         item.is_live()
-                            && prepared.source_bounds.get(&item.id)
+                            && p.source_bounds.get(&item.id)
                                 != Some(&provider::item_source_bounds(project, item))
                     })
             });
         if stale {
-            if let Some(provider) = self.provider.take()
-                && provider.provider.base_frame_exclusion().is_some()
-                && provider.provider.base_frame_exclusion() == self.presented_base_exclusion
+            if let Some(p) = self.provider.take()
+                && p.provider.base_frame_exclusion().is_some()
+                && p.provider.base_frame_exclusion() == self.presented_base_exclusion
             {
-                self.retiring_provider = Some(provider);
+                self.retiring_provider = Some(p);
             }
             self.context_invalidated = false;
         }
         if self.provider.is_none()
             && let Some((address, target)) = selection
-            && let Some(provider) = provider::prepare_target(
+            && let Some(p) = provider::prepare_target(
                 project,
                 address,
                 target,
@@ -483,11 +412,11 @@ impl Surface {
                 layout.viewport,
                 self.audio.for_preparation(),
                 &self.expressions,
-                &self.paint_state,
+                &self.paint_state.0,
             )?
         {
             self.frame_pending = true;
-            self.provider = Some(provider);
+            self.provider = Some(p);
         }
         Ok(layout)
     }
@@ -497,32 +426,30 @@ impl Surface {
         project: &mut Project,
         selected: Option<&ItemAddress>,
         clock: Clock,
-        configuration: Configuration,
+        cfg: Configuration,
     ) -> Result<(Layout, PreviewResponse), String> {
-        let selection = self.resolve_selection(project, selected, configuration)?;
+        let selection = self.resolve_selection(project, selected, cfg)?;
         let changed = self.last_configuration.is_some_and(|last| {
-            last != configuration || !same_selection(self.last_selection.as_ref(), selection)
+            last != cfg || self.last_selection.as_ref().map(|(a, t)| (a, *t)) != selection
         });
         let response = if changed && self.sequence != PointerSequence::Idle {
             self.cancel_pointer(project)
         } else {
             PreviewResponse::IGNORED
         };
-        let layout = self.ensure_prepared(project, selection, clock, configuration)?;
-        Ok((layout, response))
-    }
-
-    fn apply_cursor(&mut self, update: CursorUpdate) {
-        match update {
-            CursorUpdate::Keep => {}
-            CursorUpdate::Set(cursor) => self.cursor = cursor,
-            CursorUpdate::Clear => self.cursor = Cursor::Default,
-        }
+        Ok((
+            self.ensure_prepared(project, selection, clock, cfg)?,
+            response,
+        ))
     }
 
     fn finish_response(&mut self, total: &mut PreviewResponse, part: PreviewResponse) {
         self.frame_pending |= part.redraw;
-        self.apply_cursor(part.cursor);
+        match part.cursor {
+            CursorUpdate::Keep => {}
+            CursorUpdate::Set(c) => self.cursor = c,
+            CursorUpdate::Clear => self.cursor = Cursor::Default,
+        }
         total.merge(part);
     }
 
@@ -532,33 +459,34 @@ impl Surface {
         self.committed = true;
     }
 
-    fn accepts_pointer(&mut self, event: PointerEvent<'_>) -> bool {
-        match event {
-            PointerEvent::Begin(_) if self.sequence != PointerSequence::Idle => false,
-            PointerEvent::Samples { .. } if self.sequence != PointerSequence::Active => false,
-            PointerEvent::End(_) | PointerEvent::Cancel
-                if self.sequence == PointerSequence::Suppressed =>
-            {
-                self.sequence = PointerSequence::Idle;
-                if self.context_invalidated {
-                    self.provider = None;
-                    self.context_invalidated = false;
-                }
-                false
-            }
-            PointerEvent::End(_) | PointerEvent::Cancel => self.sequence == PointerSequence::Active,
-            _ => true,
-        }
-    }
-
     fn provider_pointer(
         &mut self,
         project: &mut Project,
         snap: Option<(f32, bool)>,
         event: PointerEvent<'_>,
     ) -> PreviewResponse {
-        if !self.accepts_pointer(event) {
-            return PreviewResponse::IGNORED;
+        match event {
+            PointerEvent::Begin(_) if self.sequence != PointerSequence::Idle => {
+                return PreviewResponse::IGNORED;
+            }
+            PointerEvent::Samples { .. } if self.sequence != PointerSequence::Active => {
+                return PreviewResponse::IGNORED;
+            }
+            PointerEvent::End(_) | PointerEvent::Cancel
+                if self.sequence == PointerSequence::Suppressed =>
+            {
+                self.sequence = PointerSequence::Idle;
+                if std::mem::take(&mut self.context_invalidated) {
+                    self.provider = None;
+                }
+                return PreviewResponse::IGNORED;
+            }
+            PointerEvent::End(_) | PointerEvent::Cancel
+                if self.sequence != PointerSequence::Active =>
+            {
+                return PreviewResponse::IGNORED;
+            }
+            _ => {}
         }
         let input = match event {
             PointerEvent::Begin(mut input)
@@ -570,51 +498,54 @@ impl Surface {
             _ => None,
         };
         let mut response = PreviewResponse::IGNORED;
-        if let PointerEvent::End(final_input) = event
+        if let PointerEvent::End(end) = event
+            && self.pointer_input != input
             && (self.pointer_moved
-                || final_input.tool != PointerTool::Touch
+                || (end.tool != PointerTool::Touch
                     && self
                         .pointer_input
                         .zip(input)
-                        .is_some_and(|(before, after)| before.sample != after.sample))
-            && self.pointer_input != input
+                        .is_some_and(|(a, b)| a.sample != b.sample)))
         {
             response = self.provider_pointer(
                 project,
                 snap,
                 PointerEvent::Samples {
-                    input: final_input,
-                    samples: std::slice::from_ref(&final_input.sample),
+                    input: end,
+                    samples: std::slice::from_ref(&end.sample),
                 },
             );
         }
         let Some(prepared) = self.provider.as_mut() else {
             return PreviewResponse::IGNORED;
         };
-        if matches!(event, PointerEvent::Begin(_)) {
-            self.sequence = PointerSequence::Active;
-            self.pointer_input = input;
-            self.pointer_moved = false;
-            self.live_base_pending = false;
-            self.live_base_in_flight = None;
-        } else if let PointerEvent::Samples { samples, .. } = event {
-            self.pointer_moved |= self
-                .pointer_input
-                .zip(input)
-                .is_some_and(|(before, after)| {
-                    before.sample != after.sample
-                        || samples.iter().any(|sample| {
-                            let mut sample = *sample;
-                            sample.time_millis = 0;
-                            before.sample != sample
+        match event {
+            PointerEvent::Begin(_) => {
+                self.sequence = PointerSequence::Active;
+                self.pointer_input = input;
+                self.pointer_moved = false;
+                self.live_base_pending = false;
+                self.live_base_in_flight = None;
+            }
+            PointerEvent::Samples { samples, .. } => {
+                self.pointer_moved |= self.pointer_input.zip(input).is_some_and(|(a, b)| {
+                    a.sample != b.sample
+                        || samples.iter().any(|&s| {
+                            a.sample
+                                != PointerSample {
+                                    time_millis: 0,
+                                    ..s
+                                }
                         })
                 });
-            self.pointer_input = input;
+                self.pointer_input = input;
+            }
+            _ => {}
         }
         let terminal = matches!(event, PointerEvent::End(_) | PointerEvent::Cancel);
         response.merge(prepared.pointer(
             project,
-            &mut self.paint_state,
+            &mut self.paint_state.0,
             &self.expressions,
             snap,
             event,
@@ -626,7 +557,7 @@ impl Surface {
             self.live_base_pending = false;
         }
         self.frame_pending |= response.redraw;
-        if terminal || matches!(event, PointerEvent::Begin(_)) && !response.handled {
+        if terminal || (matches!(event, PointerEvent::Begin(_)) && !response.handled) {
             self.reset_pointer();
         }
         response
@@ -637,38 +568,36 @@ impl Surface {
         project: &mut Project,
         selected: Option<&ItemAddress>,
         clock: Clock,
-        configuration: Configuration,
+        cfg: Configuration,
         event: PointerEvent<'_>,
     ) -> Result<PreviewResponse, String> {
-        let (layout, mut response) = self.ensure(project, selected, clock, configuration)?;
-        if let Some(navigation) = self.navigation.pointer(
+        let (layout, mut response) = self.ensure(project, selected, clock, cfg)?;
+        if let Some(nav) = self.navigation.pointer(
             layout.fit.content_rect,
             layout.bounds,
             event,
-            configuration.navigation_enabled,
+            cfg.navigation_enabled,
             self.sequence != PointerSequence::Idle || self.guides.active(),
         ) {
-            self.context_invalidated |= navigation.redraw;
-            self.finish_response(&mut response, navigation);
+            self.context_invalidated |= nav.redraw;
+            self.finish_response(&mut response, nav);
             return Ok(response);
         }
         if matches!(event, PointerEvent::Leave) {
             self.guides.leave();
-            self.cursor = Cursor::Default;
             let mut leave = if self.sequence == PointerSequence::Idle {
                 self.provider_pointer(project, None, PointerEvent::Leave)
             } else {
                 PreviewResponse::IGNORED
             };
             leave.cursor = CursorUpdate::Clear;
-            response.merge(leave);
+            self.finish_response(&mut response, leave);
             return Ok(response);
         }
-        let was_guide_cursor = self.guides.cursor().is_some();
         if let Some((guide, committed)) = self.guides.pointer(
             &mut project.preview_guides,
             layout.viewport,
-            configuration.guides_visible,
+            cfg.guides_visible,
             self.sequence == PointerSequence::Idle,
             event,
         ) {
@@ -683,7 +612,8 @@ impl Surface {
                     PointerSequence::Idle
                 };
             }
-            self.finish_response(&mut response, guide);
+            self.frame_pending |= guide.redraw;
+            response.merge(guide);
             return Ok(response);
         }
         if let PointerEvent::Begin(input) = event
@@ -702,9 +632,9 @@ impl Surface {
         {
             return Ok(response);
         }
-        let snap = configuration
+        let snap = cfg
             .snap_enabled
-            .then_some((configuration.snap_radius, configuration.guides_visible));
+            .then_some((cfg.snap_radius, cfg.guides_visible));
         let mut provider = self.provider_pointer(project, snap, event);
         if (was_guide_cursor || self.cursor == Cursor::Text)
             && provider.cursor == CursorUpdate::Keep
@@ -723,17 +653,17 @@ impl Surface {
         project: &mut Project,
         selected: Option<&ItemAddress>,
         clock: Clock,
-        configuration: Configuration,
+        cfg: Configuration,
         event: Event<'_>,
     ) -> Result<InteractionResponse, String> {
         let response = match event {
-            Event::Pointer(pointer) => {
-                self.pointer(project, selected, clock, configuration, pointer)?
+            Event::Pointer(e) => self.pointer(project, selected, clock, cfg, e)?,
+            Event::Keyboard(e) => self.keyboard(project, selected, clock, cfg, e)?,
+            Event::Touch(changes) => return self.touch(project, selected, clock, cfg, changes),
+            Event::Magnify { delta, pointer } => {
+                self.navigate(project, cfg, pointer, pointer, (delta as f32).exp())
             }
-            Event::Keyboard(key) => self.keyboard(project, selected, clock, configuration, key)?,
-            Event::Touch(changes) => {
-                return self.touch(project, selected, clock, configuration, changes);
-            }
+            Event::Pan { delta } => self.navigate(project, cfg, Vec2::ZERO, delta, 1.0),
         };
         Ok(InteractionResponse {
             response,
@@ -746,10 +676,10 @@ impl Surface {
         project: &mut Project,
         selected: Option<&ItemAddress>,
         clock: Clock,
-        configuration: Configuration,
+        cfg: Configuration,
         event: KeyboardEvent,
     ) -> Result<PreviewResponse, String> {
-        let (_, mut response) = self.ensure(project, selected, clock, configuration)?;
+        let (_, mut response) = self.ensure(project, selected, clock, cfg)?;
         let escape = event.key == Key::Escape && event.state == KeyState::Pressed;
         if escape && self.selecting_text() && self.clear_text_selection() {
             response.merge(PreviewResponse::handled().redraw());
@@ -760,20 +690,27 @@ impl Surface {
             response.handled = true;
             return Ok(response);
         }
-        if let Some(navigation) = self.navigation.keyboard(event) {
-            self.finish_response(&mut response, navigation);
+        if let Some(nav) = self.navigation.keyboard(event) {
+            self.finish_response(&mut response, nav);
             return Ok(response);
         }
-        let keyboard = if let Some(prepared) = self.provider.as_mut() {
-            prepared.keyboard(project, &mut self.paint_state, &self.expressions, event)
-        } else {
-            PreviewResponse::IGNORED
-        };
-        if keyboard.edit.commits() {
+        let kb = self
+            .provider
+            .as_mut()
+            .map_or(PreviewResponse::IGNORED, |p| {
+                p.invoke(
+                    project,
+                    &mut self.paint_state.0,
+                    &self.expressions,
+                    true,
+                    |p, ctx, e| p.on_keyboard(event, ctx, e),
+                )
+            });
+        if kb.edit.commits() {
             self.commit(project, clock.revision, "preview-keyboard");
         }
-        self.finish_response(&mut response, keyboard);
-        if escape && !keyboard.handled {
+        self.finish_response(&mut response, kb);
+        if escape && !kb.handled {
             if self.sequence == PointerSequence::Active {
                 response.merge(self.cancel_pointer(project));
                 response.handled = true;
@@ -784,32 +721,56 @@ impl Surface {
         Ok(response)
     }
 
+    fn navigate(
+        &mut self,
+        project: &Project,
+        cfg: Configuration,
+        previous_center: Vec2,
+        center: Vec2,
+        scale: f32,
+    ) -> PreviewResponse {
+        if cfg.navigation_enabled
+            && self.navigation.transform(
+                guides::viewport(cfg, project.canvas_size).content_rect,
+                guides::bounds(cfg),
+                previous_center,
+                center,
+                scale,
+            )
+        {
+            self.invalidate();
+            PreviewResponse::handled().redraw()
+        } else {
+            PreviewResponse::IGNORED
+        }
+    }
+
     fn touch(
         &mut self,
         project: &mut Project,
         selected: Option<&ItemAddress>,
         clock: Clock,
-        configuration: Configuration,
+        cfg: Configuration,
         changes: &[TouchChange],
     ) -> Result<InteractionResponse, String> {
         self.synchronize_history();
         let mut output = InteractionResponse::default();
-        for action in self.touch.update(changes) {
-            let pointer = |position| PointerInput {
-                sample: PointerSample {
-                    position,
-                    ..Default::default()
-                },
-                tool: PointerTool::Touch,
+        let touch_input = |position| PointerInput {
+            sample: PointerSample {
+                position,
                 ..Default::default()
-            };
+            },
+            tool: PointerTool::Touch,
+            ..Default::default()
+        };
+        for action in self.touch.update(changes) {
             let event = match action {
-                TouchAction::Press(point) => Some(PointerEvent::Begin(pointer(point))),
-                TouchAction::Move(point) => Some(PointerEvent::Samples {
-                    input: pointer(point),
+                TouchAction::Press(p) => Some(PointerEvent::Begin(touch_input(p))),
+                TouchAction::Move(p) => Some(PointerEvent::Samples {
+                    input: touch_input(p),
                     samples: &[],
                 }),
-                TouchAction::Release(point) => Some(PointerEvent::End(pointer(point))),
+                TouchAction::Release(p) => Some(PointerEvent::End(touch_input(p))),
                 TouchAction::Cancel(_) => {
                     output.response.merge(self.cancel_pointer(project));
                     None
@@ -824,46 +785,44 @@ impl Surface {
                     center,
                     scale,
                 } => {
-                    if configuration.navigation_enabled
-                        && self.navigation.transform(
-                            configuration.fit(project).content_rect,
-                            configuration.bounds(),
-                            previous_center,
-                            center,
-                            scale,
-                        )
-                    {
-                        self.invalidate();
-                        output.response.redraw = true;
-                    }
+                    output.response.merge(self.navigate(
+                        project,
+                        cfg,
+                        previous_center,
+                        center,
+                        scale,
+                    ));
                     None
                 }
             };
             if let Some(event) = event {
-                output.response.merge(self.pointer(
-                    project,
-                    selected,
-                    clock,
-                    configuration,
-                    event,
-                )?);
+                output
+                    .response
+                    .merge(self.pointer(project, selected, clock, cfg, event)?);
             }
         }
         Ok(output)
     }
 
     fn cancel_pointer(&mut self, project: &mut Project) -> PreviewResponse {
+        if self.synchronize_history() {
+            return PreviewResponse::IGNORED.redraw();
+        }
         let text = self.selecting_text();
         self.reset_pointer();
         self.context_invalidated = false;
         self.live_base_pending = false;
-        let mut response = if let Some(mut prepared) = self.provider.take() {
-            let r = prepared.cancel(project, &mut self.paint_state, &self.expressions);
-            self.retiring_provider = prepared
-                .provider
-                .base_frame_exclusion()
-                .is_some()
-                .then_some(prepared);
+        let mut response = if let Some(mut p) = self.provider.take() {
+            let mut r = p.invoke(
+                project,
+                &mut self.paint_state.0,
+                &self.expressions,
+                false,
+                |p, ctx, e| p.on_cancel(ctx, e),
+            );
+            r.edit.refresh |= std::mem::replace(&mut p.deferred_refresh, PreviewRefresh::NONE);
+            r.edit = r.edit.canceled();
+            self.retiring_provider = p.provider.base_frame_exclusion().is_some().then_some(p);
             r
         } else {
             PreviewResponse::IGNORED
@@ -883,25 +842,19 @@ impl Surface {
     }
 
     pub fn cancel(&mut self, project: &mut Project) -> PreviewResponse {
-        self.synchronize_history();
         self.touch.cancel();
         self.cancel_pointer(project)
     }
 
-    pub fn exclusion_update(&mut self) -> Option<Option<uuid::Uuid>> {
+    pub fn exclusion_update(&mut self) -> Option<Option<Uuid>> {
         let exclusion = self
             .provider
             .as_ref()
-            .and_then(|provider| provider.provider.base_frame_exclusion());
-        if exclusion == self.base_exclusion {
-            return None;
-        }
-        self.base_exclusion = exclusion;
-        Some(exclusion)
-    }
-
-    pub fn take_committed(&mut self) -> bool {
-        std::mem::take(&mut self.committed)
+            .and_then(|p| p.provider.base_frame_exclusion());
+        (exclusion != self.base_exclusion).then(|| {
+            self.base_exclusion = exclusion;
+            exclusion
+        })
     }
 
     pub fn editing(&self) -> bool {
@@ -911,27 +864,24 @@ impl Surface {
     }
 
     pub fn take_live_base_request(&mut self) -> bool {
-        if self.live_base_pending && self.live_base_in_flight.is_none() {
-            self.live_base_pending = false;
-            true
-        } else {
-            false
-        }
+        let ready = self.live_base_pending && self.live_base_in_flight.is_none();
+        self.live_base_pending &= !ready;
+        ready
     }
 
     pub fn live_base_requested(&mut self, revision: u64) {
         self.live_base_in_flight = Some(revision);
-        if let Some(provider) = self.provider.as_mut() {
-            provider.project_revision = revision;
+        if let Some(p) = self.provider.as_mut() {
+            p.project_revision = revision;
         }
     }
 
     pub fn project_committed(&mut self, revision: u64) {
         self.history_revision = Some(shrimply_project_document::project::history_revision());
-        if let Some(provider) = self.provider.as_mut() {
-            provider.project_revision = revision;
-            provider.provider.on_project_committed(revision);
-            self.context_invalidated = !provider.provider.keeps_frame_until_base();
+        if let Some(p) = self.provider.as_mut() {
+            p.project_revision = revision;
+            p.provider.on_project_committed(revision);
+            self.context_invalidated = !p.provider.keeps_frame_until_base();
         }
     }
 
@@ -942,22 +892,22 @@ impl Surface {
         project: &Project,
         selected: Option<&ItemAddress>,
         clock: Clock,
-        configuration: Configuration,
+        cfg: Configuration,
         captions: CaptionAppearance,
         caption_split_hover: Option<(&ItemAddress, Vec2)>,
         after_controls: impl FnOnce(&PreviewCanvas),
     ) -> Result<(), String> {
-        let selection = self.resolve_selection(project, selected, configuration)?;
-        let layout = self.ensure_prepared(project, selection, clock, configuration)?;
+        let selection = self.resolve_selection(project, selected, cfg)?;
+        let layout = self.ensure_prepared(project, selection, clock, cfg)?;
         let accent = shrimply_preview_provider_nori::selection_color();
         captions::draw_captions(
             canvas,
             project,
             self.displayed_position(clock),
             captions,
-            caption_split_hover.map(|(address, point)| (address, point, accent)),
+            caption_split_hover.map(|(a, p)| (a, p, accent)),
         );
-        if configuration.guides_visible {
+        if cfg.guides_visible {
             guides::draw(
                 canvas,
                 &project.preview_guides,
@@ -973,18 +923,16 @@ impl Surface {
         if let Some(retiring) = self.retiring_provider.as_mut() {
             retiring.viewport = layout.viewport;
         }
-        if let Some(prepared) = self
+        if let Some(p) = self
             .provider
             .iter_mut()
             .chain(self.retiring_provider.iter_mut())
-            .find(|prepared| {
-                prepared.provider.base_frame_exclusion() == self.presented_base_exclusion
-            })
+            .find(|p| p.provider.base_frame_exclusion() == self.presented_base_exclusion)
         {
-            prepared.draw(canvas, &self.expressions, &self.paint_state);
+            p.draw(canvas, &self.expressions, &self.paint_state.0);
         }
         if let Some(selection) = self.recognized_text(clock) {
-            selection.draw(canvas, layout.viewport, configuration.text_selection_color);
+            selection.draw(canvas, layout.viewport, cfg.text_selection_color);
         }
         after_controls(canvas);
         canvas.restore();

@@ -4,9 +4,9 @@ use shrimply_components_nori::canvas::{FontId, Rect, Stroke, StrokeKind, Timelin
 
 pub const CONTENT_HEIGHT: i32 = 52;
 pub const MAX_FRAME_WIDTH: f64 = 48.0;
+pub const GRAPH_PAD: f64 = 12.0;
 const FRAME_CELL_MIN_WIDTH: f64 = 6.0;
 const FRAME_LABEL_MIN_WIDTH: f64 = 64.0;
-const GRAPH_PAD: f64 = 12.0;
 const FRAME_LABEL_ALPHA: f32 = 0.7;
 const FRAME_SHADE_ALPHA: f32 = 0.22;
 
@@ -97,7 +97,11 @@ pub fn frame_width(width: f64, domain: (Time, Time), frame_step: Time) -> f64 {
     frame_step.as_secs_f64() / seconds_per_pixel(width, domain)
 }
 
-fn time_x(time: Time, width: f64, domain: (Time, Time)) -> f64 {
+pub fn plot_width(width: f64) -> f64 {
+    (width - GRAPH_PAD * 2.0).max(1.0)
+}
+
+pub fn time_x(time: Time, width: f64, domain: (Time, Time)) -> f64 {
     let duration = domain
         .1
         .saturating_sub(domain.0)
@@ -106,11 +110,11 @@ fn time_x(time: Time, width: f64, domain: (Time, Time)) -> f64 {
     GRAPH_PAD + (time.as_secs_f64() - domain.0.as_secs_f64()) / duration * (width - GRAPH_PAD * 2.0)
 }
 
-fn seconds_per_pixel(width: f64, domain: (Time, Time)) -> f64 {
+pub fn seconds_per_pixel(width: f64, domain: (Time, Time)) -> f64 {
     domain
         .1
         .saturating_sub(domain.0)
         .as_secs_f64()
         .max(f64::EPSILON)
-        / (width - GRAPH_PAD * 2.0).max(1.0)
+        / plot_width(width)
 }

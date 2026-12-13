@@ -37,7 +37,9 @@ pub fn commit_rectangle_selection(
     } else {
         Vec::new()
     };
-    selected.extend(crate::items::selected_item_addresses(context, project, selection));
+    selected.extend(crate::items::selected_item_addresses(
+        context, project, selection,
+    ));
     if !selection.ignore_grouping {
         selected = crate::items::expand_grouped_item_addresses(context, project, &selected);
     }

@@ -603,6 +603,10 @@ pub(crate) mod dshow {
         Option<&'static str>,
     );
 
+    const fn p(prop: i32, id: &'static str, label: &'static str) -> ControlSpec {
+        (prop, id, label, None, None)
+    }
+
     const CAM_PROPS: &[ControlSpec] = &[
         (
             CameraControl_Exposure.0,
@@ -618,37 +622,19 @@ pub(crate) mod dshow {
             Some("auto_focus"),
             None,
         ),
-        (CameraControl_Zoom.0, "zoom", "Zoom", None, None),
-        (CameraControl_Iris.0, "iris", "Iris", None, None),
-        (CameraControl_Pan.0, "pan", "Pan", None, None),
-        (CameraControl_Tilt.0, "tilt", "Tilt", None, None),
+        p(CameraControl_Zoom.0, "zoom", "Zoom"),
+        p(CameraControl_Iris.0, "iris", "Iris"),
+        p(CameraControl_Pan.0, "pan", "Pan"),
+        p(CameraControl_Tilt.0, "tilt", "Tilt"),
     ];
 
     const AMP_PROPS: &[ControlSpec] = &[
-        (
-            VideoProcAmp_Brightness.0,
-            "brightness",
-            "Brightness",
-            None,
-            None,
-        ),
-        (VideoProcAmp_Contrast.0, "contrast", "Contrast", None, None),
-        (VideoProcAmp_Hue.0, "hue", "Hue", None, None),
-        (
-            VideoProcAmp_Saturation.0,
-            "saturation",
-            "Saturation",
-            None,
-            None,
-        ),
-        (
-            VideoProcAmp_Sharpness.0,
-            "sharpness",
-            "Sharpness",
-            None,
-            None,
-        ),
-        (VideoProcAmp_Gamma.0, "gamma", "Gamma", None, None),
+        p(VideoProcAmp_Brightness.0, "brightness", "Brightness"),
+        p(VideoProcAmp_Contrast.0, "contrast", "Contrast"),
+        p(VideoProcAmp_Hue.0, "hue", "Hue"),
+        p(VideoProcAmp_Saturation.0, "saturation", "Saturation"),
+        p(VideoProcAmp_Sharpness.0, "sharpness", "Sharpness"),
+        p(VideoProcAmp_Gamma.0, "gamma", "Gamma"),
         (
             VideoProcAmp_WhiteBalance.0,
             "white_balance_temperature",
@@ -656,14 +642,12 @@ pub(crate) mod dshow {
             Some("auto_white_balance"),
             Some("K"),
         ),
-        (
+        p(
             VideoProcAmp_BacklightCompensation.0,
             "backlight_compensation",
             "Backlight Compensation",
-            None,
-            None,
         ),
-        (VideoProcAmp_Gain.0, "gain", "Gain", None, None),
+        p(VideoProcAmp_Gain.0, "gain", "Gain"),
     ];
 
     trait ControlSet: Interface {
@@ -720,10 +704,8 @@ pub(crate) mod dshow {
                 continue;
             };
             let (val, flags) = unsafe { ctrl.get(prop) }.unwrap_or((default, 0));
-            let has_auto = auto_id.is_some() && (caps & C::AUTO) != 0;
-            if let Some(auto_id) = auto_id
-                && has_auto
-            {
+            let auto = auto_id.filter(|_| (caps & C::AUTO) != 0);
+            if let Some(auto_id) = auto {
                 features.push(feature(
                     auto_id,
                     format!("Auto {label}"),
@@ -744,7 +726,7 @@ pub(crate) mod dshow {
                 Some(DeviceFeatureValue::Int(i64::from(val))),
             );
             desc.keyframeable = true;
-            desc.auto_feature_id = has_auto.then(|| auto_id.unwrap().to_owned());
+            desc.auto_feature_id = auto.map(str::to_owned);
             features.push(desc);
         }
     }

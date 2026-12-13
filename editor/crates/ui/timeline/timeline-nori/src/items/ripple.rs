@@ -32,7 +32,8 @@ pub fn ripple_delete_item_addresses(
     if intervals.is_empty() {
         return None;
     }
-    let (captions, video, audio) = ripple_context_tracks(context, project, &intervals, Some(&selected))?;
+    let (captions, video, audio) =
+        ripple_context_tracks(context, project, &intervals, Some(&selected))?;
     Some(AddressRippleResult {
         selection: Vec::new(),
         shifted_position: position.saturating_sub(ripple_position_shift(&intervals, position)),
@@ -50,11 +51,19 @@ pub fn ripple_trim_item_addresses(
 ) -> Option<AddressRippleResult> {
     let selected: Vec<_> = expand_grouped_item_addresses(context, project, selected)
         .into_iter()
-        .filter(|a| context.timeline_item_times(project, a).is_some_and(|(s, e)| s < cut && cut < e))
+        .filter(|a| {
+            context
+                .timeline_item_times(project, a)
+                .is_some_and(|(s, e)| s < cut && cut < e)
+        })
         .collect();
     let ranges: Vec<_> = selected
         .iter()
-        .filter_map(|a| context.timeline_item_times(project, a).map(|(s, _)| (s, cut)))
+        .filter_map(|a| {
+            context
+                .timeline_item_times(project, a)
+                .map(|(s, _)| (s, cut))
+        })
         .collect();
     let intervals = ripple_intervals_from_ranges(&ranges);
     if intervals.is_empty() {
@@ -63,8 +72,11 @@ pub fn ripple_trim_item_addresses(
     let (mut captions, mut video, mut audio) = (false, false, false);
     let frame_step = project.frame_step();
     for address in &selected {
-        let local_cut = project.timeline_time_to_sequence(&address.track(), cut)?.snapped(frame_step);
-        dispatch_item_mut!(project.item_mut(address)?, |item| item.trim_start(local_cut));
+        let local_cut = project
+            .timeline_time_to_sequence(&address.track(), cut)?
+            .snapped(frame_step);
+        dispatch_item_mut!(project.item_mut(address)?, |item| item
+            .trim_start(local_cut));
         record_track_change(address.kind(), true, &mut captions, &mut video, &mut audio);
     }
     let (c, v, a) = ripple_context_tracks(context, project, &intervals, None)?;
@@ -116,7 +128,13 @@ fn ripple_context_tracks(
     Some((captions, video, audio))
 }
 
-fn record_track_change(kind: ItemKind, changed: bool, captions: &mut bool, video: &mut bool, audio: &mut bool) {
+fn record_track_change(
+    kind: ItemKind,
+    changed: bool,
+    captions: &mut bool,
+    video: &mut bool,
+    audio: &mut bool,
+) {
     match kind {
         ItemKind::Comment => {}
         ItemKind::Caption => *captions |= changed,
@@ -134,15 +152,22 @@ fn local_intervals(
     let ranges = intervals
         .iter()
         .map(|iv| {
-            let a = project.timeline_time_to_sequence(track, iv.start)?.snapped(step);
-            let b = project.timeline_time_to_sequence(track, iv.end)?.snapped(step);
+            let a = project
+                .timeline_time_to_sequence(track, iv.start)?
+                .snapped(step);
+            let b = project
+                .timeline_time_to_sequence(track, iv.end)?
+                .snapped(step);
             Some((a.min(b), a.max(b)))
         })
         .collect::<Option<Vec<_>>>()?;
     Some(ripple_intervals_from_ranges(&ranges))
 }
 
-pub fn ripple_remove_time_ranges(project: &mut Project, ranges: &[(Time, Time)]) -> Option<(bool, bool, bool)> {
+pub fn ripple_remove_time_ranges(
+    project: &mut Project,
+    ranges: &[(Time, Time)],
+) -> Option<(bool, bool, bool)> {
     let intervals = ripple_intervals_from_ranges(ranges);
     if intervals.is_empty() {
         return None;
@@ -150,9 +175,24 @@ pub fn ripple_remove_time_ranges(project: &mut Project, ranges: &[(Time, Time)])
     let mut next_group = next_group_id(project);
     let mut group_map = HashMap::new();
     Some((
-        remove_ranges_from_tracks::<CaptionTrack>(project, &intervals, &mut next_group, &mut group_map),
-        remove_ranges_from_tracks::<VisualTrack>(project, &intervals, &mut next_group, &mut group_map),
-        remove_ranges_from_tracks::<AudioTrack>(project, &intervals, &mut next_group, &mut group_map),
+        remove_ranges_from_tracks::<CaptionTrack>(
+            project,
+            &intervals,
+            &mut next_group,
+            &mut group_map,
+        ),
+        remove_ranges_from_tracks::<VisualTrack>(
+            project,
+            &intervals,
+            &mut next_group,
+            &mut group_map,
+        ),
+        remove_ranges_from_tracks::<AudioTrack>(
+            project,
+            &intervals,
+            &mut next_group,
+            &mut group_map,
+        ),
     ))
 }
 
@@ -168,7 +208,9 @@ pub fn delete_track_gap(
     let selected = HashSet::new();
     let changed = dispatch_track_kind!(gap.track.kind, |T| {
         ripple_track_items(
-            T::tracks_mut(project).get_mut(gap.track.track_index)?.items_mut(),
+            T::tracks_mut(project)
+                .get_mut(gap.track.track_index)?
+                .items_mut(),
             &selected,
             &intervals,
             shift,
@@ -208,7 +250,10 @@ fn remove_ranges_from_tracks<T: TimelineTrack>(
             }
             let shift = ripple_position_shift(intervals, item.start());
             if shift > Time::ZERO {
-                item.set_times(item.start().saturating_sub(shift), item.end().saturating_sub(shift));
+                item.set_times(
+                    item.start().saturating_sub(shift),
+                    item.end().saturating_sub(shift),
+                );
             }
             insert_sorted(items, item);
         }
@@ -225,9 +270,9 @@ pub fn kept_segment_index(intervals: &[RippleInterval], time: Time) -> usize {
 }
 
 pub fn ripple_total_shift(intervals: &[RippleInterval]) -> Time {
-    intervals
-        .iter()
-        .fold(Time::ZERO, |acc, iv| acc.saturating_add(iv.end.saturating_sub(iv.start)))
+    intervals.iter().fold(Time::ZERO, |acc, iv| {
+        acc.saturating_add(iv.end.saturating_sub(iv.start))
+    })
 }
 
 fn ripple_track_shift_limit<T: TimeSlice>(
@@ -247,9 +292,8 @@ fn ripple_track_shift_limit<T: TimeSlice>(
     let mut available_gap = Time::ZERO;
     let mut previous_end: Option<Time> = None;
     for (start, end) in ranges {
-        available_gap = available_gap.saturating_add(
-            previous_end.map_or(start, |prev| start.saturating_sub(prev)),
-        );
+        available_gap = available_gap
+            .saturating_add(previous_end.map_or(start, |prev| start.saturating_sub(prev)));
         let item_shift = ripple_position_shift(intervals, start).min(max_shift);
         if item_shift == Time::ZERO {
             available_gap = Time::ZERO;
@@ -273,14 +317,26 @@ fn ripple_track_items<T: TimelineItem>(
         .iter()
         .enumerate()
         .filter(|(i, _)| !selected_indices.contains(i))
-        .map(|(_, item)| (item.start(), item.end(), ripple_position_shift(intervals, item.start())))
+        .map(|(_, item)| {
+            (
+                item.start(),
+                item.end(),
+                ripple_position_shift(intervals, item.start()),
+            )
+        })
         .collect();
-    let mut shifts: Vec<_> = remaining.iter().map(|(_, _, s)| (*s).min(shift_limit)).collect();
+    let mut shifts: Vec<_> = remaining
+        .iter()
+        .map(|(_, _, s)| (*s).min(shift_limit))
+        .collect();
     for i in (1..remaining.len()).rev() {
         let gap = remaining[i].0.saturating_sub(remaining[i - 1].1);
         let required = shifts[i].saturating_sub(gap);
         if required > shifts[i - 1] {
-            assert!(remaining[i - 1].2 > Time::ZERO, "ripple shift crossed its anchor");
+            assert!(
+                remaining[i - 1].2 > Time::ZERO,
+                "ripple shift crossed its anchor"
+            );
             shifts[i - 1] = required;
         }
     }

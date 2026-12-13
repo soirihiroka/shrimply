@@ -12,14 +12,10 @@ use panko::{Color, Vec2};
 use shrimply_resource_pipeline::cache::Cache;
 use std::{cell::RefCell, sync::Arc};
 
-struct CachedGlyph {
-    fill: PreparedFill,
-    outline_bytes: usize,
-}
-
-type GlyphCache = Cache<(portable::GlyphKey, u32), CachedGlyph>;
+type CachedGlyph = (PreparedFill, usize);
 thread_local! {
-    static GLYPHS: RefCell<GlyphCache> = RefCell::new(Cache::new(8 * 1024 * 1024, 4096));
+    static GLYPHS: RefCell<Cache<(portable::GlyphKey, u32), CachedGlyph>> =
+        RefCell::new(Cache::new(8 * 1024 * 1024, 4096));
 }
 
 pub enum TextRun {
@@ -46,14 +42,14 @@ fn push_glyph(
     batch: &mut CoverageBatch,
     path: &[TextSegment],
     scale: f32,
-    position: Vec2,
+    pos: Vec2,
     remaining: &mut usize,
 ) -> Result<CachedGlyph, String> {
-    let outline_bytes = size_of_val(path);
-    charge(remaining, outline_bytes)?;
+    let bytes = size_of_val(path);
+    charge(remaining, bytes)?;
     let fill = PreparedFill::for_coverage(&draw::outline(path), FillRule::NonZero, scale)?;
-    batch.push(&fill, position)?;
-    Ok(CachedGlyph { fill, outline_bytes })
+    batch.push(&fill, pos)?;
+    Ok((fill, bytes))
 }
 
 impl PreparedParagraph {
@@ -76,53 +72,52 @@ impl PreparedParagraph {
         };
         GLYPHS.with_borrow_mut(|cache| -> Result<(), String> {
             for group in portable::glyph_runs(paragraph, None) {
-                portable::visit_glyphs(&group, |glyph| {
-                    match glyph {
-                        PositionedGlyph::Outline(g) => {
-                            let key = (g.key.clone(), scale.to_bits());
-                            let pos = Vec2::from_array(g.position);
-                            if let Some(saved) = cache.get(&key) {
-                                charge(&mut remaining, saved.outline_bytes)?;
-                                batch.push(&saved.fill, pos)?;
-                            } else {
-                                let saved =
-                                    push_glyph(&mut batch, &g.outline()?, scale, pos, &mut remaining)?;
-                                let bytes = saved.fill.retained_bytes();
-                                cache.insert(key, Arc::new(saved), bytes);
-                            }
-                        }
-                        PositionedGlyph::Raster(g) => {
-                            if let Some((bitmap, units_scale)) = g.bitmap()
-                                && !matches!(bitmap.data, BitmapData::Mask(_))
-                            {
-                                flush(&mut runs, &mut batch);
-                                let ratio = Vec2::new(g.size / bitmap.ppem_x, g.size / bitmap.ppem_y);
-                                let size = Vec2::new(bitmap.width as f32, bitmap.height as f32) * ratio;
-                                let mut origin = Vec2::from_array(g.position)
-                                    + Vec2::new(bitmap.bearing_x, -bitmap.bearing_y) * units_scale
-                                    + Vec2::new(bitmap.inner_bearing_x, -bitmap.inner_bearing_y) * ratio;
-                                if bitmap.placement_origin == portable::BitmapOrigin::BottomLeft {
-                                    origin.y -= size.y;
-                                }
-                                runs.push(TextRun::Bitmap(
-                                    glyph_bitmap(bitmap, Color::WHITE)?,
-                                    Rect::new(
-                                        origin.to_array().into(),
-                                        (origin + size).to_array().into(),
-                                    ),
-                                ));
-                            } else {
-                                push_glyph(
-                                    &mut batch,
-                                    &g.fallback_outline()?,
-                                    scale,
-                                    Vec2::ZERO,
-                                    &mut remaining,
-                                )?;
-                            }
+                portable::visit_glyphs(&group, |glyph| match glyph {
+                    PositionedGlyph::Outline(g) => {
+                        let (key, pos) = (
+                            (g.key.clone(), scale.to_bits()),
+                            Vec2::from_array(g.position),
+                        );
+                        if let Some(saved) = cache.get(&key) {
+                            charge(&mut remaining, saved.1)?;
+                            batch.push(&saved.0, pos)
+                        } else {
+                            let saved =
+                                push_glyph(&mut batch, &g.outline()?, scale, pos, &mut remaining)?;
+                            let bytes = saved.0.retained_bytes();
+                            cache.insert(key, Arc::new(saved), bytes);
+                            Ok(())
                         }
                     }
-                    Ok(())
+                    PositionedGlyph::Raster(g) => {
+                        if let Some((bm, units)) = g.bitmap()
+                            && !matches!(bm.data, BitmapData::Mask(_))
+                        {
+                            flush(&mut runs, &mut batch);
+                            let ratio = Vec2::new(g.size / bm.ppem_x, g.size / bm.ppem_y);
+                            let size = Vec2::new(bm.width as f32, bm.height as f32) * ratio;
+                            let mut origin = Vec2::from_array(g.position)
+                                + Vec2::new(bm.bearing_x, -bm.bearing_y) * units
+                                + Vec2::new(bm.inner_bearing_x, -bm.inner_bearing_y) * ratio;
+                            if bm.placement_origin == portable::BitmapOrigin::BottomLeft {
+                                origin.y -= size.y;
+                            }
+                            let rect = Rect::new(
+                                origin.to_array().into(),
+                                (origin + size).to_array().into(),
+                            );
+                            runs.push(TextRun::Bitmap(glyph_bitmap(bm, Color::WHITE)?, rect));
+                        } else {
+                            push_glyph(
+                                &mut batch,
+                                &g.fallback_outline()?,
+                                scale,
+                                Vec2::ZERO,
+                                &mut remaining,
+                            )?;
+                        }
+                        Ok(())
+                    }
                 })?;
                 flush(&mut runs, &mut batch);
             }
@@ -150,7 +145,7 @@ pub fn glyph_bitmap(glyph: BitmapGlyph<'_>, color: Color) -> Result<Bitmap, Stri
             let [r, g, b] = color.to_rgb_array().map(|v| (v * 255.0).round() as u8);
             let alpha = mask
                 .decode(size[0], size[1])
-                .map_err(|error| format!("font bitmap: {error:?}"))?;
+                .map_err(|e| format!("font bitmap: {e:?}"))?;
             let mut rgba = Vec::with_capacity(alpha.len() * 4);
             rgba.extend(alpha.into_iter().flat_map(|a| [r, g, b, a]));
             Bitmap::new(size, rgba)

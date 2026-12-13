@@ -14,17 +14,17 @@ pub use shrimply_transform_3d::Projection as SceneProjection;
 include!(concat!(env!("OUT_DIR"), "/slang_bindings.rs"));
 
 fn compute_pbr(pbr: obj::PbrSettings) -> obj::ComputePbr {
-    obj::ComputePbr {
-        modes: [
+    obj::ComputePbr::new(
+        [
             pbr.path_tracing as u32,
             pbr.light_sampling_quality as u32,
             pbr.render_quality as u32,
             pbr.denoising,
         ],
-        surface: [pbr.subsurface, pbr.clearcoat, pbr.sheen, pbr.transmission],
-        ior: pbr.ior,
-        padding: pbr._padding,
-    }
+        [pbr.subsurface, pbr.clearcoat, pbr.sheen, pbr.transmission],
+        pbr.ior,
+        pbr._padding,
+    )
 }
 
 pub const MAX_SCENE_LIGHTS: usize = 32;
@@ -515,7 +515,8 @@ impl ObjRenderSession {
             let index = unique_geometry
                 .iter()
                 .position(|(existing, existing_any_hit)| {
-                    *existing_any_hit == force_any_hit && existing.identity == object.session.identity
+                    *existing_any_hit == force_any_hit
+                        && existing.identity == object.session.identity
                 })
                 .unwrap_or_else(|| {
                     unique_geometry.push((object.session, force_any_hit));

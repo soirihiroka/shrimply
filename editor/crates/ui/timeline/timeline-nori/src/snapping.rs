@@ -28,11 +28,18 @@ enum TimelineSnappable<'a> {
 impl TLSnappable for TimelineSnappable<'_> {
     fn snap_times(self) -> Vec<Time> {
         match self {
-            Self::Globals { duration, mut beats } => {
+            Self::Globals {
+                duration,
+                mut beats,
+            } => {
                 beats.extend([Time::ZERO, duration]);
                 beats
             }
-            Self::Item { project, track, item } => {
+            Self::Item {
+                project,
+                track,
+                item,
+            } => {
                 let (start, end) = item.times();
                 let mut targets: Vec<_> = [start, end]
                     .into_iter()
@@ -120,89 +127,79 @@ pub fn update(
         return;
     }
 
-    let (mode, mut ids) = if let Some(drag) = request.folded_drag {
-        let mode = match drag.kind {
-            FoldedDragKind::Move => 1,
-            FoldedDragKind::ResizeStart => 2,
-            FoldedDragKind::ResizeEnd => 3,
+    let active_drag = if let Some(drag) = request.folded_drag {
+        let (mode, is_move, is_end) = match drag.kind {
+            FoldedDragKind::Move => (1, true, false),
+            FoldedDragKind::ResizeStart => (2, false, false),
+            FoldedDragKind::ResizeEnd => (3, false, true),
         };
-        (mode, drag.items.iter().map(|i| i.key.item_id()).collect::<Vec<_>>())
+        let origin = if is_end { drag.end } else { drag.start };
+        let items: Vec<_> = drag
+            .items
+            .iter()
+            .map(|i| (i.key.clone(), i.start, i.end))
+            .collect();
+        Some((mode, origin, is_move, is_end, items))
     } else if let Some(group) = request.dragged_group {
-        let ids = group
+        let items = group
             .items
             .iter()
-            .filter_map(|i| crate::selection_state::item_address(project, i.key).map(|a| a.item_id()))
+            .filter_map(|i| {
+                Some((
+                    crate::selection_state::item_address(project, i.key)?,
+                    i.start,
+                    i.end,
+                ))
+            })
             .collect();
-        (4, ids)
+        Some((4, group.grabbed_start, true, false, items))
     } else if let Some(drag) = request.resize_drag {
-        let mode = match drag.edge {
-            ItemEdge::Start => 5,
-            ItemEdge::End => 6,
-        };
-        let ids = drag
+        let is_end = drag.edge == ItemEdge::End;
+        let origin = if is_end { drag.end } else { drag.start };
+        let items = drag
             .items
             .iter()
-            .filter_map(|i| crate::selection_state::item_address(project, i.key).map(|a| a.item_id()))
+            .filter_map(|i| {
+                Some((
+                    crate::selection_state::item_address(project, i.key)?,
+                    i.start,
+                    i.end,
+                ))
+            })
             .collect();
-        (mode, ids)
+        Some((if is_end { 6 } else { 5 }, origin, false, is_end, items))
     } else {
-        (0, Vec::new())
+        None
+    };
+
+    let (mode, mut ids) = match &active_drag {
+        Some((mode, _, _, _, items)) => {
+            (*mode, items.iter().map(|(a, _, _)| a.item_id()).collect())
+        }
+        None => (0, Vec::new()),
     };
     ids.sort_unstable();
-    let drag_key = DragCacheKey { revision, mode, items: ids };
+    let drag_key = DragCacheKey {
+        revision,
+        mode,
+        items: ids,
+    };
     if cache.drag_key.as_ref() != Some(&drag_key) {
         cache.cached_offsets.clear();
         cache.cached_candidates.clear();
-        if let Some(drag) = request.folded_drag {
-            let is_move = drag.kind == FoldedDragKind::Move;
-            let is_end = drag.kind == FoldedDragKind::ResizeEnd;
-            let origin = if is_end { drag.end } else { drag.start };
-            for item in &drag.items {
+        if let Some((_, origin, is_move, is_end, items)) = &active_drag {
+            for (address, start, end) in items {
                 collect_drag_item(
                     project,
-                    &item.key,
-                    origin,
-                    item.start,
-                    item.end,
-                    is_move,
-                    is_end,
+                    address,
+                    *origin,
+                    *start,
+                    *end,
+                    *is_move,
+                    *is_end,
                     &mut cache.cached_offsets,
                     &mut cache.cached_candidates,
                 );
-            }
-        } else if let Some(group) = request.dragged_group {
-            for item in &group.items {
-                if let Some(address) = crate::selection_state::item_address(project, item.key) {
-                    collect_drag_item(
-                        project,
-                        &address,
-                        group.grabbed_start,
-                        item.start,
-                        item.end,
-                        true,
-                        false,
-                        &mut cache.cached_offsets,
-                        &mut cache.cached_candidates,
-                    );
-                }
-            }
-        } else if let Some(drag) = request.resize_drag {
-            let is_end = drag.edge == ItemEdge::End;
-            let origin = if is_end { drag.end } else { drag.start };
-            for item in &drag.items {
-                if let Some(address) = crate::selection_state::item_address(project, item.key) {
-                    collect_drag_item(
-                        project,
-                        &address,
-                        origin,
-                        item.start,
-                        item.end,
-                        false,
-                        is_end,
-                        &mut cache.cached_offsets,
-                        &mut cache.cached_candidates,
-                    );
-                }
             }
         } else {
             cache.cached_offsets.push(Time::ZERO);
@@ -224,7 +221,9 @@ pub fn update(
     {
         cache.revision = Some(revision);
         cache.source_revision = source_revision;
-        cache.expanded_paths.clone_from(&project.expanded_sequence_paths);
+        cache
+            .expanded_paths
+            .clone_from(&project.expanded_sequence_paths);
         cache.ignored = ignored;
         cache.beats = request.beats;
         let mut snappables = vec![TimelineSnappable::Globals {
@@ -242,8 +241,10 @@ pub fn update(
                     continue;
                 }
                 if let ItemRef::Video(video) = &item
-                    && let Some(events) =
-                        shrimply_project_document::source_events::for_item(video, project.canvas_size)
+                    && let Some(events) = shrimply_project_document::source_events::for_item(
+                        video,
+                        project.canvas_size,
+                    )
                     && let (Some(origin), Some(one)) = (
                         project.sequence_time_to_timeline(&track, Time::ZERO),
                         project.sequence_time_to_timeline(&track, Time::from_seconds(1)),
@@ -256,13 +257,18 @@ pub fn update(
                             let local = Time {
                                 seconds: (at.seconds - origin.seconds) / scale,
                             };
-                            crate::project::generated_event_neighbors(timing, &events.index, events.duration, local)
-                                .into_iter()
-                                .flatten()
-                                .map(|time| Time {
-                                    seconds: origin.seconds + time.seconds * scale,
-                                })
-                                .min_by_key(|target| (at.abs_diff(*target), *target))
+                            crate::project::generated_event_neighbors(
+                                timing,
+                                &events.index,
+                                events.duration,
+                                local,
+                            )
+                            .into_iter()
+                            .flatten()
+                            .map(|time| Time {
+                                seconds: origin.seconds + time.seconds * scale,
+                            })
+                            .min_by_key(|target| (at.abs_diff(*target), *target))
                         }));
                     }
                 }

@@ -62,8 +62,7 @@ impl VisitTimelines for PaintItem {
         self.stroke_transform.visit_timelines(v);
     }
     fn visit_timelines_mut<'a, V: TimelineVisitorMut<'a>>(&'a mut self, v: &mut V) {
-        self.drawing.visit_timelines_mut(v);
-        let visit_drawing = |drawing: &'a mut PaintDrawing, v: &mut V| {
+        let visit_drawing = |drawing: &mut PaintDrawing, v: &mut V| {
             for stroke in &mut drawing.strokes {
                 v.visit_id(&mut stroke.id);
             }
@@ -79,6 +78,7 @@ impl VisitTimelines for PaintItem {
                 }
             }
         }
+        self.drawing.visit_timelines_mut(v);
         self.palette.visit_timelines_mut(v);
         self.stroke.visit_timelines_mut(v);
         self.fill.visit_timelines_mut(v);

@@ -487,6 +487,7 @@ impl Video {
             expressions: &mut self.expressions,
             ancestors: Vec::new(),
             path: String::new(),
+            key: String::new(),
         };
         let result = frame.tracks(&project.video_tracks, now);
         canvas.restore();
@@ -596,6 +597,13 @@ struct Composition<'a> {
     expressions: &'a mut shrimply_project_evaluation::TransformExpressionCache,
     ancestors: Vec<uuid::Uuid>,
     path: String,
+    key: String,
+}
+
+fn format_key(key: &mut String, path: &str, id: uuid::Uuid) {
+    use std::fmt::Write;
+    key.clear();
+    write!(key, "{path}{id}").unwrap();
 }
 
 impl Composition<'_> {
@@ -626,6 +634,12 @@ impl Composition<'_> {
         let canvas = self.canvas;
         let project = self.project;
         let size = project.canvas_size;
+        let canvas_bounds = ika_rect(Rect::from_xywh(
+            0.,
+            0.,
+            size.width as f32,
+            size.height as f32,
+        ));
         for active in sequence::active_tracks(tracks, now, None) {
             if self
                 .target
@@ -744,12 +758,7 @@ impl Composition<'_> {
                         .filter(|_| clip.role == clip_transition::ClipTransitionRole::Incoming)
                     {
                         canvas.rect(
-                            ika_rect(Rect::from_xywh(
-                                0.,
-                                0.,
-                                size.width as f32,
-                                size.height as f32,
-                            )),
+                            canvas_bounds,
                             Corners::Round(0.),
                             color.alpha_multiply(alpha).into(),
                         );
@@ -877,14 +886,20 @@ impl Composition<'_> {
                     continue;
                 }
                 VideoItemContent::Ebi(_) => {
-                    let key = format!("{}{}", self.path, item.id);
+                    format_key(&mut self.key, &self.path, item.id);
                     let view = match &mut self.samples {
                         Samples::Replay(decoded) => decoded
                             .ebi_sources
-                            .get(&key)
+                            .get(self.key.as_str())
                             .and_then(|(source, _)| source.view()),
                         Samples::Decode { decoded, .. } => {
-                            let (source, visited) = decoded.ebi_sources.entry(key).or_default();
+                            if !decoded.ebi_sources.contains_key(self.key.as_str()) {
+                                decoded
+                                    .ebi_sources
+                                    .insert(self.key.clone(), Default::default());
+                            }
+                            let (source, visited) =
+                                decoded.ebi_sources.get_mut(self.key.as_str()).unwrap();
                             *visited = true;
                             source.render(self.gpu, project, item, sample_time, self.mode)?;
                             source.view()
@@ -894,13 +909,7 @@ impl Composition<'_> {
                         layers.count += 1;
                         canvas.save();
                         canvas.concat(matrix);
-                        let bounds = ika_rect(Rect::from_xywh(
-                            0.,
-                            0.,
-                            size.width as f32,
-                            size.height as f32,
-                        ));
-                        canvas.image_view_premultiplied(bounds, view, opacity, sampling);
+                        canvas.image_view_premultiplied(canvas_bounds, view, opacity, sampling);
                     }
                     continue;
                 }
@@ -909,20 +918,14 @@ impl Composition<'_> {
                     let Some(time) = project::generated_item_time(item, sample_time) else {
                         continue;
                     };
-                    let bounds = ika_rect(Rect::from_xywh(
-                        0.,
-                        0.,
-                        size.width as f32,
-                        size.height as f32,
-                    ));
                     layers.count += 1;
                     canvas.save();
                     canvas.concat(matrix);
-                    let key = format!("{}{}", self.path, item.id);
+                    format_key(&mut self.key, &self.path, item.id);
                     if let Samples::Replay(decoded) = &self.samples
-                        && let Some(view) = decoded.backgrounds.get(&key)
+                        && let Some(view) = decoded.backgrounds.get(self.key.as_str())
                     {
-                        canvas.image_view(bounds, view, opacity, sampling);
+                        canvas.image_view(canvas_bounds, view, opacity, sampling);
                         continue;
                     }
                     let resolved = background::resolve(background, &evaluation, self.expressions);
@@ -930,7 +933,7 @@ impl Composition<'_> {
                         &resolved.generator
                     {
                         canvas.rect(
-                            bounds,
+                            canvas_bounds,
                             Corners::Round(0.),
                             solid.color.value_at(time).alpha_multiply(opacity).into(),
                         );
@@ -946,8 +949,8 @@ impl Composition<'_> {
                         let output = generator
                             .get_or_insert_with(|| background::Generator::new(device))
                             .render(device, self.gpu.queue(), decoded.backgrounds.len(), params)?;
-                        canvas.image_view(bounds, output, opacity, sampling);
-                        decoded.backgrounds.insert(key, output.clone());
+                        canvas.image_view(canvas_bounds, output, opacity, sampling);
+                        decoded.backgrounds.insert(self.key.clone(), output.clone());
                     }
                     continue;
                 }
@@ -967,7 +970,7 @@ impl Composition<'_> {
             };
             let mut frame = None;
             if let Some(video) = &source.video {
-                let key = format!("{}{}", self.path, item.id);
+                format_key(&mut self.key, &self.path, item.id);
                 match &mut self.samples {
                     Samples::Decode {
                         decoder: slot,
@@ -979,12 +982,12 @@ impl Composition<'_> {
                         else {
                             continue;
                         };
-                        frame = decoder.sample(video, &key, target, next, self.mode)?;
+                        frame = decoder.sample(video, &self.key, target, next, self.mode)?;
                         if let Some(sample) = &frame {
-                            decoded.frames.insert(key, sample.clone());
+                            decoded.frames.insert(self.key.clone(), sample.clone());
                         }
                     }
-                    Samples::Replay(decoded) => frame = decoded.frames.get(&key).cloned(),
+                    Samples::Replay(decoded) => frame = decoded.frames.get(self.key.as_str()).cloned(),
                 }
             } else if let Some(bitmap) = &source.image {
                 let texture = ika::gpu::copy_external_rgba(

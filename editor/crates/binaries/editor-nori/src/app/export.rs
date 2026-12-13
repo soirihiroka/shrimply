@@ -1,8 +1,7 @@
-//! The same live encoder schema and media worker used by the GTK export page.
 use super::{
     settings::{
-        self,
-        model::{Group, items, rows_for, text},
+        self, NumberTarget, RowControl,
+        model::{Group, Row, items, push_button, text},
     },
     *,
 };
@@ -35,10 +34,10 @@ impl Page {
 }
 
 impl Dialog {
-    pub(super) fn update_export(&mut self, change: &Value) {
+    pub(super) fn update_export(&mut self, change: Option<(&str, &Value)>) {
         let page = self.export_page.as_mut().expect("export page");
-        if let Some(id) = change["key"].as_str() {
-            page.values[id] = change.get("value").unwrap_or(&change["values"][0]).clone();
+        if let Some((id, value)) = change {
+            page.values[id] = value.clone();
         }
         #[cfg(not(target_arch = "wasm32"))]
         let mut schema = schema_for(
@@ -52,33 +51,25 @@ impl Dialog {
         page.filename = text(&schema, "filename").into();
         page.values = schema["values"].take();
         self.choices.clear();
-        let mut groups = Vec::new();
-        let mut fields = schema["fields"].take();
-        for group in items(&schema["groups"])
+        let fields = schema["fields"].take();
+        let fields = items(&fields);
+        let groups = items(&schema["groups"])
             .iter()
             .filter(|g| g["visible"] == true)
-        {
-            let mut rows = Vec::new();
-            for field in fields
-                .as_array_mut()
-                .expect("export fields")
-                .iter_mut()
-                .filter(|f| f["visible"] == true && f["group"] == group["label"])
-            {
-                adapt_field(field);
-                rows.extend(rows_for(field, &mut self.choices));
-            }
-            groups.push(Group {
-                layer: None,
-                header: None,
-                title: text(group, "label").into(),
-                rows,
-            });
-        }
-        self.choices.push(Choice {
-            primary: true,
-            ..Choice::new(text(&schema, "submit_label"), Command::ChooseExport).selector("export")
-        });
+            .map(|group| {
+                let rows = fields
+                    .iter()
+                    .filter(|f| f["visible"] == true && f["group"] == group["label"])
+                    .map(|field| export_row(field, &mut self.choices))
+                    .collect();
+                Group::new(text(group, "label"), rows)
+            })
+            .collect();
+        self.choices.push(
+            Choice::new(text(&schema, "submit_label"), Command::ChooseExport)
+                .primary()
+                .selector("export"),
+        );
         self.panel = Some(settings::Panel {
             groups,
             ..settings::Panel::standalone(settings::Page::Export)
@@ -86,42 +77,90 @@ impl Dialog {
     }
 }
 
-// Translate the export schema once at the boundary. Combo, spin and switch
-// rows then use the normal Settings interactions and accessibility targets.
-fn adapt_field(field: &mut Value) {
-    let id = field["id"].take();
-    let value = field["value"].take();
-    field["command"] = json!({"key":id});
-    match text(field, "widget") {
+fn export_row(field: &Value, choices: &mut Vec<Choice>) -> Row {
+    let id = text(field, "id");
+    let title = text(field, "label");
+    let subtitle = text(field, "subtitle");
+    let enabled = field["enabled"] != false;
+    let value = &field["value"];
+    let controls = match text(field, "widget") {
+        "toggle" => {
+            let checked = *value == true;
+            let choice = Choice::new(title, Command::ExportSet(id.into(), json!(!checked)))
+                .selected(checked)
+                .enabled(enabled)
+                .selector(id)
+                .push_to(choices);
+            vec![RowControl::Toggle { choice, checked }]
+        }
         "choice" => {
             let selected = value
                 .as_str()
                 .map_or_else(|| value.to_string(), str::to_owned);
-            let mut display = Value::Null;
-            for item in field["choices"].as_array_mut().expect("export choices") {
-                item["selected"] = json!(item["value"] == selected);
-                if item["selected"] == true {
-                    display = item["label"].clone();
-                }
-                item["command"] = json!({"key":id,"value":item["value"]});
-            }
-            field["display"] = display;
-        }
-        "toggle" => {
-            field["selected"] = value;
-            field["command"]["value"] = json!(field["selected"] != true);
+            let mut display = "";
+            let options = items(&field["choices"])
+                .iter()
+                .map(|item| {
+                    let chosen = item["value"] == selected;
+                    let label = text(item, "label");
+                    if chosen {
+                        display = label;
+                    }
+                    Choice::new(label, Command::ExportSet(id.into(), item["value"].clone()))
+                        .selected(chosen)
+                        .enabled(item["enabled"] != false)
+                })
+                .collect();
+            vec![push_button(
+                choices,
+                Choice::new(display, Command::SettingsChoices(title.into(), options))
+                    .enabled(enabled)
+                    .selector(id),
+                "pan-down-symbolic",
+                None,
+            )]
         }
         "number" => {
             let range = &field["range"];
-            field["number"] = json!({"value":value,"minimum":range[0],"maximum":range[1],"step":range[2],"scale":1,"digits":0});
-            field["widget"] = json!("editor");
-            field["editor"] = json!({"command":field["command"]});
+            let frac = |v: &Value| panko_core::fraction_from_integer(v.as_i64().expect("export number"));
+            let config = shrimply_components_core::number::NumberConfig {
+                minimum: frac(&range[0]),
+                maximum: frac(&range[1]),
+                drag_step: frac(&range[2]),
+                digits: 0,
+                ..shrimply_components_core::number::NumberConfig::new(frac(value))
+            };
+            return Row::spin(
+                choices,
+                title,
+                subtitle,
+                Some(id),
+                enabled,
+                config,
+                NumberTarget::Export(id.into()),
+            );
         }
         _ => unreachable!("unknown export widget"),
+    };
+    Row::Setting {
+        title: title.into(),
+        subtitle: subtitle.into(),
+        controls,
     }
 }
 
 impl App {
+    pub(super) fn export_set(&mut self, key: &str, value: &Value) {
+        if let Some(dialog) = self
+            .ui
+            .dialog
+            .as_mut()
+            .filter(|dialog| dialog.export_page.is_some())
+        {
+            dialog.update_export(Some((key, value)));
+        }
+    }
+
     pub(super) fn open_export(&mut self, selection: bool) -> Result<(), String> {
         if self.export.is_some() {
             return Err("An export is already running".into());
@@ -150,7 +189,7 @@ impl App {
             },
             filename: String::new(),
         }));
-        dialog.update_export(&Value::Null);
+        dialog.update_export(None);
         self.ui.push_modal(dialog);
         Ok(())
     }

@@ -185,37 +185,44 @@ impl Modal {
                 ModalTransition::ZoomIn(from) => (from + (1. - from) * opened as f32, 0.),
             }
         };
-        frame.show_overlay_shell(Some(parent), opacity, scale, surface.center(), slide, |frame| {
-            let shell = if compact {
-                Rect::from_min_max(surface.min, surface.max + Vec2::new(0.0, radius))
-            } else {
-                surface
-            };
-            let canvas = frame.painter.canvas();
-            if !compact && style.shadow > 0.0 {
-                let shadow = Color::<f32>::from(Color::from_rgb_u32(0x000006));
-                let s = style.shadow_strength;
-                frame.painter.offset_shadows(
-                    shell,
+        frame.show_overlay_shell(
+            Some(parent),
+            opacity,
+            scale,
+            surface.center(),
+            slide,
+            |frame| {
+                let shell = if compact {
+                    Rect::from_min_max(surface.min, surface.max + Vec2::new(0.0, radius))
+                } else {
+                    surface
+                };
+                let canvas = frame.painter.canvas();
+                if !compact && style.shadow > 0.0 {
+                    let shadow = Color::<f32>::from(Color::from_rgb_u32(0x000006));
+                    let s = style.shadow_strength;
+                    frame.painter.offset_shadows(
+                        shell,
+                        radius,
+                        shadow,
+                        &[
+                            (0., 2., style.shadow * 2., 0.03 * s),
+                            (0., 2., style.shadow * (10. / 14.), 0.10 * s),
+                            (0., 1., 0., 0.05 * s),
+                        ],
+                    );
+                }
+                frame.overlay_surface(shell, radius, self.background.unwrap_or(palette.dialog));
+                canvas.clip_rect(ika_rect(shell), frame.painter.corners(shell, radius));
+                draw(frame, surface);
+                frame.painter.rect_stroke(
+                    shell.outset(Vec2::splat(-0.5)),
                     radius,
-                    shadow,
-                    &[
-                        (0., 2., style.shadow * 2., 0.03 * s),
-                        (0., 2., style.shadow * (10. / 14.), 0.10 * s),
-                        (0., 1., 0., 0.05 * s),
-                    ],
+                    crate::canvas::Stroke::new(1.0, Color::<f32>::WHITE.alpha_multiply(0.07)),
+                    crate::canvas::StrokeKind::Inside,
                 );
-            }
-            frame.overlay_surface(shell, radius, self.background.unwrap_or(palette.dialog));
-            canvas.clip_rect(ika_rect(shell), frame.painter.corners(shell, radius));
-            draw(frame, surface);
-            frame.painter.rect_stroke(
-                shell.outset(Vec2::splat(-0.5)),
-                radius,
-                crate::canvas::Stroke::new(1.0, Color::<f32>::WHITE.alpha_multiply(0.07)),
-                crate::canvas::StrokeKind::Inside,
-            );
-        });
+            },
+        );
     }
 }
 

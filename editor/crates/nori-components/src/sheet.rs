@@ -173,7 +173,7 @@ impl Sheet {
                     header.min.x += 12.;
                     header.max.x = (header.right() - clearance).max(header.left());
                 } else {
-                    header = header.outset(vec2(-clearance.min(header.width() / 2.), 0.));
+                    header = crate::math::inset_x(header, clearance);
                 }
             }
             DismissPlacement::Footer => {
@@ -251,7 +251,7 @@ impl Sheet {
         title: &str,
         background: Color,
     ) {
-        if bounds.height() <= 0. || bounds.width() <= 0. {
+        if bounds.size().min_element() <= 0. {
             return;
         }
         let painter = if ui.theme.glass_style().is_some() {
@@ -267,7 +267,9 @@ impl Sheet {
         });
         let color = ui.colors().foreground;
         if leading {
-            painter.draw_ellipsized(bounds, title, font, color);
+            crate::Label::new(title)
+                .font(font)
+                .paint(&painter, bounds, color);
         } else {
             painter.centered_text_ellipsized(bounds, title, font, color);
         }

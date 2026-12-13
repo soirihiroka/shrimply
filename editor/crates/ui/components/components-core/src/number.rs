@@ -1,8 +1,8 @@
-use std::str::FromStr;
+use std::{cmp::Ordering, str::FromStr};
 
 use panko_core::{
-    FRACTION_ZERO, Fraction, fraction_as_f64, fraction_from_f64, fraction_from_integer,
-    fraction_is_finite,
+    FRACTION_ZERO, Fraction, GenericFraction, Ratio, Sign, fraction_as_f64, fraction_from_f64,
+    fraction_from_integer, fraction_is_finite,
 };
 
 pub const PICKER_COLUMN_WIDTH: i32 = 12;
@@ -84,14 +84,34 @@ fn finite_or(value: Fraction, fallback: Fraction) -> Fraction {
     }
 }
 
+fn round_to_digits(value: Fraction, digits: usize) -> Option<Fraction> {
+    let GenericFraction::Rational(sign, ratio) = value else {
+        return None;
+    };
+    let scale = 10_u128.checked_pow(u32::try_from(digits).ok()?)?;
+    let num = u128::from(*ratio.numer()).checked_mul(scale)?;
+    let den = u128::from(*ratio.denom());
+    let (q, r) = (num / den, num % den);
+    let rounded = match (r * 2).cmp(&den) {
+        Ordering::Less => q,
+        Ordering::Equal if q % 2 == 0 => q,
+        Ordering::Equal | Ordering::Greater => q + 1,
+    };
+    let (numer, denom) = (u64::try_from(rounded).ok()?, u64::try_from(scale).ok()?);
+    let sign = if numer == 0 { Sign::Plus } else { sign };
+    Some(GenericFraction::Rational(sign, Ratio::new(numer, denom)))
+}
+
 pub fn accepted_value(config: &NumberConfig, value: Fraction) -> Fraction {
     let value = clamped_value(
         finite_or(value, config.fallback),
         config.minimum,
         config.maximum,
     );
-    let value = parse_fraction(&format_value(config, value)).unwrap_or(value);
-    clamped_value(value, config.minimum, config.maximum)
+    let rounded = round_to_digits(value, config.digits)
+        .or_else(|| parse_fraction(&format_value(config, value)))
+        .unwrap_or(value);
+    clamped_value(rounded, config.minimum, config.maximum)
 }
 
 pub fn clamped_value(value: Fraction, minimum: Fraction, maximum: Fraction) -> Fraction {
@@ -115,41 +135,38 @@ pub fn parse_fraction(value: &str) -> Option<Fraction> {
         .filter(|value| fraction_is_finite(*value))
 }
 
-pub fn pair_ratio(first: Fraction, second: Fraction) -> Fraction {
-    if second == FRACTION_ZERO {
-        fraction_from_integer(1)
+fn safe_div(value: Fraction, divisor: Fraction, fallback: Fraction) -> Fraction {
+    if divisor == FRACTION_ZERO {
+        fallback
     } else {
-        first / second
+        value / divisor
     }
+}
+
+pub fn pair_ratio(first: Fraction, second: Fraction) -> Fraction {
+    safe_div(first, second, fraction_from_integer(1))
 }
 
 pub fn locked_pair(axis: usize, value: Fraction, ratio: Fraction) -> [Fraction; 2] {
     match axis {
-        0 => [
-            value,
-            if ratio == FRACTION_ZERO {
-                value
-            } else {
-                value / ratio
-            },
-        ],
+        0 => [value, safe_div(value, ratio, value)],
         1 => [value * ratio, value],
         _ => [value; 2],
     }
 }
 
 pub fn triple_ratios(values: [Fraction; 3]) -> [Fraction; 2] {
-    if values[0] == FRACTION_ZERO {
-        [fraction_from_integer(1); 2]
-    } else {
-        [values[1] / values[0], values[2] / values[0]]
-    }
+    let one = fraction_from_integer(1);
+    [
+        safe_div(values[1], values[0], one),
+        safe_div(values[2], values[0], one),
+    ]
 }
 
 pub fn locked_triple(axis: usize, value: Fraction, ratios: [Fraction; 2]) -> [Fraction; 3] {
     let first = match axis {
-        1 if ratios[0] != FRACTION_ZERO => value / ratios[0],
-        2 if ratios[1] != FRACTION_ZERO => value / ratios[1],
+        1 => safe_div(value, ratios[0], value),
+        2 => safe_div(value, ratios[1], value),
         _ => value,
     };
     [first, first * ratios[0], first * ratios[1]]

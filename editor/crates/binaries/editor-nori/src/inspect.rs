@@ -21,8 +21,7 @@ pub enum Command {
     Snapshot,
     WaitFor {
         selector: String,
-        #[serde(default = "wait_timeout")]
-        timeout_ms: u64,
+        timeout_ms: Option<u64>,
     },
     Move {
         target: Target,
@@ -70,10 +69,6 @@ pub enum Command {
 // as maps. Decode through Value just like absolute pointer coordinates.
 fn delta<'de, D: serde::Deserializer<'de>>(input: D) -> Result<[f32; 2], D::Error> {
     serde_json::from_value(Value::deserialize(input)?).map_err(serde::de::Error::custom)
-}
-
-fn wait_timeout() -> u64 {
-    5_000
 }
 
 #[derive(Deserialize)]

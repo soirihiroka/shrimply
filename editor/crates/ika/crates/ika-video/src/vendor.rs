@@ -1,6 +1,6 @@
 use crate::{
     DecodeControl, DecodeControls, DecodedVisual, NextFrame, VideoFrame,
-    session::{is_superseded, validate_frame_geometry, wrap_packed_frame},
+    session::{indexed_next_frame_time, is_superseded, validate_frame_geometry, wrap_packed_frame},
 };
 #[cfg(target_os = "linux")]
 use crate::{DecoderBackend, vendor_cuda::CudaFrames};
@@ -336,9 +336,7 @@ impl VendorSession {
     }
 
     pub(crate) fn next_frame_time(&self) -> Option<Time> {
-        (self.next < self.info.frames)
-            .then(|| time_from_frame(self.next, self.frame_rate()))
-            .flatten()
+        indexed_next_frame_time(self.next, self.info.frames, self.frame_rate())
     }
 
     pub(crate) fn seek(&mut self, time: Time) {

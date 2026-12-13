@@ -13,7 +13,7 @@ pub fn corner_pin_inverse(corners: [Vec2; 4]) -> Option<Mat3> {
 }
 
 fn is_convex(points: [Vec2; 4]) -> bool {
-    let mut winding = 0.0;
+    let mut winding: f32 = 0.0;
     for index in 0..4 {
         let (a, b, c) = (
             points[index],
@@ -60,26 +60,8 @@ fn solve_projective(correspondences: impl IntoIterator<Item = (Vec2, Vec2)>) -> 
             dst.y,
         ];
     }
-    for column in 0..8 {
-        let pivot = (column..8)
-            .max_by(|&a, &b| matrix[a][column].abs().total_cmp(&matrix[b][column].abs()))?;
-        if matrix[pivot][column].abs() <= PROJECTIVE_EPSILON {
-            return None;
-        }
-        matrix.swap(column, pivot);
-        let divisor = matrix[column][column];
-        for value in &mut matrix[column][column..] {
-            *value /= divisor;
-        }
-        let pivot_row = matrix[column];
-        for (row, values) in matrix.iter_mut().enumerate() {
-            if row != column {
-                let factor = values[column];
-                for (value, pivot) in values[column..].iter_mut().zip(&pivot_row[column..]) {
-                    *value -= factor * pivot;
-                }
-            }
-        }
+    if !panko::math::gauss_jordan(&mut matrix, PROJECTIVE_EPSILON) {
+        return None;
     }
     let v: [f32; 8] = std::array::from_fn(|index| matrix[index][8]);
     Some(Mat3::from_cols_array(&[

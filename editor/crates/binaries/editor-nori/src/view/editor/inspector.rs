@@ -122,22 +122,9 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, 
         .as_ref()
         .map(|edit| edit.field.revision())
         .or_else(|| {
-            if let Action::InspectorText(i) = ui.controls.focused()? {
-                return Some(editor.inspector_state.fields.get(&i)?.field.revision());
-            }
-            let Action::ExpressionText(i, part) = ui.controls.focused()? else {
-                return None;
-            };
-            Some(
-                editor
-                    .inspector_state
-                    .graphs
-                    .expressions
-                    .active
-                    .get(&i)?
-                    .text(part)
-                    .revision(),
-            )
+            editor
+                .inspector_field(ui.controls.focused()?)
+                .map(crate::app::TextField::revision)
         });
     let mut list = List {
         state: &mut editor.inspector_state,
@@ -595,44 +582,48 @@ fn measure_control<'a>(
     } else {
         scratch.text(&shrimply_i18n::text(&control.label))
     };
-    let kind = control.kind;
     let mut wrapped = false;
-    let editor_height = if kind == ControlKind::ReadOnly && control.value.is_empty() {
-        let width = if control.busy { width - BUTTON } else { width };
-        FontId::body()
-            .wrapped_height(label, width.max(1.))
-            .ceil()
-            .max(BUTTON)
-    } else if kind == ControlKind::BeatDetection {
-        (FontId::body().line_height() + FontId::supporting().line_height() + 12.)
-            .ceil()
-            .max(BUTTON)
-    } else if kind == ControlKind::FontFamilies {
-        (BUTTON + 2.) * state.families[&i].len().max(1) as f32 + BUTTON
-    } else if inspector_control::stacked_editor(control) {
-        BUTTON
-            + match kind {
-                ControlKind::LayeredDrawing => FontId::body().line_height().ceil(),
-                ControlKind::LayeredText => 86.,
-                _ => 96.,
-            }
-    } else if property::numeric(kind) && !label.is_empty() {
-        let actions = TOGGLES
-            .iter()
-            .filter(|t| t.presentation(control).is_some())
-            .count();
-        let label_height = crate::view::controls::number_row(
-            Rect::from_xywh(0., 0., width, BUTTON),
-            label,
-            control.components.len(),
-            control.width_characters,
-            actions + usize::from(control.lock),
-        )
-        .extra_height;
-        wrapped = label_height > 0.;
-        BUTTON + label_height
-    } else {
-        BUTTON
+    let editor_height = match control.kind {
+        ControlKind::ReadOnly if control.value.is_empty() => {
+            let width = if control.busy { width - BUTTON } else { width };
+            FontId::body()
+                .wrapped_height(label, width.max(1.))
+                .ceil()
+                .max(BUTTON)
+        }
+        ControlKind::BeatDetection => {
+            (FontId::body().line_height() + FontId::supporting().line_height() + 12.)
+                .ceil()
+                .max(BUTTON)
+        }
+        ControlKind::FontFamilies => {
+            (BUTTON + 2.) * state.families[&i].len().max(1) as f32 + BUTTON
+        }
+        kind if inspector_control::stacked_editor(control) => {
+            BUTTON
+                + match kind {
+                    ControlKind::LayeredDrawing => FontId::body().line_height().ceil(),
+                    ControlKind::LayeredText => 86.,
+                    _ => 96.,
+                }
+        }
+        kind if property::numeric(kind) && !label.is_empty() => {
+            let actions = TOGGLES
+                .iter()
+                .filter(|t| t.presentation(control).is_some())
+                .count();
+            let label_height = crate::view::controls::number_row(
+                Rect::from_xywh(0., 0., width, BUTTON),
+                label,
+                control.components.len(),
+                control.width_characters,
+                actions + usize::from(control.lock),
+            )
+            .extra_height;
+            wrapped = label_height > 0.;
+            BUTTON + label_height
+        }
+        _ => BUTTON,
     };
     let height = editor_height
         + ROW_GAP
@@ -906,9 +897,13 @@ fn draw_value(
             &nori_ui::Label::new(label).color(dim).wrapped(row.width()),
             row,
         );
-    } else if let Some(status) = &control.analysis {
+        return;
+    }
+    if let Some(status) = &control.analysis {
         progress_button(ui, action, row, control, status);
-    } else if matches!(
+        return;
+    }
+    if matches!(
         control.kind,
         ControlKind::Boolean | ControlKind::LayeredBoolean | ControlKind::BeatDetection
     ) {
@@ -922,14 +917,18 @@ fn draw_value(
             .disabled(!editable)
             .busy(control.busy)
             .show_row(ui, row, &subtitle);
-    } else if stacked {
+        return;
+    }
+    if stacked {
         ui.draw(nori_ui::Label::new(label).color(dim), row);
         if control.kind == ControlKind::LayeredDrawing {
             ui.draw(nori_ui::Label::new(&control.value).color(dim), body);
         } else {
             show_field(ui, ctx, i, body, label);
         }
-    } else if control.kind.is_modifier_menu() {
+        return;
+    }
+    if control.kind.is_modifier_menu() {
         let paste = control.values.iter().position(|v| v == "__paste__");
         let extra = if paste.is_some() { BUTTON + 6. } else { 0. };
         let button = Button::new(label, action)
@@ -951,7 +950,9 @@ fn draw_value(
                 Rect::from_xywh(left + width + 6., row.top(), BUTTON, BUTTON),
             );
         }
-    } else if control.kind == ControlKind::Action {
+        return;
+    }
+    if control.kind == ControlKind::Action {
         use shrimply_inspector_core::tts::{self, Binding, Part};
         if let Some(Binding::Input {
             part: Part::Audio(path),
@@ -1008,7 +1009,9 @@ fn draw_value(
         } else {
             ui.draw(button, row);
         }
-    } else if control.kind.is_selector() {
+        return;
+    }
+    if control.kind.is_selector() {
         if !control.icons.is_empty()
             && let Some(index) = property::selected(control)
         {
@@ -1048,92 +1051,91 @@ fn draw_value(
                 row,
             );
         }
+        return;
+    }
+    let field = if label.is_empty() || layout.wrapped {
+        row
     } else {
-        let field = if label.is_empty() || layout.wrapped {
-            row
-        } else {
-            let [mut title, mut field] = nori_ui::layout::form_row(row, label);
-            if control.kind == ControlKind::FontFamilies {
-                title.max.x = title
-                    .right()
-                    .min(row.left() + FontId::body().width(label) + 4.);
-                field.min.x = title.right() + 6.;
-            }
-            ui.draw(nori_ui::Label::new(label).color(dim), title);
-            field
-        };
-        match control.kind {
-            ControlKind::Color | ControlKind::LayeredColor => {
-                let color = crate::app::picker::property_color(control);
-                let hex = shrimply_components_core::color::color_hex(color, control.with_alpha);
-                ui.draw(
-                    Button::new(&hex, action)
-                        .style(ButtonStyle::SURFACE)
-                        .disabled(!editable)
-                        .leading(shrimply_components_nori::color_picker::Swatch(color)),
-                    field,
-                );
-            }
-            ControlKind::FontFamilies => font_list(ui, field, i, &ctx.state.families[&i], editable),
-            ControlKind::Text => show_field(ui, ctx, i, field, label),
-            kind if property::numeric(kind) => {
-                let count = if kind.is_vector() {
-                    control.components.len()
-                } else {
-                    1
-                };
-                let lock = control.lock.then(|| {
-                    (
-                        Action::LockComponents(i),
-                        !ctx.state.unlocked.contains(&control.path),
-                    )
+        let [mut title, mut field] = nori_ui::layout::form_row(row, label);
+        if control.kind == ControlKind::FontFamilies {
+            title.max.x = title
+                .right()
+                .min(row.left() + FontId::body().width(label) + 4.);
+            field.min.x = title.right() + 6.;
+        }
+        ui.draw(nori_ui::Label::new(label).color(dim), title);
+        field
+    };
+    match control.kind {
+        ControlKind::Color | ControlKind::LayeredColor => {
+            let color = crate::app::picker::property_color(control);
+            let hex = shrimply_components_core::color::color_hex(color, control.with_alpha);
+            ui.draw(
+                Button::new(&hex, action)
+                    .style(ButtonStyle::SURFACE)
+                    .disabled(!editable)
+                    .leading(shrimply_components_nori::color_picker::Swatch(color)),
+                field,
+            );
+        }
+        ControlKind::FontFamilies => font_list(ui, field, i, &ctx.state.families[&i], editable),
+        ControlKind::Text => show_field(ui, ctx, i, field, label),
+        kind if property::numeric(kind) => {
+            let count = if kind.is_vector() {
+                control.components.len()
+            } else {
+                1
+            };
+            let lock = control.lock.then(|| {
+                (
+                    Action::LockComponents(i),
+                    !ctx.state.unlocked.contains(&control.path),
+                )
+            });
+            let fields = crate::view::controls::number_fields(ui, field, count, lock, editable);
+            let config = property::config(control);
+            let scrubbing = ctx
+                .state
+                .scrubbing
+                .as_ref()
+                .filter(|(index, _)| *index == i)
+                .map(|(_, values)| *values);
+            for (axis, slot) in fields.enumerate() {
+                let action = Action::Property(i, axis);
+                let prefix = control.prefixes.get(axis).map_or("", String::as_str);
+                use shrimply_components_core::number::{format_value, parse_fraction};
+                let value = scrubbing.map(|values| values[axis]).unwrap_or_else(|| {
+                    parse_fraction(&property::value(control, axis)).expect("numeric presentation")
                 });
-                let fields = crate::view::controls::number_fields(ui, field, count, lock, editable);
-                let config = property::config(control);
-                let scrubbing = ctx
-                    .state
-                    .scrubbing
-                    .as_ref()
-                    .filter(|(index, _)| *index == i)
-                    .map(|(_, values)| *values);
-                for (axis, slot) in fields.enumerate() {
-                    let action = Action::Property(i, axis);
-                    let prefix = control.prefixes.get(axis).map_or("", String::as_str);
-                    use shrimply_components_core::number::{format_value, parse_fraction};
-                    let value = scrubbing.map(|values| values[axis]).unwrap_or_else(|| {
-                        parse_fraction(&property::value(control, axis))
-                            .expect("numeric presentation")
-                    });
-                    let text = format_value(&config, value);
-                    let name: std::borrow::Cow<'_, str> = if kind.is_vector() {
-                        format!(
-                            "{} {}",
-                            label,
-                            control
-                                .prefixes
-                                .get(axis)
-                                .map_or(["X", "Y", "Z"][axis], String::as_str)
-                        )
-                        .into()
-                    } else {
-                        std::borrow::Cow::Borrowed(label)
-                    };
-                    let draft = ctx
-                        .edit
-                        .as_mut()
-                        .filter(|edit| edit.action == action)
-                        .map(|edit| &mut edit.field);
-                    let input = nori_ui::EditableLabel::new(&text, action)
-                        .input_label(&name)
-                        .disabled(!editable)
-                        .draft(draft, action, &name);
-                    let input = input.numeric(prefix, control.number.unit);
-                    ui.draw(input, slot);
-                }
+                let text = format_value(&config, value);
+                let name: std::borrow::Cow<'_, str> = if kind.is_vector() {
+                    format!(
+                        "{} {}",
+                        label,
+                        control
+                            .prefixes
+                            .get(axis)
+                            .map_or(["X", "Y", "Z"][axis], String::as_str)
+                    )
+                    .into()
+                } else {
+                    std::borrow::Cow::Borrowed(label)
+                };
+                let draft = ctx
+                    .edit
+                    .as_mut()
+                    .filter(|edit| edit.action == action)
+                    .map(|edit| &mut edit.field);
+                let input = nori_ui::EditableLabel::new(&text, action)
+                    .input_label(&name)
+                    .disabled(!editable)
+                    .draft(draft, action, &name)
+                    .numeric(prefix, control.number.unit);
+                ui.draw(input, slot);
             }
-            _ => {
-                ui.label(field, &control.value, 13.0);
-            }
+        }
+        _ => {
+            ui.label(field, &control.value, 13.0);
         }
     }
 }

@@ -1,6 +1,5 @@
 //! Reflected host inputs and layer selection for the native compositor.
 
-use crate::{ColorGradingGamut, ColorGradingTransfer, VideoSampleMethod};
 pub use crate::{Region, RetainedLayers};
 use panko::{LayerBlendMode, Mat3, Vec2};
 

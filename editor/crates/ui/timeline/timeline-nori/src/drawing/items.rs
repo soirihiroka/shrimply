@@ -8,13 +8,13 @@ use crate::import::VisualMediaKind;
 use crate::math::{item_rect, preview_media_time_offset, time_to_x};
 use crate::metrics::*;
 use crate::project::{
-    AudioItem, AudioSource, CanvasSize, CommentColor, Time, VideoItem, VideoItemContent,
-    generated_item_keyframe_span, generated_item_natural_span, media_item_natural_end_position,
-    media_natural_end_interval, media_real_span, video_media_span, video_natural_end_interval,
-    video_natural_end_position,
+    AudioItem, AudioSource, CanvasSize, CommentColor, ItemAddress, Project, Time, TransitionSide,
+    VideoItem, VideoItemContent, generated_item_keyframe_span, generated_item_natural_span,
+    media_item_natural_end_position, media_natural_end_interval, media_real_span, video_media_span,
+    video_natural_end_interval, video_natural_end_position,
 };
 use crate::renderer::{Color, Stroke, TimelinePainter, vec2};
-use crate::view::TimelineViewState;
+use crate::view::TransitionDrag;
 use shrimply_project_document::source_events::{self, Events};
 
 pub fn video_item_icon(content: &VideoItemContent) -> Icon {
@@ -62,20 +62,18 @@ pub fn comment_colors(color: CommentColor) -> (Color, Color) {
 }
 
 pub fn draw_labeled_clip(
-    painter: &TimelinePainter,
+    draw: &TimelineDraw<'_>,
     start: Time,
     end: Time,
     fill: Color,
     border: Color,
     text: &str,
-    x: f64,
     y: f64,
-    view: TimelineViewState,
     selected: bool,
 ) {
-    let (clip_x, clip_width) = item_rect(start, end, x, view);
+    let (clip_x, clip_width) = item_rect(start, end, draw.timeline_x, draw.view);
     draw_labeled_item_box(
-        painter,
+        draw.painter,
         rect(clip_x, y, clip_width, TRACK_HEIGHT),
         fill,
         selected.then_some(border),
@@ -84,30 +82,83 @@ pub fn draw_labeled_clip(
 }
 
 pub fn draw_video_item(
-    painter: &TimelinePainter,
+    draw: &TimelineDraw<'_>,
     marker: NaturalEndMarker,
     icon: Icon,
-    x: f64,
     y: f64,
-    view: TimelineViewState,
     selected: bool,
 ) {
-    let (clip_x, clip_width) = item_rect(marker.start, marker.end, x, view);
+    let (clip_x, clip_width) = item_rect(marker.start, marker.end, draw.timeline_x, draw.view);
     let bounds = rect(clip_x, y, clip_width, TRACK_HEIGHT);
     draw_timed_item_box(
-        painter,
+        draw.painter,
         TimedItemBox {
             marker,
             bounds,
             fill: Color::BLUE5,
-            timeline_x: x,
-            view,
+            timeline_x: draw.timeline_x,
+            view: draw.view,
             selected,
             selected_border_color: Color::BLUE1,
         },
     );
-    draw_item_icon(painter, bounds, icon, Color::BLUE1);
-    draw_natural_end_marker(painter, marker, x, y, view, Color::BLUE1);
+    draw_item_icon(draw.painter, bounds, icon, Color::BLUE1);
+    draw_natural_end_marker(
+        draw.painter,
+        marker,
+        draw.timeline_x,
+        y,
+        draw.view,
+        Color::BLUE1,
+    );
+}
+
+/// Shared video clip renderer for both root and expanded folded-sequence tracks.
+#[allow(clippy::too_many_arguments)]
+pub fn draw_video_clip_full(
+    draw: &TimelineDraw<'_>,
+    project: &Project,
+    item: &VideoItem,
+    source_for_events: Option<&VideoItem>,
+    address: &ItemAddress,
+    icon: Icon,
+    span: (f64, f64),
+    y: f64,
+    selected: bool,
+    transitions: (Option<Time>, Option<Time>),
+    focused_transition: Option<&(ItemAddress, TransitionSide)>,
+    transition_drag: Option<&TransitionDrag>,
+) {
+    let _ = span;
+    let events =
+        source_for_events.and_then(|src| source_events::for_item(src, project.canvas_size));
+    let source_dur = events
+        .as_deref()
+        .map_or(item.source_duration, |e| e.source_duration());
+    draw_video_item(draw, video_marker(item, source_dur), icon, y, selected);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        draw_live_playback_lock(draw.painter, item, rect(span.0, y, span.1, TRACK_HEIGHT));
+        if item.is_live() {
+            draw_recording_progress(draw.painter, item.id, span.0, y, span.1);
+        }
+    }
+    draw_source_events(draw, item, (item.start, item.end), events.as_deref(), y);
+    if !matches!(
+        item.content,
+        VideoItemContent::Obj(_) | VideoItemContent::Gaussian(_)
+    ) {
+        draw_item_transitions(
+            draw,
+            address,
+            (item.start, item.end),
+            transitions,
+            focused_transition,
+            transition_drag,
+            y,
+            Color::BLUE1,
+        );
+    }
 }
 
 pub fn video_marker(item: &VideoItem, source_duration: Time) -> NaturalEndMarker {
@@ -146,7 +197,12 @@ pub fn preview_video_marker(
     let (time_offset, animation_offset) = match mode {
         PreviewTimeMode::Move => (source.time_offset, source.animation_time_offset),
         PreviewTimeMode::Resize => (
-            preview_media_time_offset(source.time_offset, source.start, start, source.playback_speed),
+            preview_media_time_offset(
+                source.time_offset,
+                source.start,
+                start,
+                source.playback_speed,
+            ),
             source
                 .animation_time_offset
                 .saturating_add(start.signed_sub(source.start)),
@@ -193,14 +249,13 @@ pub fn preview_video_marker(
 pub fn draw_source_events(
     draw: &TimelineDraw<'_>,
     item: &VideoItem,
-    range: (Time, Time),
+    (start, end): (Time, Time),
     events: Option<&Events>,
     y: f64,
 ) {
     let Some(events) = events else {
         return;
     };
-    let (start, end) = range;
     let (from, to) = crate::math::visible_item_times(draw.view, draw.timeline_width);
     let mut cursor = from.max(start);
     let visible_end = to.min(end);
@@ -213,34 +268,35 @@ pub fn draw_source_events(
     let mut timing = crate::project::GeneratedEventTiming::from(item);
     timing.start = start;
     timing.end = end;
-    let stroke = Stroke::new(1.0, Color::BLUE1.alpha_multiply(0.65));
-    let mut segments_x = Vec::new();
-    while cursor < visible_end {
-        let Some(next) =
-            crate::project::generated_event_neighbors(timing, &events.index, events.duration, cursor)[1]
-        else {
-            break;
-        };
-        if next > visible_end {
-            break;
+    let top = (y + 2.0) as f32;
+    let bottom = (y + TRACK_HEIGHT - 2.0) as f32;
+    let segments = std::iter::from_fn(|| {
+        while cursor < visible_end {
+            let next = crate::project::generated_event_neighbors(
+                timing,
+                &events.index,
+                events.duration,
+                cursor,
+            )[1]?;
+            if next > visible_end {
+                return None;
+            }
+            cursor = next.saturating_add(pixel);
+            if next > start && next < end {
+                let x = (time_to_x(next.as_secs_f64(), draw.timeline_x, draw.view).floor() + 0.5)
+                    as f32;
+                return Some([vec2(x, top), vec2(x, bottom)]);
+            }
         }
-        if next > start && next < end {
-            segments_x.push(time_to_x(next.as_secs_f64(), draw.timeline_x, draw.view).floor() + 0.5);
-        }
-        cursor = next.saturating_add(pixel);
-    }
-    if !segments_x.is_empty() {
-        let top = (y + 2.0) as f32;
-        let bottom = (y + TRACK_HEIGHT - 2.0) as f32;
-        draw.painter.stroke_segments(
-            segments_x
-                .into_iter()
-                .map(|x| [vec2(x as f32, top), vec2(x as f32, bottom)]),
-            stroke,
-        );
-    }
+        None
+    });
+    draw.painter.stroke_segments(
+        segments,
+        Stroke::new(1.0, Color::BLUE1.alpha_multiply(0.65)),
+    );
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn draw_audio_clip(
     draw: &TimelineDraw<'_>,
     item: &AudioItem,
@@ -254,32 +310,52 @@ pub fn draw_audio_clip(
 ) {
     let skip_waveform = folder_icon.is_some()
         || (matches!(&item.source, AudioSource::Tts(_)) && item.file.as_os_str().is_empty());
-    if skip_waveform {
-        draw_audio_item_with_waveform(
-            draw,
-            item,
-            range,
-            time_offset,
-            waveform_start,
-            y,
+    let (waveform, fill_color, accent) = if skip_waveform {
+        (
             WaveformState::Loaded(None),
             Color::GREEN5.alpha_multiply(0.55),
             Color::GREEN1,
-            selected,
-            Color::GREEN1,
-            detailed,
-        );
+        )
     } else {
-        draw_audio_item_into(
-            draw,
-            item,
-            range,
-            time_offset,
-            waveform_start,
-            y,
-            selected,
-            detailed,
-        );
+        let wave = if waveform::supports(item) {
+            let state = WaveformState::lookup(draw.waveforms, item.id);
+            if matches!(state, WaveformState::Loading)
+                && let Some(visible) = draw.waveform_demand
+            {
+                visible.borrow_mut().insert(item.id);
+            }
+            state
+        } else {
+            WaveformState::Loaded(None)
+        };
+        let (fill, border) = match item.live_state() {
+            Some(crate::project::LiveClipState::Live) => {
+                (Color::RED5.alpha_multiply(0.55), Color::RED1)
+            }
+            Some(crate::project::LiveClipState::Invalidated) => {
+                (Color::ORANGE5.alpha_multiply(0.55), Color::ORANGE1)
+            }
+            _ => (Color::GREEN5.alpha_multiply(0.55), Color::GREEN1),
+        };
+        (wave, fill, border)
+    };
+    draw_audio_body(
+        draw,
+        item,
+        range,
+        time_offset,
+        waveform_start,
+        y,
+        waveform,
+        fill_color,
+        accent,
+        selected,
+        detailed,
+    );
+    #[cfg(not(target_arch = "wasm32"))]
+    if !skip_waveform && detailed {
+        let (clip_x, clip_width) = item_rect(range.0, range.1, draw.timeline_x, draw.view);
+        draw_recording_progress(draw.painter, item.id, clip_x, y, clip_width);
     }
     let icon = folder_icon.or_else(|| match &item.source {
         AudioSource::Tts(_) => Some(Icon("font-x-generic-symbolic")),
@@ -288,7 +364,12 @@ pub fn draw_audio_clip(
     });
     if let Some(icon) = icon {
         let (x, width) = item_rect(range.0, range.1, draw.timeline_x, draw.view);
-        draw_item_icon(draw.painter, rect(x, y, width, TRACK_HEIGHT), icon, Color::GREEN1);
+        draw_item_icon(
+            draw.painter,
+            rect(x, y, width, TRACK_HEIGHT),
+            icon,
+            Color::GREEN1,
+        );
     }
 }
 
@@ -326,59 +407,9 @@ pub fn draw_audio_preview(
     draw_waveform_columns(draw, y, Color::GREEN1);
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn draw_audio_item_into(
-    draw: &TimelineDraw<'_>,
-    item: &AudioItem,
-    range: (Time, Time),
-    time_offset: Time,
-    waveform_start: Time,
-    y: f64,
-    selected: bool,
-    detailed: bool,
-) {
-    let waveform = if waveform::supports(item) {
-        let state = WaveformState::lookup(draw.waveforms, item.id);
-        if matches!(state, WaveformState::Loading)
-            && let Some(visible) = draw.waveform_demand
-        {
-            visible.borrow_mut().insert(item.id);
-        }
-        state
-    } else {
-        WaveformState::Loaded(None)
-    };
-    let (fill_color, border_color) = match item.live_state() {
-        Some(crate::project::LiveClipState::Live) => (Color::RED5.alpha_multiply(0.55), Color::RED1),
-        Some(crate::project::LiveClipState::Invalidated) => {
-            (Color::ORANGE5.alpha_multiply(0.55), Color::ORANGE1)
-        }
-        _ => (Color::GREEN5.alpha_multiply(0.55), Color::GREEN1),
-    };
-    draw_audio_item_with_waveform(
-        draw,
-        item,
-        range,
-        time_offset,
-        waveform_start,
-        y,
-        waveform,
-        fill_color,
-        border_color,
-        selected,
-        border_color,
-        detailed,
-    );
-    #[cfg(not(target_arch = "wasm32"))]
-    if detailed {
-        let (clip_x, clip_width) = item_rect(range.0, range.1, draw.timeline_x, draw.view);
-        draw_recording_progress(draw.painter, item.id, clip_x, y, clip_width);
-    }
-}
-
 pub fn draw_live_recording_item(draw: &TimelineDraw<'_>, recording: &LiveRecordingDraw, y: f64) {
     let item = &recording.item;
-    draw_audio_item_with_waveform(
+    draw_audio_body(
         draw,
         item,
         (item.start, item.end),
@@ -389,14 +420,13 @@ pub fn draw_live_recording_item(draw: &TimelineDraw<'_>, recording: &LiveRecordi
         Color::RED5.alpha_multiply(0.65),
         Color::RED1,
         false,
-        Color::RED1,
         true,
     );
     draw_waveform_columns(draw, y, Color::RED1);
 }
 
 #[allow(clippy::too_many_arguments)]
-fn draw_audio_item_with_waveform(
+fn draw_audio_body(
     draw: &TimelineDraw<'_>,
     item: &AudioItem,
     (start, end): (Time, Time),
@@ -405,19 +435,18 @@ fn draw_audio_item_with_waveform(
     y: f64,
     waveform: WaveformState<'_>,
     fill_color: Color,
-    waveform_color: Color,
+    accent: Color,
     selected: bool,
-    selected_border_color: Color,
     detailed: bool,
 ) {
     let (clip_x, clip_width) = item_rect(start, end, draw.timeline_x, draw.view);
     if clip_width <= 0.0 || draw.timeline_width <= 0.0 {
         return;
     }
-    let visible_left = draw.timeline_x;
-    let visible_right = draw.timeline_x + draw.timeline_width;
-    let visible_clip_x = clip_x.max(visible_left);
-    let visible_clip_width = ((clip_x + clip_width).min(visible_right) - visible_clip_x).max(0.0);
+    let visible_clip_x = clip_x.max(draw.timeline_x);
+    let visible_clip_width = ((clip_x + clip_width).min(draw.timeline_x + draw.timeline_width)
+        - visible_clip_x)
+        .max(0.0);
     if visible_clip_width <= 0.0 {
         return;
     }
@@ -426,13 +455,14 @@ fn draw_audio_item_with_waveform(
         let marker = if matches!(&item.source, AudioSource::Generator(_)) {
             NaturalEndMarker::plain(start, end)
         } else {
-            let real_span = media_real_span(
+            let (real_start, real_end) = media_real_span(
                 start,
                 time_offset,
                 item.source_duration,
                 item.playback_speed,
                 item.repeat_strategy,
-            );
+            )
+            .unzip();
             NaturalEndMarker {
                 start,
                 end,
@@ -448,8 +478,8 @@ fn draw_audio_item_with_waveform(
                     item.playback_speed,
                     item.repeat_strategy,
                 ),
-                real_start: real_span.map(|(s, _)| s),
-                real_end: real_span.map(|(_, e)| e),
+                real_start,
+                real_end,
             }
         };
         draw_timed_item_box(
@@ -461,81 +491,54 @@ fn draw_audio_item_with_waveform(
                 timeline_x: draw.timeline_x,
                 view: draw.view,
                 selected,
-                selected_border_color,
+                selected_border_color: accent,
             },
         );
-        draw_natural_end_marker(
-            draw.painter,
-            marker,
-            draw.timeline_x,
-            y,
-            draw.view,
-            selected_border_color,
-        );
+        draw_natural_end_marker(draw.painter, marker, draw.timeline_x, y, draw.view, accent);
     }
 
-    draw_audio_item_waveform(
-        draw,
-        waveform,
-        item,
-        (start, end),
-        waveform_start,
-        clip_x,
-        clip_width,
-        visible_clip_x,
-        visible_clip_width,
-        y,
-        waveform_color,
-        detailed,
-    );
-}
-
-#[allow(clippy::too_many_arguments)]
-fn draw_audio_item_waveform(
-    draw: &TimelineDraw<'_>,
-    waveform: WaveformState<'_>,
-    item: &AudioItem,
-    (start, end): (Time, Time),
-    waveform_start: Time,
-    item_clip_x: f64,
-    item_clip_width: f64,
-    clip_x: f64,
-    clip_width: f64,
-    y: f64,
-    color: Color,
-    detailed: bool,
-) {
     let mut batch = draw.batch.borrow_mut();
     let baseline = y + TRACK_HEIGHT - 3.0;
     let waveform = match waveform {
         WaveformState::Loading if detailed => {
             batch.animating = true;
-            draw_loading_waveform(draw.painter, clip_x, clip_width, y, baseline, draw.animation_seconds);
+            draw_loading_waveform(
+                draw.painter,
+                visible_clip_x,
+                visible_clip_width,
+                baseline,
+                draw.animation_seconds,
+            );
             return;
         }
-        WaveformState::Loaded(Some(wave)) if !wave.peaks.is_empty() && wave.max_peak != 0 => Some(wave),
+        WaveformState::Loaded(Some(wave)) if !wave.peaks.is_empty() && wave.max_peak != 0 => {
+            Some(wave)
+        }
         _ if detailed => {
             draw.painter.rect_filled(
                 rect(
-                    clip_x + ITEM_PADDING_X,
+                    visible_clip_x + ITEM_PADDING_X,
                     baseline,
-                    (clip_width - ITEM_PADDING_X * 2.0).max(1.0),
+                    (visible_clip_width - ITEM_PADDING_X * 2.0).max(1.0),
                     1.0,
                 ),
                 0,
-                color,
+                accent,
             );
             return;
         }
         _ => None,
     };
 
-    let timeline_x = draw.timeline_x;
     if batch.columns.is_empty() {
         batch.columns = draw.scratch.slice(draw.timeline_width.ceil() as usize, 0.0);
     }
-    let first = ((clip_x - timeline_x).floor().max(0.0) as usize).min(batch.columns.len());
-    let end_col = ((clip_x + clip_width - timeline_x).ceil().max(0.0) as usize).min(batch.columns.len());
+    let first =
+        ((visible_clip_x - draw.timeline_x).floor().max(0.0) as usize).min(batch.columns.len());
+    let end_col = ((visible_clip_x + visible_clip_width - draw.timeline_x)
+        .ceil()
+        .max(0.0) as usize)
+        .min(batch.columns.len());
     if first >= end_col {
         return;
     }
@@ -556,21 +559,36 @@ fn draw_audio_item_waveform(
     let duration_nanos = end.as_nanos_i128() - start_nanos;
     let cps = f64::from(draw.waveform_chunks_per_second);
     let transition_shift = item.start.signed_sub(start);
+    let vis_right = visible_clip_x + visible_clip_width;
     for (column, height) in (first..end_col).zip(columns) {
-        let bar_left = (timeline_x + column as f64).max(clip_x);
-        let bar_right = (timeline_x + column as f64 + 1.0).min(clip_x + clip_width);
-        let left_ratio = ((bar_left - item_clip_x) / item_clip_width).clamp(0.0, 1.0);
-        let right_ratio = ((bar_right - item_clip_x) / item_clip_width).clamp(0.0, 1.0);
-        let left_time = Time::from_nanos_i128(start_nanos + (duration_nanos as f64 * left_ratio).round() as i128);
-        let right_time = Time::from_nanos_i128(start_nanos + (duration_nanos as f64 * right_ratio).round() as i128);
-        let s_idx = left_time.saturating_sub(waveform_start).as_secs_f64().max(0.0) * cps;
-        let e_idx = right_time.saturating_sub(waveform_start).as_secs_f64().max(0.0) * cps;
+        let bar_left = (draw.timeline_x + column as f64).max(visible_clip_x);
+        let bar_right = (draw.timeline_x + column as f64 + 1.0).min(vis_right);
+        let left_ratio = ((bar_left - clip_x) / clip_width).clamp(0.0, 1.0);
+        let right_ratio = ((bar_right - clip_x) / clip_width).clamp(0.0, 1.0);
+        let left_time = Time::from_nanos_i128(
+            start_nanos + (duration_nanos as f64 * left_ratio).round() as i128,
+        );
+        let right_time = Time::from_nanos_i128(
+            start_nanos + (duration_nanos as f64 * right_ratio).round() as i128,
+        );
+        let s_idx = left_time
+            .saturating_sub(waveform_start)
+            .as_secs_f64()
+            .max(0.0)
+            * cps;
+        let e_idx = right_time
+            .saturating_sub(waveform_start)
+            .as_secs_f64()
+            .max(0.0)
+            * cps;
         let peak = waveform.range(s_idx.min(e_idx), s_idx.max(e_idx));
         let midpoint = Time::from_nanos_i128(
-            left_time.as_nanos_i128() + (right_time.as_nanos_i128() - left_time.as_nanos_i128()) / 2,
+            left_time.as_nanos_i128()
+                + (right_time.as_nanos_i128() - left_time.as_nanos_i128()) / 2,
         )
         .saturating_add(transition_shift);
-        let normalized = (peak * f64::from(item.transition_gain(midpoint)) / u8::MAX as f64).clamp(0.0, 1.0);
+        let normalized =
+            (peak * f64::from(item.transition_gain(midpoint)) / u8::MAX as f64).clamp(0.0, 1.0);
         if normalized > 0.0 {
             *height = (*height).max((normalized.sqrt() * max_height).max(1.0) as f32);
         }
@@ -593,7 +611,8 @@ pub fn draw_waveform_columns(draw: &TimelineDraw<'_>, y: f64, color: Color) {
                 [vec2(x, baseline - h), vec2(x, baseline)]
             })
         });
-    draw.painter.stroke_segments(segments, Stroke::new(1.0, color));
+    draw.painter
+        .stroke_segments(segments, Stroke::new(1.0, color));
     batch.columns[touched].fill(0.0);
 }
 
@@ -601,7 +620,6 @@ fn draw_loading_waveform(
     painter: &TimelinePainter,
     clip_x: f64,
     clip_width: f64,
-    _y: f64,
     baseline_y: f64,
     animation_seconds: f64,
 ) {

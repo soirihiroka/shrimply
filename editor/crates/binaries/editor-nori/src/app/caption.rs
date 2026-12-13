@@ -87,27 +87,16 @@ impl Page {
                     title,
                     None,
                 )),
-                Binding::Retry(_) => {
-                    submit = Some(choices.len());
-                    choices.push(activate(&title));
-                }
-                Binding::Generate(..) => {
-                    submit = Some(choices.len());
-                    choices.push(Choice {
-                        primary: true,
-                        ..activate(&text(GENERATE))
-                    });
-                }
+                Binding::Retry(_) => submit = Some(activate(&title).push_to(choices)),
+                Binding::Generate(..) => submit = Some(activate(&text(GENERATE)).primary().push_to(choices)),
                 Binding::Model(_) if !ready => continue,
                 Binding::Model(_) | Binding::Input { .. } if control.kind.is_selector() => {
                     let options =
                         property::options(control, |value| Command::Caption(Edit::Value(i, value)));
-                    let choice = choices.len();
-                    choices.push(
-                        Choice::new(property::value(control, 0), Command::Options(options))
-                            .selector(key),
-                    );
-                    rows.push(Row::Combo { title, choice });
+                    let choice = Choice::new(property::value(control, 0), Command::Options(options))
+                        .selector(key)
+                        .push_to(choices);
+                    rows.push(Row::combo(title, choice));
                 }
                 Binding::Input {
                     part: part @ (Part::Text(_) | Part::Cell { .. }),
@@ -164,17 +153,13 @@ impl Page {
                     match part {
                         Part::Value if control.kind == ControlKind::Boolean => {
                             let checked = control.value == "true";
-                            buttons.push(RowControl::Toggle {
-                                choice: choices.len(),
-                                checked,
-                            });
-                            choices.push(
-                                Choice::new(
-                                    &title,
-                                    Command::Caption(Edit::Value(i, (!checked).to_string())),
-                                )
-                                .selector(key),
-                            );
+                            let choice = Choice::new(
+                                &title,
+                                Command::Caption(Edit::Value(i, (!checked).to_string())),
+                            )
+                            .selector(key)
+                            .push_to(choices);
+                            buttons.push(RowControl::Toggle { choice, checked });
                         }
                         Part::Audio(file) => {
                             subtitle = file.as_ref().map_or_else(
@@ -208,9 +193,8 @@ impl Page {
                         Part::Remove(_) => {
                             rows.push(Row::Fields {
                                 cells: std::mem::take(&mut cells),
-                                remove: choices.len(),
+                                remove: activate(&title).push_to(choices),
                             });
-                            choices.push(activate(&title));
                             continue;
                         }
                         Part::Value if control.kind == ControlKind::ReadOnly => {
@@ -238,20 +222,10 @@ impl Page {
             ));
         }
         if let Some(submit) = submit {
-            panel.groups.push(Group {
-                title: String::new(),
-                header: None,
-                layer: None,
-                rows,
-            });
+            panel.groups.push(Group::rows(rows));
             rows = vec![Row::Footer(submit)];
         }
-        panel.groups.push(Group {
-            title: String::new(),
-            header: None,
-            layer: None,
-            rows,
-        });
+        panel.groups.push(Group::rows(rows));
         panel
     }
 
@@ -354,8 +328,8 @@ impl App {
                         },
                     )?;
                     let mut progress = Dialog::new(text("Generating Speech…"), vec![])
+                        .cancel()
                         .message(format!("{}\n{}", model.label, text("Sending request…")));
-                    progress.cancel = true;
                     progress.busy = true;
                     progress.speech_job = Some(Job {
                         label: model.label.clone(),

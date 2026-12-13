@@ -125,7 +125,8 @@ impl Ruler {
                 for frame in start..=end {
                     let time = panko_core::time_from_frame(frame, self.draw.frame_rate)
                         .expect("visible project frame must have an exact time");
-                    let show = (!self.draw.hide_zero_label || frame > 0) && frame % label_every == 0;
+                    let show =
+                        (!self.draw.hide_zero_label || frame > 0) && frame % label_every == 0;
                     visit(time, show.then_some(frame));
                 }
             }
@@ -175,7 +176,10 @@ impl Ruler {
     }
 }
 
-fn fmt_stack<'a>(buf: &'a mut [u8; 32], f: impl FnOnce(&mut &mut [u8]) -> std::io::Result<()>) -> &'a str {
+fn fmt_stack<'a>(
+    buf: &'a mut [u8; 32],
+    f: impl FnOnce(&mut &mut [u8]) -> std::io::Result<()>,
+) -> &'a str {
     let mut cursor = &mut buf[..];
     let _ = f(&mut cursor);
     let len = 32 - cursor.len();
@@ -221,6 +225,8 @@ pub(crate) fn draw_scroll_shadow(painter: &TimelinePainter, width: f64, shade: C
         ),
         Spread::Pad,
     );
-    painter.canvas().fill_brush(&path, gradient, FillRule::NonZero, None);
+    painter
+        .canvas()
+        .fill_brush(&path, gradient, FillRule::NonZero, None);
     painter.rect_filled(rect(0.0, f64::from(top), width, 1.0), 0, shade);
 }

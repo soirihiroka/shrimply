@@ -18,7 +18,7 @@ pub(super) fn parse(path: &Path, root: Node<'_, '_>) -> Result<ImportResult, Str
     }
 
     let graph = Graph::new(root);
-    let groups: Vec<_> = at(sequence, &["TrackGroups"])
+    let groups: Vec<_> = child(sequence, "TrackGroups")
         .into_iter()
         .flat_map(|node| children(node, "TrackGroup"))
         .filter_map(|node| graph.follow(node, &["Second"]))
@@ -28,7 +28,7 @@ pub(super) fn parse(path: &Path, root: Node<'_, '_>) -> Result<ImportResult, Str
         .copied()
         .find(|node| node.has_tag_name("VideoTrackGroup"))
         .ok_or("The Premiere sequence has no video settings")?;
-    let fps = at(video, &["TrackGroup"])
+    let fps = child(video, "TrackGroup")
         .and_then(|node| number::<i64>(node, "FrameRate"))
         .and_then(tick_frame_rate)
         .ok_or("The Premiere sequence has no usable frame rate")?;
@@ -215,7 +215,7 @@ impl<'a, 'input> Graph<'a, 'input> {
                 source_duration: duration.map(tick_time),
                 stream: 0,
             },
-            enabled: !at(item, &["ClipTrackItem"])
+            enabled: !child(item, "ClipTrackItem")
                 .and_then(|item| text(item, "IsMuted"))
                 .is_some_and(is_true),
             speed,

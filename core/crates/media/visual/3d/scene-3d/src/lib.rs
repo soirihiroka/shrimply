@@ -361,9 +361,7 @@ timeline_struct! {
     }
 }
 
-pub fn material_colors(
-    material: &PbrMaterial,
-) -> [&TimelineValue<Color<u8>>; 4] {
+pub fn material_colors(material: &PbrMaterial) -> [&TimelineValue<Color<u8>>; 4] {
     [
         &material.base_color,
         &material.toon.shadow_color,

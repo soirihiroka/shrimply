@@ -70,14 +70,8 @@ impl App {
             return Err("A frame capture is already running.".into());
         }
         let editor = self.active_editor()?;
-        let preview_project = if path.is_some() && matches!(snapshot, Snapshot::Preview(_)) {
-            Some(editor.session.project.borrow().clone())
-        } else {
-            None
-        };
-        #[cfg(target_os = "macos")]
-        let limit =
-            preferences::snapshot(&editor.session.preferences).temporal_decoder_pool_size as usize;
+        let preview_project = (path.is_some() && matches!(snapshot, Snapshot::Preview(_)))
+            .then(|| editor.session.project.borrow().clone());
         let proxy = self.proxy.clone();
         // Reserve the clipboard slot before rendering. An immediate paste
         // must wait for the captured PNG without blocking the event loop.

@@ -284,34 +284,30 @@ impl Draw {
 }
 
 fn background_alpha(style: Style, checked: bool, hovered: bool, pressed: bool) -> f32 {
-    let flat = matches!(style, Style::Flat | Style::FlatPill | Style::FlatCircular);
-    match (flat, checked, hovered, pressed) {
-        (true, false, _, true) => 0.16,
-        (true, false, true, false) => 0.07,
-        (true, false, false, false) => 0.0,
-        (true, true, _, true) => 0.19,
-        (true, true, true, false) => 0.13,
-        (true, true, false, false) => 0.10,
-        (false, false, _, true) => 0.30,
-        (false, false, true, false) => 0.15,
-        (false, false, false, false) => 0.10,
-        (false, true, _, true) => 0.40,
-        (false, true, true, false) => 0.35,
-        (false, true, false, false) => 0.30,
-    }
+    const TABLE: [[[f32; 3]; 2]; 2] = [
+        [[0.10, 0.15, 0.30], [0.30, 0.35, 0.40]],
+        [[0.0, 0.07, 0.16], [0.10, 0.13, 0.19]],
+    ];
+    let flat = usize::from(matches!(
+        style,
+        Style::Flat | Style::FlatPill | Style::FlatCircular
+    ));
+    let state = if pressed { 2 } else { usize::from(hovered) };
+    TABLE[flat][usize::from(checked)][state]
 }
 
 fn radius(style: Style, radius: Radius, bounds: Rect, default_radius: f32) -> f32 {
+    let pill = bounds.width().min(bounds.height()) * 0.5;
     match radius {
         Radius::Fixed(radius) => radius.max(0.0),
-        Radius::Full => bounds.width().min(bounds.height()) / 2.0,
+        Radius::Full => pill,
         Radius::Style
             if matches!(
                 style,
                 Style::Pill | Style::FlatPill | Style::Circular | Style::FlatCircular
             ) =>
         {
-            bounds.width().min(bounds.height()) / 2.0
+            pill
         }
         Radius::Style => default_radius,
     }

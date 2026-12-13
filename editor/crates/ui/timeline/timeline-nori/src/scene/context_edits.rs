@@ -83,7 +83,11 @@ impl Scene {
     ) -> Vec<ItemAddress> {
         let spanning: Vec<_> = candidates
             .into_iter()
-            .filter(|a| scope.timeline_item_times(edited, a).is_some_and(|(s, e)| s < position && position < e))
+            .filter(|a| {
+                scope
+                    .timeline_item_times(edited, a)
+                    .is_some_and(|(s, e)| s < position && position < e)
+            })
             .collect();
         if spanning.is_empty() {
             return Vec::new();
@@ -93,7 +97,10 @@ impl Scene {
     }
 
     pub(super) fn split_context_items(&mut self, all: bool) -> Result<(), String> {
-        let position = self.context.split_time.ok_or("playhead cut position is unavailable")?;
+        let position = self
+            .context
+            .split_time
+            .ok_or("playhead cut position is unavailable")?;
         let scope = SequenceTimeline::new(self.context.scope.clone());
         let mut edited = self.project.borrow().clone();
         let candidates = if all {
@@ -113,7 +120,9 @@ impl Scene {
     pub(super) fn delete_context_items(&mut self) -> Result<(), String> {
         let mut edited = self.project.borrow().clone();
         for address in &self.context.selected {
-            edited.take_item(address).ok_or("Selected item was removed before cutting")?;
+            edited
+                .take_item(address)
+                .ok_or("Selected item was removed before cutting")?;
         }
         edited.prune_folded_sequences();
         self.commit_context_edit(edited, "cut-timeline-items", Some(Vec::new()))
@@ -137,9 +146,13 @@ impl Scene {
 
     pub fn paste_clipboard(&mut self, paste: &ClipboardPaste) -> Result<(), String> {
         self.check_paste(paste)?;
-        let clipboard = paste.clipboard.as_ref().ok_or("Timeline clipboard is empty")?;
+        let clipboard = paste
+            .clipboard
+            .as_ref()
+            .ok_or("Timeline clipboard is empty")?;
         let mut edited = self.project.borrow().clone();
-        let result = items::paste_items(&mut edited, clipboard, &paste.scope, paste.placement.start);
+        let result =
+            items::paste_items(&mut edited, clipboard, &paste.scope, paste.placement.start);
         if result.selection.is_empty() {
             return Err("Timeline clipboard could not be pasted into this scope".into());
         }
@@ -163,9 +176,13 @@ impl Scene {
         let message = match action {
             A::ReplaceProperties | A::PasteModifiers => {
                 let result = if action == A::PasteModifiers {
-                    self.property_clipboard.borrow().append_modifiers(&mut edited, &self.context.selected)
+                    self.property_clipboard
+                        .borrow()
+                        .append_modifiers(&mut edited, &self.context.selected)
                 } else {
-                    self.property_clipboard.borrow().replace_properties(&mut edited, &self.context.selected)
+                    self.property_clipboard
+                        .borrow()
+                        .replace_properties(&mut edited, &self.context.selected)
                 };
                 if !result.changed {
                     return Err("Clipboard properties cannot be applied to this selection".into());
@@ -180,7 +197,11 @@ impl Scene {
                 }
             }
             A::Group | A::Ungroup | A::UnlinkFolder => {
-                let first = self.context.selected.first().ok_or("No timeline items are selected")?;
+                let first = self
+                    .context
+                    .selected
+                    .first()
+                    .ok_or("No timeline items are selected")?;
                 let scope = SequenceTimeline::for_item(&edited, first)
                     .ok_or("Selected item scope no longer exists")?;
                 selection = Some(
@@ -198,24 +219,36 @@ impl Scene {
                     .context
                     .selected
                     .iter()
-                    .map(|a| selection_state::item_key(&edited, a).ok_or("Only top-level items can be folded here"))
+                    .map(|a| {
+                        selection_state::item_key(&edited, a)
+                            .ok_or("Only top-level items can be folded here")
+                    })
                     .collect::<Result<Vec<_>, _>>()?;
                 let folded = items::fold_items(&mut edited, &keys)
                     .ok_or("Selected items cannot be folded into a sequence")?;
                 selection = Some(
                     folded
                         .into_iter()
-                        .map(|k| selection_state::item_address(&edited, k).expect("new folded item has an address"))
+                        .map(|k| {
+                            selection_state::item_address(&edited, k)
+                                .expect("new folded item has an address")
+                        })
                         .collect(),
                 );
                 "fold-timeline-sequence"
             }
             A::MoveOutOfSequence => {
-                let address = self.context.item.as_ref().ok_or("No nested item is selected")?;
+                let address = self
+                    .context
+                    .item
+                    .as_ref()
+                    .ok_or("No nested item is selected")?;
                 let scope = SequenceTimeline::for_item(&edited, address)
                     .ok_or("Selected item scope no longer exists")?;
                 selection = Some(vec![
-                    scope.move_item_out(&mut edited, address).ok_or("Item cannot be moved out of this sequence")?,
+                    scope
+                        .move_item_out(&mut edited, address)
+                        .ok_or("Item cannot be moved out of this sequence")?,
                 ]);
                 "move-timeline-item-out-of-sequence"
             }
@@ -240,14 +273,24 @@ impl Scene {
                 } else {
                     edit::TrackPlacement::Bottom
                 };
-                let id = edit::create_track_at(&mut edited, &project::SequenceScopeId::root(), kind, true, placement)?;
-                selected_track = edited
-                    .root_track_index(kind, id)
-                    .and_then(|track_index| selection_state::track_address(&edited, TrackKey { kind, track_index }));
+                let id = edit::create_track_at(
+                    &mut edited,
+                    &project::SequenceScopeId::root(),
+                    kind,
+                    true,
+                    placement,
+                )?;
+                selected_track = edited.root_track_index(kind, id).and_then(|track_index| {
+                    selection_state::track_address(&edited, TrackKey { kind, track_index })
+                });
                 edit::CREATE_TRACK_EDIT
             }
             A::AddFolderTrackTop | A::AddFolderTrackBottom => {
-                let folder = self.context.item.as_ref().ok_or("No folded sequence is selected")?;
+                let folder = self
+                    .context
+                    .item
+                    .as_ref()
+                    .ok_or("No folded sequence is selected")?;
                 let kind = folder.kind();
                 let path: Vec<_> = folder
                     .sequence_path()
@@ -349,7 +392,9 @@ impl Scene {
     pub(crate) fn insert_text_at_playhead(&mut self, text: String, start: Time) -> bool {
         let step = self.project.borrow().frame_step();
         let start = start.snapped(step);
-        let end = start.saturating_add(self.default_visual_duration).snapped(step);
+        let end = start
+            .saturating_add(self.default_visual_duration)
+            .snapped(step);
         self.insert_text_range(text, None, start, end)
     }
 
@@ -380,13 +425,19 @@ impl Scene {
                 let Some(track) = project.comment_tracks.get_mut(track_index) else {
                     return false;
                 };
-                items::insert_sorted(&mut track.items, project::CommentItem::new(start, end, text))
+                items::insert_sorted(
+                    &mut track.items,
+                    project::CommentItem::new(start, end, text),
+                )
             }
             TrackKind::Caption => {
                 let Some(track) = project.caption_tracks.get_mut(track_index) else {
                     return false;
                 };
-                items::insert_sorted(&mut track.items, project::CaptionItem::new(start, end, text))
+                items::insert_sorted(
+                    &mut track.items,
+                    project::CaptionItem::new(start, end, text),
+                )
             }
             TrackKind::Video => {
                 let canvas_size = project.canvas_size;
@@ -397,17 +448,27 @@ impl Scene {
                 let project::VideoItemContent::Text(content) = &mut item.content else {
                     unreachable!("text item constructor returned another item type");
                 };
-                content.text = shrimply_property_model::timeline_value::TimelineValue::new_const(text);
+                content.text =
+                    shrimply_property_model::timeline_value::TimelineValue::new_const(text);
                 content.font_families = vec![self.default_text_font_family.clone()];
                 items::insert_sorted(&mut track.items, item)
             }
             TrackKind::Audio => return false,
         };
-        let selected = ItemKey { kind, track_index, item_index };
+        let selected = ItemKey {
+            kind,
+            track_index,
+            item_index,
+        };
         let change = project_change_for_kinds(Some(project.duration()), [kind], true, false);
         project::commit_edit(&project, "insert-external-text");
         drop(project);
-        pointer::set_timeline_selection(&self.project.borrow(), &self.selection, vec![selected], Some(selected));
+        pointer::set_timeline_selection(
+            &self.project.borrow(),
+            &self.selection,
+            vec![selected],
+            Some(selected),
+        );
         player_state::refresh_project(&self.player, change);
         true
     }

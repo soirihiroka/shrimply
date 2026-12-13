@@ -79,12 +79,13 @@ pub fn selected_audio_project(
             .into_iter()
             .enumerate()
             .filter_map(|(item_index, item)| {
-                is_audio_item_selected(selected_items, selected_tracks, track_index, item_index).then(|| {
-                    start = Some(start.map_or(item.start, |v| v.min(item.start)));
-                    end = Some(end.map_or(item.end, |v| v.max(item.end)));
-                    intervals.push((item.start, item.end));
-                    item
-                })
+                is_audio_item_selected(selected_items, selected_tracks, track_index, item_index)
+                    .then(|| {
+                        start = Some(start.map_or(item.start, |v| v.min(item.start)));
+                        end = Some(end.map_or(item.end, |v| v.max(item.end)));
+                        intervals.push((item.start, item.end));
+                        item
+                    })
             })
             .collect();
         audio_tracks.push(track);

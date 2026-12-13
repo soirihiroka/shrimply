@@ -151,11 +151,19 @@ pub struct ContextMenuItem {
 
 impl ContextMenuItem {
     pub const fn new(action: ContextMenuAction) -> Self {
-        Self { action, enabled: true, checked: None }
+        Self {
+            action,
+            enabled: true,
+            checked: None,
+        }
     }
 
     pub const fn enabled(action: ContextMenuAction, enabled: bool) -> Self {
-        Self { action, enabled, checked: None }
+        Self {
+            action,
+            enabled,
+            checked: None,
+        }
     }
 
     pub fn key(self) -> std::borrow::Cow<'static, str> {
@@ -254,15 +262,24 @@ pub struct FoldedItemMenuContext {
     pub can_paste_modifiers: bool,
 }
 
-fn actions(items: &[ContextMenuItem]) -> ContextMenuSection {
-    items.iter().copied().map(ContextMenuEntry::Action).collect()
+fn section(actions: &[ContextMenuAction]) -> ContextMenuSection {
+    actions
+        .iter()
+        .map(|&a| ContextMenuEntry::Action(ContextMenuItem::new(a)))
+        .collect()
 }
 
 fn property_transfer_section(replace: bool, modifiers: bool) -> ContextMenuSection {
-    actions(&[
-        ContextMenuItem::enabled(ContextMenuAction::ReplaceProperties, replace),
-        ContextMenuItem::enabled(ContextMenuAction::PasteModifiers, modifiers),
-    ])
+    vec![
+        ContextMenuEntry::Action(ContextMenuItem::enabled(
+            ContextMenuAction::ReplaceProperties,
+            replace,
+        )),
+        ContextMenuEntry::Action(ContextMenuItem::enabled(
+            ContextMenuAction::PasteModifiers,
+            modifiers,
+        )),
+    ]
 }
 
 fn kind_media_actions(
@@ -273,68 +290,71 @@ fn kind_media_actions(
     use ContextMenuAction as A;
     match kind {
         ContextItemKind::Comment => Vec::new(),
-        ContextItemKind::Caption => actions(&[ContextMenuItem::new(A::GenerateSpeech)]),
-        ContextItemKind::Video => actions(&[ContextMenuItem::new(A::CopyFrame), ContextMenuItem::new(A::SaveFrame)]),
+        ContextItemKind::Caption => section(&[A::GenerateSpeech]),
+        ContextItemKind::Video => section(&[A::CopyFrame, A::SaveFrame]),
         ContextItemKind::Audio => {
             let mut items = Vec::with_capacity(4);
-            if let Some(beat) = beat_action {
-                items.push(ContextMenuItem::new(beat));
-            }
-            items.push(ContextMenuItem::new(A::ExportAudio));
-            items.push(ContextMenuItem::new(A::Transcribe));
+            items.extend(beat_action);
+            items.extend([A::ExportAudio, A::Transcribe]);
             if can_remove_silences {
-                items.push(ContextMenuItem::new(A::RemoveSilences));
+                items.push(A::RemoveSilences);
             }
-            actions(&items)
+            section(&items)
         }
     }
 }
 
 pub fn item_context_menu(ctx: ItemMenuContext) -> ContextMenu {
     use ContextMenuAction as A;
-    let mut sections = vec![actions(&[
-        ContextMenuItem::new(A::InspectProperties),
-        ContextMenuItem::new(A::Copy),
-        ContextMenuItem::new(A::Cut),
-    ])];
+    let mut sections = vec![section(&[A::InspectProperties, A::Copy, A::Cut])];
     if matches!(ctx.kind, ContextItemKind::Video | ContextItemKind::Audio) {
-        sections.push(property_transfer_section(ctx.can_replace_properties, ctx.can_paste_modifiers));
+        sections.push(property_transfer_section(
+            ctx.can_replace_properties,
+            ctx.can_paste_modifiers,
+        ));
     }
     if ctx.has_file {
-        sections.push(actions(&[ContextMenuItem::new(A::ShowInFolder)]));
+        sections.push(section(&[A::ShowInFolder]));
     }
     let mut sequence = Vec::new();
     if ctx.foldable {
-        sequence.push(ContextMenuItem::new(A::FoldSequence));
+        sequence.push(A::FoldSequence);
     }
     if ctx.unlinkable_folder {
-        sequence.push(ContextMenuItem::new(A::UnlinkFolder));
+        sequence.push(A::UnlinkFolder);
     }
     if ctx.folder {
-        sequence.extend([ContextMenuItem::new(A::AddFolderTrackTop), ContextMenuItem::new(A::AddFolderTrackBottom)]);
+        sequence.extend([A::AddFolderTrackTop, A::AddFolderTrackBottom]);
     }
     if !sequence.is_empty() {
-        sections.push(actions(&sequence));
+        sections.push(section(&sequence));
     }
     if ctx.can_adjust_speed {
-        sections.push(actions(&[ContextMenuItem::new(A::AdjustClipSpeed)]));
+        sections.push(section(&[A::AdjustClipSpeed]));
     }
-    let beat = if ctx.enable_beat_detection { A::EnableBeatDetection } else { A::DisableBeatDetection };
+    let beat = if ctx.enable_beat_detection {
+        A::EnableBeatDetection
+    } else {
+        A::DisableBeatDetection
+    };
     let media = kind_media_actions(ctx.kind, Some(beat), ctx.can_remove_silences);
     if !media.is_empty() {
         sections.push(media);
     }
-    ContextMenu { sections, ..Default::default() }
+    ContextMenu {
+        sections,
+        ..Default::default()
+    }
 }
 
 pub fn empty_track_context_menu() -> ContextMenu {
     use ContextMenuAction as A;
     ContextMenu {
-        sections: vec![actions(&[
-            ContextMenuItem::new(A::AddCommentTrack),
-            ContextMenuItem::new(A::AddCaptionTrack),
-            ContextMenuItem::new(A::AddVideoTrack),
-            ContextMenuItem::new(A::AddAudioTrack),
+        sections: vec![section(&[
+            A::AddCommentTrack,
+            A::AddCaptionTrack,
+            A::AddVideoTrack,
+            A::AddAudioTrack,
         ])],
         ..Default::default()
     }
@@ -342,59 +362,68 @@ pub fn empty_track_context_menu() -> ContextMenu {
 
 pub fn track_context_menu(ctx: TrackMenuContext) -> ContextMenu {
     use ContextMenuAction as A;
-    let mut sections = vec![actions(&[ContextMenuItem::new(A::InspectProperties)])];
+    let mut sections = vec![section(&[A::InspectProperties])];
     let (kind, can_remove_silences, gain_db) = match ctx {
         TrackMenuContext::Comment => (ContextItemKind::Comment, false, None),
         TrackMenuContext::Caption => (ContextItemKind::Caption, false, None),
         TrackMenuContext::Video => (ContextItemKind::Video, false, None),
-        TrackMenuContext::Audio { can_remove_silences, gain_db } => {
-            (ContextItemKind::Audio, can_remove_silences, Some(gain_db))
-        }
+        TrackMenuContext::Audio {
+            can_remove_silences,
+            gain_db,
+        } => (ContextItemKind::Audio, can_remove_silences, Some(gain_db)),
     };
     let media = kind_media_actions(kind, None, can_remove_silences);
     if !media.is_empty() {
         sections.push(media);
     }
     if let Some(db) = gain_db {
-        sections.push(vec![ContextMenuEntry::Control(ContextMenuControl::AudioTrackGain { db })]);
+        sections.push(vec![ContextMenuEntry::Control(
+            ContextMenuControl::AudioTrackGain { db },
+        )]);
     }
     sections.extend(empty_track_context_menu().sections);
-    sections.push(actions(&[ContextMenuItem::new(A::DeleteTrack)]));
-    ContextMenu { sections, ..Default::default() }
+    sections.push(section(&[A::DeleteTrack]));
+    ContextMenu {
+        sections,
+        ..Default::default()
+    }
 }
 
 pub fn folded_item_context_menu(ctx: FoldedItemMenuContext) -> ContextMenu {
     use ContextMenuAction as A;
     let mut sections = vec![
-        actions(&[ContextMenuItem::new(A::MoveOutOfSequence)]),
-        actions(&[ContextMenuItem::new(A::InspectProperties)]),
+        section(&[A::MoveOutOfSequence]),
+        section(&[A::InspectProperties]),
     ];
     let mut grouping = Vec::new();
     if ctx.groupable {
-        grouping.push(ContextMenuItem::new(A::Group));
+        grouping.push(A::Group);
     }
     if ctx.ungroupable {
-        grouping.push(ContextMenuItem::new(A::Ungroup));
+        grouping.push(A::Ungroup);
     }
     if !grouping.is_empty() {
-        sections.push(actions(&grouping));
+        sections.push(section(&grouping));
     }
     if ctx.folder {
-        sections.push(actions(&[
-            ContextMenuItem::new(A::AddFolderTrackTop),
-            ContextMenuItem::new(A::AddFolderTrackBottom),
-        ]));
+        sections.push(section(&[A::AddFolderTrackTop, A::AddFolderTrackBottom]));
     }
-    sections.push(property_transfer_section(ctx.can_replace_properties, ctx.can_paste_modifiers));
-    ContextMenu { sections, ..Default::default() }
+    sections.push(property_transfer_section(
+        ctx.can_replace_properties,
+        ctx.can_paste_modifiers,
+    ));
+    ContextMenu {
+        sections,
+        ..Default::default()
+    }
 }
 
 pub fn folded_track_context_menu() -> ContextMenu {
     use ContextMenuAction as A;
     ContextMenu {
         sections: vec![
-            actions(&[ContextMenuItem::new(A::InspectProperties)]),
-            actions(&[ContextMenuItem::new(A::DeleteFoldedTrack)]),
+            section(&[A::InspectProperties]),
+            section(&[A::DeleteFoldedTrack]),
         ],
         ..Default::default()
     }

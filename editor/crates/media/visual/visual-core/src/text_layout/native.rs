@@ -348,7 +348,7 @@ pub(super) fn build(key: &Key) -> TextLayout {
     }
 
     let path = path.build();
-    let mask_units: Vec<_> = subpaths.into_iter().map(draw::PathBuilder::build).collect();
+    let mask_units: Vec<_> = subpaths.into_iter().map(|b| b.build()).collect();
     let subpaths: Vec<_> = mask_units
         .iter()
         .filter(|p| !p.as_slice().is_empty())
@@ -356,7 +356,7 @@ pub(super) fn build(key: &Key) -> TextLayout {
         .collect();
     let word_subpaths: Vec<_> = word_subpaths
         .into_iter()
-        .map(draw::PathBuilder::build)
+        .map(|b| b.build())
         .filter(|p| !p.as_slice().is_empty())
         .collect();
 

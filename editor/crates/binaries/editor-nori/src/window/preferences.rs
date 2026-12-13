@@ -19,8 +19,8 @@ pub struct Preferences {
     pub cursor_size: f32,
     pub blink: nori_ui::text_entry::CursorBlink,
     pub titlebar: nori_winit::Titlebar,
-    dark: Option<bool>,
-    accent: Option<Color<u8>>,
+    pub dark: Option<bool>,
+    pub accent: Option<Color<u8>>,
     pub text: TextOptions,
     #[cfg(target_os = "linux")]
     monitor: gio::Cancellable,
@@ -205,13 +205,6 @@ impl Preferences {
         } else {
             None
         };
-    }
-
-    pub fn prefer_dark(&self) -> Option<bool> {
-        self.dark
-    }
-    pub fn accent_color(&self) -> Option<Color<u8>> {
-        self.accent
     }
 }
 

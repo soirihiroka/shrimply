@@ -34,6 +34,7 @@ pub fn shake<'a>(
 fn displace(path: &Path, effect: ResolvedShakyPath, work: &mut usize) -> Result<Path, String> {
     let mut output = Path::builder();
     let mut contour = Vec::new();
+    let mut distances = Vec::new();
     let mut seed = effect.seed;
     for event in path.iter().flattened(0.25) {
         match event {
@@ -43,7 +44,7 @@ fn displace(path: &Path, effect: ResolvedShakyPath, work: &mut usize) -> Result<
                 if close {
                     contour.push(contour[0]);
                 }
-                let mut distances = Vec::with_capacity(contour.len());
+                distances.clear();
                 let mut length = 0.;
                 distances.push(length);
                 for vertices in contour.windows(2) {
@@ -57,25 +58,34 @@ fn displace(path: &Path, effect: ResolvedShakyPath, work: &mut usize) -> Result<
                 *work = work
                     .checked_sub(count)
                     .ok_or("shaky path exceeds work budget")?;
+                let segment_geom = |seg: usize| {
+                    let start = contour[seg];
+                    let span = contour[(seg + 1).min(contour.len() - 1)] - start;
+                    let inv = span.length().recip();
+                    let (inv_len, normal) = if inv.is_finite() {
+                        (inv, span.perp() * inv)
+                    } else {
+                        (0., Vec2::ZERO)
+                    };
+                    (start, span, inv_len, normal)
+                };
                 let mut segment = 0;
+                let mut geom = segment_geom(0);
+                let step = length / pieces as f32;
                 for index in 0..count {
-                    let at = index as f32 / pieces as f32 * length;
+                    let at = index as f32 * step;
+                    let prev_segment = segment;
                     while segment + 2 < distances.len() && distances[segment + 1] < at {
                         segment += 1;
                     }
-                    let start = contour[segment];
-                    let end = contour[(segment + 1).min(contour.len() - 1)];
-                    let span = end - start;
-                    let parameter = if span == Vec2::ZERO {
-                        0.
-                    } else {
-                        (at - distances[segment]) / span.length()
-                    };
+                    if segment != prev_segment {
+                        geom = segment_geom(segment);
+                    }
+                    let (start, span, inv_len, normal) = geom;
+                    let parameter = (at - distances[segment]) * inv_len;
                     seed = panko_core::motion_noise::next_seed(seed);
                     let random = (f64::from(seed) / f64::from(1_u32 << 31) - 1.) as f32;
-                    let sample = start
-                        + span * parameter
-                        + span.perp().normalize_or_zero() * (effect.amplitude * random);
+                    let sample = start + span * parameter + normal * (effect.amplitude * random);
                     if index == 0 {
                         output.begin(point(sample.x, sample.y));
                     } else {

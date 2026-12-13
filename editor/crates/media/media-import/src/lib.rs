@@ -150,7 +150,7 @@ pub struct MediaInfo {
 }
 
 impl MediaInfo {
-    pub(super) fn new(source: Asset, snapshot: AssetSnapshot, duration: Time) -> Self {
+    fn new(source: Asset, snapshot: AssetSnapshot, duration: Time) -> Self {
         Self {
             source,
             snapshot,

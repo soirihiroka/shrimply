@@ -8,7 +8,6 @@ build = "build.rs"
 ika = { workspace = true, features = ["media"] }
 shrimply-asset = { workspace = true }
 panko = { workspace = true }
-shrimply-render-core = { workspace = true }
 shrimply-scene-3d = { workspace = true }
 shrimply-transform-3d = { workspace = true }
 

@@ -166,17 +166,6 @@ impl TransformExpressionCache {
             })
     }
 
-    pub(crate) fn eval_timeline_value<T: TimelineExpressionValue>(
-        &mut self,
-        eval: &TransformEvaluation,
-        value_id: Uuid,
-        source: &str,
-        base: &T,
-    ) -> Option<T> {
-        self.eval_timeline_value_result(eval, value_id, source, base)
-            .ok()
-    }
-
     pub fn eval_timeline_value_result<T: TimelineExpressionValue>(
         &mut self,
         eval: &TransformEvaluation,

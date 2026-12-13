@@ -2,7 +2,7 @@
 pub use ebi_core::Viewport;
 pub use ebi_runtime::ebi_render::{VideoBackend, VideoFrame, VideoMode};
 use ebi_runtime::{
-    Runtime,
+    Runtime, Snapshot,
     ebi_lang::Prepared,
     ebi_render::{Options, Recording, Renderer, Scene},
 };
@@ -11,9 +11,19 @@ use shrimply_project_document::project::{
     CanvasSize, ProjectSources, Time, VideoItem, VideoItemContent,
     generated_source_time_with_extent, generated_time_viewport,
 };
-use std::{collections::BTreeMap, path::Path, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::{Duration, Instant},
+};
 
-pub fn managed_files<'a>(
+const PREPARATION_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn managed_files<'a>(
     item: &VideoItem,
     files: Option<&'a ProjectSources>,
 ) -> Result<Option<&'a ProjectSources>, String> {
@@ -42,6 +52,31 @@ fn open_runtime(
     Runtime::with_viewport(path, viewport, Default::default())
 }
 
+fn wait_for_preparation(
+    runtime: &Runtime,
+    canceled: Option<&AtomicBool>,
+    deadline: Instant,
+    label: &str,
+) -> Result<Snapshot, String> {
+    let mut state = runtime.snapshot();
+    while state.preparing {
+        if canceled.is_some_and(|c| c.load(Ordering::Acquire)) {
+            return Err("Ebi inspection canceled".into());
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(format!("{label} did not finish within 30 seconds"));
+        }
+        let wait = if canceled.is_some() {
+            remaining.min(Duration::from_secs(1))
+        } else {
+            remaining
+        };
+        state = runtime.wait_for_change(state.generation, wait);
+    }
+    Ok(state)
+}
+
 pub enum Status {
     Empty,
     Loading(Arc<Recording>),
@@ -50,9 +85,8 @@ pub enum Status {
 }
 
 mod events;
-mod frame;
-use frame::sample_time;
 mod feedback;
+mod frame;
 pub mod gpu;
 pub mod inspection;
 #[cfg(test)]
@@ -60,6 +94,9 @@ mod project_open_tests;
 pub mod reflection;
 #[cfg(test)]
 mod tests;
+
+use frame::sample_time;
+
 pub struct Source {
     file: Asset,
     project_file: Option<String>,
@@ -69,13 +106,13 @@ pub struct Source {
     observation: Arc<ebi_runtime::Observation>,
     published: bool,
     event_publication: Arc<events::Publication>,
-    viewport: ebi_core::Viewport,
+    viewport: Viewport,
     time_extent: ebi_core::Fraction,
     waker: Option<crate::generated::SourceWake>,
     renderer: Renderer,
     video_mode: VideoMode,
     video_backend: Option<VideoBackend>,
-    scene: Option<(String, Scene)>,
+    scene: Option<(String, CanvasSize, Scene)>,
     generation: u64,
     warned_revision: u64,
     error: Option<String>,
@@ -83,17 +120,19 @@ pub struct Source {
     feedback: Option<feedback::Feedback>,
     inspection: Option<Arc<inspection::FrameSource>>,
 }
+
 impl Source {
     pub fn new(item: &VideoItem) -> Result<Self, String> {
-        Self::with_viewport(item, ebi_core::Viewport::default())
+        Self::with_viewport(item, Viewport::default())
     }
-    pub fn with_viewport(item: &VideoItem, viewport: ebi_core::Viewport) -> Result<Self, String> {
+
+    pub fn with_viewport(item: &VideoItem, viewport: Viewport) -> Result<Self, String> {
         Self::for_project(item, viewport, None)
     }
 
     pub fn for_project(
         item: &VideoItem,
-        viewport: ebi_core::Viewport,
+        viewport: Viewport,
         files: Option<&ProjectSources>,
     ) -> Result<Self, String> {
         let VideoItemContent::Ebi(settings) = &item.content else {
@@ -139,6 +178,7 @@ impl Source {
         source.set_waker(None);
         Ok(source)
     }
+
     pub fn set_waker(&mut self, wake: Option<crate::generated::SourceWake>) {
         let observation = self.observation.clone();
         let publication = self.event_publication.clone();
@@ -152,6 +192,7 @@ impl Source {
         self.waker = wake;
         self.renderer.set_video_waker(self.waker.clone());
     }
+
     pub fn set_video_mode(&mut self, mode: VideoMode) {
         self.video_mode = mode;
     }
@@ -160,13 +201,15 @@ impl Source {
         self.renderer.set_video_backend(backend.clone());
         self.video_backend = Some(backend);
     }
+
     pub fn needs_update(&self) -> bool {
-        let state = self.runtime.snapshot();
-        state.generation != self.generation || self.renderer.video_changed()
+        self.runtime.snapshot().generation != self.generation || self.renderer.video_changed()
     }
+
     pub fn take_error(&mut self) -> Option<String> {
         self.error.take()
     }
+
     pub fn poll(
         &mut self,
         item: &VideoItem,
@@ -209,12 +252,7 @@ impl Source {
             self.project_files = files.cloned();
             self.export = None;
         }
-        let viewport = Viewport {
-            width: canvas.width,
-            height: canvas.height,
-            rate,
-            ..Viewport::default()
-        };
+        let viewport = reflection::viewport(canvas.width, canvas.height, rate);
         if self.viewport != viewport {
             self.export = None;
             self.runtime.set_viewport(viewport.clone())?;
@@ -239,7 +277,7 @@ impl Source {
             let state = self.runtime.snapshot();
             self.event_publication
                 .configure(item, canvas, state.requested_inputs);
-            self.event_publication.update(&self.runtime.snapshot());
+            self.event_publication.update(&state);
         }
         Ok(None)
     }
@@ -262,25 +300,20 @@ impl Source {
                 .record_frame(&prepared, position.seconds, canvas, VideoMode::Export)
                 .map(Status::Ready);
         }
-        let pinned = self.export.as_ref().filter(|_| strict).cloned();
-        let prepared = if let Some(prepared) = pinned {
+        let prepared = if let Some(prepared) = self.export.as_ref().filter(|_| strict).cloned() {
             prepared
         } else {
-            let mut state = self.runtime.snapshot();
             // Exports wait for preparation; interactive preview never blocks on compilation.
-            if strict && state.preparing {
-                const PREPARATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
-                let deadline = std::time::Instant::now() + PREPARATION_TIMEOUT;
-                while state.preparing && std::time::Instant::now() < deadline {
-                    state = self.runtime.wait_for_change(
-                        state.generation,
-                        deadline.saturating_duration_since(std::time::Instant::now()),
-                    );
-                }
-                if state.preparing {
-                    return Err("Ebi preparation did not finish within 30 seconds".into());
-                }
-            }
+            let state = if strict {
+                wait_for_preparation(
+                    &self.runtime,
+                    None,
+                    Instant::now() + PREPARATION_TIMEOUT,
+                    "Ebi preparation",
+                )?
+            } else {
+                self.runtime.snapshot()
+            };
             if state.revision != self.warned_revision
                 && let Some(prepared) = &state.prepared
             {
@@ -337,13 +370,15 @@ impl Source {
         ));
         Ok(Status::Ready(frame))
     }
+
     pub fn inspection(&self) -> Option<Arc<inspection::FrameSource>> {
         self.inspection.clone()
     }
+
     fn feedback(
         &mut self,
         canvas: CanvasSize,
-        state: &ebi_runtime::Snapshot,
+        state: &Snapshot,
         base: Option<Arc<Recording>>,
     ) -> Result<Arc<Recording>, String> {
         if let Some(previous) = &self.feedback

@@ -121,7 +121,11 @@ impl App {
             | Action::InspectorText(_)
             | Action::ExpressionText(..)
             | Action::Search
-            | Action::MediaSearch => self.ui.controls.focus(Some(action)),
+            | Action::MediaSearch
+            | Action::PaintSize
+            | Action::Seek(_)
+            | Action::Code(_)
+            | Action::Graph(_) => self.ui.controls.focus(Some(action)),
             Action::Picker(action) => {
                 if let Some(dialog) = &mut self.ui.dialog
                     && !matches!(action, PickerAction::Adjust(_))
@@ -232,9 +236,9 @@ impl App {
                         .model
                         .sources()
                         .enumerate()
-                        .map(|(index, source)| Choice {
-                            selected: launcher.model.source() == source.url,
-                            ..Choice::new(source.name, Command::SelectSource(index))
+                        .map(|(index, source)| {
+                            Choice::new(source.name, Command::SelectSource(index))
+                                .selected(launcher.model.source() == source.url)
                         })
                         .collect();
                     self.ui.dialog = Some(Dialog::new("Project Sources", choices));
@@ -332,12 +336,13 @@ impl App {
                     !preferences::snapshot(prefs).preview_ocr_enabled,
                 );
             }
-            Action::Paint(PaintAction::Size) => self.present_scale(action),
+            Action::Paint(PaintAction::Size) => {
+                self.open_dropdown(MenuAnchor::Control(action), Vec::new(), None, Default::default())
+            }
             Action::Paint(tool) => {
                 self.active_editor()?.paint_action(tool, None)?;
                 self.pane_focus = Some(Pane::Preview);
             }
-            Action::PaintSize | Action::Seek(_) => self.ui.controls.focus(Some(action)),
             Action::InspectInfo => {
                 let editor = self.active_editor()?;
                 self.ui.dialog = Some(Dialog::inspector_properties(
@@ -373,7 +378,6 @@ impl App {
                     editor.layers.inspector.invalidate();
                 }
             }
-            Action::Code(_) => self.ui.controls.focus(Some(action)),
             Action::ExpandExpression(index) => {
                 let mut dialog = Dialog::new("Expression", Vec::new());
                 let property = self
@@ -486,7 +490,6 @@ impl App {
                     Automatic => {}
                 }
             }
-            Action::Graph(i) => self.ui.controls.focus(Some(Action::Graph(i))),
             Action::GraphCommand(i, command) => {
                 self.graph_input(i, |core, _| core.command(command));
             }
@@ -575,8 +578,8 @@ impl App {
             Command::CreateProject => self.submit_creation(),
             Command::Caption(edit) => self.edit_caption(edit),
             Command::ChooseExport if has_export => self.choose_export(),
-            Command::SettingsApply(request) if has_export => {
-                self.ui.dialog.as_mut().unwrap().update_export(&request);
+            Command::ExportSet(key, value) if has_export => {
+                self.export_set(&key, &value);
                 Ok(())
             }
             Command::Settings(page) if has_panel => {
@@ -629,8 +632,7 @@ impl App {
                 Ok(())
             }
             Command::SettingsChoices(_, values) if has_panel => {
-                let choices = Self::settings_choice_items(&values);
-                self.present_dropdown(action, choices);
+                self.present_dropdown(action, values);
                 Ok(())
             }
             Command::PropertyOptions(property) => {
@@ -725,8 +727,8 @@ impl App {
         }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(location) = self.ui.dialog.as_ref().and_then(|d| d.location.as_ref()) {
-            let cancel = location.request["cancel"].clone();
-            if let Err(error) = self.apply_settings_path(cancel, None) {
+            let cancel = location.picker.cancel.clone();
+            if let Err(error) = self.apply_settings_command(cancel, None) {
                 self.report(error);
             }
             return;
@@ -898,9 +900,13 @@ impl App {
         path: Option<PathBuf>,
         event_loop: &ActiveEventLoop,
     ) -> Result<(), String> {
-        if let PathAction::Settings(mut picker) = action {
-            let key = if path.is_some() { "complete" } else { "cancel" };
-            return self.apply_settings_path(picker[key].take(), path.as_deref());
+        if let PathAction::Settings(picker) = action {
+            let command = if path.is_some() {
+                picker.complete
+            } else {
+                picker.cancel
+            };
+            return self.apply_settings_command(command, path.as_deref());
         }
         let Some(path) = path else {
             if let PathAction::ImportProject = action
@@ -1211,7 +1217,8 @@ impl App {
                 launcher::delete_project(&entry)?;
                 self.refresh_catalog();
             }
-            Command::SettingsApply(request) => self.settings_apply(request)?,
+            Command::SettingsApply(command) => self.apply_settings_command(command, None)?,
+            Command::ExportSet(key, value) => self.export_set(&key, &value),
             Command::ApplyColor(request) => self.apply_color(request, input)?,
             Command::SettingsForm(model) => self.open_form(model)?,
             Command::UseServer(url) => {
@@ -1507,12 +1514,12 @@ impl App {
                         if item.checked.is_some() {
                             state.checkable(choices.len());
                         }
-                        choices.push(Choice {
-                            selected: item.checked.unwrap_or(false),
-                            ..Choice::new(menu.label(item), Command::Timeline(item.action))
+                        choices.push(
+                            Choice::new(menu.label(item), Command::Timeline(item.action))
+                                .selected(item.checked.unwrap_or(false))
                                 .enabled(enabled)
-                                .selector(item.key())
-                        });
+                                .selector(item.key()),
+                        );
                     }
                 }
             }

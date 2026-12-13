@@ -181,6 +181,7 @@ pub struct Scene {
         HashMap<crate::import_queue::BatchId, Vec<crate::external_content::OwnedFile>>,
     pub(crate) pending_errors: std::collections::VecDeque<String>,
     pending_seek: Option<Time>,
+    #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) wake: Option<Arc<dyn Fn() + Send + Sync>>,
     revision: u64,
     timeline_end: Time,
@@ -193,6 +194,7 @@ struct MediaRefresh {
     redraw: Cell<bool>,
     preferences: Cell<bool>,
     waveforms: Cell<bool>,
+    #[cfg(not(target_arch = "wasm32"))]
     beats: Cell<bool>,
 }
 
@@ -293,6 +295,7 @@ impl Scene {
         let (_, beat_updates) = mpsc::channel();
         let media_refresh = Rc::new(MediaRefresh {
             redraw: Cell::new(true),
+            #[cfg(not(target_arch = "wasm32"))]
             beats: Cell::new(true),
             ..Default::default()
         });
@@ -318,6 +321,7 @@ impl Scene {
                 {
                     request.waveforms.set(true);
                 }
+                #[cfg(not(target_arch = "wasm32"))]
                 if change.audio || change.audio_beats {
                     request.beats.set(true);
                 }
@@ -344,12 +348,17 @@ impl Scene {
             ..Default::default()
         };
         view.restore_zoom(project.borrow().timeline_zoom);
-        let initial_center = view.initialized.then(|| project.borrow().cursor_position).flatten();
+        let initial_center = view
+            .initialized
+            .then(|| project.borrow().cursor_position)
+            .flatten();
         let snapshot = preferences::snapshot(&preferences);
         #[cfg(not(target_arch = "wasm32"))]
         shrimply_video_recording::live_preview::set_enabled(snapshot.preview_video_recording);
         let tools = ToolState::from_preferences(&snapshot);
-        view.track_controls_progress = f64::from(u8::from(snapshot.editor_layout.timeline_track_controls_visible));
+        view.track_controls_progress = f64::from(u8::from(
+            snapshot.editor_layout.timeline_track_controls_visible,
+        ));
 
         let timeline_end = folded_sequence::expanded_timeline_end(&project.borrow());
         let expanded_paths = project.borrow().expanded_sequence_paths.clone();
@@ -364,7 +373,9 @@ impl Scene {
             show_track_controls: snapshot.editor_layout.timeline_track_controls_visible,
             show_audio_monitor: snapshot.editor_layout.timeline_audio_monitor_visible,
             tools_progress: f64::from(u8::from(snapshot.editor_layout.timeline_tools_visible)),
-            audio_monitor_progress: f64::from(u8::from(snapshot.editor_layout.timeline_audio_monitor_visible)),
+            audio_monitor_progress: f64::from(u8::from(
+                snapshot.editor_layout.timeline_audio_monitor_visible,
+            )),
             controls_animation: None,
             snap_enabled: tools.magnet,
             beat_grid_enabled: tools.beat_grid,
@@ -509,6 +520,23 @@ impl Scene {
         Ok(())
     }
 
+    pub(super) fn clear_active_drags(&mut self) {
+        self.dragged_group = None;
+        self.folded_drag = None;
+        self.move_preview.clear();
+        self.resize_drag = None;
+        self.transition_drag = None;
+        self.clip_transition_drag = None;
+        self.cut_preview = None;
+        self.view.selection = None;
+    }
+
+    pub(super) fn clear_touch_snapshot(&mut self) {
+        self.touch_selection = None;
+        self.touch_playhead = None;
+        self.touch_playing = None;
+    }
+
     fn finish_pointer_frame(&mut self) {
         self.primary_pressed = false;
         self.primary_released = false;
@@ -536,7 +564,9 @@ impl Scene {
         {
             return true;
         }
-        self.active_caption_speech.is_some() || self.redraw_pending() || self.source_events.pending()
+        self.active_caption_speech.is_some()
+            || self.redraw_pending()
+            || self.source_events.pending()
     }
 
     fn redraw_pending(&self) -> bool {
@@ -641,7 +671,10 @@ impl Scene {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn demand_waveforms(&mut self, items: impl Iterator<Item = uuid::Uuid>) -> &WaveformMap {
+    pub(crate) fn demand_waveforms(
+        &mut self,
+        items: impl Iterator<Item = uuid::Uuid>,
+    ) -> &WaveformMap {
         if self.sync_waveforms() {
             self.media_refresh.redraw.set(true);
         }

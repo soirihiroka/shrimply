@@ -4,18 +4,27 @@ use shrimply_project_document::project::{
     ManimParameter, ManimParameterValue, Project, VideoItem, VideoItemContent,
     clamp_item_end_to_next_start,
 };
-use std::sync::{Mutex, OnceLock};
+use std::sync::{LazyLock, Mutex};
 use uuid::Uuid;
 
-type ErrorStatus = (u64, String, HashMap<String, ManimParameterValue>, String);
-static ERRORS: OnceLock<Mutex<HashMap<Uuid, ErrorStatus>>> = OnceLock::new();
-type ParameterStatus = (
-    u64,
-    String,
-    HashMap<String, ManimParameterValue>,
-    Vec<ManimParameter>,
-);
-static PARAMETERS: OnceLock<Mutex<HashMap<Uuid, ParameterStatus>>> = OnceLock::new();
+type StatusEntry<T> = (u64, String, HashMap<String, ManimParameterValue>, T);
+static ERRORS: LazyLock<Mutex<HashMap<Uuid, StatusEntry<String>>>> = LazyLock::new(Mutex::default);
+static PARAMETERS: LazyLock<Mutex<HashMap<Uuid, StatusEntry<Vec<ManimParameter>>>>> =
+    LazyLock::new(Mutex::default);
+
+fn upsert<T: PartialEq>(
+    store: &LazyLock<Mutex<HashMap<Uuid, StatusEntry<T>>>>,
+    item_id: Uuid,
+    entry: StatusEntry<T>,
+) -> bool {
+    let mut map = store.lock().expect("Manim status lock is poisoned");
+    if map.get(&item_id) == Some(&entry) {
+        false
+    } else {
+        map.insert(item_id, entry);
+        true
+    }
+}
 
 #[derive(Clone)]
 pub struct SourceIdentity {
@@ -26,7 +35,7 @@ pub struct SourceIdentity {
 }
 
 impl SourceIdentity {
-    pub fn duration(&self, duration: panko_core::Time) -> Update {
+    pub fn duration(&self, duration: Time) -> Update {
         Update::Duration {
             source: self.clone(),
             duration,
@@ -53,7 +62,7 @@ impl SourceIdentity {
 pub enum Update {
     Duration {
         source: SourceIdentity,
-        duration: panko_core::Time,
+        duration: Time,
     },
     Parameters {
         source: SourceIdentity,
@@ -93,15 +102,6 @@ pub struct ApplyResult {
     pub inspector: bool,
 }
 
-struct ParameterUpdate {
-    item_id: Uuid,
-    source_revision: u64,
-    scene: String,
-    input_parameters: HashMap<String, ManimParameterValue>,
-    parameters: Vec<ManimParameter>,
-    render_is_current: bool,
-}
-
 pub fn apply(project: &mut Project, update: Update) -> Option<ApplyResult> {
     match update {
         Update::Duration { source, duration } => apply_duration(project, &source, duration),
@@ -109,17 +109,7 @@ pub fn apply(project: &mut Project, update: Update) -> Option<ApplyResult> {
             source,
             parameters,
             render_is_current,
-        } => apply_parameters(
-            project,
-            ParameterUpdate {
-                item_id: source.item_id,
-                source_revision: source.source_revision,
-                scene: source.scene,
-                input_parameters: source.input_parameters,
-                parameters,
-                render_is_current,
-            },
-        ),
+        } => apply_parameters(project, source, parameters, render_is_current),
         Update::Error { source, error } => apply_error(project, source, error),
     }
 }
@@ -147,27 +137,25 @@ fn apply_duration(
                 .map(|item| item.start)
         });
     let item = project.video_item_by_id_mut(source.item_id)?;
-    if !source_matches(item, source) || item.source_duration == duration {
+    if !source_matches(item, source, true) || item.source_duration == duration {
         return None;
     }
-    let previous_natural_end = shrimply_project_document::project::media_item_natural_end_position(
-        item.start,
-        item.animation_time_offset,
-        item.source_duration,
-        item.playback_speed,
-        item.repeat_strategy,
-    );
-    let followed_natural_end = follows_natural_end(item.end, previous_natural_end, next_start);
-    item.source_duration = duration;
-    if followed_natural_end
-        && let Some(end) = shrimply_project_document::project::media_item_natural_end_position(
+    let natural_end = |item: &VideoItem, dur| {
+        shrimply_project_document::project::media_item_natural_end_position(
             item.start,
             item.animation_time_offset,
-            duration,
+            dur,
             item.playback_speed,
             item.repeat_strategy,
         )
-    {
+    };
+    let followed_natural_end = follows_natural_end(
+        item.end,
+        natural_end(item, item.source_duration),
+        next_start,
+    );
+    item.source_duration = duration;
+    if followed_natural_end && let Some(end) = natural_end(item, duration) {
         item.end = clamp_item_end_to_next_start(end, next_start);
     }
     shrimply_project_document::project::commit_edit(project, "manim-source-duration");
@@ -186,40 +174,28 @@ fn follows_natural_end(
     natural_end.map(|end| clamp_item_end_to_next_start(end, next_start)) == Some(item_end)
 }
 
-fn apply_parameters(project: &mut Project, update: ParameterUpdate) -> Option<ApplyResult> {
-    let ParameterUpdate {
-        item_id,
-        source_revision,
-        scene,
-        input_parameters,
-        parameters,
-        render_is_current,
-    } = update;
-    let item = project.video_item_by_id_mut(item_id)?;
-    let source = SourceIdentity {
-        item_id,
-        source_revision,
-        scene: scene.clone(),
-        input_parameters: input_parameters.clone(),
-    };
-    if !source_matches(item, &source) {
+fn apply_parameters(
+    project: &mut Project,
+    source: SourceIdentity,
+    parameters: Vec<ManimParameter>,
+    render_is_current: bool,
+) -> Option<ApplyResult> {
+    let item = project.video_item_by_id_mut(source.item_id)?;
+    if !source_matches(item, &source, true) {
         return None;
     }
     let VideoItemContent::Manim(manim) = &mut item.content else {
         return None;
     };
-    let mut reflected_values = manim.parameters.clone();
-    reflected_values.clear();
-    reflected_values.extend(
-        parameters
-            .iter()
-            .map(|parameter| (parameter.key.clone(), parameter.value.clone())),
-    );
+    let reflected_values = parameters
+        .iter()
+        .map(|parameter| (parameter.key.clone(), parameter.value.clone()))
+        .collect();
     let changed = set_parameters(
-        item_id,
-        source_revision,
-        scene,
-        input_parameters,
+        source.item_id,
+        source.source_revision,
+        source.scene,
+        source.input_parameters,
         parameters,
     );
     let reconciled = !render_is_current && manim.parameters != reflected_values;
@@ -241,40 +217,41 @@ fn apply_error(
 ) -> Option<ApplyResult> {
     let current = project
         .video_item_by_id(source.item_id)
-        .is_some_and(|item| error_source_matches(item, &source));
-    (current
-        && set_error(
+        .is_some_and(|item| source_matches(item, &source, false));
+    if !current {
+        return None;
+    }
+    let changed = match error {
+        Some(error) => upsert(
+            &ERRORS,
             source.item_id,
-            source.source_revision,
-            source.scene,
-            source.input_parameters,
-            error,
-        ))
-    .then_some(ApplyResult {
+            (
+                source.source_revision,
+                source.scene,
+                source.input_parameters,
+                error,
+            ),
+        ),
+        None => ERRORS
+            .lock()
+            .expect("Manim status lock is poisoned")
+            .remove(&source.item_id)
+            .is_some(),
+    };
+    changed.then_some(ApplyResult {
         inspector: true,
         ..Default::default()
     })
 }
 
-fn source_matches(item: &VideoItem, source: &SourceIdentity) -> bool {
-    let VideoItemContent::Manim(manim) = &item.content else {
-        return false;
-    };
-    item.file
-        .snapshot()
-        .is_ok_and(|snapshot| snapshot.revision() == source.source_revision)
-        && manim.scene == source.scene
-        && manim.parameters == source.input_parameters
-}
-
-fn error_source_matches(item: &VideoItem, source: &SourceIdentity) -> bool {
+fn source_matches(item: &VideoItem, source: &SourceIdentity, require_snapshot: bool) -> bool {
     let VideoItemContent::Manim(manim) = &item.content else {
         return false;
     };
     manim.scene == source.scene
         && manim.parameters == source.input_parameters
-        && item.file.snapshot().map_or(true, |snapshot| {
-            snapshot.revision() == source.source_revision
+        && item.file.snapshot().map_or(!require_snapshot, |s| {
+            s.revision() == source.source_revision
         })
 }
 
@@ -285,17 +262,11 @@ pub fn set_parameters(
     input_parameters: HashMap<String, ManimParameterValue>,
     parameters: Vec<ManimParameter>,
 ) -> bool {
-    let mut values = PARAMETERS
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .expect("Manim parameters lock is poisoned");
-    let next = (source_revision, scene, input_parameters, parameters);
-    if values.get(&item_id) == Some(&next) {
-        false
-    } else {
-        values.insert(item_id, next);
-        true
-    }
+    upsert(
+        &PARAMETERS,
+        item_id,
+        (source_revision, scene, input_parameters, parameters),
+    )
 }
 
 pub fn parameters(
@@ -305,7 +276,6 @@ pub fn parameters(
     input_parameters: &HashMap<String, ManimParameterValue>,
 ) -> Option<Vec<ManimParameter>> {
     PARAMETERS
-        .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .expect("Manim parameters lock is poisoned")
         .get(&item_id)
@@ -327,31 +297,6 @@ pub fn parameters(
         })
 }
 
-fn set_error(
-    item_id: Uuid,
-    source_revision: u64,
-    scene: String,
-    input_parameters: HashMap<String, ManimParameterValue>,
-    error: Option<String>,
-) -> bool {
-    let mut errors = ERRORS
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .expect("Manim status lock is poisoned");
-    match error {
-        Some(error) => {
-            let next = (source_revision, scene, input_parameters, error);
-            if errors.get(&item_id) == Some(&next) {
-                false
-            } else {
-                errors.insert(item_id, next);
-                true
-            }
-        }
-        None => errors.remove(&item_id).is_some(),
-    }
-}
-
 pub fn error(
     item_id: Uuid,
     source_revision: u64,
@@ -359,7 +304,6 @@ pub fn error(
     input_parameters: &HashMap<String, ManimParameterValue>,
 ) -> Option<String> {
     ERRORS
-        .get_or_init(|| Mutex::new(HashMap::new()))
         .lock()
         .expect("Manim status lock is poisoned")
         .get(&item_id)

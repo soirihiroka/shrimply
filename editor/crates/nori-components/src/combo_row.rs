@@ -51,7 +51,11 @@ impl<'a, A> ComboRow<'a, A> {
     pub fn preferred_height(&self, theme: &impl Theme, width: f32) -> f32 {
         let style = theme.dropdown_style();
         if self.expanded {
-            let split = self.form(style, width, FontId::body().semibold().width(self.value).ceil());
+            let split = self.form(
+                style,
+                width,
+                FontId::body().semibold().width(self.value).ceil(),
+            );
             if split.extra_height > 0. {
                 return split.extra_height
                     + FormRow::control_height(theme).max(FontId::body().line_height() + 12.);
@@ -106,7 +110,9 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for ComboRow<'_, A> {
         let action = self.button.action;
         let paired = matches!(style.placement, nori_theme::DropdownPlacement::OverSelected);
         let [label, trigger, value, arrow] = self.slots(style, slot);
-        let caption = Label::new(self.button.label).subtitle(self.subtitle).font(font);
+        let caption = Label::new(self.button.label)
+            .subtitle(self.subtitle)
+            .font(font);
         let button = if self.expanded {
             if ui.is_visible(label) {
                 caption.paint_row(&ui.painter, label, ui.foreground().alpha_multiply(0.65));

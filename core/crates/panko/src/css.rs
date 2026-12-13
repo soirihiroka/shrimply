@@ -6,7 +6,9 @@ use std::sync::LazyLock;
 
 use crate::Color;
 
-mod names;
+mod names {
+    include!(concat!(env!("OUT_DIR"), "/css_names.rs"));
+}
 
 /// Named colors supported by the picker parser.
 pub fn css_color_names() -> impl Iterator<Item = &'static str> {
@@ -22,13 +24,17 @@ pub fn css_color_names() -> impl Iterator<Item = &'static str> {
     names::SINGLES
         .iter()
         .map(|(name, _)| *name)
+        .chain(std::iter::once("transparent"))
         .chain(names::SHADES.iter().map(|(name, _)| *name))
         .chain(GENERATED.iter().map(String::as_str))
 }
 
 fn lookup_named(name: &str) -> Option<Color<u8>> {
+    if name == "transparent" {
+        return Some(Color::TRANSPARENT);
+    }
     if let Ok(index) = names::SINGLES.binary_search_by_key(&name, |(entry, _)| *entry) {
-        return Some(names::SINGLES[index].1);
+        return Some(Color::from_rgb_u32(names::SINGLES[index].1));
     }
     let (base, shade) = match name.as_bytes().last() {
         Some(digit @ b'1'..=b'4') => (&name[..name.len() - 1], usize::from(digit - b'0')),

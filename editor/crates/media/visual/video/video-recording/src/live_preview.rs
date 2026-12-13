@@ -11,7 +11,15 @@ use std::sync::{
 use uuid::Uuid;
 
 const BYTES_PER_PIXEL: usize = 4;
-#[cfg(feature = "stream")]
+#[cfg(all(
+    feature = "stream",
+    any(
+        target_os = "linux",
+        windows,
+        target_os = "macos",
+        target_os = "android"
+    )
+))]
 pub(crate) const PACKED_FRAME_PADDING: usize = 16;
 
 static ENABLED: AtomicBool = AtomicBool::new(true);
@@ -66,7 +74,15 @@ pub enum PixelFormat {
 }
 
 impl PixelFormat {
-    #[cfg(feature = "stream")]
+    #[cfg(all(
+        feature = "stream",
+        any(
+            target_os = "linux",
+            windows,
+            target_os = "macos",
+            target_os = "android"
+        )
+    ))]
     pub(crate) const fn has_alpha(self) -> bool {
         !matches!(self, Self::Rgbx | Self::Bgrx)
     }
@@ -510,7 +526,15 @@ fn build_frame(
     }))
 }
 
-#[cfg(feature = "stream")]
+#[cfg(all(
+    feature = "stream",
+    any(
+        target_os = "linux",
+        windows,
+        target_os = "macos",
+        target_os = "android"
+    )
+))]
 #[derive(Clone, Copy)]
 pub(crate) struct FrameLayout {
     pub bottom_up: bool,
@@ -520,7 +544,15 @@ pub(crate) struct FrameLayout {
     pub required: usize,
 }
 
-#[cfg(feature = "stream")]
+#[cfg(all(
+    feature = "stream",
+    any(
+        target_os = "linux",
+        windows,
+        target_os = "macos",
+        target_os = "android"
+    )
+))]
 pub(crate) fn frame_layout(
     width: u32,
     height: u32,
@@ -541,7 +573,15 @@ pub(crate) fn frame_layout(
     })
 }
 
-#[cfg(feature = "stream")]
+#[cfg(all(
+    feature = "stream",
+    any(
+        target_os = "linux",
+        windows,
+        target_os = "macos",
+        target_os = "android"
+    )
+))]
 pub(crate) fn packed_rows(
     width: u32,
     height: u32,
@@ -560,7 +600,15 @@ pub(crate) fn packed_rows(
     }))
 }
 
-#[cfg(feature = "stream")]
+#[cfg(all(
+    feature = "stream",
+    any(
+        target_os = "linux",
+        windows,
+        target_os = "macos",
+        target_os = "android"
+    )
+))]
 pub(crate) fn copy_strided_to_packed(
     src: &[u8],
     stride: usize,
@@ -620,10 +668,7 @@ pub(crate) fn convert_to_rgba(
         ));
     }
     let total = layout.row_bytes.checked_mul(h)?;
-    let rows = (0..h).map(|row| {
-        let source = if layout.bottom_up { h - 1 - row } else { row };
-        &bytes[source * layout.stride..source * layout.stride + layout.row_bytes]
-    });
+    let rows = packed_rows(width, height, stride, bytes)?;
     let mut rgba = Vec::with_capacity(total);
     match format {
         PixelFormat::Rgba => {

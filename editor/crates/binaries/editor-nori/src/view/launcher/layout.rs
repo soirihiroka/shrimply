@@ -4,7 +4,6 @@ use nori_ui::layout::{Direction, Item, Stack, column, row};
 use panko::{Vec2, vec2};
 use shrimply_components_nori::Rect;
 
-// Match the GTK launcher's NavigationSplitView and clamped project column.
 const SIDEBAR_WIDTH: f32 = 212.;
 const IDENTITY_GAP: f32 = 8.;
 pub(super) const ACTION_SIZE: f32 = 34.0;
@@ -52,14 +51,11 @@ pub struct Layout {
 
 impl Layout {
     fn new(size: Vec2, leading_caption: bool, header_height: f32) -> Self {
-        // AdwNavigationSplitView honors the child's minimum even when the
-        // configured minimum and maximum sidebar widths are identical.
         let labels = super::identity().natural_size();
         let minimum = MARGIN * 2. + LOGO_SIZE + IDENTITY_GAP + labels.x;
         let split = nori_ui::SplitView::new(SIDEBAR_WIDTH.max(minimum), 420.)
             .rail(60.)
             .resolve(Rect::from_min_size(Vec2::ZERO, size));
-        // AdwClampScrollable and both 20px list margins in launcher-gtk.
         let width = (nori::adaptive::clamp_size(split.split.trailing.width(), sp(400.), sp(600.))
             - 40.)
             .max(0.);
@@ -153,8 +149,6 @@ impl Layout {
         );
         let source_picker = centered_icon(source_picker_row, ACTION_SIZE);
         Self {
-            // GTK project cards have 8px vertical padding, 2px label spacing
-            // and 4px outside each row. The sidebar has 8px label margins.
             project_stride: line + subtitle + 2. + 16. + CARD_GAP,
             source_stride: (line + 16.).max(36.) + 2.,
             sidebar: split.split.leading,

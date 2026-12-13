@@ -3,9 +3,9 @@ use std::collections::HashSet;
 use panko_core::{Fraction, Time, fraction_new, time_from_frame};
 use shrimply_project_document::project::{
     AudioTransition, CaptionItem, CommentItem, ItemAddress, ItemKind, ItemMut, Project,
-    ProjectItem, SequenceScopeId, Time as ProjectTime, TrackAddress as ModelTrackAddress,
-    TrackRef, Transform, TransitionSide, VideoItem, VideoItemContent, VisualModifier,
-    VisualTransition, VisualTransitionKind, caption_languages,
+    ProjectItem, SequenceScopeId, Time as ProjectTime, TrackAddress as ModelTrackAddress, TrackRef,
+    Transform, TransitionSide, VideoItem, VideoItemContent, VisualModifier, VisualTransition,
+    VisualTransitionKind, caption_languages,
 };
 use shrimply_property_model::timeline_value::{TimelineBase, TimelineValue};
 use shrimply_timeline_edit::edit;
@@ -40,7 +40,10 @@ impl MutationResult {
         Self {
             details: None,
             changed_item_ids,
-            deleted_addresses: deleted_presentations.iter().map(|c| c.address.clone()).collect(),
+            deleted_addresses: deleted_presentations
+                .iter()
+                .map(|c| c.address.clone())
+                .collect(),
             deleted_presentations,
             changed_tracks,
         }
@@ -79,7 +82,9 @@ pub fn source_replacement_target(
     Ok(request.address.clone())
 }
 
-pub(crate) fn validate_media_bin_sources(sources: &[impl AsRef<std::path::Path>]) -> Result<(), String> {
+pub(crate) fn validate_media_bin_sources(
+    sources: &[impl AsRef<std::path::Path>],
+) -> Result<(), String> {
     if sources.is_empty() {
         return Err("Provide at least one source file".into());
     }
@@ -183,7 +188,9 @@ pub fn apply_non_import(
         EditOperation::WriteProjectFile(_)
         | EditOperation::MoveProjectFile(_)
         | EditOperation::RemoveProjectFile(_) => crate::text_files::edit(project, operation),
-        EditOperation::InsertText(req) => insert_text(project, req, req.frame.unwrap_or(anchor), scope),
+        EditOperation::InsertText(req) => {
+            insert_text(project, req, req.frame.unwrap_or(anchor), scope)
+        }
         EditOperation::InsertCaptions(req) => insert_captions(project, req),
         EditOperation::CreateTrack(req) => {
             let id = edit::create_track(project, scope, req.kind, req.enabled.unwrap_or(true))?;
@@ -219,7 +226,8 @@ pub fn apply_non_import(
                 address.item_id(),
                 req.collision,
             )?;
-            let result = edit::move_item(project, address, Some(&destination), local, req.collision)?;
+            let result =
+                edit::move_item(project, address, Some(&destination), local, req.collision)?;
             changed_after_insert(project, &result, &destination, deleted)
         }
         EditOperation::TrimClip(req) => {
@@ -270,12 +278,20 @@ pub fn apply_non_import(
             let item_ids = addresses.iter().map(|a| a.item_id()).collect();
             let deleted = crate::query::presentations_affected_by_items(project, &item_ids)?;
             edit::delete_items(project, &addresses)?;
-            Ok(MutationResult::with_deleted(Vec::new(), deleted, Vec::new()))
+            Ok(MutationResult::with_deleted(
+                Vec::new(),
+                deleted,
+                Vec::new(),
+            ))
         }
         EditOperation::SetClipProperties(req) => set_properties(project, req),
         EditOperation::SetVideoTransform(req) => set_video_transform(project, req),
-        EditOperation::UpsertKeyframes(req) => Ok(changed(crate::property::upsert_keyframes(project, req)?)),
-        EditOperation::DeleteKeyframes(req) => Ok(changed(crate::property::delete_keyframes(project, req)?)),
+        EditOperation::UpsertKeyframes(req) => {
+            Ok(changed(crate::property::upsert_keyframes(project, req)?))
+        }
+        EditOperation::DeleteKeyframes(req) => {
+            Ok(changed(crate::property::delete_keyframes(project, req)?))
+        }
         EditOperation::UpsertPropertyExpression(req) => {
             Ok(changed(crate::property::upsert_expression(project, req)?))
         }
@@ -284,7 +300,8 @@ pub fn apply_non_import(
         }
         EditOperation::SetClipTransitions(req) => set_clip_transitions(project, req),
         EditOperation::SetTrackEnabled(req) => {
-            edit::set_track_enabled(project, &req.address, req.enabled).ok_or("track was not found")?;
+            edit::set_track_enabled(project, &req.address, req.enabled)
+                .ok_or("track was not found")?;
             changed_track(project, req.address.track_id())
         }
         EditOperation::SetCaptionTrackLanguage(req) => {
@@ -300,12 +317,19 @@ pub fn apply_non_import(
                 .collect();
             let deleted = crate::query::presentations_affected_by_items(project, &item_ids)?;
             edit::delete_track(project, &req.address)?;
-            Ok(MutationResult::with_deleted(Vec::new(), deleted, vec![req.address.clone()]))
+            Ok(MutationResult::with_deleted(
+                Vec::new(),
+                deleted,
+                vec![req.address.clone()],
+            ))
         }
     }
 }
 
-fn insert_captions(project: &mut Project, request: &InsertCaptionsRequest) -> Result<MutationResult, String> {
+fn insert_captions(
+    project: &mut Project,
+    request: &InsertCaptionsRequest,
+) -> Result<MutationResult, String> {
     if request.captions.is_empty() {
         return Err("insert_captions requires at least one caption".into());
     }
@@ -319,7 +343,10 @@ fn insert_captions(project: &mut Project, request: &InsertCaptionsRequest) -> Re
         .captions
         .iter()
         .map(|cue| {
-            let (start, end) = (frame(project, cue.start_frame)?, frame(project, cue.end_frame)?);
+            let (start, end) = (
+                frame(project, cue.start_frame)?,
+                frame(project, cue.end_frame)?,
+            );
             if end <= start {
                 return Err(format!(
                     "caption end_frame {} must be after start_frame {}",
@@ -361,7 +388,12 @@ fn insert_captions(project: &mut Project, request: &InsertCaptionsRequest) -> Re
 
     let mut collisions = Vec::new();
     for caption in &captions {
-        collisions.extend(edit::collision_addresses(project, &target, caption.start, caption.end)?);
+        collisions.extend(edit::collision_addresses(
+            project,
+            &target,
+            caption.start,
+            caption.end,
+        )?);
     }
     collisions.sort_by_key(|a| a.item_id());
     collisions.dedup_by_key(|a| a.item_id());
@@ -370,12 +402,17 @@ fn insert_captions(project: &mut Project, request: &InsertCaptionsRequest) -> Re
             return Err("caption insertion collides with an existing clip".into());
         }
         CollisionBehavior::NewTrack if !collisions.is_empty() => {
-            let (enabled, language) = match project.track(&target).expect("validated caption track") {
+            let (enabled, language) = match project.track(&target).expect("validated caption track")
+            {
                 track @ TrackRef::Caption(_) => (track.enabled(), track.caption_language()),
                 _ => unreachable!("validated caption track"),
             };
             target = create_caption_track(project, request.enabled.unwrap_or(enabled))?;
-            edit::set_caption_track_language(project, &target, request.language.as_deref().or(language.as_deref()))?;
+            edit::set_caption_track_language(
+                project,
+                &target,
+                request.language.as_deref().or(language.as_deref()),
+            )?;
             Vec::new()
         }
         CollisionBehavior::Overwrite => delete_collision_items(project, &collisions)?,
@@ -458,7 +495,9 @@ fn insert_text(
                 sequence_path: path.clone(),
                 track_id: t.id,
             })
-            .find(|t| edit::collision_addresses(project, t, start, end).is_ok_and(|c| c.is_empty())),
+            .find(|t| {
+                edit::collision_addresses(project, t, start, end).is_ok_and(|c| c.is_empty())
+            }),
     };
     let mut deleted = Vec::new();
     let inserted = match target {
@@ -485,15 +524,26 @@ fn insert_text(
             .insert_item_on_new_track(&path, ProjectItem::Video(Box::new(item)))
             .ok_or("could not create a video track for the text clip")?,
     };
-    let changed_tracks = if request.track.as_ref().is_none_or(|t| t.track_id() != inserted.track_id()) {
+    let changed_tracks = if request
+        .track
+        .as_ref()
+        .is_none_or(|t| t.track_id() != inserted.track_id())
+    {
         crate::query::addresses_for_tracks(project, &HashSet::from([inserted.track_id()]))?
     } else {
         Vec::new()
     };
-    Ok(MutationResult::with_deleted(vec![item_id], deleted, changed_tracks))
+    Ok(MutationResult::with_deleted(
+        vec![item_id],
+        deleted,
+        changed_tracks,
+    ))
 }
 
-fn delete_collision_items(project: &mut Project, collisions: &[ItemAddress]) -> Result<Vec<ClipSummary>, String> {
+fn delete_collision_items(
+    project: &mut Project,
+    collisions: &[ItemAddress],
+) -> Result<Vec<ClipSummary>, String> {
     let ids = collisions.iter().map(ItemAddress::item_id).collect();
     let presentations = crate::query::presentations_affected_by_items(project, &ids)?;
     edit::delete_items(project, collisions)?;
@@ -502,7 +552,12 @@ fn delete_collision_items(project: &mut Project, collisions: &[ItemAddress]) -> 
 
 fn create_caption_track(project: &mut Project, enabled: bool) -> Result<ModelTrackAddress, String> {
     Ok(ModelTrackAddress::Caption {
-        track_id: edit::create_track(project, &SequenceScopeId::root(), ItemKind::Caption, enabled)?,
+        track_id: edit::create_track(
+            project,
+            &SequenceScopeId::root(),
+            ItemKind::Caption,
+            enabled,
+        )?,
     })
 }
 
@@ -518,19 +573,31 @@ pub(crate) fn set_properties(
     {
         return Err("set_clip_properties requires at least one property".into());
     }
-    let speed = request.playback_speed.as_ref().map(positive_fraction).transpose()?;
+    let speed = request
+        .playback_speed
+        .as_ref()
+        .map(positive_fraction)
+        .transpose()?;
     let audio_only = request.enabled.is_some() || request.gain_db.is_some();
     let playback = speed.is_some() || request.repeat_strategy.is_some();
-    let item = project.item_mut(&request.address).ok_or("clip was not found")?;
+    let item = project
+        .item_mut(&request.address)
+        .ok_or("clip was not found")?;
     let (playback_speed, repeat_strategy) = match item {
         ItemMut::Comment(CommentItem { text, .. }) | ItemMut::Caption(CaptionItem { text, .. })
             if !audio_only && !playback =>
         {
-            text.clone_from(request.text.as_ref().expect("text is the only requested property"));
+            text.clone_from(
+                request
+                    .text
+                    .as_ref()
+                    .expect("text is the only requested property"),
+            );
             return Ok(changed(request.address.item_id()));
         }
         ItemMut::Video(item) if request.text.is_none() && !audio_only => {
-            if request.repeat_strategy.is_some() && matches!(item.content, VideoItemContent::Ebi(_)) {
+            if request.repeat_strategy.is_some() && matches!(item.content, VideoItemContent::Ebi(_))
+            {
                 return Err("Ebi repetition is defined in the source animation".into());
             }
             (&mut item.playback_speed, &mut item.repeat_strategy)
@@ -612,17 +679,24 @@ fn set_video_transform(
     }
 
     let canvas = project.canvas_size;
-    let item = project.video_item_mut(&request.address).ok_or("video clip was not found")?;
+    let item = project
+        .video_item_mut(&request.address)
+        .ok_or("video clip was not found")?;
     if let Some(mode) = request.fit_mode {
-        if !matches!(mode, VideoFitMode::Natural) && (item.source_width == 0 || item.source_height == 0)
+        if !matches!(mode, VideoFitMode::Natural)
+            && (item.source_width == 0 || item.source_height == 0)
         {
             return Err("fit_mode requires known nonzero source dimensions".into());
         }
         item.transform = match mode {
             VideoFitMode::Natural => item.natural_transform(canvas),
-            VideoFitMode::Contain => Transform::contain(canvas, item.source_width, item.source_height),
+            VideoFitMode::Contain => {
+                Transform::contain(canvas, item.source_width, item.source_height)
+            }
             VideoFitMode::Cover => Transform::cover(canvas, item.source_width, item.source_height),
-            VideoFitMode::Stretch => Transform::stretch(canvas, item.source_width, item.source_height),
+            VideoFitMode::Stretch => {
+                Transform::stretch(canvas, item.source_width, item.source_height)
+            }
         };
     }
     for (field, value) in [
@@ -669,7 +743,9 @@ fn set_crop(item: &mut VideoItem, crop: CropEdges) -> Result<(), String> {
         return Err("crop requires a raster clip or an existing Rasterize modifier".into());
     }
     item.modifiers
-        .push(VisualModifier::new(ModifierEffect::raster(RasterModifierEffect::Crop(crop))));
+        .push(VisualModifier::new(ModifierEffect::raster(
+            RasterModifierEffect::Crop(crop),
+        )));
     Ok(())
 }
 
@@ -686,7 +762,10 @@ fn set_clip_transitions(
         .iter()
         .map(|u| {
             if !sides.insert(u.side) {
-                return Err(format!("set_clip_transitions contains more than one {:?} update", u.side));
+                return Err(format!(
+                    "set_clip_transitions contains more than one {:?} update",
+                    u.side
+                ));
             }
             let input = u
                 .transition
@@ -701,12 +780,24 @@ fn set_clip_transitions(
         })
         .collect::<Result<Vec<_>, String>>()?;
     let canvas = project.canvas_size;
-    match project.item_mut(&request.address).ok_or("clip was not found")? {
-        ItemMut::Comment(_) => return Err("comment clips do not support intro/outro transitions".into()),
-        ItemMut::Caption(_) => return Err("caption clips do not support intro/outro transitions".into()),
+    match project
+        .item_mut(&request.address)
+        .ok_or("clip was not found")?
+    {
+        ItemMut::Comment(_) => {
+            return Err("comment clips do not support intro/outro transitions".into());
+        }
+        ItemMut::Caption(_) => {
+            return Err("caption clips do not support intro/outro transitions".into());
+        }
         ItemMut::Video(item) => {
-            if matches!(item.content, VideoItemContent::Obj(_) | VideoItemContent::Gaussian(_)) {
-                return Err("2D intro/outro transitions are not supported for 3D scene clips".into());
+            if matches!(
+                item.content,
+                VideoItemContent::Obj(_) | VideoItemContent::Gaussian(_)
+            ) {
+                return Err(
+                    "2D intro/outro transitions are not supported for 3D scene clips".into(),
+                );
             }
             apply_transitions(
                 &mut item.transitions.intro,
@@ -763,7 +854,12 @@ fn apply_transitions<T>(
             *slot = None;
             continue;
         };
-        update(slot.get_or_insert_with(|| create(side, duration)), side, duration, input)?;
+        update(
+            slot.get_or_insert_with(|| create(side, duration)),
+            side,
+            duration,
+            input,
+        )?;
     }
     Ok(())
 }
@@ -776,7 +872,8 @@ pub fn positive_fraction(value: &ExactFraction) -> Result<Fraction, String> {
 }
 
 fn frame(project: &Project, value: u64) -> Result<Time, String> {
-    time_from_frame(value, project.fps).ok_or_else(|| "frame exceeds the supported exact fraction range".into())
+    time_from_frame(value, project.fps)
+        .ok_or_else(|| "frame exceeds the supported exact fraction range".into())
 }
 
 fn optional_frame(
@@ -794,18 +891,27 @@ fn optional_frame(
         .map(Some)
 }
 
-fn resolve_frame(absolute: Option<u64>, offset: Option<i64>, anchor: u64, name: &str) -> Result<u64, String> {
+fn resolve_frame(
+    absolute: Option<u64>,
+    offset: Option<i64>,
+    anchor: u64,
+    name: &str,
+) -> Result<u64, String> {
     match (absolute, offset) {
         (Some(f), None) => Ok(f),
         (None, Some(off)) => frame_with_offset(anchor, off).map_err(|e| format!("{name}: {e}")),
-        (Some(_), Some(_)) => Err(format!("provide exactly one of {name}_frame and {name}_offset_frames")),
+        (Some(_), Some(_)) => Err(format!(
+            "provide exactly one of {name}_frame and {name}_offset_frames"
+        )),
         (None, None) => Err(format!("{name} frame is required")),
     }
 }
 
 pub fn frame_with_offset(anchor: u64, offset: i64) -> Result<u64, String> {
     if offset >= 0 {
-        anchor.checked_add(offset as u64).ok_or_else(|| "frame overflow".into())
+        anchor
+            .checked_add(offset as u64)
+            .ok_or_else(|| "frame overflow".into())
     } else {
         anchor
             .checked_sub(offset.unsigned_abs())
@@ -843,7 +949,11 @@ fn changed_after_insert(
     } else {
         Vec::new()
     };
-    Ok(MutationResult::with_deleted(vec![result.item_id()], deleted, changed_tracks))
+    Ok(MutationResult::with_deleted(
+        vec![result.item_id()],
+        deleted,
+        changed_tracks,
+    ))
 }
 
 fn overwritten_presentations(

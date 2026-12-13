@@ -1,10 +1,11 @@
 use async_channel::{Receiver, Sender, TrySendError};
 use panko_core::{Fraction, Time, fraction_denominator, fraction_numerator};
 use rangemap::{RangeMap, RangeSet};
-use serde::Serialize;
 use shrimply_project_document::project::{FoldedSequence, Project, VideoItem, VideoItemContent};
-use std::collections::{BTreeMap, hash_map::DefaultHasher};
-use std::hash::{Hash, Hasher};
+use std::collections::{BTreeMap, BTreeSet, hash_map::DefaultHasher};
+use std::hash::Hasher;
+use std::io::Write;
+use std::ops::Range;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock, mpsc};
 use std::thread;
@@ -17,7 +18,6 @@ const SLOW_FPS: u128 = 10;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PerformanceLevel {
-    Unknown,
     Fast,
     Low,
     Slow,
@@ -38,7 +38,6 @@ pub struct PerformanceRange {
 
 #[derive(Clone, Debug, Default)]
 pub struct Snapshot {
-    pub generation: u64,
     pub visual_ranges: Vec<TimeRange>,
     pub performance_ranges: Vec<PerformanceRange>,
 }
@@ -53,120 +52,114 @@ pub struct SharedCollector {
 }
 
 enum Command {
-    Begin { session: u64, position: Time },
-    Seek { session: u64, position: Time },
-    End { session: u64, position: Time },
-    Render { session: u64, event: RenderEvent },
-    Project { project: Arc<Project> },
+    Begin(u64, Time),
+    Seek(u64, Time),
+    End(u64, Time),
+    Render(u64, RenderEvent),
+    Project(Arc<Project>),
 }
 
-#[derive(Clone, Eq, PartialEq)]
-struct VisualElement {
-    start: Time,
-    end: Time,
-    signature: u64,
+struct Session {
+    id: u64,
+    start: Option<u64>,
+    end: Option<u64>,
+    pending: Option<(u64, PerformanceLevel)>,
+    requests: BTreeSet<u64>,
 }
 
-#[derive(Clone, Copy)]
-struct PendingRender {
-    frame: u64,
-    level: PerformanceLevel,
-}
+impl Session {
+    fn new(id: u64, frame: u64) -> Self {
+        Self {
+            id,
+            start: Some(frame),
+            end: Some(frame.saturating_add(1)),
+            pending: None,
+            requests: BTreeSet::new(),
+        }
+    }
 
-struct WorkerState {
-    fps: Fraction,
-    visual_elements: BTreeMap<Uuid, VisualElement>,
-    visual_ranges: Vec<TimeRange>,
-    visual_frame_ranges: RangeSet<u64>,
-    performance_runs: RangeMap<u64, PerformanceLevel>,
-    session: Option<u64>,
-    segment_start: Option<u64>,
-    last_requested_end: Option<u64>,
-    pending_render: Option<PendingRender>,
-    request_sessions: BTreeMap<u64, u64>,
+    fn finish(
+        &mut self,
+        end: u64,
+        runs: &mut RangeMap<u64, PerformanceLevel>,
+        coverage: &RangeSet<u64>,
+    ) {
+        let pending = self.pending.take().or_else(|| {
+            (!self.requests.is_empty()).then(|| (self.start.unwrap_or(end), PerformanceLevel::Slow))
+        });
+        if let Some((start, level)) = pending {
+            insert_clipped(runs, coverage, start..end, level);
+        }
+        self.start = None;
+        self.end = None;
+        self.requests.clear();
+    }
 }
 
 pub fn open(project: Arc<Project>) -> SharedCollector {
     let (sender, receiver) = mpsc::channel();
     let snapshot = Arc::new(RwLock::new(Arc::new(Snapshot::default())));
-    let worker_snapshot = snapshot.clone();
     let subscribers = Arc::new(Mutex::new(Vec::new()));
-    let worker_subscribers = subscribers.clone();
+    let (worker_snap, worker_subs) = (snapshot.clone(), subscribers.clone());
     thread::Builder::new()
-        .name("playback-performance".to_string())
-        .spawn(move || worker(receiver, worker_snapshot, worker_subscribers, project))
-        .expect("could not start playback performance worker");
+        .name("playback-performance".into())
+        .spawn(move || worker(receiver, worker_snap, worker_subs, project))
+        .expect("start playback performance worker");
     SharedCollector {
         sender,
         snapshot,
         subscribers,
-        active_session: Arc::new(AtomicU64::new(0)),
-        next_session: Arc::new(AtomicU64::new(0)),
+        active_session: Arc::default(),
+        next_session: Arc::default(),
     }
 }
 
-pub fn snapshot(collector: &SharedCollector) -> Arc<Snapshot> {
-    collector
-        .snapshot
-        .read()
-        .expect("playback performance snapshot lock poisoned")
-        .clone()
+pub fn snapshot(c: &SharedCollector) -> Arc<Snapshot> {
+    c.snapshot.read().expect("snapshot lock").clone()
 }
 
-pub fn generation(collector: &SharedCollector) -> u64 {
-    collector
-        .snapshot
-        .read()
-        .expect("playback performance snapshot lock poisoned")
-        .generation
+pub fn subscribe(c: &SharedCollector) -> Receiver<()> {
+    let (tx, rx) = async_channel::bounded(1);
+    c.subscribers.lock().expect("subscriber lock").push(tx);
+    rx
 }
 
-pub fn subscribe(collector: &SharedCollector) -> Receiver<()> {
-    let (sender, receiver) = async_channel::bounded(1);
-    collector
-        .subscribers
-        .lock()
-        .expect("playback performance subscriber lock poisoned")
-        .push(sender);
-    receiver
-}
-
-pub fn begin_playback(collector: &SharedCollector, position: Time) {
-    let session = collector
+pub fn begin_playback(c: &SharedCollector, position: Time) {
+    let session = c
         .next_session
         .fetch_add(1, Ordering::AcqRel)
         .wrapping_add(1);
-    collector.active_session.store(session, Ordering::Release);
-    send(collector, Command::Begin { session, position });
+    c.active_session.store(session, Ordering::Release);
+    send(c, Command::Begin(session, position));
 }
 
-pub fn end_playback(collector: &SharedCollector, position: Time) {
-    let session = collector.active_session.swap(0, Ordering::AcqRel);
+pub fn end_playback(c: &SharedCollector, position: Time) {
+    let session = c.active_session.swap(0, Ordering::AcqRel);
     if session != 0 {
-        send(collector, Command::End { session, position });
+        send(c, Command::End(session, position));
     }
 }
 
-pub fn seek_playback(collector: &SharedCollector, position: Time) {
-    let session = collector.active_session.load(Ordering::Acquire);
+pub fn seek_playback(c: &SharedCollector, position: Time) {
+    let session = c.active_session.load(Ordering::Acquire);
     if session != 0 {
-        send(collector, Command::Seek { session, position });
+        send(c, Command::Seek(session, position));
     }
 }
 
-pub fn record_render_event(collector: &SharedCollector, event: RenderEvent) {
-    let session = collector.active_session.load(Ordering::Acquire);
+pub fn record_render_event(c: &SharedCollector, event: RenderEvent) {
+    let session = c.active_session.load(Ordering::Acquire);
     if session != 0 {
-        send(collector, Command::Render { session, event });
+        send(c, Command::Render(session, event));
     }
 }
 
-pub fn set_project(collector: &SharedCollector, project: Arc<Project>) {
-    send(collector, Command::Project { project });
+pub fn set_project(c: &SharedCollector, project: Arc<Project>) {
+    send(c, Command::Project(project));
 }
 
-fn send(collector: &SharedCollector, command: Command) {
-    if let Err(error) = collector.sender.send(command) {
+fn send(c: &SharedCollector, command: Command) {
+    if let Err(error) = c.sender.send(command) {
         tracing::warn!(%error, "playback performance worker stopped");
     }
 }
@@ -177,235 +170,163 @@ fn worker(
     subscribers: Arc<Mutex<Vec<Sender<()>>>>,
     project: Arc<Project>,
 ) {
-    let initial_elements = visual_elements(&project);
-    let initial_ranges = visual_ranges(&initial_elements);
-    let mut state = WorkerState {
-        fps: project.fps,
-        visual_elements: initial_elements,
-        visual_frame_ranges: frame_ranges(&initial_ranges, project.fps),
-        visual_ranges: initial_ranges,
-        performance_runs: RangeMap::new(),
-        session: None,
-        segment_start: None,
-        last_requested_end: None,
-        pending_render: None,
-        request_sessions: BTreeMap::new(),
-    };
-    publish(&snapshot, &subscribers, &state);
+    let mut fps = project.fps;
+    let mut elements = visual_elements(&project);
+    let mut ranges = merge_ranges(elements.values().map(|&(r, _)| r));
+    let mut coverage = frame_ranges(&ranges, fps);
+    let mut runs: RangeMap<u64, PerformanceLevel> = RangeMap::new();
+    let mut session: Option<Session> = None;
+    publish(&snapshot, &subscribers, fps, &ranges, &runs);
 
     while let Ok(first) = receiver.recv() {
-        let mut commands = vec![first];
-        commands.extend(receiver.try_iter());
-        let mut ranges_changed = false;
+        let runs_before = runs.clone();
         let mut elements_changed = false;
-        for command in commands {
+        for command in std::iter::once(first).chain(receiver.try_iter()) {
             match command {
-                Command::Begin { session, position } => {
-                    let frame = frame_at(position, state.fps);
-                    state.session = Some(session);
-                    state.segment_start = Some(frame);
-                    state.last_requested_end = Some(frame.saturating_add(1));
-                    state.pending_render = None;
-                    state.request_sessions.clear();
-                }
-                Command::Seek { session, position } if state.session == Some(session) => {
-                    let frame = frame_at(position, state.fps);
-                    let frame_end = frame.saturating_add(1);
-                    let previous_end = state.last_requested_end.unwrap_or(frame_end);
-                    ranges_changed |= finish_segment(&mut state, previous_end);
-                    state.segment_start = Some(frame);
-                    state.last_requested_end = Some(frame_end);
-                }
-                Command::Seek { .. } => {}
-                Command::End { session, position } if state.session == Some(session) => {
-                    let position_end = frame_at(position, state.fps).saturating_add(1);
-                    let end = state
-                        .last_requested_end
-                        .unwrap_or(position_end)
-                        .max(position_end);
-                    ranges_changed |= finish_segment(&mut state, end);
-                    state.session = None;
-                }
-                Command::End { .. } => {}
-                Command::Render {
-                    session,
-                    event:
-                        RenderEvent::Requested {
-                            request_id,
-                            position,
-                        },
-                } if state.session == Some(session) => {
-                    let frame = frame_at(position, state.fps);
-                    let frame_end = frame.saturating_add(1);
-                    state.request_sessions.insert(request_id, session);
-                    state.segment_start.get_or_insert(frame);
-                    if let Some(pending) = state.pending_render {
-                        ranges_changed |= insert_performance(
-                            &mut state.performance_runs,
-                            &state.visual_frame_ranges,
-                            pending.frame,
-                            frame_end,
-                            pending.level,
-                        );
+                Command::Begin(id, pos) => session = Some(Session::new(id, frame_at(pos, fps))),
+                Command::Seek(id, pos) => {
+                    if let Some(s) = session.as_mut().filter(|s| s.id == id) {
+                        let frame = frame_at(pos, fps);
+                        let frame_end = frame.saturating_add(1);
+                        let end = s.end.unwrap_or(frame_end);
+                        s.finish(end, &mut runs, &coverage);
+                        (s.start, s.end) = (Some(frame), Some(frame_end));
                     }
-                    state.last_requested_end = Some(frame_end);
                 }
-                Command::Render {
-                    event:
-                        RenderEvent::Completed {
-                            request_id,
-                            position,
-                            elapsed,
-                            project_fps,
-                        },
-                    ..
-                } => {
-                    let Some(session) = state.request_sessions.remove(&request_id) else {
+                Command::End(id, pos) => {
+                    if let Some(mut s) = session.take_if(|s| s.id == id) {
+                        let pos_end = frame_at(pos, fps).saturating_add(1);
+                        let end = s.end.unwrap_or(pos_end).max(pos_end);
+                        s.finish(end, &mut runs, &coverage);
+                    }
+                }
+                Command::Render(
+                    id,
+                    RenderEvent::Requested {
+                        request_id,
+                        position,
+                    },
+                ) => {
+                    if let Some(s) = session.as_mut().filter(|s| s.id == id) {
+                        let frame = frame_at(position, fps);
+                        let frame_end = frame.saturating_add(1);
+                        s.requests.insert(request_id);
+                        s.start.get_or_insert(frame);
+                        if let Some((start, level)) = s.pending {
+                            insert_clipped(&mut runs, &coverage, start..frame_end, level);
+                        }
+                        s.end = Some(frame_end);
+                    }
+                }
+                Command::Render(
+                    _,
+                    RenderEvent::Completed {
+                        request_id,
+                        position,
+                        elapsed,
+                        project_fps,
+                    },
+                ) => {
+                    let Some(s) = session.as_mut().filter(|s| s.requests.remove(&request_id))
+                    else {
                         continue;
                     };
-                    if state.session != Some(session) {
-                        continue;
-                    }
                     let frame = frame_at(position, project_fps);
-                    let frame_end = frame.saturating_add(1);
-                    state.request_sessions.retain(|id, _| *id > request_id);
+                    s.requests.retain(|id| *id > request_id);
                     let level = classify(elapsed, project_fps);
-                    match state.pending_render.take() {
-                        Some(pending) if frame > pending.frame => {
-                            ranges_changed |= insert_performance(
-                                &mut state.performance_runs,
-                                &state.visual_frame_ranges,
-                                pending.frame,
-                                frame,
-                                pending.level,
-                            );
+                    match s.pending.take() {
+                        Some((start, prev)) if frame > start => {
+                            insert_clipped(&mut runs, &coverage, start..frame, prev)
                         }
-                        Some(_) => {}
                         None => {
-                            if let Some(start) = state.segment_start
+                            if let Some(start) = s.start
                                 && frame > start
                             {
-                                ranges_changed |= insert_performance(
-                                    &mut state.performance_runs,
-                                    &state.visual_frame_ranges,
-                                    start,
-                                    frame,
-                                    level,
-                                );
+                                insert_clipped(&mut runs, &coverage, start..frame, level);
                             }
                         }
+                        _ => {}
                     }
-                    ranges_changed |= insert_performance(
-                        &mut state.performance_runs,
-                        &state.visual_frame_ranges,
-                        frame,
-                        frame_end,
-                        level,
-                    );
-                    state.pending_render = Some(PendingRender { frame, level });
+                    insert_clipped(&mut runs, &coverage, frame..frame.saturating_add(1), level);
+                    s.pending = Some((frame, level));
                 }
-                Command::Render { .. } => {}
-                Command::Project { project: next } => {
+                Command::Project(next) => {
                     let next_elements = visual_elements(&next);
-                    if next.fps == state.fps && next_elements == state.visual_elements {
+                    if next.fps == fps && next_elements == elements {
                         continue;
                     }
-                    if next.fps == state.fps {
-                        let affected =
-                            changed_visual_ranges(&state.visual_elements, &next_elements);
-                        for range in frame_ranges(&affected, state.fps) {
-                            ranges_changed |=
-                                invalidate(&mut state.performance_runs, range.start, range.end);
+                    if next.fps == fps {
+                        for &(r, _) in elements
+                            .keys()
+                            .chain(next_elements.keys())
+                            .filter(|id| elements.get(id) != next_elements.get(id))
+                            .flat_map(|id| [elements.get(id), next_elements.get(id)])
+                            .flatten()
+                        {
+                            if let Some(span) = frame_span(r, fps) {
+                                runs.remove(span);
+                            }
                         }
-                    } else if !state.performance_runs.is_empty() {
-                        state.performance_runs.clear();
-                        ranges_changed = true;
+                    } else {
+                        runs.clear();
                     }
-                    state.visual_elements = next_elements;
-                    state.visual_ranges = visual_ranges(&state.visual_elements);
-                    state.fps = next.fps;
-                    state.visual_frame_ranges = frame_ranges(&state.visual_ranges, state.fps);
-                    let clipped =
-                        clip_performance_runs(&state.performance_runs, &state.visual_frame_ranges);
-                    ranges_changed |= clipped != state.performance_runs;
-                    state.performance_runs = clipped;
-                    state.segment_start = None;
-                    state.last_requested_end = None;
-                    state.pending_render = None;
-                    state.request_sessions.clear();
+                    elements = next_elements;
+                    ranges = merge_ranges(elements.values().map(|&(r, _)| r));
+                    fps = next.fps;
+                    coverage = frame_ranges(&ranges, fps);
+                    let mut clipped = RangeMap::new();
+                    for (run, &level) in runs.iter() {
+                        insert_clipped(&mut clipped, &coverage, run.clone(), level);
+                    }
+                    runs = clipped;
+                    if let Some(s) = &mut session {
+                        (s.start, s.end, s.pending) = (None, None, None);
+                        s.requests.clear();
+                    }
                     elements_changed = true;
-                    drop(next);
                 }
+                _ => {}
             }
         }
-        if elements_changed || ranges_changed {
-            publish(&snapshot, &subscribers, &state);
+        if elements_changed || runs != runs_before {
+            publish(&snapshot, &subscribers, fps, &ranges, &runs);
         }
     }
-}
-
-fn finish_segment(state: &mut WorkerState, end: u64) -> bool {
-    let pending = state.pending_render.take().or_else(|| {
-        (!state.request_sessions.is_empty()).then(|| PendingRender {
-            frame: state.segment_start.unwrap_or(end),
-            level: PerformanceLevel::Slow,
-        })
-    });
-    let changed = pending.is_some_and(|pending| {
-        insert_performance(
-            &mut state.performance_runs,
-            &state.visual_frame_ranges,
-            pending.frame,
-            end,
-            pending.level,
-        )
-    });
-    state.segment_start = None;
-    state.last_requested_end = None;
-    state.request_sessions.clear();
-    changed
 }
 
 fn publish(
     snapshot: &RwLock<Arc<Snapshot>>,
     subscribers: &Mutex<Vec<Sender<()>>>,
-    state: &WorkerState,
+    fps: Fraction,
+    visual_ranges: &[TimeRange],
+    runs: &RangeMap<u64, PerformanceLevel>,
 ) {
-    {
-        let mut snapshot = snapshot
-            .write()
-            .expect("playback performance snapshot lock poisoned");
-        *snapshot = Arc::new(Snapshot {
-            generation: snapshot.generation.wrapping_add(1),
-            visual_ranges: state.visual_ranges.clone(),
-            performance_ranges: state
-                .performance_runs
-                .iter()
-                .map(|(range, level)| PerformanceRange {
-                    start: frame_position(range.start, state.fps),
-                    end: frame_position(range.end, state.fps),
-                    level: *level,
-                })
-                .collect(),
-        });
-    }
+    *snapshot.write().expect("snapshot lock") = Arc::new(Snapshot {
+        visual_ranges: visual_ranges.to_vec(),
+        performance_ranges: runs
+            .iter()
+            .map(|(r, &level)| PerformanceRange {
+                start: panko_core::time_from_frame(r.start, fps).expect("positive fps"),
+                end: panko_core::time_from_frame(r.end, fps).expect("positive fps"),
+                level,
+            })
+            .collect(),
+    });
     subscribers
         .lock()
-        .expect("playback performance subscriber lock poisoned")
-        .retain(|subscriber| !matches!(subscriber.try_send(()), Err(TrySendError::Closed(_))));
+        .expect("subscriber lock")
+        .retain(|sub| !matches!(sub.try_send(()), Err(TrySendError::Closed(_))));
 }
 
 fn classify(elapsed: Duration, fps: Fraction) -> PerformanceLevel {
-    let elapsed_ns = elapsed.as_nanos();
-    let numerator = fraction_numerator(fps);
-    let denominator = fraction_denominator(fps);
-    if numerator > 0
-        && denominator > 0
-        && elapsed_ns.saturating_mul(numerator as u128)
-            <= 1_000_000_000_u128.saturating_mul(denominator as u128)
+    let ns = elapsed.as_nanos();
+    let (num, den) = (fraction_numerator(fps), fraction_denominator(fps));
+    if num > 0
+        && den > 0
+        && ns.saturating_mul(num as u128) <= 1_000_000_000_u128.saturating_mul(den as u128)
     {
         PerformanceLevel::Fast
-    } else if elapsed_ns.saturating_mul(SLOW_FPS) > 1_000_000_000 {
+    } else if ns.saturating_mul(SLOW_FPS) > 1_000_000_000 {
         PerformanceLevel::Slow
     } else {
         PerformanceLevel::Low
@@ -414,247 +335,148 @@ fn classify(elapsed: Duration, fps: Fraction) -> PerformanceLevel {
 
 fn frame_at(position: Time, fps: Fraction) -> u64 {
     panko_core::frame_index(position, fps)
-        .and_then(|frame| u64::try_from(frame).ok())
-        .expect("project frame rate and playback position must be positive")
+        .and_then(|f| u64::try_from(f).ok())
+        .expect("positive fps and position")
 }
 
-fn frame_position(frame: u64, fps: Fraction) -> Time {
-    panko_core::time_from_frame(frame, fps).expect("project frame rate must be positive")
+fn visual_elements(project: &Project) -> BTreeMap<Uuid, (TimeRange, u64)> {
+    project
+        .video_tracks
+        .iter()
+        .enumerate()
+        .filter(|(_, t)| t.enabled)
+        .flat_map(|(i, t)| {
+            t.items.iter().map(move |item| {
+                (
+                    item.id,
+                    (
+                        TimeRange {
+                            start: item.start,
+                            end: item.end,
+                        },
+                        visual_signature(project, i, item),
+                    ),
+                )
+            })
+        })
+        .collect()
 }
 
-fn visual_elements(project: &Project) -> BTreeMap<Uuid, VisualElement> {
-    let mut elements = BTreeMap::new();
-    for (track_index, track) in project.video_tracks.iter().enumerate() {
-        if !track.enabled {
-            continue;
-        }
-        for item in &track.items {
-            elements.insert(
-                item.id,
-                VisualElement {
-                    start: item.start,
-                    end: item.end,
-                    signature: visual_signature(project, track_index, track.enabled, item),
-                },
-            );
-        }
+struct HashWriter(DefaultHasher);
+impl Write for HashWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.write(buf);
+        Ok(buf.len())
     }
-    elements
-}
-
-#[derive(Serialize)]
-struct Signature<'a> {
-    fps_numerator: i64,
-    fps_denominator: i64,
-    canvas_size: shrimply_project_document::project::CanvasSize,
-    track_index: usize,
-    track_enabled: bool,
-    item: &'a VideoItem,
-    folded_sequences: Vec<&'a FoldedSequence>,
-    assets: Vec<AssetSignature>,
-}
-
-#[derive(Serialize)]
-struct AssetSignature {
-    path: String,
-    revision: Option<u64>,
-    length: Option<u64>,
-    modified_ns: Option<i128>,
-}
-
-fn visual_signature(
-    project: &Project,
-    track_index: usize,
-    track_enabled: bool,
-    item: &VideoItem,
-) -> u64 {
-    let mut sequences = Vec::new();
-    collect_folded_sequences(project, item, &mut sequences, &mut Vec::new());
-    let mut assets = vec![asset_signature(item)];
-    for sequence in &sequences {
-        assets.extend(
-            sequence
-                .video_tracks
-                .iter()
-                .flat_map(|track| &track.items)
-                .map(asset_signature),
-        );
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
     }
-    let bytes = serde_json::to_vec(&Signature {
-        fps_numerator: fraction_numerator(project.fps),
-        fps_denominator: fraction_denominator(project.fps),
-        canvas_size: project.canvas_size,
-        track_index,
-        track_enabled,
-        item,
-        folded_sequences: sequences,
-        assets,
-    })
-    .expect("visual performance signature is serializable");
-    let mut hasher = DefaultHasher::new();
-    bytes.hash(&mut hasher);
-    hasher.finish()
+}
+
+fn visual_signature(project: &Project, track_index: usize, item: &VideoItem) -> u64 {
+    let mut seqs = Vec::new();
+    collect_folded_sequences(project, item, &mut seqs, &mut Vec::new());
+    let assets: Vec<_> = std::iter::once(item)
+        .chain(
+            seqs.iter()
+                .flat_map(|s| s.video_tracks.iter().flat_map(|t| &t.items)),
+        )
+        .map(asset_signature)
+        .collect();
+    let mut writer = HashWriter(DefaultHasher::new());
+    serde_json::to_writer(
+        &mut writer,
+        &(
+            fraction_numerator(project.fps),
+            fraction_denominator(project.fps),
+            project.canvas_size,
+            track_index,
+            item,
+            seqs,
+            assets,
+        ),
+    )
+    .expect("signature serializable");
+    writer.0.finish()
 }
 
 fn collect_folded_sequences<'a>(
     project: &'a Project,
     item: &'a VideoItem,
-    sequences: &mut Vec<&'a FoldedSequence>,
+    seqs: &mut Vec<&'a FoldedSequence>,
     visited: &mut Vec<Uuid>,
 ) {
-    let VideoItemContent::FoldedSequence(reference) = &item.content else {
+    let VideoItemContent::FoldedSequence(r) = &item.content else {
         return;
     };
-    if visited.contains(&reference.sequence_id) {
+    if visited.contains(&r.sequence_id) {
         return;
     }
-    let Some(sequence) = project.folded_sequence(reference.sequence_id) else {
+    let Some(seq) = project.folded_sequence(r.sequence_id) else {
         return;
     };
-    visited.push(reference.sequence_id);
-    sequences.push(sequence);
-    for child in sequence.video_tracks.iter().flat_map(|track| &track.items) {
-        collect_folded_sequences(project, child, sequences, visited);
+    visited.push(r.sequence_id);
+    seqs.push(seq);
+    for child in seq.video_tracks.iter().flat_map(|t| &t.items) {
+        collect_folded_sequences(project, child, seqs, visited);
     }
 }
 
-fn asset_signature(item: &VideoItem) -> AssetSignature {
+fn asset_signature(item: &VideoItem) -> (String, Option<(u64, u64, i128)>) {
     if !item.uses_file_asset() || item.file.as_os_str().is_empty() {
-        return AssetSignature {
-            path: String::new(),
-            revision: None,
-            length: None,
-            modified_ns: None,
-        };
+        return (String::new(), None);
     }
     match item.file.snapshot() {
-        Ok(snapshot) => AssetSignature {
-            path: snapshot.path().to_string_lossy().into_owned(),
-            revision: Some(snapshot.revision()),
-            length: Some(snapshot.len()),
-            modified_ns: Some(snapshot.modified_ns()),
-        },
-        Err(_) => AssetSignature {
-            path: item.file.path().to_string_lossy().into_owned(),
-            revision: None,
-            length: None,
-            modified_ns: None,
-        },
+        Ok(s) => (
+            s.path().to_string_lossy().into_owned(),
+            Some((s.revision(), s.len(), s.modified_ns())),
+        ),
+        Err(_) => (item.file.path().to_string_lossy().into_owned(), None),
     }
 }
 
-fn changed_visual_ranges(
-    previous: &BTreeMap<Uuid, VisualElement>,
-    next: &BTreeMap<Uuid, VisualElement>,
-) -> Vec<TimeRange> {
-    let mut ranges = Vec::new();
-    for id in previous.keys().chain(next.keys()) {
-        let before = previous.get(id);
-        let after = next.get(id);
-        if matches!((before, after), (Some(before), Some(after)) if before.start == after.start && before.end == after.end && before.signature == after.signature)
-        {
-            continue;
-        }
-        if let Some(before) = before {
-            ranges.push(TimeRange {
-                start: before.start,
-                end: before.end,
-            });
-        }
-        if let Some(after) = after {
-            ranges.push(TimeRange {
-                start: after.start,
-                end: after.end,
-            });
-        }
-    }
-    merge_time_ranges(ranges)
-}
-
-fn visual_ranges(elements: &BTreeMap<Uuid, VisualElement>) -> Vec<TimeRange> {
-    merge_time_ranges(
-        elements
-            .values()
-            .filter(|element| element.end > element.start)
-            .map(|element| TimeRange {
-                start: element.start,
-                end: element.end,
-            })
-            .collect(),
-    )
-}
-
-fn merge_time_ranges(mut ranges: Vec<TimeRange>) -> Vec<TimeRange> {
-    ranges.sort_by_key(|range| range.start);
+fn merge_ranges(iter: impl Iterator<Item = TimeRange>) -> Vec<TimeRange> {
+    let mut ranges: Vec<_> = iter.filter(|r| r.end > r.start).collect();
+    ranges.sort_by_key(|r| r.start);
     let mut merged: Vec<TimeRange> = Vec::new();
-    for range in ranges.into_iter().filter(|range| range.end > range.start) {
-        if let Some(previous) = merged.last_mut()
-            && range.start <= previous.end
+    for r in ranges {
+        if let Some(prev) = merged.last_mut()
+            && r.start <= prev.end
         {
-            previous.end = previous.end.max(range.end);
+            prev.end = prev.end.max(r.end);
         } else {
-            merged.push(range);
+            merged.push(r);
         }
     }
     merged
 }
 
+fn frame_span(r: TimeRange, fps: Fraction) -> Option<Range<u64>> {
+    if r.end <= r.start {
+        return None;
+    }
+    let start = frame_at(r.start, fps);
+    let end = panko_core::frame_count(r.end, fps)?;
+    (end > start).then_some(start..end)
+}
+
 fn frame_ranges(ranges: &[TimeRange], fps: Fraction) -> RangeSet<u64> {
-    let mut result = RangeSet::new();
-    for range in ranges {
-        let start = frame_at(range.start, fps);
-        if let Some(end) = panko_core::frame_count(range.end, fps)
-            && end > start
-        {
-            result.insert(start..end);
-        }
-    }
-    result
+    ranges.iter().filter_map(|&r| frame_span(r, fps)).collect()
 }
 
-fn invalidate(runs: &mut RangeMap<u64, PerformanceLevel>, start: u64, end: u64) -> bool {
-    if end <= start {
-        return false;
-    }
-    let previous = runs.clone();
-    runs.remove(start..end);
-    *runs != previous
-}
-
-fn insert_performance(
+fn insert_clipped(
     runs: &mut RangeMap<u64, PerformanceLevel>,
     coverage: &RangeSet<u64>,
-    start: u64,
-    end: u64,
+    range: Range<u64>,
     level: PerformanceLevel,
-) -> bool {
-    if end <= start || level == PerformanceLevel::Unknown {
-        return false;
+) {
+    if range.end <= range.start {
+        return;
     }
-    let previous = runs.clone();
-    for visual in coverage.overlapping(&(start..end)) {
-        let clipped_start = start.max(visual.start);
-        let clipped_end = end.min(visual.end);
-        if clipped_end > clipped_start {
-            runs.insert(clipped_start..clipped_end, level);
+    for v in coverage.overlapping(&range) {
+        let (start, end) = (range.start.max(v.start), range.end.min(v.end));
+        if end > start {
+            runs.insert(start..end, level);
         }
     }
-    *runs != previous
-}
-
-fn clip_performance_runs(
-    runs: &RangeMap<u64, PerformanceLevel>,
-    coverage: &RangeSet<u64>,
-) -> RangeMap<u64, PerformanceLevel> {
-    let mut result = RangeMap::new();
-    for (run, level) in runs.iter() {
-        for visual in coverage.overlapping(run) {
-            let start = run.start.max(visual.start);
-            let end = run.end.min(visual.end);
-            if end > start {
-                result.insert(start..end, *level);
-            }
-        }
-    }
-    result
 }

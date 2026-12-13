@@ -127,10 +127,7 @@ fn menu_entry(entry: project_menu::Entry, undo: bool, redo: bool) -> Choice {
 
 impl App {
     pub(super) fn popup_active(&self) -> bool {
-        self.ui
-            .dropdown
-            .as_ref()
-            .is_some_and(|popup| popup.closed.is_none())
+        self.ui.active_dropdown().is_some()
     }
 
     pub(super) fn project_menu(&mut self, anchor: Action) {
@@ -201,15 +198,6 @@ impl App {
         self.command_menu(Anchor::Context(point, Some(owner)), choices, state);
     }
 
-    pub(super) fn present_scale(&mut self, anchor: Action) {
-        self.open_dropdown(
-            Anchor::Control(anchor),
-            Vec::new(),
-            None,
-            Default::default(),
-        );
-    }
-
     pub(super) fn present_dropdown(&mut self, anchor: Action, choices: Vec<Choice>) {
         if !choices.is_empty() {
             let search =
@@ -221,7 +209,7 @@ impl App {
         }
     }
 
-    fn open_dropdown(
+    pub(super) fn open_dropdown(
         &mut self,
         anchor: Anchor,
         choices: Vec<Choice>,
@@ -273,12 +261,7 @@ impl App {
     }
 
     pub(super) fn close_dropdown(&mut self) -> bool {
-        let Some(popup) = self
-            .ui
-            .dropdown
-            .as_mut()
-            .filter(|popup| popup.closed.is_none())
-        else {
+        let Some(popup) = self.ui.active_dropdown_mut() else {
             return false;
         };
         self.ui.restore_dropdown_focus = popup.anchor.owner();

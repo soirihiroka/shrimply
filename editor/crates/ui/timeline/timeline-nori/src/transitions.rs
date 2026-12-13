@@ -18,7 +18,8 @@ fn clip_transition_limits(
     let right_dur = right_end.saturating_sub(right_start);
     let left_intro = transition_durations(project, outgoing).and_then(|(i, _)| i);
     let right_outro = transition_durations(project, incoming).and_then(|(_, o)| o);
-    let max_dur = crate::math::maximum_clip_transition_duration(left_dur, right_dur, left_intro, right_outro);
+    let max_dur =
+        crate::math::maximum_clip_transition_duration(left_dur, right_dur, left_intro, right_outro);
     Some((left_dur, right_dur, max_dur))
 }
 
@@ -47,7 +48,12 @@ pub fn update_clip_transition_drag(
             return;
         };
         let cut_x = time_to_x(timeline_cut.as_secs_f64(), view.timeline_x(), view);
-        let Some(target) = snapped_sequence_time(project, &track, time_at_x(view, cut_x + x - view.drag_start_x), snaps) else {
+        let Some(target) = snapped_sequence_time(
+            project,
+            &track,
+            time_at_x(view, cut_x + x - view.drag_start_x),
+            snaps,
+        ) else {
             return;
         };
         if let Some((min, max)) = clip_transition_cut_range(drag, project, project.frame_step()) {
@@ -65,7 +71,8 @@ pub fn update_clip_transition_drag(
         ItemEdge::Start => drag.cut.saturating_sub(target),
         ItemEdge::End => target.saturating_sub(drag.cut),
     };
-    let Some((_, _, maximum)) = clip_transition_limits(project, &drag.outgoing, &drag.incoming) else {
+    let Some((_, _, maximum)) = clip_transition_limits(project, &drag.outgoing, &drag.incoming)
+    else {
         return;
     };
     let duration = Time {
@@ -88,7 +95,9 @@ fn clip_transition_cut_range(
     let (prev_dur, next_dur) = surrounding_clip_transition_durations(drag, project)?;
     let min_for = |edge: Option<Time>, neighbor: Option<Time>| {
         crate::math::minimum_clip_transition_item_duration(duration, edge)
-            .max(neighbor.map_or(min_item, |d| crate::math::minimum_clip_transition_item_duration(d, None)))
+            .max(neighbor.map_or(min_item, |d| {
+                crate::math::minimum_clip_transition_item_duration(d, None)
+            }))
             .max(min_item)
     };
     let minimum = left_start.saturating_add(min_for(left_intro, prev_dur));
@@ -102,7 +111,9 @@ fn surrounding_clip_transition_durations(
 ) -> Option<(Option<Time>, Option<Time>)> {
     macro_rules! surrounding {
         ($items:expr) => {{
-            let idx = $items.iter().position(|i| i.id == drag.outgoing.item_id())?;
+            let idx = $items
+                .iter()
+                .position(|i| i.id == drag.outgoing.item_id())?;
             let prev = idx.checked_sub(1).and_then(|p| {
                 $items[p]
                     .transitions
@@ -111,12 +122,17 @@ fn surrounding_clip_transition_durations(
                     .filter(|t| t.target_item_id == drag.outgoing.item_id())
                     .map(|t| t.duration)
             });
-            let next = $items.get(idx + 1)?.transitions.to_next.as_ref().and_then(|t| {
-                $items
-                    .get(idx + 2)
-                    .is_some_and(|i| t.target_item_id == i.id)
-                    .then_some(t.duration)
-            });
+            let next = $items
+                .get(idx + 1)?
+                .transitions
+                .to_next
+                .as_ref()
+                .and_then(|t| {
+                    $items
+                        .get(idx + 2)
+                        .is_some_and(|i| t.target_item_id == i.id)
+                        .then_some(t.duration)
+                });
             Some((prev, next))
         }};
     }
@@ -146,18 +162,23 @@ pub fn update_transition_drag(
     if drag.remove {
         return;
     }
-    let (intro, outro) = context.transition_durations(project, &drag.key).unwrap_or_default();
+    let (intro, outro) = context
+        .transition_durations(project, &drag.key)
+        .unwrap_or_default();
     let Some((item_start, item_end)) = project.item(&drag.key).map(|i| i.times()) else {
         return;
     };
-    let Some(target) = snapped_sequence_time(project, &drag.key.track(), time_at_x(view, x), snaps) else {
+    let Some(target) = snapped_sequence_time(project, &drag.key.track(), time_at_x(view, x), snaps)
+    else {
         return;
     };
     let (other, duration) = match drag.side {
         TransitionSide::Intro => (outro, target.saturating_sub(item_start)),
         TransitionSide::Outro => (intro, item_end.saturating_sub(target)),
     };
-    let available = item_end.saturating_sub(item_start).saturating_sub(other.unwrap_or(Time::ZERO));
+    let available = item_end
+        .saturating_sub(item_start)
+        .saturating_sub(other.unwrap_or(Time::ZERO));
     drag.target_duration = duration.clamp(Time::ZERO, available);
     drag.target_timeline_duration = context
         .timeline_transition_duration(project, &drag.key, drag.side, drag.target_duration)
@@ -184,7 +205,14 @@ fn select_transition_focus(
     focus: Option<TransitionSide>,
 ) -> Option<SequenceTimeline> {
     let context = SequenceTimeline::for_item(project, key)?;
-    if !crate::selection::select_item_in_context(&context, project, selection, key.clone(), false, false) {
+    if !crate::selection::select_item_in_context(
+        &context,
+        project,
+        selection,
+        key.clone(),
+        false,
+        false,
+    ) {
         return None;
     }
     if let Some(side) = focus {
@@ -206,28 +234,33 @@ impl Gesture {
                 return Some(Self::default());
             }
             return Some(Self {
-                clip: (!matches!(hit.action, ClipTransitionHitAction::Body)).then_some(ClipTransitionDrag {
-                    outgoing: hit.outgoing,
-                    incoming: hit.incoming,
-                    cut: hit.cut,
-                    target_cut: hit.cut,
-                    original_duration: hit.duration,
-                    target_duration: hit.duration,
-                    center_resize: matches!(hit.action, ClipTransitionHitAction::CenterHandle),
-                    handle: match hit.action {
-                        ClipTransitionHitAction::StartHandle => Some(ItemEdge::Start),
-                        ClipTransitionHitAction::EndHandle => Some(ItemEdge::End),
-                        _ => None,
+                clip: (!matches!(hit.action, ClipTransitionHitAction::Body)).then_some(
+                    ClipTransitionDrag {
+                        outgoing: hit.outgoing,
+                        incoming: hit.incoming,
+                        cut: hit.cut,
+                        target_cut: hit.cut,
+                        original_duration: hit.duration,
+                        target_duration: hit.duration,
+                        center_resize: matches!(hit.action, ClipTransitionHitAction::CenterHandle),
+                        handle: match hit.action {
+                            ClipTransitionHitAction::StartHandle => Some(ItemEdge::Start),
+                            ClipTransitionHitAction::EndHandle => Some(ItemEdge::End),
+                            _ => None,
+                        },
                     },
-                }),
+                ),
                 item: None,
             });
         }
         let hit = crate::items::hit_transition_at(project, view, point.x, point.y)?;
-        let Some(context) = select_transition_focus(project, selection, &hit.key, Some(hit.side)) else {
+        let Some(context) = select_transition_focus(project, selection, &hit.key, Some(hit.side))
+        else {
             return Some(Self::default());
         };
-        let (intro, outro) = context.transition_durations(project, &hit.key).unwrap_or_default();
+        let (intro, outro) = context
+            .transition_durations(project, &hit.key)
+            .unwrap_or_default();
         let (tl_intro, tl_outro) = transition_durations(project, &hit.key).unwrap_or_default();
         let pick = |pair: (Option<Time>, Option<Time>)| match hit.side {
             TransitionSide::Intro => pair.0.unwrap_or(Time::ZERO),
@@ -283,7 +316,12 @@ impl Gesture {
             let context = SequenceTimeline::for_item(project, &drag.outgoing)?;
             if drag.center_resize && drag.target_cut != drag.cut {
                 return context
-                    .apply_clip_transition_cut(project, &drag.outgoing, &drag.incoming, drag.target_cut)
+                    .apply_clip_transition_cut(
+                        project,
+                        &drag.outgoing,
+                        &drag.incoming,
+                        drag.target_cut,
+                    )
                     .then_some(Applied {
                         message: "roll-clip-transition",
                         focus: Some(TransitionSide::Outro),
@@ -294,7 +332,8 @@ impl Gesture {
             let duration = if drag.original_duration.is_none() && !moved {
                 let (left_dur, right_dur, max_dur) =
                     clip_transition_limits(project, &drag.outgoing, &drag.incoming)?;
-                let d = crate::math::default_clip_transition_duration(left_dur, right_dur).min(max_dur);
+                let d =
+                    crate::math::default_clip_transition_duration(left_dur, right_dur).min(max_dur);
                 (d > Time::ZERO).then_some(d)
             } else if drag.handle.is_some() && moved {
                 drag.target_duration
@@ -302,7 +341,12 @@ impl Gesture {
                 drag.original_duration
             };
             return (duration != drag.original_duration
-                && context.apply_clip_transition(project, &drag.outgoing, &drag.incoming, duration))
+                && context.apply_clip_transition(
+                    project,
+                    &drag.outgoing,
+                    &drag.incoming,
+                    duration,
+                ))
             .then_some(Applied {
                 message: "edit-clip-transition",
                 focus: duration.map(|_| TransitionSide::Outro),
@@ -310,7 +354,9 @@ impl Gesture {
                 rolling: false,
             });
         }
-        let drag = self.item.filter(|d| moved && (d.remove || d.target_duration > Time::ZERO))?;
+        let drag = self
+            .item
+            .filter(|d| moved && (d.remove || d.target_duration > Time::ZERO))?;
         let context = SequenceTimeline::for_item(project, &drag.key)?;
         let duration = (!drag.remove).then_some(drag.target_duration);
         context

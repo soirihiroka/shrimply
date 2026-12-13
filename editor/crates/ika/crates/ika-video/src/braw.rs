@@ -1,6 +1,6 @@
 use crate::{
     DecodeControl, DecodeControls, DecodeMode, DecodedVisual, NextFrame,
-    session::{is_superseded, validate_frame_geometry, wrap_packed_frame},
+    session::{indexed_next_frame_time, is_superseded, validate_frame_geometry, wrap_packed_frame},
 };
 use ffmpeg_next as ffmpeg;
 use panko_core::{Fraction, Time, fraction_new, time_from_frame};
@@ -139,9 +139,7 @@ impl BrawSession {
     }
 
     pub(crate) fn next_frame_time(&self) -> Option<Time> {
-        (self.next < self.index.frames.len() as u64)
-            .then(|| time_from_frame(self.next, self.frame_rate()))
-            .flatten()
+        indexed_next_frame_time(self.next, self.index.frames.len() as u64, self.frame_rate())
     }
 
     pub(crate) fn seek(&mut self, time: Time) {

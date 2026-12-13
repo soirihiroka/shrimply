@@ -6,6 +6,13 @@ use shrimply_project_document::project::ManimParameterValue;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+fn apply_parameters(
+    settings: &mut Settings,
+    parameters: Vec<shrimply_project_document::project::ManimParameter>,
+) {
+    settings.parameters = parameters.into_iter().map(|p| (p.key, p.value)).collect();
+}
+
 fn settings(source: &str, scene: &str) -> Settings {
     Settings {
         source: Asset::new(
@@ -84,10 +91,7 @@ fn discovered_defaults_trigger_exactly_one_retry() {
         }
     );
 
-    settings.parameters = parameters
-        .into_iter()
-        .map(|parameter| (parameter.key, parameter.value))
-        .collect();
+    apply_parameters(&mut settings, parameters);
     let current = compile_uncancelled(&settings, |_| {}).expect("compile configured fixture");
     assert!(current.scene().render_is_current);
     let cached = compile_uncancelled(&settings, |_| {}).expect("reuse configured fixture");
@@ -156,10 +160,7 @@ fn legacy_fraction_values_trigger_one_migration_retry() {
             denominator: 5,
         }
     );
-    settings.parameters = parameters
-        .into_iter()
-        .map(|parameter| (parameter.key, parameter.value))
-        .collect();
+    apply_parameters(&mut settings, parameters);
     let current = compile_uncancelled(&settings, |_| {}).expect("retry migrated fixture");
     assert!(current.scene().render_is_current);
 }
@@ -178,10 +179,7 @@ fn conditional_parameters_trigger_one_retry() {
     assert_eq!(parameters[0].key, "mode");
     assert_eq!(parameters[0].value, ManimParameterValue::Boolean(true));
     assert_eq!(parameters[1].key, "extra");
-    settings.parameters = parameters
-        .into_iter()
-        .map(|parameter| (parameter.key, parameter.value))
-        .collect();
+    apply_parameters(&mut settings, parameters);
     let current = compile_uncancelled(&settings, |_| {}).expect("retry dynamic parameter fixture");
     assert!(current.scene().render_is_current);
 }

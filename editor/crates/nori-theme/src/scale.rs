@@ -50,7 +50,7 @@ impl GlassHandleStyle {
 
 impl ScaleStyle {
     pub fn from_palette(colors: Palette, hover: f32) -> Self {
-        let ink = Color::<f32>::from(Color::from_rgb_u32(0x000006));
+        let ink = crate::rgb(0x000006);
         Self {
             track: colors.foreground.alpha_multiply(0.15 + 0.05 * hover),
             highlight: colors.primary.lerp(colors.on_primary, 0.10 * hover),

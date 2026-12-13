@@ -27,7 +27,12 @@ pub fn revision(project: &Project) -> Result<String, String> {
     }
     let mut writer = Sha256Writer(Sha256::new());
     serde_json::to_writer(&mut writer, &value).map_err(text)?;
-    Ok(writer.0.finalize().iter().map(|b| format!("{b:02x}")).collect())
+    Ok(writer
+        .0
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect())
 }
 
 pub fn saved_snapshot(project: Project, project_path: String) -> LiveSnapshot {
@@ -62,17 +67,22 @@ pub fn query_call(name: &str, arguments: Value, snapshot: &LiveSnapshot) -> Resu
     match name {
         "get_editor_state" | "project_get" => to_json(query::editor_state(snapshot)?),
         "get_inspector" => crate::inspector::get(&snapshot.project, &decode!(GetInspectorRequest)),
-        "list_project_files" => {
-            crate::text_files::list(&snapshot.project, decode!(ListProjectFilesRequest).prefix.as_deref())
+        "list_project_files" => crate::text_files::list(
+            &snapshot.project,
+            decode!(ListProjectFilesRequest).prefix.as_deref(),
+        ),
+        "read_project_file" => {
+            crate::text_files::read(&snapshot.project, &decode!(ProjectFileRequest).path)
         }
-        "read_project_file" => crate::text_files::read(&snapshot.project, &decode!(ProjectFileRequest).path),
         "list_scopes" => to_json(query::list_scopes(snapshot)?),
         "tracks_list" => Ok(json!({
             "tracks": query::list_scopes(snapshot)?.scopes.into_iter().flat_map(|s| s.tracks).collect::<Vec<_>>()
         })),
         "player_get" => {
             let s = query::editor_state(snapshot)?;
-            Ok(json!({"playhead": s.playhead, "duration": s.duration, "playing": s.playing, "revision": s.revision}))
+            Ok(
+                json!({"playhead": s.playhead, "duration": s.duration, "playing": s.playing, "revision": s.revision}),
+            )
         }
         "query_clips" => {
             let mut req = decode!(QueryClipsRequest);
@@ -81,7 +91,11 @@ pub fn query_call(name: &str, arguments: Value, snapshot: &LiveSnapshot) -> Resu
         }
         "get_clip" => {
             let req = decode!(GetClipRequest);
-            to_json(query::get_clip(snapshot, req.address.as_ref(), req.item_id)?)
+            to_json(query::get_clip(
+                snapshot,
+                req.address.as_ref(),
+                req.item_id,
+            )?)
         }
         "get_clip_info" => {
             let req = decode!(GetClipInfoRequest);
@@ -94,7 +108,10 @@ pub fn query_call(name: &str, arguments: Value, snapshot: &LiveSnapshot) -> Resu
             to_json(info)
         }
         "get_track" => to_json(query::get_track(snapshot, &decode!(GetTrackRequest))?),
-        "query_expressions" => to_json(query::query_expressions(snapshot, &decode!(QueryExpressionsRequest))?),
+        "query_expressions" => to_json(query::query_expressions(
+            snapshot,
+            &decode!(QueryExpressionsRequest),
+        )?),
         _ => Err(format!("{name} requires an editing runtime")),
     }
 }
@@ -131,7 +148,8 @@ pub fn edit_request(name: &str, arguments: Value) -> Result<Option<EditRequest>,
     if name.parse::<EditOperationDiscriminants>().is_err() {
         return Ok(None);
     }
-    let operation = serde_json::from_value(json!({ "type": name, "args": arguments })).map_err(text)?;
+    let operation =
+        serde_json::from_value(json!({ "type": name, "args": arguments })).map_err(text)?;
     Ok(Some(EditRequest {
         history_label: format!("CLI {}", name.replace('_', " ")),
         frame: None,
@@ -142,7 +160,11 @@ pub fn edit_request(name: &str, arguments: Value) -> Result<Option<EditRequest>,
 
 pub fn dry_run(call: &ApiCall, snapshot: &LiveSnapshot) -> Result<Value, String> {
     let base_revision = revision(&snapshot.project)?;
-    if call.if_revision.as_ref().is_some_and(|e| e != &base_revision) {
+    if call
+        .if_revision
+        .as_ref()
+        .is_some_and(|e| e != &base_revision)
+    {
         return Err("revision conflict: project changed; inspect it and retry".into());
     }
     if is_snapshot_query(&call.name) {
@@ -154,19 +176,30 @@ pub fn dry_run(call: &ApiCall, snapshot: &LiveSnapshot) -> Result<Value, String>
             shrimply_project_document::project::history_destination(call.name == "history_redo")
         {
             candidate.copy_view_state_from(&snapshot.project);
-            diff("", &to_json(&snapshot.project)?, &to_json(candidate)?, &mut changes);
+            diff(
+                "",
+                &to_json(&snapshot.project)?,
+                &to_json(candidate)?,
+                &mut changes,
+            );
         }
-        return Ok(json!({"dry_run": true, "base_revision": base_revision, "validation": "complete", "changed": !changes.is_empty(), "changes": changes}));
+        return Ok(
+            json!({"dry_run": true, "base_revision": base_revision, "validation": "complete", "changed": !changes.is_empty(), "changes": changes}),
+        );
     }
     let Some(request) = edit_request(&call.name, call.arguments.clone())? else {
-        return Ok(json!({"dry_run": true, "validation": "request_only", "planned": {"operation": call.name, "arguments": call.arguments}, "deferred": ["Execution, service calls, source code execution, cache generation, and output creation were not performed"]}));
+        return Ok(
+            json!({"dry_run": true, "validation": "request_only", "planned": {"operation": call.name, "arguments": call.arguments}, "deferred": ["Execution, service calls, source code execution, cache generation, and output creation were not performed"]}),
+        );
     };
     if request.operations.is_empty() {
         return Err("edit request requires at least one operation".into());
     }
     let mut project = snapshot.project.clone();
     let scope = edit::resolve_scope(&project, &request.scope.clone().unwrap_or_default())?.logical;
-    let anchor = request.frame.unwrap_or(snapshot.player.position.as_frame(project.fps));
+    let anchor = request
+        .frame
+        .unwrap_or(snapshot.player.position.as_frame(project.fps));
     let mut deferred = Vec::new();
     let mut details = Vec::new();
     for (index, operation) in request.operations.iter().enumerate() {
@@ -207,7 +240,11 @@ pub fn dry_run(call: &ApiCall, snapshot: &LiveSnapshot) -> Result<Value, String>
                 if let Some(s) = &req.scope {
                     edit::resolve_scope(&project, s)?;
                 }
-                if req.track.as_ref().is_some_and(|t| t.kind() != ClipKind::Video || project.track(t).is_none()) {
+                if req
+                    .track
+                    .as_ref()
+                    .is_some_and(|t| t.kind() != ClipKind::Video || project.track(t).is_none())
+                {
                     return Err("Ebi insertion requires an existing video target track".into());
                 }
                 validate_project_ebi_path(&project, &req.path)?;
@@ -224,7 +261,9 @@ pub fn dry_run(call: &ApiCall, snapshot: &LiveSnapshot) -> Result<Value, String>
             deferred.push(json!({"index": index, "operation": operation, "reason": "media inspection, conversion, or generation requires execution"}));
             continue;
         }
-        if let Some(detail) = edit::apply_non_import(&mut project, operation, anchor, &scope)?.details {
+        if let Some(detail) =
+            edit::apply_non_import(&mut project, operation, anchor, &scope)?.details
+        {
             details.push(detail);
         }
     }
@@ -232,7 +271,12 @@ pub fn dry_run(call: &ApiCall, snapshot: &LiveSnapshot) -> Result<Value, String>
         project.validate()?;
     }
     let mut changes = Vec::new();
-    diff("", &to_json(&snapshot.project)?, &to_json(&project)?, &mut changes);
+    diff(
+        "",
+        &to_json(&snapshot.project)?,
+        &to_json(&project)?,
+        &mut changes,
+    );
     Ok(json!({
         "dry_run": true,
         "base_revision": base_revision,

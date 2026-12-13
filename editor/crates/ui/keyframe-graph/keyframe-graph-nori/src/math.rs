@@ -109,10 +109,10 @@ pub(crate) fn for_each_keyframe_position(
     width: f64,
     height: f64,
     frame_step: Time,
+    progresses: &mut Vec<f64>,
     visit: impl FnMut(Time, DVec2),
 ) {
-    let mut progresses = Vec::new();
-    let range = graph_range(graph, &mut progresses);
+    let range = graph_range(graph, progresses);
     for_each_keyframe_position_in_range(graph, domain, range, width, height, frame_step, visit);
 }
 

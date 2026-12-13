@@ -2,16 +2,12 @@
 use ebi_core::Fraction;
 use ebi_runtime::ebi_lang::Prepared;
 pub use ebi_runtime::ebi_render::RenderedElement;
-#[cfg(not(target_arch = "wasm32"))]
-use ebi_runtime::{
-    Observation,
-    ebi_lang::SourceLocation,
-    ebi_render::{Options, Renderer, Scene},
-};
 use shrimply_project_document::project::{CanvasSize, ItemAddress, Time, VideoItem};
-#[cfg(not(target_arch = "wasm32"))]
-use std::sync::{OnceLock, Weak, mpsc};
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::Arc,
+};
 
 /// Immutable identity of the exact native scene/time used to draw a source frame.
 /// Only presented frames retain these snapshots; no global scene history is kept.
@@ -20,19 +16,21 @@ pub struct FrameSource {
     time: Fraction,
     viewport: ebi_core::Viewport,
     #[cfg(not(target_arch = "wasm32"))]
-    observation: Weak<Observation>,
+    observation: std::sync::Weak<ebi_runtime::Observation>,
     #[cfg(not(target_arch = "wasm32"))]
     revision: u64,
     item_id: uuid::Uuid,
     path: PathBuf,
 }
+
 /// Each nested clip instance has its own key; conflicting samples of one instance are omitted.
 #[derive(Default)]
 pub struct FrameSources {
-    sources: std::collections::HashMap<ItemAddress, Arc<FrameSource>>,
-    ambiguous: std::collections::HashSet<ItemAddress>,
+    sources: HashMap<ItemAddress, Arc<FrameSource>>,
+    ambiguous: HashSet<ItemAddress>,
     element_tree: Option<(ItemAddress, ElementTree)>,
 }
+
 pub struct ElementTree {
     pub elements: Arc<[RenderedElement]>,
     pub transform: panko::Mat3,
@@ -89,6 +87,7 @@ impl FrameSources {
         }
     }
 }
+
 impl FrameSource {
     pub fn same_description(&self, other: &Self) -> bool {
         Arc::ptr_eq(&self.prepared, &other.prepared)
@@ -103,7 +102,7 @@ impl FrameSource {
         prepared: Arc<Prepared>,
         time: Fraction,
         viewport: ebi_core::Viewport,
-        #[cfg(not(target_arch = "wasm32"))] observation: &Arc<Observation>,
+        #[cfg(not(target_arch = "wasm32"))] observation: &Arc<ebi_runtime::Observation>,
     ) -> Arc<Self> {
         Arc::new(Self {
             prepared,
@@ -118,6 +117,7 @@ impl FrameSource {
         })
     }
 }
+
 pub struct Request {
     pub source: Arc<FrameSource>,
     pub item: VideoItem,
@@ -128,6 +128,7 @@ pub struct Request {
     pub point: [f32; 2],
     pub tolerance_px: f32,
 }
+
 #[derive(Clone, Debug)]
 pub struct Location {
     pub path: PathBuf,
@@ -135,6 +136,7 @@ pub struct Location {
     pub column: usize,
     pub line_text: Arc<str>,
 }
+
 pub struct Inspection {
     pub id: String,
     pub kind: &'static str,
@@ -147,28 +149,17 @@ pub struct Inspection {
     pub call_sites: Vec<Location>,
     source: Arc<FrameSource>,
 }
-/// Source edits never leave a result pointing into a different prepared revision.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn is_current(inspection: &Inspection) -> bool {
-    let source = &inspection.source;
-    let Some(observation) = source.observation.upgrade() else {
-        return false;
-    };
-    let snapshot = observation.snapshot();
-    !snapshot.preparing
-        && snapshot.diagnostic.is_none()
-        && snapshot.revision == source.revision
-        && snapshot.prepared.as_ref().is_some_and(|prepared| {
-            std::ptr::eq(Arc::as_ptr(prepared), Arc::as_ptr(&source.prepared))
-        })
-}
+
 /// A result remains attached to its exact presented source scene and sample time.
 pub fn matches_frame(inspection: &Inspection, frame: &FrameSource) -> bool {
     same_sample(&inspection.source, frame)
 }
+
 fn same_sample(source: &FrameSource, frame: &FrameSource) -> bool {
     #[cfg(not(target_arch = "wasm32"))]
-    if source.revision != frame.revision || !Weak::ptr_eq(&source.observation, &frame.observation) {
+    if source.revision != frame.revision
+        || !std::sync::Weak::ptr_eq(&source.observation, &frame.observation)
+    {
         return false;
     }
     source.item_id == frame.item_id
@@ -177,140 +168,170 @@ fn same_sample(source: &FrameSource, frame: &FrameSource) -> bool {
         && source.viewport == frame.viewport
         && Arc::ptr_eq(&source.prepared, &frame.prepared)
 }
+
 #[cfg(not(target_arch = "wasm32"))]
-type ResultSender = mpsc::SyncSender<Result<Option<Inspection>, String>>;
+pub use native::*;
+
 #[cfg(not(target_arch = "wasm32"))]
-struct Job {
-    request: Request,
-    result: ResultSender,
-}
-#[cfg(not(target_arch = "wasm32"))]
-static WORKER: OnceLock<Result<mpsc::SyncSender<Job>, String>> = OnceLock::new();
-/// Queue a click without source I/O, evaluation, recording, or GPU readback on the caller.
-/// A bounded queue refuses excess clicks instead of retaining unbounded source snapshots.
-#[cfg(not(target_arch = "wasm32"))]
-pub fn request(
-    request: Request,
-) -> Result<mpsc::Receiver<Result<Option<Inspection>, String>>, String> {
-    if request.source.item_id != request.item.id
-        || request.source.path != request.item.source_path()
-    {
-        return Err("Ebi inspection source does not match the selected clip".into());
-    }
-    if request.source.observation.strong_count() == 0 {
-        return Err("Ebi preview source is no longer active; inspect the refreshed preview".into());
-    }
-    let sender = WORKER
-        .get_or_init(|| {
-            let (sender, receiver) = mpsc::sync_channel::<Job>(1);
-            std::thread::Builder::new()
-                .name("ebi-element-inspection".into())
-                .spawn(move || {
-                    let mut renderer = Renderer::default();
-                    let mut scene: Option<(Weak<Prepared>, ebi_core::Viewport, Scene)> = None;
-                    while let Ok(job) = receiver.recv() {
-                        let result = inspect(&mut renderer, &mut scene, &job.request);
-                        let _ = job.result.send(result);
-                    }
-                })
-                .map_err(|error| format!("could not start Ebi element inspection: {error}"))?;
-            Ok(sender)
-        })
-        .as_ref()
-        .map_err(Clone::clone)?;
-    let (result, receiver) = mpsc::sync_channel(1);
-    sender
-        .try_send(Job { request, result })
-        .map_err(|error| match error {
-            mpsc::TrySendError::Full(_) => {
-                "Ebi element inspection is busy; try the click again".to_owned()
-            }
-            mpsc::TrySendError::Disconnected(_) => {
-                "Ebi element inspection worker stopped".to_owned()
-            }
-        })?;
-    Ok(receiver)
-}
-#[cfg(not(target_arch = "wasm32"))]
-fn inspect(
-    renderer: &mut Renderer,
-    scene: &mut Option<(Weak<Prepared>, ebi_core::Viewport, Scene)>,
-    request: &Request,
-) -> Result<Option<Inspection>, String> {
-    let token = &request.source;
-    let prepared = &token.prepared;
-    if token.viewport.width != request.canvas.width
-        || token.viewport.height != request.canvas.height
-        || token.viewport.rate != request.rate
-    {
-        return Err("Ebi preview viewport changed; inspect the refreshed preview".into());
-    }
-    let Some(time) = super::sample_time(&request.item, request.position, prepared) else {
-        return Ok(None);
+mod native {
+    use super::*;
+    use ebi_runtime::{
+        ebi_lang::SourceLocation,
+        ebi_render::{Options, Renderer, Scene},
     };
-    if time != token.time {
-        return Err("Ebi preview time changed; inspect the refreshed preview".into());
+    use std::{
+        path::Path,
+        sync::{OnceLock, Weak, mpsc},
+    };
+
+    /// Source edits never leave a result pointing into a different prepared revision.
+    pub fn is_current(inspection: &Inspection) -> bool {
+        let source = &inspection.source;
+        let Some(observation) = source.observation.upgrade() else {
+            return false;
+        };
+        let snapshot = observation.snapshot();
+        !snapshot.preparing
+            && snapshot.diagnostic.is_none()
+            && snapshot.revision == source.revision
+            && snapshot
+                .prepared
+                .as_ref()
+                .is_some_and(|prepared| Arc::ptr_eq(prepared, &source.prepared))
     }
-    if scene.as_ref().is_none_or(|(previous, viewport, _)| {
-        viewport != &token.viewport || !std::ptr::eq(previous.as_ptr(), Arc::as_ptr(prepared))
-    }) {
-        *scene = Some((
-            Arc::downgrade(prepared),
-            token.viewport.clone(),
-            renderer.prepare(
-                prepared
-                    .animation_for_viewport(token.viewport.width, token.viewport.height)
-                    .map_err(|error| error.to_string())?,
-            )?,
-        ));
+
+    struct Job {
+        request: Request,
+        result: mpsc::SyncSender<Result<Option<Inspection>, String>>,
     }
-    let scene = &scene.as_ref().expect("prepared inspection scene").2;
-    let options = Options::for_animation(scene.animation());
-    let Some(hit) = renderer.pick(
-        scene,
-        token.time,
-        &options,
-        request.point,
-        request.tolerance_px,
-    )?
-    else {
-        return Ok(None);
-    };
-    let origin = std::iter::once(&hit.id)
-        .chain(hit.ancestors.iter().rev())
-        .find_map(|id| prepared.element_sources.get(id).map(|source| (id, source)));
-    let source = origin.map(|(_, source)| source);
-    let source_element = origin.map(|(id, _)| id.clone());
-    let parent = if request.item.project_text_path().is_some() {
-        std::path::Path::new("")
-    } else {
-        request
-            .item
-            .file
-            .path()
-            .parent()
-            .unwrap_or(std::path::Path::new("."))
-    };
-    let location = |source: &SourceLocation| Location {
-        path: parent.join(source.source.as_ref()),
-        line: source.span.line,
-        column: source.span.column,
-        line_text: Arc::from(prepared.source_line(source).unwrap_or("")),
-    };
-    let inspection = Inspection {
-        id: hit.id,
-        kind: hit.kind,
-        ancestors: hit.ancestors,
-        quad: hit.quad,
-        creation: source.map(|source| location(&source.creation)),
-        source_element,
-        call_sites: source
-            .map(|source| source.call_sites.iter().map(location).collect())
-            .unwrap_or_default(),
-        source: token.clone(),
-    };
-    if !is_current(&inspection) {
-        return Err("Ebi source changed during inspection; inspect the refreshed preview".into());
+
+    static WORKER: OnceLock<Result<mpsc::SyncSender<Job>, String>> = OnceLock::new();
+
+    /// Queue a click without source I/O, evaluation, recording, or GPU readback on the caller.
+    /// A bounded queue refuses excess clicks instead of retaining unbounded source snapshots.
+    pub fn request(
+        request: Request,
+    ) -> Result<mpsc::Receiver<Result<Option<Inspection>, String>>, String> {
+        if request.source.item_id != request.item.id
+            || request.source.path != request.item.source_path()
+        {
+            return Err("Ebi inspection source does not match the selected clip".into());
+        }
+        if request.source.observation.strong_count() == 0 {
+            return Err(
+                "Ebi preview source is no longer active; inspect the refreshed preview".into(),
+            );
+        }
+        let sender = WORKER
+            .get_or_init(|| {
+                let (sender, receiver) = mpsc::sync_channel::<Job>(1);
+                std::thread::Builder::new()
+                    .name("ebi-element-inspection".into())
+                    .spawn(move || {
+                        let mut renderer = Renderer::default();
+                        let mut scene: Option<(Weak<Prepared>, ebi_core::Viewport, Scene)> = None;
+                        while let Ok(job) = receiver.recv() {
+                            let _ =
+                                job.result
+                                    .send(inspect(&mut renderer, &mut scene, &job.request));
+                        }
+                    })
+                    .map_err(|error| format!("could not start Ebi element inspection: {error}"))?;
+                Ok(sender)
+            })
+            .as_ref()
+            .map_err(Clone::clone)?;
+        let (result, receiver) = mpsc::sync_channel(1);
+        sender
+            .try_send(Job { request, result })
+            .map_err(|error| match error {
+                mpsc::TrySendError::Full(_) => {
+                    "Ebi element inspection is busy; try the click again".to_owned()
+                }
+                mpsc::TrySendError::Disconnected(_) => {
+                    "Ebi element inspection worker stopped".to_owned()
+                }
+            })?;
+        Ok(receiver)
     }
-    Ok(Some(inspection))
+
+    fn inspect(
+        renderer: &mut Renderer,
+        scene: &mut Option<(Weak<Prepared>, ebi_core::Viewport, Scene)>,
+        request: &Request,
+    ) -> Result<Option<Inspection>, String> {
+        let token = &request.source;
+        let prepared = &token.prepared;
+        if token.viewport.width != request.canvas.width
+            || token.viewport.height != request.canvas.height
+            || token.viewport.rate != request.rate
+        {
+            return Err("Ebi preview viewport changed; inspect the refreshed preview".into());
+        }
+        let Some(time) = super::super::sample_time(&request.item, request.position, prepared)
+        else {
+            return Ok(None);
+        };
+        if time != token.time {
+            return Err("Ebi preview time changed; inspect the refreshed preview".into());
+        }
+        if scene.as_ref().is_none_or(|(previous, viewport, _)| {
+            viewport != &token.viewport || !std::ptr::eq(previous.as_ptr(), Arc::as_ptr(prepared))
+        }) {
+            *scene = Some((
+                Arc::downgrade(prepared),
+                token.viewport.clone(),
+                renderer.prepare(
+                    prepared
+                        .animation_for_viewport(token.viewport.width, token.viewport.height)
+                        .map_err(|error| error.to_string())?,
+                )?,
+            ));
+        }
+        let scene = &scene.as_ref().expect("prepared inspection scene").2;
+        let options = Options::for_animation(scene.animation());
+        let Some(hit) = renderer.pick(
+            scene,
+            token.time,
+            &options,
+            request.point,
+            request.tolerance_px,
+        )?
+        else {
+            return Ok(None);
+        };
+        let origin = std::iter::once(&hit.id)
+            .chain(hit.ancestors.iter().rev())
+            .find_map(|id| prepared.element_sources.get(id).map(|source| (id, source)));
+        let source = origin.map(|(_, source)| source);
+        let parent = if request.item.project_text_path().is_some() {
+            Path::new("")
+        } else {
+            request.item.file.path().parent().unwrap_or(Path::new("."))
+        };
+        let location = |source: &SourceLocation| Location {
+            path: parent.join(source.source.as_ref()),
+            line: source.span.line,
+            column: source.span.column,
+            line_text: Arc::from(prepared.source_line(source).unwrap_or("")),
+        };
+        let inspection = Inspection {
+            id: hit.id,
+            kind: hit.kind,
+            ancestors: hit.ancestors,
+            quad: hit.quad,
+            creation: source.map(|source| location(&source.creation)),
+            source_element: origin.map(|(id, _)| id.clone()),
+            call_sites: source
+                .map(|source| source.call_sites.iter().map(location).collect())
+                .unwrap_or_default(),
+            source: token.clone(),
+        };
+        if !is_current(&inspection) {
+            return Err(
+                "Ebi source changed during inspection; inspect the refreshed preview".into(),
+            );
+        }
+        Ok(Some(inspection))
+    }
 }

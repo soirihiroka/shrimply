@@ -86,10 +86,7 @@ pub(super) struct TransparentFillMaskCache(MaskCache<u8>);
 
 impl TransparentFillMaskCache {
     pub fn shared() -> Self {
-        static CACHES: LazyLock<Mutex<HashMap<PathBuf, MaskCache<u8>>>> =
-            LazyLock::new(|| Mutex::new(HashMap::new()));
-        let schema = format!(
-            "BEGIN;
+        const SCHEMA: &str = "BEGIN;
              CREATE TABLE IF NOT EXISTS masks (
                  cache_key TEXT NOT NULL,
                  frame INTEGER NOT NULL,
@@ -104,24 +101,25 @@ impl TransparentFillMaskCache {
                  frame_count INTEGER NOT NULL,
                  completed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
              ) WITHOUT ROWID;
-             DELETE FROM analyses WHERE cache_key NOT LIKE '{CACHE_VERSION}:%' OR cache_key LIKE '%:run:%';
-             DELETE FROM masks WHERE cache_version != {CACHE_VERSION} OR cache_key LIKE '%:run:%';
+             DELETE FROM analyses WHERE cache_key NOT LIKE '3:%' OR cache_key LIKE '%:run:%';
+             DELETE FROM masks WHERE cache_version != 3 OR cache_key LIKE '%:run:%';
              DELETE FROM analyses
              WHERE width <= 0 OR height <= 0 OR frame_count < 0
                 OR frame_count != (
                     SELECT COUNT(*) FROM masks
                     WHERE masks.cache_key = analyses.cache_key
-                      AND masks.cache_version = {CACHE_VERSION}
+                      AND masks.cache_version = 3
                 );
              DELETE FROM masks
              WHERE NOT EXISTS (SELECT 1 FROM analyses WHERE analyses.cache_key = masks.cache_key);
-             COMMIT;"
-        );
+             COMMIT;";
+        static CACHES: LazyLock<Mutex<HashMap<PathBuf, MaskCache<u8>>>> =
+            LazyLock::new(|| Mutex::new(HashMap::new()));
         Self(MaskCache::shared_in(
             &CACHES,
             "transparent-fill-masks.sqlite",
             MEMORY_FRAMES,
-            &schema,
+            SCHEMA,
         ))
     }
 
@@ -157,29 +155,14 @@ impl TransparentFillMaskCache {
     }
 
     pub fn insert_batch(&self, key: &str, batch: &[(i64, Vec<u8>)]) -> Result<(), String> {
-        if batch.is_empty() {
-            return Ok(());
-        }
-        self.0.with_store(|store| {
-            let tx = store
-                .connection
-                .transaction()
-                .map_err(|e| format!("begin transparent fill write: {e}"))?;
-            {
-                let mut stmt = tx
-                    .prepare_cached(
-                        "INSERT OR REPLACE INTO masks (cache_key, frame, png, cache_version)
-                         VALUES (?1, ?2, ?3, ?4)",
-                    )
-                    .map_err(|e| format!("prepare transparent fill write: {e}"))?;
-                for (frame, png) in batch {
-                    stmt.execute(params![key, frame, png, CACHE_VERSION])
-                        .map_err(|e| format!("write transparent fill mask cache: {e}"))?;
-                }
-            }
-            tx.commit()
-                .map_err(|e| format!("commit transparent fill write: {e}"))
-        })
+        self.0.insert_batch(
+            key,
+            CACHE_VERSION,
+            "INSERT OR REPLACE INTO masks (cache_key, frame, png, cache_version)
+             VALUES (?1, ?2, ?3, ?4)",
+            "transparent fill",
+            batch,
+        )
     }
 
     pub fn publish_analysis(

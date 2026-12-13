@@ -27,7 +27,7 @@ impl Upload {
         self.write_bytes(device, queue, label, bytemuck::cast_slice(values), usage)
     }
 
-    pub(super) fn write_raw<T: Copy + Default>(
+    pub(super) fn write_raw<T: crate::gpu::ReflectedBytes>(
         &mut self,
         device: &Device,
         queue: &Queue,

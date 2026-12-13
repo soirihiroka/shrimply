@@ -83,6 +83,7 @@ impl State {
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             wgpu::util::TextureDataOrder::LayerMajor,
             &[0, 0, 0, 0],
@@ -115,7 +116,8 @@ impl Renderer {
             .ok_or("3D output dimensions overflow")?;
         let output = self.allocate(checked_rgba_bytes(width, height, "3D output")?)?;
 
-        let composite_view = background.map(|(buf, size)| self.unpack_to_texture(buf, [size.0, size.1], true));
+        let composite_view =
+            background.map(|(buf, size)| self.unpack_to_texture(buf, [size.0, size.1], true));
 
         let device = &self.device.device;
         let queue = &self.device.queue;
@@ -158,6 +160,7 @@ impl Renderer {
                     | wgpu::TextureUsages::COPY_DST
                     | wgpu::TextureUsages::RENDER_ATTACHMENT,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             queue.write_texture(
                 wgpu::TexelCopyTextureInfo {
@@ -179,9 +182,12 @@ impl Renderer {
                 },
             );
             if levels > 1 {
-                let mut enc = device.create_command_encoder(&Default::default());
+                let mut enc = self
+                    .device
+                    .device
+                    .create_command_encoder(&Default::default());
                 self.generate_mips(&mut enc, &tex, levels);
-                queue.submit(Some(enc.finish()));
+                self.device.queue.submit(Some(enc.finish()));
             }
             let device = &self.device.device;
             self.obj.as_mut().unwrap().uploaded = Some(Uploaded {
@@ -233,7 +239,7 @@ impl Renderer {
                 let half_pixels: Vec<u16> = decoded
                     .pixels
                     .iter()
-                    .flat_map(|p| p.map(|v| f16::from_f32(v).to_bits()))
+                    .flat_map(|p| p.map(|v| f16::from_f32(v).to_bits()).to_array())
                     .collect();
                 let device = &self.device.device;
                 let queue = &self.device.queue;
@@ -252,6 +258,7 @@ impl Renderer {
                         | wgpu::TextureUsages::COPY_DST
                         | wgpu::TextureUsages::RENDER_ATTACHMENT,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 });
                 queue.write_texture(
                     wgpu::TexelCopyTextureInfo {
@@ -273,9 +280,12 @@ impl Renderer {
                     },
                 );
                 if levels > 1 {
-                    let mut enc = device.create_command_encoder(&Default::default());
+                    let mut enc = self
+                        .device
+                        .device
+                        .create_command_encoder(&Default::default());
                     self.generate_mips(&mut enc, &tex, levels);
-                    queue.submit(Some(enc.finish()));
+                    self.device.queue.submit(Some(enc.finish()));
                 }
                 self.obj.as_mut().unwrap().environment = Some(Environment {
                     identity: env_id.clone(),
@@ -303,7 +313,12 @@ impl Renderer {
             self.allocate(64)?
         };
         let outline_distance = if region_outline {
-            self.allocate(checked_pixel_bytes(width, height, size_of::<[f32; 2]>(), "3D outline")?)?
+            self.allocate(checked_pixel_bytes(
+                width,
+                height,
+                size_of::<[f32; 2]>(),
+                "3D outline",
+            )?)?
         } else {
             self.allocate(64)?
         };
@@ -353,21 +368,66 @@ impl Renderer {
                 label: Some("obj_compute"),
                 layout: &state.obj_compute.get_bind_group_layout(0),
                 entries: &[
-                    wgpu::BindGroupEntry { binding: shader::SCENE_BINDING, resource: scene_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: shader::OUTPUT_SIZE_BINDING, resource: size_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: shader::VERTICES_BINDING, resource: u.vertices.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: shader::MATERIALS_BINDING, resource: u.materials.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: shader::MESH_INSTANCES_BINDING, resource: u.instances.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: shader::BVH_NODES_BINDING, resource: u.bvh_nodes.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: shader::BVH_TRIANGLES_BINDING, resource: u.bvh_triangles.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: shader::MATERIAL_TEXTURE_BINDING, resource: wgpu::BindingResource::TextureView(&u.material_texture) },
-                    wgpu::BindGroupEntry { binding: shader::MATERIAL_SAMPLER_BINDING, resource: wgpu::BindingResource::Sampler(&state.material_sampler) },
-                    wgpu::BindGroupEntry { binding: shader::ENVIRONMENT_TEXTURE_BINDING, resource: wgpu::BindingResource::TextureView(env_view) },
-                    wgpu::BindGroupEntry { binding: shader::ENVIRONMENT_SAMPLER_BINDING, resource: wgpu::BindingResource::Sampler(&state.environment_sampler) },
-                    wgpu::BindGroupEntry { binding: shader::COMPOSITE_TEXTURE_BINDING, resource: wgpu::BindingResource::TextureView(comp_view) },
-                    wgpu::BindGroupEntry { binding: shader::OUTPUT_PIXELS_BINDING, resource: output.raw().as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: shader::OUTLINE_GUIDE_BINDING, resource: outline_guide.raw().as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: shader::DENOISER_BUFFERS_BINDING, resource: denoiser_buf.raw().as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: shader::SCENE_BINDING,
+                        resource: scene_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::OUTPUT_SIZE_BINDING,
+                        resource: size_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::VERTICES_BINDING,
+                        resource: u.vertices.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::MATERIALS_BINDING,
+                        resource: u.materials.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::MESH_INSTANCES_BINDING,
+                        resource: u.instances.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::BVH_NODES_BINDING,
+                        resource: u.bvh_nodes.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::BVH_TRIANGLES_BINDING,
+                        resource: u.bvh_triangles.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::MATERIAL_TEXTURE_BINDING,
+                        resource: wgpu::BindingResource::TextureView(&u.material_texture),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::MATERIAL_SAMPLER_BINDING,
+                        resource: wgpu::BindingResource::Sampler(&state.material_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::ENVIRONMENT_TEXTURE_BINDING,
+                        resource: wgpu::BindingResource::TextureView(env_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::ENVIRONMENT_SAMPLER_BINDING,
+                        resource: wgpu::BindingResource::Sampler(&state.environment_sampler),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::COMPOSITE_TEXTURE_BINDING,
+                        resource: wgpu::BindingResource::TextureView(comp_view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::OUTPUT_PIXELS_BINDING,
+                        resource: output.raw().as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::OUTLINE_GUIDE_BINDING,
+                        resource: outline_guide.raw().as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::DENOISER_BUFFERS_BINDING,
+                        resource: denoiser_buf.raw().as_entire_binding(),
+                    },
                 ],
             });
             let mut pass = encoder.begin_compute_pass(&Default::default());
@@ -382,22 +442,52 @@ impl Renderer {
                 label: Some("obj_outline_distance"),
                 layout: &state.outline_distance.get_bind_group_layout(0),
                 entries: &[
-                    wgpu::BindGroupEntry { binding: shader::SCENE_BINDING, resource: scene_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: shader::OUTPUT_SIZE_BINDING, resource: size_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: shader::OUTLINE_GUIDE_BINDING, resource: outline_guide.raw().as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: shader::OUTLINE_DISTANCE_BINDING, resource: outline_distance.raw().as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: shader::SCENE_BINDING,
+                        resource: scene_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::OUTPUT_SIZE_BINDING,
+                        resource: size_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::OUTLINE_GUIDE_BINDING,
+                        resource: outline_guide.raw().as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::OUTLINE_DISTANCE_BINDING,
+                        resource: outline_distance.raw().as_entire_binding(),
+                    },
                 ],
             });
             let apply_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("obj_outline_apply"),
                 layout: &state.outline_apply.get_bind_group_layout(0),
                 entries: &[
-                    wgpu::BindGroupEntry { binding: shader::SCENE_BINDING, resource: scene_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: shader::OUTPUT_SIZE_BINDING, resource: size_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: shader::OUTLINE_GUIDE_BINDING, resource: outline_guide.raw().as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: shader::OUTLINE_DISTANCE_BINDING, resource: outline_distance.raw().as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: shader::OUTPUT_PIXELS_BINDING, resource: output.raw().as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: shader::DENOISER_BUFFERS_BINDING, resource: denoiser_buf.raw().as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: shader::SCENE_BINDING,
+                        resource: scene_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::OUTPUT_SIZE_BINDING,
+                        resource: size_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::OUTLINE_GUIDE_BINDING,
+                        resource: outline_guide.raw().as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::OUTLINE_DISTANCE_BINDING,
+                        resource: outline_distance.raw().as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::OUTPUT_PIXELS_BINDING,
+                        resource: output.raw().as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::DENOISER_BUFFERS_BINDING,
+                        resource: denoiser_buf.raw().as_entire_binding(),
+                    },
                 ],
             });
             let mut pass = encoder.begin_compute_pass(&Default::default());
@@ -419,16 +509,37 @@ impl Renderer {
             let depth_normal = self.allocate(float_bytes)?;
             let filtered_beauty = self.allocate(float_bytes)?;
             let filtered_bg = self.allocate(float_bytes)?;
-            let mut enc = self.device.device.create_command_encoder(&Default::default());
+            let mut enc = self
+                .device
+                .device
+                .create_command_encoder(&Default::default());
             let plane_u64 = denoiser_plane_bytes as u64;
             let copy_u64 = float_bytes as u64;
             enc.copy_buffer_to_buffer(denoiser_buf.raw(), 0, beauty.raw(), 0, copy_u64);
             enc.copy_buffer_to_buffer(denoiser_buf.raw(), plane_u64, bg_buf.raw(), 0, copy_u64);
-            enc.copy_buffer_to_buffer(denoiser_buf.raw(), plane_u64 * 2, depth_normal.raw(), 0, copy_u64);
+            enc.copy_buffer_to_buffer(
+                denoiser_buf.raw(),
+                plane_u64 * 2,
+                depth_normal.raw(),
+                0,
+                copy_u64,
+            );
             self.device.queue.submit(Some(enc.finish()));
 
-            self.denoise_atrous(&beauty, &filtered_beauty, &depth_normal, (width, height), submissions)?;
-            self.denoise_atrous(&bg_buf, &filtered_bg, &depth_normal, (width, height), submissions)?;
+            self.denoise_atrous(
+                &beauty,
+                &filtered_beauty,
+                &depth_normal,
+                (width, height),
+                submissions,
+            )?;
+            self.denoise_atrous(
+                &bg_buf,
+                &filtered_bg,
+                &depth_normal,
+                (width, height),
+                submissions,
+            )?;
 
             let device = &self.device.device;
             let state = self.obj.as_ref().unwrap();
@@ -436,11 +547,26 @@ impl Renderer {
                 label: Some("obj_denoise_composite"),
                 layout: &state.denoise_composite.get_bind_group_layout(0),
                 entries: &[
-                    wgpu::BindGroupEntry { binding: shader::OUTPUT_SIZE_BINDING, resource: size_buf.as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: shader::OUTPUT_PIXELS_BINDING, resource: output.raw().as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: shader::DENOISED_BEAUTY_BINDING, resource: filtered_beauty.raw().as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: shader::DENOISED_BACKGROUND_BINDING, resource: filtered_bg.raw().as_entire_binding() },
-                    wgpu::BindGroupEntry { binding: shader::DENOISER_ALPHA_SOURCE_BINDING, resource: beauty.raw().as_entire_binding() },
+                    wgpu::BindGroupEntry {
+                        binding: shader::OUTPUT_SIZE_BINDING,
+                        resource: size_buf.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::OUTPUT_PIXELS_BINDING,
+                        resource: output.raw().as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::DENOISED_BEAUTY_BINDING,
+                        resource: filtered_beauty.raw().as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::DENOISED_BACKGROUND_BINDING,
+                        resource: filtered_bg.raw().as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: shader::DENOISER_ALPHA_SOURCE_BINDING,
+                        resource: beauty.raw().as_entire_binding(),
+                    },
                 ],
             });
             let mut enc = device.create_command_encoder(&Default::default());

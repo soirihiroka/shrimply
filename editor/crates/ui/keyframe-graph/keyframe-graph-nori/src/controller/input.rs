@@ -21,6 +21,14 @@ impl FrameGraphInputResult {
         }
     }
 
+    fn merge(&mut self, other: Self) {
+        self.actions.extend(other.actions);
+        self.redraw |= other.redraw;
+        self.handled |= other.handled;
+        self.focus |= other.focus;
+        self.cancelled |= other.cancelled;
+    }
+
     /// Keep native adapters from dropping gesture cancellation or history requests.
     pub fn into_actions(mut self, component: usize) -> Vec<FrameGraphComponentAction> {
         if self.cancelled {
@@ -161,9 +169,7 @@ impl FrameGraphComponents {
                         false,
                         FrameGraphScrollInput::Surface,
                     );
-                    let zoom = self.input_magnify(f64::from(scale).ln(), anchor);
-                    update.redraw |= zoom.redraw;
-                    update.handled |= zoom.handled;
+                    update.merge(self.input_magnify(f64::from(scale).ln(), anchor));
                     update
                 }
                 TouchAction::History { redo } => {
@@ -171,11 +177,7 @@ impl FrameGraphComponents {
                     self.input_end_pointer()
                 }
             };
-            result.actions.extend(update.actions);
-            result.redraw |= update.redraw;
-            result.handled |= update.handled;
-            result.focus |= update.focus;
-            result.cancelled |= update.cancelled;
+            result.merge(update);
         }
         if !self.input_touch_active() {
             self.touch_playhead = None;

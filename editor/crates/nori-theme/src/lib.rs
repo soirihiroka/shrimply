@@ -368,11 +368,8 @@ impl ScrollbarStyle {
     }
 }
 
-impl Palette {
-    /// Custom colors follow the same scheme as built-in semantic roles.
-    pub fn light_dark(&self, light: Color, dark: Color) -> Color {
-        if self.dark { dark } else { light }
-    }
+pub(crate) fn rgb(hex: u32) -> Color {
+    Color::from(Color::from_rgb_u32(hex))
 }
 
 impl Theme for Palette {
@@ -565,6 +562,8 @@ pub trait Theme {
             self.scroll_behavior(),
             colors.foreground,
             Color::TRANSPARENT,
+            RefreshGlyph::Circular,
+            None,
         );
     }
 
@@ -699,29 +698,14 @@ impl Style {
         effect: ScrollEffect,
         colors: Palette,
     ) {
-        if self == Self::LiquidGlass {
-            if effect.pull_progress > 0.0 || effect.refreshing {
-                let progress = if effect.refreshing {
-                    1.0
-                } else {
-                    effect.pull_progress
-                };
-                painter.indicator(RefreshIndicator {
-                    travel: 38.0 * progress,
-                    diameter: 20.0,
-                    surface: Color::TRANSPARENT,
-                    foreground: colors.foreground,
-                    progress,
-                    refreshing: effect.refreshing,
-                    glyph: RefreshGlyph::RadialBars,
-                });
-            }
-            return;
-        }
-        let surface = if self == Self::MaterialExpressive {
-            colors.surface
-        } else {
-            Color::TRANSPARENT
+        let (surface, glyph, metrics) = match self {
+            Self::LiquidGlass => (
+                Color::TRANSPARENT,
+                RefreshGlyph::RadialBars,
+                Some((38.0, 20.0)),
+            ),
+            Self::MaterialExpressive => (colors.surface, RefreshGlyph::Circular, None),
+            Self::Adwaita => (Color::TRANSPARENT, RefreshGlyph::Circular, None),
         };
         scroll_effect::draw(
             painter,
@@ -729,6 +713,8 @@ impl Style {
             self.scroll_behavior(),
             colors.foreground,
             surface,
+            glyph,
+            metrics,
         );
     }
 }

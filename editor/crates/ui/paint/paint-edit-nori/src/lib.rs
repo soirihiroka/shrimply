@@ -196,14 +196,16 @@ fn remove_indices<T>(items: &mut Vec<T>, indices: &mut Vec<usize>) -> bool {
     }
     indices.sort_unstable();
     indices.dedup();
-    let mut changed = false;
-    for &index in indices.iter().rev() {
-        if index < items.len() {
-            items.remove(index);
-            changed = true;
-        }
-    }
-    changed
+    let before = items.len();
+    let mut cursor = 0;
+    let mut idx = 0;
+    items.retain(|_| {
+        let remove = indices.get(cursor) == Some(&idx);
+        cursor += usize::from(remove);
+        idx += 1;
+        !remove
+    });
+    items.len() != before
 }
 
 /// Removes complete fills and strokes in one mutation batch.
@@ -307,6 +309,6 @@ fn append_distinct(
     changed
 }
 
-fn bump_revision(revision: &mut u64) {
+pub(crate) fn bump_revision(revision: &mut u64) {
     *revision = revision.checked_add(1).expect("paint revision overflow");
 }

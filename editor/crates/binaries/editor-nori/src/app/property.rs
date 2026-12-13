@@ -50,6 +50,36 @@ impl Text {
 }
 
 impl Editor {
+    pub(crate) fn inspector_field(&self, action: Action) -> Option<&TextField> {
+        match action {
+            Action::InspectorText(i) => Some(&self.inspector_state.fields.get(&i)?.field),
+            Action::ExpressionText(i, part) => Some(
+                self.inspector_state
+                    .graphs
+                    .expressions
+                    .active
+                    .get(&i)?
+                    .text(part),
+            ),
+            _ => None,
+        }
+    }
+
+    pub(super) fn inspector_field_mut(&mut self, action: Action) -> Option<&mut TextField> {
+        match action {
+            Action::InspectorText(i) => Some(&mut self.inspector_state.fields.get_mut(&i)?.field),
+            Action::ExpressionText(i, part) => Some(
+                self.inspector_state
+                    .graphs
+                    .expressions
+                    .active
+                    .get_mut(&i)?
+                    .text_mut(part),
+            ),
+            _ => None,
+        }
+    }
+
     pub(super) fn update_text(&mut self, index: usize) -> Result<(), String> {
         let Some(text) = self
             .inspector_state
@@ -268,9 +298,9 @@ pub(super) fn options(
     command: impl Fn(String) -> Command,
 ) -> Vec<Choice> {
     shrimply_inspector_core::control::choices(control)
-        .map(|choice| Choice {
-            selected: choice.value == control.value,
-            ..Choice::new(choice.label, command(choice.value))
+        .map(|choice| {
+            let selected = choice.value == control.value;
+            Choice::new(choice.label, command(choice.value)).selected(selected)
         })
         .collect()
 }
@@ -284,25 +314,6 @@ pub(super) fn audio_options(_path: &std::path::Path, clear: Command) -> Vec<Choi
             Command::ShowFolder(_path.to_owned()),
         ),
     ]
-}
-impl App {
-    pub(super) fn choose_speech_audio(
-        &mut self,
-        action: PathAction,
-        _file: Option<&std::path::Path>,
-    ) {
-        #[cfg(target_arch = "wasm32")]
-        self.open_path(action);
-        #[cfg(not(target_arch = "wasm32"))]
-        self.choose_file(
-            action,
-            nori_sys::FileDialog::new().set_title(shrimply_i18n::text(
-                shrimply_inspector_core::tts::AUDIO_PICKER_TITLE,
-            )),
-            nori_sys::Selection::Open,
-            _file,
-        );
-    }
 }
 impl Property {
     pub(super) fn choices(self: &Rc<Self>) -> Vec<Choice> {
@@ -456,6 +467,24 @@ impl Edit {
 }
 
 impl App {
+    pub(super) fn choose_speech_audio(
+        &mut self,
+        action: PathAction,
+        _file: Option<&std::path::Path>,
+    ) {
+        #[cfg(target_arch = "wasm32")]
+        self.open_path(action);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.choose_file(
+            action,
+            nori_sys::FileDialog::new().set_title(shrimply_i18n::text(
+                shrimply_inspector_core::tts::AUDIO_PICKER_TITLE,
+            )),
+            nori_sys::Selection::Open,
+            _file,
+        );
+    }
+
     pub(super) fn inspector_control(&self, index: usize) -> Option<&InspectorControl> {
         let Screen::Editor(editor) = &self.screen else {
             return None;

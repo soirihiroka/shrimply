@@ -1,5 +1,5 @@
 //! Synchronize native audio with the same transport events on every UI host.
-use crate as player_state;
+use crate::{self as player_state, PlayerEvent, PositionChange, StateChange};
 use shrimply_project_document::Project;
 use std::{
     cell::{Cell, RefCell},
@@ -16,58 +16,41 @@ pub fn connect_audio_playback(
     let media_player = Rc::downgrade(audio_player);
     let audio_alive = media_player.clone();
     let media_state = Rc::downgrade(player_state);
-    let last_snapshot = player_state::snapshot(player_state);
-    let last_position = Rc::new(Cell::new(last_snapshot.position));
-    let last_playing = Rc::new(Cell::new(last_snapshot.playing));
-    let last_playback_speed = Rc::new(Cell::new(last_snapshot.playback_speed));
+    let init = player_state::snapshot(player_state);
+    let last = Cell::new((init.position, init.playing, init.playback_speed));
     player_state::connect_while_alive_named(
         player_state,
         "editor audio sync",
         move || audio_alive.strong_count() > 0,
         move |event| {
-            let (Some(project), Some(media_player)) = (project.upgrade(), media_player.upgrade())
-            else {
+            let (Some(project), Some(player), Some(state)) = (
+                project.upgrade(),
+                media_player.upgrade(),
+                media_state.upgrade(),
+            ) else {
                 return;
             };
-            let Some(media_state) = media_state.upgrade() else {
-                return;
-            };
-            let snapshot = player_state::snapshot(&media_state);
-            let position_changed = last_position.get() != snapshot.position;
-            let playing_changed = last_playing.get() != snapshot.playing;
-            let playback_speed_changed = last_playback_speed.get() != snapshot.playback_speed;
-            let project_audio_changed = matches!(
-                event,
-                player_state::PlayerEvent::Project(change) if change.audio
-            );
+            let snap = player_state::snapshot(&state);
+            let (prev_pos, prev_playing, prev_speed) =
+                last.replace((snap.position, snap.playing, snap.playback_speed));
+            let audio_changed = matches!(event, PlayerEvent::Project(c) if c.audio);
             let seek = matches!(
                 event,
-                player_state::PlayerEvent::State(player_state::StateChange {
-                    position: Some(
-                        player_state::PositionChange::Seek | player_state::PositionChange::Step
-                    ),
+                PlayerEvent::State(StateChange {
+                    position: Some(PositionChange::Seek | PositionChange::Step),
                     ..
                 })
             );
-            if project_audio_changed {
-                media_player.set_project(&project.borrow());
+            if audio_changed {
+                player.set_project(&project.borrow());
             }
-            if playing_changed
-                || (snapshot.playing && (seek || playback_speed_changed || project_audio_changed))
+            if prev_playing != snap.playing
+                || (snap.playing && (seek || prev_speed != snap.playback_speed || audio_changed))
             {
-                media_player.set_playing(
-                    snapshot.playing,
-                    snapshot.position,
-                    snapshot.playback_speed,
-                );
+                player.set_playing(snap.playing, snap.position, snap.playback_speed);
             }
-            if position_changed && !snapshot.playing && seek {
-                media_player.preview_from(snapshot.position);
-            }
-            if position_changed || playing_changed || playback_speed_changed {
-                last_position.set(snapshot.position);
-                last_playing.set(snapshot.playing);
-                last_playback_speed.set(snapshot.playback_speed);
+            if prev_pos != snap.position && !snap.playing && seek {
+                player.preview_from(snap.position);
             }
         },
     );

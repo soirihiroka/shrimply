@@ -86,24 +86,26 @@ macro_rules! vector_op {
 }
 
 macro_rules! vector_cmp {
-    ($len:literal, [$($field:ident),+], $($method:ident $op:tt),+) => {
-        $(
-            #[inline]
-            pub fn $method(self, rhs: Self) -> Mask<$len> {
-                Mask([$(self.$field $op rhs.$field),+])
-            }
-        )+
+    ($len:literal, [$($field:ident),+], $method:ident $op:tt) => {
+        #[inline]
+        pub fn $method(self, rhs: Self) -> Mask<$len> {
+            Mask([$(self.$field $op rhs.$field),+])
+        }
+    };
+    ($len:literal, $fields:tt, $($method:ident $op:tt),+) => {
+        $(vector_cmp!($len, $fields, $method $op);)+
     };
 }
 
 macro_rules! vector_unary {
-    ([$($field:ident),+], $($method:ident),+) => {
-        $(
-            #[inline]
-            pub fn $method(self) -> Self {
-                Self::new($(self.$field.$method()),+)
-            }
-        )+
+    ([$($field:ident),+], $method:ident) => {
+        #[inline]
+        pub fn $method(self) -> Self {
+            Self::new($(self.$field.$method()),+)
+        }
+    };
+    ($fields:tt, $($method:ident),+) => {
+        $(vector_unary!($fields, $method);)+
     };
 }
 
@@ -143,18 +145,12 @@ macro_rules! vector {
 
             #[inline]
             pub fn min(self, rhs: Self) -> Self {
-                Self::new(
-                    if self.$first < rhs.$first { self.$first } else { rhs.$first },
-                    $(if self.$field < rhs.$field { self.$field } else { rhs.$field }),+
-                )
+                Self::from_array(std::array::from_fn(|i| if self[i] < rhs[i] { self[i] } else { rhs[i] }))
             }
 
             #[inline]
             pub fn max(self, rhs: Self) -> Self {
-                Self::new(
-                    if self.$first > rhs.$first { self.$first } else { rhs.$first },
-                    $(if self.$field > rhs.$field { self.$field } else { rhs.$field }),+
-                )
+                Self::from_array(std::array::from_fn(|i| if self[i] > rhs[i] { self[i] } else { rhs[i] }))
             }
 
             #[inline]
@@ -461,10 +457,6 @@ pub const fn vec2(x: f32, y: f32) -> Vec2 {
 
 pub const fn vec3(x: f32, y: f32, z: f32) -> Vec3 {
     Vec3::new(x, y, z)
-}
-
-pub const fn vec4(x: f32, y: f32, z: f32, w: f32) -> Vec4 {
-    Vec4::new(x, y, z, w)
 }
 
 macro_rules! convert_vector {

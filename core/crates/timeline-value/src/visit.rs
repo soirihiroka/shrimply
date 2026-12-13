@@ -13,7 +13,7 @@ pub trait TimelineVisitor<'a> {
 
 pub trait TimelineVisitorMut<'a> {
     fn visit_mut<T: TimelineValueType + 'static>(&mut self, value: &'a mut TimelineValue<T>);
-    fn visit_id(&mut self, _id: &'a mut Uuid) {}
+    fn visit_id(&mut self, _id: &mut Uuid) {}
 }
 
 pub trait VisitTimelines {
@@ -23,10 +23,13 @@ pub trait VisitTimelines {
     fn ensure_ids(&mut self, seen: &mut HashSet<Uuid>) {
         struct EnsureIds<'s>(&'s mut HashSet<Uuid>);
         impl<'a> TimelineVisitorMut<'a> for EnsureIds<'_> {
-            fn visit_mut<T: TimelineValueType + 'static>(&mut self, value: &'a mut TimelineValue<T>) {
+            fn visit_mut<T: TimelineValueType + 'static>(
+                &mut self,
+                value: &'a mut TimelineValue<T>,
+            ) {
                 ensure_timeline_value_ids(value, self.0);
             }
-            fn visit_id(&mut self, id: &'a mut Uuid) {
+            fn visit_id(&mut self, id: &mut Uuid) {
                 ensure_unique_id(id, self.0);
             }
         }
@@ -300,10 +303,34 @@ macro_rules! impl_visit_timelines {
 macro_rules! timeline_struct {
     (
         $(#[$meta:meta])*
-        pub struct $name:ident $(=> $(#[$rmeta:meta])* pub struct $resolved:ident)? {
+        pub struct $name:ident => $(#[$rmeta:meta])* pub struct $resolved:ident {
             $(
                 $(#[$fmeta:meta])*
                 $kind:ident $field:ident : $ty:ty $(=> $rty:ty)? = $default:expr
+            ),* $(,)?
+        }
+    ) => {
+        $crate::timeline_struct! {
+            $(#[$meta])*
+            pub struct $name {
+                $(
+                    $(#[$fmeta])*
+                    $kind $field : $ty = $default
+                ),*
+            }
+        }
+
+        $(#[$rmeta])*
+        pub struct $resolved {
+            $(pub $field: $crate::timeline_struct!(@rty $ty $(=> $rty)?),)*
+        }
+    };
+    (
+        $(#[$meta:meta])*
+        pub struct $name:ident {
+            $(
+                $(#[$fmeta:meta])*
+                $kind:ident $field:ident : $ty:ty = $default:expr
             ),* $(,)?
         }
     ) => {
@@ -332,13 +359,6 @@ macro_rules! timeline_struct {
                 $($crate::timeline_struct!(@visit_mut self, v, $kind, $field);)*
             }
         }
-
-        $(
-            $(#[$rmeta])*
-            pub struct $resolved {
-                $(pub $field: $crate::timeline_struct!(@rty $ty $(=> $rty)?),)*
-            }
-        )?
     };
     (@ty tl $ty:ty) => { $crate::TimelineValue<$ty> };
     (@ty sub $ty:ty) => { $ty };

@@ -19,6 +19,24 @@ pub struct FrameGraphCore {
     components: Rc<RefCell<FrameGraphComponents>>,
 }
 
+macro_rules! forward_core {
+    (
+        $(ref fn $rname:ident(&self $(, $rarg:ident : $rty:ty)*) -> $rret:ty => $rtarget:ident;)*
+        $(mut fn $mname:ident(&self $(, $marg:ident : $mty:ty)*) $(-> $mret:ty)? => $mtarget:ident;)*
+    ) => {
+        $(
+            pub fn $rname(&self $(, $rarg: $rty)*) -> $rret {
+                self.components.borrow().$rtarget($($rarg),*)
+            }
+        )*
+        $(
+            pub fn $mname(&self $(, $marg: $mty)*) $(-> $mret)? {
+                self.components.borrow_mut().$mtarget($($marg),*)
+            }
+        )*
+    };
+}
+
 impl FrameGraphCore {
     pub fn single(state: FrameGraphState) -> Self {
         Self {
@@ -26,36 +44,34 @@ impl FrameGraphCore {
         }
     }
 
-    pub fn active_component(&self) -> usize {
-        self.components.borrow().active_component()
-    }
-
-    pub fn preferred_height(&self) -> i32 {
-        self.components.borrow().preferred_height()
-    }
-
-    pub fn status(&self) -> FrameGraphStatus {
-        self.components.borrow().status()
-    }
-
-    pub fn is_animating(&self) -> bool {
-        self.components.borrow().is_animating()
-    }
-
-    pub fn draw(&self, painter: &TimelinePainter, width: f64, height: f64) {
-        self.components.borrow_mut().draw(painter, width, height);
+    forward_core! {
+        ref fn active_component(&self) -> usize => active_component;
+        ref fn preferred_height(&self) -> i32 => preferred_height;
+        ref fn status(&self) -> FrameGraphStatus => status;
+        ref fn is_animating(&self) -> bool => is_animating;
+        ref fn touch_active(&self) -> bool => input_touch_active;
+        ref fn waiting_long_press(&self) -> bool => input_waiting_long_press;
+        mut fn draw(&self, painter: &TimelinePainter, width: f64, height: f64) => draw;
+        mut fn set_playhead(&self, playhead: Time) => set_playhead;
+        mut fn set_interpolation(&self, owner_id: Uuid, interpolation: Interpolation) => set_interpolation;
+        mut fn begin_pointer(&self, button: FrameGraphPointerButton, position: FrameGraphPointerPosition, modifiers: FrameGraphModifiers) -> FrameGraphInputResult => input_begin_pointer;
+        mut fn update_pointer(&self, position: FrameGraphPointerPosition) -> FrameGraphInputResult => input_update_pointer;
+        mut fn end_pointer(&self) -> FrameGraphInputResult => input_end_pointer;
+        mut fn cancel_pointer(&self) -> FrameGraphInputResult => input_cancel_pointer;
+        mut fn scroll(&self, dx: f64, dy: f64, position: FrameGraphPointerPosition, zoom: bool, input: FrameGraphScrollInput) -> FrameGraphInputResult => input_scroll;
+        mut fn magnify(&self, magnification: f64, position: FrameGraphPointerPosition) -> FrameGraphInputResult => input_magnify;
+        mut fn key(&self, key: FrameGraphKey) -> FrameGraphInputResult => input_key;
+        mut fn touch(&self, changes: &[shrimply_components_nori::input::TouchChange], position: FrameGraphPointerPosition) -> FrameGraphInputResult => input_touch;
+        mut fn poll_long_press(&self, position: FrameGraphPointerPosition) -> FrameGraphInputResult => input_poll_long_press;
+        mut fn cancel_touch(&self) -> FrameGraphInputResult => input_cancel_touch;
     }
 
     pub fn replace_active_graph(&self, graph: KeyframeGraph) {
-        let component = self.active_component();
-        self.components
-            .borrow_mut()
-            .replace_component_graph(component, graph);
+        self.components.borrow_mut().replace_graph(graph);
     }
 
     pub fn settle_key_moves(&self, moves: &[FrameGraphKeyMove], times: Option<&[Time]>) {
         let mut state = self.components.borrow_mut();
-        let component = state.active_component();
         if let Some(times) = times {
             assert_eq!(moves.len(), times.len(), "incomplete keyframe move reply");
             let moves: Vec<_> = moves
@@ -63,10 +79,10 @@ impl FrameGraphCore {
                 .zip(times)
                 .map(|(m, &time)| (m.old_time, m.time, time))
                 .collect();
-            state.reconcile_component_moves(component, &moves);
+            state.reconcile_moves(&moves);
         } else {
             let moves: Vec<_> = moves.iter().map(|m| (m.old_time, m.time)).collect();
-            state.rollback_component_moves(component, &moves);
+            state.rollback_moves(&moves);
         }
     }
 
@@ -90,16 +106,6 @@ impl FrameGraphCore {
 
     pub fn set_snapping(&self, (enabled, radius): (bool, f64)) {
         self.components.borrow_mut().set_snapping(enabled, radius);
-    }
-
-    pub fn set_playhead(&self, playhead: Time) {
-        self.components.borrow_mut().set_playhead(playhead);
-    }
-
-    pub fn set_interpolation(&self, owner_id: Uuid, interpolation: Interpolation) {
-        self.components
-            .borrow_mut()
-            .set_interpolation(owner_id, interpolation);
     }
 
     pub fn command(&self, command: FrameGraphCommand) -> FrameGraphInputResult {
@@ -134,68 +140,5 @@ impl FrameGraphCore {
             redraw: true,
             ..Default::default()
         }
-    }
-
-    pub fn begin_pointer(
-        &self,
-        button: FrameGraphPointerButton,
-        position: FrameGraphPointerPosition,
-        modifiers: FrameGraphModifiers,
-    ) -> FrameGraphInputResult {
-        self.components
-            .borrow_mut()
-            .input_begin_pointer(button, position, modifiers)
-    }
-    pub fn update_pointer(&self, position: FrameGraphPointerPosition) -> FrameGraphInputResult {
-        self.components.borrow_mut().input_update_pointer(position)
-    }
-    pub fn end_pointer(&self) -> FrameGraphInputResult {
-        self.components.borrow_mut().input_end_pointer()
-    }
-    pub fn cancel_pointer(&self) -> FrameGraphInputResult {
-        self.components.borrow_mut().input_cancel_pointer()
-    }
-    pub fn scroll(
-        &self,
-        dx: f64,
-        dy: f64,
-        position: FrameGraphPointerPosition,
-        zoom: bool,
-        input: FrameGraphScrollInput,
-    ) -> FrameGraphInputResult {
-        self.components
-            .borrow_mut()
-            .input_scroll(dx, dy, position, zoom, input)
-    }
-    pub fn magnify(
-        &self,
-        magnification: f64,
-        position: FrameGraphPointerPosition,
-    ) -> FrameGraphInputResult {
-        self.components
-            .borrow_mut()
-            .input_magnify(magnification, position)
-    }
-    pub fn key(&self, key: FrameGraphKey) -> FrameGraphInputResult {
-        self.components.borrow_mut().input_key(key)
-    }
-    pub fn touch(
-        &self,
-        changes: &[shrimply_components_nori::input::TouchChange],
-        position: FrameGraphPointerPosition,
-    ) -> FrameGraphInputResult {
-        self.components.borrow_mut().input_touch(changes, position)
-    }
-    pub fn touch_active(&self) -> bool {
-        self.components.borrow().input_touch_active()
-    }
-    pub fn waiting_long_press(&self) -> bool {
-        self.components.borrow().input_waiting_long_press()
-    }
-    pub fn poll_long_press(&self, position: FrameGraphPointerPosition) -> FrameGraphInputResult {
-        self.components.borrow_mut().input_poll_long_press(position)
-    }
-    pub fn cancel_touch(&self) -> FrameGraphInputResult {
-        self.components.borrow_mut().input_cancel_touch()
     }
 }

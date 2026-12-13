@@ -56,12 +56,7 @@ enum CompileState {
         progress: Option<Progress>,
         worker: Option<JoinHandle<()>>,
     },
-    Ready {
-        animation: Arc<CompiledAnimation>,
-        prepared: Arc<PreparedAnimation>,
-        parameters: Vec<ManimParameter>,
-    },
-    NeedsParameters(Vec<ManimParameter>),
+    Compiled(Compiled),
     Failed(String),
 }
 
@@ -129,13 +124,15 @@ impl Source {
                     changed,
                 }))
             }
-            CompileState::NeedsParameters(_) => Ok(Err(SourceStatus::NeedsParameters)),
+            CompileState::Compiled(Compiled::NeedsParameters(_)) => {
+                Ok(Err(SourceStatus::NeedsParameters))
+            }
             CompileState::Failed(error) => Err(error.clone()),
-            CompileState::Ready {
+            CompileState::Compiled(Compiled::Ready {
                 animation,
                 prepared,
                 ..
-            } => {
+            }) => {
                 if animation.frames().is_empty() {
                     return Err("compiled Manim animation contains no frames".into());
                 }
@@ -158,62 +155,69 @@ impl Source {
         )
     }
 
-    fn source_revision(&self) -> u64 {
-        if self.source_available {
-            self.snapshot.revision()
-        } else {
-            0
-        }
-    }
-
     pub fn identity(&self) -> SourceIdentity {
         SourceIdentity {
             item_id: self.item_id,
-            source_revision: self.source_revision(),
+            source_revision: if self.source_available {
+                self.snapshot.revision()
+            } else {
+                0
+            },
             scene: self.scene.clone(),
             input_parameters: self.parameters.clone(),
         }
     }
 
-    fn take_duration(&mut self) -> Option<Time> {
-        if self.duration_reported {
-            return None;
-        }
-        let CompileState::Ready { animation, .. } = &self.state else {
-            return None;
-        };
-        self.duration_reported = true;
-        Some(Time {
-            seconds: animation.scene().duration,
-        })
-    }
-
-    fn take_parameters(&mut self) -> Option<(Vec<ManimParameter>, bool)> {
-        // Reconciliation is required until the project changes. Accurate callers
-        // must still receive this failure after an earlier request consumed it.
-        if let CompileState::NeedsParameters(parameters) = &self.state {
-            return Some((parameters.clone(), false));
-        }
-        if self.parameters_reported {
-            return None;
-        }
-        let CompileState::Ready { parameters, .. } = &self.state else {
-            return None;
-        };
-        self.parameters_reported = true;
-        Some((parameters.clone(), true))
-    }
-
     pub fn take_updates(&mut self) -> Vec<Update> {
         let source = self.identity();
         let mut updates = Vec::new();
-        if let Some(duration) = self.take_duration() {
-            updates.push(source.duration(duration));
+        if !self.duration_reported
+            && let CompileState::Compiled(Compiled::Ready { animation, .. }) = &self.state
+        {
+            self.duration_reported = true;
+            updates.push(source.duration(Time {
+                seconds: animation.scene().duration,
+            }));
         }
-        if let Some((parameters, render_is_current)) = self.take_parameters() {
-            updates.push(source.parameters(parameters, render_is_current));
+        // Reconciliation is required until the project changes. Accurate callers
+        // must still receive this failure after an earlier request consumed it.
+        match &self.state {
+            CompileState::Compiled(Compiled::NeedsParameters(parameters)) => {
+                updates.push(source.parameters(parameters.clone(), false));
+            }
+            CompileState::Compiled(Compiled::Ready { parameters, .. })
+                if !self.parameters_reported =>
+            {
+                self.parameters_reported = true;
+                updates.push(source.parameters(parameters.clone(), true));
+            }
+            _ => {}
         }
         updates
+    }
+
+    fn reset(
+        &mut self,
+        manim: &shrimply_project_document::project::ManimItem,
+        canvas_size: CanvasSize,
+        fps: Fraction,
+        snapshot: Option<AssetSnapshot>,
+    ) {
+        self.cancel_compile();
+        if let Some(snapshot) = snapshot {
+            self.snapshot = snapshot;
+            self.source_available = true;
+        } else {
+            self.source_available = false;
+        }
+        self.scene.clone_from(&manim.scene);
+        self.parameters.clone_from(&manim.parameters);
+        self.canvas_size = canvas_size;
+        self.fps = fps;
+        self.duration_reported = false;
+        self.parameters_reported = false;
+        self.loading_progress = None;
+        self.state = CompileState::Idle;
     }
 
     fn update_source(
@@ -231,39 +235,19 @@ impl Source {
         let snapshot = match item.file.snapshot() {
             Ok(snapshot) => snapshot,
             Err(error) => {
-                self.cancel_compile();
-                self.source_available = false;
-                self.scene.clone_from(&manim.scene);
-                self.parameters.clone_from(&manim.parameters);
-                self.canvas_size = canvas_size;
-                self.fps = fps;
-                self.duration_reported = false;
-                self.parameters_reported = false;
-                self.loading_progress = None;
-                self.state = CompileState::Idle;
+                self.reset(manim, canvas_size, fps, None);
                 return Err(error);
             }
         };
-        if self.source_available
-            && self.snapshot == snapshot
-            && self.scene == manim.scene
-            && self.parameters == manim.parameters
-            && self.canvas_size == canvas_size
-            && self.fps == fps
+        if !self.source_available
+            || self.snapshot != snapshot
+            || self.scene != manim.scene
+            || self.parameters != manim.parameters
+            || self.canvas_size != canvas_size
+            || self.fps != fps
         {
-            return Ok(());
+            self.reset(manim, canvas_size, fps, Some(snapshot));
         }
-        self.cancel_compile();
-        self.snapshot = snapshot;
-        self.source_available = true;
-        self.scene.clone_from(&manim.scene);
-        self.parameters.clone_from(&manim.parameters);
-        self.canvas_size = canvas_size;
-        self.fps = fps;
-        self.duration_reported = false;
-        self.parameters_reported = false;
-        self.loading_progress = None;
-        self.state = CompileState::Idle;
         Ok(())
     }
 
@@ -370,16 +354,7 @@ impl Source {
             worker.join().expect("Manim compiler thread panicked");
         }
         self.state = match finished {
-            Ok(Compiled::Ready {
-                animation,
-                prepared,
-                parameters,
-            }) => CompileState::Ready {
-                animation,
-                prepared,
-                parameters,
-            },
-            Ok(Compiled::NeedsParameters(parameters)) => CompileState::NeedsParameters(parameters),
+            Ok(compiled) => CompileState::Compiled(compiled),
             Err(error) => CompileState::Failed(error),
         };
     }

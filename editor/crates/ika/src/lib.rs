@@ -19,22 +19,16 @@ pub mod loading_screen;
 pub use ika_animation as animation;
 #[cfg(feature = "icons")]
 pub mod icons;
-
-#[cfg(feature = "overlay")]
-pub mod overlay;
-
-#[cfg(feature = "portable-text")]
-pub mod portable_text;
-
 #[cfg(all(feature = "media", not(target_arch = "wasm32")))]
 pub mod media;
-
+#[cfg(feature = "overlay")]
+pub mod overlay;
+#[cfg(feature = "portable-text")]
+pub mod portable_text;
 #[cfg(feature = "svg")]
 pub mod svg;
-
 #[cfg(feature = "svg-paint")]
 pub mod svg_brush;
-
 #[cfg(feature = "video")]
 pub use ika_video as video;
 
@@ -65,9 +59,27 @@ pub(crate) fn with_layer<T>(
 }
 
 #[cfg(any(feature = "icon-draw", feature = "svg"))]
-pub(crate) fn check_bounds(bounds: draw::Rect, err: &str) -> Result<(panko::Vec2, panko::Vec2), String> {
-    let origin = panko::Vec2::new(bounds.min.x, bounds.min.y);
-    let size = panko::Vec2::new(bounds.width(), bounds.height());
+pub(crate) fn with_opacity<T>(
+    canvas: &gpu::canvas::Canvas,
+    opacity: f32,
+    draw: impl FnOnce() -> T,
+) -> T {
+    if opacity < 1. {
+        with_layer(canvas, opacity, gpu::scene::LayerEffect::Normal, draw)
+    } else {
+        draw()
+    }
+}
+
+#[cfg(any(feature = "icon-draw", feature = "svg"))]
+pub(crate) fn check_bounds(
+    bounds: draw::Rect,
+    err: &str,
+) -> Result<(panko::Vec2, panko::Vec2), String> {
+    let (origin, size) = (
+        panko::Vec2::new(bounds.min.x, bounds.min.y),
+        panko::Vec2::new(bounds.width(), bounds.height()),
+    );
     if !size.is_finite() || !origin.is_finite() || size.min_element() <= 0. {
         return Err(err.into());
     }

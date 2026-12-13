@@ -1,27 +1,24 @@
 use super::*;
 use shrimply_editor_state::preferences::remote::{
-    DiscoveredServerInfo, DiscoveryState, FormSpec, FormSubmit, FormTarget, SettingsCommand,
-    SettingsDocument,
+    DiscoveryState, FormSpec, FormSubmit, FormTarget, SettingsCommand, SettingsDocument,
 };
 
 pub(crate) struct Form {
-    pub model: Value,
+    pub spec: FormSpec,
     pub fields: Vec<TextField>,
     pub pending: bool,
     pub feedback: String,
     pub feedback_bounds: nori_ui::canvas::Rect,
-    pub discovery: Value,
-    spec: FormSpec,
-    #[cfg(not(target_arch = "wasm32"))]
-    discovering: bool,
-    servers: Vec<DiscoveredServerInfo>,
+    pub discovery: Option<DiscoveryState>,
     probe: Option<preferences::settings::ComputeProbe>,
     valid: bool,
 }
 
 impl Form {
     pub(crate) fn selected_server(&self) -> Option<usize> {
-        self.servers
+        self.discovery
+            .as_ref()?
+            .servers
             .iter()
             .position(|server| server.url == self.fields[0].text())
     }
@@ -46,27 +43,6 @@ impl Form {
                     self.feedback = "Checking…".into();
                 }
                 Err(error) => self.feedback = error,
-            }
-        }
-    }
-
-    fn set_discovery(&mut self, state: Option<DiscoveryState>) {
-        match state {
-            Some(state) => {
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    self.discovering = state.pending;
-                }
-                self.discovery = state.to_view_value();
-                self.servers = state.servers;
-            }
-            None => {
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    self.discovering = false;
-                }
-                self.discovery = Value::Null;
-                self.servers.clear();
             }
         }
     }
@@ -96,20 +72,15 @@ impl App {
         let mut dialog = Dialog::new(spec.title.clone(), vec![])
             .return_to(self.settings.page.unwrap_or(PreferencePage::Appearance));
         let mut form = Form {
-            model: spec.to_view_value(),
-            fields,
-            discovery: Value::Null,
             spec,
-            #[cfg(not(target_arch = "wasm32"))]
-            discovering: false,
-            servers: Vec::new(),
+            fields,
+            discovery,
             pending: false,
             valid: true,
             feedback: String::new(),
             feedback_bounds: Default::default(),
             probe: None,
         };
-        form.set_discovery(discovery);
         form.changed();
         dialog.form = Some(Box::new(form));
         self.ui.dialog = Some(dialog);
@@ -175,7 +146,7 @@ impl App {
             }
         }
         let category = self.settings.page.unwrap_or(PreferencePage::Appearance);
-        let mut panel = model::dialog(category, &document);
+        let mut panel = model::panel_dialog(Page::Category(category), &document);
         self.restore_settings_panel(&mut panel);
         let closed = self.ui.dialog.replace(panel);
         self.animate_closed_dialog(closed);
@@ -199,7 +170,7 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         {
             let pending = form.pending;
-            let discovering = form.discovering;
+            let discovering = form.discovery.as_ref().is_some_and(|d| d.pending);
             if !pending && !discovering {
                 return false;
             }
@@ -212,7 +183,7 @@ impl App {
             };
             if discovering && let Some(form) = self.ui.dialog.as_mut().and_then(|d| d.form.as_mut())
             {
-                form.set_discovery(snapshot.project_server_discovery.take());
+                form.discovery = snapshot.project_server_discovery.take();
             }
             if pending {
                 self.finish_form(snapshot);
@@ -231,12 +202,14 @@ impl App {
         };
         let selected = form.selected_server();
         let choices = form
-            .servers
-            .iter()
+            .discovery
+            .as_ref()
+            .into_iter()
+            .flat_map(|d| d.servers.iter())
             .enumerate()
-            .map(|(index, server)| Choice {
-                selected: selected == Some(index),
-                ..Choice::new(&server.label, Command::UseServer(server.url.clone()))
+            .map(|(index, server)| {
+                Choice::new(&server.label, Command::UseServer(server.url.clone()))
+                    .selected(selected == Some(index))
             })
             .collect();
         self.present_dropdown(Action::Nearby, choices);

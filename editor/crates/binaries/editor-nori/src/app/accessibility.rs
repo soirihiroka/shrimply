@@ -19,6 +19,13 @@ impl From<access::Event> for Event {
     }
 }
 
+fn set_numeric_range(node: &mut Node, value: f64, min: f64, max: f64, step: f64) {
+    node.set_numeric_value(value);
+    node.set_min_numeric_value(min);
+    node.set_max_numeric_value(max);
+    node.set_numeric_value_step(step);
+}
+
 impl App {
     pub(super) fn update_accessibility(&mut self, scale: f32) {
         let origin = self.window_host().content_origin();
@@ -165,10 +172,7 @@ impl App {
                 Action::Picker(PickerAction::Adjust(axis)) => {
                     if let Some(session) = self.ui.dialog.as_ref().and_then(|d| d.picker.as_ref()) {
                         let (value, max) = session.picker.range(axis);
-                        node.set_numeric_value(value.into());
-                        node.set_min_numeric_value(0.);
-                        node.set_max_numeric_value(max.into());
-                        node.set_numeric_value_step(1.);
+                        set_numeric_range(&mut node, value.into(), 0., max.into(), 1.);
                         if axis == ColorSelection::Plane {
                             // AccessKit ranges have a single numeric value per node.
                             let mut saturation = node.clone();
@@ -190,19 +194,19 @@ impl App {
                 }
                 Action::PaintSize => {
                     if let Some(size) = self.paint_size() {
-                        node.set_numeric_value(size.value.into());
-                        node.set_min_numeric_value(size.minimum.into());
-                        node.set_max_numeric_value(size.maximum.into());
-                        node.set_numeric_value_step(size.step.into());
+                        set_numeric_range(
+                            &mut node,
+                            size.value.into(),
+                            size.minimum.into(),
+                            size.maximum.into(),
+                            size.step.into(),
+                        );
                     }
                 }
                 Action::Seek(player) => {
                     if let Some(transport) = self.transport(player) {
                         let (frame, end) = transport.frames();
-                        node.set_numeric_value(frame as f64);
-                        node.set_min_numeric_value(0.);
-                        node.set_max_numeric_value(end as f64);
-                        node.set_numeric_value_step(1.);
+                        set_numeric_range(&mut node, frame as f64, 0., end as f64, 1.);
                     }
                 }
                 _ => {}
@@ -231,12 +235,7 @@ impl App {
                 return;
             }
             Key::TextScroll(action) => {
-                if self
-                    .ui
-                    .controls
-                    .targets()
-                    .iter()
-                    .any(|t| t.action == action)
+                if self.ui.has_target(action)
                     && let Some(field) = self.input_for(Some(action))
                     && field.adjust_scrollbar(&request)
                     && matches!(
@@ -261,7 +260,7 @@ impl App {
             Key::Saturation => Action::Picker(PickerAction::Adjust(ColorSelection::Plane)),
             _ => return,
         };
-        if let Some(popup) = self.ui.dropdown.as_mut().filter(|p| p.closed.is_none()) {
+        if let Some(popup) = self.ui.active_dropdown_mut() {
             match action {
                 Action::DropdownOption(i) if request.action == Request::Focus => {
                     popup.state.highlight(i)

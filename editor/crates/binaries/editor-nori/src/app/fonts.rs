@@ -110,6 +110,13 @@ impl App {
         destination: Option<Destination>,
     ) {
         let remote = Arc::new(Mutex::new(None::<GoogleFamily>));
+        let specimen_color = |dark: bool| {
+            if dark {
+                panko::Color::<f32>::WHITE
+            } else {
+                panko::Color::<f32>::BLACK
+            }
+        };
         #[cfg(not(target_arch = "wasm32"))]
         let lookup = remote.clone();
         #[cfg(not(target_arch = "wasm32"))]
@@ -118,22 +125,12 @@ impl App {
                 .then(|| lookup.lock().expect("font lookup").clone())
                 .flatten();
             let face = font_cache::preview_face(&key.0, key.1, key.2, family.as_ref())?;
-            let color = if key.3 {
-                panko::Color::<f32>::WHITE
-            } else {
-                panko::Color::<f32>::BLACK
-            };
-            FontSpecimen::prepare(&face, font_grid::SPECIMEN_SIZE, color)
+            FontSpecimen::prepare(&face, font_grid::SPECIMEN_SIZE, specimen_color(key.3))
         });
         #[cfg(target_arch = "wasm32")]
-        let loader = FontLoader::new(2, 128, async |key: KeyFace| {
+        let loader = FontLoader::new(2, 128, async move |key: KeyFace| {
             let face = font_cache::browser_face(&key.0).await?;
-            let color = if key.3 {
-                panko::Color::<f32>::WHITE
-            } else {
-                panko::Color::<f32>::BLACK
-            };
-            FontSpecimen::prepare(&face, font_grid::SPECIMEN_SIZE, color)
+            FontSpecimen::prepare(&face, font_grid::SPECIMEN_SIZE, specimen_color(key.3))
         });
         let mut browser = Browser::default();
         browser.open();
@@ -206,8 +203,9 @@ impl App {
                     )
                 })
             } else {
-                self.settings_apply(
-                    serde_json::json!({"action":"font_select_native","family":family}),
+                self.apply_settings_command(
+                    preferences::remote::SettingsCommand::FontSelectNative { family },
+                    None,
                 )
             };
             if let Err(err) = result {

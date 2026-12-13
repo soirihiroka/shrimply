@@ -629,15 +629,14 @@ pub fn audio_room_reflections(
         SOURCE_HEIGHT_M.min(room.z * 0.5),
     );
     let src = mic + Vec3::new(distance, 0.0, 0.0);
-    [
-        Vec3::new(-src.x, src.y, src.z),
-        Vec3::new(2.0 * room.x - src.x, src.y, src.z),
-        Vec3::new(src.x, -src.y, src.z),
-        Vec3::new(src.x, 2.0 * room.y - src.y, src.z),
-        Vec3::new(src.x, src.y, -src.z),
-        Vec3::new(src.x, src.y, 2.0 * room.z - src.z),
-    ]
-    .map(|image| {
+    std::array::from_fn(|index| {
+        let mut image = src;
+        let axis = index / 2;
+        image[axis] = if index % 2 == 0 {
+            0.0
+        } else {
+            2.0 * room[axis]
+        } - image[axis];
         let path = image.distance(mic).max(distance);
         AudioRoomReflection {
             delay_seconds: (path - distance) / SPEED_OF_SOUND_MPS,

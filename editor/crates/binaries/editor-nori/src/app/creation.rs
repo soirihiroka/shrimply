@@ -1,4 +1,3 @@
-//! Launcher creation uses the same staged settings as the GTK selector.
 use super::{
     settings::{
         Page, Panel,
@@ -83,21 +82,19 @@ impl Dialog {
         choices.clear();
         let mut combo =
             |title: &str, field: OptionField, selected: usize, labels: Vec<String>, id: &str| {
-                let choice = choices.len();
                 let label = labels[selected].clone();
                 let items = labels
                     .into_iter()
                     .enumerate()
-                    .map(|(index, label)| Choice {
-                        selected: index == selected,
-                        ..Choice::new(label, Command::SetProjectOption(field, index))
+                    .map(|(index, label)| {
+                        Choice::new(label, Command::SetProjectOption(field, index))
+                            .selected(index == selected)
                     })
                     .collect();
-                choices.push(Choice::new(label, Command::Options(items)).selector(id));
-                Row::Combo {
-                    title: text(title).into_owned(),
-                    choice,
-                }
+                let choice = Choice::new(label, Command::Options(items))
+                    .selector(id)
+                    .push_to(choices);
+                Row::combo(text(title), choice)
             };
         let location = combo(
             "Location",
@@ -149,24 +146,14 @@ impl Dialog {
             height: 0.,
         };
         let tags = Row::tags(&draft.tags, TAG, choices);
-        let submit = choices.len();
-        choices.push(Choice {
-            primary: true,
-            ..Choice::new(&self.title, Command::CreateProject).selector("create")
-        });
-        let group = |title, rows| Group {
-            layer: None,
-            header: None,
-            title,
-            rows,
-        };
+        let submit = Choice::new(&self.title, Command::CreateProject)
+            .primary()
+            .selector("create")
+            .push_to(choices);
         panel.groups = vec![
-            group(String::new(), vec![location, name, tags]),
-            group(
-                text("Project Settings").into_owned(),
-                vec![preset, resolution, rate],
-            ),
-            group(String::new(), vec![Row::Footer(submit)]),
+            Group::rows(vec![location, name, tags]),
+            Group::new(text("Project Settings"), vec![preset, resolution, rate]),
+            Group::rows(vec![Row::Footer(submit)]),
         ];
         panel.layout = None;
         self.validate_creation();

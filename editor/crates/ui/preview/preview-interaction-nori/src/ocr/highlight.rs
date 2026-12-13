@@ -19,9 +19,11 @@ impl Selection {
         duration: Time,
         color: Color<u8>,
     ) -> Result<Vec<ItemAddress>, String> {
-        let canvas = project.canvas_size;
-        let step = project.frame_step();
-        let project_end = project.duration();
+        let (canvas, step, project_end) = (
+            project.canvas_size,
+            project.frame_step(),
+            project.duration(),
+        );
         let start = position.snapped(step).min(project_end.saturating_sub(step));
         let end = start
             .saturating_add(duration)
@@ -33,14 +35,15 @@ impl Selection {
         let reveal = Time::from_fraction(1, 2)
             .snapped(step)
             .min(end.saturating_sub(start).saturating_sub(step));
+        let canvas_vec = Vec2::new(canvas.width as f32, canvas.height as f32);
         let rectangles: Vec<_> = self
-            .quads(Vec2::new(canvas.width as f32, canvas.height as f32))
+            .mapped_quads(move |q| q.map(|p| Vec2::from(p) * canvas_vec))
             .filter_map(text_rectangle)
             .collect();
         if rectangles.is_empty() {
             return Err("The selection has no usable text bounds".into());
         }
-        let first_overlay_track = project
+        let first_overlay = project
             .video_tracks
             .iter()
             .rposition(|track| {
@@ -58,14 +61,14 @@ impl Selection {
                                 .is_some_and(|e| e.enabled))
                     })
             })
-            .map_or(0, |index| index + 1);
-        let mut tracks = project.video_tracks[first_overlay_track..]
+            .map_or(0, |i| i + 1);
+        let mut tracks = project.video_tracks[first_overlay..]
             .iter()
-            .filter(|track| track.enabled && !collides(&track.items, start, end))
+            .filter(|t| t.enabled && !collides(&t.items, start, end))
             .take(rectangles.len())
-            .map(|track| TrackAddress::Video {
+            .map(|t| TrackAddress::Video {
                 sequence_path: Vec::new(),
-                track_id: track.id,
+                track_id: t.id,
             })
             .collect::<Vec<_>>()
             .into_iter();
@@ -88,26 +91,21 @@ impl Selection {
                 shape.size = if reveal == Time::ZERO {
                     TimelineValue::new_const(size)
                 } else {
+                    let kf = |time, value, interpolation_to_next| TimelineVectorKeyframe {
+                        id: uuid::Uuid::new_v4(),
+                        time,
+                        value,
+                        interpolation_to_next,
+                    };
                     TimelineValue::new(TimelineBase::Keyframes(vec![
-                        TimelineVectorKeyframe {
-                            id: uuid::Uuid::new_v4(),
-                            time: Time::ZERO,
-                            value: Vec2::new(0.0, size.y),
-                            interpolation_to_next: Interpolation::Spring,
-                        },
-                        TimelineVectorKeyframe {
-                            id: uuid::Uuid::new_v4(),
-                            time: reveal,
-                            value: size,
-                            interpolation_to_next: Interpolation::Linear,
-                        },
+                        kf(Time::ZERO, Vec2::new(0.0, size.y), Interpolation::Spring),
+                        kf(reveal, size, Interpolation::Linear),
                     ]))
                 };
                 let item = ProjectItem::Video(Box::new(item));
-                if let Some(track) = tracks.next() {
-                    project.insert_item(&track, item)
-                } else {
-                    project.insert_item_on_new_track(&[], item)
+                match tracks.next() {
+                    Some(track) => project.insert_item(&track, item),
+                    None => project.insert_item_on_new_track(&[], item),
                 }
                 .ok_or_else(|| "Could not add the selection to the timeline".into())
             })

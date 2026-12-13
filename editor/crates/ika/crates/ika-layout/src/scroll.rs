@@ -32,16 +32,17 @@ pub trait Content {
 
 pub fn validate(node: &impl Node, offset: Offset) -> Result<(), String> {
     if node.child_count().is_none() {
-        return Err(format!("{} cannot scroll; use a container or Code", node.id()));
+        return Err(format!(
+            "{} cannot scroll; use a container or Code",
+            node.id()
+        ));
     }
     if offset.unit == Unit::Unsupported || offset.values.iter().any(|v| !v.is_finite()) {
-        return Err(
-            "scroll requires a finite two-element List of pt offsets or percentages of the scroll range".into(),
-        );
+        return Err("scroll requires a finite two-element List of pt offsets or percentages of the scroll range".into());
     }
-    for (axis, clipped) in node.clipped_axes().into_iter().enumerate() {
-        if !clipped && offset.values[axis] != 0. {
-            let name = ["x", "y"][axis];
+    for (ax, clipped) in node.clipped_axes().into_iter().enumerate() {
+        if !clipped && offset.values[ax] != 0. {
+            let name = ["x", "y"][ax];
             return Err(format!(
                 "{}.scroll cannot move the {name} axis while overflow_{name} is visible; use auto, scroll or hidden",
                 node.id(),
@@ -53,12 +54,12 @@ pub fn validate(node: &impl Node, offset: Offset) -> Result<(), String> {
 
 /// Local viewport edges use the same top-left coordinate system as box layout.
 pub fn viewport<N: Node>(node: &N) -> Result<[f64; 4], String> {
-    let dim = |value: Option<N::Dimension>, name| {
-        let value = value.ok_or_else(|| format!("scroll viewport requires an explicit {name}"))?;
-        if !value.is_points() {
+    let dim = |v: Option<N::Dimension>, name| {
+        let v = v.ok_or_else(|| format!("scroll viewport requires an explicit {name}"))?;
+        if !v.is_points() {
             return Err("scroll viewport percentages require resolved layout evidence".into());
         }
-        to_f64(value.value())
+        to_f64(v.value())
     };
     let [w, h] = node.size();
     let (w, h) = (dim(w, "width")?, dim(h, "height")?);
@@ -70,55 +71,52 @@ pub fn viewport<N: Node>(node: &N) -> Result<[f64; 4], String> {
 
 /// Clamp after child placement, so resize, reflow and list edits refresh the range.
 pub(crate) fn resolve(node: &mut impl Node) -> Result<(), String> {
-    let Some(requested) = node.scroll_offset() else {
+    let Some(req) = node.scroll_offset() else {
         return Ok(());
     };
-    validate(node, requested)?;
-    let mut maximum = range(node)?;
-    let mut offset = requested.values;
-    for (axis, clipped) in node.clipped_axes().into_iter().enumerate() {
+    validate(node, req)?;
+    let (mut max, mut off) = (range(node)?, req.values);
+    for (ax, clipped) in node.clipped_axes().into_iter().enumerate() {
         if !clipped {
-            maximum[axis] = 0.;
+            max[ax] = 0.;
         }
-        if requested.unit == Unit::Percentage {
-            offset[axis] = float_arithmetic("*", offset[axis], maximum[axis])?;
+        if req.unit == Unit::Percentage {
+            off[ax] = float_arithmetic("*", off[ax], max[ax])?;
         }
-        offset[axis] = offset[axis].clamp(0., maximum[axis]);
+        off[ax] = off[ax].clamp(0., max[ax]);
     }
-    node.set_scroll(maximum, offset);
+    node.set_scroll(max, off);
     Ok(())
 }
 
 pub fn range(node: &impl Node) -> Result<[f64; 2], String> {
     let vp = viewport(node)?;
-    let padding = to_f64(node.box_style().padding)?;
-    let mut maximum = [0.0f64; 2];
+    let pad = to_f64(node.box_style().padding)?;
+    let mut max = [0.0f64; 2];
     for child in node.children() {
-        let bounds = content_bounds(child)?;
-        for axis in 0..2 {
-            maximum[axis] = maximum[axis].max(bounds[axis + 2] + padding - vp[axis + 2]);
+        let b = content_bounds(child)?;
+        for ax in 0..2 {
+            max[ax] = max[ax].max(b[ax + 2] + pad - vp[ax + 2]);
         }
     }
-    if let Some(height) = node.extra_content_height()? {
-        maximum[1] = maximum[1].max(height + padding - vp[3]);
+    if let Some(h) = node.extra_content_height()? {
+        max[1] = max[1].max(h + pad - vp[3]);
     }
-    Ok(maximum)
+    Ok(max)
 }
 
 fn content_bounds(node: &impl Node) -> Result<[f64; 4], String> {
     let local = if node.clipped_axes().into_iter().any(|c| c) {
         viewport(node)?
     } else if matches!(node.kind(), Kind::Box | Kind::Code) {
-        let mut bounds = [0.0f64; 4];
-        for (axis, dim) in node.size().into_iter().enumerate() {
-            if let Some(value) = resolve_len(dim)? {
-                bounds[axis + 2] = value;
-            }
+        let mut b = [0.0f64; 4];
+        for (ax, dim) in node.size().into_iter().enumerate() {
+            b[ax + 2] = resolve_len(dim)?.unwrap_or(0.);
         }
         for child in node.children() {
-            union_bounds(&mut bounds, content_bounds(child)?);
+            union_bounds(&mut b, content_bounds(child)?);
         }
-        bounds
+        b
     } else {
         node.intrinsic_scroll_bounds()?
     };

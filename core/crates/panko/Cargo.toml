@@ -13,3 +13,6 @@ num-traits.workspace = true
 oklab.workspace = true
 rayon = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
+
+[build-dependencies]
+toml = "1"

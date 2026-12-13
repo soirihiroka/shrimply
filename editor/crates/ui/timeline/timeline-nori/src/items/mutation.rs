@@ -29,9 +29,10 @@ pub trait TimelineTrack: Default {
 /// Shared track/item metadata for scoped media tracks (`VisualTrack` and `AudioTrack`).
 pub(crate) trait MediaTrack: TimelineTrack {
     const PREFER_SOURCE_TRACK: bool;
-    const REVERSED: bool;
 
     fn extract(item: &ProjectItem) -> Option<Self::Item>;
+    fn wrap_item(item: Self::Item) -> ProjectItem;
+    fn to_next_duration(item: &Self::Item) -> Option<Time>;
     fn tracks_for_path<'a>(project: &'a Project, path: &[Uuid]) -> Option<&'a [Self]>;
     fn folded_tracks(sequence: &FoldedSequence) -> &[Self];
     fn folded_tracks_mut(sequence: &mut FoldedSequence) -> &mut Vec<Self>;
@@ -72,124 +73,173 @@ macro_rules! impl_timeline_track {
         impl TimelineTrack for $Track {
             type Item = $Item;
             const KIND: TrackKind = $kind;
-            fn id(&self) -> Uuid { self.id }
-            fn set_id(&mut self, id: Uuid) { self.id = id; }
-            fn items(&self) -> &[Self::Item] { &self.items }
-            fn items_mut(&mut self) -> &mut Vec<Self::Item> { &mut self.items }
-            fn tracks(project: &Project) -> &[Self] { &project.$field }
-            fn tracks_mut(project: &mut Project) -> &mut Vec<Self> { &mut project.$field }
+            fn id(&self) -> Uuid {
+                self.id
+            }
+            fn set_id(&mut self, id: Uuid) {
+                self.id = id;
+            }
+            fn items(&self) -> &[Self::Item] {
+                &self.items
+            }
+            fn items_mut(&mut self) -> &mut Vec<Self::Item> {
+                &mut self.items
+            }
+            fn tracks(project: &Project) -> &[Self] {
+                &project.$field
+            }
+            fn tracks_mut(project: &mut Project) -> &mut Vec<Self> {
+                &mut project.$field
+            }
+        }
+    };
+}
+
+macro_rules! impl_media_track {
+    (
+        $Track:ty,
+        prefer_source: $prefer:expr,
+        variant: $Variant:ident,
+        tracks_for_path: $path_fn:ident,
+        folded_field: $folded:ident,
+        ref_field: $ref_field:ident,
+        ref_variant: $RefEnum:ident,
+        obscured: $obscured:expr
+    ) => {
+        impl MediaTrack for $Track {
+            const PREFER_SOURCE_TRACK: bool = $prefer;
+
+            fn extract(item: &ProjectItem) -> Option<Self::Item> {
+                match item {
+                    ProjectItem::$Variant(item) => Some(item.as_ref().clone()),
+                    _ => None,
+                }
+            }
+            fn wrap_item(item: Self::Item) -> ProjectItem {
+                ProjectItem::$Variant(Box::new(item))
+            }
+            fn to_next_duration(item: &Self::Item) -> Option<Time> {
+                item.transitions.to_next.as_ref().map(|t| t.duration)
+            }
+            fn tracks_for_path<'a>(project: &'a Project, path: &[Uuid]) -> Option<&'a [Self]> {
+                project.$path_fn(path)
+            }
+            fn folded_tracks(sequence: &FoldedSequence) -> &[Self] {
+                &sequence.$folded
+            }
+            fn folded_tracks_mut(sequence: &mut FoldedSequence) -> &mut Vec<Self> {
+                &mut sequence.$folded
+            }
+            fn folded_reference(item: &Self::Item) -> Option<SequenceReference> {
+                match item.$ref_field {
+                    $RefEnum::FoldedSequence(r) => Some(r),
+                    _ => None,
+                }
+            }
+            fn folded_reference_mut(item: &mut Self::Item) -> Option<&mut SequenceReference> {
+                match &mut item.$ref_field {
+                    $RefEnum::FoldedSequence(r) => Some(r),
+                    _ => None,
+                }
+            }
+            fn remap_to_next(item: &mut Self::Item, item_map: &HashMap<Uuid, Uuid>) {
+                if let Some(t) = item.transitions.to_next.as_mut() {
+                    match item_map.get(&t.target_item_id) {
+                        Some(&target) => t.target_item_id = target,
+                        None => item.transitions.to_next = None,
+                    }
+                }
+            }
+            fn is_obscured(tracks: &[Self], track_index: usize, start: Time, end: Time) -> bool {
+                $obscured(tracks, track_index, start, end)
+            }
+            fn make_track_address(sequence_path: Vec<Uuid>, track_id: Uuid) -> TrackAddress {
+                TrackAddress::$Variant {
+                    sequence_path,
+                    track_id,
+                }
+            }
+            fn make_item_address(
+                sequence_path: Vec<Uuid>,
+                track_id: Uuid,
+                item_id: Uuid,
+            ) -> ItemAddress {
+                ItemAddress::$Variant {
+                    sequence_path,
+                    track_id,
+                    item_id,
+                }
+            }
         }
     };
 }
 
 impl_timeline_item!(CommentItem);
 impl_timeline_item!(CaptionItem);
-impl_timeline_item!(VideoItem, resize_video, Project::regenerate_video_property_ids);
-impl_timeline_item!(AudioItem, resize_audio, Project::regenerate_audio_property_ids);
+impl_timeline_item!(
+    VideoItem,
+    resize_video,
+    Project::regenerate_video_property_ids
+);
+impl_timeline_item!(
+    AudioItem,
+    resize_audio,
+    Project::regenerate_audio_property_ids
+);
 
-impl_timeline_track!(CommentTrack, CommentItem, TrackKind::Comment, comment_tracks);
-impl_timeline_track!(CaptionTrack, CaptionItem, TrackKind::Caption, caption_tracks);
+impl_timeline_track!(
+    CommentTrack,
+    CommentItem,
+    TrackKind::Comment,
+    comment_tracks
+);
+impl_timeline_track!(
+    CaptionTrack,
+    CaptionItem,
+    TrackKind::Caption,
+    caption_tracks
+);
 impl_timeline_track!(VisualTrack, VideoItem, TrackKind::Video, video_tracks);
 impl_timeline_track!(AudioTrack, AudioItem, TrackKind::Audio, audio_tracks);
 
-impl MediaTrack for VisualTrack {
-    const PREFER_SOURCE_TRACK: bool = false;
-    const REVERSED: bool = true;
+impl_media_track!(
+    VisualTrack,
+    prefer_source: false,
+    variant: Video,
+    tracks_for_path: video_tracks_for_path,
+    folded_field: video_tracks,
+    ref_field: content,
+    ref_variant: VideoItemContent,
+    obscured: visual_track_is_obscured
+);
+impl_media_track!(
+    AudioTrack,
+    prefer_source: true,
+    variant: Audio,
+    tracks_for_path: audio_tracks_for_path,
+    folded_field: audio_tracks,
+    ref_field: source,
+    ref_variant: AudioSource,
+    obscured: |_: &[AudioTrack], _, _, _| false
+);
 
-    fn extract(item: &ProjectItem) -> Option<Self::Item> {
-        match item {
-            ProjectItem::Video(item) => Some(item.as_ref().clone()),
-            _ => None,
-        }
-    }
-    fn tracks_for_path<'a>(project: &'a Project, path: &[Uuid]) -> Option<&'a [Self]> {
-        project.video_tracks_for_path(path)
-    }
-    fn folded_tracks(sequence: &FoldedSequence) -> &[Self] {
-        &sequence.video_tracks
-    }
-    fn folded_tracks_mut(sequence: &mut FoldedSequence) -> &mut Vec<Self> {
-        &mut sequence.video_tracks
-    }
-    fn folded_reference(item: &Self::Item) -> Option<SequenceReference> {
-        match item.content {
-            VideoItemContent::FoldedSequence(r) => Some(r),
-            _ => None,
-        }
-    }
-    fn folded_reference_mut(item: &mut Self::Item) -> Option<&mut SequenceReference> {
-        match &mut item.content {
-            VideoItemContent::FoldedSequence(r) => Some(r),
-            _ => None,
-        }
-    }
-    fn remap_to_next(item: &mut Self::Item, item_map: &HashMap<Uuid, Uuid>) {
-        if let Some(t) = item.transitions.to_next.as_mut() {
-            match item_map.get(&t.target_item_id) {
-                Some(&target) => t.target_item_id = target,
-                None => item.transitions.to_next = None,
-            }
-        }
-    }
-    fn is_obscured(tracks: &[Self], track_index: usize, start: Time, end: Time) -> bool {
-        visual_track_is_obscured(tracks, track_index, start, end)
-    }
-    fn make_track_address(sequence_path: Vec<Uuid>, track_id: Uuid) -> TrackAddress {
-        TrackAddress::Video { sequence_path, track_id }
-    }
-    fn make_item_address(sequence_path: Vec<Uuid>, track_id: Uuid, item_id: Uuid) -> ItemAddress {
-        ItemAddress::Video { sequence_path, track_id, item_id }
-    }
-}
-
-impl MediaTrack for AudioTrack {
-    const PREFER_SOURCE_TRACK: bool = true;
-    const REVERSED: bool = false;
-
-    fn extract(item: &ProjectItem) -> Option<Self::Item> {
-        match item {
-            ProjectItem::Audio(item) => Some(item.as_ref().clone()),
-            _ => None,
-        }
-    }
-    fn tracks_for_path<'a>(project: &'a Project, path: &[Uuid]) -> Option<&'a [Self]> {
-        project.audio_tracks_for_path(path)
-    }
-    fn folded_tracks(sequence: &FoldedSequence) -> &[Self] {
-        &sequence.audio_tracks
-    }
-    fn folded_tracks_mut(sequence: &mut FoldedSequence) -> &mut Vec<Self> {
-        &mut sequence.audio_tracks
-    }
-    fn folded_reference(item: &Self::Item) -> Option<SequenceReference> {
-        match item.source {
-            AudioSource::FoldedSequence(r) => Some(r),
-            _ => None,
-        }
-    }
-    fn folded_reference_mut(item: &mut Self::Item) -> Option<&mut SequenceReference> {
-        match &mut item.source {
-            AudioSource::FoldedSequence(r) => Some(r),
-            _ => None,
-        }
-    }
-    fn remap_to_next(item: &mut Self::Item, item_map: &HashMap<Uuid, Uuid>) {
-        if let Some(t) = item.transitions.to_next.as_mut() {
-            match item_map.get(&t.target_item_id) {
-                Some(&target) => t.target_item_id = target,
-                None => item.transitions.to_next = None,
-            }
-        }
-    }
-    fn is_obscured(_: &[Self], _: usize, _: Time, _: Time) -> bool {
-        false
-    }
-    fn make_track_address(sequence_path: Vec<Uuid>, track_id: Uuid) -> TrackAddress {
-        TrackAddress::Audio { sequence_path, track_id }
-    }
-    fn make_item_address(sequence_path: Vec<Uuid>, track_id: Uuid, item_id: Uuid) -> ItemAddress {
-        ItemAddress::Audio { sequence_path, track_id, item_id }
-    }
+/// Convert a timeline `[start, end]` range to frame-snapped, sorted sequence coordinates.
+pub(crate) fn sequence_range(
+    project: &Project,
+    kind: ItemKind,
+    path: &[Uuid],
+    start: Time,
+    end: Time,
+) -> Option<(Time, Time)> {
+    let step = project.frame_step();
+    let a = project
+        .timeline_time_to_sequence_path(kind, path, start)?
+        .snapped(step);
+    let b = project
+        .timeline_time_to_sequence_path(kind, path, end)?
+        .snapped(step);
+    let (lo, hi) = (a.min(b), a.max(b));
+    (lo < hi).then_some((lo, hi))
 }
 
 pub(crate) fn overwrite_track_mut(track: TrackMut<'_>, start: Time, end: Time) {
@@ -223,7 +273,36 @@ pub fn overwrite_items<T: TimelineItem>(items: &mut Vec<T>, start: Time, end: Ti
     }
 }
 
-/// Shared commit pipeline for both root move and root resize operations.
+/// Shared commit pipeline for both root move and root resize operations across all track kinds.
+pub(super) fn commit_placements_all(
+    project: &mut Project,
+    placements: &[ItemPlacement],
+    mut new_tracks_for: impl FnMut(TrackKind) -> Vec<usize>,
+    overwrite: bool,
+    apply_move: bool,
+) -> Option<Vec<ItemKey>> {
+    let mut selection = Vec::with_capacity(placements.len());
+    for kind in ALL_TRACK_KINDS {
+        let new_tracks = new_tracks_for(kind);
+        dispatch_track_kind!(kind, |T| {
+            let apply = if apply_move {
+                TimelineItem::set_times
+            } else {
+                TimelineItem::resize_preserving_transitions
+            };
+            commit_placements::<T>(
+                project,
+                placements,
+                &new_tracks,
+                overwrite,
+                apply,
+                &mut selection,
+            )?;
+        });
+    }
+    Some(selection)
+}
+
 pub(super) fn commit_placements<T: TimelineTrack>(
     project: &mut Project,
     placements: &[ItemPlacement],

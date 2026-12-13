@@ -10,7 +10,6 @@ pub(super) fn icon(painter: &Painter<'_>, name: &str, position: Vec2, size: f32,
 }
 
 /// Stack the title when the numeric controls need their own line.
-/// Use the same width request as the GTK number picker for each axis.
 pub(super) fn number_row(
     row: Rect,
     label: &str,

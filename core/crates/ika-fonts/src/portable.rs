@@ -420,6 +420,7 @@ impl Pen {
     ) -> Result<(), String> {
         glyph
             .draw(DrawSettings::unhinted(size, coords), self)
+            .map(|_| ())
             .map_err(|e| format!("{label}: {e}"))
     }
 

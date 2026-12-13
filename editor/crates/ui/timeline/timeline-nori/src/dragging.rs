@@ -1,4 +1,4 @@
-use crate::drop_area::{self, DragDropContext, ItemDrop};
+use crate::drop_area::{DragDropContext, ItemDrop};
 use crate::folded_sequence::{self, FoldedDrag, FoldedDragKind};
 use crate::items::{DragCollisionMode, DragPreviewStatus};
 use crate::project::{ItemAddress, Project};
@@ -75,21 +75,18 @@ pub fn update_nested(drag: &mut FoldedDrag, project: &Project, request: DragRequ
                 folded_sequence::can_apply_move_drag(project, drag, request.collision_mode)
             }
         });
-        drag.preview_status = if !drag.valid_drop {
-            DragPreviewStatus::Blocked
-        } else {
-            match request.collision_mode {
-                DragCollisionMode::Overwrite => DragPreviewStatus::Overwrite,
-                DragCollisionMode::Block => DragPreviewStatus::Clear,
-                DragCollisionMode::NewTrack => DragPreviewStatus::NewTrack,
-            }
-        };
+        drag.preview_status =
+            DragPreviewStatus::for_collision(drag.valid_drop, request.collision_mode);
     }
     if let Some((start, end, track, items)) = previous
         && !folded_sequence::can_apply_drag(project, drag)
     {
-        (drag.target_start, drag.target_end, drag.target_track, drag.items) =
-            (start, end, track, items);
+        (
+            drag.target_start,
+            drag.target_end,
+            drag.target_track,
+            drag.items,
+        ) = (start, end, track, items);
     }
 }
 

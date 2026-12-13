@@ -5,6 +5,7 @@ use std::time::Duration;
 pub struct LoadingImage {
     frames: Vec<(u64, Bitmap)>,
     start: Instant,
+    truncated: Option<(u32, String)>,
 }
 
 impl Default for LoadingImage {
@@ -30,12 +31,13 @@ impl Default for LoadingImage {
         Self {
             frames,
             start: Instant::now(),
+            truncated: None,
         }
     }
 }
 
 impl LoadingImage {
-    pub(super) fn draw(&self, ui: &mut Ui<'_>, body: Rect, status: &str, filename: &str) {
+    pub(super) fn draw(&mut self, ui: &mut Ui<'_>, body: Rect, status: &str, filename: &str) {
         let now = Instant::now();
         let duration = self.frames.last().expect("loading frames").0;
         let elapsed = (now - self.start).as_nanos() % u128::from(duration);
@@ -69,20 +71,26 @@ impl LoadingImage {
         );
         let font = FontId::body();
         let width = (body.width() - 32.).clamp(0., 48. * font.width("0"));
-        let mut text = std::borrow::Cow::Borrowed(filename);
-        if font.width(filename) > width {
-            let half = (filename.chars().count() / 2).min(24);
-            text = "…".into();
-            for count in (1..=half).rev() {
-                let left = filename.char_indices().nth(count).unwrap().0;
-                let right = filename.char_indices().rev().nth(count - 1).unwrap().0;
-                let candidate = format!("{}…{}", &filename[..left], &filename[right..]);
-                if font.width(&candidate) <= width {
-                    text = candidate.into();
-                    break;
+        let key = width.to_bits();
+        let text = if font.width(filename) <= width {
+            filename
+        } else {
+            if self.truncated.as_ref().is_none_or(|(w, _)| *w != key) {
+                let half = (filename.chars().count() / 2).min(24);
+                let mut fitted = "…".to_owned();
+                for count in (1..=half).rev() {
+                    let left = filename.char_indices().nth(count).unwrap().0;
+                    let right = filename.char_indices().rev().nth(count - 1).unwrap().0;
+                    let candidate = format!("{}…{}", &filename[..left], &filename[right..]);
+                    if font.width(&candidate) <= width {
+                        fitted = candidate;
+                        break;
+                    }
                 }
+                self.truncated = Some((key, fitted));
             }
-        }
+            self.truncated.as_ref().unwrap().1.as_str()
+        };
         ui.painter.text(
             label + vec2(0., 38.),
             Align2::CENTER_CENTER,

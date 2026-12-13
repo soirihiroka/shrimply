@@ -8,10 +8,6 @@ pub fn timeline_track_content_height(
     (crate::rows::rows(project).len() + virtual_tracks.len() + 1).max(1) as f64 * TRACK_HEIGHT
 }
 
-pub(crate) fn track_content_height_for_rows(row_count: usize, virtual_count: usize) -> f64 {
-    (row_count + virtual_count + 1).max(1) as f64 * TRACK_HEIGHT
-}
-
 pub fn visible_track_height(height: f64) -> f64 {
     (height - RULER_HEIGHT).max(0.0)
 }

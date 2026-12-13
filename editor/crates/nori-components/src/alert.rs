@@ -135,7 +135,7 @@ impl AlertDialog {
         icon: impl FnOnce(&mut Frame<'_, A, T>, Rect),
     ) -> (Rect, Rect) {
         let s = self.style;
-        let inner = panel.outset(vec2(-s.inset, 0.));
+        let inner = crate::math::inset_x(panel, s.inset);
         let mut y = panel.top() + s.top;
         if s.icon > 0. {
             icon(

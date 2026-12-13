@@ -31,16 +31,21 @@ pub fn prepare_transcription_chunks(
     for &(start, end) in ranges {
         let start_frame = start.as_sample_frame(SAMPLE_RATE);
         let frame_count = end.as_sample_frame(SAMPLE_RATE).saturating_sub(start_frame) as usize;
-        let samples: Vec<f32> =
-            mix_project_range(project, &mut sessions, start_frame, frame_count, SAMPLE_RATE)
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|frame| {
-                    let sample = (frame[0] + frame[1]) * 0.5;
-                    if sample.is_finite() { sample } else { 0.0 }
-                })
-                .collect();
+        let samples: Vec<f32> = mix_project_range(
+            project,
+            &mut sessions,
+            start_frame,
+            frame_count,
+            SAMPLE_RATE,
+        )
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|frame| {
+            let sample = (frame[0] + frame[1]) * 0.5;
+            if sample.is_finite() { sample } else { 0.0 }
+        })
+        .collect();
         if samples.iter().any(|sample| sample.abs() > f32::EPSILON) {
             chunks.push(PreparedTranscriptionChunk {
                 start,
@@ -71,15 +76,17 @@ pub fn sanitize_transcribed_segments(
     let mut pending = std::mem::take(segments);
     pending.reverse();
     while let Some(mut segment) = pending.pop() {
-        while resolved.last().is_some_and(|prev| prev.start > segment.start) {
+        while resolved
+            .last()
+            .is_some_and(|prev| prev.start > segment.start)
+        {
             pending.push(resolved.pop().unwrap());
         }
         if let Some(prev) = resolved.last_mut()
             && prev.end > segment.start
         {
-            let boundary =
-                panko_media::time_midpoint(segment.start, prev.end.min(segment.end))
-                    .snapped(frame_step);
+            let boundary = panko_media::time_midpoint(segment.start, prev.end.min(segment.end))
+                .snapped(frame_step);
             prev.end = boundary;
             segment.start = boundary;
             overlap_count += 1;

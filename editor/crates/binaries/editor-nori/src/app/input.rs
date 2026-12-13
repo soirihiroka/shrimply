@@ -69,20 +69,16 @@ impl App {
 
     fn preview_modifiers(&self) -> PreviewModifiers {
         let m = self.ui.modifiers;
-        let mut result = PreviewModifiers::NONE;
-        if m.shift_key() {
-            result |= PreviewModifiers::SHIFT;
-        }
-        if m.control_key() {
-            result |= PreviewModifiers::CONTROL;
-        }
-        if m.alt_key() {
-            result |= PreviewModifiers::ALT;
-        }
-        if m.super_key() {
-            result |= PreviewModifiers::META;
-        }
-        result
+        [
+            (m.shift_key(), PreviewModifiers::SHIFT),
+            (m.control_key(), PreviewModifiers::CONTROL),
+            (m.alt_key(), PreviewModifiers::ALT),
+            (m.super_key(), PreviewModifiers::META),
+        ]
+        .into_iter()
+        .fold(PreviewModifiers::NONE, |acc, (on, bit)| {
+            if on { acc | bit } else { acc }
+        })
     }
 
     fn preview_input(&self, position: Vec2, button: PreviewButton, clicks: u32) -> PointerInput {
@@ -138,8 +134,6 @@ impl App {
         else {
             return;
         };
-        // Same GDK asset and hotspot as components-gtk::cursor. The bitmap
-        // keeps a single GPU identity across grabs.
         static HAND: std::sync::LazyLock<ika::gpu::canvas::Bitmap> =
             std::sync::LazyLock::new(|| {
                 let image = ika::image::decode_png(
@@ -344,10 +338,7 @@ impl App {
                     editor.timeline.event(TimelineEvent::Leave);
                 }
             }
-            if (layout.preview.contains(position)
-                && !(layout.overlay && layout.inspector.is_some()))
-                || preview_capture.is_some()
-            {
+            if layout.preview_contains(position) || preview_capture.is_some() {
                 let event = if preview_capture.is_some() {
                     PointerEvent::Samples {
                         input,
@@ -579,8 +570,7 @@ impl App {
             return;
         }
         if press
-            && self.ui.dialog.is_none()
-            && self.ui.dropdown.is_none()
+            && self.ui.no_overlay()
             && let Screen::Editor(editor) = &mut self.screen
             && editor.focus_inspector_at(position)
         {
@@ -598,8 +588,7 @@ impl App {
         } else {
             self.ui.touch_pointer.map(nori_winit::DragSource::Touch)
         };
-        // AdwFloatingSheet's dimming widget is itself a GtkWindowHandle.
-        // Give it the same gestures as the title bar, underneath interactive children.
+        // Treat the modal backdrop like a window drag region underneath interactive children.
         if press
             && self.ui.dropdown.is_none()
             && self.ui.controls.hit(position).is_none()
@@ -645,12 +634,7 @@ impl App {
         } else {
             ControlEvent::Release(position)
         };
-        if let Some(popup) = self
-            .ui
-            .dropdown
-            .as_ref()
-            .filter(|popup| popup.closed.is_none())
-        {
+        if let Some(popup) = self.ui.active_dropdown() {
             if press
                 && !popup
                     .state
@@ -752,7 +736,7 @@ impl App {
                 }
             }
             if button == MouseButton::Right
-                && !(layout.overlay && layout.inspector.is_some())
+                && !layout.preview_covered()
                 && (layout.preview.contains(position)
                     || layout.rail.is_some_and(|rail| rail.contains(position)))
                 && let Screen::Editor(editor) = &self.screen
@@ -770,12 +754,10 @@ impl App {
                         if item.checked.is_some() {
                             state.checkable(index);
                         }
-                        Choice {
-                            selected: item.checked.unwrap_or(false),
-                            enabled: item.checked.is_some() || can_capture,
-                            ..Choice::new(item.label, super::Command::Preview(item.action))
-                                .selector(item.action.id())
-                        }
+                        Choice::new(item.label, super::Command::Preview(item.action))
+                            .selected(item.checked.unwrap_or(false))
+                            .enabled(item.checked.is_some() || can_capture)
+                            .selector(item.action.id())
                     })
                     .collect();
                 self.command_menu(MenuAnchor::Context(position, None), choices, state);
@@ -796,13 +778,13 @@ impl App {
                     let choices = shrimply_preview_render_core::scopes::Mode::ALL
                         .into_iter()
                         .filter_map(|mode| {
-                            Some(Choice {
-                                selected: mode == active,
-                                ..Choice::new(
+                            Some(
+                                Choice::new(
                                     mode.menu_label(context)?,
                                     super::Command::Scope(mode),
                                 )
-                            })
+                                .selected(mode == active),
+                            )
                         })
                         .collect();
                     self.context_menu(Action::Scopes, position, choices, false);
@@ -999,8 +981,7 @@ impl App {
             }
         } else if (primary || button == MouseButton::Middle)
             && press
-            && layout.preview.contains(position)
-            && !(layout.overlay && layout.inspector.is_some())
+            && layout.preview_contains(position)
         {
             self.pane_focus = Some(Pane::Preview);
             match editor.preview_event(layout.preview.size(), PointerEvent::Begin(preview_input)) {
@@ -1085,15 +1066,12 @@ impl App {
     }
 
     fn scroll_at(&mut self, position: Vec2, delta: Vec2, input: TimelineScrollInput) {
-        let graph_delta = if matches!(input, TimelineScrollInput::Wheel) {
-            delta / SCROLL_LINE
-        } else {
-            delta
-        };
+        let wheel = matches!(input, TimelineScrollInput::Wheel);
+        let graph_delta = if wheel { delta / SCROLL_LINE } else { delta };
         if let Some((action, amount)) = self.ui.controls.slider_scroll(
             position,
             graph_delta,
-            matches!(input, TimelineScrollInput::Wheel),
+            wheel,
             self.ui.trackpad.as_mut(),
         ) {
             match action {
@@ -1163,7 +1141,7 @@ impl App {
             return;
         };
         #[cfg(not(target_arch = "wasm32"))]
-        if !(layout.overlay && layout.inspector.is_some())
+        if !layout.preview_covered()
             && let Some(split) = &layout.scopes
             && split.trailing.contains(position)
         {
@@ -1178,13 +1156,53 @@ impl App {
                     pointer: Some(position - tracks.min),
                     input,
                 }));
-        } else if !(layout.overlay && layout.inspector.is_some())
-            && layout.preview.contains(position)
-            && let Err(error) = editor.preview_event(
-                layout.preview.size(),
+        } else if layout.preview_contains(position) {
+            let event: PreviewInput = if matches!(input, TimelineScrollInput::Surface) {
+                if ctrl {
+                    PreviewInput::Magnify {
+                        delta: f64::from(delta.y) / 200.0,
+                        pointer: position - layout.preview.min,
+                    }
+                } else {
+                    PreviewInput::Pan { delta }
+                }
+            } else {
                 PointerEvent::Scroll {
                     input: sample,
                     delta: -delta,
+                }
+                .into()
+            };
+            if let Err(error) = editor.preview_event(layout.preview.size(), event) {
+                self.status = error;
+            }
+        }
+    }
+
+    pub(super) fn magnify(&mut self, delta: f64) {
+        if !self.ui.no_overlay() || self.graph_magnify(delta) {
+            return;
+        }
+        let Some(point) = self.ui.pointer.position else {
+            return;
+        };
+        let Some(layout) = self.layout() else {
+            return;
+        };
+        let Screen::Editor(editor) = &mut self.screen else {
+            return;
+        };
+        if let Some(tracks) = layout.tracks.filter(|tracks| tracks.contains(point)) {
+            editor.timeline.event(TimelineEvent::Magnify {
+                delta,
+                pointer: point - tracks.min,
+            });
+        } else if layout.preview_contains(point)
+            && let Err(error) = editor.preview_event(
+                layout.preview.size(),
+                PreviewInput::Magnify {
+                    delta,
+                    pointer: point - layout.preview.min,
                 },
             )
         {
@@ -1193,8 +1211,7 @@ impl App {
     }
 
     fn projects_at(&self, point: Vec2) -> bool {
-        self.ui.dialog.is_none()
-            && self.ui.dropdown.is_none()
+        self.ui.no_overlay()
             && matches!(self.screen, Screen::Launcher(_))
             && self
                 .launcher_layout(self.logical_size())
@@ -1334,30 +1351,28 @@ impl App {
             }
             self.cancel_touch_scroll();
             let canvas = self.layout().and_then(|layout| {
-                if self.ui.dialog.is_some()
-                    || self.ui.dropdown.is_some()
-                    || self.ui.controls.hit(point).is_some()
-                {
+                if !self.ui.no_overlay() {
+                    return None;
+                }
+                if let Some(&(_, owner)) = self.ui.canvas_contacts.first() {
+                    let inside = match owner {
+                        Pane::Timeline => layout.tracks.is_some_and(|bounds| bounds.contains(point)),
+                        Pane::Preview => layout.preview_contains(point),
+                        Pane::Inspector => false,
+                    };
+                    return inside.then_some(owner);
+                }
+                if self.ui.controls.hit(point).is_some() {
                     None
                 } else if layout.tracks.is_some_and(|bounds| bounds.contains(point)) {
                     Some(Pane::Timeline)
-                } else if layout.preview.contains(point)
-                    && !(layout.overlay && layout.inspector.is_some())
-                {
+                } else if layout.preview_contains(point) {
                     Some(Pane::Preview)
                 } else {
                     None
                 }
             });
             if let Some(pane) = canvas {
-                if self
-                    .ui
-                    .canvas_contacts
-                    .first()
-                    .is_some_and(|&(_, owner)| owner != pane)
-                {
-                    return;
-                }
                 if self.ui.canvas_contacts.is_empty() {
                     self.finish_edit(true);
                     self.ui.controls.focus(None);
@@ -1466,8 +1481,7 @@ impl App {
     }
 
     fn end_pull(&mut self, cancelled: bool) {
-        if self.ui.dialog.is_none()
-            && self.ui.dropdown.is_none()
+        if self.ui.no_overlay()
             && let Screen::Launcher(launcher) = &mut self.screen
         {
             launcher.sources.end_gesture(true);
@@ -1483,8 +1497,7 @@ impl App {
 
     pub(super) fn preview_key(&mut self, key: &Key, pressed: bool, repeat: bool) -> bool {
         if self.pane_focus != Some(Pane::Preview)
-            || self.ui.dialog.is_some()
-            || self.ui.dropdown.is_some()
+            || !self.ui.no_overlay()
             || self
                 .ui
                 .controls
@@ -1589,8 +1602,9 @@ impl App {
         if let Some(dialog) = &mut self.ui.dialog
             && matches!(dialog.settings_return, Some(settings::Page::Shortcuts(_)))
             && let Some(apply) = dialog.choices.first_mut()
-            && let ChoiceAction::Run(super::Command::SettingsApply(request)) = &mut apply.action
-            && request["action"] == "shortcut_set"
+            && let ChoiceAction::Run(super::Command::SettingsApply(
+                preferences::remote::SettingsCommand::ShortcutSet { chord: target, .. },
+            )) = &mut apply.action
             && !matches!(
                 key,
                 Key::Named(NamedKey::Tab | NamedKey::Escape | NamedKey::Enter)
@@ -1601,7 +1615,7 @@ impl App {
                 apply.enabled = false;
             } else if !repeat && let Some(chord) = shortcut(&key, self.ui.modifiers, primary) {
                 dialog.message = chord.label(settings::PLATFORM);
-                request["chord"] = chord.to_string().into();
+                *target = Some(chord.to_string());
                 apply.enabled = true;
                 self.ui.controls.focus(Some(Action::Choice(0)));
             }
@@ -1662,19 +1676,16 @@ impl App {
         }
         if let Some(Action::Field(i)) = self.ui.controls.focused()
             && key == Key::Named(NamedKey::Enter)
-            && !repeat
-            && self.submit_tag(i)
         {
-            return;
-        }
-        if matches!(self.ui.controls.focused(), Some(Action::Field(_)))
-            && self.ui.dialog.as_ref().is_some_and(|d| d.form.is_some())
-            && key == Key::Named(NamedKey::Enter)
-        {
-            if !repeat {
-                self.submit_form();
+            if !repeat && self.submit_tag(i) {
+                return;
             }
-            return;
+            if self.ui.dialog.as_ref().is_some_and(|d| d.form.is_some()) {
+                if !repeat {
+                    self.submit_form();
+                }
+                return;
+            }
         }
         if self.font_key(&key) {
             return;
@@ -1731,12 +1742,7 @@ impl App {
                     return;
                 }
             }
-            if let Key::Named(
-                direction @ (NamedKey::ArrowLeft
-                | NamedKey::ArrowUp
-                | NamedKey::ArrowRight
-                | NamedKey::ArrowDown),
-            ) = key
+            if let Some(reverse) = arrow_reverse(&key)
                 && let Some(Action::Choice(current)) = self.ui.controls.focused()
                 && let Some(group) = panel
                     .groups
@@ -1748,7 +1754,7 @@ impl App {
                         .radios()
                         .filter(|&i| dialog.choices[i].enabled)
                         .map(Action::Choice),
-                    matches!(direction, NamedKey::ArrowLeft | NamedKey::ArrowUp),
+                    reverse,
                 );
                 dialog.reveal_focus(next);
                 if let Some(Action::Choice(i)) = next
@@ -1975,11 +1981,7 @@ impl App {
                 }
                 return;
             }
-            self.ui.controls.dispatch(ControlEvent::FocusNext {
-                reverse: self.ui.modifiers.shift_key(),
-            });
-            if let Some(action) = self.ui.controls.focused() {
-                self.reveal_control(action);
+            if let Some(action) = self.focus_next() {
                 if action == Action::MediaSearch
                     && let Screen::Editor(editor) = &mut self.screen
                 {
@@ -1991,17 +1993,8 @@ impl App {
             return;
         }
         if self.ui.dialog.is_none()
-            && matches!(
-                key,
-                Key::Named(
-                    NamedKey::ArrowLeft
-                        | NamedKey::ArrowRight
-                        | NamedKey::ArrowUp
-                        | NamedKey::ArrowDown
-                )
-            )
+            && let Some(reverse) = arrow_reverse(&key)
         {
-            let reverse = matches!(key, Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowUp));
             match self
                 .ui
                 .controls
@@ -2227,7 +2220,7 @@ impl App {
     pub(super) fn scroll_lists(
         &mut self,
     ) -> impl Iterator<Item = (&'static str, &mut nori_ui::VirtualList)> {
-        let lists = if let Some(popup) = self.ui.dropdown.as_mut().filter(|p| p.closed.is_none()) {
+        let lists = if let Some(popup) = self.ui.active_dropdown_mut() {
             [Some(("Options", &mut popup.state.list)), None, None]
         } else if let Some(dialog) = &mut self.ui.dialog {
             [
@@ -2387,43 +2380,16 @@ impl App {
             self.activate(Action::DropdownOption(index), event_loop);
         }
     }
-}
 
-fn shortcut(key: &Key, modifiers: ModifiersState, primary: bool) -> Option<Chord> {
-    let key = match key {
-        Key::Character(text) => text.chars().next()?,
-        Key::Named(NamedKey::Space) => ' ',
-        Key::Named(NamedKey::ArrowLeft) => shortcuts::LEFT,
-        Key::Named(NamedKey::ArrowRight) => shortcuts::RIGHT,
-        Key::Named(NamedKey::Backspace) => '\u{8}',
-        Key::Named(NamedKey::Delete) => '\u{7f}',
-        Key::Named(NamedKey::ArrowUp) => shortcuts::UP,
-        Key::Named(NamedKey::ArrowDown) => shortcuts::DOWN,
-        Key::Named(NamedKey::PageDown) => shortcuts::PAGE_DOWN,
-        Key::Named(NamedKey::PageUp) => shortcuts::PAGE_UP,
-        Key::Named(NamedKey::Home) => shortcuts::HOME,
-        Key::Named(NamedKey::End) => shortcuts::END,
-        Key::Named(k) if (NamedKey::F1..=NamedKey::F24).contains(k) => {
-            char::from_u32(u32::from(shortcuts::F1) + (*k as u32 - NamedKey::F1 as u32))?
-        }
-        _ => return None,
-    };
-    Chord::new(
-        key,
-        shortcuts::Modifiers {
-            primary,
-            secondary: if cfg!(target_os = "macos") {
-                modifiers.control_key()
-            } else {
-                modifiers.super_key()
-            },
-            alt: modifiers.alt_key(),
-            shift: modifiers.shift_key(),
-        },
-    )
-}
+    fn focus_next(&mut self) -> Option<Action> {
+        self.ui.controls.dispatch(ControlEvent::FocusNext {
+            reverse: self.ui.modifiers.shift_key(),
+        });
+        let action = self.ui.controls.focused()?;
+        self.reveal_control(action);
+        Some(action)
+    }
 
-impl App {
     pub(super) fn transport(
         &self,
         player: Player,
@@ -2520,12 +2486,7 @@ impl App {
         }
         let action = match key {
             Key::Named(NamedKey::Tab) => {
-                self.ui.controls.dispatch(ControlEvent::FocusNext {
-                    reverse: self.ui.modifiers.shift_key(),
-                });
-                if let Some(action) = self.ui.controls.focused() {
-                    self.reveal_control(action);
-                }
+                self.focus_next();
                 return;
             }
             _ if repeat => return,
@@ -2543,4 +2504,46 @@ impl App {
         };
         self.activate_control(action, event_loop);
     }
+}
+
+fn arrow_reverse(key: &Key) -> Option<bool> {
+    match key {
+        Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowUp) => Some(true),
+        Key::Named(NamedKey::ArrowRight | NamedKey::ArrowDown) => Some(false),
+        _ => None,
+    }
+}
+
+fn shortcut(key: &Key, modifiers: ModifiersState, primary: bool) -> Option<Chord> {
+    let key = match key {
+        Key::Character(text) => text.chars().next()?,
+        Key::Named(NamedKey::Space) => ' ',
+        Key::Named(NamedKey::ArrowLeft) => shortcuts::LEFT,
+        Key::Named(NamedKey::ArrowRight) => shortcuts::RIGHT,
+        Key::Named(NamedKey::Backspace) => '\u{8}',
+        Key::Named(NamedKey::Delete) => '\u{7f}',
+        Key::Named(NamedKey::ArrowUp) => shortcuts::UP,
+        Key::Named(NamedKey::ArrowDown) => shortcuts::DOWN,
+        Key::Named(NamedKey::PageDown) => shortcuts::PAGE_DOWN,
+        Key::Named(NamedKey::PageUp) => shortcuts::PAGE_UP,
+        Key::Named(NamedKey::Home) => shortcuts::HOME,
+        Key::Named(NamedKey::End) => shortcuts::END,
+        Key::Named(k) if (NamedKey::F1..=NamedKey::F24).contains(k) => {
+            char::from_u32(u32::from(shortcuts::F1) + (*k as u32 - NamedKey::F1 as u32))?
+        }
+        _ => return None,
+    };
+    Chord::new(
+        key,
+        shortcuts::Modifiers {
+            primary,
+            secondary: if cfg!(target_os = "macos") {
+                modifiers.control_key()
+            } else {
+                modifiers.super_key()
+            },
+            alt: modifiers.alt_key(),
+            shift: modifiers.shift_key(),
+        },
+    )
 }

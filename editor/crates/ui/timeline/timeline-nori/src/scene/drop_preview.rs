@@ -1,9 +1,9 @@
 use super::*;
-use shrimply_resource_pipeline::{Event, Subscription, TryNext};
+use shrimply_editing_api::imports::dragged_bin_files;
+use shrimply_resource_pipeline::Subscription;
 use std::path::PathBuf;
 
-use crate::import_queue::ProjectFileInspection;
-use shrimply_editing_api::imports::dragged_bin_files;
+use crate::import_queue::{ProjectFileInspection, poll_inspection};
 
 #[derive(PartialEq)]
 enum DropSource {
@@ -30,24 +30,26 @@ impl DropPreview {
     fn poll(&mut self) -> bool {
         match self.inspection.as_mut() {
             Some(Inspection::ProjectFile(inspection)) => inspection.poll(),
-            Some(Inspection::File(subscription)) => loop {
-                match subscription.try_next() {
-                    TryNext::Empty => return false,
-                    TryNext::Event(Event::Progress(_)) => continue,
-                    TryNext::Event(Event::Finished(info)) => {
+            Some(Inspection::File(subscription)) => {
+                let Some(result) = poll_inspection(subscription) else {
+                    return false;
+                };
+                match result {
+                    Ok(info) => {
                         self.info = Some(info);
                         self.inspection = None;
-                        return true;
                     }
-                    result => {
-                        if let TryNext::Event(Event::Failed(error)) = result {
-                            tracing::warn!(path = %self.asset.path().display(), %error, "Could not inspect drag preview");
-                        }
+                    Err(error) => {
+                        tracing::warn!(
+                            path = %self.asset.path().display(),
+                            %error,
+                            "Could not inspect drag preview"
+                        );
                         self.inspection = Some(Inspection::Failed);
-                        return true;
                     }
                 }
-            },
+                true
+            }
             Some(Inspection::Failed) | None => false,
         }
     }
@@ -75,26 +77,23 @@ impl Scene {
         text: String,
         point: Vec2,
     ) -> Option<crate::external_content::TextPreview> {
-        if !self.external_drop_target(point) {
+        if !self.external_drop_target(point) || text.is_empty() {
             return None;
         }
         let project = self.project.borrow();
-        let x = f64::from(point.x);
-        let y = f64::from(point.y);
-        if text.is_empty() {
-            return None;
-        }
-        let (kind, track_index, _) = items::track_at_y(&project, y + self.view.scroll_y)?;
-        let start = Time::from_seconds_f64(x_to_time(x, self.view));
-        let start = self.snap_repository.snap(start).unwrap_or(start);
+        let (kind, track_index, _) =
+            items::track_at_y(&project, f64::from(point.y) + self.view.scroll_y)?;
         if kind == TrackKind::Audio {
             return None;
         }
+        let start = Time::from_seconds_f64(x_to_time(f64::from(point.x), self.view));
+        let start = self.snap_repository.snap(start).unwrap_or(start);
         let duration = start
             .saturating_add(self.default_visual_duration)
             .snapped(project.frame_step())
             .saturating_sub(start);
-        let (start, end) = items::free_range_on_track(&project, kind, track_index, start, duration)?;
+        let (start, end) =
+            items::free_range_on_track(&project, kind, track_index, start, duration)?;
         Some(crate::external_content::TextPreview {
             text,
             kind,
@@ -278,45 +277,35 @@ impl Scene {
         let Some(point) = drop.point else {
             return false;
         };
-        let (source, duration, visual_kind, video_streams, audio_streams) =
-            if let Some(info) = drop.info() {
-                (
-                    info.source.clone(),
-                    info.duration,
-                    info.visual_kind,
-                    info.video_streams,
-                    info.audio_streams,
-                )
-            } else {
-                let (visual_kind, video_streams, audio_streams) = match drop.kind {
-                    import::FileKind::Visual(import::VisualMediaKind::Video)
-                    | import::FileKind::RemuxToMp4 => (Some(import::VisualMediaKind::Video), 1, 1),
-                    import::FileKind::Visual(kind) => (Some(kind), 1, 0),
-                    import::FileKind::Audio => (None, 0, 1),
-                    import::FileKind::Vtt => return false,
-                };
-
-                (
-                    drop.asset.clone(),
-                    self.default_visual_duration,
-                    visual_kind,
-                    video_streams,
-                    audio_streams,
-                )
+        let spec = if let Some(info) = drop.info() {
+            placement::PreviewSpec {
+                source: info.source.clone(),
+                duration: info.duration,
+                visual_kind: info.visual_kind,
+                video_streams: info.video_streams,
+                audio_streams: info.audio_streams,
+            }
+        } else {
+            let (visual_kind, video_streams, audio_streams) = match drop.kind {
+                import::FileKind::Visual(import::VisualMediaKind::Video)
+                | import::FileKind::RemuxToMp4 => (Some(import::VisualMediaKind::Video), 1, 1),
+                import::FileKind::Visual(kind) => (Some(kind), 1, 0),
+                import::FileKind::Audio => (None, 0, 1),
+                import::FileKind::Vtt => return false,
             };
-        if video_streams == 0 && audio_streams == 0 {
+            placement::PreviewSpec {
+                source: drop.asset.clone(),
+                duration: self.default_visual_duration,
+                visual_kind,
+                video_streams,
+                audio_streams,
+            }
+        };
+        if spec.video_streams == 0 && spec.audio_streams == 0 {
             self.import_preview = None;
             return changed;
         }
-
-        self.set_import_preview(
-            point,
-            source,
-            duration,
-            visual_kind,
-            video_streams,
-            audio_streams,
-        );
+        self.set_import_preview(point, spec);
         changed
     }
 }

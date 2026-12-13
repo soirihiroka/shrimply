@@ -33,7 +33,7 @@ pub(crate) struct Properties {
     #[cfg(not(target_arch = "wasm32"))]
     history: Option<History>,
     categories: Vec<InspectorCategory>,
-    // Search returns the row in the flat FFI section. Headings start a new group.
+    // Flat search row index -> (group, optional row). Headings start a new group.
     positions: Vec<(usize, Option<usize>)>,
 }
 
@@ -76,6 +76,9 @@ impl Properties {
             false,
         )
     }
+    pub(super) fn position(&self, row: usize) -> Option<(usize, Option<usize>)> {
+        self.positions.get(row).copied()
+    }
 }
 
 impl Row {
@@ -86,26 +89,20 @@ impl Row {
         choices: &mut Vec<Choice>,
     ) -> Self {
         let control = &property.control;
-        let lock = choices.len();
-        choices.push(Choice {
-            selected: locked,
-            ..Choice::new(
-                "Lock proportions",
-                Command::ProjectSetting(ProjectSetting::Lock),
-            )
-            .selector("lock")
-        });
-
+        let lock = Choice::new(
+            "Lock proportions",
+            Command::ProjectSetting(ProjectSetting::Lock),
+        )
+        .selected(locked)
+        .selector("lock")
+        .push_to(choices);
         let edits = [0, 1].map(|axis| {
-            let index = choices.len();
-            choices.push(
-                Choice::new(
-                    control.components[axis].clone(),
-                    Command::ProjectSetting(ProjectSetting::Dimension(property.clone(), axis)),
-                )
-                .selector(["width", "height"][axis]),
-            );
-            index
+            Choice::new(
+                control.components[axis].clone(),
+                Command::ProjectSetting(ProjectSetting::Dimension(property.clone(), axis)),
+            )
+            .selector(["width", "height"][axis])
+            .push_to(choices)
         });
         Row::Dimensions {
             title,
@@ -122,16 +119,14 @@ impl Row {
             .iter()
             .enumerate()
             .map(|(n, tag)| {
-                let index = choices.len();
-                choices.push(
-                    Choice::new(
-                        model::text(tag, "remove_label"),
-                        Command::ProjectSetting(ProjectSetting::RemoveTag(
-                            model::text(tag, "value").into(),
-                        )),
-                    )
-                    .selector(format!("remove-tag.{n}")),
-                );
+                let index = Choice::new(
+                    model::text(tag, "remove_label"),
+                    Command::ProjectSetting(ProjectSetting::RemoveTag(
+                        model::text(tag, "value").into(),
+                    )),
+                )
+                .selector(format!("remove-tag.{n}"))
+                .push_to(choices);
                 (index, Rect::default())
             })
             .collect();
@@ -312,16 +307,7 @@ impl Dialog {
                 ControlKind::InfoHeading | ControlKind::InfoArtwork
             );
             if !grouped || control.kind != ControlKind::ReadOnly {
-                groups.push(Group {
-                    layer: None,
-                    title: if heading {
-                        title.clone()
-                    } else {
-                        String::new()
-                    },
-                    header: None,
-                    rows: Vec::new(),
-                });
+                groups.push(Group::new(if heading { title.as_str() } else { "" }, Vec::new()));
             }
             grouped = matches!(
                 control.kind,
@@ -340,13 +326,10 @@ impl Dialog {
                 })
             };
             let mut bind = |command| {
-                let choice = choices.len();
-                choices.push(
-                    Choice::new(property::value(control, 0), command)
-                        .selector(control.path.trim_start_matches('/'))
-                        .enabled(control.value_editable()),
-                );
-                choice
+                Choice::new(property::value(control, 0), command)
+                    .selector(control.path.trim_start_matches('/'))
+                    .enabled(control.value_editable())
+                    .push_to(choices)
             };
             rows.push(match control.kind {
                 ControlKind::InfoHeading => continue,
@@ -361,16 +344,13 @@ impl Dialog {
                 }
                 ControlKind::ReadOnly | ControlKind::FileLocation => {
                     let folder = (control.kind == ControlKind::FileLocation).then(|| {
-                        let index = choices.len();
-                        choices.push(
-                            Choice::new(
-                                "Show in folder",
-                                Command::ShowFolder(control.value.clone().into()),
-                            )
-                            .selector("show-folder")
-                            .enabled(!control.value.is_empty() && control.sensitive),
-                        );
-                        index
+                        Choice::new(
+                            "Show in folder",
+                            Command::ShowFolder(control.value.clone().into()),
+                        )
+                        .selector("show-folder")
+                        .enabled(!control.value.is_empty() && control.sensitive)
+                        .push_to(choices)
                     });
                     Row::detail(fields, title, control.value.clone(), folder)
                 }
@@ -432,16 +412,13 @@ impl Dialog {
             ]
             .into_iter()
             .map(|(label, id, op)| {
-                model::push_button(
-                    choices,
-                    Choice {
-                        primary: matches!(op, ProjectSetting::Review),
-                        ..Choice::new(shrimply_i18n::text(label), Command::ProjectSetting(op))
-                            .selector(id)
-                    },
-                    "",
-                    None,
-                )
+                let mut choice =
+                    Choice::new(shrimply_i18n::text(label), Command::ProjectSetting(op))
+                        .selector(id);
+                if matches!(op, ProjectSetting::Review) {
+                    choice = choice.primary();
+                }
+                model::push_button(choices, choice, "", None)
             })
             .collect();
             group.rows.push(Row::Setting {
@@ -556,9 +533,9 @@ impl App {
                             .selector("confirm-apply"),
                         ],
                     )
+                    .cancel()
                     .message(shrimply_i18n::text(project_model::SETTINGS_WARNING)),
                 );
-                self.ui.dialog.as_mut().unwrap().cancel = true;
                 self.ui.controls.focus(Some(Action::Dismiss));
                 return Ok(());
             }
@@ -571,12 +548,6 @@ impl App {
         }
         self.refresh_project_settings();
         Ok(())
-    }
-}
-
-impl Properties {
-    pub(super) fn position(&self, row: usize) -> Option<(usize, Option<usize>)> {
-        self.positions.get(row).copied()
     }
 }
 
@@ -631,30 +602,18 @@ mod revisions {
             groups: &mut Vec<Group>,
             fields: &mut Vec<TextField>,
         ) {
-            let mut append = |rows: Vec<Row>| {
-                groups.push(Group {
-                    layer: None,
-                    header: None,
-                    title: String::new(),
-                    rows,
-                })
-            };
+            let mut append = |rows: Vec<Row>| groups.push(Group::rows(rows));
             if !self.entries.is_empty() {
                 append(
                     self.entries
                         .iter()
-                        .map(|entry| {
-                            let choice = choices.len();
-                            choices.push(
-                                Choice::new(&entry.title, Command::History(Some(entry.revision)))
-                                    .selector(format!("revision.{}", entry.revision)),
-                            );
-                            Row::Action {
-                                choice,
-                                subtitle: entry.subtitle.clone(),
-                                icon: "window-new-symbolic",
-                                tooltip: "Open read-only version",
-                            }
+                        .map(|entry| Row::Action {
+                            choice: Choice::new(&entry.title, Command::History(Some(entry.revision)))
+                                .selector(format!("revision.{}", entry.revision))
+                                .push_to(choices),
+                            subtitle: entry.subtitle.clone(),
+                            icon: "window-new-symbolic",
+                            tooltip: "Open read-only version",
                         })
                         .collect(),
                 );
@@ -684,11 +643,11 @@ mod revisions {
             } else {
                 return;
             };
-            append(vec![Row::Footer(choices.len())]);
-            choices.push(
+            append(vec![Row::Footer(
                 Choice::new(shrimply_i18n::text(more), Command::History(None))
-                    .selector("history.more"),
-            );
+                    .selector("history.more")
+                    .push_to(choices),
+            )]);
         }
     }
 

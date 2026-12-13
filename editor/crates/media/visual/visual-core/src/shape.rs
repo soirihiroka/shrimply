@@ -131,7 +131,7 @@ impl generated::VectorDrawing for PreparedShape {
                 };
                 draw_vector_transition(
                     canvas,
-                    &[Cow::Borrowed(&path)],
+                    &[Cow::Borrowed(path.as_ref())],
                     Some(draw::rect([0., 0., s.size.x, s.size.y])),
                     transition,
                     trace_color,

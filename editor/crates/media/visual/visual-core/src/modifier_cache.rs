@@ -1,10 +1,6 @@
-pub mod encoder;
-mod frames;
-pub use frames::{render_and_encode, render_and_store_images};
-
 use std::collections::HashMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::{LazyLock, Mutex, MutexGuard};
 
 use panko_core::Fraction;
@@ -19,7 +15,9 @@ pub use shrimply_resource_pipeline::baked_cache::{BakeProgress as Progress, Bake
 use shrimply_visual_modifiers::{RasterModifierEffect, cache::CacheModifier};
 use uuid::Uuid;
 
-use crate::modifier_input::{extract_raster, find_raster_modifier, truncate_modifier_input};
+use crate::modifier_input::{
+    extract_raster, find_raster_modifier, poll_frame, truncate_modifier_input,
+};
 
 const MANIFEST_NAME: &str = "manifest.json";
 const CACHE_VERSION: u32 = 2;
@@ -30,15 +28,6 @@ enum Storage {
     #[default]
     Hevc,
     Images,
-}
-
-impl Storage {
-    fn media_path(self, dir: &Path) -> PathBuf {
-        dir.join(match self {
-            Self::Hevc => "visual.mkv",
-            Self::Images => "frames",
-        })
-    }
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
@@ -74,7 +63,6 @@ struct BakeInput {
     playback_speed: Fraction,
     settings: CacheModifier,
     executor: BakeExecutor,
-    storage: Storage,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -108,7 +96,6 @@ struct ReadyEntry {
     time_offset: Time,
     playback_speed: Fraction,
     fps: Fraction,
-    storage: Storage,
     frame_origin: Time,
     total_frames: u64,
 }
@@ -134,19 +121,46 @@ fn cache_effect(effect: &RasterModifierEffect) -> Option<&CacheModifier> {
     }
 }
 
+pub fn render_and_store_images(
+    request: BakeRequest,
+    context: &JobContext<Progress>,
+    mut render: impl FnMut(&Project, Time, &ItemAddress) -> Result<Option<Vec<u8>>, String>,
+) -> Result<(), String> {
+    fs::create_dir(&request.output)
+        .map_err(|e| format!("could not create cache frames folder: {e}"))?;
+    for frame_index in 0..request.total_frames {
+        let position = panko_core::time_from_frame(
+            request.first_frame.saturating_add(frame_index),
+            request.project.fps,
+        )
+        .ok_or("cache frame rate must be positive")?;
+        let Some(pixels) = poll_frame(
+            || context.is_cancelled(),
+            || render(&request.project, position, &request.address),
+        )?
+        else {
+            return Err("visual cache bake cancelled".into());
+        };
+        if context.is_cancelled() {
+            return Err("visual cache bake cancelled".into());
+        }
+        let png = ika::image::encode_png(request.width, request.height, &pixels)?;
+        fs::write(request.output.join(image_frame_name(frame_index)), png)
+            .map_err(|e| format!("could not write cache frame {frame_index}: {e}"))?;
+        if !context.report(Progress {
+            completed: frame_index + 1,
+            total: request.total_frames,
+        }) {
+            return Err("visual cache bake cancelled".into());
+        }
+    }
+    Ok(())
+}
+
 pub fn status(address: &ItemAddress, modifier_id: Uuid) -> Status {
     CACHE.status(&cache_key(address, modifier_id), |key| {
         ready_entry(key).map(|_| ())
     })
-}
-
-pub fn bake(
-    project: Project,
-    address: ItemAddress,
-    modifier_id: Uuid,
-    executor: BakeExecutor,
-) -> Result<(), String> {
-    bake_with_storage(project, address, modifier_id, executor, Storage::Hevc)
 }
 
 pub fn bake_images(
@@ -155,18 +169,8 @@ pub fn bake_images(
     modifier_id: Uuid,
     executor: BakeExecutor,
 ) -> Result<(), String> {
-    bake_with_storage(project, address, modifier_id, executor, Storage::Images)
-}
-
-fn bake_with_storage(
-    project: Project,
-    address: ItemAddress,
-    modifier_id: Uuid,
-    executor: BakeExecutor,
-    storage: Storage,
-) -> Result<(), String> {
     CACHE.bake(cache_key(&address, modifier_id), || {
-        let input = bake_input(project, &address, modifier_id, executor, storage)?;
+        let input = bake_input(project, &address, modifier_id, executor)?;
         let (first, end) = frame_range(input.start, input.duration, input.project.fps)?;
         Ok((input, end - first))
     })
@@ -202,9 +206,9 @@ pub fn effective_item_at(
     };
     let entry = entry?;
     let mut effective = item.clone();
-    effective.content = VideoItemContent::Media;
+    effective.content = VideoItemContent::Image;
     effective.track_id = 0;
-    effective.alpha_mask_video = Some(1);
+    effective.alpha_mask_video = None;
     effective.source_width = entry.width;
     effective.source_height = entry.height;
     effective.source_duration = entry.duration;
@@ -216,28 +220,22 @@ pub fn effective_item_at(
     } else {
         RepeatStrategy::Empty
     };
-    effective.file = if entry.storage == Storage::Images {
-        let Some(source_time) =
-            shrimply_project_document::project::video_source_time_at(&effective, position)
-        else {
-            return Ok(None);
-        };
-        let frame = panko_core::nonnegative_frame_index(
-            source_time.saturating_sub(entry.frame_origin),
-            entry.fps,
-        )
-        .ok_or("visual cache frame rate must be positive")?
-        .min(entry.total_frames - 1);
-        effective.content = VideoItemContent::Image;
-        effective.alpha_mask_video = None;
-        let path = entry.path.join(image_frame_name(frame));
-        if !path.is_file() {
-            return Err(format!("visual cache frame {frame} is missing"));
-        }
-        path.into()
-    } else {
-        entry.path.into()
+    let Some(source_time) =
+        shrimply_project_document::project::video_source_time_at(&effective, position)
+    else {
+        return Ok(None);
     };
+    let frame = panko_core::nonnegative_frame_index(
+        source_time.saturating_sub(entry.frame_origin),
+        entry.fps,
+    )
+    .ok_or("visual cache frame rate must be positive")?
+    .min(entry.total_frames - 1);
+    let path = entry.path.join(image_frame_name(frame));
+    if !path.is_file() {
+        return Err(format!("visual cache frame {frame} is missing"));
+    }
+    effective.file = path.into();
     effective.transform = Transform::fill(canvas);
     effective.default_transform = None;
     effective.motion_blur.enabled = false;
@@ -253,7 +251,6 @@ fn bake_input(
     address: &ItemAddress,
     modifier_id: Uuid,
     executor: BakeExecutor,
-    storage: Storage,
 ) -> Result<BakeInput, String> {
     let (start, end) = project
         .projected_item_times(address)
@@ -291,7 +288,6 @@ fn bake_input(
         playback_speed,
         settings,
         executor,
-        storage,
     })
 }
 
@@ -315,7 +311,7 @@ fn bake_inner(
     let fps = input.project.fps;
     let (first_frame, end_frame) = frame_range(input.start, input.duration, fps)?;
     let total = end_frame - first_frame;
-    let output = input.storage.media_path(temporary.path());
+    let output = temporary.path().join("frames");
     (input.executor)(
         BakeRequest {
             project: input.project,
@@ -333,20 +329,12 @@ fn bake_inner(
         },
         context,
     )?;
-    match input.storage {
-        Storage::Hevc if !output.is_file() => {
-            return Err("visual cache executor did not produce media".into());
+    for frame in 0..total {
+        if !output.join(image_frame_name(frame)).is_file() {
+            return Err(format!(
+                "visual cache executor did not produce frame {frame}"
+            ));
         }
-        Storage::Images => {
-            for frame in 0..total {
-                if !output.join(image_frame_name(frame)).is_file() {
-                    return Err(format!(
-                        "visual cache executor did not produce frame {frame}"
-                    ));
-                }
-            }
-        }
-        _ => {}
     }
     let manifest = Manifest {
         version: CACHE_VERSION,
@@ -361,7 +349,7 @@ fn bake_inner(
         playback_speed_denominator: fraction_denominator(input.playback_speed),
         fps_numerator: fraction_numerator(fps),
         fps_denominator: fraction_denominator(fps),
-        storage: input.storage,
+        storage: Storage::Images,
         frame_origin: panko_core::time_from_frame(first_frame, fps)
             .ok_or("cache frame rate must be positive")?
             .signed_sub(input.start),
@@ -385,7 +373,7 @@ fn ready_entry(key: &CacheKey) -> Result<ReadyEntry, String> {
         .map_err(|e| format!("visual cache is missing its manifest: {e}"))?;
     let m: Manifest = serde_json::from_slice(&bytes)
         .map_err(|e| format!("visual cache manifest is invalid: {e}"))?;
-    if m.version != CACHE_VERSION || m.kind != "visual" {
+    if m.version != CACHE_VERSION || m.kind != "visual" || m.storage != Storage::Images {
         return Err("visual cache version is unsupported; invalidate and rebake it".into());
     }
     if m.coded_width != even(m.width)
@@ -397,12 +385,8 @@ fn ready_entry(key: &CacheKey) -> Result<ReadyEntry, String> {
     {
         return Err("visual cache manifest has an unsupported layout".into());
     }
-    let path = m.storage.media_path(&directory);
-    let missing = match m.storage {
-        Storage::Hevc => !path.is_file(),
-        Storage::Images => !path.is_dir() || m.total_frames == 0,
-    };
-    if missing {
+    let path = directory.join("frames");
+    if !path.is_dir() || m.total_frames == 0 {
         return Err("visual cache media is missing".into());
     }
     let entry = ReadyEntry {
@@ -416,7 +400,6 @@ fn ready_entry(key: &CacheKey) -> Result<ReadyEntry, String> {
             m.playback_speed_denominator,
         ),
         fps: shrimply_project_document::project::fraction_new(m.fps_numerator, m.fps_denominator),
-        storage: m.storage,
         frame_origin: m.frame_origin,
         total_frames: m.total_frames,
     };

@@ -130,11 +130,14 @@ impl App {
     pub(super) fn confirm_remux(&mut self, started: timeline::import_queue::ImportStart) {
         if started.needs_remux {
             let prompt = timeline::external_content::remux_prompt();
-            let mut confirm = Choice::new(prompt.confirm, Command::ConfirmRemux(started.batch));
-            confirm.primary = true;
-            let mut dialog = Dialog::new(prompt.title, vec![confirm]).message(prompt.body);
-            dialog.cancel = true;
-            self.ui.push_modal(dialog);
+            self.ui.push_modal(
+                Dialog::new(
+                    prompt.title,
+                    vec![Choice::new(prompt.confirm, Command::ConfirmRemux(started.batch)).primary()],
+                )
+                .cancel()
+                .message(prompt.body),
+            );
         }
     }
 }

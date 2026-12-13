@@ -32,6 +32,7 @@ macro_rules! ray_preview {
     };
 }
 
+#[cfg(feature = "preview")]
 macro_rules! scalar_handle {
     ($ty:ty, (x_axis $f:ident, $c:ident)) => {
         scalar_handle!(

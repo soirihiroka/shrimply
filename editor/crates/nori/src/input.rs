@@ -77,43 +77,12 @@ impl TouchActions {
     }
 }
 
-pub struct TouchActionsIter {
-    items: [Option<TouchAction>; 2],
-    index: usize,
-    len: usize,
-}
-
-impl Iterator for TouchActionsIter {
-    type Item = TouchAction;
-
-    fn next(&mut self) -> Option<Self::Item> {
-        if self.index < self.len {
-            let item = self.items[self.index].take();
-            self.index += 1;
-            item
-        } else {
-            None
-        }
-    }
-
-    fn size_hint(&self) -> (usize, Option<usize>) {
-        let remaining = self.len - self.index;
-        (remaining, Some(remaining))
-    }
-}
-
-impl ExactSizeIterator for TouchActionsIter {}
-
 impl IntoIterator for TouchActions {
     type Item = TouchAction;
-    type IntoIter = TouchActionsIter;
+    type IntoIter = std::iter::Flatten<std::array::IntoIter<Option<TouchAction>, 2>>;
 
     fn into_iter(self) -> Self::IntoIter {
-        TouchActionsIter {
-            items: self.items,
-            index: 0,
-            len: self.len,
-        }
+        self.items.into_iter().flatten()
     }
 }
 

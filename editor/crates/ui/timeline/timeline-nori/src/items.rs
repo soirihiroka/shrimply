@@ -3,16 +3,16 @@ use hashbrown::{HashMap, HashSet};
 pub use crate::DragCollisionMode;
 use crate::project::{
     AudioItem, AudioSource, AudioTrack, CaptionItem, CaptionTrack, CommentItem, CommentTrack,
-    FoldedSequence, ItemAddress, ItemKind, ItemMut, ItemRef, Project, ProjectItem, RepeatStrategy,
+    FoldedSequence, ItemAddress, ItemKind, ItemRef, Project, ProjectItem, RepeatStrategy,
     SequenceReference, Time, Transform, VideoItem, VideoItemContent, VisualTrack,
-    default_playback_speed, generated_item_natural_span, media_item_natural_end_position,
-    media_natural_end_interval, media_real_span, video_natural_end_interval,
-};
-pub use crate::rows::{
-    TrackRow, color as track_color, projected_row_for_track, projected_row_for_virtual_track,
-    row_for_address, row_for_track, rows as track_rows, target_track_at_y, track_at_y, track_count,
+    generated_item_natural_span, media_item_natural_end_position, media_natural_end_interval,
+    media_real_span, video_natural_end_interval,
 };
 use crate::rows::{DragTrackRow, drag_track_row, kind_order};
+pub use crate::rows::{
+    TrackRow, color as track_color, row_for_address, row_for_track, rows as track_rows,
+    target_track_at_y, track_at_y, track_count,
+};
 use crate::timeline_search::{self, TimeSlice};
 use shrimply_timeline_edit::TrackKey;
 pub use shrimply_timeline_edit::edit::{
@@ -203,7 +203,11 @@ pub(crate) fn free_range_on_track(
     start: Time,
     default_duration: Time,
 ) -> Option<(Time, Time)> {
-    fn check<T: TimeSlice>(items: &[T], start: Time, default_duration: Time) -> Option<(Time, Time)> {
+    fn check<T: TimeSlice>(
+        items: &[T],
+        start: Time,
+        default_duration: Time,
+    ) -> Option<(Time, Time)> {
         let mut end = start.saturating_add(default_duration);
         for item in items {
             if item.start() <= start && start < item.end() {
@@ -216,7 +220,11 @@ pub(crate) fn free_range_on_track(
         (end > start).then_some((start, end))
     }
     dispatch_track_kind!(kind, |T| {
-        check(T::tracks(project).get(track_index)?.items(), start, default_duration)
+        check(
+            T::tracks(project).get(track_index)?.items(),
+            start,
+            default_duration,
+        )
     })
 }
 
@@ -252,6 +260,19 @@ pub enum DragPreviewStatus {
     Overwrite,
     Blocked,
     NewTrack,
+}
+
+impl DragPreviewStatus {
+    pub(crate) fn for_collision(valid: bool, mode: DragCollisionMode) -> Self {
+        if !valid {
+            return Self::Blocked;
+        }
+        match mode {
+            DragCollisionMode::Overwrite => Self::Overwrite,
+            DragCollisionMode::Block => Self::Clear,
+            DragCollisionMode::NewTrack => Self::NewTrack,
+        }
+    }
 }
 
 #[derive(Clone, Copy)]

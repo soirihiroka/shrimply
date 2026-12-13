@@ -236,7 +236,9 @@ impl BlobStore {
             || length > UPLOAD_CHUNK_BYTES as u64
             || offset.checked_add(length).is_none_or(|end| end > total)
         {
-            return Err(Failure::BadRequest("invalid media range or revision".into()));
+            return Err(Failure::BadRequest(
+                "invalid media range or revision".into(),
+            ));
         }
         file.seek(io::SeekFrom::Start(offset))
             .await
@@ -247,7 +249,9 @@ impl BlobStore {
 
 pub(super) fn validate_digest(digest: &str) -> Result<(), Failure> {
     if !valid_digest(digest) {
-        return Err(Failure::BadRequest("invalid SHA-256 media identifier".into()));
+        return Err(Failure::BadRequest(
+            "invalid SHA-256 media identifier".into(),
+        ));
     }
     Ok(())
 }
@@ -301,10 +305,20 @@ fn disk_space(path: &Path) -> io::Result<(u64, u64)> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 
-    let path: Vec<u16> = path.canonicalize()?.as_os_str().encode_wide().chain([0]).collect();
+    let path: Vec<u16> = path
+        .canonicalize()?
+        .as_os_str()
+        .encode_wide()
+        .chain([0])
+        .collect();
     let (mut available, mut total) = (0, 0);
     if unsafe {
-        GetDiskFreeSpaceExW(path.as_ptr(), &mut available, &mut total, std::ptr::null_mut())
+        GetDiskFreeSpaceExW(
+            path.as_ptr(),
+            &mut available,
+            &mut total,
+            std::ptr::null_mut(),
+        )
     } == 0
     {
         return Err(io::Error::last_os_error());

@@ -537,28 +537,20 @@ where
         self.remove_incompatible_owner(source, owner);
         let now = Instant::now();
 
+        if !self.decoders.contains_key(owner)
+            && let Some(previous) = handoff_from
+            && self.entry(source, previous).is_some()
+        {
+            let entry = self
+                .decoders
+                .remove(previous)
+                .expect("handoff decoder owner disappeared");
+            self.decoders.insert(owner.clone(), entry);
+        }
         if let Some(entry) = self.decoders.get_mut(owner) {
             entry.last_access = now;
             if foreground {
                 entry.last_foreground_use = Some(now);
-                self.trim_to_limit(self.maximum, FOREGROUND_RECONFIGURE_DELAY);
-            }
-            return Ok(true);
-        }
-
-        if let Some(previous) = handoff_from
-            && self.entry(source, previous).is_some()
-        {
-            let mut entry = self
-                .decoders
-                .remove(previous)
-                .expect("handoff decoder owner disappeared");
-            entry.last_access = now;
-            if foreground {
-                entry.last_foreground_use = Some(now);
-            }
-            self.decoders.insert(owner.clone(), entry);
-            if foreground {
                 self.trim_to_limit(self.maximum, FOREGROUND_RECONFIGURE_DELAY);
             }
             return Ok(true);

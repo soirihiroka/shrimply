@@ -42,27 +42,19 @@ fn native_manim_matches_rust_renderer() {
     // before it starts either Python worker.
     unsafe { std::env::set_var("SHRIMPLY_MANIM_CHECKER", &checker) };
     let mut renderer = Renderer::new().expect("create headless Manim WGPU renderer");
-    let configured_scene = std::env::var("SHRIMPLY_MANIM_VISUAL_SCENE").ok();
-    if let Some(scene) = configured_scene {
+    let scenes: Vec<String> = match std::env::var("SHRIMPLY_MANIM_VISUAL_SCENE") {
+        Ok(scene) => vec![scene],
+        Err(_) => SCENES.iter().map(|s| (*s).to_string()).collect(),
+    };
+    for scene in &scenes {
         compare_scene(
             root,
             &manifest,
             &source,
-            &scene,
+            scene,
             output.path(),
             &mut renderer,
         );
-    } else {
-        for scene in SCENES {
-            compare_scene(
-                root,
-                &manifest,
-                &source,
-                scene,
-                output.path(),
-                &mut renderer,
-            );
-        }
     }
 }
 
@@ -238,18 +230,18 @@ fn compare(scene: &str, frame: usize, native: &[u8], rust: &[u8], root: &Path) {
     }
     let artifacts = root.join("target/manim-visual-diff");
     std::fs::create_dir_all(&artifacts).expect("create Manim visual diff artifact directory");
-    write_png(
-        &artifacts.join(format!("{scene}-frame-{frame}-native.png")),
-        native,
-    );
-    write_png(
-        &artifacts.join(format!("{scene}-frame-{frame}-rust.png")),
-        rust,
-    );
-    write_png(
-        &artifacts.join(format!("{scene}-frame-{frame}-difference.png")),
-        &difference,
-    );
+    for (label, pixels) in [
+        ("native", native),
+        ("rust", rust),
+        ("difference", difference.as_slice()),
+    ] {
+        write_rgba_png(
+            &artifacts.join(format!("{scene}-frame-{frame}-{label}.png")),
+            pixels,
+            WIDTH,
+            HEIGHT,
+        );
+    }
     panic!(
         "Manim {scene} frame {frame} differs in {mismatches} channels; first mismatch at pixel {} channel {}: native={:?} rust={:?}; artifacts: {}",
         first / RGBA_CHANNELS,
@@ -258,10 +250,6 @@ fn compare(scene: &str, frame: usize, native: &[u8], rust: &[u8], root: &Path) {
         &rust[first / RGBA_CHANNELS * RGBA_CHANNELS..][..RGBA_CHANNELS],
         artifacts.display()
     );
-}
-
-fn write_png(path: &Path, rgba: &[u8]) {
-    write_rgba_png(path, rgba, WIDTH, HEIGHT);
 }
 
 fn write_checker_png(path: &Path) {

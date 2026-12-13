@@ -32,10 +32,18 @@ fn ready<T>(rx: &Receiver<T>) -> bool {
     !rx.is_empty() || rx.is_closed()
 }
 
+fn recv_result<T>(rx: &Receiver<Result<T, String>>, closed: impl FnOnce() -> String) -> Option<Result<T, String>> {
+    match rx.try_recv() {
+        Ok(result) => Some(result),
+        Err(TryRecvError::Empty) => None,
+        Err(TryRecvError::Closed) => Some(Err(closed())),
+    }
+}
+
 struct VersionCheck {
     url: String,
     result: Option<VersionResult>,
-    receiver: Option<Box<Receiver<VersionResult>>>,
+    receiver: Option<Receiver<VersionResult>>,
     refresh_at: Instant,
 }
 
@@ -51,20 +59,19 @@ impl VersionCheck {
 
     fn poll(&mut self) {
         if let Some(receiver) = &self.receiver {
-            self.result = Some(match receiver.try_recv() {
-                Ok(result) => result,
-                Err(TryRecvError::Closed) => Err(String::new()),
-                Err(TryRecvError::Empty) => return,
-            });
+            let Some(result) = recv_result(receiver, String::new) else {
+                return;
+            };
+            self.result = Some(result);
             self.receiver = None;
         }
         let now = Instant::now();
         if now >= self.refresh_at {
             let url = self.url.clone();
-            self.receiver = Some(Box::new(spawn_query(move || {
+            self.receiver = Some(spawn_query(move || {
                 ProjectClient::new(&url)
                     .and_then(|client| client.version().map_err(|error| error.to_string()))
-            })));
+            }));
             self.refresh_at = now + VERSION_REFRESH_INTERVAL;
         }
     }
@@ -104,7 +111,7 @@ pub(super) struct Settings {
     sign_in: Option<Receiver<SignIn>>,
     error: Option<String>,
     versions: Vec<VersionCheck>,
-    discovery: Option<Box<Receiver<DiscoveryResult>>>,
+    discovery: Option<Receiver<DiscoveryResult>>,
     discoveries: Option<DiscoveryState>,
 }
 
@@ -115,7 +122,7 @@ impl Settings {
 
     pub(super) fn form_result_ready(&self, signing_in: bool, discovering: bool) -> bool {
         (signing_in && self.sign_in.as_ref().is_none_or(ready))
-            || (discovering && self.discovery.as_deref().is_none_or(ready))
+            || (discovering && self.discovery.as_ref().is_none_or(ready))
     }
 
     pub(super) fn versions_ready(&self) -> bool {
@@ -123,7 +130,7 @@ impl Settings {
         self.versions.iter().any(|check| {
             check
                 .receiver
-                .as_deref()
+                .as_ref()
                 .map_or(now >= check.refresh_at, ready)
         })
     }
@@ -134,58 +141,52 @@ impl Settings {
         document: &mut SettingsDocument,
         config: Option<&mut Config>,
     ) {
-        if let Some(receiver) = &self.discovery {
-            let result = match receiver.try_recv() {
-                Ok(result) => Some(result),
-                Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Closed) => Some(Err(String::new())),
-            };
-            if let Some(result) = result {
-                self.discovery = None;
-                self.discoveries = Some(match result {
-                    Ok(servers) if servers.is_empty() => DiscoveryState {
-                        message: text("No project servers found on this network").into_owned(),
-                        ..Default::default()
-                    },
-                    Ok(servers) => DiscoveryState {
-                        servers: servers
-                            .into_iter()
-                            .map(|s| DiscoveredServerInfo {
-                                label: s.label,
-                                url: s.url,
-                            })
-                            .collect(),
-                        ..Default::default()
-                    },
-                    Err(_) => DiscoveryState {
-                        message: text("Could not discover project servers").into_owned(),
-                        ..Default::default()
-                    },
-                });
-            }
+        if let Some(result) = self
+            .discovery
+            .as_ref()
+            .and_then(|rx| recv_result(rx, String::new))
+        {
+            self.discovery = None;
+            self.discoveries = Some(match result {
+                Ok(servers) if servers.is_empty() => DiscoveryState {
+                    message: text("No project servers found on this network").into_owned(),
+                    ..Default::default()
+                },
+                Ok(servers) => DiscoveryState {
+                    servers: servers
+                        .into_iter()
+                        .map(|s| DiscoveredServerInfo {
+                            label: s.label,
+                            url: s.url,
+                        })
+                        .collect(),
+                    ..Default::default()
+                },
+                Err(_) => DiscoveryState {
+                    message: text("Could not discover project servers").into_owned(),
+                    ..Default::default()
+                },
+            });
         }
         document.project_server_discovery = self.discoveries.clone();
-        if let Some(receiver) = &self.sign_in {
-            let result = match receiver.try_recv() {
-                Ok(result) => Some(result),
-                Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Closed) => Some(Err("Project server sign-in stopped".into())),
-            };
-            if let Some(result) = result {
-                self.sign_in = None;
-                self.error = result
-                    .and_then(|(previous, url)| {
-                        service::update_server(store, previous.as_deref(), Some(&url))?;
-                        self.versions.clear();
-                        if let Some(config) =
-                            config.filter(|c| Some(c.url.as_str()) == previous.as_deref())
-                        {
-                            *config = Config::new(url);
-                        }
-                        Ok(())
-                    })
-                    .err();
-            }
+        if let Some(result) = self
+            .sign_in
+            .as_ref()
+            .and_then(|rx| recv_result(rx, || "Project server sign-in stopped".into()))
+        {
+            self.sign_in = None;
+            self.error = result
+                .and_then(|(previous, url)| {
+                    service::update_server(store, previous.as_deref(), Some(&url))?;
+                    self.versions.clear();
+                    if let Some(config) =
+                        config.filter(|c| Some(c.url.as_str()) == previous.as_deref())
+                    {
+                        *config = Config::new(url);
+                    }
+                    Ok(())
+                })
+                .err();
         }
         document.project_server_sign_in = SignInState {
             pending: self.pending(),
@@ -286,14 +287,9 @@ impl Settings {
             None => connection.push(SettingsRow::loading("Connecting…")),
         }
         if config.storage.is_none() {
-            config.storage = match config.receiver.try_recv() {
-                Ok(result) => Some(result),
-                Err(TryRecvError::Empty) => None,
-                Err(TryRecvError::Closed) => Some(Err(text(
-                    "Could not read server storage information",
-                )
-                .into_owned())),
-            };
+            config.storage = recv_result(&config.receiver, || {
+                text("Could not read server storage information").into_owned()
+            });
         }
         let storage = match &config.storage {
             Some(Ok(Some(info))) => vec![
@@ -333,7 +329,7 @@ impl Settings {
         self.error = None;
         match command {
             SettingsCommand::ProjectServerDiscover => {
-                self.discovery = Some(Box::new(spawn_query(service::discovery::discover)));
+                self.discovery = Some(spawn_query(service::discovery::discover));
                 self.discoveries = Some(DiscoveryState {
                     pending: true,
                     message: text("Looking for nearby project servers…").into_owned(),

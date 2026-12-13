@@ -36,52 +36,31 @@ impl Hsva {
     }
 }
 
-pub const PALETTE: [(&str, Color<u8>); 45] = [
-    ("Very Light Blue", Color::from_rgb(0x99, 0xc1, 0xf1)),
-    ("Light Blue", Color::from_rgb(0x62, 0xa0, 0xea)),
-    ("Blue", Color::from_rgb(0x35, 0x84, 0xe4)),
-    ("Dark Blue", Color::from_rgb(0x1c, 0x71, 0xd8)),
-    ("Very Dark Blue", Color::from_rgb(0x1a, 0x5f, 0xb4)),
-    ("Very Light Green", Color::from_rgb(0x8f, 0xf0, 0xa4)),
-    ("Light Green", Color::from_rgb(0x57, 0xe3, 0x89)),
-    ("Green", Color::from_rgb(0x33, 0xd1, 0x7a)),
-    ("Dark Green", Color::from_rgb(0x2e, 0xc2, 0x7e)),
-    ("Very Dark Green", Color::from_rgb(0x26, 0xa2, 0x69)),
-    ("Very Light Yellow", Color::from_rgb(0xf9, 0xf0, 0x6b)),
-    ("Light Yellow", Color::from_rgb(0xf8, 0xe4, 0x5c)),
-    ("Yellow", Color::from_rgb(0xf6, 0xd3, 0x2d)),
-    ("Dark Yellow", Color::from_rgb(0xf5, 0xc2, 0x11)),
-    ("Very Dark Yellow", Color::from_rgb(0xe5, 0xa5, 0x0a)),
-    ("Very Light Orange", Color::from_rgb(0xff, 0xbe, 0x6f)),
-    ("Light Orange", Color::from_rgb(0xff, 0xa3, 0x48)),
-    ("Orange", Color::from_rgb(0xff, 0x78, 0x00)),
-    ("Dark Orange", Color::from_rgb(0xe6, 0x61, 0x00)),
-    ("Very Dark Orange", Color::from_rgb(0xc6, 0x46, 0x00)),
-    ("Very Light Red", Color::from_rgb(0xf6, 0x61, 0x51)),
-    ("Light Red", Color::from_rgb(0xed, 0x33, 0x3b)),
-    ("Red", Color::from_rgb(0xe0, 0x1b, 0x24)),
-    ("Dark Red", Color::from_rgb(0xc0, 0x1c, 0x28)),
-    ("Very Dark Red", Color::from_rgb(0xa5, 0x1d, 0x2d)),
-    ("Very Light Purple", Color::from_rgb(0xdc, 0x8a, 0xdd)),
-    ("Light Purple", Color::from_rgb(0xc0, 0x61, 0xcb)),
-    ("Purple", Color::from_rgb(0x91, 0x41, 0xac)),
-    ("Dark Purple", Color::from_rgb(0x81, 0x3d, 0x9c)),
-    ("Very Dark Purple", Color::from_rgb(0x61, 0x35, 0x83)),
-    ("Very Light Brown", Color::from_rgb(0xcd, 0xab, 0x8f)),
-    ("Light Brown", Color::from_rgb(0xb5, 0x83, 0x5a)),
-    ("Brown", Color::from_rgb(0x98, 0x6a, 0x44)),
-    ("Dark Brown", Color::from_rgb(0x86, 0x5e, 0x3c)),
-    ("Very Dark Brown", Color::from_rgb(0x63, 0x45, 0x2c)),
-    ("White", Color::from_rgb(0xff, 0xff, 0xff)),
-    ("Light Gray 1", Color::from_rgb(0xf6, 0xf5, 0xf4)),
-    ("Light Gray 2", Color::from_rgb(0xde, 0xdd, 0xda)),
-    ("Light Gray 3", Color::from_rgb(0xc0, 0xbf, 0xbc)),
-    ("Light Gray 4", Color::from_rgb(0x9a, 0x99, 0x96)),
-    ("Dark Gray 1", Color::from_rgb(0x77, 0x76, 0x7b)),
-    ("Dark Gray 2", Color::from_rgb(0x5e, 0x5c, 0x64)),
-    ("Dark Gray 3", Color::from_rgb(0x3d, 0x38, 0x46)),
-    ("Dark Gray 4", Color::from_rgb(0x24, 0x1f, 0x31)),
-    ("Black", Color::from_rgb(0x00, 0x00, 0x00)),
+macro_rules! palette {
+    ($($name:literal => $rgb:literal),* $(,)?) => {
+        [$(($name, Color::from_rgb_u32($rgb))),*]
+    };
+}
+
+pub const PALETTE: [(&str, Color<u8>); 45] = palette![
+    "Very Light Blue" => 0x99c1f1, "Light Blue" => 0x62a0ea, "Blue" => 0x3584e4,
+    "Dark Blue" => 0x1c71d8, "Very Dark Blue" => 0x1a5fb4,
+    "Very Light Green" => 0x8ff0a4, "Light Green" => 0x57e389, "Green" => 0x33d17a,
+    "Dark Green" => 0x2ec27e, "Very Dark Green" => 0x26a269,
+    "Very Light Yellow" => 0xf9f06b, "Light Yellow" => 0xf8e45c, "Yellow" => 0xf6d32d,
+    "Dark Yellow" => 0xf5c211, "Very Dark Yellow" => 0xe5a50a,
+    "Very Light Orange" => 0xffbe6f, "Light Orange" => 0xffa348, "Orange" => 0xff7800,
+    "Dark Orange" => 0xe66100, "Very Dark Orange" => 0xc64600,
+    "Very Light Red" => 0xf66151, "Light Red" => 0xed333b, "Red" => 0xe01b24,
+    "Dark Red" => 0xc01c28, "Very Dark Red" => 0xa51d2d,
+    "Very Light Purple" => 0xdc8add, "Light Purple" => 0xc061cb, "Purple" => 0x9141ac,
+    "Dark Purple" => 0x813d9c, "Very Dark Purple" => 0x613583,
+    "Very Light Brown" => 0xcdab8f, "Light Brown" => 0xb5835a, "Brown" => 0x986a44,
+    "Dark Brown" => 0x865e3c, "Very Dark Brown" => 0x63452c,
+    "White" => 0xffffff, "Light Gray 1" => 0xf6f5f4, "Light Gray 2" => 0xdeddda,
+    "Light Gray 3" => 0xc0bfbc, "Light Gray 4" => 0x9a9996,
+    "Dark Gray 1" => 0x77767b, "Dark Gray 2" => 0x5e5c64, "Dark Gray 3" => 0x3d3846,
+    "Dark Gray 4" => 0x241f31, "Black" => 0x000000,
 ];
 
 /// Display the exact picker name, including opacity in the comparison.
@@ -110,14 +89,13 @@ pub fn color_hex(color: Color<u8>, with_alpha: bool) -> String {
 pub fn parse_hex(value: &str, with_alpha: bool) -> Option<Color<u8>> {
     let trimmed = value.trim();
     let digits = trimmed.strip_prefix('#').unwrap_or(trimmed);
-    if !digits.bytes().all(|digit| digit.is_ascii_hexdigit()) {
+    if digits.len() > 16 || !digits.bytes().all(|digit| digit.is_ascii_hexdigit()) {
         return None;
     }
-    let mut color = if trimmed.starts_with('#') {
-        panko::parse_css_color(trimmed)?
-    } else {
-        panko::parse_css_color(&format!("#{digits}"))?
-    };
+    let mut buf = [0_u8; 17];
+    buf[0] = b'#';
+    buf[1..1 + digits.len()].copy_from_slice(digits.as_bytes());
+    let mut color = panko::parse_css_color(std::str::from_utf8(&buf[..1 + digits.len()]).ok()?)?;
     if !with_alpha {
         color.a = u8::MAX;
     }

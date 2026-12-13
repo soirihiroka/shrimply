@@ -17,27 +17,10 @@ pub const KEYPOINT_RADIUS: f32 = 4.5;
 pub const CONTROL_LINE_WIDTH: f32 = 2.0;
 pub const ROTATION_HANDLE_OFFSET: f32 = 25.0;
 
-const OUTLINE_BLUR_SIGMA: f32 = 0.75;
-const OUTLINE_ALPHA_GAIN: f32 = 3.8;
-const OUTLINE_TINT_MIX: f32 = 0.70;
-const LIGHT_ACCENT_LUMA_THRESHOLD: f32 = 0.72;
-
-const EDGE_HANDLE_HALF_LENGTH: f32 = 9.0;
-const EDGE_HANDLE_HALF_THICKNESS: f32 = 3.0;
-const EDGE_HANDLE_MARGIN_FACTOR: f32 = 0.25;
-
 const ROTATION_HANDLE_RADIUS: f32 = 8.5;
 const ROTATION_CLEARANCE: f32 = ROTATION_HANDLE_RADIUS + 4.0;
-const ROTATION_ICON_NAME: &str = "view-refresh-symbolic";
-const ROTATION_ICON_SIZE: f32 = 12.0;
-const ROTATION_ICON_VIEWBOX: f32 = 16.0;
-// Optical center of the circular arc in `view-refresh-symbolic.svg` (the arrowhead extends right).
-const ROTATION_ICON_ARC_CENTER: Vec2 = Vec2::new(7.5, 8.5);
-
 const ANCHOR_RING_RADIUS: f32 = 7.0;
 const ANCHOR_TICK_LENGTH: f32 = 3.5;
-const ANCHOR_STROKE_WIDTH: f32 = 1.75;
-const ANCHOR_DOT_RADIUS: f32 = 1.75;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum BoundsHandle {
@@ -51,15 +34,16 @@ pub enum BoundsHandle {
     Left,
 }
 
+use BoundsHandle as H;
 pub const BOUNDS_HANDLES: [BoundsHandle; 8] = [
-    BoundsHandle::TopLeft,
-    BoundsHandle::Top,
-    BoundsHandle::TopRight,
-    BoundsHandle::Right,
-    BoundsHandle::BottomRight,
-    BoundsHandle::Bottom,
-    BoundsHandle::BottomLeft,
-    BoundsHandle::Left,
+    H::TopLeft,
+    H::Top,
+    H::TopRight,
+    H::Right,
+    H::BottomRight,
+    H::Bottom,
+    H::BottomLeft,
+    H::Left,
 ];
 
 impl BoundsHandle {
@@ -68,7 +52,7 @@ impl BoundsHandle {
     }
 
     pub const fn axes(self) -> (i8, i8) {
-        const AXES: [(i8, i8); 8] = [
+        [
             (-1, -1),
             (0, -1),
             (1, -1),
@@ -77,8 +61,7 @@ impl BoundsHandle {
             (0, 1),
             (-1, 1),
             (-1, 0),
-        ];
-        AXES[self as usize]
+        ][self as usize]
     }
 }
 
@@ -98,12 +81,10 @@ pub fn bounds_handle_position(handle: BoundsHandle, bounds: Rect) -> Vec2 {
 /// would clip outside `visible_rect`.
 pub fn rotation_handle_segment(transform: Mat3, bounds: Rect, visible_rect: Rect) -> (Vec2, Vec2) {
     let [tl, tr, br, bl] = rect_corners(transform, bounds);
-    let top = (tl + tr) * 0.5;
-    let center = (tl + tr + bl + br) * 0.25;
-    let edge = tr - tl;
+    let (top, center, edge) = ((tl + tr) * 0.5, (tl + tr + bl + br) * 0.25, tr - tl);
     let outward = if edge.length_squared() > f32::EPSILON {
-        let normal = Vec2::new(edge.y, -edge.x).normalize();
-        if normal.dot(top - center) < 0.0 { -normal } else { normal }
+        let n = Vec2::new(edge.y, -edge.x).normalize();
+        if n.dot(top - center) < 0.0 { -n } else { n }
     } else {
         (top - center).try_normalize().unwrap_or(-Vec2::Y)
     };
@@ -112,14 +93,15 @@ pub fn rotation_handle_segment(transform: Mat3, bounds: Rect, visible_rect: Rect
         visible_rect.min + Vec2::splat(ROTATION_CLEARANCE),
         visible_rect.max - Vec2::splat(ROTATION_CLEARANCE),
     );
-    let valid_inset = inset.min.x <= inset.max.x && inset.min.y <= inset.max.y;
-    if valid_inset && inset.contains(outside) {
-        return (top, outside);
-    }
+    let valid = inset.min.x <= inset.max.x && inset.min.y <= inset.max.y;
     let inside = top - outward * ROTATION_HANDLE_OFFSET;
-    let min_half_height =
+    let min_half =
         ROTATION_HANDLE_OFFSET + ROTATION_HANDLE_RADIUS + ANCHOR_RING_RADIUS + ANCHOR_TICK_LENGTH;
-    if valid_inset && top.distance(center) >= min_half_height && inset.contains(inside) {
+    if valid
+        && !inset.contains(outside)
+        && top.distance(center) >= min_half
+        && inset.contains(inside)
+    {
         (top, inside)
     } else {
         (top, outside)
@@ -139,21 +121,17 @@ fn rect_corners(transform: Mat3, bounds: Rect) -> [Vec2; 4] {
 /// Composites `draw` as a single control layer with a symmetric accent-tinted contrast outline
 /// so every overlay primitive stays solid, continuous, and legible on any background.
 pub fn with_control_outline(canvas: &Canvas, accent: Color, draw: impl FnOnce(&Canvas)) {
-    let target = if accent.rec709_luma() > LIGHT_ACCENT_LUMA_THRESHOLD {
+    let target = if accent.rec709_luma() > 0.72 {
         Color::BLACK
     } else {
         Color::WHITE
     };
-    with_layer(
-        canvas,
-        1.0,
-        LayerEffect::Outline {
-            sigma: OUTLINE_BLUR_SIGMA,
-            alpha_gain: OUTLINE_ALPHA_GAIN,
-            color: accent.lerp(target, OUTLINE_TINT_MIX),
-        },
-        || draw(canvas),
-    );
+    let effect = LayerEffect::Outline {
+        sigma: 0.75,
+        alpha_gain: 3.8,
+        color: accent.lerp(target, 0.70),
+    };
+    with_layer(canvas, 1.0, effect, || draw(canvas));
 }
 
 pub fn draw_control_line(canvas: &Canvas, start: Vec2, end: Vec2, color: Color) {
@@ -178,27 +156,29 @@ pub fn draw_keypoint(canvas: &Canvas, position: Vec2, color: Color) {
 }
 
 pub fn draw_keypoints(canvas: &Canvas, positions: &[Vec2], color: Color) {
-    for &position in positions {
-        draw_keypoint(canvas, position, color);
+    for &pos in positions {
+        draw_keypoint(canvas, pos, color);
     }
 }
 
 pub fn draw_bounds_handles(canvas: &Canvas, transform: Mat3, bounds: Rect, color: Color) {
     let corners = rect_corners(transform, bounds);
     for i in 0..4 {
-        let (start, end) = (corners[i], corners[(i + 1) % 4]);
-        draw_edge_handle(canvas, (start + end) * 0.5, end - start, color);
+        let (a, b) = (corners[i], corners[(i + 1) % 4]);
+        draw_edge_handle(canvas, (a + b) * 0.5, b - a, color);
     }
     draw_keypoints(canvas, &corners, color);
 }
 
 pub fn draw_rotation_handle(canvas: &Canvas, position: Vec2, color: Color, icon_color: Color) {
+    const ICON_SIZE: f32 = 12.0;
+    // Optical center of the circular arc in `view-refresh-symbolic.svg` (the arrowhead extends right).
+    let origin = position - Vec2::new(7.5, 8.5) * (ICON_SIZE / 16.0);
     canvas.circle(position, ROTATION_HANDLE_RADIUS, color);
-    let origin = position - ROTATION_ICON_ARC_CENTER * (ROTATION_ICON_SIZE / ROTATION_ICON_VIEWBOX);
     crate::icons::draw(
         canvas,
-        ROTATION_ICON_NAME,
-        path_rect(Rect::from_min_size(origin, Vec2::splat(ROTATION_ICON_SIZE))),
+        "view-refresh-symbolic",
+        path_rect(Rect::from_min_size(origin, Vec2::splat(ICON_SIZE))),
         icon_color,
     )
     .expect("draw bundled rotation icon");
@@ -206,31 +186,34 @@ pub fn draw_rotation_handle(canvas: &Canvas, position: Vec2, color: Color, icon_
 
 pub fn draw_anchor(canvas: &Canvas, position: Vec2, color: Color) {
     let stroke = StrokeOptions::default()
-        .with_line_width(ANCHOR_STROKE_WIDTH)
+        .with_line_width(1.75)
         .with_line_cap(LineCap::Round)
         .with_line_join(LineJoin::Round);
     let mut path = Path::builder();
-    path.add_circle(point(position.x, position.y), ANCHOR_RING_RADIUS, Winding::Positive);
+    path.add_circle(
+        point(position.x, position.y),
+        ANCHOR_RING_RADIUS,
+        Winding::Positive,
+    );
     for dir in [Vec2::X, -Vec2::X, Vec2::Y, -Vec2::Y] {
-        let a = position + dir * ANCHOR_RING_RADIUS;
-        let b = position + dir * (ANCHOR_RING_RADIUS + ANCHOR_TICK_LENGTH);
+        let (a, b) = (
+            position + dir * ANCHOR_RING_RADIUS,
+            position + dir * (ANCHOR_RING_RADIUS + ANCHOR_TICK_LENGTH),
+        );
         path.begin(point(a.x, a.y));
         path.line_to(point(b.x, b.y));
         path.end(false);
     }
     canvas.stroke(&path.build(), color, stroke);
-    canvas.circle(position, ANCHOR_DOT_RADIUS, color);
+    canvas.circle(position, 1.75, color);
 }
 
 fn draw_edge_handle(canvas: &Canvas, position: Vec2, edge: Vec2, color: Color) {
-    let length = edge.length();
-    if !length.is_finite() || length <= f32::EPSILON {
-        draw_keypoint(canvas, position, color);
-        return;
+    let len = edge.length();
+    if !len.is_finite() || len <= f32::EPSILON {
+        return draw_keypoint(canvas, position, color);
     }
-    let max_half =
-        (length * EDGE_HANDLE_MARGIN_FACTOR - KEYPOINT_RADIUS).max(EDGE_HANDLE_HALF_THICKNESS);
-    let half = Vec2::new(EDGE_HANDLE_HALF_LENGTH.min(max_half), EDGE_HANDLE_HALF_THICKNESS);
+    let half = Vec2::new(9.0_f32.min((len * 0.25 - KEYPOINT_RADIUS).max(3.0)), 3.0);
     with_save(canvas, || {
         canvas.transform(Affine2::from_scale_angle_translation(
             Vec2::ONE,
@@ -240,7 +223,7 @@ fn draw_edge_handle(canvas: &Canvas, position: Vec2, edge: Vec2, color: Color) {
         drawing::rect(
             canvas,
             Rect::from_min_max(-half, half),
-            EDGE_HANDLE_HALF_THICKNESS,
+            3.0,
             handle_paint(color),
         );
     });

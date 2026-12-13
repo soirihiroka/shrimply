@@ -447,7 +447,9 @@ fn reflected_rust_type(ty: &Value, size: usize, rust_types: &HashMap<&str, &str>
             let columns = required_usize(ty, "columnCount");
             if size == scalar.1 * rows * columns {
                 format!("[{}; {}]", scalar.0, rows * columns)
-            } else if let Some(stride) = ty.get("matrixLayoutMode").and_then(|_| Some(size / columns))
+            } else if let Some(stride) = ty
+                .get("matrixLayoutMode")
+                .and_then(|_| Some(size / columns))
                 && stride * columns == size
                 && stride.is_multiple_of(scalar.1)
             {
@@ -643,8 +645,11 @@ pub fn generate_wgpu_module(
                 .map(|s| s as usize)
                 .or_else(|| reflected_uniform_size(element))
                 .unwrap_or_else(|| reflected_struct_size(element));
-            let alignment = reflected_uniform_alignment(element)
-                .unwrap_or(if is_cbuf { CONSTANT_BUFFER_ALIGNMENT } else { 4 });
+            let alignment = reflected_uniform_alignment(element).unwrap_or(if is_cbuf {
+                CONSTANT_BUFFER_ALIGNMENT
+            } else {
+                4
+            });
             generate_wgpu_structs(
                 element,
                 size,
@@ -662,23 +667,29 @@ pub fn generate_wgpu_module(
     );
 
     let mut binding_rows = String::from("    pub const BINDINGS: &[BindingSpec] = &[\n");
-    let mut uniform_fields_by_param: HashMap<&str, (usize, Vec<(String, usize, usize, bool, bool)>)> =
-        HashMap::new();
+    let mut uniform_fields_by_param: HashMap<
+        &str,
+        (usize, Vec<(String, usize, usize, bool, bool)>),
+    > = HashMap::new();
     for parameter in parameters {
         let Some(binding) = parameter.get("binding") else {
             continue;
         };
         let bkind = required_string(binding, "kind");
-        if !matches!(bkind, "descriptorTableSlot" | "constantBuffer" | "shaderResource" | "samplerState" | "unorderedAccess") {
+        if !matches!(
+            bkind,
+            "descriptorTableSlot"
+                | "constantBuffer"
+                | "shaderResource"
+                | "samplerState"
+                | "unorderedAccess"
+        ) {
             continue;
         }
         let pname = required_string(parameter, "name");
         let const_name = screaming_snake(pname);
         let index = required_usize(binding, "index");
-        let group = binding
-            .get("space")
-            .and_then(Value::as_u64)
-            .unwrap_or(0) as usize;
+        let group = binding.get("space").and_then(Value::as_u64).unwrap_or(0) as usize;
         writeln!(out, "    pub const {const_name}_GROUP: u32 = {group};").unwrap();
         writeln!(out, "    pub const {const_name}_BINDING: u32 = {index};").unwrap();
         let ty = required(parameter, "type");
@@ -758,12 +769,16 @@ pub fn generate_wgpu_module(
                             );
                         }
                         Some(
-                            "descriptorTableSlot" | "constantBuffer" | "shaderResource"
-                            | "samplerState" | "unorderedAccess",
+                            "descriptorTableSlot"
+                            | "constantBuffer"
+                            | "shaderResource"
+                            | "samplerState"
+                            | "unorderedAccess",
                         ) => {
                             let pname = required_string(p, "name");
                             let index = required_usize(b, "index");
-                            let space = b.get("space").and_then(Value::as_u64).unwrap_or(0) as usize;
+                            let space =
+                                b.get("space").and_then(Value::as_u64).unwrap_or(0) as usize;
                             let kind_expr = wgpu_binding_kind_expr(required(p, "type"));
                             ep_bindings.push((pname, space, index, kind_expr));
                         }
@@ -872,7 +887,7 @@ fn wgpu_binding_kind_expr(ty: &Value) -> &'static str {
         "samplerState" => "BindingKind::Sampler",
         "resource" => match required_string(ty, "baseShape") {
             "accelerationStructure" => "BindingKind::AccelerationStructure",
-            "structuredBuffer" | "byteBuffer" => {
+            "structuredBuffer" | "byteBuffer" | "byteAddressBuffer" => {
                 if ty.get("access").and_then(Value::as_str) == Some("readWrite") {
                     "BindingKind::StorageBuffer { read_only: false }"
                 } else {
@@ -1048,7 +1063,10 @@ fn generate_wgpu_structs(
         end = offset + field_size;
     }
     let aligned_size = size.next_multiple_of(align);
-    assert!(aligned_size >= end, "reflected size of {name} is smaller than its fields");
+    assert!(
+        aligned_size >= end,
+        "reflected size of {name} is smaller than its fields"
+    );
     if aligned_size > end {
         let pad = aligned_size - end;
         struct_str.push_str(&format!("        _padding_{padding}: [u8; {pad}],\n"));

@@ -17,9 +17,10 @@ pub use shrimply_property_model::{
 use uuid::Uuid;
 
 use shrimply_audio_modifiers::{AudioModifier, GainModifier};
+#[cfg(feature = "preview")]
+use shrimply_property_model::modifier_model::ModifierModel;
 use shrimply_property_model::modifier_model::{
-    ModifierModel, TimelineVisitor, TimelineVisitorMut, VisitTimelines, ensure_unique_id,
-    impl_visit_timelines,
+    TimelineVisitor, TimelineVisitorMut, VisitTimelines, ensure_unique_id, impl_visit_timelines,
 };
 use shrimply_property_model::timeline_value::*;
 use shrimply_visual_modifiers::ModifierEffect;

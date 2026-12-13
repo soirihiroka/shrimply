@@ -21,11 +21,13 @@ macro_rules! define_audio_effects {
 
         impl AudioModifierEffect {
             pub fn profiling_label(&self) -> &'static str {
-                match self {
-                    Self::Denoise(v) => match v.engine {
+                if let Self::Denoise(v) = self {
+                    return match v.engine {
                         crate::DenoiseEngine::Rnnoise => "Audio effect / RNNoise",
                         crate::DenoiseEngine::DeepFilterNet => "Audio effect / DeepFilterNet",
-                    },
+                    };
+                }
+                match self {
                     $(Self::$name(_) => $label,)+
                 }
             }

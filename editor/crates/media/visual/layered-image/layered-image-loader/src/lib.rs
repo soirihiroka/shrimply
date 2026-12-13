@@ -60,147 +60,148 @@ pub fn load(source: impl Into<Asset>) -> Result<Arc<LayeredImage>, String> {
             .and_then(from_kra)
             .map_err(|error| format!("could not parse {}: {error}", asset.display()))
     } else {
-        Err(format!("unsupported layered image extension {extension:?}",))
+        Err(format!("unsupported layered image extension {extension:?}"))
     }?;
     snapshot.verify_current()?;
     Ok(Arc::new(image))
 }
 
+macro_rules! map_groups {
+    ($groups:expr) => {
+        $groups
+            .into_iter()
+            .map(|g| LayerGroup {
+                id: g.id,
+                path: String::new(),
+                name: g.name,
+                parent: g.parent,
+                visible: g.visible,
+                opacity: g.opacity,
+            })
+            .collect()
+    };
+}
+
 fn from_psd(document: psd_parser::Document) -> Result<LayeredImage, String> {
-    let parents: Parents<'_> = document
-        .groups
-        .iter()
-        .map(|group| (group.id, (group.parent, group.name.as_str())))
-        .collect();
-    let mut duplicates = HashMap::<String, u32>::new();
+    let groups = map_groups!(document.groups);
     let layers = document
         .layers
         .into_iter()
-        .map(|layer| {
+        .map(|l| {
             Ok(ImageLayer {
-                path: numbered_path(&parents, &mut duplicates, layer.parent, &layer.name, false),
-                name: layer.name,
-                parent: layer.parent,
-                content: LayerContent::Rgba(layer.rgba),
-                visible: layer.visible,
-                opacity: layer.opacity,
-                blend_mode: psd_blend_mode(&layer.blend_mode)?,
-                clipped: layer.clipped,
+                path: String::new(),
+                name: l.name,
+                parent: l.parent,
+                content: LayerContent::Rgba(l.rgba),
+                visible: l.visible,
+                opacity: l.opacity,
+                blend_mode: parse_blend_mode(&l.blend_mode, true)?,
+                clipped: l.clipped,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let mut duplicates = HashMap::<String, u32>::new();
-    let groups = document
-        .groups
-        .iter()
-        .map(|group| LayerGroup {
-            id: group.id,
-            path: numbered_path(&parents, &mut duplicates, group.parent, &group.name, true),
-            name: group.name.clone(),
-            parent: group.parent,
-            visible: group.visible,
-            opacity: group.opacity,
-        })
-        .collect::<Vec<_>>();
-    let mut entries = groups
-        .iter()
-        .rev()
-        .map(|group| LayerEntry {
-            path: group.path.clone(),
-            name: group.name.clone(),
-            depth: parent_depth(&groups, group.parent),
-            visible: group.visible,
-            group: true,
-        })
-        .collect::<Vec<_>>();
-    entries.extend(layers.iter().rev().map(|layer| LayerEntry {
-        path: layer.path.clone(),
-        name: layer.name.clone(),
-        depth: parent_depth(&groups, layer.parent),
-        visible: layer.visible,
-        group: false,
-    }));
-    Ok(LayeredImage {
-        width: document.width,
-        height: document.height,
-        layers,
+    Ok(finalize(
+        document.width,
+        document.height,
         groups,
-        entries,
-    })
+        layers,
+        None,
+    ))
 }
 
 fn from_kra(document: kra_parser::Document) -> Result<LayeredImage, String> {
-    let parents: Parents<'_> = document
-        .groups
-        .iter()
-        .map(|group| (group.id, (group.parent, group.name.as_str())))
-        .collect();
-    let mut duplicates = HashMap::<String, u32>::new();
+    let groups = map_groups!(document.groups);
     let layers = document
         .layers
         .into_iter()
-        .map(|layer| {
+        .map(|l| {
             Ok(ImageLayer {
-                path: numbered_path(&parents, &mut duplicates, layer.parent, &layer.name, false),
-                name: layer.name,
-                parent: layer.parent,
-                content: layer.content,
-                visible: layer.visible,
-                opacity: layer.opacity,
-                blend_mode: kra_blend_mode(&layer.blend_mode)?,
+                path: String::new(),
+                name: l.name,
+                parent: l.parent,
+                content: l.content,
+                visible: l.visible,
+                opacity: l.opacity,
+                blend_mode: parse_blend_mode(&l.blend_mode, false)?,
                 clipped: false,
             })
         })
         .collect::<Result<Vec<_>, String>>()?;
-    let mut duplicates = HashMap::<String, u32>::new();
-    let groups = document
-        .groups
-        .iter()
-        .map(|group| LayerGroup {
-            id: group.id,
-            path: numbered_path(&parents, &mut duplicates, group.parent, &group.name, true),
-            name: group.name.clone(),
-            parent: group.parent,
-            visible: group.visible,
-            opacity: group.opacity,
-        })
-        .collect::<Vec<_>>();
-    let entries = document
-        .nodes
-        .iter()
-        .filter_map(|node| match *node {
-            kra_parser::Node::Layer(index) => {
-                let layer = layers.get(index)?;
-                Some(LayerEntry {
-                    path: layer.path.clone(),
-                    name: layer.name.clone(),
-                    depth: parent_depth(&groups, layer.parent),
-                    visible: layer.visible,
-                    group: false,
-                })
-            }
-            kra_parser::Node::Group(id) => {
-                let group = groups.iter().find(|group| group.id == id)?;
-                Some(LayerEntry {
-                    path: group.path.clone(),
-                    name: group.name.clone(),
-                    depth: parent_depth(&groups, group.parent),
-                    visible: group.visible,
-                    group: true,
-                })
-            }
-        })
-        .collect();
-    Ok(LayeredImage {
-        width: document.width,
-        height: document.height,
-        layers,
+    Ok(finalize(
+        document.width,
+        document.height,
         groups,
-        entries,
-    })
+        layers,
+        Some(&document.nodes),
+    ))
 }
 
 type Parents<'a> = HashMap<u32, (Option<u32>, &'a str)>;
+
+fn finalize(
+    width: u32,
+    height: u32,
+    mut groups: Vec<LayerGroup>,
+    mut layers: Vec<ImageLayer>,
+    nodes: Option<&[kra_parser::Node]>,
+) -> LayeredImage {
+    let parents: Parents<'_> = groups
+        .iter()
+        .map(|group| (group.id, (group.parent, group.name.as_str())))
+        .collect();
+    let mut layer_dups = HashMap::new();
+    for layer in &mut layers {
+        layer.path = numbered_path(&parents, &mut layer_dups, layer.parent, &layer.name, false);
+    }
+    let mut group_dups = HashMap::new();
+    let group_paths: Vec<String> = groups
+        .iter()
+        .map(|g| numbered_path(&parents, &mut group_dups, g.parent, &g.name, true))
+        .collect();
+    drop(parents);
+    for (group, path) in groups.iter_mut().zip(group_paths) {
+        group.path = path;
+    }
+    let entry_of = |path: &str, name: &str, parent, visible, group| LayerEntry {
+        path: path.to_owned(),
+        name: name.to_owned(),
+        depth: parent_depth(&groups, parent),
+        visible,
+        group,
+    };
+    let entries = match nodes {
+        Some(nodes) => nodes
+            .iter()
+            .filter_map(|node| match *node {
+                kra_parser::Node::Layer(index) => layers
+                    .get(index)
+                    .map(|l| entry_of(&l.path, &l.name, l.parent, l.visible, false)),
+                kra_parser::Node::Group(id) => groups
+                    .iter()
+                    .find(|g| g.id == id)
+                    .map(|g| entry_of(&g.path, &g.name, g.parent, g.visible, true)),
+            })
+            .collect(),
+        None => groups
+            .iter()
+            .rev()
+            .map(|g| entry_of(&g.path, &g.name, g.parent, g.visible, true))
+            .chain(
+                layers
+                    .iter()
+                    .rev()
+                    .map(|l| entry_of(&l.path, &l.name, l.parent, l.visible, false)),
+            )
+            .collect(),
+    };
+    LayeredImage {
+        width,
+        height,
+        layers,
+        groups,
+        entries,
+    }
+}
 
 fn numbered_path(
     parents: &Parents<'_>,
@@ -241,72 +242,46 @@ fn parent_depth(groups: &[LayerGroup], mut parent: Option<u32>) -> usize {
     depth
 }
 
-fn psd_blend_mode(name: &str) -> Result<BlendMode, String> {
+fn parse_blend_mode(name: &str, psd: bool) -> Result<BlendMode, String> {
     use BlendMode::*;
-    Ok(match name {
-        "PassThrough" => PassThrough,
-        "Normal" => Normal,
-        "Dissolve" => Dissolve,
-        "Darken" => Darken,
-        "Multiply" => Multiply,
-        "ColorBurn" => ColorBurn,
-        "LinearBurn" => LinearBurn,
-        "DarkerColor" => DarkerColor,
-        "Lighten" => Lighten,
-        "Screen" => Screen,
-        "ColorDodge" => ColorDodge,
-        "LinearDodge" => Add,
-        "LighterColor" => LighterColor,
-        "Overlay" => Overlay,
-        "SoftLight" => SoftLight,
-        "HardLight" => HardLight,
-        "VividLight" => VividLight,
-        "LinearLight" => LinearLight,
-        "PinLight" => PinLight,
-        "HardMix" => HardMix,
-        "Difference" => Difference,
-        "Exclusion" => Exclusion,
-        "Subtract" => Subtract,
-        "Divide" => Divide,
-        "Hue" => Hue,
-        "Saturation" => Saturation,
-        "Color" => Color,
-        "Luminosity" => Luminosity,
-        _ => return Err(format!("unsupported PSD blend mode {name}")),
-    })
-}
-
-fn kra_blend_mode(name: &str) -> Result<BlendMode, String> {
-    use BlendMode::*;
-    Ok(match name {
+    let key: String = name
+        .chars()
+        .filter(|c| !matches!(c, '_' | ' '))
+        .map(|c| c.to_ascii_lowercase())
+        .collect();
+    Ok(match key.as_str() {
+        "passthrough" if psd => PassThrough,
         "normal" => Normal,
         "dissolve" => Dissolve,
         "darken" => Darken,
         "multiply" => Multiply,
-        "burn" => ColorBurn,
-        "linear_burn" => LinearBurn,
-        "darker color" => DarkerColor,
+        "colorburn" | "burn" => ColorBurn,
+        "linearburn" => LinearBurn,
+        "darkercolor" => DarkerColor,
         "lighten" => Lighten,
         "screen" => Screen,
-        "dodge" => ColorDodge,
-        "linear_dodge" | "add" => Add,
-        "lighter color" => LighterColor,
+        "colordodge" | "dodge" => ColorDodge,
+        "lineardodge" | "add" => Add,
+        "lightercolor" => LighterColor,
         "overlay" => Overlay,
-        "soft_light" => SoftLight,
-        "hard_light" => HardLight,
-        "vivid_light" => VividLight,
-        "linear light" => LinearLight,
-        "pin_light" => PinLight,
-        "hard_mix_photoshop" | "hard mix" => HardMix,
-        "diff" => Difference,
+        "softlight" => SoftLight,
+        "hardlight" => HardLight,
+        "vividlight" => VividLight,
+        "linearlight" => LinearLight,
+        "pinlight" => PinLight,
+        "hardmix" | "hardmixphotoshop" => HardMix,
+        "difference" | "diff" => Difference,
         "exclusion" => Exclusion,
         "subtract" => Subtract,
         "divide" => Divide,
-        "reflect" => Reflect,
+        "reflect" if !psd => Reflect,
         "hue" => Hue,
         "saturation" => Saturation,
         "color" => Color,
-        "luminize" => Luminosity,
-        _ => return Err(format!("unsupported Krita blend mode {name}")),
+        "luminosity" | "luminize" => Luminosity,
+        _ => {
+            let kind = if psd { "PSD" } else { "Krita" };
+            return Err(format!("unsupported {kind} blend mode {name}"));
+        }
     })
 }

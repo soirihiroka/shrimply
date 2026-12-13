@@ -13,7 +13,6 @@ use crate::{
     },
     project::{CaptionItem, CaptionTrack, Project, Time},
     scene::Scene,
-    selection_state,
 };
 
 #[derive(Clone, Copy)]
@@ -142,16 +141,16 @@ pub fn models(server_url: &str) -> Result<Vec<String>, String> {
 
 impl Scene {
     fn selected_transcription_audio(&self) -> Result<SelectedAudioProject, String> {
-        crate::audio_selection::selected_audio_project(
-            &self.project.borrow(),
-            &selection_state::selected_items(&self.selection),
-            &selection_state::selected_tracks(&self.selection),
-        )
-        .ok_or_else(|| "No audio item is selected".into())
+        self.selected_audio_project()
+            .ok_or_else(|| "No audio item is selected".into())
     }
 
     pub fn transcription_chunk_count(&self, options: Options) -> Result<usize, String> {
-        Ok(plan(self.selected_transcription_audio()?, options.validate()?).1.len())
+        Ok(
+            plan(self.selected_transcription_audio()?, options.validate()?)
+                .1
+                .len(),
+        )
     }
 
     pub fn start_transcription(

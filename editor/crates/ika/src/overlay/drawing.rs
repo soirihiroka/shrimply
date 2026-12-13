@@ -39,11 +39,17 @@ pub struct Paint {
 
 impl Paint {
     pub const fn fill(color: Color) -> Self {
-        Self { fill: Some(color), stroke: None }
+        Self {
+            fill: Some(color),
+            stroke: None,
+        }
     }
 
     pub const fn stroke(stroke: Stroke) -> Self {
-        Self { fill: None, stroke: Some(stroke) }
+        Self {
+            fill: None,
+            stroke: Some(stroke),
+        }
     }
 }
 
@@ -53,7 +59,9 @@ pub fn draw_composited(
     blend_mode: LayerBlendMode,
     draw: impl FnOnce(&Canvas),
 ) {
-    with_layer(canvas, opacity, LayerEffect::Blend(blend_mode), || draw(canvas));
+    with_layer(canvas, opacity, LayerEffect::Blend(blend_mode), || {
+        draw(canvas)
+    });
 }
 
 pub fn line(canvas: &Canvas, start: Vec2, end: Vec2, stroke: Stroke) {
@@ -73,7 +81,11 @@ pub fn polyline(canvas: &Canvas, points: &[Vec2], closed: bool, paint: Paint) {
 }
 
 pub fn rect(canvas: &Canvas, bounds: Rect, corner_radius: f32, paint: Paint) {
-    paint_path(canvas, &draw::rounded_rect(path_rect(bounds), corner_radius), paint);
+    paint_path(
+        canvas,
+        &draw::rounded_rect(path_rect(bounds), corner_radius),
+        paint,
+    );
 }
 
 pub fn circle(canvas: &Canvas, center: Vec2, radius: f32, paint: Paint) {
@@ -86,11 +98,11 @@ fn paint_path(canvas: &Canvas, path: &Path, paint: Paint) {
     if let Some(fill) = paint.fill {
         canvas.fill(path, fill, FillRule::NonZero);
     }
-    if let Some(stroke) = paint.stroke {
+    if let Some(s) = paint.stroke {
         canvas.stroke(
             path,
-            stroke.color,
-            StrokeOptions::default().with_line_width(stroke.width),
+            s.color,
+            StrokeOptions::default().with_line_width(s.width),
         );
     }
 }
@@ -103,47 +115,50 @@ pub fn text_at(canvas: &Canvas, top_left: Vec2, text: &str, size: f32, color: Co
     draw_text(canvas, top_left, text, size, color, false);
 }
 
-struct CachedLabel {
-    fill: PreparedFill,
-    offsets: [Vec2; 2],
-}
-
 fn draw_text(canvas: &Canvas, position: Vec2, text: &str, size: f32, color: Color, centered: bool) {
     let scale = canvas.pixel_scale().max_element();
-    if text.is_empty() || size <= 0.0 || color.is_transparent() || !scale.is_finite() || scale <= 0.0
+    if text.is_empty()
+        || size <= 0.0
+        || color.is_transparent()
+        || !scale.is_finite()
+        || scale <= 0.0
     {
         return;
     }
-    let mut hasher = DefaultHasher::new();
-    text.hash(&mut hasher);
-    size.to_bits().hash(&mut hasher);
-    let key = (hasher.finish(), scale.to_bits());
+    let mut h = DefaultHasher::new();
+    (text, size.to_bits()).hash(&mut h);
+    let key = (h.finish(), scale.to_bits(), crate::fonts::portable::epoch());
     thread_local! {
-        static LABELS: RefCell<Cache<(u64, u32), CachedLabel>> =
-            RefCell::new(Cache::new(2 * 1024 * 1024, 128));
+        static LABELS: RefCell<
+            Cache<(u64, u32, crate::fonts::FontEpoch), (Box<str>, PreparedFill, [Vec2; 2])>,
+        > = RefCell::new(Cache::new(2 * 1024 * 1024, 128));
     }
     let label = LABELS.with_borrow_mut(|cache| {
-        if let Some(label) = cache.get(&key) {
+        if let Some(label) = cache.get(&key)
+            && label.0.as_ref() == text
+        {
             return label;
         }
         let shaped = system_outlines(text, size, 1024 * 1024).expect("shape preview control label");
         let [_, top, _, bottom] = shaped.bounds;
         let fill = PreparedFill::new(&draw::outline(&shaped.outline), FillRule::NonZero, scale)
             .expect("tessellate preview control label");
-        let bytes = size_of::<CachedLabel>() + fill.retained_bytes();
-        let label = Arc::new(CachedLabel {
+        let bytes =
+            size_of::<(Box<str>, PreparedFill, [Vec2; 2])>() + text.len() + fill.retained_bytes();
+        let entry = Arc::new((
+            text.into(),
             fill,
-            offsets: [
+            [
                 Vec2::Y * shaped.origin[1] as f32,
                 Vec2::new(shaped.advance as f32, (top + bottom) as f32) * 0.5,
             ],
-        });
-        cache.insert(key, label.clone(), bytes);
-        label
+        ));
+        cache.insert(key, entry.clone(), bytes);
+        entry
     });
     with_save(canvas, || {
-        canvas.translate(position - label.offsets[usize::from(centered)]);
-        canvas.fill_prepared(&label.fill, color);
+        canvas.translate(position - label.2[usize::from(centered)]);
+        canvas.fill_prepared(&label.1, color);
     });
 }
 

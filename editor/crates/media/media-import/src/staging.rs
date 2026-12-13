@@ -35,23 +35,27 @@ pub struct StagedSource {
     pub created: bool,
 }
 
+fn canonical_source(source: &Path, source_file: &Option<fs::File>) -> Option<PathBuf> {
+    source_file
+        .is_none()
+        .then(|| source.canonicalize().ok())
+        .flatten()
+}
+
 pub fn stage_source(
     source: &Path,
     source_file: Option<fs::File>,
     name: &str,
     project_directory: &Path,
 ) -> Result<StagedSource, String> {
-    let canonical_source = source_file
-        .is_none()
-        .then(|| source.canonicalize().ok())
-        .flatten();
-    let directory = canonical_source
+    let canonical = canonical_source(source, &source_file);
+    let directory = canonical
         .as_ref()
         .filter(|source| source.starts_with(project_directory))
         .and_then(|source| source.parent())
         .map(Path::to_owned)
         .unwrap_or_else(|| project_directory.join("media"));
-    stage_source_with_canonical(source, source_file, canonical_source, name, &directory)
+    stage_source_with_canonical(source, source_file, canonical, name, &directory)
 }
 
 /// Copy a document-provider source into a caller-owned media directory.
@@ -61,11 +65,8 @@ pub fn stage_source_in(
     name: &str,
     directory: &Path,
 ) -> Result<StagedSource, String> {
-    let canonical_source = source_file
-        .is_none()
-        .then(|| source.canonicalize().ok())
-        .flatten();
-    stage_source_with_canonical(source, source_file, canonical_source, name, directory)
+    let canonical = canonical_source(source, &source_file);
+    stage_source_with_canonical(source, source_file, canonical, name, directory)
 }
 
 fn stage_source_with_canonical(

@@ -1,4 +1,4 @@
-use std::{borrow::Cow, sync::mpsc};
+use std::sync::mpsc;
 
 use ffmpeg_next::format::Pixel;
 use panko_core::Fraction;
@@ -16,7 +16,6 @@ struct CachedFrame {
 
 pub(super) struct CaptureRecorder {
     preview: live_preview::ItemCapture,
-    last_size: Option<(u32, u32)>,
     latest: Option<CachedFrame>,
     writer: Option<VideoWriter>,
     events: mpsc::Sender<LiveSessionEvent>,
@@ -26,7 +25,6 @@ impl CaptureRecorder {
     pub fn new(preview: live_preview::ItemCapture, events: mpsc::Sender<LiveSessionEvent>) -> Self {
         Self {
             preview,
-            last_size: None,
             latest: None,
             writer: None,
             events,
@@ -83,15 +81,17 @@ impl CaptureRecorder {
         &mut self,
         format: CaptureFormat,
         stride: i32,
-        bytes: Cow<'_, [u8]>,
+        bytes: &[u8],
         timestamp: Option<i64>,
     ) {
         if format.frame_layout(stride, bytes.len()).is_none() {
             return;
         }
         let (width, height) = (format.width, format.height);
-        let size_changed = self.last_size != Some((width, height));
-        self.last_size = Some((width, height));
+        let size_changed = self
+            .latest
+            .as_ref()
+            .is_none_or(|frame| (frame.format.width, frame.format.height) != (width, height));
         let preview_format = match (format.pixel, format.alpha == Some(true)) {
             (Pixel::RGBA, true) => live_preview::PixelFormat::Rgba,
             (Pixel::RGBA | Pixel::RGBZ, false) => live_preview::PixelFormat::Rgbx,
@@ -106,29 +106,23 @@ impl CaptureRecorder {
             (width, height),
             stride,
             preview_format,
-            &bytes,
+            bytes,
         );
+        // Keep the latest frame fresh for static/damage-driven sources when a new recording starts.
+        let frame = self.latest.get_or_insert_with(|| CachedFrame {
+            format,
+            stride,
+            bytes: Vec::new(),
+        });
+        frame.format = format;
+        frame.stride = stride;
+        frame.bytes.clear();
+        frame.bytes.extend_from_slice(bytes);
         if let Some(writer) = self.writer.as_mut() {
             writer.configure_input(format);
-            if let Err(error) = writer.write_frame(&bytes, stride, timestamp) {
+            if let Err(error) = writer.write_frame(bytes, stride, timestamp) {
                 self.writer = None;
                 let _ = self.events.send(LiveSessionEvent::Recorded(Err(error)));
-            }
-        } else {
-            // A static screen may not deliver another frame when recording starts.
-            let frame = self.latest.get_or_insert_with(|| CachedFrame {
-                format,
-                stride,
-                bytes: Vec::new(),
-            });
-            frame.format = format;
-            frame.stride = stride;
-            match bytes {
-                Cow::Borrowed(bytes) => {
-                    frame.bytes.clear();
-                    frame.bytes.extend_from_slice(bytes);
-                }
-                Cow::Owned(bytes) => frame.bytes = bytes,
             }
         }
         if size_changed {

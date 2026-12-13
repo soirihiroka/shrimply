@@ -253,9 +253,7 @@ impl App {
 
     fn graph_at(&self, point: Vec2) -> Option<usize> {
         match self.ui.controls.hit(point) {
-            Some(Action::Graph(i)) if self.ui.dialog.is_none() && self.ui.dropdown.is_none() => {
-                Some(i)
-            }
+            Some(Action::Graph(i)) if self.ui.no_overlay() => Some(i),
             _ => None,
         }
     }
@@ -329,12 +327,12 @@ impl App {
         for action in input.into_actions(row.core.active_component()) {
             row.edit
                 .apply(controller, target, action.action, |action| {
-                    let menu_item = |label: &str, menu, selected| Choice {
-                        selected,
-                        ..Choice::new(
+                    let menu_item = |label: &str, menu, selected| {
+                        Choice::new(
                             shrimply_i18n::text(label),
                             Command::Graph(i, property.clone(), menu),
                         )
+                        .selected(selected)
                     };
                     match action {
                         Event::ContextMenuRequested { x, y, touch } => {
@@ -444,9 +442,7 @@ impl App {
         }
         Ok(())
     }
-}
 
-impl App {
     pub(super) fn graph_mouse(&mut self, point: Vec2, button: MouseButton, press: bool) -> bool {
         let Some(graphs) = self.graph_rows() else {
             return false;
@@ -553,12 +549,14 @@ impl App {
         })
     }
 
-    pub(super) fn graph_magnify(&mut self, delta: f64) {
+    pub(super) fn graph_magnify(&mut self, delta: f64) -> bool {
         if let Some(point) = self.ui.pointer.position
             && let Some(i) = self.graph_at(point)
         {
             self.graph_input(i, |core, plot| core.magnify(delta, position(plot, point)));
+            return true;
         }
+        false
     }
 
     pub(super) fn graph_touch(&mut self, mut change: TouchChange) -> bool {
@@ -613,7 +611,7 @@ impl App {
         let Some(Action::Graph(i)) = self.ui.controls.focused() else {
             return false;
         };
-        if self.ui.dialog.is_some() || self.ui.dropdown.is_some() {
+        if !self.ui.no_overlay() {
             return false;
         }
         let command = match key {

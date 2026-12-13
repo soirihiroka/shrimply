@@ -3,11 +3,21 @@ use crate::selection::commit_rectangle_selection;
 
 fn snapped_selection_point(runtime: &Scene, x: f64, y: f64) -> (Time, f64) {
     let time = Time::from_seconds_f64(x_to_time(x, runtime.view).max(0.0));
-    (runtime.snap_repository.snap(time).unwrap_or(time), content_y(runtime.view, y))
+    (
+        runtime.snap_repository.snap(time).unwrap_or(time),
+        content_y(runtime.view, y),
+    )
 }
 
-fn begin_cut(runtime: &mut Scene, project: &Project, address: project::ItemAddress, x: f64) -> DragMode {
-    let Some(time) = cut_time_for_address(project, runtime.view, &address, x, &runtime.snap_repository) else {
+fn begin_cut(
+    runtime: &mut Scene,
+    project: &Project,
+    address: project::ItemAddress,
+    x: f64,
+) -> DragMode {
+    let Some(time) =
+        cut_time_for_address(project, runtime.view, &address, x, &runtime.snap_repository)
+    else {
         runtime.cut_preview = None;
         return DragMode::None;
     };
@@ -23,26 +33,27 @@ pub(super) fn begin_pointer_action(
     viewport: TrackViewport,
 ) {
     let (x, y) = (f64::from(pos.x), f64::from(pos.y));
-    viewport.clamp(&mut runtime.view, min_seconds_per_pixel(frame_step_seconds(project)));
+    viewport.clamp(
+        &mut runtime.view,
+        min_seconds_per_pixel(frame_step_seconds(project)),
+    );
     runtime.view.drag_start_x = x;
     runtime.view.drag_start_y = y;
     runtime.view.drag_start_scroll_seconds = runtime.view.scroll_seconds;
     runtime.view.drag_start_scroll_y = runtime.view.scroll_y;
     runtime.view.drag_start_seconds_per_pixel = runtime.view.seconds_per_pixel;
     runtime.view.drag_moved = false;
-    runtime.view.selection = None;
-    runtime.dragged_group = None;
-    runtime.folded_drag = None;
-    runtime.move_preview.clear();
-    runtime.resize_drag = None;
-    runtime.clip_transition_drag = None;
+    runtime.clear_active_drags();
     runtime.cancel_scrollbars();
     runtime.pressed_track_selection = None;
 
     use nori::slider::Begin;
     let (horizontal, vertical) = runtime.scrollbars_for(viewport);
     runtime.view.drag_mode = if vertical.is_some_and(|bar| {
-        runtime.vertical_scrollbar.begin(bar, pos, |v| runtime.view.scroll_y = v) == Begin::Drag
+        runtime
+            .vertical_scrollbar
+            .begin(bar, pos, |v| runtime.view.scroll_y = v)
+            == Begin::Drag
     }) {
         DragMode::VerticalSliderMove
     } else if runtime
@@ -69,14 +80,18 @@ pub(super) fn begin_pointer_action(
         debug_assert_eq!(action, TrackLabelAction::Select);
         runtime.pressed_track_selection = Some(key);
         DragMode::None
-    } else if x < timeline_x(runtime.view) || x > timeline_x(runtime.view) + viewport.timeline_width {
+    } else if x < timeline_x(runtime.view) || x > timeline_x(runtime.view) + viewport.timeline_width
+    {
         DragMode::None
     } else if y < RULER_HEIGHT {
         player_state::set_scrubbing(&runtime.player, true);
         DragMode::Seek
-    } else if let Some(gesture) =
-        crate::transitions::Gesture::begin(project, &runtime.selection, runtime.view, panko::DVec2::new(x, y))
-    {
+    } else if let Some(gesture) = crate::transitions::Gesture::begin(
+        project,
+        &runtime.selection,
+        runtime.view,
+        panko::DVec2::new(x, y),
+    ) {
         runtime.clip_transition_drag = gesture.clip;
         runtime.transition_drag = gesture.item;
         if runtime.clip_transition_drag.is_some() || runtime.transition_drag.is_some() {
@@ -85,15 +100,13 @@ pub(super) fn begin_pointer_action(
         } else {
             DragMode::None
         }
-    } else if let Some(hit) = crate::folded_sequence::hit_projected_item(project, runtime.view, x, y) {
-        let (item_x, item_width) =
-            crate::math::item_rect(hit.start, hit.end, timeline_x(runtime.view), runtime.view);
-        let drag_kind = if x <= item_x + ITEM_RESIZE_HANDLE_WIDTH {
-            crate::folded_sequence::FoldedDragKind::ResizeStart
-        } else if x >= item_x + item_width - ITEM_RESIZE_HANDLE_WIDTH {
-            crate::folded_sequence::FoldedDragKind::ResizeEnd
-        } else {
-            crate::folded_sequence::FoldedDragKind::Move
+    } else if let Some(hit) =
+        crate::folded_sequence::hit_projected_item(project, runtime.view, x, y)
+    {
+        let drag_kind = match projected_resize_edge(runtime.view, hit.start, hit.end, x) {
+            Some(ItemEdge::Start) => crate::folded_sequence::FoldedDragKind::ResizeStart,
+            Some(ItemEdge::End) => crate::folded_sequence::FoldedDragKind::ResizeEnd,
+            None => crate::folded_sequence::FoldedDragKind::Move,
         };
         let context = SequenceTimeline::for_item(project, &hit.key)
             .expect("projected item must have a valid operation scope");
@@ -132,8 +145,13 @@ pub(super) fn begin_pointer_action(
         if !selected_items.contains(&hit) {
             set_selection(project, &runtime.selection, vec![hit], Some(hit), true);
         }
-        runtime.resize_drag =
-            resize_drag_for_hit(project, &selected_items, hit, edge, runtime.drag_collision_mode);
+        runtime.resize_drag = resize_drag_for_hit(
+            project,
+            &selected_items,
+            hit,
+            edge,
+            runtime.drag_collision_mode,
+        );
         if runtime.resize_drag.is_some() {
             runtime.pending_pause_playback = true;
             DragMode::ResizeItem
@@ -240,19 +258,31 @@ pub(super) fn update_pointer_action(
                 clip: runtime.clip_transition_drag.take(),
                 item: runtime.transition_drag.take(),
             };
-            gesture.update(project, &runtime.selection, runtime.view, x, &runtime.snap_repository);
+            gesture.update(
+                project,
+                &runtime.selection,
+                runtime.view,
+                x,
+                &runtime.snap_repository,
+            );
             runtime.clip_transition_drag = gesture.clip;
             runtime.transition_drag = gesture.item;
         }
         DragMode::Cut => update_cut_preview(runtime, project, x, y),
         DragMode::SliderMove => {
-            runtime.horizontal_scrollbar.drag_by(offset_x, |v| runtime.view.scroll_seconds = v);
+            runtime
+                .horizontal_scrollbar
+                .drag_by(offset_x, |v| runtime.view.scroll_seconds = v);
             viewport.clamp(&mut runtime.view, min_spp);
         }
         DragMode::VerticalSliderMove => {
             if viewport.can_scroll_y() {
-                runtime.vertical_scrollbar.drag_by(offset_y, |v| runtime.view.scroll_y = v);
-                runtime.view.clamp_y(viewport.track_content_height, viewport.height);
+                runtime
+                    .vertical_scrollbar
+                    .drag_by(offset_y, |v| runtime.view.scroll_y = v);
+                runtime
+                    .view
+                    .clamp_y(viewport.track_content_height, viewport.height);
             }
         }
     }
@@ -277,10 +307,17 @@ pub(super) fn end_pointer_action(pos: Vec2, runtime: &mut Scene) {
         && track_label_action_at(&runtime.project.borrow(), runtime.view, x, y)
             == Some((pressed_key, TrackLabelAction::Select))
     {
-        select_track(&runtime.selection, pressed_key, runtime.modifiers.ctrl, runtime.modifiers.shift);
+        select_track(
+            &runtime.selection,
+            pressed_key,
+            runtime.modifiers.ctrl,
+            runtime.modifiers.shift,
+        );
     }
-    if matches!(runtime.view.drag_mode, DragMode::Item | DragMode::ResizeItem)
-        && dragging::finish(runtime, panko::DVec2::new(x, y))
+    if matches!(
+        runtime.view.drag_mode,
+        DragMode::Item | DragMode::ResizeItem
+    ) && dragging::finish(runtime, panko::DVec2::new(x, y))
     {
         runtime.view.drag_mode = DragMode::None;
     }
@@ -346,10 +383,14 @@ pub(super) fn end_pointer_action(pos: Vec2, runtime: &mut Scene) {
                 let mut project_state = runtime.project.borrow_mut();
                 let context = SequenceTimeline::for_item(&project_state, &cut.key)
                     .expect("cut item must have a valid operation scope");
-                let (changed, _) = split_item_addresses(&context, &mut project_state, &cut.keys, cut.time);
+                let (changed, _) =
+                    split_item_addresses(&context, &mut project_state, &cut.keys, cut.time);
                 if !changed.is_empty() {
                     project_state.normalize_clip_transitions();
-                    let focused = changed.iter().find(|i| i.item_id() == cut.key.item_id()).cloned();
+                    let focused = changed
+                        .iter()
+                        .find(|i| i.item_id() == cut.key.item_id())
+                        .cloned();
                     let change = project_change_for_kinds(
                         Some(project_state.duration()),
                         cut.keys.iter().map(project::ItemAddress::kind),
@@ -370,13 +411,7 @@ pub(super) fn end_pointer_action(pos: Vec2, runtime: &mut Scene) {
         }
         _ => {}
     }
-    runtime.dragged_group = None;
-    runtime.move_preview.clear();
-    runtime.resize_drag = None;
-    runtime.transition_drag = None;
-    runtime.clip_transition_drag = None;
-    runtime.cut_preview = None;
-    runtime.view.selection = None;
+    runtime.clear_active_drags();
     runtime.horizontal_scrollbar.end_drag();
     runtime.vertical_scrollbar.end_drag();
     if seeking {

@@ -1,25 +1,16 @@
 use std::{
     fs,
     os::unix::fs::{FileTypeExt, MetadataExt, PermissionsExt},
-    path::PathBuf,
+    path::{Path, PathBuf},
 };
 
 use futures_util::{Stream, stream};
-use hyper_util::rt::TokioIo;
 use tokio::net::{UnixListener, UnixStream};
-use tower::service_fn;
 
-use super::{CONNECT_TIMEOUT, Channel, Endpoint, Path, io};
+use super::io;
 
-pub async fn connect(path: &Path, _owner_pid: u32) -> Result<Channel, tonic::transport::Error> {
-    let path = path.to_owned();
-    Endpoint::from_static("http://localhost")
-        .connect_timeout(CONNECT_TIMEOUT)
-        .connect_with_connector(service_fn(move |_: http::Uri| {
-            let path = path.clone();
-            async { UnixStream::connect(path).await.map(TokioIo::new) }
-        }))
-        .await
+pub(super) async fn open_stream(path: &Path, _owner_pid: u32) -> io::Result<UnixStream> {
+    UnixStream::connect(path).await
 }
 
 pub struct Listener {
@@ -42,7 +33,7 @@ impl Listener {
         }
         fs::set_permissions(directory, fs::Permissions::from_mode(0o700))?;
         match path.symlink_metadata() {
-            Ok(metadata) if metadata.uid() == uid && metadata.file_type().is_socket() => {
+            Ok(meta) if meta.uid() == uid && meta.file_type().is_socket() => {
                 match std::os::unix::net::UnixStream::connect(path) {
                     Ok(_) => {
                         return Err(io::Error::new(
@@ -50,11 +41,11 @@ impl Listener {
                             "editing socket is already active",
                         ));
                     }
-                    Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
+                    Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => {
                         fs::remove_file(path)?
                     }
-                    Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-                    Err(error) => return Err(error),
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                    Err(e) => return Err(e),
                 }
             }
             Ok(_) => {
@@ -63,8 +54,8 @@ impl Listener {
                     "editing socket path is not an owned socket",
                 ));
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-            Err(error) => return Err(error),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+            Err(e) => return Err(e),
         }
         let bound = Self {
             listener: UnixListener::bind(path)?,
@@ -76,10 +67,7 @@ impl Listener {
 
     pub fn incoming(self) -> impl Stream<Item = io::Result<UnixStream>> {
         stream::unfold(self, |listener| async {
-            Some((
-                listener.listener.accept().await.map(|(stream, _)| stream),
-                listener,
-            ))
+            Some((listener.listener.accept().await.map(|(s, _)| s), listener))
         })
     }
 }

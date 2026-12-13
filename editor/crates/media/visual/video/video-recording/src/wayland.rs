@@ -2,7 +2,6 @@ use crate::{
     LiveSessionEvent, LiveVideoConfig, live_preview, positive_fps, screen::CaptureRecorder,
     writer::CaptureFormat,
 };
-use std::borrow::Cow;
 use std::cell::RefCell;
 use std::future::{Future, poll_fn};
 use std::os::fd::OwnedFd;
@@ -785,11 +784,8 @@ fn process_live_frame(
         .checked_add(size)
         .filter(|&end| end <= bytes.len())
         .ok_or("PipeWire returned video data outside its mapped buffer")?;
-    state.recorder.push_frame(
-        format,
-        stride,
-        Cow::Borrowed(&bytes[offset..end]),
-        timestamp,
-    );
+    state
+        .recorder
+        .push_frame(format, stride, &bytes[offset..end], timestamp);
     Ok(())
 }

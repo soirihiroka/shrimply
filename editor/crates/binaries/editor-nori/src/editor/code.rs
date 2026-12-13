@@ -206,7 +206,7 @@ impl Scripts {
                     view: CodeField::new(
                         Editor::script(text.to_string()),
                         #[cfg(not(target_arch = "wasm32"))]
-                        Some(Inline::script()),
+                        Some(Inline::new(None)),
                     ),
                     save_at: None,
                     error: None,

@@ -83,6 +83,31 @@ pub fn snap_distance(view: crate::view::TimelineViewState, radius_pixels: f64) -
     )
 }
 
+fn zoom_and_pan_x(
+    view: &mut crate::view::TimelineViewState,
+    anchor_x: f64,
+    target_x: f64,
+    factor: f64,
+    minimum_seconds_per_pixel: f64,
+) {
+    if !factor.is_finite() || factor <= 0.0 || !anchor_x.is_finite() || !target_x.is_finite() {
+        return;
+    }
+    let origin = crate::geometry::timeline_x(*view);
+    let anchor = time_at_x(*view, anchor_x.max(origin));
+    view.seconds_per_pixel = (view.seconds_per_pixel / factor).clamp(
+        minimum_seconds_per_pixel,
+        crate::metrics::MAX_SECONDS_PER_PIXEL,
+    );
+    view.scroll_seconds = Time::from_big_fraction(
+        BigFraction::from_fraction(anchor.seconds)
+            - BigFraction::from_fraction(fraction_from_f64(target_x.max(origin) - origin))
+                * BigFraction::from_fraction(fraction_from_f64(view.seconds_per_pixel)),
+    )
+    .max(Time::ZERO)
+    .as_secs_f64();
+}
+
 /// Keep the time under the pointer fixed as the scale changes.
 pub fn zoom_at_x(
     view: &mut crate::view::TimelineViewState,
@@ -90,22 +115,7 @@ pub fn zoom_at_x(
     factor: f64,
     minimum_seconds_per_pixel: f64,
 ) {
-    if !factor.is_finite() || factor <= 0.0 {
-        return;
-    }
-    let x = x.max(crate::geometry::timeline_x(*view));
-    let anchor = time_at_x(*view, x);
-    view.seconds_per_pixel = (view.seconds_per_pixel / factor).clamp(
-        minimum_seconds_per_pixel,
-        crate::metrics::MAX_SECONDS_PER_PIXEL,
-    );
-    view.scroll_seconds = Time::from_big_fraction(
-        BigFraction::from_fraction(anchor.seconds)
-            - BigFraction::from_fraction(fraction_from_f64(x - crate::geometry::timeline_x(*view)))
-                * BigFraction::from_fraction(fraction_from_f64(view.seconds_per_pixel)),
-    )
-    .max(Time::ZERO)
-    .as_secs_f64();
+    zoom_and_pan_x(view, x, x, factor, minimum_seconds_per_pixel);
 }
 
 pub fn scroll_zoom_factor(delta: f64) -> f64 {
@@ -252,16 +262,23 @@ pub fn touch_transform(
     scale: f32,
     minimum: f64,
 ) {
-    if !scale.is_finite() || scale <= 0.0 {
+    if !scale.is_finite()
+        || scale <= 0.0
+        || !previous.x.is_finite()
+        || !previous.y.is_finite()
+        || !center.x.is_finite()
+        || !center.y.is_finite()
+    {
         return;
     }
-    zoom_at_x(view, previous.x.into(), scale.into(), minimum);
-    let delta = center - previous;
-    view.scroll_seconds = Time::from_seconds_f64(view.scroll_seconds)
-        .signed_sub(Time::from_seconds_f64(view.seconds_per_pixel).scaled(Fraction::from(delta.x)))
-        .max(Time::ZERO)
-        .as_secs_f64();
-    view.scroll_y = (view.scroll_y - f64::from(delta.y)).max(0.0);
+    zoom_and_pan_x(
+        view,
+        previous.x.into(),
+        center.x.into(),
+        scale.into(),
+        minimum,
+    );
+    view.scroll_y = (view.scroll_y - f64::from(center.y - previous.y)).max(0.0);
 }
 
 /// Match the shared painted playhead handle, including its triangular tip.
@@ -286,6 +303,50 @@ pub fn playhead_handle_contains(
     } else {
         let tip = (y - bottom) / PLAYHEAD_HANDLE_TRIANGLE_HEIGHT;
         tip <= 1.0 && (x - handle_x).abs() <= half_width * (1.0 - tip)
+    }
+}
+
+/// Emit each repeating (or single) natural-end position in `(threshold.max(start), end)`.
+pub(crate) fn for_each_natural_end(
+    start: Time,
+    end: Time,
+    threshold: Time,
+    first: Option<Time>,
+    interval: Option<Time>,
+    mut emit: impl FnMut(Time),
+) {
+    let Some(mut position) = first else {
+        return;
+    };
+    let lower = start.max(threshold);
+    if let Some(interval) = interval {
+        if interval <= Time::ZERO {
+            return;
+        }
+        let approx_steps = panko_core::time_ratio_f64(lower.signed_sub(position), interval).floor();
+        if approx_steps.is_finite() {
+            position =
+                position.saturating_add(interval.scaled(Fraction::from(approx_steps as i64)));
+        }
+        while position > lower {
+            let previous = position.signed_sub(interval);
+            if previous <= lower {
+                break;
+            }
+            position = previous;
+        }
+        while position <= lower {
+            position = position.saturating_add(interval);
+        }
+    } else if position <= lower {
+        return;
+    }
+    while position < end {
+        emit(position);
+        let Some(interval) = interval else {
+            break;
+        };
+        position = position.saturating_add(interval);
     }
 }
 

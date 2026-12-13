@@ -72,13 +72,13 @@ impl Buffer {
             usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let mut encoder = self
-            .0
-            .device
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Ika GPU readback"),
-            });
+        let mut encoder =
+            self.0
+                .device
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("Ika GPU readback"),
+                });
         encoder.copy_buffer_to_buffer(&self.0.raw, 0, &staging, 0, size);
         let submission = self.0.device.queue.submit(Some(encoder.finish()));
         let slice = staging.slice(..);
@@ -86,18 +86,18 @@ impl Buffer {
         slice.map_async(wgpu::MapMode::Read, move |result| {
             let _ = tx.send(result);
         });
-        let _ = self
-            .0
-            .device
-            .device
-            .poll(wgpu::PollType::Wait {
-                submission_index: Some(submission),
-                timeout: None,
-            });
+        let _ = self.0.device.device.poll(wgpu::PollType::Wait {
+            submission_index: submission,
+            timeout: None,
+        });
         rx.recv()
             .map_err(|_| "GPU readback channel closed".to_string())?
             .map_err(|error| format!("GPU readback map failed: {error}"))?;
-        let data = slice.get_mapped_range()[..self.0.len].to_vec();
+        let mapped = slice
+            .get_mapped_range()
+            .map_err(|error| format!("GPU readback range failed: {error}"))?;
+        let data = mapped[..self.0.len].to_vec();
+        drop(mapped);
         staging.unmap();
         Ok(data)
     }

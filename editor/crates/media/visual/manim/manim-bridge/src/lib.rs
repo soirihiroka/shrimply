@@ -10,7 +10,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -26,7 +26,8 @@ const PROGRESS_LOG_INTERVAL: Duration = Duration::from_secs(1);
 const PROGRESS_LOG_FRAME_INTERVAL: u64 = 30;
 const MAX_IR_PACKET_BYTES: usize = 256 * 1024 * 1024;
 static NEXT_SOCKET: AtomicU64 = AtomicU64::new(1);
-static SCENE_CACHE: OnceLock<Mutex<HashMap<AssetSnapshot, Vec<String>>>> = OnceLock::new();
+static SCENE_CACHE: LazyLock<Mutex<HashMap<AssetSnapshot, Vec<String>>>> =
+    LazyLock::new(Mutex::default);
 static COMPILE_GATE: Mutex<()> = Mutex::new(());
 
 struct SocketPath(PathBuf);
@@ -410,9 +411,8 @@ pub struct Settings {
 
 pub fn discover_scenes(source: &Asset) -> Result<Vec<String>, String> {
     let key = source.snapshot()?;
-    let cache = SCENE_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
     {
-        let mut guard = cache.lock().expect("Manim scene cache poisoned");
+        let mut guard = SCENE_CACHE.lock().expect("Manim scene cache poisoned");
         guard.retain(|snapshot, _| snapshot.asset() != source || snapshot == &key);
         if let Some(scenes) = guard.get(&key) {
             return Ok(scenes.clone());
@@ -444,7 +444,7 @@ pub fn discover_scenes(source: &Asset) -> Result<Vec<String>, String> {
         });
     key.verify_current()?;
     let scenes = result?;
-    cache
+    SCENE_CACHE
         .lock()
         .expect("Manim scene cache poisoned")
         .insert(key, scenes.clone());
@@ -452,12 +452,10 @@ pub fn discover_scenes(source: &Asset) -> Result<Vec<String>, String> {
 }
 
 pub fn invalidate_ir_cache(source: &Asset) -> Result<(), String> {
-    if let Some(cache) = SCENE_CACHE.get() {
-        cache
-            .lock()
-            .expect("Manim scene cache poisoned")
-            .retain(|snapshot, _| snapshot.asset() != source);
-    }
+    SCENE_CACHE
+        .lock()
+        .expect("Manim scene cache poisoned")
+        .retain(|snapshot, _| snapshot.asset() != source);
     cache::invalidate(source);
     Ok(())
 }

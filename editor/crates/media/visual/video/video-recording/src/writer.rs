@@ -323,7 +323,8 @@ impl VideoWriter {
             .ok_or("Screen capture returned an incomplete frame")?;
         let width = self.input.width as usize;
         let height = self.input.height as usize;
-        let wall_ns = elapsed_time(*self.started.get_or_insert_with(Instant::now)).as_nanos();
+        let wall_ns =
+            elapsed_time(*self.started.get_or_insert_with(Instant::now)).as_nonnegative_nanos();
         let elapsed = match timestamp {
             Some(timestamp) => {
                 let (first, offset) = *self.first_timestamp.get_or_insert((timestamp, wall_ns));

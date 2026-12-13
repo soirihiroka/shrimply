@@ -6,6 +6,12 @@ use lyon_tessellation::{
     VertexBuffers,
 };
 use panko::Color;
+use std::cell::RefCell;
+
+thread_local! {
+    static FILL_TESSELLATOR: RefCell<FillTessellator> = RefCell::new(FillTessellator::new());
+    static STROKE_TESSELLATOR: RefCell<StrokeTessellator> = RefCell::new(StrokeTessellator::new());
+}
 
 mod circular_arc;
 mod corners;
@@ -141,19 +147,23 @@ fn tessellate_vertices<T>(
         .checked_sub(path_cost)
         .ok_or("path rendering exceeds render work budget")?;
     if let Some(stroke) = stroke {
-        StrokeTessellator::new().tessellate_path(
-            path,
-            &stroke.with_tolerance(tolerance),
-            &mut BuffersBuilder::new(&mut mesh, stroke_vertex),
-        )
+        STROKE_TESSELLATOR.with_borrow_mut(|tessellator| {
+            tessellator.tessellate_path(
+                path,
+                &stroke.with_tolerance(tolerance),
+                &mut BuffersBuilder::new(&mut mesh, stroke_vertex),
+            )
+        })
     } else {
-        FillTessellator::new().tessellate_path(
-            path,
-            &FillOptions::default()
-                .with_fill_rule(fill)
-                .with_tolerance(tolerance),
-            &mut BuffersBuilder::new(&mut mesh, fill_vertex),
-        )
+        FILL_TESSELLATOR.with_borrow_mut(|tessellator| {
+            tessellator.tessellate_path(
+                path,
+                &FillOptions::default()
+                    .with_fill_rule(fill)
+                    .with_tolerance(tolerance),
+                &mut BuffersBuilder::new(&mut mesh, fill_vertex),
+            )
+        })
     }
     .map_err(|error| format!("path tessellation: {error:?}"))?;
     *work = work

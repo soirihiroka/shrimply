@@ -66,12 +66,12 @@ mod codec_impl {
     const KEYFRAME_INTERVAL_SECONDS: u32 = 1;
     const MICROSECONDS_PER_SECOND: u64 = 1_000_000;
 
-    struct EncoderCandidate {
-        name: &'static str,
-        codec: LiveVideoCodec,
-        pixel: Pixel,
-        options: &'static [(&'static str, &'static str)],
-    }
+    type EncoderCandidate = (
+        &'static str,
+        LiveVideoCodec,
+        Pixel,
+        &'static [(&'static str, &'static str)],
+    );
 
     const NVENC_OPTS: &[(&str, &str)] = &[
         ("preset", "p1"),
@@ -116,66 +116,36 @@ mod codec_impl {
 
     /// Prefer hardware HEVC, then hardware AVC, then software.
     const ENCODER_CANDIDATES: &[EncoderCandidate] = &[
-        EncoderCandidate {
-            name: "hevc_nvenc",
-            codec: LiveVideoCodec::Hevc,
-            pixel: Pixel::YUV420P,
-            options: NVENC_OPTS,
-        },
-        EncoderCandidate {
-            name: "hevc_videotoolbox",
-            codec: LiveVideoCodec::Hevc,
-            pixel: Pixel::NV12,
-            options: VIDEOTOOLBOX_OPTS,
-        },
-        EncoderCandidate {
-            name: "hevc_amf",
-            codec: LiveVideoCodec::Hevc,
-            pixel: Pixel::NV12,
-            options: AMF_OPTS,
-        },
-        EncoderCandidate {
-            name: "hevc_qsv",
-            codec: LiveVideoCodec::Hevc,
-            pixel: Pixel::NV12,
-            options: QSV_OPTS,
-        },
-        EncoderCandidate {
-            name: "h264_nvenc",
-            codec: LiveVideoCodec::H264,
-            pixel: Pixel::YUV420P,
-            options: NVENC_OPTS,
-        },
-        EncoderCandidate {
-            name: "h264_videotoolbox",
-            codec: LiveVideoCodec::H264,
-            pixel: Pixel::NV12,
-            options: VIDEOTOOLBOX_OPTS,
-        },
-        EncoderCandidate {
-            name: "h264_amf",
-            codec: LiveVideoCodec::H264,
-            pixel: Pixel::NV12,
-            options: AMF_OPTS,
-        },
-        EncoderCandidate {
-            name: "h264_qsv",
-            codec: LiveVideoCodec::H264,
-            pixel: Pixel::NV12,
-            options: QSV_OPTS,
-        },
-        EncoderCandidate {
-            name: "libvpx-vp9",
-            codec: LiveVideoCodec::Vp9,
-            pixel: Pixel::YUV420P,
-            options: VP9_OPTS,
-        },
-        EncoderCandidate {
-            name: "libx264",
-            codec: LiveVideoCodec::H264,
-            pixel: Pixel::YUV420P,
-            options: X264_OPTS,
-        },
+        (
+            "hevc_nvenc",
+            LiveVideoCodec::Hevc,
+            Pixel::YUV420P,
+            NVENC_OPTS,
+        ),
+        (
+            "hevc_videotoolbox",
+            LiveVideoCodec::Hevc,
+            Pixel::NV12,
+            VIDEOTOOLBOX_OPTS,
+        ),
+        ("hevc_amf", LiveVideoCodec::Hevc, Pixel::NV12, AMF_OPTS),
+        ("hevc_qsv", LiveVideoCodec::Hevc, Pixel::NV12, QSV_OPTS),
+        (
+            "h264_nvenc",
+            LiveVideoCodec::H264,
+            Pixel::YUV420P,
+            NVENC_OPTS,
+        ),
+        (
+            "h264_videotoolbox",
+            LiveVideoCodec::H264,
+            Pixel::NV12,
+            VIDEOTOOLBOX_OPTS,
+        ),
+        ("h264_amf", LiveVideoCodec::H264, Pixel::NV12, AMF_OPTS),
+        ("h264_qsv", LiveVideoCodec::H264, Pixel::NV12, QSV_OPTS),
+        ("libvpx-vp9", LiveVideoCodec::Vp9, Pixel::YUV420P, VP9_OPTS),
+        ("libx264", LiveVideoCodec::H264, Pixel::YUV420P, X264_OPTS),
     ];
 
     pub struct LiveVideoEncoder {
@@ -315,7 +285,7 @@ mod codec_impl {
             let input_frame = borrowed
                 .as_ref()
                 .map_or_else(|| ScalerInput::from(&self.input_frame), ScalerInput::from);
-            let (source, alpha_zlib) = if shrink_alpha {
+            let alpha_zlib = if shrink_alpha {
                 let (scaler, resized) = match &mut self.alpha_resizer {
                     Some(pair) => pair,
                     slot @ None => {
@@ -328,15 +298,16 @@ mod codec_impl {
                 );
                 scaler.run(input_frame, resized)?;
                 alpha::convert_alpha(resized, false);
-                let compressed = alpha::compress(resized, &mut self.alpha_scratch)?;
-                (ScalerInput::from(&*resized), compressed)
+                alpha::compress(resized, &mut self.alpha_scratch)?
             } else if with_alpha {
-                (
-                    input_frame,
-                    alpha::compress(&self.input_frame, &mut self.alpha_scratch)?,
-                )
+                alpha::compress(&self.input_frame, &mut self.alpha_scratch)?
             } else {
-                (input_frame, Vec::new())
+                Vec::new()
+            };
+            let source = if shrink_alpha {
+                ScalerInput::from(&self.alpha_resizer.as_ref().expect("alpha resizer").1)
+            } else {
+                input_frame
             };
             prepare_frame(
                 &mut self.encoded_frame,
@@ -421,24 +392,24 @@ mod codec_impl {
             .saturating_mul(KEYFRAME_INTERVAL_SECONDS)
             .max(1);
 
-        for candidate in ENCODER_CANDIDATES {
-            let hardware = !candidate.name.starts_with("lib");
+        for &(name, live_codec, pixel, extra_opts) in ENCODER_CANDIDATES {
+            let hardware = !name.starts_with("lib");
             if hardware && !allow_hardware {
                 continue;
             }
-            let Some(codec) = codec::encoder::find_by_name(candidate.name) else {
+            let Some(codec) = codec::encoder::find_by_name(name) else {
                 continue;
             };
             let mut encoder = match codec::Context::new_with_codec(codec).encoder().video() {
                 Ok(enc) => enc,
                 Err(error) => {
-                    errors.push(format!("{}: {error}", candidate.name));
+                    errors.push(format!("{name}: {error}"));
                     continue;
                 }
             };
             encoder.set_width(width);
             encoder.set_height(height);
-            encoder.set_format(candidate.pixel);
+            encoder.set_format(pixel);
             encoder.set_time_base(rate.invert());
             encoder.set_frame_rate(Some(rate));
             encoder.set_bit_rate(bitrate);
@@ -449,14 +420,14 @@ mod codec_impl {
             let mut options = ffmpeg::Dictionary::new();
             options.set("minrate", &bitrate.to_string());
             options.set("bufsize", &(bitrate / 4).to_string());
-            for &(key, value) in candidate.options {
+            for &(key, value) in extra_opts {
                 options.set(key, value);
             }
             match encoder.open_as_with(codec, options) {
                 Ok(encoder) => {
                     tracing::info!(
-                        encoder = candidate.name,
-                        codec = ?candidate.codec,
+                        encoder = name,
+                        codec = ?live_codec,
                         width,
                         height,
                         fps,
@@ -464,13 +435,13 @@ mod codec_impl {
                         "Opened live preview stream encoder"
                     );
                     return Ok(OpenEncoder {
-                        codec: candidate.codec,
+                        codec: live_codec,
                         hardware,
                         encoder,
-                        pixel: candidate.pixel,
+                        pixel,
                     });
                 }
-                Err(error) => errors.push(format!("{}: {error}", candidate.name)),
+                Err(error) => errors.push(format!("{name}: {error}")),
             }
         }
         Err(format!(
@@ -484,6 +455,7 @@ mod codec_impl {
         output_dims: (u32, u32),
         scaler: FrameScaler,
         decoded: frame::Video,
+        scratch: frame::Video,
         rgba: frame::Video,
         alpha_scratch: Vec<u8>,
         synced: bool,
@@ -512,6 +484,7 @@ mod codec_impl {
                 output_dims,
                 scaler: FrameScaler::new(c"fast_bilinear")?,
                 decoded: frame::Video::empty(),
+                scratch: frame::Video::empty(),
                 rgba: frame::Video::empty(),
                 alpha_scratch: Vec::new(),
                 synced: false,
@@ -561,10 +534,14 @@ mod codec_impl {
             let mut mask = Vec::new();
             let mut received = false;
             loop {
-                match self.decoder.receive_frame(&mut self.decoded) {
+                match self.decoder.receive_frame(&mut self.scratch) {
                     Ok(()) => {
-                        mask = self.pending_masks.take(self.decoded.pts())?;
-                        received = true;
+                        let next_mask = self.pending_masks.take(self.scratch.pts())?;
+                        if self.scratch.width() > 0 && self.scratch.height() > 0 {
+                            std::mem::swap(&mut self.decoded, &mut self.scratch);
+                            mask = next_mask;
+                            received = true;
+                        }
                     }
                     Err(ffmpeg::Error::Eof) => break,
                     Err(error) if is_eagain(&error) => break,
@@ -575,9 +552,6 @@ mod codec_impl {
                 return Ok(None);
             }
             let (w, h) = (self.decoded.width(), self.decoded.height());
-            if w == 0 || h == 0 {
-                return Ok(None);
-            }
             if !mask.is_empty() && (w, h) != self.output_dims {
                 return Err("Live alpha dimensions do not match decoded video".into());
             }

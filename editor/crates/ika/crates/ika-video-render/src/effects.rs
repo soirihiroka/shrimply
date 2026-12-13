@@ -28,7 +28,13 @@ impl Renderer {
             return Err("MeshFlow source dimensions do not match its storage".into());
         }
         let offsets = self.upload(pod_bytes(offsets))?;
-        self.mesh_flow_buffer(input, (width, height), (grid_width, grid_height), offsets, 1.0)
+        self.mesh_flow_buffer(
+            input,
+            (width, height),
+            (grid_width, grid_height),
+            offsets,
+            1.0,
+        )
     }
 
     pub fn mesh_flow_buffer(

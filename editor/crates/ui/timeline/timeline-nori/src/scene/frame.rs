@@ -42,7 +42,9 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter) {
 
     let frame_step_seconds = frame_step_seconds(&scene.project.borrow());
     let min_spp = min_seconds_per_pixel(frame_step_seconds);
-    scene.view.initialize(viewport.duration_seconds, viewport.timeline_width, min_spp);
+    scene
+        .view
+        .initialize(viewport.duration_seconds, viewport.timeline_width, min_spp);
     if let Some(time) = scene.initial_center.take() {
         scene.view.center_time(
             time,
@@ -57,7 +59,10 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter) {
 
     pointer::handle_timeline_input(scene, viewport, frame_step_seconds);
     for (bar, value) in [
-        (&mut scene.horizontal_scrollbar, &mut scene.view.scroll_seconds),
+        (
+            &mut scene.horizontal_scrollbar,
+            &mut scene.view.scroll_seconds,
+        ),
         (&mut scene.vertical_scrollbar, &mut scene.view.scroll_y),
     ] {
         let mut next = *value;
@@ -76,7 +81,12 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter) {
         .and_then(|drag| {
             let mut preview = source_project.clone();
             SequenceTimeline::for_item(&preview, &drag.outgoing)?
-                .apply_clip_transition_cut(&mut preview, &drag.outgoing, &drag.incoming, drag.target_cut)
+                .apply_clip_transition_cut(
+                    &mut preview,
+                    &drag.outgoing,
+                    &drag.incoming,
+                    drag.target_cut,
+                )
                 .then_some(preview)
         });
     let project = preview_project.as_ref().unwrap_or(&source_project);
@@ -108,7 +118,10 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter) {
         animation_active: &mut scene.track_controls_animating,
         buttons: &mut scene.track_buttons,
         touch: scene.pointer_touch,
-        touch_pressed: scene.touch_button.filter(|tb| !tb.cancelled).map(|tb| tb.button),
+        touch_pressed: scene
+            .touch_button
+            .filter(|tb| !tb.cancelled)
+            .map(|tb| tb.button),
         #[cfg(not(target_arch = "wasm32"))]
         active_audio_recording_key: scene.active_audio_recording.as_ref().map(|r| r.key),
         #[cfg(target_arch = "wasm32")]
@@ -142,7 +155,10 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter) {
             selected_gap,
             track_control_draw: &mut track_control_draw,
             ruler_backdrop: scene.options.ruler_backdrop,
-            dragged_group: scene.dragged_group.as_ref().filter(|_| scene.view.drag_moved),
+            dragged_group: scene
+                .dragged_group
+                .as_ref()
+                .filter(|_| scene.view.drag_moved),
             folded_drag: scene.folded_drag.as_ref().filter(|d| {
                 scene.view.drag_moved || d.kind != folded_sequence::FoldedDragKind::Move
             }),
@@ -171,7 +187,9 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         let visible = scene.waveform_demand.borrow();
-        scene.waveforms.request(&source_project, &visible, scene.wake.clone());
+        scene
+            .waveforms
+            .request(&source_project, &visible, scene.wake.clone());
         scene.track_controls_animating |= waveform_animating && scene.waveforms.loading();
     }
     #[cfg(target_arch = "wasm32")]
@@ -204,7 +222,11 @@ impl Scene {
         let width = f64::from(self.viewport.width());
         let player = player_state::snapshot(&self.player);
         let viewport = self.viewport_for(player, self.track_content_height);
-        let TrackViewport { timeline_width, height, .. } = viewport;
+        let TrackViewport {
+            timeline_width,
+            height,
+            ..
+        } = viewport;
         let timeline_x = timeline_x(view);
         if timeline_width <= 0.0 {
             return;
@@ -218,13 +240,15 @@ impl Scene {
             timeline_x,
             timeline_width,
         );
-        if view.scroll_y > 0.0 && matches!(self.options.ruler_backdrop, RulerBackdrop::ScrollShadow) {
+        if view.scroll_y > 0.0 && matches!(self.options.ruler_backdrop, RulerBackdrop::ScrollShadow)
+        {
             ruler::draw_scroll_shadow(painter, width, crate::theme::current().shade);
         }
 
         let playhead_x = time_to_x(player.position.as_secs_f64(), timeline_x, view);
         {
-            let playhead_painter = painter.with_clip_rect(rect(timeline_x, 0.0, timeline_width, height));
+            let playhead_painter =
+                painter.with_clip_rect(rect(timeline_x, 0.0, timeline_width, height));
             let collaborators = player_state::collaborators(&self.player);
             if !collaborators.is_empty() {
                 let project = self.project.borrow();
@@ -235,7 +259,12 @@ impl Scene {
                     &selection_state::selected_item_addresses(&self.selection, &project),
                     &selection_state::selected_track_addresses(&self.selection, &project),
                     view,
-                    rect(timeline_x, RULER_HEIGHT, timeline_width, visible_track_height(height)),
+                    rect(
+                        timeline_x,
+                        RULER_HEIGHT,
+                        timeline_width,
+                        visible_track_height(height),
+                    ),
                 );
             }
             draw_playhead(
@@ -248,14 +277,17 @@ impl Scene {
         }
 
         let overscroll = self.overscroll.and_then(|o| {
-            let d = shrimply_components_nori::overshoot_distance(o.distance, o.started_at.elapsed());
+            let d =
+                shrimply_components_nori::overshoot_distance(o.distance, o.started_at.elapsed());
             (d > shrimply_components_nori::OVERSHOOT_VISIBLE_DISTANCE).then_some((o.edge, d))
         });
         if overscroll.is_none() {
             self.overscroll = None;
         }
         let (horizontal, vertical) = self.scrollbars_for(viewport);
-        let h_frame = self.horizontal_scrollbar.frame(Some(horizontal), self.pointer_pos);
+        let h_frame = self
+            .horizontal_scrollbar
+            .frame(Some(horizontal), self.pointer_pos);
         let v_frame = self.vertical_scrollbar.frame(vertical, self.pointer_pos);
         if let Some((edge, distance)) = overscroll {
             draw_timeline_overscroll(painter, timeline_x, timeline_width, height, edge, distance);
@@ -263,7 +295,9 @@ impl Scene {
         for frame in [v_frame, h_frame] {
             if let Some(bar) = frame.scrollbar {
                 if let Some(theme) = &self.theme {
-                    nori_ui::ScrollViewBar::new(bar).opacity(frame.opacity).paint(canvas, theme);
+                    nori_ui::ScrollViewBar::new(bar)
+                        .opacity(frame.opacity)
+                        .paint(canvas, theme);
                 } else {
                     shrimply_components_nori::draw_scrollbar(canvas, bar);
                 }

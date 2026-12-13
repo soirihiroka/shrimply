@@ -1,4 +1,4 @@
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, LazyLock, Mutex, MutexGuard};
 
 use hashbrown::HashMap;
 use shrimply_asset::{Asset, AssetSnapshot};
@@ -7,13 +7,10 @@ use shrimply_manim_ir::CompiledAnimation;
 use crate::Settings;
 
 type Cache = HashMap<ManimAnimationKey, Arc<CompiledAnimation>>;
-static CACHE: OnceLock<Mutex<Cache>> = OnceLock::new();
+static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Mutex::default);
 
 fn lock_cache() -> MutexGuard<'static, Cache> {
-    CACHE
-        .get_or_init(|| Mutex::new(HashMap::new()))
-        .lock()
-        .expect("Manim IR cache poisoned")
+    CACHE.lock().expect("Manim IR cache poisoned")
 }
 
 fn prune_stale(cache: &mut Cache, snapshot: &AssetSnapshot) {
@@ -56,11 +53,10 @@ pub(super) fn get(key: &ManimAnimationKey) -> Result<Option<Arc<CompiledAnimatio
         prune_stale(&mut cache, &key.source);
         cache.get(key).cloned()
     };
-    let Some(animation) = animation else {
-        return Ok(None);
-    };
-    key.source.verify_current()?;
-    Ok(Some(animation))
+    if animation.is_some() {
+        key.source.verify_current()?;
+    }
+    Ok(animation)
 }
 
 pub(super) fn store(
@@ -79,10 +75,5 @@ pub(super) fn store(
 }
 
 pub(super) fn invalidate(source: &Asset) {
-    if let Some(cache) = CACHE.get() {
-        cache
-            .lock()
-            .expect("Manim IR cache poisoned")
-            .retain(|key, _| key.source.asset() != source);
-    }
+    lock_cache().retain(|key, _| key.source.asset() != source);
 }

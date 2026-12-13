@@ -35,15 +35,19 @@ pub fn brush(paint: &usvg::Paint) -> Result<Brush, String> {
     match paint {
         usvg::Paint::Color(color) => Ok(Brush::solid(svg_color(*color))),
         usvg::Paint::LinearGradient(g) => {
-            let (stops, inverse, spread) = gradient(g)?;
+            let (stops, inverse, spread) = gradient(&**g)?;
             Ok(Brush::linear(
                 stops,
-                Brush::linear_axis(Vec2::new(g.x1(), g.y1()), Vec2::new(g.x2(), g.y2()), inverse),
+                Brush::linear_axis(
+                    Vec2::new(g.x1(), g.y1()),
+                    Vec2::new(g.x2(), g.y2()),
+                    inverse,
+                ),
                 spread,
             ))
         }
         usvg::Paint::RadialGradient(g) => {
-            let (stops, inverse, spread) = gradient(g)?;
+            let (stops, inverse, spread) = gradient(&**g)?;
             let center = Vec2::new(g.cx(), g.cy());
             let radius = g.r().get();
             let inverse = Affine2::from_scale(Vec2::splat(radius.recip()))
@@ -55,8 +59,6 @@ pub fn brush(paint: &usvg::Paint) -> Result<Brush, String> {
             }
             Ok(Brush::radial(stops, inverse, focus, spread))
         }
-        usvg::Paint::Pattern(_) => {
-            Err("SVG patterns require an available Ika image brush".into())
-        }
+        usvg::Paint::Pattern(_) => Err("SVG patterns require an available Ika image brush".into()),
     }
 }

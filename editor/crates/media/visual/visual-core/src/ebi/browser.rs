@@ -5,6 +5,7 @@ use ebi_runtime::{
     ebi_lang::{Engine, Prepared},
     ebi_render::{Options, Recording, Renderer, Scene, VideoMode, wgpu},
 };
+use ika::gpu::scene::GpuRenderer;
 use shrimply_media_import::BrowserSources;
 use shrimply_project_document::{
     project::{
@@ -92,14 +93,12 @@ impl Preparation {
 pub struct Source {
     preparation: Preparation,
     renderer: Renderer,
-    scene: Option<(String, Scene)>,
+    scene: Option<(String, CanvasSize, Scene)>,
     output: Option<wgpu::TextureView>,
     inspection: Option<(Arc<inspection::FrameSource>, Arc<Recording>)>,
     pending: bool,
     visible: bool,
 }
-
-use ika::gpu::scene::GpuRenderer;
 
 impl Drop for Source {
     fn drop(&mut self) {
@@ -187,16 +186,17 @@ impl Source {
             if let Some(old) = self.output.take() {
                 old.texture().destroy();
             }
-            let view = ika::gpu::texture_2d(
-                gpu.device(),
-                "Ebi scene",
-                dimensions,
-                gpu.format(),
-                1,
-                wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            )
-            .create_view(&Default::default());
-            self.output = Some(view);
+            self.output = Some(
+                ika::gpu::texture_2d(
+                    gpu.device(),
+                    "Ebi scene",
+                    dimensions,
+                    gpu.format(),
+                    1,
+                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+                )
+                .create_view(&Default::default()),
+            );
         }
         recording.render_on(gpu, self.output.as_ref().unwrap())?;
         if mode != VideoMode::Export {

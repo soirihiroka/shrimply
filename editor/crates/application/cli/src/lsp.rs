@@ -1,4 +1,6 @@
 //! The installed application's LSP uses the same read-only project bridge as the CLI.
+use crate::err_str;
+use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use shrimply_editing_api::{
     bridge::Bridge,
@@ -34,24 +36,43 @@ pub fn run(project: Option<PathBuf>) -> u8 {
     }
 }
 
+fn call_bridge<T: DeserializeOwned>(
+    project: &Path,
+    name: &str,
+    arguments: Value,
+    deadline: Instant,
+) -> Result<T, String> {
+    let timeout = deadline.saturating_duration_since(Instant::now());
+    if timeout.is_zero() {
+        return Err("Runtime reflection query timed out".into());
+    }
+    let call = ApiCall {
+        name: name.into(),
+        arguments,
+        dry_run: false,
+        if_revision: None,
+    };
+    let value = Bridge::connect(project)
+        .map_err(err_str)?
+        .request_with_timeout(BridgeCommand::Execute(call), timeout)
+        .map_err(err_str)?;
+    serde_json::from_value(value).map_err(err_str)
+}
+
+fn same_source(path: &str, source: &Path) -> bool {
+    Path::new(path).canonicalize().ok().as_deref() == Some(source)
+}
+
 fn runtime(explicit_project: Option<&Path>, source: &Path) -> Result<Value, String> {
     let deadline = Instant::now() + QUERY_TIMEOUT;
-    let remaining = || {
-        let timeout = deadline.saturating_duration_since(Instant::now());
-        if timeout.is_zero() {
-            Err("Runtime reflection query timed out".to_owned())
-        } else {
-            Ok(timeout)
-        }
-    };
-    let source = source.canonicalize().map_err(|error| error.to_string())?;
+    let source = source.canonicalize().map_err(err_str)?;
     let mut projects = std::collections::BTreeSet::new();
     if let Some(path) = explicit_project {
         projects.insert(path.to_path_buf());
     } else {
-        for directory in source.ancestors().skip(1) {
-            for entry in std::fs::read_dir(directory).map_err(|error| error.to_string())? {
-                let path = entry.map_err(|error| error.to_string())?.path();
+        for dir in source.ancestors().skip(1) {
+            for entry in std::fs::read_dir(dir).map_err(err_str)? {
+                let path = entry.map_err(err_str)?.path();
                 if project::is_project_path(&path)
                     && project::project_lock_owner(&path).ok().flatten().is_some()
                 {
@@ -62,45 +83,27 @@ fn runtime(explicit_project: Option<&Path>, source: &Path) -> Result<Value, Stri
     }
     let mut contexts = Vec::new();
     for project in projects {
-        let clips: QueryClipsResponse = serde_json::from_value(
-            Bridge::connect(&project)
-                .map_err(|error| error.to_string())?
-                .request_with_timeout(
-                    BridgeCommand::Execute(ApiCall {
-                        name: "query_clips".into(),
-                        arguments: json!({"all":true,"recursive":true,"source_kind":"ebi"}),
-                        dry_run: false,
-                        if_revision: None,
-                    }),
-                    remaining()?,
-                )
-                .map_err(|error| error.to_string())?,
-        )
-        .map_err(|error| error.to_string())?;
+        let clips: QueryClipsResponse = call_bridge(
+            &project,
+            "query_clips",
+            json!({"all":true,"recursive":true,"source_kind":"ebi"}),
+            deadline,
+        )?;
         for clip in clips.clips {
-            if clip
+            if !clip
                 .asset_path
-                .as_ref()
-                .is_none_or(|path| Path::new(path).canonicalize().ok().as_ref() != Some(&source))
+                .as_deref()
+                .is_some_and(|p| same_source(p, &source))
             {
                 continue;
             }
-            let state: EbiClipResponse = serde_json::from_value(
-                Bridge::connect(&project)
-                    .map_err(|error| error.to_string())?
-                    .request_with_timeout(
-                        BridgeCommand::Execute(ApiCall {
-                            name: "get_ebi_clip".into(),
-                            arguments: json!({"address":clip.address}),
-                            dry_run: false,
-                            if_revision: None,
-                        }),
-                        remaining()?,
-                    )
-                    .map_err(|error| error.to_string())?,
-            )
-            .map_err(|error| error.to_string())?;
-            if Path::new(&state.source).canonicalize().ok().as_ref() != Some(&source) {
+            let state: EbiClipResponse = call_bridge(
+                &project,
+                "get_ebi_clip",
+                json!({"address":clip.address}),
+                deadline,
+            )?;
+            if !same_source(&state.source, &source) {
                 return Err("Ebi clip source changed during runtime inspection; retry".into());
             }
             contexts.push(json!({"project":project,"label":clip.label,"state":state}));

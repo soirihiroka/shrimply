@@ -66,7 +66,7 @@ impl PaletteBox {
 
     fn average(&self) -> Color<u8> {
         let count = self.total_count();
-        let rgb = std::array::from_fn(|channel| {
+        let rgb: [u8; 3] = std::array::from_fn(|channel| {
             (self
                 .0
                 .iter()
@@ -128,17 +128,14 @@ pub fn quantize_gif_rgba(
     }
 
     let mut lookup = vec![0_u8; GIF_HISTOGRAM_SIZE];
-    lookup
-        .par_iter_mut()
-        .enumerate()
-        .for_each(|(index, slot)| {
-            let sample = histogram_color(index);
-            *slot = colors
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, color)| color_distance(sample, **color))
-                .map_or(0, |(i, _)| (i + 1) as u8);
-        });
+    lookup.par_iter_mut().enumerate().for_each(|(index, slot)| {
+        let sample = histogram_color(index);
+        *slot = colors
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, color)| color_distance(sample, **color))
+            .map_or(0, |(i, _)| (i + 1) as u8);
+    });
 
     let mut indices = vec![0; width * height];
     let mut current_errors = vec![[0_i32; 3]; width + 2];

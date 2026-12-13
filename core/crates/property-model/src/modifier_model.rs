@@ -96,8 +96,8 @@ impl<M: VisitTimelines, T: TimelineValueType + 'static> TimelineValueModel<T> fo
 macro_rules! impl_modifier_model {
     (
         $ty:ty,
-        $name:expr
-        $(, keywords: [$($kw:expr),* $(,)?])?
+        $name:expr,
+        keywords: [$($kw:expr),* $(,)?]
         $(, $bucket:ident : [$($($field:ident).+),* $(,)?])*
         $(,)?
     ) => {
@@ -110,11 +110,26 @@ macro_rules! impl_modifier_model {
             fn display_name(&self) -> &'static str {
                 $name
             }
-            $(
-                fn keywords(&self) -> &'static [&'static str] {
-                    &[$($kw),*]
-                }
-            )?
+            fn keywords(&self) -> &'static [&'static str] {
+                &[$($kw),*]
+            }
+        }
+    };
+    (
+        $ty:ty,
+        $name:expr
+        $(, $bucket:ident : [$($($field:ident).+),* $(,)?])*
+        $(,)?
+    ) => {
+        $crate::modifier_model::impl_visit_timelines!(
+            $ty,
+            fields: [$($($($field).+),*),*]
+        );
+
+        impl $crate::modifier_model::ModifierModel for $ty {
+            fn display_name(&self) -> &'static str {
+                $name
+            }
         }
     };
 }

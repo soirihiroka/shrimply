@@ -30,7 +30,10 @@ pub fn render(
         let font_size = (width.min(height) as f32 * FONT_SCALE).clamp(MIN_FONT_SIZE, MAX_FONT_SIZE);
         let shaped = system_outlines(text, font_size, OUTLINE_BYTE_BUDGET)?;
         let [x0, y0, x1, y1] = shaped.bounds.map(|v| v as f32);
-        let offset = Vec2::new((width as f32 - x0 - x1) * 0.5, (height as f32 - y0 - y1) * 0.5);
+        let offset = Vec2::new(
+            (width as f32 - x0 - x1) * 0.5,
+            (height as f32 - y0 - y1) * 0.5,
+        );
         let fg = Color::<f32>::from(foreground);
         with_save(&canvas, || {
             canvas.translate(offset);

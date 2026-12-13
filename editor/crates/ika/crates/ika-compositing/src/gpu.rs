@@ -386,7 +386,10 @@ impl PixelPipeline {
                 (PixelEffectKind::ChannelMixer, 0.)
             }
         };
-        let params = uniform(device, PixelParameters::new(mode, amount, values).as_bytes());
+        let params = uniform(
+            device,
+            PixelParameters::new(mode, amount, values).as_bytes(),
+        );
         self.0.draw(
             device,
             encoder,
@@ -462,10 +465,11 @@ impl ColorGradingPipeline {
         settings.lut_domain_inv_r = dinv[0];
         settings.lut_domain_inv_g = dinv[1];
         settings.lut_domain_inv_b = dinv[2];
-        settings.lift = spec.lift;
-        settings.gamma = spec.gamma;
-        settings.gain = spec.gain;
-        settings.offset = spec.offset;
+        let v4 = |[x, y, z]: [f32; 3]| [x, y, z, 0.0];
+        settings.lift = v4(spec.lift);
+        settings.gamma = v4(spec.gamma);
+        settings.gain = v4(spec.gain);
+        settings.offset = v4(spec.offset);
         settings.hue_shift = spec.hue_shift;
         settings.vibrance = spec.vibrance;
         settings.mix = spec.mix;

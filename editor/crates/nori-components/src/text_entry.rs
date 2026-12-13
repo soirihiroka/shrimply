@@ -640,13 +640,7 @@ impl TextEntry {
                     range.end
                 }
             }
-            Movement::Word(direction) => {
-                if direction < 0 {
-                    self.boundary(cursor, -1, true)
-                } else {
-                    self.boundary(cursor, 1, true)
-                }
-            }
+            Movement::Word(direction) => self.boundary(cursor, direction, true),
             Movement::Character(direction) if self.password => {
                 self.boundary(cursor, direction, false)
             }

@@ -8,7 +8,6 @@ use ffmpeg::format::Pixel;
 use ffmpeg_next as ffmpeg;
 use panko_core::Fraction;
 
-use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::rc::Rc;
 use std::sync::{
@@ -359,10 +358,10 @@ impl LiveScreenSession {
                 slot.take();
                 Ok(LiveSessionEvent::Cancelled)
             }
-            Ok(AsyncStatus::Completed | AsyncStatus::Error) => {
+            Ok(status @ (AsyncStatus::Completed | AsyncStatus::Error)) => {
                 let selection = slot.take().expect("capture selection exists");
                 match selection.operation.GetResults() {
-                    Ok(item) if status == Ok(AsyncStatus::Completed) => {
+                    Ok(item) if status == AsyncStatus::Completed => {
                         thread::spawn(move || run_live_windows_capture(item, selection));
                         Err(mpsc::TryRecvError::Empty)
                     }
@@ -526,12 +525,7 @@ fn run_live_windows_inner(
                 height: captured.height,
                 alpha: config.capture_alpha.then_some(true),
             };
-            recorder.push_frame(
-                input,
-                captured.stride,
-                Cow::Borrowed(&captured.bytes),
-                captured.timestamp,
-            );
+            recorder.push_frame(input, captured.stride, &captured.bytes, captured.timestamp);
             if let Ok(mut guard) = inbox.0.lock()
                 && guard.spare_buf.capacity() < captured.bytes.capacity()
             {

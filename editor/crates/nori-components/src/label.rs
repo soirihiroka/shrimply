@@ -8,10 +8,6 @@ use ika_fonts::typography::HeadingLevel;
 
 const SUBTITLE_ALPHA: f32 = 0.62;
 
-fn stacked_top(bounds: Rect, total_height: f32) -> f32 {
-    bounds.center().y - total_height.min(bounds.height()) * 0.5
-}
-
 #[derive(Clone, Copy)]
 #[must_use]
 pub struct Label<'a> {
@@ -101,7 +97,7 @@ impl<'a> Label<'a> {
         let supporting = FontId::supporting();
         let title_h = self.font.line_height();
         let sub_h = supporting.line_height();
-        let top = stacked_top(bounds, title_h + sub_h);
+        let top = bounds.center().y - (title_h + sub_h).min(bounds.height()) * 0.5;
         painter.draw_ellipsized(
             Rect::from_xywh(bounds.left(), top, bounds.width(), title_h),
             self.text,

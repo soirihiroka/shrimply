@@ -6,22 +6,34 @@ use panko_core::{
 use serde_json::Value;
 
 pub(super) fn number(value: &Value) -> Result<Fraction, String> {
-    let value = value
+    let n = value
         .as_number()
         .ok_or("OTIO time component is not a number")?;
-    value
-        .to_string()
+    if let Some(u) = n.as_u64() {
+        return Ok(Fraction::from(u));
+    }
+    if let Some(i) = n.as_i64() {
+        return Ok(Fraction::from(i));
+    }
+    n.to_string()
         .parse()
-        .map_err(|error| format!("invalid OTIO number {value}: {error}"))
+        .map_err(|error| format!("invalid OTIO number {n}: {error}"))
 }
 
 pub(super) fn rational_rate(value: &Value) -> Result<Fraction, String> {
-    let rate = value.to_string();
-    // Exporters write both these nominal NTSC rates and their floating-point equivalents.
-    let rate = match rate.as_str() {
-        "23.976" | "23.976023976023978" => fraction_new(24_000, 1_001),
-        "29.97" | "29.97002997002997" => fraction_new(30_000, 1_001),
-        "59.94" | "59.94005994005994" => fraction_new(60_000, 1_001),
+    let rate = match value.as_number() {
+        Some(n) if n.is_f64() => {
+            let s = n.to_string();
+            // Exporters write both these nominal NTSC rates and their floating-point equivalents.
+            match s.as_str() {
+                "23.976" | "23.976023976023978" => fraction_new(24_000, 1_001),
+                "29.97" | "29.97002997002997" => fraction_new(30_000, 1_001),
+                "59.94" | "59.94005994005994" => fraction_new(60_000, 1_001),
+                _ => s
+                    .parse()
+                    .map_err(|error| format!("invalid OTIO number {n}: {error}"))?,
+            }
+        }
         _ => number(value)?,
     };
     if rate <= Fraction::from(0_u8) {
@@ -53,16 +65,10 @@ pub(super) fn range_field(node: &Value, field: &str) -> Result<Option<Range<Time
 }
 
 pub(super) fn frame_time(time: Time, fps: Fraction) -> Result<Time, String> {
-    let frame = frame_index(time, fps).ok_or("OTIO time is outside the frame grid")?;
-    let snapped =
-        time_from_signed_frame(frame, fps).ok_or("OTIO time is outside the frame grid")?;
-    let next = time_from_signed_frame(
-        frame
-            .checked_add(1)
-            .ok_or("OTIO time is outside the frame grid")?,
-        fps,
-    )
-    .ok_or("OTIO time is outside the frame grid")?;
+    const ERR: &str = "OTIO time is outside the frame grid";
+    let frame = frame_index(time, fps).ok_or(ERR)?;
+    let snapped = time_from_signed_frame(frame, fps).ok_or(ERR)?;
+    let next = time_from_signed_frame(frame.checked_add(1).ok_or(ERR)?, fps).ok_or(ERR)?;
     Ok(if time.abs_diff(snapped) < next.abs_diff(time) {
         snapped
     } else {

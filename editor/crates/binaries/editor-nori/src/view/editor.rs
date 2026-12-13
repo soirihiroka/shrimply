@@ -13,33 +13,23 @@ use shrimply_preview_render_core::playback::toolbar;
 use shrimply_timeline_nori::{TimelineTools, ToolState, tools};
 use std::{rc::Rc, sync::Arc};
 
-pub(super) struct PtrRc<T: ?Sized>(pub Rc<T>);
-
-impl<T: ?Sized> Clone for PtrRc<T> {
-    fn clone(&self) -> Self {
-        Self(Rc::clone(&self.0))
-    }
+macro_rules! ptr_eq {
+    ($name:ident, $ptr:ident) => {
+        pub(super) struct $name<T: ?Sized>(pub $ptr<T>);
+        impl<T: ?Sized> Clone for $name<T> {
+            fn clone(&self) -> Self {
+                Self($ptr::clone(&self.0))
+            }
+        }
+        impl<T: ?Sized> PartialEq for $name<T> {
+            fn eq(&self, other: &Self) -> bool {
+                $ptr::ptr_eq(&self.0, &other.0)
+            }
+        }
+    };
 }
-
-impl<T: ?Sized> PartialEq for PtrRc<T> {
-    fn eq(&self, other: &Self) -> bool {
-        Rc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-pub(super) struct PtrArc<T: ?Sized>(pub Arc<T>);
-
-impl<T: ?Sized> Clone for PtrArc<T> {
-    fn clone(&self) -> Self {
-        Self(Arc::clone(&self.0))
-    }
-}
-
-impl<T: ?Sized> PartialEq for PtrArc<T> {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-}
+ptr_eq!(PtrRc, Rc);
+ptr_eq!(PtrArc, Arc);
 
 type WaveformLayer = Layer<Action, (PtrArc<[u8]>, shrimply_inspector_core::preview::WaveformClip)>;
 type HeaderProps = (PtrRc<EditorTitle>, [bool; 3], (f32, f32), Option<u64>);
@@ -129,7 +119,7 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, mut ctx: Context<'_>) {
                 ui.theme.colors.window_fg,
             );
     }
-    let covered = layout.overlay && layout.inspector.is_some();
+    let covered = layout.preview_covered();
     if let Some(split) = &layout.scopes {
         if let Err(error) = editor.draw_scope(
             ctx.gpu,
@@ -142,8 +132,8 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, mut ctx: Context<'_>) {
         }
         ctx.nodes.push(("scopes", "canvas", split.trailing));
     }
-    if let Some(split) = &layout.scopes
-        && !covered
+    if !covered
+        && let Some(split) = &layout.scopes
     {
         if let Some(list) = editor.scope.measure_elements(split.trailing.height()) {
             nori_ui::ScrollView::new(split.trailing).overlay(ui, list);

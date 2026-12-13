@@ -208,7 +208,11 @@ impl Scene {
             },
         )?;
         selection_state::set_selected_items(&self.selection, Vec::new(), None);
-        player_state::seek_time(&self.player, shifted_position(position, &ranges));
+        let intervals = crate::items::ripple_intervals_from_ranges(&ranges);
+        player_state::seek_time(
+            &self.player,
+            position.saturating_sub(crate::items::ripple_position_shift(&intervals, position)),
+        );
         Ok(ranges.len())
     }
 }
@@ -276,7 +280,8 @@ fn detect_ranges(
         audible.push((start, range_end));
     }
 
-    let mut audible = crate::math::merge_intervals(audible, config.gap_tolerance.max(Time::ZERO), true);
+    let mut audible =
+        crate::math::merge_intervals(audible, config.gap_tolerance.max(Time::ZERO), true);
     let min_chunk = config.delete_chunks.max(Time::ZERO);
     audible.retain(|(start, end)| end.saturating_sub(*start) >= min_chunk);
     Ok(silence_gaps(
@@ -322,41 +327,32 @@ fn analysis_audio_items(
     selected_items: &[ItemKey],
     selected_tracks: &[TrackKey],
 ) -> Vec<ItemKey> {
-    if selected_tracks
+    let active_tracks = if selected_tracks
         .iter()
         .any(|&track| is_nonempty_audio_track(project, track))
     {
-        return selected_tracks
-            .iter()
-            .copied()
-            .filter(|track| track.kind == TrackKind::Audio)
-            .flat_map(|track| {
-                project
-                    .audio_tracks
-                    .get(track.track_index)
-                    .into_iter()
-                    .flat_map(move |audio_track| {
-                        (0..audio_track.items.len()).map(move |item_index| ItemKey {
-                            kind: TrackKind::Audio,
-                            track_index: track.track_index,
-                            item_index,
-                        })
-                    })
-            })
-            .collect();
+        selected_tracks
+    } else {
+        &[]
+    };
+    let mut keys = Vec::new();
+    for (track_index, track) in project.audio_tracks.iter().enumerate() {
+        for item_index in 0..track.items.len() {
+            if crate::audio_selection::is_audio_item_selected(
+                selected_items,
+                active_tracks,
+                track_index,
+                item_index,
+            ) {
+                keys.push(ItemKey {
+                    kind: TrackKind::Audio,
+                    track_index,
+                    item_index,
+                });
+            }
+        }
     }
-    selected_items
-        .iter()
-        .copied()
-        .filter(|key| {
-            key.kind == TrackKind::Audio
-                && project
-                    .audio_tracks
-                    .get(key.track_index)
-                    .and_then(|track| track.items.get(key.item_index))
-                    .is_some()
-        })
-        .collect()
+    keys
 }
 
 fn mixed_peak_at(selected: &[SelectedAudio<'_>], time: Time, chunks_per_second: u32) -> f64 {
@@ -399,20 +395,6 @@ fn silence_gaps(
     }
     push_gap(cursor, end);
     ranges
-}
-
-fn shifted_position(position: Time, ranges: &[(Time, Time)]) -> Time {
-    let mut shift = Time::ZERO;
-    for &(start, end) in ranges {
-        if position <= start {
-            break;
-        }
-        shift = shift.saturating_add(position.min(end).saturating_sub(start));
-        if position < end {
-            break;
-        }
-    }
-    position.saturating_sub(shift)
 }
 
 fn bin_start(bin: usize, chunks_per_second: u32) -> Result<Time, String> {

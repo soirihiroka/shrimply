@@ -27,7 +27,6 @@ const GROUP_SPACING: f32 = 24.0;
 const GROUP_TITLE_GAP: f32 = 6.0;
 const ICON_TARGET: f32 = 30.0;
 
-// GTK project creation uses a vertical box of labelled controls, 12px apart.
 fn panel_group(theme: Theme, form: bool) -> nori_ui::RowGroup {
     if form {
         nori_ui::RowGroup::spaced(12.)
@@ -56,7 +55,7 @@ fn row_height(theme: Theme, row: &SettingRow, form: bool) -> f32 {
         SettingRow::Add(_) => 40.,
         SettingRow::Action { .. } if theme.style == Style::Adwaita => 54.,
         SettingRow::Spin { subtitle, .. } | SettingRow::Setting { subtitle, .. }
-            if subtitle.is_empty() =>
+            if !form && subtitle.is_empty() =>
         {
             theme.sheet_style().row_height
         }
@@ -76,10 +75,6 @@ fn measure_row(
     let minimum = row_height(theme, entry, form);
     let slot = Rect::from_xywh(0., 0., width, minimum);
     let natural = match entry {
-        SettingRow::Combo { title, choice } => {
-            form_combo(title, &choices[*choice].label, *choice, form)
-                .preferred_height(&theme, width)
-        }
         SettingRow::Item {
             title, subtitle, ..
         } => {
@@ -100,7 +95,7 @@ fn measure_row(
             title,
             subtitle,
             controls,
-        } => match preference(ui, choices, controls, appearance, title, subtitle) {
+        } => match preference(ui, choices, controls, appearance, form, title, subtitle) {
             Some(pref) => pref.preferred_height(&theme, width),
             None => {
                 let slots = control_slots(ui, choices, controls, slot);
@@ -112,16 +107,6 @@ fn measure_row(
         _ => minimum,
     };
     minimum.max(natural)
-}
-
-fn form_combo<'a>(
-    title: &'a str,
-    value: &'a str,
-    choice: usize,
-    form: bool,
-) -> nori_ui::ComboRow<'a, Action> {
-    let row = nori_ui::ComboRow::new(title, value, Action::Choice(choice));
-    if form { row.expanded() } else { row }
 }
 
 fn action_slots(slot: Rect) -> [Rect; 2] {
@@ -237,7 +222,6 @@ fn modal_size(
     } else if panel.server_config {
         vec2(540., 550.)
     } else if panel.category == Page::CaptionSpeech {
-        // AdwPreferencesDialog size from timeline-gtk/caption_tts.rs.
         vec2(720., 640.)
     } else if panel.pages.is_empty() {
         vec2(640., 620.)
@@ -512,18 +496,17 @@ fn draw_sidebar(
     let cells = search_scroll.cells(nav, count, stride, gap, 0.);
     if ui.is_interactive() {
         header_focus(&mut dialog.focus_order, ui);
-        dialog.focus_order.extend((0..count).map(|index| {
+        for index in 0..count {
             let top = index as f32 * stride;
-            FocusTarget {
-                action: if searching {
+            dialog.push_focus(
+                if searching {
                     Action::SettingsSearchResult(index)
                 } else {
                     Action::Choice(index)
                 },
-                range: Some(top..top + height),
-                tab_stop: true,
-            }
-        }));
+                Some(top..top + height),
+            );
+        }
     }
     let list = Rect::from_xywh(
         nav.left(),
@@ -595,16 +578,17 @@ fn draw_sidebar_page(
     let liquid_glass = theme.style == Style::LiquidGlass;
     let page = &panel.pages[index];
     let selected = !compact && page.page == panel.category;
-    let mut button =
-        Button::new(&page.label, Action::Choice(index)).radius(Radius::Fixed(if grouped {
+    let mut button = Button::new(&page.label, Action::Choice(index)).radius(Radius::Fixed(
+        if grouped {
             0.
         } else if liquid_glass {
             9.
         } else {
             theme.radius.min(8.0)
-        }));
+        },
+    ));
     if !compact {
-        button = button.selected(page.page == panel.category);
+        button = button.selected(selected);
     }
     if selected && liquid_glass {
         button = button
@@ -826,8 +810,7 @@ fn push_row_focus(
             }
             push(Action::Field(*field), full, true);
         }
-        SettingRow::Combo { choice, .. }
-        | SettingRow::Action { choice, .. }
+        SettingRow::Action { choice, .. }
         | SettingRow::Footer(choice)
         | SettingRow::Add(choice) => add(*choice),
         SettingRow::Item {
@@ -1000,7 +983,7 @@ fn draw_page(
             push_row_focus(focus_order, choices, entry, start, range, tab_stop);
             group_height = heading_height + range.end;
         }
-        group_heights.push(group_height);
+        group_heights.push((group_height, title, gap));
         height += group_height;
     }
     scroll.set_extent(height, viewport.height());
@@ -1013,7 +996,9 @@ fn draw_page(
         // transformed each frame, so record directly into the modal.
         let stable = ui.surface_transform() == panko::Affine2::IDENTITY;
         let mut y = list.top();
-        for ((group, ranges), &group_height) in body.iter_mut().zip(ranges).zip(&group_heights) {
+        for ((group, ranges), &(group_height, heading_height, heading_gap)) in
+            body.iter_mut().zip(ranges).zip(&group_heights)
+        {
             let bounds = Rect::from_xywh(list.left(), y, list.width(), group_height);
             y += group_height + group_gap;
             let ink = bounds.outset(Vec2::splat(group_gap / 2.));
@@ -1021,8 +1006,6 @@ fn draw_page(
                 group.layer = None;
                 continue;
             }
-            let (heading_height, heading_gap) =
-                group_heading(control_height, group, properties || adwaita);
             let draft = group_draft_revision(&group.rows, fields, number_edit.as_ref());
             let mut paint = |ui: &mut Ui<'_>| {
                 let [title, card] = column(
@@ -1169,12 +1152,6 @@ fn draw_row(
                     .radius(Radius::Full)
                     .child(Icon::new("list-remove-symbolic")),
                 slots[cells.len()],
-            );
-        }
-        SettingRow::Combo { title, choice } => {
-            ui.draw(
-                form_combo(title, &choices[*choice].label, *choice, form),
-                slot,
             );
         }
         SettingRow::Entry {
@@ -1432,7 +1409,8 @@ fn draw_row(
             subtitle,
             controls,
         } => {
-            if let Some(pref) = preference(ui, choices, controls, appearance, title, subtitle) {
+            if let Some(pref) = preference(ui, choices, controls, appearance, form, title, subtitle)
+            {
                 pref.draw(ui, slot);
                 return;
             }
@@ -1486,6 +1464,7 @@ fn preference<'a>(
     choices: &'a [Choice],
     controls: &[RowControl],
     appearance: Appearance,
+    form: bool,
     title: &'a str,
     subtitle: &'a str,
 ) -> Option<Preference<'a>> {
@@ -1522,11 +1501,10 @@ fn preference<'a>(
             ));
         }
         if option.combo() {
-            return Some(Preference::Combo(
-                nori_ui::ComboRow::new(title, value, action)
-                    .subtitle(subtitle)
-                    .disabled(!option.enabled),
-            ));
+            let row = nori_ui::ComboRow::new(title, value, action)
+                .subtitle(subtitle)
+                .disabled(!option.enabled);
+            return Some(Preference::Combo(if form { row.expanded() } else { row }));
         }
     }
     None

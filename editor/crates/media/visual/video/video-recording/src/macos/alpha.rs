@@ -108,7 +108,7 @@ impl Recording {
     }
 
     fn elapsed(&self) -> i64 {
-        i64::try_from(elapsed_time(self.started).as_nanos()).unwrap_or(i64::MAX)
+        i64::try_from(elapsed_time(self.started).as_nonnegative_nanos()).unwrap_or(i64::MAX)
     }
 
     fn append(&mut self, buffer: &CVPixelBuffer, pts: i64) -> Result<(), String> {

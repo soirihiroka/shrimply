@@ -294,7 +294,7 @@ pub fn prepare_render_geometry_with_key(
             .collect();
         shrimply_paint_topology::build(&topology_lines, canvas_size, fill_options.closure_tolerance)
     } else {
-        Topology::empty(canvas_size)
+        Topology::empty()
     };
     let fills = drawing
         .fills

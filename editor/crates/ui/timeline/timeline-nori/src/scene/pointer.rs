@@ -3,17 +3,85 @@ use crate::snapping::SnapRepo;
 mod actions;
 mod dragging;
 mod scrolling;
-mod selection;
 
+use crate::cutting::timeline_cut;
+pub(crate) use crate::selection::select_item_in_context;
+use crate::track_controls::select_track;
 use actions::*;
 use scrolling::handle_scroll;
-pub(crate) use selection::select_item_in_context;
-pub use selection::set_timeline_selection;
-use selection::{activate_track_button, timeline_cut};
-pub(super) use selection::{select_track, set_selection};
 
 pub fn content_y(view: TimelineViewState, y: f64) -> f64 {
     y.max(RULER_HEIGHT) + view.scroll_y
+}
+
+pub fn set_timeline_selection(
+    project: &Project,
+    selection_state: &SharedSelectionState,
+    selected_items: Vec<ItemKey>,
+    focused_item: Option<ItemKey>,
+) {
+    set_selection(project, selection_state, selected_items, focused_item, true);
+}
+
+pub(super) fn set_selection(
+    project: &Project,
+    selection_state: &SharedSelectionState,
+    selected_items: Vec<ItemKey>,
+    focused_item: Option<ItemKey>,
+    expand_groups: bool,
+) {
+    let mut selected = if expand_groups {
+        expand_grouped_selection(project, &selected_items)
+    } else {
+        selected_items
+    };
+    selected.sort_by_key(item_key_sort_key);
+    selected.dedup();
+    let focused = focused_item.filter(|item| selected.contains(item));
+    selection_state::set_selected_items(selection_state, selected, focused);
+}
+
+fn activate_track_button(runtime: &mut Scene, (key, action): TrackButtonId) {
+    let position = player_state::current_time(&runtime.player);
+    match action {
+        TrackLabelAction::Toggle => runtime.pending_track_toggle = Some(key),
+        TrackLabelAction::AudioRecord => {
+            runtime.pending_audio_record = Some(TrackRecordingRequest { key, position });
+        }
+        TrackLabelAction::VideoRecord => {
+            runtime.pending_video_record = Some(TrackRecordingRequest { key, position });
+        }
+        TrackLabelAction::Add => {
+            let selected_tracks = selection_state::selected_tracks(&runtime.selection);
+            let button_bounds = track_controls::track_button_bounds(
+                &runtime.project.borrow(),
+                runtime.view,
+                (key, action),
+            );
+            let point = button_bounds.map_or_else(
+                || {
+                    runtime
+                        .pointer_release_pos
+                        .or(runtime.pointer_pos)
+                        .unwrap_or(Vec2::ZERO)
+                },
+                |b| Vec2::new(b.center().x, b.max.y),
+            );
+            runtime.pending_track_add_menu = Some(TrackAddMenuRequest {
+                key,
+                touch: runtime.pointer_touch,
+                point,
+                button_bounds,
+                position,
+                import_targets: if selected_tracks.contains(&key) {
+                    selected_tracks
+                } else {
+                    vec![key]
+                },
+            });
+        }
+        TrackLabelAction::Select => unreachable!("track selection is not a button"),
+    }
 }
 
 pub(crate) fn handle_timeline_input(
@@ -33,7 +101,9 @@ pub(crate) fn handle_timeline_input(
                 };
                 if runtime
                     .vertical_scrollbar
-                    .scroll_units_at(scrollbar, scroll.pointer, delta, |v| runtime.view.scroll_y = v)
+                    .scroll_units_at(scrollbar, scroll.pointer, delta, |v| {
+                        runtime.view.scroll_y = v
+                    })
                     .handled
                 {
                     runtime.horizontal_scrollbar.cancel_scroll();
@@ -81,8 +151,14 @@ pub(crate) fn handle_timeline_input(
     let hover_pos = (!runtime.pointer_touch || runtime.primary_down || runtime.primary_released)
         .then_some(runtime.pointer_pos)
         .flatten();
-    let hovered_button = hover_pos
-        .and_then(|pos| track_button_at(&project_rc.borrow(), runtime.view, pos.x.into(), pos.y.into()));
+    let hovered_button = hover_pos.and_then(|pos| {
+        track_button_at(
+            &project_rc.borrow(),
+            runtime.view,
+            pos.x.into(),
+            pos.y.into(),
+        )
+    });
     update_track_button_hover(runtime, hovered_button);
     if let Some(pos) = hover_pos {
         update_cut_preview(runtime, &project_rc.borrow(), pos.x.into(), pos.y.into());
@@ -91,9 +167,15 @@ pub(crate) fn handle_timeline_input(
     }
 
     let hovered = hover_pos.is_some_and(|pos| {
-        pos.x >= 0.0 && pos.y >= 0.0 && pos.x <= runtime.viewport.width() && pos.y <= viewport.height as f32
+        pos.x >= 0.0
+            && pos.y >= 0.0
+            && pos.x <= runtime.viewport.width()
+            && pos.y <= viewport.height as f32
     });
-    if !hovered && runtime.view.drag_mode == DragMode::None && runtime.pressed_track_button.is_none() {
+    if !hovered
+        && runtime.view.drag_mode == DragMode::None
+        && runtime.pressed_track_button.is_none()
+    {
         return;
     }
 
@@ -115,7 +197,10 @@ pub(crate) fn handle_timeline_input(
     {
         let project = project_rc.borrow();
         begin_pointer_action(pos, &project, runtime, viewport);
-        if matches!(runtime.view.drag_mode, DragMode::Item | DragMode::ResizeItem) {
+        if matches!(
+            runtime.view.drag_mode,
+            DragMode::Item | DragMode::ResizeItem
+        ) {
             runtime.update_snapping(&project, playhead);
         }
     }
@@ -125,8 +210,14 @@ pub(crate) fn handle_timeline_input(
         update_pointer_action(pos, &project_rc.borrow(), runtime, viewport);
     }
     if runtime.primary_released {
-        let fallback = vec2(runtime.view.drag_start_x as f32, runtime.view.drag_start_y as f32);
-        let pos = runtime.pointer_release_pos.or(runtime.pointer_pos).unwrap_or(fallback);
+        let fallback = vec2(
+            runtime.view.drag_start_x as f32,
+            runtime.view.drag_start_y as f32,
+        );
+        let pos = runtime
+            .pointer_release_pos
+            .or(runtime.pointer_pos)
+            .unwrap_or(fallback);
         if std::mem::take(&mut runtime.suppress_double_click_selection)
             && runtime.scrollbar_at(pos).is_none()
             && let Some((key, duration)) = insert_caption_on_double_click(
@@ -138,7 +229,12 @@ pub(crate) fn handle_timeline_input(
                 runtime.default_visual_duration,
             )
         {
-            set_timeline_selection(&project_rc.borrow(), &runtime.selection, vec![key], Some(key));
+            set_timeline_selection(
+                &project_rc.borrow(),
+                &runtime.selection,
+                vec![key],
+                Some(key),
+            );
             player_state::refresh_project(
                 &runtime.player,
                 project_change_for_kinds(Some(duration), [key.kind], false, false),
@@ -161,7 +257,8 @@ fn update_track_button_hover(runtime: &mut Scene, hovered: Option<TrackButtonId>
     if let Some(id) = runtime.hovered_track_button
         && let Some(button) = runtime.track_buttons.get_mut(&id)
     {
-        runtime.track_controls_animating |= button.event(nori::button::Event::PointerLeft).animating;
+        runtime.track_controls_animating |=
+            button.event(nori::button::Event::PointerLeft).animating;
     }
     if let Some(id) = hovered {
         runtime.track_controls_animating |= runtime

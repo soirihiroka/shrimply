@@ -28,11 +28,17 @@ const MAX_STORY_DEPTH: usize = 96;
 
 type Timed<T> = (Range<Time>, T);
 
+fn is_bundle(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("fcpxmld"))
+}
+
+fn opt_time(node: Option<Element<'_>>, name: &str) -> Result<Option<Time>, String> {
+    Ok(node.map(|n| time_attribute(n, name)).transpose()?.flatten())
+}
+
 pub fn from_file(path: &Path) -> Result<ImportResult, String> {
-    let xml_path = if path
-        .extension()
-        .is_some_and(|extension| extension.eq_ignore_ascii_case("fcpxmld"))
-    {
+    let xml_path = if is_bundle(path) {
         path.join("Info.fcpxml")
     } else {
         path.to_owned()
@@ -61,17 +67,10 @@ pub fn from_document(path: &Path, xml: &Document<'_>) -> Result<ImportResult, St
     let (source, sequence) = projects
         .next()
         .ok_or("This FCPXML document does not contain a project timeline")?;
-    let exported_file = if path.file_name().is_some_and(|name| name == "Info.fcpxml") {
-        path.parent()
-            .filter(|parent| {
-                parent
-                    .extension()
-                    .is_some_and(|extension| extension.eq_ignore_ascii_case("fcpxmld"))
-            })
-            .unwrap_or(path)
-    } else {
-        path
-    };
+    let exported_file = path
+        .parent()
+        .filter(|parent| path.file_name() == Some("Info.fcpxml".as_ref()) && is_bundle(parent))
+        .unwrap_or(path);
     let mut project = Project {
         name: project_name(
             source.attribute("name"),
@@ -131,40 +130,28 @@ pub fn from_document(path: &Path, xml: &Document<'_>) -> Result<ImportResult, St
     let spine = child(sequence, "spine").ok_or("The FCPXML sequence is missing its storyline")?;
     importer.storyline(spine, &scope, start)?;
 
-    project.video_tracks = importer
-        .video
-        .into_values()
-        .flat_map(pack_tracks)
-        .map(|items| VisualTrack {
-            items,
-            ..VisualTrack::default()
-        })
-        .collect();
-    project.audio_tracks = importer
-        .audio
-        .into_values()
-        .flat_map(pack_tracks)
-        .map(|items| AudioTrack {
-            items,
-            ..AudioTrack::default()
-        })
-        .collect();
-    project.caption_tracks = importer
-        .captions
-        .into_values()
-        .flat_map(pack_tracks)
-        .map(|items| CaptionTrack {
-            items,
-            ..CaptionTrack::default()
-        })
-        .collect();
-    project.comment_tracks = pack_tracks(importer.comments)
-        .into_iter()
-        .map(|items| CommentTrack {
-            items,
-            ..CommentTrack::default()
-        })
-        .collect();
+    macro_rules! tracks {
+        ($src:expr, $Track:ident) => {
+            $src.map(|items| $Track {
+                items,
+                ..$Track::default()
+            })
+            .collect()
+        };
+    }
+    project.video_tracks = tracks!(
+        importer.video.into_values().flat_map(pack_tracks),
+        VisualTrack
+    );
+    project.audio_tracks = tracks!(
+        importer.audio.into_values().flat_map(pack_tracks),
+        AudioTrack
+    );
+    project.caption_tracks = tracks!(
+        importer.captions.into_values().flat_map(pack_tracks),
+        CaptionTrack
+    );
+    project.comment_tracks = tracks!(pack_tracks(importer.comments).into_iter(), CommentTrack);
     document(project, importer.warnings)
 }
 
@@ -348,18 +335,9 @@ impl<'a> Importer<'a> {
         let asset = resource.filter(|node| node.has_tag_name("asset"));
         let nested =
             resource.and_then(|node| child(node, "sequence").or_else(|| child(node, "multicam")));
-        let asset_start = asset
-            .map(|asset| time_attribute(asset, "start"))
-            .transpose()?
-            .flatten();
-        let source_duration = asset
-            .map(|asset| time_attribute(asset, "duration"))
-            .transpose()?
-            .flatten();
-        let nested_start = nested
-            .map(|node| time_attribute(node, "tcStart"))
-            .transpose()?
-            .flatten();
+        let asset_start = opt_time(asset, "start")?;
+        let source_duration = opt_time(asset, "duration")?;
+        let nested_start = opt_time(nested, "tcStart")?;
         let offset = time_attribute(node, "offset")?.unwrap_or(offset);
         let start = time_attribute(node, "start")?
             .or(asset_start)

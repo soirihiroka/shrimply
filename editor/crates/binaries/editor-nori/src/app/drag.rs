@@ -19,7 +19,7 @@ impl App {
         if matches!(self.ui.drag, DragDrop::Idle) {
             return false;
         }
-        if self.ui.dialog.is_some() || self.ui.dropdown.is_some() {
+        if !self.ui.no_overlay() {
             self.cancel_drag();
             return false;
         }

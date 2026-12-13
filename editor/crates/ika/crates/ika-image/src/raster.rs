@@ -7,6 +7,26 @@ use std::sync::{
 
 static NEXT_RASTER: AtomicU64 = AtomicU64::new(1);
 
+fn srgb_u8_to_linear() -> &'static [f32; 256] {
+    static LUT: OnceLock<[f32; 256]> = OnceLock::new();
+    LUT.get_or_init(|| {
+        std::array::from_fn(|i| {
+            let c = i as f32 / 255.;
+            Color::from([c, 0., 0., 1.]).to_linear().r
+        })
+    })
+}
+
+#[inline]
+fn rgba8_to_linear(lut: &[f32; 256], [r, g, b, a]: [u8; 4]) -> [f32; 4] {
+    [
+        lut[usize::from(r)],
+        lut[usize::from(g)],
+        lut[usize::from(b)],
+        f32::from(a) / 255.,
+    ]
+}
+
 /// Native-precision RGBA samples with straight alpha and no row padding.
 pub enum PixelData {
     Rgba8(Arc<[u8]>),
@@ -217,10 +237,13 @@ impl Raster {
             .then(|| self.linear_rgba())
             .transpose()?;
         let is_srgb = matches!(self.0.profile, RgbProfile::Srgb);
+        let lut = is_srgb.then(srgb_u8_to_linear);
         let at = |x: usize, y: usize| {
             let offset = (y * source[0] as usize + x) * 4;
             let rgba = if let Some(linear) = &linear {
                 *linear[offset..].first_chunk().expect("checked RGBA offset")
+            } else if let (Some(lut), PixelData::Rgba8(p)) = (lut, &self.0.pixels) {
+                rgba8_to_linear(lut, *p[offset..].first_chunk().unwrap())
             } else {
                 let sample = self.0.pixels.sample_rgba(offset);
                 if is_srgb {
@@ -239,11 +262,11 @@ impl Raster {
             let start = sample as usize;
             (start, (start + 1).min(last as usize), sample.fract())
         };
+        let x_steps: Vec<_> = (0..size[0]).map(|x| step(x, 0)).collect();
         let mut pixels = Vec::with_capacity(count);
         for y in 0..size[1] {
             let (top, bottom, v) = step(y, 1);
-            for x in 0..size[0] {
-                let (left, right, u) = step(x, 0);
+            for &(left, right, u) in &x_steps {
                 let a = at(left, top).lerp(at(right, top), u);
                 let b = at(left, bottom).lerp(at(right, bottom), u);
                 pixels.extend_from_slice(&a.lerp(b, v).unpremultiply().to_array());
@@ -257,6 +280,17 @@ impl Raster {
     }
 
     fn convert(&self, linear: bool) -> Result<Vec<f32>, String> {
+        if linear
+            && matches!(self.0.profile, RgbProfile::Srgb)
+            && let PixelData::Rgba8(p) = &self.0.pixels
+        {
+            let lut = srgb_u8_to_linear();
+            let mut out = Vec::with_capacity(p.len());
+            for &pixel in p.as_chunks::<4>().0 {
+                out.extend_from_slice(&rgba8_to_linear(lut, pixel));
+            }
+            return Ok(out);
+        }
         let mut samples = self.0.pixels.to_f32_vec();
         match &self.0.profile {
             RgbProfile::Srgb if linear => {

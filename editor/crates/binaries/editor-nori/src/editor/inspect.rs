@@ -35,10 +35,13 @@ pub struct Inspection {
     pub text: Option<String>,
 }
 
+fn target_is_video(target: &InspectorTarget) -> bool {
+    preview::media_kind(target) == Some(shrimply_project_document::project::ItemKind::Video)
+}
+
 impl Inspection {
     pub fn is_video(&self) -> bool {
-        preview::media_kind(&self.target)
-            == Some(shrimply_project_document::project::ItemKind::Video)
+        target_is_video(&self.target)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -217,9 +220,7 @@ impl Editor {
             self.inspection = target.map(|target| Inspection {
                 target: target.clone(),
                 #[cfg(target_arch = "wasm32")]
-                video: (preview::media_kind(target)
-                    == Some(shrimply_project_document::project::ItemKind::Video))
-                .then(|| Video::inspection(target.clone())),
+                video: target_is_video(target).then(|| Video::inspection(target.clone())),
                 #[cfg(not(target_arch = "wasm32"))]
                 video: None,
                 #[cfg(not(target_arch = "wasm32"))]
@@ -318,7 +319,6 @@ impl Transport<'_> {
         }
     }
 
-    // GtkScale::with_range sets the page increment to ten 10ms steps.
     pub fn page_frames(&self) -> u64 {
         Time::from_fraction(1, 10)
             .as_frame(player_state::snapshot(self.state).frame_rate)

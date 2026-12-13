@@ -18,7 +18,9 @@ pub use controller::{
     FrameGraphScrollInput, FrameGraphState, FrameGraphStatus,
 };
 
-pub(crate) const GRAPH_PAD: f64 = 12.0;
+pub(crate) use shrimply_discrete_keyframe_graph_nori::{
+    GRAPH_PAD, plot_width as graph_plot_width, seconds_per_pixel as graph_seconds_per_pixel, time_x,
+};
 pub(crate) const STEP_GRAPH_RANGE: (f64, f64) = (-0.15, 1.15);
 pub(crate) const CURSOR_LANE_HEIGHT: f64 = 18.0;
 const STEP_KEY_RADIUS: f32 = 4.0;
@@ -92,10 +94,6 @@ impl KeyframeGraph {
 pub(crate) fn sort_dedup_times(times: &mut Vec<Time>) {
     times.sort();
     times.dedup_by(|left, right| left.approx_eq(*right));
-}
-
-pub(crate) fn graph_plot_width(width: f64) -> f64 {
-    (width - GRAPH_PAD * 2.0).max(1.0)
 }
 
 pub(crate) fn segment_time(start: Time, end: Time, progress: f64) -> Time {
@@ -424,15 +422,6 @@ fn fill_screen_ticks(
     }
 }
 
-fn graph_seconds_per_pixel(width: f64, domain: GraphDomain) -> f64 {
-    domain
-        .1
-        .saturating_sub(domain.0)
-        .as_secs_f64()
-        .max(f64::EPSILON)
-        / graph_plot_width(width)
-}
-
 #[allow(clippy::too_many_arguments)]
 fn draw_raw_values(
     painter: &TimelinePainter,
@@ -587,9 +576,15 @@ fn draw_graph_markers(
         height,
         frame_step,
         |time, pos| {
+            let idx = selected_keys.partition_point(|s| *s < time);
+            let in_selection = selected_keys.get(idx).is_some_and(|s| s.approx_eq(time))
+                || idx
+                    .checked_sub(1)
+                    .and_then(|i| selected_keys.get(i))
+                    .is_some_and(|s| s.approx_eq(time));
             let selected = time.snapped(frame_step) == playhead_snapped
                 || focused_key.is_some_and(|focused| focused.approx_eq(time))
-                || selected_keys.iter().any(|s| s.approx_eq(time));
+                || in_selection;
             if is_step {
                 let radius = if selected {
                     STEP_SELECTED_KEY_RADIUS
@@ -651,15 +646,6 @@ pub(crate) fn raw_point(
         time_x(point.time, width, domain),
         math::value_y(point.value, height, range),
     )
-}
-
-pub(crate) fn time_x(time: Time, width: f64, domain: GraphDomain) -> f64 {
-    let duration = domain
-        .1
-        .saturating_sub(domain.0)
-        .as_secs_f64()
-        .max(f64::EPSILON);
-    GRAPH_PAD + (time.as_secs_f64() - domain.0.as_secs_f64()) / duration * (width - GRAPH_PAD * 2.0)
 }
 
 pub(crate) fn raw_range(

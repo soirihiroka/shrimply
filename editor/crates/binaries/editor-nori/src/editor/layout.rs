@@ -83,6 +83,14 @@ fn scope_size(axis: Axis, bounds: Rect, requested: f32) -> f32 {
 }
 
 impl Layout {
+    pub fn preview_covered(&self) -> bool {
+        self.overlay && self.inspector.is_some()
+    }
+
+    pub fn preview_contains(&self, point: Vec2) -> bool {
+        !self.preview_covered() && self.preview.contains(point)
+    }
+
     pub fn handle(&self, panel: Panel) -> Option<&Split> {
         match panel {
             Panel::Inspector => self.inspector.as_ref()?.handle(),
@@ -138,7 +146,6 @@ pub fn rail_bounds(host: Rect) -> Rect {
     )
 }
 
-// The GTK breakpoint applies to the inner row, after both host margins.
 pub fn stacked_transport(width: f32) -> bool {
     layout::transport_stacked(width - 2. * GAP)
 }

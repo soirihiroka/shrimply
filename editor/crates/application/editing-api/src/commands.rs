@@ -123,5 +123,7 @@ pub fn get(name: &str) -> Result<&'static Command, String> {
     COMMANDS
         .iter()
         .find(|c| c.name == name || c.path == name)
-        .ok_or_else(|| format!("unknown command {name:?}; use shrimply cli search to find an operation"))
+        .ok_or_else(|| {
+            format!("unknown command {name:?}; use shrimply cli search to find an operation")
+        })
 }

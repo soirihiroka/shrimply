@@ -30,29 +30,28 @@ pub struct SnapRepo {
     nearest_sources: Vec<Box<dyn Fn(Time) -> Option<Time>>>,
 }
 
+fn sort_dedup(mut times: Vec<Time>) -> Vec<Time> {
+    times.sort_unstable();
+    times.dedup();
+    times
+}
+
 impl SnapRepo {
     pub fn new<S, N>(sources: SnapSources<S>) -> Self
     where
         S: IntoIterator<Item = N>,
         N: TLSnappable,
     {
-        let mut times = sources
-            .snappables
-            .into_iter()
-            .flat_map(TLSnappable::snap_times)
-            .collect::<Vec<_>>();
-        times.sort_unstable();
-        times.dedup();
-        let mut candidates = sources.candidates;
-        candidates.sort_unstable();
-        candidates.dedup();
-        let mut offsets = sources.offsets;
-        offsets.sort_unstable();
-        offsets.dedup();
         Self {
-            times,
-            candidates,
-            offsets,
+            times: sort_dedup(
+                sources
+                    .snappables
+                    .into_iter()
+                    .flat_map(TLSnappable::snap_times)
+                    .collect(),
+            ),
+            candidates: sort_dedup(sources.candidates),
+            offsets: sort_dedup(sources.offsets),
             frame_step: sources.frame_step,
             distance: sources.distance,
             dynamic_time: None,
@@ -61,13 +60,9 @@ impl SnapRepo {
     }
 
     /// Update moving anchors and interaction offsets without rebuilding fixed edges.
-    pub fn update_query(&mut self, mut query: SnapQuery) {
-        query.candidates.sort_unstable();
-        query.candidates.dedup();
-        query.offsets.sort_unstable();
-        query.offsets.dedup();
-        self.candidates = query.candidates;
-        self.offsets = query.offsets;
+    pub fn update_query(&mut self, query: SnapQuery) {
+        self.candidates = sort_dedup(query.candidates);
+        self.offsets = sort_dedup(query.offsets);
         self.distance = query.distance;
         self.dynamic_time = query.dynamic_time;
     }

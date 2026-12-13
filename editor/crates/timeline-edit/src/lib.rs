@@ -13,43 +13,31 @@ use shrimply_project_document::timeline_search::TimeSlice;
 pub use shrimply_project_document::{ItemKey, TrackGap, TrackKey, TrackKind};
 
 pub fn next_group_id(project: &Project) -> u64 {
-    project
-        .video_tracks
-        .iter()
-        .flat_map(|track| track.items.iter().filter_map(|item| item.group_id))
-        .chain(
-            project
-                .audio_tracks
+    macro_rules! max_group {
+        ($tracks:expr) => {
+            $tracks
                 .iter()
-                .flat_map(|track| track.items.iter().filter_map(|item| item.group_id)),
-        )
-        .chain(
-            project
-                .comment_tracks
-                .iter()
-                .flat_map(|track| track.items.iter().filter_map(|item| item.group_id)),
-        )
-        .chain(
-            project
-                .caption_tracks
-                .iter()
-                .flat_map(|track| track.items.iter().filter_map(|item| item.group_id)),
-        )
-        .chain(project.folded_sequences.iter().flat_map(|sequence| {
-            sequence
-                .video_tracks
-                .iter()
-                .flat_map(|track| track.items.iter().filter_map(|item| item.group_id))
-                .chain(
-                    sequence
-                        .audio_tracks
-                        .iter()
-                        .flat_map(|track| track.items.iter().filter_map(|item| item.group_id)),
-                )
-        }))
-        .max()
-        .unwrap_or_default()
-        .saturating_add(1)
+                .flat_map(|t| t.items.iter().filter_map(|i| i.group_id))
+                .max()
+        };
+    }
+    [
+        max_group!(project.video_tracks),
+        max_group!(project.audio_tracks),
+        max_group!(project.comment_tracks),
+        max_group!(project.caption_tracks),
+        project
+            .folded_sequences
+            .iter()
+            .flat_map(|s| [max_group!(s.video_tracks), max_group!(s.audio_tracks)])
+            .flatten()
+            .max(),
+    ]
+    .into_iter()
+    .flatten()
+    .max()
+    .unwrap_or_default()
+    .saturating_add(1)
 }
 
 pub fn insert_sorted<T: TimeSlice>(items: &mut Vec<T>, item: T) -> usize {

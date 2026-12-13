@@ -9,7 +9,10 @@ impl Scene {
     pub(super) fn scrollbars_for(&self, viewport: TrackViewport) -> (Scrollbar, Option<Scrollbar>) {
         viewport.scrollbars(
             self.view,
-            self.theme.as_ref().map(Theme::scrollbar_layout).unwrap_or_default(),
+            self.theme
+                .as_ref()
+                .map(Theme::scrollbar_layout)
+                .unwrap_or_default(),
         )
     }
 
@@ -31,7 +34,10 @@ impl Scene {
             return;
         };
         let (slider, offset) = match axis {
-            Axis::Horizontal => (&mut self.horizontal_scrollbar, &mut self.view.scroll_seconds),
+            Axis::Horizontal => (
+                &mut self.horizontal_scrollbar,
+                &mut self.view.scroll_seconds,
+            ),
             Axis::Vertical => (&mut self.vertical_scrollbar, &mut self.view.scroll_y),
         };
         slider.cancel_scroll();
@@ -56,8 +62,10 @@ impl Scene {
     }
 
     pub(super) fn track_viewport(&self) -> TrackViewport {
-        let virtual_tracks =
-            drawing::active_virtual_tracks(self.dragged_group.as_ref(), self.import_preview.as_ref());
+        let virtual_tracks = drawing::active_virtual_tracks(
+            self.dragged_group.as_ref(),
+            self.import_preview.as_ref(),
+        );
         self.viewport_for(
             player_state::snapshot(&self.player),
             timeline_track_content_height(&self.project.borrow(), &virtual_tracks),

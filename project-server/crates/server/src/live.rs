@@ -176,7 +176,8 @@ impl LiveChannel {
                 }
             }
             channel.touch();
-            Some((*rx.borrow_and_update(), (channel, rx, false)))
+            let state = *rx.borrow_and_update();
+            Some((state, (channel, rx, false)))
         })
     }
 
@@ -444,7 +445,9 @@ impl LiveHub {
             {
                 return Ok(prior.clone());
             }
-            return Err(Status::failed_precondition("this clip is already recording"));
+            return Err(Status::failed_precondition(
+                "this clip is already recording",
+            ));
         }
         state.stopping = false;
         inner.recordings.insert(key, state.clone());

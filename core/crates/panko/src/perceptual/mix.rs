@@ -90,13 +90,19 @@ fn interpolate(
             out_alpha,
             options.gamut,
         ),
-        MixSpace::Oklch => map_oklab(conversion::oklch_to_oklab(channels), out_alpha, options.gamut),
-        MixSpace::Srgb => Ok([channels[0], channels[1], channels[2], out_alpha]),
-        MixSpace::LinearRgb => Ok(
-            Color::<f32>::from([channels[0], channels[1], channels[2], out_alpha])
-                .linear_to_srgb::<true>()
-                .to_array(),
+        MixSpace::Oklch => map_oklab(
+            conversion::oklch_to_oklab(channels),
+            out_alpha,
+            options.gamut,
         ),
+        MixSpace::Srgb => Ok([channels[0], channels[1], channels[2], out_alpha]),
+        MixSpace::LinearRgb => {
+            Ok(
+                Color::<f32>::from([channels[0], channels[1], channels[2], out_alpha])
+                    .linear_to_srgb::<true>()
+                    .to_array(),
+            )
+        }
     }
 }
 

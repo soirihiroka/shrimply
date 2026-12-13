@@ -38,8 +38,10 @@ pub fn smpte_timecode(frame: i64, frame_rate: Fraction, drop_frame: bool) -> Opt
     if frame < 0 {
         return None;
     }
-    let rate_num = i128::from(fraction_numerator(frame_rate));
-    let rate_den = i128::from(fraction_denominator(frame_rate));
+    let (rate_num, rate_den) = (
+        i128::from(fraction_numerator(frame_rate)),
+        i128::from(fraction_denominator(frame_rate)),
+    );
     if rate_num <= 0 || rate_den <= 0 {
         return None;
     }
@@ -81,9 +83,11 @@ pub fn smpte_timecode(frame: i64, frame_rate: Fraction, drop_frame: bool) -> Opt
         frame = frame.checked_sub(unit_frames)?;
         Some(unit)
     };
-    let hours = take_unit(3_600, false)?;
-    let minutes = take_unit(60, false)?;
-    let seconds = take_unit(1, true)?;
+    let (hours, minutes, seconds) = (
+        take_unit(3_600, false)?,
+        take_unit(60, false)?,
+        take_unit(1, true)?,
+    );
 
     Some(SmpteTimecode {
         hours: i64::try_from(hours).ok()?,
@@ -91,52 +95,48 @@ pub fn smpte_timecode(frame: i64, frame_rate: Fraction, drop_frame: bool) -> Opt
         seconds: i64::try_from(seconds).ok()?,
         frames: i64::try_from(frame).ok()?,
         frame_separator,
-        frame_width: if rate_num > rate_den * 999 {
-            4
-        } else if rate_num > rate_den * 99 {
-            3
-        } else {
-            2
-        },
+        frame_width: 2
+            + usize::from(rate_num > rate_den * 99)
+            + usize::from(rate_num > rate_den * 999),
     })
 }
 
-pub fn format_smpte_timecode(timecode: SmpteTimecode) -> String {
+pub fn format_smpte_timecode(tc: SmpteTimecode) -> String {
     format!(
         "{:02}:{:02}:{:02}{}{:0width$}",
-        timecode.hours,
-        timecode.minutes,
-        timecode.seconds,
-        timecode.frame_separator,
-        timecode.frames,
-        width = timecode.frame_width,
+        tc.hours,
+        tc.minutes,
+        tc.seconds,
+        tc.frame_separator,
+        tc.frames,
+        width = tc.frame_width,
     )
 }
 
 fn drop_frame_number(frame: i128, nominal_rate: i128, dropped_frames: i128) -> Option<i128> {
-    let frames_per_minute = nominal_rate.checked_mul(60)?.checked_sub(dropped_frames)?;
-    let frames_per_ten_minutes = nominal_rate
+    let per_min = nominal_rate.checked_mul(60)?.checked_sub(dropped_frames)?;
+    let per_ten_min = nominal_rate
         .checked_mul(600)?
         .checked_sub(dropped_frames.checked_mul(9)?)?;
-    let ten_minute_blocks = frame.checked_div(frames_per_ten_minutes)?;
-    let remaining = frame.checked_rem(frames_per_ten_minutes)?;
-    let extra_minutes = remaining
+    let ten_min_blocks = frame.checked_div(per_ten_min)?;
+    let extra_minutes = frame
+        .checked_rem(per_ten_min)?
         .checked_sub(dropped_frames)
-        .map_or(0, |remaining| remaining / frames_per_minute);
+        .map_or(0, |rem| rem / per_min);
     frame
-        .checked_add(ten_minute_blocks.checked_mul(dropped_frames.checked_mul(9)?)?)?
+        .checked_add(ten_min_blocks.checked_mul(dropped_frames.checked_mul(9)?)?)?
         .checked_add(extra_minutes.checked_mul(dropped_frames)?)
 }
 
 fn round_ratio_ties_even(numerator: i128, denominator: i128) -> Option<i128> {
-    let (quotient, remainder) = (
+    let (q, r) = (
         numerator.checked_div(denominator)?,
         numerator.checked_rem(denominator)?,
     );
-    match remainder.checked_mul(2)?.cmp(&denominator) {
-        std::cmp::Ordering::Less => Some(quotient),
-        std::cmp::Ordering::Equal if quotient % 2 == 0 => Some(quotient),
-        std::cmp::Ordering::Equal | std::cmp::Ordering::Greater => quotient.checked_add(1),
+    match r.checked_mul(2)?.cmp(&denominator) {
+        std::cmp::Ordering::Less => Some(q),
+        std::cmp::Ordering::Equal if q % 2 == 0 => Some(q),
+        std::cmp::Ordering::Equal | std::cmp::Ordering::Greater => q.checked_add(1),
     }
 }
 
@@ -243,23 +243,15 @@ pub fn fraction_as_label(value: Fraction) -> String {
 }
 
 pub fn fraction_numerator(value: Fraction) -> i64 {
-    match value {
-        GenericFraction::Rational(sign, ratio) => {
-            let numerator = i64::try_from(*ratio.numer()).unwrap_or(i64::MAX);
-            if sign == Sign::Minus {
-                -numerator
-            } else {
-                numerator
-            }
-        }
-        _ => 0,
-    }
+    fraction_ratio_i128(value).map_or(0, |(n, _)| {
+        n.clamp(-i128::from(i64::MAX), i128::from(i64::MAX)) as i64
+    })
 }
 
 pub fn fraction_denominator(value: Fraction) -> i64 {
     value
         .denom()
-        .and_then(|value| i64::try_from(*value).ok())
+        .and_then(|v| i64::try_from(*v).ok())
         .unwrap_or(1)
 }
 
@@ -284,8 +276,30 @@ pub fn fraction_round_nonnegative_u64(value: Fraction) -> u64 {
 }
 
 pub fn fraction_floor_i64(value: Fraction) -> Option<i64> {
-    let (numerator, denominator) = fraction_ratio_i128(value)?;
-    i64::try_from(numerator.div_euclid(denominator)).ok()
+    let (num, den) = fraction_ratio_i128(value)?;
+    i64::try_from(num.div_euclid(den)).ok()
+}
+
+pub fn fraction_ceil_i64(value: Fraction) -> Option<i64> {
+    let (num, den) = fraction_ratio_i128(value)?;
+    i64::try_from((-num).div_euclid(den).checked_neg()?).ok()
+}
+
+pub fn fraction_rem_euclid(value: Fraction, modulus: Fraction) -> Option<Fraction> {
+    (modulus > FRACTION_ZERO)
+        .then(|| fraction_floor_i64(value / modulus))
+        .flatten()
+        .map(|q| value - modulus * fraction_from_integer(q))
+}
+
+fn ratio_product_i128(left: Fraction, right: Fraction) -> Option<(i128, i128)> {
+    let ((ln, ld), (rn, rd)) = (fraction_ratio_i128(left)?, fraction_ratio_i128(right)?);
+    Some((ln.checked_mul(rn)?, ld.checked_mul(rd)?))
+}
+
+fn ratio_quotient_i128(left: Fraction, right: Fraction) -> Option<(i128, i128)> {
+    let ((ln, ld), (rn, rd)) = (fraction_ratio_i128(left)?, fraction_ratio_i128(right)?);
+    Some((ln.checked_mul(rd)?, ld.checked_mul(rn)?))
 }
 
 /// Truncates a finite, nonnegative time to whole ticks without floating point.
@@ -293,25 +307,9 @@ pub fn time_ticks(time: Time, ticks_per_second: u32) -> Option<u64> {
     if ticks_per_second == 0 {
         return None;
     }
-    let (numerator, denominator) = fraction_ratio_i128(time.seconds)?;
-    let (numerator, denominator) = (
-        u128::try_from(numerator).ok()?,
-        u128::try_from(denominator).ok()?,
-    );
-    u64::try_from(numerator.checked_mul(u128::from(ticks_per_second))? / denominator).ok()
-}
-
-pub fn fraction_ceil_i64(value: Fraction) -> Option<i64> {
-    let (numerator, denominator) = fraction_ratio_i128(value)?;
-    i64::try_from((-numerator).div_euclid(denominator).checked_neg()?).ok()
-}
-
-pub fn fraction_rem_euclid(value: Fraction, modulus: Fraction) -> Option<Fraction> {
-    if modulus <= FRACTION_ZERO {
-        return None;
-    }
-    let quotient = fraction_floor_i64(value / modulus)?;
-    Some(value - modulus * fraction_from_integer(quotient))
+    let (num, den) = fraction_ratio_i128(time.seconds)?;
+    let (num, den) = (u128::try_from(num).ok()?, u128::try_from(den).ok()?);
+    u64::try_from(num.checked_mul(u128::from(ticks_per_second))? / den).ok()
 }
 
 pub fn frame_rate_from_duration(duration: Duration) -> Option<Fraction> {
@@ -348,13 +346,10 @@ pub fn time_from_signed_frame(frame: i64, frame_rate: Fraction) -> Option<Time> 
 
 /// Returns the signed index of the frame whose half-open interval contains `time`.
 pub fn frame_index(time: Time, frame_rate: Fraction) -> Option<i64> {
-    let (time_num, time_den) = fraction_ratio_i128(time.seconds)?;
-    let (rate_num, rate_den) = fraction_ratio_i128(frame_rate)?;
-    if rate_num <= 0 {
+    if frame_rate <= FRACTION_ZERO {
         return None;
     }
-    let num = time_num.checked_mul(rate_num)?;
-    let den = time_den.checked_mul(rate_den)?;
+    let (num, den) = ratio_product_i128(time.seconds, frame_rate)?;
     i64::try_from(num.div_euclid(den)).ok()
 }
 
@@ -368,20 +363,16 @@ pub fn frame_count(duration: Time, frame_rate: Fraction) -> Option<u64> {
     if duration <= Time::ZERO {
         return Some(0);
     }
-    let (time_num, time_den) = fraction_ratio_i128(duration.seconds)?;
-    let (rate_num, rate_den) = fraction_ratio_i128(frame_rate)?;
-    if time_num <= 0 || rate_num <= 0 {
+    if frame_rate <= FRACTION_ZERO {
         return None;
     }
-    let num = time_num.checked_mul(rate_num)?;
-    let den = time_den.checked_mul(rate_den)?;
+    let (num, den) = ratio_product_i128(duration.seconds, frame_rate)?;
     u64::try_from(num.checked_add(den.checked_sub(1)?)? / den).ok()
 }
 
 pub fn frame_range(start: Time, end: Time, frame_rate: Fraction) -> Option<std::ops::Range<u64>> {
     let start = nonnegative_frame_index(start, frame_rate)?;
-    let end = frame_count(end, frame_rate)?.max(start);
-    Some(start..end)
+    Some(start..frame_count(end, frame_rate)?.max(start))
 }
 
 pub fn time_from_sample_frame(frame: u64, sample_rate: u32) -> Time {
@@ -486,11 +477,7 @@ pub fn time_ratio_f64(time: Time, duration: Time) -> f64 {
     if duration == Time::ZERO {
         return 0.0;
     }
-    if let (Some((t_num, t_den)), Some((d_num, d_den))) = (
-        fraction_ratio_i128(time.seconds),
-        fraction_ratio_i128(duration.seconds),
-    ) && let (Some(numerator), Some(denominator)) =
-        (t_num.checked_mul(d_den), t_den.checked_mul(d_num))
+    if let Some((numerator, denominator)) = ratio_quotient_i128(time.seconds, duration.seconds)
         && denominator != 0
     {
         // Stay in exact integer arithmetic until this existing UI conversion.
@@ -509,9 +496,11 @@ pub fn time_ratio_f64(time: Time, duration: Time) -> f64 {
 }
 
 impl Time {
-    pub const ZERO: Self = Self {
-        seconds: FRACTION_ZERO,
-    };
+    pub const ZERO: Self = Self::new(FRACTION_ZERO);
+
+    const fn new(seconds: Fraction) -> Self {
+        Self { seconds }
+    }
 
     /// Rounds exact wide arithmetic once to nanoseconds, clamping to the Time domain.
     pub fn from_big_fraction(seconds: BigFraction) -> Self {
@@ -544,21 +533,15 @@ impl Time {
     }
 
     pub fn from_seconds(value: i64) -> Self {
-        Self {
-            seconds: fraction_from_integer(value),
-        }
+        Self::new(fraction_from_integer(value))
     }
 
     pub fn from_seconds_u64(value: u64) -> Self {
-        Self {
-            seconds: Fraction::from(value),
-        }
+        Self::new(Fraction::from(value))
     }
 
     pub fn from_fraction(numerator: i64, denominator: i64) -> Self {
-        Self {
-            seconds: fraction_new(numerator, denominator),
-        }
+        Self::new(fraction_new(numerator, denominator))
     }
 
     pub fn from_nanos(nanos: u64) -> Self {
@@ -605,14 +588,8 @@ impl Time {
     }
 
     pub fn as_nanos_i128(self) -> i128 {
-        match self.seconds {
-            GenericFraction::Rational(sign, ratio) => {
-                let nanos = i128::from(*ratio.numer()) * i128::from(TIME_NANOSECONDS_PER_SECOND)
-                    / i128::from(*ratio.denom());
-                if sign == Sign::Minus { -nanos } else { nanos }
-            }
-            _ => 0,
-        }
+        fraction_ratio_i128(self.seconds)
+            .map_or(0, |(n, d)| n * i128::from(TIME_NANOSECONDS_PER_SECOND) / d)
     }
 
     pub fn as_sample_frame(self, sample_rate: u32) -> u64 {
@@ -628,9 +605,7 @@ impl Time {
     }
 
     pub fn saturating_add(self, other: Self) -> Self {
-        Self {
-            seconds: self.seconds + other.seconds,
-        }
+        Self::new(self.seconds + other.seconds)
     }
 
     pub fn saturating_sub(self, other: Self) -> Self {
@@ -642,9 +617,7 @@ impl Time {
     }
 
     pub fn signed_sub(self, other: Self) -> Self {
-        Self {
-            seconds: self.seconds - other.seconds,
-        }
+        Self::new(self.seconds - other.seconds)
     }
 
     pub fn abs_diff(self, other: Self) -> Self {
@@ -656,15 +629,15 @@ impl Time {
     }
 
     pub fn snapped(self, step: Self) -> Self {
-        let Some((step_num, step_den)) = fraction_ratio_i128(step.seconds) else {
+        let (Some((step_num, step_den)), Some((time_num, time_den))) = (
+            fraction_ratio_i128(step.seconds),
+            fraction_ratio_i128(self.seconds),
+        ) else {
             return self;
         };
         if step_num <= 0 {
             return self;
         }
-        let Some((time_num, time_den)) = fraction_ratio_i128(self.seconds) else {
-            return self;
-        };
         let numerator = time_num
             .checked_mul(step_den)
             .expect("time snap numerator overflow");
@@ -675,10 +648,10 @@ impl Time {
             .checked_add(denominator / 2)
             .expect("time snap rounding overflow")
             .div_euclid(denominator);
-        Self {
-            seconds: step.seconds
+        Self::new(
+            step.seconds
                 * fraction_from_integer(i64::try_from(ticks).expect("time snap exceeds i64")),
-        }
+        )
     }
 
     pub fn approx_eq(self, other: Self) -> bool {

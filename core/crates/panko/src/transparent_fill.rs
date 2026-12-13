@@ -21,29 +21,64 @@ const COLOR_LEVELS: usize = 1 << COLOR_QUANTIZATION_BITS;
 
 static OKLAB_LOOKUP: LazyLock<Box<[Oklab]>> = LazyLock::new(|| {
     let half_step = 1 << COLOR_QUANTIZATION_SHIFT.saturating_sub(1);
-    let level = |v: usize| ((v << COLOR_QUANTIZATION_SHIFT) + half_step).min(u8::MAX as usize) as u8;
-    let mut colors = Vec::with_capacity(COLOR_LEVELS.pow(3));
-    for red in 0..COLOR_LEVELS {
-        for green in 0..COLOR_LEVELS {
-            for blue in 0..COLOR_LEVELS {
-                colors.push(Color::<u8>::from_rgb(level(red), level(green), level(blue)).to_oklab());
+    let level =
+        |v: usize| ((v << COLOR_QUANTIZATION_SHIFT) + half_step).min(u8::MAX as usize) as u8;
+    (0..COLOR_LEVELS.pow(3))
+        .map(|i| {
+            let r = i / (COLOR_LEVELS * COLOR_LEVELS);
+            let g = (i / COLOR_LEVELS) % COLOR_LEVELS;
+            let b = i % COLOR_LEVELS;
+            Color::<u8>::from_rgb(level(r), level(g), level(b)).to_oklab()
+        })
+        .collect()
+});
+
+#[derive(Clone, Copy)]
+struct Grid {
+    width: usize,
+    height: usize,
+}
+
+impl Grid {
+    #[inline]
+    fn index(self, pos: IVec2) -> Option<usize> {
+        (pos.x >= 0
+            && pos.y >= 0
+            && (pos.x as usize) < self.width
+            && (pos.y as usize) < self.height)
+            .then_some(pos.y as usize * self.width + pos.x as usize)
+    }
+
+    #[inline]
+    fn pos(self, index: usize) -> IVec2 {
+        IVec2::new((index % self.width) as i32, (index / self.width) as i32)
+    }
+
+    #[inline]
+    fn is_interior(self, index: usize) -> bool {
+        let (x, y) = (index % self.width, index / self.width);
+        x > 0 && x + 1 < self.width && y > 0 && y + 1 < self.height
+    }
+
+    fn neighbors8(self, index: usize, mut visit: impl FnMut(usize)) {
+        let pos = self.pos(index);
+        for dy in -1..=1 {
+            for dx in -1..=1 {
+                if (dx != 0 || dy != 0)
+                    && let Some(neighbor) = self.index(pos + IVec2::new(dx, dy))
+                {
+                    visit(neighbor);
+                }
             }
         }
     }
-    colors.into_boxed_slice()
-});
+}
 
 #[derive(Clone, Copy)]
 struct Endpoint {
     index: usize,
     pos: IVec2,
     outward: Vec2,
-}
-
-#[inline]
-fn grid_index(pos: IVec2, width: usize, height: usize) -> Option<usize> {
-    (pos.x >= 0 && pos.y >= 0 && (pos.x as usize) < width && (pos.y as usize) < height)
-        .then_some(pos.y as usize * width + pos.x as usize)
 }
 
 pub fn transparent_fill_mask(
@@ -54,17 +89,20 @@ pub fn transparent_fill_mask(
     tolerance: f32,
     maximum_gap: u32,
 ) -> Result<Vec<u8>, String> {
-    let width = usize::try_from(width).map_err(|_| "transparent fill width is too large")?;
-    let height = usize::try_from(height).map_err(|_| "transparent fill height is too large")?;
-    let pixels = width
-        .checked_mul(height)
+    let grid = Grid {
+        width: usize::try_from(width).map_err(|_| "transparent fill width is too large")?,
+        height: usize::try_from(height).map_err(|_| "transparent fill height is too large")?,
+    };
+    let pixels = grid
+        .width
+        .checked_mul(grid.height)
         .ok_or("transparent fill dimensions overflow")?;
     if rgba.len() != pixels.saturating_mul(4) {
         return Err("transparent fill RGBA frame has the wrong length".to_string());
     }
-    let stride = width.div_ceil(8);
-    let mut selected = vec![0_u8; stride.saturating_mul(height)];
-    if width == 0 || height == 0 {
+    let stride = grid.width.div_ceil(8);
+    let mut selected = vec![0_u8; stride.saturating_mul(grid.height)];
+    if grid.width == 0 || grid.height == 0 {
         return Ok(selected);
     }
     let tolerance = tolerance.clamp(0.0, 1.0);
@@ -73,19 +111,19 @@ pub fn transparent_fill_mask(
     let mut visited = vec![0_u8; pixels];
     let mut flood_stack = Vec::with_capacity(4096);
     for &(seed_x, seed_y) in seeds {
-        let seed_index =
-            (seed_y as usize).min(height - 1) * width + (seed_x as usize).min(width - 1);
+        let seed_index = (seed_y as usize).min(grid.height - 1) * grid.width
+            + (seed_x as usize).min(grid.width - 1);
         if rgba[seed_index * 4 + 3] == 0 {
             continue;
         }
         let seed = quantized_oklab(&rgba[seed_index * 4..]);
-        for (barrier, pixel) in barrier.iter_mut().zip(rgba.as_chunks::<4>().0.iter()) {
+        for (cell, pixel) in barrier.iter_mut().zip(rgba.as_chunks::<4>().0) {
             let color = quantized_oklab(pixel);
             let (dl, da, db) = (color.l - seed.l, color.a - seed.a, color.b - seed.b);
-            *barrier = u8::from(dl * dl + da * da + db * db > tolerance_squared);
+            *cell = u8::from(dl * dl + da * da + db * db > tolerance_squared);
         }
         if maximum_gap > 0 {
-            close_line_art_gaps(&mut barrier, width, height, maximum_gap as usize);
+            close_line_art_gaps(&mut barrier, grid, maximum_gap as usize);
         }
         if barrier[seed_index] != 0 {
             continue;
@@ -94,7 +132,7 @@ pub fn transparent_fill_mask(
         flood_stack.clear();
         flood_into(
             &barrier,
-            width,
+            grid.width,
             seed_index,
             &mut selected,
             stride,
@@ -111,26 +149,31 @@ fn quantized_oklab(pixel: &[u8]) -> Oklab {
     OKLAB_LOOKUP[(q(pixel[0]) * COLOR_LEVELS + q(pixel[1])) * COLOR_LEVELS + q(pixel[2])]
 }
 
-fn close_line_art_gaps(barrier: &mut [u8], width: usize, height: usize, maximum_gap: usize) {
-    remove_small_components(barrier, width, height);
+fn close_line_art_gaps(barrier: &mut [u8], grid: Grid, maximum_gap: usize) {
+    remove_small_components(barrier, grid);
     let mut skeleton = barrier.to_vec();
-    thin(&mut skeleton, width, height);
-    let endpoints = endpoints(&skeleton, width, height);
+    thin(&mut skeleton, grid.width, grid.height);
+    let endpoints = endpoints(&skeleton, grid);
     let bucket_size = maximum_gap.max(MINIMUM_ENDPOINT_BUCKET_SIZE);
     let bucket_of = |pos: IVec2| (pos.x as usize / bucket_size, pos.y as usize / bucket_size);
     let mut buckets: HashMap<(usize, usize), Vec<usize>> = HashMap::new();
     for (index, endpoint) in endpoints.iter().enumerate() {
-        buckets.entry(bucket_of(endpoint.pos)).or_default().push(index);
+        buckets
+            .entry(bucket_of(endpoint.pos))
+            .or_default()
+            .push(index);
     }
     let mut pairs = Vec::new();
     for (left, &a) in endpoints.iter().enumerate() {
         let (bx, by) = bucket_of(a.pos);
         for ny in by.saturating_sub(1)..=by.saturating_add(1) {
             for nx in bx.saturating_sub(1)..=bx.saturating_add(1) {
-                let Some(candidates) = buckets.get(&(nx, ny)) else {
-                    continue;
-                };
-                for &right in candidates.iter().filter(|&&right| right > left) {
+                for &right in buckets
+                    .get(&(nx, ny))
+                    .into_iter()
+                    .flatten()
+                    .filter(|&&right| right > left)
+                {
                     let b = endpoints[right];
                     let delta = (b.pos - a.pos).as_vec2();
                     let distance = delta.length();
@@ -138,12 +181,16 @@ fn close_line_art_gaps(barrier: &mut [u8], width: usize, height: usize, maximum_
                         continue;
                     }
                     let direction = delta / distance;
-                    let facing_a = a.outward.dot(direction);
-                    let facing_b = -b.outward.dot(direction);
-                    if facing_a < MAXIMUM_SPLINE_ANGLE_COS || facing_b < MAXIMUM_SPLINE_ANGLE_COS {
-                        continue;
+                    let (facing_a, facing_b) =
+                        (a.outward.dot(direction), -b.outward.dot(direction));
+                    if facing_a >= MAXIMUM_SPLINE_ANGLE_COS && facing_b >= MAXIMUM_SPLINE_ANGLE_COS
+                    {
+                        pairs.push((
+                            distance / (ENDPOINT_RATE + facing_a + facing_b),
+                            left,
+                            right,
+                        ));
                     }
-                    pairs.push((distance / (ENDPOINT_RATE + facing_a + facing_b), left, right));
                 }
             }
         }
@@ -161,26 +208,25 @@ fn close_line_art_gaps(barrier: &mut [u8], width: usize, height: usize, maximum_
         let (a, b) = (endpoints[left], endpoints[right]);
         let bridge = spline(a, b);
         if bridge.len() < SIGNIFICANT_CREATED_AREA
-            || intersects_barrier(&bridge, barrier, width, height, a.index, b.index)
+            || intersects_barrier(&bridge, barrier, grid, a.index, b.index)
         {
             continue;
         }
         for pos in bridge {
-            if let Some(index) = grid_index(pos, width, height) {
+            if let Some(index) = grid.index(pos) {
                 barrier[index] = 1;
             }
         }
-        used[left] = true;
-        used[right] = true;
+        (used[left], used[right]) = (true, true);
     }
     for (index, endpoint) in endpoints.into_iter().enumerate() {
         if !used[index] {
-            extend_endpoint(barrier, width, height, endpoint, maximum_gap);
+            extend_endpoint(barrier, grid, endpoint, maximum_gap);
         }
     }
 }
 
-fn remove_small_components(barrier: &mut [u8], width: usize, height: usize) {
+fn remove_small_components(barrier: &mut [u8], grid: Grid) {
     let mut visited = vec![0_u8; barrier.len()];
     let (mut component, mut stack) = (Vec::new(), Vec::new());
     for start in 0..barrier.len() {
@@ -192,7 +238,7 @@ fn remove_small_components(barrier: &mut [u8], width: usize, height: usize) {
         visited[start] = 1;
         while let Some(index) = stack.pop() {
             component.push(index);
-            for_each_neighbor8(index % width, index / width, width, height, |neighbor| {
+            grid.neighbors8(index, |neighbor| {
                 if barrier[neighbor] != 0 && visited[neighbor] == 0 {
                     visited[neighbor] = 1;
                     stack.push(neighbor);
@@ -208,6 +254,7 @@ fn remove_small_components(barrier: &mut [u8], width: usize, height: usize) {
 }
 
 fn thin(image: &mut [u8], width: usize, height: usize) {
+    let grid = Grid { width, height };
     if width < 3 || height < 3 {
         return;
     }
@@ -215,10 +262,11 @@ fn thin(image: &mut [u8], width: usize, height: usize) {
         .flat_map(|y| (1..width - 1).map(move |x| y * width + x))
         .filter(|&index| image[index] != 0)
         .collect();
-    let (mut candidates, mut first_removed, mut second_removed) = (Vec::new(), Vec::new(), Vec::new());
-    let mut candidate_generation = vec![0_u8; image.len()];
+    let (mut candidates, mut first_removed, mut second_removed) =
+        (Vec::new(), Vec::new(), Vec::new());
+    let mut marks = vec![0_u8; image.len()];
     let mut generation = 0_u8;
-    let next_gen = |generation: &mut u8, marks: &mut [u8]| {
+    let next_mark = |generation: &mut u8, marks: &mut [u8]| {
         *generation = generation.wrapping_add(1);
         if *generation == 0 {
             marks.fill(0);
@@ -226,45 +274,48 @@ fn thin(image: &mut [u8], width: usize, height: usize) {
         }
         *generation
     };
-    loop {
-        first_removed.clear();
-        for &index in &active {
-            if image[index] != 0 && thinning_candidate(image, width, index, false) {
-                first_removed.push(index);
+    let push_neighbors = |index, image: &[u8], out: &mut Vec<usize>, marks: &mut [u8], mark| {
+        grid.neighbors8(index, |neighbor| {
+            if grid.is_interior(neighbor) && image[neighbor] != 0 && marks[neighbor] != mark {
+                marks[neighbor] = mark;
+                out.push(neighbor);
+            }
+        });
+    };
+    let apply_pass = |image: &mut [u8], source: &[usize], second_pass, removed: &mut Vec<usize>| {
+        removed.clear();
+        for &index in source {
+            if image[index] != 0 && thinning_candidate(image, width, index, second_pass) {
+                removed.push(index);
             }
         }
-        for &index in &first_removed {
+        for &index in removed.iter() {
             image[index] = 0;
         }
+    };
+    loop {
+        apply_pass(image, &active, false, &mut first_removed);
 
-        let mark = next_gen(&mut generation, &mut candidate_generation);
+        let mark = next_mark(&mut generation, &mut marks);
         candidates.clear();
         for &index in &active {
-            if image[index] != 0 && candidate_generation[index] != mark {
-                candidate_generation[index] = mark;
+            if image[index] != 0 && marks[index] != mark {
+                marks[index] = mark;
                 candidates.push(index);
             }
         }
         for &index in &first_removed {
-            push_thinning_neighbors(index, image, width, height, &mut candidates, &mut candidate_generation, mark);
+            push_neighbors(index, image, &mut candidates, &mut marks, mark);
         }
-        second_removed.clear();
-        for &index in &candidates {
-            if thinning_candidate(image, width, index, true) {
-                second_removed.push(index);
-            }
-        }
-        for &index in &second_removed {
-            image[index] = 0;
-        }
+        apply_pass(image, &candidates, true, &mut second_removed);
         if first_removed.is_empty() && second_removed.is_empty() {
             break;
         }
 
-        let mark = next_gen(&mut generation, &mut candidate_generation);
+        let mark = next_mark(&mut generation, &mut marks);
         active.clear();
         for &index in first_removed.iter().chain(&second_removed) {
-            push_thinning_neighbors(index, image, width, height, &mut active, &mut candidate_generation, mark);
+            push_neighbors(index, image, &mut active, &mut marks, mark);
         }
     }
 }
@@ -281,39 +332,14 @@ fn thinning_candidate(image: &[u8], width: usize, index: usize, second_pass: boo
     (2..=6).contains(&count) && transitions == 1 && clear
 }
 
-fn push_thinning_neighbors(
-    index: usize,
-    image: &[u8],
-    width: usize,
-    height: usize,
-    candidates: &mut Vec<usize>,
-    candidate_generation: &mut [u8],
-    generation: u8,
-) {
-    for_each_neighbor8(index % width, index / width, width, height, |neighbor| {
-        let (nx, ny) = (neighbor % width, neighbor / width);
-        if nx > 0
-            && nx + 1 < width
-            && ny > 0
-            && ny + 1 < height
-            && image[neighbor] != 0
-            && candidate_generation[neighbor] != generation
-        {
-            candidate_generation[neighbor] = generation;
-            candidates.push(neighbor);
-        }
-    });
-}
-
-fn endpoints(skeleton: &[u8], width: usize, height: usize) -> Vec<Endpoint> {
+fn endpoints(skeleton: &[u8], grid: Grid) -> Vec<Endpoint> {
     let mut result = Vec::new();
     for (index, &value) in skeleton.iter().enumerate() {
         if value == 0 {
             continue;
         }
-        let (x, y) = (index % width, index / width);
         let (mut count, mut first_neighbor) = (0, 0);
-        for_each_neighbor8(x, y, width, height, |neighbor| {
+        grid.neighbors8(index, |neighbor| {
             if skeleton[neighbor] != 0 {
                 if count == 0 {
                     first_neighbor = neighbor;
@@ -327,7 +353,7 @@ fn endpoints(skeleton: &[u8], width: usize, height: usize) -> Vec<Endpoint> {
         let (mut previous, mut current) = (index, first_neighbor);
         for _ in 1..NORMAL_ESTIMATE_DISTANCE {
             let mut next = None;
-            for_each_neighbor8(current % width, current / width, width, height, |neighbor| {
+            grid.neighbors8(current, |neighbor| {
                 if skeleton[neighbor] != 0 && neighbor != previous && next.is_none() {
                     next = Some(neighbor);
                 }
@@ -335,10 +361,14 @@ fn endpoints(skeleton: &[u8], width: usize, height: usize) -> Vec<Endpoint> {
             let Some(next) = next else { break };
             (previous, current) = (current, next);
         }
-        let pos = IVec2::new(x as i32, y as i32);
-        let delta = pos.as_vec2() - Vec2::new((current % width) as f32, (current / width) as f32);
+        let pos = grid.pos(index);
+        let delta = (pos - grid.pos(current)).as_vec2();
         let outward = delta / delta.length().max(f32::EPSILON);
-        result.push(Endpoint { index, pos, outward });
+        result.push(Endpoint {
+            index,
+            pos,
+            outward,
+        });
     }
     result
 }
@@ -346,9 +376,8 @@ fn endpoints(skeleton: &[u8], width: usize, height: usize) -> Vec<Endpoint> {
 fn spline(a: Endpoint, b: Endpoint) -> Vec<IVec2> {
     let (pa, pb) = (a.pos.as_vec2(), b.pos.as_vec2());
     let distance = pa.distance(pb);
-    let control_distance = distance * 0.5 * SPLINE_ROUNDNESS;
-    let a_ctrl = pa + a.outward * control_distance;
-    let b_ctrl = pb + b.outward * control_distance;
+    let ctrl_dist = distance * 0.5 * SPLINE_ROUNDNESS;
+    let (a_ctrl, b_ctrl) = (pa + a.outward * ctrl_dist, pb + b.outward * ctrl_dist);
     let steps = distance.ceil().max(1.0) as usize;
     let mut result = Vec::with_capacity(steps + 1);
     for step in 0..=steps {
@@ -369,8 +398,7 @@ fn spline(a: Endpoint, b: Endpoint) -> Vec<IVec2> {
 fn intersects_barrier(
     bridge: &[IVec2],
     barrier: &[u8],
-    width: usize,
-    height: usize,
+    grid: Grid,
     start: usize,
     end: usize,
 ) -> bool {
@@ -379,25 +407,19 @@ fn intersects_barrier(
         .iter()
         .skip(skip)
         .take(bridge.len().saturating_sub(skip * 2))
-        .any(|&pos| match grid_index(pos, width, height) {
+        .any(|&pos| match grid.index(pos) {
             Some(index) => index != start && index != end && barrier[index] != 0,
             None => true,
         })
 }
 
-fn extend_endpoint(
-    barrier: &mut [u8],
-    width: usize,
-    height: usize,
-    endpoint: Endpoint,
-    maximum_gap: usize,
-) {
+fn extend_endpoint(barrier: &mut [u8], grid: Grid, endpoint: Endpoint, maximum_gap: usize) {
     let mut pending = Vec::new();
     for step in 1..=maximum_gap {
         let pos = (endpoint.pos.as_vec2() + endpoint.outward * step as f32)
             .round()
             .as_ivec2();
-        let Some(index) = grid_index(pos, width, height) else {
+        let Some(index) = grid.index(pos) else {
             return;
         };
         if barrier[index] != 0 {
@@ -451,18 +473,6 @@ fn flood_into(
                 }
             }
             x += 1;
-        }
-    }
-}
-
-fn for_each_neighbor8(x: usize, y: usize, width: usize, height: usize, mut visit: impl FnMut(usize)) {
-    for dy in -1_i32..=1 {
-        for dx in -1_i32..=1 {
-            if (dx != 0 || dy != 0)
-                && let Some(index) = grid_index(IVec2::new(x as i32 + dx, y as i32 + dy), width, height)
-            {
-                visit(index);
-            }
         }
     }
 }

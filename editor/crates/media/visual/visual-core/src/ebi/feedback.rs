@@ -15,8 +15,7 @@ pub(super) fn record(
     error: Option<&str>,
     base: Option<Arc<Recording>>,
 ) -> Result<Arc<Recording>, String> {
-    let width = f64::from(canvas.width);
-    let height = f64::from(canvas.height);
+    let (width, height) = (f64::from(canvas.width), f64::from(canvas.height));
     let overlay = base.is_some();
     let size = if overlay {
         (width.min(height) * 0.02).clamp(8., 18.)
@@ -66,14 +65,15 @@ pub(super) fn record(
     });
     animation.duration = 1.into();
     animation.background = Color::parse("transparent")?;
-    let make = |id: String, geometry, values, color, layout| -> Result<Element, String> {
+    let pt = |values| Vec2 {
+        values,
+        unit: Unit::Length,
+    };
+    let make = |id, geometry, values, color, layout| -> Result<Element, String> {
         Ok(Element {
             id,
             geometry: Arc::new(geometry),
-            position: Vec2 {
-                values,
-                unit: Unit::Length,
-            },
+            position: pt(values),
             rotation: 0.into(),
             scale: 1.into(),
             opacity: 1.into(),
@@ -87,10 +87,7 @@ pub(super) fn record(
     let rectangle = Geometry::Polygon {
         points: Arc::new(
             [[0., top], [width, top], [width, height], [0., height]]
-                .map(|values| Vec2 {
-                    values,
-                    unit: Unit::Length,
-                })
+                .map(pt)
                 .to_vec(),
         ),
     };

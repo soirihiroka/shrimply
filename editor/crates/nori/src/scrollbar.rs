@@ -48,6 +48,19 @@ pub enum Axis {
     Vertical,
 }
 
+impl Axis {
+    pub(crate) fn index(self) -> usize {
+        usize::from(self == Self::Vertical)
+    }
+
+    pub(crate) fn rect(self, origin: [f32; 2], along: f32, across: f32) -> Rect {
+        let mut size = [0.0; 2];
+        size[self.index()] = along;
+        size[1 - self.index()] = across;
+        Rect::from_min_size(origin.into(), size.into())
+    }
+}
+
 #[derive(Clone, Copy)]
 pub struct ScrollbarMetrics {
     pub track: Rect,
@@ -171,10 +184,8 @@ pub fn metrics(scrollbar: Scrollbar) -> Option<ScrollbarMetrics> {
     }
 
     let track = scrollbar_track(scrollbar);
-    let track_length = match scrollbar.axis {
-        Axis::Horizontal => track.width(),
-        Axis::Vertical => track.height(),
-    };
+    let axis = scrollbar.axis.index();
+    let track_length = track.size()[axis];
     if track_length <= 0.0 {
         return None;
     }
@@ -197,20 +208,9 @@ pub fn metrics(scrollbar: Scrollbar) -> Option<ScrollbarMetrics> {
         scrollbar.layout.max_thumb_fraction,
     );
     let thickness = scrollbar_thickness(scrollbar);
-    let thumb = match scrollbar.axis {
-        Axis::Horizontal => Rect::from_xywh(
-            track.left() + thumb_offset as f32,
-            track.top(),
-            thumb_length as f32,
-            thickness,
-        ),
-        Axis::Vertical => Rect::from_xywh(
-            track.left(),
-            track.top() + thumb_offset as f32,
-            thickness,
-            thumb_length as f32,
-        ),
-    };
+    let mut origin = track.min.to_array();
+    origin[axis] += thumb_offset as f32;
+    let thumb = scrollbar.axis.rect(origin, thumb_length as f32, thickness);
 
     Some(ScrollbarMetrics {
         track,
@@ -281,25 +281,16 @@ fn scrollbar_track(scrollbar: Scrollbar) -> Rect {
     let thickness = scrollbar_thickness(scrollbar);
     let [idle, expanded] = scrollbar.layout.edge_inset;
     let edge_margin = idle + (expanded - idle) * scrollbar.state.expansion.clamp(0.0, 1.0);
-    let extent = match scrollbar.axis {
-        Axis::Horizontal => scrollbar.bounds.width(),
-        Axis::Vertical => scrollbar.bounds.height(),
-    };
+    let axis = scrollbar.axis.index();
+    let cross = 1 - axis;
+    let extent = scrollbar.bounds.size()[axis];
     let end = scrollbar.layout.end_inset.min(extent / 4.);
-    match scrollbar.axis {
-        Axis::Horizontal => Rect::from_xywh(
-            scrollbar.bounds.left() + end,
-            scrollbar.bounds.bottom() - edge_margin - thickness,
-            (scrollbar.bounds.width() - end * 2.0).max(0.0),
-            thickness,
-        ),
-        Axis::Vertical => Rect::from_xywh(
-            scrollbar.bounds.right() - edge_margin - thickness,
-            scrollbar.bounds.top() + end,
-            thickness,
-            (scrollbar.bounds.height() - end * 2.0).max(0.0),
-        ),
-    }
+    let mut origin = [0.0; 2];
+    origin[axis] = scrollbar.bounds.min[axis] + end;
+    origin[cross] = scrollbar.bounds.max[cross] - edge_margin - thickness;
+    scrollbar
+        .axis
+        .rect(origin, (extent - end * 2.0).max(0.0), thickness)
 }
 
 fn scrollbar_thickness(scrollbar: Scrollbar) -> f32 {

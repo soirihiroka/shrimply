@@ -157,6 +157,31 @@ pub(crate) fn append_frame_f32(
     Ok(count)
 }
 
+pub(crate) fn resample_into(
+    resampler: &mut ffmpeg::software::resampling::Context,
+    input: &frame::Audio,
+    output: &mut frame::Audio,
+    output_cap: &mut usize,
+) -> Result<(), String> {
+    let in_rate = resampler.input().rate.max(1);
+    let out_def = *resampler.output();
+    let needed = (input.samples() as u128 * u128::from(out_def.rate))
+        .div_ceil(u128::from(in_rate))
+        .saturating_add(256)
+        .min(usize::MAX as u128) as usize;
+    if needed > *output_cap {
+        *output = frame::Audio::new(out_def.format, needed, out_def.channel_layout);
+        output.set_rate(out_def.rate);
+        *output_cap = needed;
+    } else {
+        output.set_samples(*output_cap);
+    }
+    resampler
+        .run(input, output)
+        .map(|_| ())
+        .map_err(|error| format!("could not resample audio: {error}"))
+}
+
 fn decode_stereo(input_path: &Path, output_rate: Option<u32>) -> Result<(Vec<f32>, u32), String> {
     ffmpeg::init().map_err(|error| error.to_string())?;
     let mut input = shrimply_media_info::demux::open(input_path)
@@ -165,17 +190,21 @@ fn decode_stereo(input_path: &Path, output_rate: Option<u32>) -> Result<(Vec<f32
     let mut samples = Vec::new();
     let mut decoded = frame::Audio::empty();
     let mut stereo = frame::Audio::empty();
-    let mut drain = |opened: &mut OpenedAudioDecoder, samples: &mut Vec<f32>| -> Result<(), String> {
-        while opened.decoder.receive_frame(&mut decoded).is_ok() {
-            ensure_frame_layout(&mut decoded);
-            opened
-                .resampler
-                .run(&decoded, &mut stereo)
-                .map_err(|error| format!("could not resample audio: {error}"))?;
-            append_frame_f32(&stereo, 0, false, samples)?;
-        }
-        Ok(())
-    };
+    let mut stereo_cap = 0;
+    let mut drain =
+        |opened: &mut OpenedAudioDecoder, samples: &mut Vec<f32>| -> Result<(), String> {
+            while opened.decoder.receive_frame(&mut decoded).is_ok() {
+                ensure_frame_layout(&mut decoded);
+                resample_into(
+                    &mut opened.resampler,
+                    &decoded,
+                    &mut stereo,
+                    &mut stereo_cap,
+                )?;
+                append_frame_f32(&stereo, 0, false, samples)?;
+            }
+            Ok(())
+        };
 
     for (stream, packet) in input.packets() {
         if stream.index() != opened.stream_index {
@@ -189,10 +218,15 @@ fn decode_stereo(input_path: &Path, output_rate: Option<u32>) -> Result<(Vec<f32
     }
     opened.decoder.send_eof().map_err(|e| e.to_string())?;
     drain(&mut opened, &mut samples)?;
-    flush_resampler(&mut opened.resampler, F32_PACKED, opened.output_rate, |frame| {
-        append_frame_f32(frame, 0, false, &mut samples)?;
-        Ok(true)
-    })?;
+    flush_resampler(
+        &mut opened.resampler,
+        F32_PACKED,
+        opened.output_rate,
+        |frame| {
+            append_frame_f32(frame, 0, false, &mut samples)?;
+            Ok(true)
+        },
+    )?;
     if samples.is_empty() {
         return Err(format!("{} decoded no audio", input_path.display()));
     }
@@ -209,7 +243,8 @@ pub(crate) fn stage_opus_file<T>(
     let parent = path
         .parent()
         .ok_or("audio destination has no parent directory")?;
-    fs::create_dir_all(parent).map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
+    fs::create_dir_all(parent)
+        .map_err(|e| format!("Could not create {}: {e}", parent.display()))?;
     let staging = tempfile::Builder::new()
         .prefix(&format!(".incoming-{}", uuid::Uuid::new_v4()))
         .rand_bytes(0)
@@ -236,7 +271,7 @@ pub(crate) fn transcode_bytes_to_opus(
     output_rate: Option<u32>,
     bit_rate: usize,
 ) -> Result<Time, String> {
-    let input_path = output_path.with_extension(extension);
+    let input_path = output_path.with_file_name(format!("input.{extension}"));
     fs::write(&input_path, bytes).map_err(|e| format!("Could not save temporary audio: {e}"))?;
     let result = (|| {
         let (samples, sample_rate) = decode_stereo(&input_path, output_rate)?;
@@ -373,19 +408,15 @@ fn resample_stereo_f32(
     let mut input = frame::Audio::new(F32_PACKED, OPUS_DEFAULT_FRAME_SIZE, ChannelLayout::STEREO);
     input.set_rate(input_rate);
     let mut resampled = frame::Audio::empty();
+    let mut resampled_cap = 0;
     for chunk in samples.chunks(OPUS_DEFAULT_FRAME_SIZE * CHANNELS) {
         let frames = chunk.len() / CHANNELS;
         if frames == 0 {
             continue;
         }
-        if input.samples() != frames {
-            input = frame::Audio::new(F32_PACKED, frames, ChannelLayout::STEREO);
-            input.set_rate(input_rate);
-        }
+        input.set_samples(frames);
         fill_encoder_frame(&mut input, chunk, frames)?;
-        resampler
-            .run(&input, &mut resampled)
-            .map_err(|error| format!("could not resample audio: {error}"))?;
+        resample_into(&mut resampler, &input, &mut resampled, &mut resampled_cap)?;
         append_frame_f32(&resampled, 0, false, &mut out)?;
     }
     flush_resampler(&mut resampler, F32_PACKED, output_rate, |frame| {

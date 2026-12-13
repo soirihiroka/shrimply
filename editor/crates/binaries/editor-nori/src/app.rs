@@ -211,7 +211,8 @@ enum Command {
     Settings(settings::Page),
     ThemeColor(settings::Accent),
     SelectSource(usize),
-    SettingsApply(serde_json::Value),
+    SettingsApply(preferences::remote::SettingsCommand),
+    ExportSet(String, serde_json::Value),
     ApplyColor(preferences::PreferenceId),
     Spin(
         String,
@@ -288,7 +289,7 @@ enum PathAction {
     SpeechAudio(Rc<Property>),
     CaptionAudio(usize),
     #[cfg(not(target_arch = "wasm32"))]
-    Settings(serde_json::Value),
+    Settings(Box<preferences::remote::SourcePicker>),
 }
 
 #[derive(Clone)]
@@ -371,6 +372,16 @@ impl Choice {
         )
     }
 
+    fn primary(mut self) -> Self {
+        self.primary = true;
+        self
+    }
+
+    fn selected(mut self, selected: bool) -> Self {
+        self.selected = selected;
+        self
+    }
+
     fn enabled(mut self, enabled: bool) -> Self {
         self.enabled = enabled;
         self
@@ -379,6 +390,19 @@ impl Choice {
     fn selector(mut self, id: impl Into<String>) -> Self {
         self.selector = Some(id.into());
         self
+    }
+
+    fn maybe_selector(self, id: Option<&str>) -> Self {
+        match id {
+            Some(key) => self.selector(key),
+            None => self,
+        }
+    }
+
+    fn push_to(self, choices: &mut Vec<Choice>) -> usize {
+        let index = choices.len();
+        choices.push(self);
+        index
     }
 
     pub(crate) fn is_selected(&self, appearance: Appearance) -> bool {
@@ -529,6 +553,19 @@ impl Dialog {
         self
     }
 
+    fn cancel(mut self) -> Self {
+        self.cancel = true;
+        self
+    }
+
+    pub(crate) fn push_focus(&mut self, action: Action, range: Option<std::ops::Range<f32>>) {
+        self.focus_order.push(FocusTarget {
+            action,
+            range,
+            tab_stop: true,
+        });
+    }
+
     fn message(mut self, message: impl Into<String>) -> Self {
         self.message = message.into();
         self
@@ -539,6 +576,24 @@ impl Dialog {
             "Cancel"
         } else {
             "Close"
+        }
+    }
+
+    fn repair(command: Command) -> Self {
+        Self::new(
+            "Repair the project frame grid?",
+            vec![Choice::new("Repair and Save a Copy", command)],
+        )
+    }
+
+    fn has_location(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.location.is_some()
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            false
         }
     }
 }
@@ -716,6 +771,30 @@ pub(crate) struct WindowState {
 }
 
 impl WindowState {
+    pub(super) fn no_overlay(&self) -> bool {
+        self.dialog.is_none() && self.dropdown.is_none()
+    }
+
+    pub(super) fn active_dropdown(&self) -> Option<&dropdown::Popup> {
+        self.dropdown.as_ref().filter(|p| p.closed.is_none())
+    }
+
+    pub(super) fn active_dropdown_mut(&mut self) -> Option<&mut dropdown::Popup> {
+        self.dropdown.as_mut().filter(|p| p.closed.is_none())
+    }
+
+    pub(super) fn target_bounds(&self, action: Action) -> Option<Rect> {
+        self.controls
+            .targets()
+            .iter()
+            .find(|t| t.action == action)
+            .map(|t| t.bounds)
+    }
+
+    pub(super) fn has_target(&self, action: Action) -> bool {
+        self.controls.targets().iter().any(|t| t.action == action)
+    }
+
     fn push_modal(&mut self, dialog: Dialog) {
         self.dropdown = None;
         self.restore_dropdown_focus = None;
@@ -962,15 +1041,16 @@ impl App {
     }
 
     fn set_system_dark(&self, system_dark: bool) {
-        let system_accent = self
-            .window_preferences
-            .as_ref()
-            .and_then(window::Preferences::accent_color);
+        let system_accent = self.window_preferences.as_ref().and_then(|p| p.accent);
         self.set_appearance.update(|current| Appearance {
             system_dark,
             system_accent,
             ..*current
         });
+    }
+
+    fn refresh_system_dark(&self, fallback: Option<Theme>) {
+        self.set_system_dark(self.system_dark().unwrap_or(fallback == Some(Theme::Dark)));
     }
 
     fn window(&self) -> &Window {
@@ -981,17 +1061,18 @@ impl App {
         self.ui.window.as_ref().expect("active Nori window")
     }
 
-    fn click_settings(&self) -> nori_winit::Titlebar {
-        self.window_preferences
-            .as_ref()
-            .expect("active preferences")
-            .titlebar
-    }
-
-    pub(crate) fn window_buttons(&self) -> &window::WindowButtons {
+    fn prefs(&self) -> &window::Preferences {
         self.window_preferences
             .as_ref()
             .expect("active Nori preferences")
+    }
+
+    fn click_settings(&self) -> nori_winit::Titlebar {
+        self.prefs().titlebar
+    }
+
+    pub(crate) fn window_buttons(&self) -> &window::WindowButtons {
+        self.prefs()
             .buttons
             .for_header(self.appearance().style.header_style())
     }
@@ -1001,9 +1082,7 @@ impl App {
         if let Ok(Some(value)) = nori_sys::android::call("dark", "") {
             return Some(value == "true");
         }
-        self.window_preferences
-            .as_ref()
-            .and_then(window::Preferences::prefer_dark)
+        self.window_preferences.as_ref().and_then(|p| p.dark)
     }
 
     pub fn maximized(&self) -> bool {
@@ -1232,11 +1311,7 @@ impl App {
         }
         self.update_ime();
         let text_cursor = self.ui.gesture.auto_scroll().is_none()
-            && self
-                .ui
-                .dropdown
-                .as_ref()
-                .is_none_or(|popup| popup.closed.is_some())
+            && self.ui.active_dropdown().is_none()
             && self
                 .ui
                 .pointer
@@ -1562,10 +1637,7 @@ impl ApplicationHandler<Event> for App {
         #[cfg(not(target_arch = "wasm32"))]
         let surface = window.surface_handle();
         self.window_preferences = Some(window::Preferences::watch(&self.proxy));
-        self.set_system_dark(
-            self.system_dark()
-                .unwrap_or(window.native().theme() == Some(Theme::Dark)),
-        );
+        self.refresh_system_dark(window.native().theme());
         #[cfg(not(target_arch = "wasm32"))]
         match Gpu::new(surface, editing) {
             Ok(gpu) => {
@@ -1602,8 +1674,10 @@ impl ApplicationHandler<Event> for App {
             self.settings_text = Some(self.reactive.resource_with(
                 move || wake.request_redraw(),
                 move || {
-                    let mut dialog =
-                        settings::model::dialog(preferences::PreferencePage::Appearance, &document);
+                    let mut dialog = settings::model::panel_dialog(
+                        settings::Page::Category(preferences::PreferencePage::Appearance),
+                        &document,
+                    );
                     text.scope(|| {
                         nori_ui::Frame::prepare_text(theme, size, scale, |ui, bounds| {
                             view::settings::draw(
@@ -1766,10 +1840,7 @@ impl ApplicationHandler<Event> for App {
                     .as_mut()
                     .expect("active Nori preferences")
                     .reload();
-                self.set_system_dark(
-                    self.system_dark()
-                        .unwrap_or(self.window().theme() == Some(Theme::Dark)),
-                );
+                self.refresh_system_dark(self.window().theme());
             }
         }
         self.window().request_redraw();
@@ -1917,7 +1988,7 @@ impl App {
                 self.mouse(event_loop, button, state == ElementState::Pressed, true);
             }
             WindowEvent::MouseWheel { delta, phase, .. } => self.scroll_gesture(delta, phase),
-            WindowEvent::PinchGesture { delta, .. } => self.graph_magnify(delta),
+            WindowEvent::PinchGesture { delta, .. } => self.magnify(delta),
             WindowEvent::Touch(touch) => self.touch(touch, event_loop),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 self.key(
@@ -1970,7 +2041,7 @@ impl App {
                 }
             }
             WindowEvent::ThemeChanged(theme) => {
-                self.set_system_dark(self.system_dark().unwrap_or(theme == Theme::Dark));
+                self.refresh_system_dark(Some(theme));
                 return;
             }
             WindowEvent::Resized(_)
@@ -1983,10 +2054,7 @@ impl App {
 
     #[cfg(target_os = "android")]
     fn can_navigate_back(&self) -> bool {
-        self.ui
-            .dropdown
-            .as_ref()
-            .is_some_and(|p| p.closed.is_none())
+        self.ui.active_dropdown().is_some()
             || self.ui.dialog.is_some()
             || matches!(&self.screen, Screen::Editor(editor) if editor.fullscreen)
     }
@@ -2049,21 +2117,8 @@ impl App {
             }
         }
     }
-}
-
-impl Dialog {
-    fn repair(command: Command) -> Self {
-        Self::new(
-            "Repair the project frame grid?",
-            vec![Choice::new("Repair and Save a Copy", command)],
-        )
-    }
-}
-
-impl App {
     #[cfg(not(target_arch = "wasm32"))]
     fn load_event(&mut self, event: LoadEvent, event_loop: &ActiveEventLoop) {
-        let choice = |label, command| Choice::new(label, command);
         let dialog = match event {
             LoadEvent::Progress(message) => {
                 self.status = message.into();
@@ -2074,14 +2129,16 @@ impl App {
             LoadEvent::ConfirmVersion(prompt) => {
                 let mut choices = Vec::new();
                 if prompt.can_open_anyway() {
-                    choices.push(choice("Open Anyway", Command::VersionForce));
+                    choices.push(Choice::new("Open Anyway", Command::VersionForce));
                 }
                 if let Some(action) = &prompt.action {
-                    let mut response = choice(action.label(), Command::VersionMatch);
-                    response.primary = matches!(
+                    let mut response = Choice::new(action.label(), Command::VersionMatch);
+                    if matches!(
                         action,
                         shrimply_cross_ui_core::editor::MatchVersion::RestartService(_)
-                    );
+                    ) {
+                        response = response.primary();
+                    }
                     choices.push(response);
                 }
                 Dialog::new("Service Version Mismatch", choices)
@@ -2090,11 +2147,11 @@ impl App {
             }
             LoadEvent::ConfirmKdenlive => Dialog::new(
                 "Import Kdenlive project?",
-                vec![choice("Convert", Command::ImportKdenlive)],
+                vec![Choice::new("Convert", Command::ImportKdenlive)],
             ),
             LoadEvent::ChooseOtioSettings => Dialog::new(
                 "Import OTIO",
-                vec![choice("Import at 1080p, 30 fps", Command::ImportOtio)],
+                vec![Choice::new("Import at 1080p, 30 fps", Command::ImportOtio)],
             ),
             LoadEvent::ConfirmFrameGridRepair => Dialog::repair(Command::Repair),
             LoadEvent::ChooseDestination {
@@ -2119,7 +2176,7 @@ impl App {
             }
             LoadEvent::ImportWarnings(warnings) => Dialog::new(
                 "Import warnings",
-                vec![choice("Continue", Command::ImportWarnings)],
+                vec![Choice::new("Continue", Command::ImportWarnings)],
             )
             .warning()
             .message(warnings.join("\n")),
@@ -2181,16 +2238,3 @@ fn trust_dialog(review: &shrimply_trust_core::Review) -> Dialog {
 }
 
 use web_time::Instant;
-
-impl Dialog {
-    fn has_location(&self) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.location.is_some()
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            false
-        }
-    }
-}

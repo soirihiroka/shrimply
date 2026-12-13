@@ -163,14 +163,23 @@ pub fn active_sessions() -> Result<Vec<ActiveSession>, String> {
             runtime.handle(),
         );
     }
-    let mut sessions: Vec<_> = runtime.block_on(probes.join_all()).into_iter().flatten().collect();
+    let mut sessions: Vec<_> = runtime
+        .block_on(probes.join_all())
+        .into_iter()
+        .flatten()
+        .collect();
     sessions.sort_by(|a, b| a.project_path.cmp(&b.project_path));
     Ok(sessions)
 }
 
 async fn session_identity(channel: Channel) -> Option<ActiveSession> {
     let mut client = EditingServiceClient::new(channel);
-    let req = timed_request(rpc::Project { path: String::new() }, WRITE_TIMEOUT);
+    let req = timed_request(
+        rpc::Project {
+            path: String::new(),
+        },
+        WRITE_TIMEOUT,
+    );
     match client.handshake(req).await {
         Ok(reply) => {
             let reply = reply.into_inner();
@@ -181,9 +190,14 @@ async fn session_identity(channel: Channel) -> Option<ActiveSession> {
             })
         }
         Err(error) if error.code() == Code::FailedPrecondition => {
-            let path = error.message().strip_prefix("editing service is open for ")?;
+            let path = error
+                .message()
+                .strip_prefix("editing service is open for ")?;
             let reply = client
-                .handshake(timed_request(rpc::Project { path: path.into() }, WRITE_TIMEOUT))
+                .handshake(timed_request(
+                    rpc::Project { path: path.into() },
+                    WRITE_TIMEOUT,
+                ))
                 .await
                 .ok()?
                 .into_inner();
@@ -205,7 +219,10 @@ fn endpoint_path(owner: &ProjectLockOwner, prefix: &str) -> Result<PathBuf, Stri
                 .iter()
                 .map(|b| format!("{b:02x}"))
                 .collect();
-            format!("{prefix}-{}-{pid}.sock", &hash[..FLATPAK_INSTANCE_HASH_LENGTH])
+            format!(
+                "{prefix}-{}-{pid}.sock",
+                &hash[..FLATPAK_INSTANCE_HASH_LENGTH]
+            )
         }
     };
     Ok(runtime_directory()?.join(filename))
@@ -243,7 +260,9 @@ impl Bridge {
         }
         let owner = shrimply_project_document::project::project_lock_record(&path)
             .map_err(BridgeError::Transport)?
-            .ok_or_else(|| BridgeError::Transport(format!("{} has no project session", path.display())))?;
+            .ok_or_else(|| {
+                BridgeError::Transport(format!("{} has no project session", path.display()))
+            })?;
         let socket_path = socket_path(&owner).map_err(BridgeError::Transport)?;
         let channel = connect_channel(&socket_path, owner.pid()).map_err(|error| {
             if endpoint_path(&owner, "editing")
@@ -346,7 +365,11 @@ impl Bridge {
     }
 
     #[cfg(not(target_os = "android"))]
-    fn wait_for_owner(path: &Path, pid: u32, mut child: Option<Child>) -> Result<Self, BridgeError> {
+    fn wait_for_owner(
+        path: &Path,
+        pid: u32,
+        mut child: Option<Child>,
+    ) -> Result<Self, BridgeError> {
         let result = poll_until(|expired| {
             if let Ok(bridge) = Self::connect(path) {
                 return Ok(Some(bridge));
@@ -445,19 +468,31 @@ impl Bridge {
         let socket = endpoint_path(expected, "editing").map_err(BridgeError::Transport)?;
         let io_err = |e| BridgeError::Transport(format!("project session: {e}"));
         let mut stream = shrimply_local_ipc::Stream::connect(&socket).map_err(io_err)?;
-        stream.set_write_timeout(Some(WRITE_TIMEOUT)).map_err(io_err)?;
-        stream.set_read_timeout(Some(START_TIMEOUT)).map_err(io_err)?;
-        if project_lock_record(&path).map_err(BridgeError::Transport)?.as_ref() != Some(expected) {
+        stream
+            .set_write_timeout(Some(WRITE_TIMEOUT))
+            .map_err(io_err)?;
+        stream
+            .set_read_timeout(Some(START_TIMEOUT))
+            .map_err(io_err)?;
+        if project_lock_record(&path)
+            .map_err(BridgeError::Transport)?
+            .as_ref()
+            != Some(expected)
+        {
             return Err(owner_changed());
         }
         let project_path = path
             .to_str()
             .ok_or_else(|| BridgeError::Transport("project path must be UTF-8".into()))?;
-        let req = serde_json::json!({"project_path": project_path, "command": Self::close_command(None)});
+        let req =
+            serde_json::json!({"project_path": project_path, "command": Self::close_command(None)});
         serde_json::to_writer(&mut stream, &req).map_err(transport)?;
         stream.write_all(b"\n").map_err(io_err)?;
         let mut line = String::new();
-        BufReader::new(stream).take(64 * 1024).read_line(&mut line).map_err(io_err)?;
+        BufReader::new(stream)
+            .take(64 * 1024)
+            .read_line(&mut line)
+            .map_err(io_err)?;
         let mut response: serde_json::Value = serde_json::from_str(&line).map_err(transport)?;
         if let Some(error) = response["error"].as_str() {
             return Err(BridgeError::Rejected(error.into()));
@@ -510,7 +545,10 @@ impl Bridge {
             }
             Ok(None)
         })?;
-        result.as_object_mut().expect("close response is an object").remove("closing");
+        result
+            .as_object_mut()
+            .expect("close response is an object")
+            .remove("closing");
         result["closed"] = serde_json::json!(true);
         Ok(result)
     }
@@ -537,7 +575,10 @@ impl Bridge {
             self.call(timeout, client.execute(req))?
         };
         shrimply_rpc::decode(&reply.msgpack).map_err(|e| {
-            self.error(Status::internal(format!("invalid project session response: {e}")), timeout)
+            self.error(
+                Status::internal(format!("invalid project session response: {e}")),
+                timeout,
+            )
         })
     }
 

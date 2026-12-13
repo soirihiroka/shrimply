@@ -37,10 +37,6 @@ impl DecodeControl {
     pub fn generation(&self) -> u64 {
         self.generation
     }
-
-    pub fn generation_check(&self) -> (&AtomicU64, u64) {
-        (self.latest_generation.as_ref(), self.generation)
-    }
 }
 
 pub type DecodedVisual = (Time, Arc<VideoFrame>);
@@ -120,6 +116,16 @@ pub fn braw_uses_sdk_sidecar(source: &AssetSnapshot) -> bool {
 
 pub(crate) fn is_superseded(controls: DecodeControls<'_>) -> bool {
     controls.iter().flatten().any(|c| c.superseded())
+}
+
+pub(crate) fn indexed_next_frame_time(
+    next: u64,
+    frames: u64,
+    rate: panko_core::Fraction,
+) -> Option<Time> {
+    (next < frames)
+        .then(|| panko_core::time_from_frame(next, rate))
+        .flatten()
 }
 
 pub(crate) fn validate_frame_geometry(
@@ -522,15 +528,6 @@ impl FfmpegSession {
         }
     }
 
-    pub fn open(
-        source: &AssetSnapshot,
-        media_track_id: u32,
-        backend: impl FnOnce(&ffmpeg::codec::Parameters) -> Result<DecoderBackend, String>,
-        cancellation: Option<DecodeControl>,
-    ) -> Result<Self, String> {
-        Self::open_inner(source, media_track_id, backend, cancellation, None, false)
-    }
-
     fn open_inner(
         source: &AssetSnapshot,
         media_track_id: u32,
@@ -825,11 +822,13 @@ impl FfmpegSession {
                     .io_control
                     .as_ref()
                     .map(|control| control.lock().expect("video I/O cancellation").clone());
-                *self = Self::open(
+                *self = Self::open_inner(
                     &self.source,
                     self.media_track_id,
                     |_| Ok(DecoderBackend::Software),
                     cancellation,
+                    None,
+                    false,
                 )?;
                 self.frame_inner(position, None, controls, mode)
             }
@@ -880,11 +879,12 @@ impl FfmpegSession {
             return Ok(DecodeOutcome::Frame(Some(frame)));
         }
         if self.decoder_eof && self.position_at_or_after_decoded_end(position) {
-            self.active_request = None;
-            let frame = cached.filter(|frame| frame.0 <= position).ok_or_else(|| {
-                self.missing_frame_error(position, "interactive request started at end-of-stream")
-            })?;
-            return Ok(DecodeOutcome::Frame(Some(frame)));
+            return self.eof_frame(
+                position,
+                cached.filter(|frame| frame.0 <= position),
+                "interactive request started at end-of-stream",
+                false,
+            );
         }
 
         // Random interactive seeks deliberately return the first decoded frame. A later settled
@@ -914,14 +914,12 @@ impl FfmpegSession {
             let frame = match self.next_frame(controls)? {
                 NextFrame::Frame(frame) => frame,
                 NextFrame::EndOfStream => {
-                    self.active_request = None;
-                    let frame = cached.filter(|frame| frame.0 <= position).ok_or_else(|| {
-                        self.missing_frame_error(
-                            position,
-                            "interactive request reached end-of-stream",
-                        )
-                    })?;
-                    return Ok(DecodeOutcome::Frame(Some(frame)));
+                    return self.eof_frame(
+                        position,
+                        cached.filter(|frame| frame.0 <= position),
+                        "interactive request reached end-of-stream",
+                        false,
+                    );
                 }
                 NextFrame::Superseded => return Ok(DecodeOutcome::Superseded(progress)),
             };
@@ -973,11 +971,12 @@ impl FfmpegSession {
             candidate = Some(best_before);
         }
         if self.decoder_eof && self.position_at_or_after_decoded_end(position) {
-            self.finish_exact(position);
-            let frame = candidate.ok_or_else(|| {
-                self.missing_frame_error(position, "exact request started at end-of-stream")
-            })?;
-            return Ok(DecodeOutcome::Frame(Some(frame)));
+            return self.eof_frame(
+                position,
+                candidate,
+                "exact request started at end-of-stream",
+                true,
+            );
         }
 
         // A settled cursor's consecutive decoded frames prove this interval
@@ -1053,11 +1052,12 @@ impl FfmpegSession {
             let frame = match self.next_frame(controls)? {
                 NextFrame::Frame(frame) => frame,
                 NextFrame::EndOfStream => {
-                    self.finish_exact(position);
-                    let frame = candidate.ok_or_else(|| {
-                        self.missing_frame_error(position, "exact request reached end-of-stream")
-                    })?;
-                    return Ok(DecodeOutcome::Frame(Some(frame)));
+                    return self.eof_frame(
+                        position,
+                        candidate,
+                        "exact request reached end-of-stream",
+                        true,
+                    );
                 }
                 NextFrame::Superseded => return Ok(DecodeOutcome::Superseded(candidate)),
             };
@@ -1370,6 +1370,22 @@ impl FfmpegSession {
                 return Ok(Some(packet));
             }
         }
+    }
+
+    fn eof_frame(
+        &mut self,
+        position: Time,
+        candidate: Option<DecodedVisual>,
+        stage: &str,
+        exact: bool,
+    ) -> Result<DecodeOutcome, String> {
+        if exact {
+            self.finish_exact(position);
+        } else {
+            self.active_request = None;
+        }
+        let frame = candidate.ok_or_else(|| self.missing_frame_error(position, stage))?;
+        Ok(DecodeOutcome::Frame(Some(frame)))
     }
 
     fn missing_frame_error(&self, position: Time, stage: &str) -> String {

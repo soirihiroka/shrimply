@@ -45,11 +45,8 @@ impl Submission {
         }
     }
 
-    pub(crate) fn from_index(device: Arc<Device>, index: wgpu::SubmissionIndex) -> Self {
-        Self {
-            device,
-            index: Some(index),
-        }
+    pub(crate) fn from_index(device: Arc<Device>, index: Option<wgpu::SubmissionIndex>) -> Self {
+        Self { device, index }
     }
 
     pub fn completed(&self) -> Result<bool, String> {
@@ -174,15 +171,22 @@ impl Renderer {
         source.readback()
     }
 
-    pub fn pack_texture_view(&self, source: &wgpu::TextureView) -> Result<(Buffer, Submission), String> {
+    pub fn pack_texture_view(
+        &self,
+        source: &wgpu::TextureView,
+    ) -> Result<(Buffer, Submission), String> {
         let size = source.texture().size();
-        let output = self.allocate(checked_rgba_bytes(size.width, size.height, "Packed texture")?)?;
-        let mut encoder = self
-            .device
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Ika pack texture"),
-            });
+        let output = self.allocate(checked_rgba_bytes(
+            size.width,
+            size.height,
+            "Packed texture",
+        )?)?;
+        let mut encoder =
+            self.device
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("Ika pack texture"),
+                });
         self.compositor
             .pack_rgba(&self.device.device, &mut encoder, source, output.raw());
         let index = self.device.queue.submit(Some(encoder.finish()));
@@ -213,20 +217,26 @@ impl Renderer {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let level0 = texture.create_view(&wgpu::TextureViewDescriptor {
             base_mip_level: 0,
             mip_level_count: Some(1),
             ..Default::default()
         });
-        let mut encoder = self
-            .device
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Ika unpack preview"),
-            });
-        self.compositor
-            .unpack_rgba(&self.device.device, &mut encoder, buffer.raw(), size[0], &level0);
+        let mut encoder =
+            self.device
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("Ika unpack preview"),
+                });
+        self.compositor.unpack_rgba(
+            &self.device.device,
+            &mut encoder,
+            buffer.raw(),
+            size[0],
+            &level0,
+        );
         if mip_level_count > 1 {
             self.generate_mips(&mut encoder, &texture, mip_level_count);
         }
@@ -242,20 +252,37 @@ impl Renderer {
     ) {
         let format = texture.format();
         let pipeline = if format == wgpu::TextureFormat::Rgba8Unorm {
-            self.mip_pipeline.get_or_insert_with(|| create_mip_pipeline(&self.device.device, format))
+            self.mip_pipeline
+                .get_or_insert_with(|| create_mip_pipeline(&self.device.device, format))
                 as &wgpu::RenderPipeline
         } else {
             // Rare HDR environment mipmaps (Rgba16Float)
             let p = create_mip_pipeline(&self.device.device, format);
             let layout = p.get_bind_group_layout(0);
             for level in 1..levels {
-                blit_mip_level(&self.device.device, encoder, &p, &layout, &self.linear_sampler, texture, level);
+                blit_mip_level(
+                    &self.device.device,
+                    encoder,
+                    &p,
+                    &layout,
+                    &self.linear_sampler,
+                    texture,
+                    level,
+                );
             }
             return;
         };
         let layout = pipeline.get_bind_group_layout(0);
         for level in 1..levels {
-            blit_mip_level(&self.device.device, encoder, pipeline, &layout, &self.linear_sampler, texture, level);
+            blit_mip_level(
+                &self.device.device,
+                encoder,
+                pipeline,
+                &layout,
+                &self.linear_sampler,
+                texture,
+                level,
+            );
         }
     }
 
@@ -275,12 +302,12 @@ impl Renderer {
         &self,
         stages: impl IntoIterator<Item = (&'a Arguments, [usize; 3])>,
     ) -> Result<Submission, String> {
-        let mut encoder = self
-            .device
-            .device
-            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                label: Some("Ika compute batch"),
-            });
+        let mut encoder =
+            self.device
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("Ika compute batch"),
+                });
         let mut any = false;
         for (args, extent) in stages {
             if extent.contains(&0) {
@@ -303,16 +330,15 @@ impl Renderer {
                     })
             });
             let mut entries = Vec::with_capacity(args.kernel.bindings.len() + 1);
-            if let (Some(binding), Some(buf)) = (args.kernel.uniform_binding, uniform_buf.as_ref()) {
+            if let (Some(binding), Some(buf)) = (args.kernel.uniform_binding, uniform_buf.as_ref())
+            {
                 entries.push(wgpu::BindGroupEntry {
                     binding,
                     resource: buf.as_entire_binding(),
                 });
             }
             for (spec, (_, buf)) in args.kernel.bindings.iter().zip(&args.buffers) {
-                let raw = buf
-                    .as_ref()
-                    .map_or(&self.device.dummy_storage, Buffer::raw);
+                let raw = buf.as_ref().map_or(&self.device.dummy_storage, Buffer::raw);
                 entries.push(wgpu::BindGroupEntry {
                     binding: spec.binding,
                     resource: raw.as_entire_binding(),
@@ -409,8 +435,8 @@ impl Renderer {
                 .collect();
             Some(self.upload(pod_bytes(&packed))?)
         };
-        let transform_count = u32::try_from(transforms.len())
-            .map_err(|_| "Motion transform count overflow")?;
+        let transform_count =
+            u32::try_from(transforms.len()).map_err(|_| "Motion transform count overflow")?;
         let mut stages = Vec::with_capacity(layers.len());
         for (index, (params, buffer)) in layers.iter().enumerate() {
             let mut args = self.arguments("composite_layer")?;

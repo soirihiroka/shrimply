@@ -34,7 +34,6 @@ pub fn builder(title: &str) -> WindowBuilder {
             },
             "shrimply-nori",
         )
-        // GtkWindow's resize band and corner extension in logical pixels.
         .client_decorations(ResizeBorder::new(12.0).corner_extent(24.0))
         .transparent(cfg!(any(target_os = "linux", target_os = "macos", windows)))
 }

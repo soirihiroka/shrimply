@@ -22,7 +22,7 @@ pub fn paint_colors(svg: &str) -> Vec<SvgPaintColor> {
             let Some((_, value, next)) = find_attr(rest, attr) else {
                 break;
             };
-            if let Some(color) = panko::parse_css_color(value) {
+            if let Some(color) = parse_svg_color(value) {
                 push_unique(&mut colors, SvgPaintColor { kind, color });
             }
             rest = next;
@@ -35,7 +35,7 @@ pub fn paint_colors(svg: &str) -> Vec<SvgPaintColor> {
         };
         for (name, value) in style.split(';').filter_map(|d| d.split_once(':')) {
             if let Some(kind) = paint_kind(name.trim())
-                && let Some(color) = panko::parse_css_color(value)
+                && let Some(color) = parse_svg_color(value)
             {
                 push_unique(&mut colors, SvgPaintColor { kind, color });
             }
@@ -123,12 +123,19 @@ fn rewrite_tag<'a>(
     rewritten
 }
 
+fn parse_svg_color(value: &str) -> Option<Color<u8>> {
+    let value = value.trim();
+    (!value.eq_ignore_ascii_case("transparent"))
+        .then(|| panko::parse_css_color(value))
+        .flatten()
+}
+
 fn replaced_color_str(
     value: &str,
     kind: SvgPaintKind,
     overrides: &[SvgColorOverride],
 ) -> Option<String> {
-    panko::parse_css_color(value)
+    parse_svg_color(value)
         .and_then(|color| override_color(overrides, kind, color))
         .map(svg_color_string)
 }

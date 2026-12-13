@@ -33,13 +33,13 @@ impl Navigation {
         if !self.active() {
             return None;
         }
-        let mut response = PreviewResponse::handled();
+        let mut r = PreviewResponse::handled();
         if event.key == Key::Escape {
-            self.cancel();
-            response.redraw = true;
-            response.cursor = CursorUpdate::Clear;
+            self.drag = None;
+            r.redraw = true;
+            r.cursor = CursorUpdate::Clear;
         }
-        Some(response)
+        Some(r)
     }
 
     pub fn pointer(
@@ -65,44 +65,43 @@ impl Navigation {
                 if busy {
                     return Some(PreviewResponse::IGNORED);
                 }
+                let p = input.sample.position;
                 self.drag.get_or_insert(Drag {
-                    origin: input.sample.position,
-                    previous: input.sample.position,
+                    origin: p,
+                    previous: p,
                     moved: false,
                 });
             }
             PointerEvent::Hover(input) if self.active() => {
-                self.pan(fit, bounds, input.sample.position);
+                self.pan(fit, bounds, input.sample.position)
             }
             PointerEvent::Samples { input, samples }
                 if self.active() && input.button == PointerButton::Middle =>
             {
-                if let Some(drag) = &mut self.drag {
-                    drag.moved |= samples
+                if let Some(d) = &mut self.drag {
+                    d.moved |= samples
                         .iter()
-                        .any(|sample| math::preview_dragged(drag.origin, sample.position));
+                        .any(|s| math::preview_dragged(d.origin, s.position));
                 }
                 self.pan(fit, bounds, input.sample.position);
             }
             PointerEvent::End(input) if self.active() && input.button == PointerButton::Middle => {
                 self.pan(fit, bounds, input.sample.position);
-                if self.drag.take().is_some_and(|drag| !drag.moved) {
+                if self.drag.take().is_some_and(|d| !d.moved) {
                     self.reset();
                 }
             }
-            PointerEvent::Cancel if self.active() => self.cancel(),
+            PointerEvent::Cancel if self.active() => self.drag = None,
             _ if self.active() => {}
             _ => return None,
         }
         Some(PreviewResponse {
-            handled: true,
-            redraw: true,
             cursor: if self.active() {
                 CursorUpdate::Set(Cursor::Grabbing)
             } else {
                 CursorUpdate::Clear
             },
-            ..PreviewResponse::IGNORED
+            ..PreviewResponse::handled().redraw()
         })
     }
 
@@ -142,11 +141,9 @@ impl Navigation {
     pub fn reset(&mut self) {
         *self = Self::default();
     }
-
     pub const fn active(&self) -> bool {
         self.drag.is_some()
     }
-
     pub fn cancel(&mut self) {
         self.drag = None;
     }
@@ -161,7 +158,7 @@ impl Navigation {
         self.center = math::preview_center(clamped, bounds);
     }
 
-    fn scroll(&mut self, fit: Rect, bounds: Rect, position: Vec2, steps: f32) {
+    fn scroll(&mut self, fit: Rect, bounds: Rect, pos: Vec2, steps: f32) {
         if self.active() || !steps.is_finite() || steps == 0.0 {
             return;
         }
@@ -169,8 +166,7 @@ impl Navigation {
         if zoom == self.zoom {
             return;
         }
-        let rect =
-            math::cursor_zoom_rect(self.content_rect(fit, bounds), self.zoom, zoom, position);
+        let rect = math::cursor_zoom_rect(self.content_rect(fit, bounds), self.zoom, zoom, pos);
         self.zoom = zoom;
         if zoom == math::MIN_PREVIEW_ZOOM {
             self.reset();
@@ -179,18 +175,16 @@ impl Navigation {
         }
     }
 
-    fn pan(&mut self, fit: Rect, bounds: Rect, position: Vec2) {
-        let Some(mut drag) = self.drag else {
-            return;
-        };
-        drag.moved |= math::preview_dragged(drag.origin, position);
-        if drag.moved {
+    fn pan(&mut self, fit: Rect, bounds: Rect, pos: Vec2) {
+        let Some(mut d) = self.drag else { return };
+        d.moved |= math::preview_dragged(d.origin, pos);
+        if d.moved {
             if self.zoom > math::MIN_PREVIEW_ZOOM {
-                let rect = self.content_rect(fit, bounds);
-                self.set_center(fit, bounds, rect.translated(position - drag.previous));
+                let rect = self.content_rect(fit, bounds).translated(pos - d.previous);
+                self.set_center(fit, bounds, rect);
             }
-            drag.previous = position;
+            d.previous = pos;
         }
-        self.drag = Some(drag);
+        self.drag = Some(d);
     }
 }

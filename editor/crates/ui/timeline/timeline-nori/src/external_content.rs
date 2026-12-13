@@ -1,16 +1,22 @@
-use std::fs::{self, File};
-use std::io::Read;
-use std::path::Path;
-use std::path::PathBuf;
-use std::sync::mpsc;
+use std::{
+    fs::{self, File},
+    io::Read,
+    path::{Path, PathBuf},
+    sync::mpsc,
+};
 
+use shrimply_editing_api::imports::dragged_bin_files;
 use shrimply_player_core as player_state;
 use shrimply_project_document::project::project_directory;
 
 use super::*;
+use crate::import_queue::{BatchId, Destination, ImportStart, Placement, SourceDeletion};
 
 const CLIPBOARD_MEDIA_DIR: &str = "media/clipboard";
 pub const MAX_CLIPBOARD_IMAGE_BYTES: usize = 100 * 1024 * 1024;
+pub const MASK_DRAG_MIME: &str = "application/x-shrimply-mask-modifier";
+pub use shrimply_editing_api::imports::PROJECT_FILE_DRAG_MIME;
+pub(crate) use shrimply_media_import::OwnedFile;
 
 pub enum ExternalText {
     Text(String),
@@ -39,8 +45,8 @@ impl ExternalDrop {
 
 pub enum ExternalDropAction {
     Complete,
-    Importing(crate::import_queue::BatchId),
-    ConfirmRemux { batch: crate::import_queue::BatchId },
+    Importing(BatchId),
+    ConfirmRemux { batch: BatchId },
 }
 
 pub struct RemuxPrompt {
@@ -62,21 +68,24 @@ pub fn remux_prompt() -> RemuxPrompt {
 }
 
 pub struct ExternalImportEvent {
-    pub batch: crate::import_queue::BatchId,
+    pub batch: BatchId,
     pub retained_paths: Option<Vec<PathBuf>>,
 }
 
 pub(crate) struct PendingDownload {
     receiver: mpsc::Receiver<Result<(OwnedFile, String), String>>,
-    placement: crate::import_queue::Placement,
-    batch: crate::import_queue::BatchId,
+    placement: Placement,
+    batch: BatchId,
 }
 
-pub const MASK_DRAG_MIME: &str = "application/x-shrimply-mask-modifier";
-pub use shrimply_editing_api::imports::PROJECT_FILE_DRAG_MIME;
-use shrimply_editing_api::imports::dragged_bin_files;
-
-pub(crate) use shrimply_media_import::OwnedFile;
+#[derive(Clone)]
+pub struct TextPreview {
+    pub text: String,
+    pub kind: TrackKind,
+    pub track_index: usize,
+    pub start: Time,
+    pub end: Time,
+}
 
 fn image_url(text: &str) -> Option<&str> {
     text.lines()
@@ -85,8 +94,9 @@ fn image_url(text: &str) -> Option<&str> {
 }
 
 pub fn classify_external_text(text: String) -> ExternalText {
-    let url = image_url(&text).map(str::to_owned);
-    url.map_or(ExternalText::Text(text), ExternalText::ImageUrl)
+    image_url(&text)
+        .map(str::to_owned)
+        .map_or(ExternalText::Text(text), ExternalText::ImageUrl)
 }
 
 pub(super) fn validate_dropped_files(paths: &[PathBuf]) -> Result<(), String> {
@@ -108,8 +118,10 @@ pub(super) fn validate_dropped_files(paths: &[PathBuf]) -> Result<(), String> {
 fn download_image(url: &str) -> Result<(OwnedFile, String), String> {
     let source = shrimply_asset::remote::public_source_url(url)?;
     let response = shrimply_asset::remote::load(url, MAX_CLIPBOARD_IMAGE_BYTES)?;
-    let file = OwnedFile::new(store_clipboard_image(&response.bytes)?);
-    Ok((file, source))
+    Ok((
+        OwnedFile::new(store_clipboard_image(&response.bytes)?),
+        source,
+    ))
 }
 
 /// URI lists can contain comments and GNOME's copy/cut operation header.
@@ -211,14 +223,10 @@ pub fn store_clipboard_visual_file(path: &Path) -> Result<Option<PathBuf>, Strin
     ) {
         return store_clipboard_image(&bytes).map(Some);
     }
-
     let extension = path
         .extension()
         .and_then(|extension| extension.to_str())
         .ok_or("clipboard visual file has no extension")?;
-    if bytes.is_empty() {
-        return Err("clipboard visual file is empty".into());
-    }
     store_clipboard_bytes(&bytes, extension).map(Some)
 }
 
@@ -254,16 +262,32 @@ fn store_clipboard_bytes(bytes: &[u8], extension: &str) -> Result<PathBuf, Strin
     Ok(path)
 }
 
-#[derive(Clone)]
-pub struct TextPreview {
-    pub text: String,
-    pub kind: TrackKind,
-    pub track_index: usize,
-    pub start: Time,
-    pub end: Time,
-}
-
 impl crate::scene::Scene {
+    fn fail_external_batch(&mut self, batch: BatchId, error: Option<String>) {
+        self.external_owned_files.remove(&batch);
+        self.external_import_events.push_back(ExternalImportEvent {
+            batch,
+            retained_paths: None,
+        });
+        if let Some(error) = error {
+            self.pending_errors.push_back(error);
+        }
+    }
+
+    fn hit_video_drop(&self, point: Vec2) -> Option<project::ItemAddress> {
+        if !self.drop_surface_target(point) {
+            return None;
+        }
+        let project = self.project.borrow();
+        let hit = crate::folded_sequence::hit_projected_item(
+            &project,
+            self.view(),
+            f64::from(point.x),
+            f64::from(point.y),
+        )?;
+        matches!(hit.key, project::ItemAddress::Video { .. }).then_some(hit.key)
+    }
+
     pub fn preview_external_drop(&mut self, content: Option<ExternalDrop>, point: Vec2) -> bool {
         match content {
             Some(ExternalDrop::Files(paths)) => self.update_external_files_preview(&paths, point),
@@ -294,18 +318,20 @@ impl crate::scene::Scene {
             self.clear_drop_preview();
             return false;
         }
-        let Some(path) = paths.first() else {
-            self.clear_drop_preview();
-            return false;
-        };
-        self.update_drop_preview(path.clone(), point)
+        match paths.first() {
+            Some(path) => self.update_drop_preview(path.clone(), point),
+            None => {
+                self.clear_drop_preview();
+                false
+            }
+        }
     }
 
     pub fn paste_content(
         &mut self,
         paste: &crate::scene::ClipboardPaste,
         content: ClipboardContent,
-    ) -> Result<Option<crate::import_queue::ImportStart>, String> {
+    ) -> Result<Option<ImportStart>, String> {
         match content {
             ClipboardContent::Text(text) => {
                 self.paste_text_at(paste, text)?;
@@ -324,11 +350,7 @@ impl crate::scene::Scene {
         self.paste_text_at(&self.clipboard_paste(), text)
     }
 
-    fn drop_project_files(
-        &mut self,
-        payload: &str,
-        point: Vec2,
-    ) -> Result<crate::import_queue::BatchId, String> {
+    fn drop_project_files(&mut self, payload: &str, point: Vec2) -> Result<BatchId, String> {
         let files = dragged_bin_files(payload);
         let preparation = files.as_ref().and_then(|(project_path, paths)| {
             self.take_project_file_inspection(project_path, paths)
@@ -349,15 +371,12 @@ impl crate::scene::Scene {
         &mut self,
         paths: Vec<PathBuf>,
         point: Option<Vec2>,
-    ) -> Result<crate::import_queue::ImportStart, String> {
+    ) -> Result<ImportStart, String> {
         let destination = self.external_files_destination(point)?;
         self.enqueue_files(paths, Vec::new(), destination)
     }
 
-    pub fn external_files_destination(
-        &self,
-        point: Option<Vec2>,
-    ) -> Result<crate::import_queue::Destination, String> {
+    pub fn external_files_destination(&self, point: Option<Vec2>) -> Result<Destination, String> {
         if point.is_some_and(|point| !self.drop_surface_target(point)) {
             return Err("files cannot be inserted at this timeline position".into());
         }
@@ -368,8 +387,8 @@ impl crate::scene::Scene {
     pub fn enqueue_external_owned_files(
         &mut self,
         files: Vec<OwnedFile>,
-        destination: crate::import_queue::Destination,
-    ) -> Result<crate::import_queue::ImportStart, String> {
+        destination: Destination,
+    ) -> Result<ImportStart, String> {
         let paths = files.iter().map(|file| file.path().to_path_buf()).collect();
         self.enqueue_files(paths, files, destination)
     }
@@ -378,8 +397,8 @@ impl crate::scene::Scene {
         &mut self,
         paths: Vec<PathBuf>,
         files: Vec<OwnedFile>,
-        mut destination: crate::import_queue::Destination,
-    ) -> Result<crate::import_queue::ImportStart, String> {
+        mut destination: Destination,
+    ) -> Result<ImportStart, String> {
         if !files.is_empty() && files.len() == paths.len() {
             destination = destination.staged_sources();
         }
@@ -412,78 +431,67 @@ impl crate::scene::Scene {
     ) -> Result<ExternalDropAction, String> {
         match content {
             ExternalDrop::NativeImage | ExternalDrop::NativeFiles => {
-                return Err("Missing native data for the drop".into());
+                Err("Missing native data for the drop".into())
             }
             ExternalDrop::ImageBytes(bytes) => {
                 let destination = self.external_files_destination(point)?;
                 let file = OwnedFile::new(store_clipboard_image(&bytes)?);
                 let import = self.enqueue_external_owned_files(vec![file], destination)?;
-                return Ok(ExternalDropAction::Importing(import.batch));
+                Ok(ExternalDropAction::Importing(import.batch))
             }
             ExternalDrop::Files(paths) => {
                 let started = self.enqueue_external_files(paths, point)?;
-                return Ok(if started.needs_remux {
+                Ok(if started.needs_remux {
                     ExternalDropAction::ConfirmRemux {
                         batch: started.batch,
                     }
                 } else {
                     ExternalDropAction::Importing(started.batch)
-                });
+                })
             }
-            ExternalDrop::ProjectFile(payload) => {
-                return self
-                    .drop_project_files(&payload, point.ok_or("Missing timeline drop position")?)
-                    .map(ExternalDropAction::Importing);
-            }
+            ExternalDrop::ProjectFile(payload) => self
+                .drop_project_files(&payload, point.ok_or("Missing timeline drop position")?)
+                .map(ExternalDropAction::Importing),
             ExternalDrop::Text(text) => {
-                if !self.insert_external_text(text, point) {
-                    return Err("text cannot be inserted at this timeline position".into());
+                if self.insert_external_text(text, point) {
+                    Ok(ExternalDropAction::Complete)
+                } else {
+                    Err("text cannot be inserted at this timeline position".into())
                 }
             }
             ExternalDrop::ImageUrl(url) => {
                 if point.is_some_and(|point| !self.external_drop_target(point)) {
                     return Err("image cannot be inserted at this timeline position".into());
                 }
-                return Ok(ExternalDropAction::Importing(
+                Ok(ExternalDropAction::Importing(
                     self.enqueue_external_image_url(url, point),
-                ));
+                ))
             }
             ExternalDrop::Mask(modifier_id) => {
                 let modifier_id = modifier_id
                     .parse()
                     .map_err(|error| format!("invalid mask modifier ID: {error}"))?;
-                if !self.assign_mask_source_at(
+                if self.assign_mask_source_at(
                     modifier_id,
                     point.ok_or("mask drops require a timeline position")?,
                 )? {
-                    return Err("mask source requires a compatible video item".into());
+                    Ok(ExternalDropAction::Complete)
+                } else {
+                    Err("mask source requires a compatible video item".into())
                 }
             }
         }
-        Ok(ExternalDropAction::Complete)
     }
 
-    pub fn confirm_import_remux(
-        &mut self,
-        batch: crate::import_queue::BatchId,
-        accepted: bool,
-    ) -> Result<(), String> {
+    pub fn confirm_import_remux(&mut self, batch: BatchId, accepted: bool) -> Result<(), String> {
         self.external_imports.confirm_remux(batch, accepted)
     }
 
-    pub fn enqueue_external_image_url(
-        &mut self,
-        url: String,
-        point: Option<Vec2>,
-    ) -> crate::import_queue::BatchId {
+    pub fn enqueue_external_image_url(&mut self, url: String, point: Option<Vec2>) -> BatchId {
         self.download_at(url, self.external_placement(point))
     }
 
-    pub(crate) fn download_at(
-        &mut self,
-        url: String,
-        placement: crate::import_queue::Placement,
-    ) -> crate::import_queue::BatchId {
+    pub(crate) fn download_at(&mut self, url: String, placement: Placement) -> BatchId {
         let batch = self.external_imports.reserve_batch();
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
@@ -507,29 +515,24 @@ impl crate::scene::Scene {
                         .external_downloads
                         .pop_front()
                         .expect("external download exists");
-                    match result.and_then(|(file, url)| {
+                    let enqueued = result.and_then(|(file, url)| {
+                        let path = file.path().to_path_buf();
                         self.external_owned_files.insert(pending.batch, vec![file]);
-                        let path = self.external_owned_files[&pending.batch][0]
-                            .path()
-                            .to_path_buf();
-                        self.external_imports.enqueue_reserved(
+                        let project = self.project.borrow();
+                        let destination =
+                            crate::import_queue::destination(&project, pending.placement)?;
+                        self.external_imports.enqueue_batch(
                             pending.batch,
                             vec![path],
-                            &self.project.borrow(),
-                            pending.placement,
+                            &project,
+                            destination,
                             self.default_visual_duration,
-                            shrimply_project_document::project::AssetOrigin::Internet { url },
+                            project::AssetOrigin::Internet { url },
                         )
-                    }) {
+                    });
+                    match enqueued {
                         Ok(_) => changed = true,
-                        Err(error) => {
-                            self.external_owned_files.remove(&pending.batch);
-                            self.external_import_events.push_back(ExternalImportEvent {
-                                batch: pending.batch,
-                                retained_paths: None,
-                            });
-                            self.pending_errors.push_back(error);
-                        }
+                        Err(error) => self.fail_external_batch(pending.batch, Some(error)),
                     }
                 }
                 Err(mpsc::TryRecvError::Empty) => {}
@@ -538,28 +541,19 @@ impl crate::scene::Scene {
                         .external_downloads
                         .pop_front()
                         .expect("external download exists");
-                    self.external_import_events.push_back(ExternalImportEvent {
-                        batch: pending.batch,
-                        retained_paths: None,
-                    });
-                    self.pending_errors
-                        .push_back("Image download worker stopped unexpectedly".into());
+                    self.fail_external_batch(
+                        pending.batch,
+                        Some("Image download worker stopped unexpectedly".into()),
+                    );
                 }
             }
         }
-        loop {
-            let completion = self
-                .external_imports
-                .poll(&mut self.project.borrow_mut(), self.wake.as_ref());
-            let Some(completion) = completion else {
-                break;
-            };
+        while let Some(completion) = self
+            .external_imports
+            .poll(&mut self.project.borrow_mut(), self.wake.as_ref())
+        {
             if completion.cancelled {
-                self.external_owned_files.remove(&completion.batch);
-                self.external_import_events.push_back(ExternalImportEvent {
-                    batch: completion.batch,
-                    retained_paths: None,
-                });
+                self.fail_external_batch(completion.batch, None);
                 continue;
             }
             match crate::import::finish_track_import(
@@ -580,14 +574,7 @@ impl crate::scene::Scene {
                     });
                     changed = true;
                 }
-                Err(error) => {
-                    self.external_owned_files.remove(&completion.batch);
-                    self.external_import_events.push_back(ExternalImportEvent {
-                        batch: completion.batch,
-                        retained_paths: None,
-                    });
-                    self.pending_errors.push_back(error);
-                }
+                Err(error) => self.fail_external_batch(completion.batch, Some(error)),
             }
         }
         changed
@@ -599,27 +586,33 @@ impl crate::scene::Scene {
         self.external_import_events.drain(..)
     }
 
-    pub fn take_source_deletion(&mut self) -> Option<crate::import_queue::SourceDeletion> {
+    pub fn take_source_deletion(&mut self) -> Option<SourceDeletion> {
         self.external_imports.take_source_deletion()
     }
 
     pub fn mask_drop_target(&self, modifier_id: uuid::Uuid, point: Vec2) -> bool {
-        if !self.drop_surface_target(point) {
-            return false;
-        }
-        let project = self.project.borrow();
-        let Some(source @ project::ItemAddress::Video { .. }) =
-            crate::folded_sequence::hit_projected_item(
-                &project,
-                self.view(),
-                f64::from(point.x),
-                f64::from(point.y),
-            )
-            .map(|hit| hit.key)
-        else {
+        let Some(source) = self.hit_video_drop(point) else {
             return false;
         };
-        mask_owner(&project, &source, modifier_id).is_ok()
+        let project = self.project.borrow();
+        project
+            .video_tracks_for_path(source.sequence_path())
+            .is_some_and(|tracks| {
+                tracks
+                    .iter()
+                    .flat_map(|track| &track.items)
+                    .any(|item| {
+                        item.id != source.item_id()
+                            && item.modifiers.iter().any(|m| {
+                                m.id == modifier_id
+                                    && matches!(
+                                        &m.effect,
+                                        shrimply_visual_modifiers::ModifierEffect::Raster(r)
+                                            if matches!(&**r, shrimply_visual_modifiers::RasterModifierEffect::Mask(_))
+                                    )
+                            })
+                    })
+            })
     }
 
     pub fn assign_mask_source_at(
@@ -627,20 +620,7 @@ impl crate::scene::Scene {
         modifier_id: uuid::Uuid,
         point: Vec2,
     ) -> Result<bool, String> {
-        if !self.drop_surface_target(point) {
-            return Ok(false);
-        }
-        let source = {
-            let project = self.project.borrow();
-            crate::folded_sequence::hit_projected_item(
-                &project,
-                self.view(),
-                f64::from(point.x),
-                f64::from(point.y),
-            )
-            .map(|hit| hit.key)
-        };
-        let Some(source @ project::ItemAddress::Video { .. }) = source else {
+        let Some(source) = self.hit_video_drop(point) else {
             return Ok(false);
         };
         let changed = set_mask_source(&mut self.project.borrow_mut(), &source, modifier_id)?;
@@ -671,6 +651,11 @@ impl crate::scene::Scene {
             preview.end,
         )
     }
+
+    pub fn drop_bin_files(&mut self, payload: String, point: Vec2) -> Result<(), String> {
+        self.perform_external_drop(ExternalDrop::ProjectFile(payload), Some(point))
+            .map(|_| ())
+    }
 }
 
 fn set_mask_source(
@@ -686,70 +671,36 @@ fn set_mask_source(
     if project.video_item(source).is_none() {
         return Err("mask source item is no longer available".into());
     }
-    let owner = mask_owner(project, source, modifier_id)?;
-    let mask = project
-        .video_item_mut(&owner)
-        .and_then(|item| {
-            item.modifiers
-                .iter_mut()
-                .find(|modifier| modifier.id == modifier_id)
-        })
-        .and_then(|modifier| match &mut modifier.effect {
-            ModifierEffect::Raster(effect) => match &mut **effect {
-                RasterModifierEffect::Mask(mask) => Some(mask),
-                _ => None,
-            },
-            _ => None,
-        })
-        .ok_or("mask modifier is no longer available")?;
-    if mask.item_id == Some(source.item_id()) {
-        return Ok(false);
-    }
-    mask.item_id = Some(source.item_id());
-    project::commit_edit(project, "edit-mask-source");
-    Ok(true)
-}
-
-fn mask_owner(
-    project: &Project,
-    source: &project::ItemAddress,
-    modifier_id: uuid::Uuid,
-) -> Result<project::ItemAddress, String> {
-    use shrimply_visual_modifiers::{ModifierEffect, RasterModifierEffect};
-
-    let owner = project
-        .video_tracks_for_path(source.sequence_path())
-        .ok_or("mask source sequence is no longer available")?
-        .iter()
-        .find_map(|track| {
-            track.items.iter().find_map(|item| {
-                item.modifiers
-                    .iter()
-                    .any(|modifier| {
-                        modifier.id == modifier_id
-                            && matches!(
-                                modifier.effect,
-                                ModifierEffect::Raster(ref effect)
-                                    if matches!(&**effect, RasterModifierEffect::Mask(_))
-                            )
-                    })
-                    .then(|| project::ItemAddress::Video {
-                        sequence_path: source.sequence_path().to_vec(),
-                        track_id: track.id,
-                        item_id: item.id,
-                    })
+    let source_id = source.item_id();
+    let tracks = project
+        .video_tracks_for_path_mut(source.sequence_path())
+        .ok_or("mask source sequence is no longer available")?;
+    let (owner_id, mask) = tracks
+        .iter_mut()
+        .flat_map(|track| track.items.iter_mut())
+        .find_map(|item| {
+            let item_id = item.id;
+            item.modifiers.iter_mut().find_map(|modifier| {
+                if modifier.id != modifier_id {
+                    return None;
+                }
+                match &mut modifier.effect {
+                    ModifierEffect::Raster(effect) => match &mut **effect {
+                        RasterModifierEffect::Mask(mask) => Some((item_id, mask)),
+                        _ => None,
+                    },
+                    _ => None,
+                }
             })
         })
         .ok_or("mask modifier is no longer available")?;
-    if owner.item_id() == source.item_id() {
+    if owner_id == source_id {
         return Err("a mask source cannot be its own item".into());
     }
-    Ok(owner)
-}
-
-impl crate::scene::Scene {
-    pub fn drop_bin_files(&mut self, payload: String, point: Vec2) -> Result<(), String> {
-        self.perform_external_drop(ExternalDrop::ProjectFile(payload), Some(point))
-            .map(|_| ())
+    if mask.item_id == Some(source_id) {
+        return Ok(false);
     }
+    mask.item_id = Some(source_id);
+    project::commit_edit(project, "edit-mask-source");
+    Ok(true)
 }

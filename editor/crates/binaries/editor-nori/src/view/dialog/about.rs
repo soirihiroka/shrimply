@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::{About, FocusTarget};
+use crate::app::About;
 use nori_ui::{ButtonColor, RowGroup, button::Radius, canvas::sp};
 use shrimply_components_core::about;
 
@@ -23,8 +23,6 @@ fn section(choice: &crate::app::Choice) -> u8 {
     }
 }
 
-// AdwAboutDialog's main page uses a 128px application icon, a copyable
-// version pill and three groups. Subpages share the same scroll viewport.
 pub(super) fn draw(
     dialog: &mut Dialog,
     page: About,
@@ -98,11 +96,7 @@ fn draw_page(dialog: &mut Dialog, page: About, ui: &mut Ui<'_>, panel: Rect) {
         nori_ui::Sheet::title(ui, sheet.header, &dialog.title, ui.colors().background);
     }
     for action in [Action::Choice(0), Action::Dismiss] {
-        dialog.focus_order.push(FocusTarget {
-            action,
-            range: None,
-            tab_stop: true,
-        });
+        dialog.push_focus(action, None);
     }
     let viewport = sheet.content;
     let width = panel.width() - 24.;
@@ -177,9 +171,7 @@ fn draw_page(dialog: &mut Dialog, page: About, ui: &mut Ui<'_>, panel: Rect) {
             }
         }
         let mut indices = ui.scratch.vec();
-        for i in 1..dialog.choices.len() {
-            indices.push(i);
-        }
+        indices.extend(1..dialog.choices.len());
         for rows in
             indices.chunk_by(|&a, &b| section(&dialog.choices[a]) == section(&dialog.choices[b]))
         {
@@ -187,11 +179,7 @@ fn draw_page(dialog: &mut Dialog, page: About, ui: &mut Ui<'_>, panel: Rect) {
             for (&i, range) in group.layout(rows, |_| row_height) {
                 height = range.end;
                 let offset = y - origin;
-                dialog.focus_order.push(FocusTarget {
-                    action: Action::Choice(i),
-                    range: Some(offset + range.start..offset + range.end),
-                    tab_stop: true,
-                });
+                dialog.push_focus(Action::Choice(i), Some(offset + range.start..offset + range.end));
             }
             group.show(
                 ui,

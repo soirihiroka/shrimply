@@ -80,14 +80,11 @@ pub(super) fn draw(
         return;
     }
     let pending = dialog.form.as_ref().is_some_and(|f| f.pending);
-    let dismiss = dialog.form.as_ref().map_or(dialog.dismiss_label(), |f| {
-        ui.scratch
-            .text(crate::app::settings::model::text(&f.model, "cancel_label"))
-    });
-    let submit = dialog.form.as_ref().map(|f| {
-        ui.scratch
-            .text(crate::app::settings::model::text(&f.model, "confirm_label"))
-    });
+    let dismiss = dialog
+        .form
+        .as_ref()
+        .map_or(dialog.dismiss_label(), |f| f.spec.cancel_label.as_str());
+    let submit = dialog.form.as_ref().map(|f| f.spec.confirm_label.as_str());
     let responses = std::iter::once(dismiss)
         .chain(dialog.choices.iter().map(|c| c.label.as_str()))
         .chain(submit);

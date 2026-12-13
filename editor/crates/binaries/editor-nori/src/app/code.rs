@@ -8,6 +8,21 @@ use winit::{
 };
 
 impl Editor {
+    fn field(&self, id: CodeId) -> Option<&CodeField> {
+        match id {
+            CodeId::Script => Some(&self.code.current()?.view),
+            CodeId::Expression(i) => Some(
+                &self
+                    .inspector_state
+                    .graphs
+                    .expressions
+                    .active
+                    .get(&i)?
+                    .field,
+            ),
+        }
+    }
+
     pub(super) fn field_mut(&mut self, id: CodeId) -> Option<&mut CodeField> {
         match id {
             CodeId::Script => Some(&mut self.code.current_mut()?.view),
@@ -125,19 +140,10 @@ impl App {
             None => None,
         };
         let focused = self.ui.controls.focused();
-        if self.ui.dialog.is_none()
-            && self.ui.dropdown.is_none()
-            && editor.inspector_state.focused != focused
-        {
+        if self.ui.no_overlay() && editor.inspector_state.focused != focused {
             editor.inspector_state.focused = focused;
-            if let Some(action) = focused
-                && let Some(target) = self
-                    .ui
-                    .controls
-                    .targets()
-                    .iter()
-                    .find(|t| t.action == action)
-                && editor.focus_inspector_at(target.bounds.center())
+            if let Some(bounds) = focused.and_then(|a| self.ui.target_bounds(a))
+                && editor.focus_inspector_at(bounds.center())
             {
                 self.pane_focus = Some(Pane::Inspector);
             }
@@ -163,18 +169,7 @@ impl App {
         let Screen::Editor(editor) = &self.screen else {
             return None;
         };
-        match id {
-            CodeId::Script => Some(&editor.code.current()?.view),
-            CodeId::Expression(i) => Some(
-                &editor
-                    .inspector_state
-                    .graphs
-                    .expressions
-                    .active
-                    .get(&i)?
-                    .field,
-            ),
-        }
+        editor.field(id)
     }
 
     pub(super) fn focused_code(&self) -> Option<&CodeField> {

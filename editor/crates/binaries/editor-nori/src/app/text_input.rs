@@ -29,10 +29,10 @@ impl App {
 
     pub(super) fn update_ime(&self) {
         use winit::window::ImePurpose;
-        let enabled =
-            self.accepts_text() && !self.text_field().is_some_and(TextField::is_read_only);
+        let field = self.text_field();
+        let enabled = self.accepts_text() && !field.is_some_and(TextField::is_read_only);
         self.window_host().set_ime(enabled.then(|| {
-            if self.text_field().is_some_and(TextField::is_password) {
+            if field.is_some_and(TextField::is_password) {
                 ImePurpose::Password
             } else {
                 ImePurpose::Normal
@@ -47,7 +47,7 @@ impl App {
             );
         } else if enabled
             && let Some(geometry) = self.text_target()
-            && let Some(caret) = self.text_field().and_then(TextField::caret_bounds)
+            && let Some(caret) = field.and_then(TextField::caret_bounds)
         {
             let origin = geometry.transform.transform_point2(caret.min)
                 + self.window_host().content_origin();
@@ -63,9 +63,8 @@ impl App {
     pub(super) fn clear_search(&mut self) {
         let action = if self
             .ui
-            .dropdown
-            .as_ref()
-            .is_some_and(|p| p.search.is_some() && p.closed.is_none())
+            .active_dropdown()
+            .is_some_and(|p| p.search.is_some())
         {
             Action::DropdownSearch
         } else if let Some(dialog) = &mut self.ui.dialog {
@@ -106,7 +105,7 @@ impl App {
     }
 
     pub(super) fn text_action(&self) -> Option<Action> {
-        if let Some(popup) = self.ui.dropdown.as_ref().filter(|p| p.closed.is_none()) {
+        if let Some(popup) = self.ui.active_dropdown() {
             return popup.search.as_ref().map(|_| Action::DropdownSearch);
         }
         if let Some(dialog) = &self.ui.dialog {
@@ -156,32 +155,16 @@ impl App {
                     .and_then(|f| f.fields.get(i))
                     .or_else(|| dialog.panel.as_ref()?.fields.get(i))
             }
-            Action::InspectorText(i) => {
-                let Screen::Editor(editor) = &self.screen else {
-                    return None;
-                };
-                Some(&editor.inspector_state.fields.get(&i)?.field)
-            }
-            Action::ExpressionText(i, part) => {
-                let Screen::Editor(editor) = &self.screen else {
-                    return None;
-                };
-                Some(
-                    editor
-                        .inspector_state
-                        .graphs
-                        .expressions
-                        .active
-                        .get(&i)?
-                        .text(part),
-                )
-            }
+            Action::InspectorText(_) | Action::ExpressionText(..) => match &self.screen {
+                Screen::Editor(editor) => editor.inspector_field(action),
+                _ => None,
+            },
             _ => None,
         }
     }
 
     pub(super) fn text_field(&self) -> Option<&TextField> {
-        if let Some(popup) = self.ui.dropdown.as_ref().filter(|p| p.closed.is_none()) {
+        if let Some(popup) = self.ui.active_dropdown() {
             return popup.state.search.as_deref();
         }
         if let Some(
@@ -230,11 +213,12 @@ impl App {
     }
 
     pub(super) fn text_changed(&mut self) {
-        if let Some(popup) = self.ui.dropdown.as_mut().filter(|p| p.closed.is_none()) {
+        if self.ui.active_dropdown().is_some() {
             if matches!(self.ui.controls.captured(), Some(Action::DropdownOption(_))) {
                 self.ui.controls.dispatch(nori_ui::ControlEvent::Cancel);
             }
-            popup.filter(self.appearance.get());
+            let appearance = self.appearance.get();
+            self.ui.active_dropdown_mut().unwrap().filter(appearance);
             return;
         }
         if let Some(dialog) = &mut self.ui.dialog {
@@ -326,12 +310,12 @@ impl App {
                     field.select_none();
                     false
                 }
-                "a" | "/" => {
-                    field.select_all();
-                    false
-                }
                 "\\" => {
                     field.select_none();
+                    false
+                }
+                "a" | "/" => {
+                    field.select_all();
                     false
                 }
                 "z" | "y" if !field.is_read_only() => {
@@ -344,42 +328,26 @@ impl App {
                 if field.is_read_only() || field.is_multiline() =>
             {
                 field.move_cursor(
-                    Movement::Line(if *key == Key::Named(NamedKey::ArrowUp) {
-                        -1
-                    } else {
-                        1
-                    }),
+                    Movement::Line(if *key == Key::Named(NamedKey::ArrowUp) { -1 } else { 1 }),
                     shift,
                 );
                 false
             }
             Key::Named(NamedKey::ArrowLeft | NamedKey::ArrowRight) => {
-                let direction = if *key == Key::Named(NamedKey::ArrowLeft) {
-                    -1
-                } else {
-                    1
-                };
+                let dir = if *key == Key::Named(NamedKey::ArrowLeft) { -1 } else { 1 };
                 field.move_cursor(
-                    if word {
-                        Movement::Word(direction)
-                    } else {
-                        Movement::Character(direction)
-                    },
+                    if word { Movement::Word(dir) } else { Movement::Character(dir) },
                     shift,
                 );
                 false
             }
             Key::Named(NamedKey::Home | NamedKey::End) => {
-                let direction = if *key == Key::Named(NamedKey::Home) {
-                    -1
-                } else {
-                    1
-                };
+                let dir = if *key == Key::Named(NamedKey::Home) { -1 } else { 1 };
                 field.move_cursor(
                     if field.is_multiline() && !primary {
-                        Movement::LineEnd(direction)
+                        Movement::LineEnd(dir)
                     } else {
-                        Movement::End(direction)
+                        Movement::End(dir)
                     },
                     shift,
                 );
@@ -411,12 +379,7 @@ impl App {
 
     pub(super) fn text_target(&self) -> Option<nori_ui::text_entry::EntryGeometry> {
         let action = self.text_action()?;
-        self.ui
-            .controls
-            .targets()
-            .iter()
-            .find(|target| target.action == action)?;
-        self.text_field()?.geometry()
+        self.ui.has_target(action).then(|| self.text_field()?.geometry()).flatten()
     }
 
     pub(super) fn text_hit(&self, position: Vec2) -> Option<Action> {
@@ -436,7 +399,7 @@ impl App {
     }
 
     pub(super) fn input_for(&mut self, action: Option<Action>) -> Option<&mut TextField> {
-        if let Some(popup) = self.ui.dropdown.as_mut().filter(|p| p.closed.is_none()) {
+        if let Some(popup) = self.ui.active_dropdown_mut() {
             return popup.state.search.as_deref_mut();
         }
         if let Some(dialog) = &mut self.ui.dialog {
@@ -458,19 +421,10 @@ impl App {
         match &mut self.screen {
             Screen::Launcher(launcher) => Some(&mut launcher.search),
             Screen::Editor(editor) => {
-                if let Some(Action::InspectorText(i)) = action {
-                    return Some(&mut editor.inspector_state.fields.get_mut(&i)?.field);
-                }
-                if let Some(Action::ExpressionText(i, part)) = action {
-                    return Some(
-                        editor
-                            .inspector_state
-                            .graphs
-                            .expressions
-                            .active
-                            .get_mut(&i)?
-                            .text_mut(part),
-                    );
+                if let Some(action @ (Action::InspectorText(_) | Action::ExpressionText(..))) =
+                    action
+                {
+                    return editor.inspector_field_mut(action);
                 }
                 editor
                     .rename
@@ -493,10 +447,8 @@ impl App {
             popup.state.highlighted = None;
         }
         self.ui.controls.focus(Some(action));
-        let Some(geometry) = self.text_field().and_then(TextField::geometry) else {
-            return false;
-        };
         let now = Instant::now();
+        let shift = self.ui.modifiers.shift_key();
         let clicks = self
             .ui
             .entry_press
@@ -505,16 +457,19 @@ impl App {
                     .continues_click(now.duration_since(*time), *point - position)
             })
             .map_or(1, |(_, _, clicks)| clicks + 1);
+        let Some(field) = self.input_field() else {
+            return false;
+        };
+        let Some(geometry) = field.geometry() else {
+            return false;
+        };
+        field.press(
+            geometry.content,
+            geometry.transform.inverse().transform_point2(position),
+            clicks,
+            shift,
+        );
         self.ui.entry_press = (clicks < 3).then_some((now, position, clicks));
-        let shift = self.ui.modifiers.shift_key();
-        if let Some(field) = self.input_field() {
-            field.press(
-                geometry.content,
-                geometry.transform.inverse().transform_point2(position),
-                clicks,
-                shift,
-            );
-        }
         true
     }
 

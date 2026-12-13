@@ -289,7 +289,10 @@ impl Store {
                     } else {
                         decode::<Name>(&doc).ok()
                     };
-                    Ok((row.get::<_, String>(0)?, name.map_or(String::new(), |n| n.name)))
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        name.map_or(String::new(), |n| n.name),
+                    ))
                 })?
                 .collect::<Result<Vec<_>, _>>()?
             };
@@ -332,7 +335,11 @@ impl Store {
             "SELECT id, name, opened_at FROM projects ORDER BY opened_at DESC, name COLLATE NOCASE, id",
         )?;
         let rows = stmt.query_map([], |row| {
-            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?, row.get(2)?))
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get(2)?,
+            ))
         })?;
         rows.map(|row| {
             let (id, name, opened_at) = row?;
@@ -393,7 +400,10 @@ impl Store {
         Ok(version)
     }
 
-    pub(super) fn publication_base(&mut self, id: Uuid) -> Result<(Arc<Document>, Digest), Failure> {
+    pub(super) fn publication_base(
+        &mut self,
+        id: Uuid,
+    ) -> Result<(Arc<Document>, Digest), Failure> {
         let session = self.session(id)?;
         Ok((session.document.clone(), session.root))
     }
@@ -525,7 +535,11 @@ impl Store {
         )?)
     }
 
-    pub(super) fn record_blob_metadata(&self, digest: &str, metadata: &[u8]) -> Result<(), Failure> {
+    pub(super) fn record_blob_metadata(
+        &self,
+        digest: &str,
+        metadata: &[u8],
+    ) -> Result<(), Failure> {
         self.connection.execute(
             "UPDATE blobs SET metadata = ?2 WHERE digest = ?1 AND metadata IS NULL",
             params![digest, metadata],
@@ -791,9 +805,11 @@ impl Store {
                 let key = id.to_string();
                 let revision: i64 = self
                     .connection
-                    .query_row("SELECT revision FROM projects WHERE id = ?1", [&key], |row| {
-                        row.get(0)
-                    })
+                    .query_row(
+                        "SELECT revision FROM projects WHERE id = ?1",
+                        [&key],
+                        |row| row.get(0),
+                    )
                     .optional()?
                     .ok_or(Failure::Missing)?;
                 let (project, root) = history::load(&self.connection, &key, revision)?;
@@ -893,7 +909,12 @@ fn legacy_value(value: serde_json::Value) -> Result<Value, Failure> {
                 serde_value::to_value(n).map_err(Failure::storage)?
             }
         }
-        Legacy::Array(items) => Value::Seq(items.into_iter().map(legacy_value).collect::<Result<_, _>>()?),
+        Legacy::Array(items) => Value::Seq(
+            items
+                .into_iter()
+                .map(legacy_value)
+                .collect::<Result<_, _>>()?,
+        ),
         Legacy::Object(fields) => Value::Map(
             fields
                 .into_iter()

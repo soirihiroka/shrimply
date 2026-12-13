@@ -29,7 +29,8 @@ pub fn insert(
         .saturating_add(default_duration)
         .snapped(step)
         .saturating_sub(snapped_time);
-    let (start, end) = free_range_on_track(project, kind, track_index, snapped_time, target_duration)?;
+    let (start, end) =
+        free_range_on_track(project, kind, track_index, snapped_time, target_duration)?;
     let item_index = match kind {
         TrackKind::Comment => insert_sorted(
             &mut project.comment_tracks.get_mut(track_index)?.items,

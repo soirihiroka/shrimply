@@ -176,11 +176,16 @@ impl RecordedControl {
         let (_, initial) = samples.first()?;
         let key_id =
             |index| Uuid::from_u128(item_id.as_u128() ^ u128::from(fnv1a_json(&(id, index))));
-        let keyframes = |base| TimelineValue {
-            id: key_id(0),
-            base: TimelineBase::Keyframes(base),
-            expression: None,
-        };
+        fn keyframes<T: shrimply_property_model::timeline_value::TimelineValueType>(
+            id: Uuid,
+            base: Vec<T::Keyframe>,
+        ) -> TimelineValue<T> {
+            TimelineValue {
+                id,
+                base: TimelineBase::Keyframes(base),
+                expression: None,
+            }
+        }
         let (curve, fallback) = if let DeviceFeatureValue::Bool(default) = initial {
             let keys = samples
                 .iter()
@@ -194,7 +199,7 @@ impl RecordedControl {
                 })
                 .collect();
             (
-                LiveAutomation::Boolean(keyframes(keys)),
+                LiveAutomation::Boolean(keyframes(key_id(0), keys)),
                 DeviceFeatureKind::Bool { default: *default },
             )
         } else {
@@ -227,7 +232,7 @@ impl RecordedControl {
                     unit: None,
                 },
             };
-            (LiveAutomation::Number(keyframes(keys)), kind)
+            (LiveAutomation::Number(keyframes(key_id(0), keys)), kind)
         };
         let mut feature = feature.cloned().unwrap_or_else(|| DeviceFeatureDescriptor {
             id: id.into(),

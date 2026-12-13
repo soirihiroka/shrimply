@@ -24,11 +24,20 @@ enum NumericProperty {
     Vector(TimelineValue<Vec2>),
 }
 
-pub fn upsert_keyframes(project: &mut Project, request: &UpsertKeyframesRequest) -> Result<Uuid, String> {
+pub fn upsert_keyframes(
+    project: &mut Project,
+    request: &UpsertKeyframesRequest,
+) -> Result<Uuid, String> {
     let address = &request.address;
-    let first = request.keyframes.first().ok_or("provide at least one keyframe")?;
+    let first = request
+        .keyframes
+        .first()
+        .ok_or("provide at least one keyframe")?;
     let frames = keyframe_times(project, address, request.keyframes.iter().map(|k| k.frame))?;
-    let inputs = request.keyframes.iter().zip(frames.into_iter().map(|(_, t)| t));
+    let inputs = request
+        .keyframes
+        .iter()
+        .zip(frames.into_iter().map(|(_, t)| t));
     edit_property(project, address, &request.property_path, |property| {
         let value = match first.value {
             KeyframeValue::Scalar(_) => upsert(property.take(), inputs, |v| match v {
@@ -49,7 +58,10 @@ pub fn upsert_keyframes(project: &mut Project, request: &UpsertKeyframesRequest)
     })
 }
 
-pub fn delete_keyframes(project: &mut Project, request: &DeleteKeyframesRequest) -> Result<Uuid, String> {
+pub fn delete_keyframes(
+    project: &mut Project,
+    request: &DeleteKeyframesRequest,
+) -> Result<Uuid, String> {
     let address = &request.address;
     let frames = keyframe_times(project, address, request.frames.iter().copied())?;
     edit_property(project, address, &request.property_path, |property| {
@@ -80,14 +92,18 @@ pub fn upsert_expression(
         .unwrap_or(&request.property_path);
     edit_property(project, &request.address, path, |property| {
         let slot = &mut property["expression"];
-        let current: Option<TimelineExpression> = serde_json::from_value(slot.take()).map_err(text)?;
+        let current: Option<TimelineExpression> =
+            serde_json::from_value(slot.take()).map_err(text)?;
         let expression = if let Some(mut expr) = current {
             expr.update(request.source.clone(), request.enabled);
             expr
         } else {
             TimelineExpression {
                 id: Uuid::new_v4(),
-                source: request.source.clone().ok_or("a new expression requires source")?,
+                source: request
+                    .source
+                    .clone()
+                    .ok_or("a new expression requires source")?,
                 enabled: request.enabled.unwrap_or(true),
             }
         };
@@ -124,13 +140,15 @@ fn keyframe_times(
     let track = address.track();
     let times = frames
         .map(|frame| {
-            let timeline_time =
-                time_from_frame(frame, project.fps).ok_or("frame is outside the supported range")?;
+            let timeline_time = time_from_frame(frame, project.fps)
+                .ok_or("frame is outside the supported range")?;
             let sequence_time = project
                 .timeline_time_to_sequence(&track, timeline_time)
                 .ok_or("clip scope does not resolve in the project")?;
             if sequence_time < start || sequence_time > end {
-                return Err(format!("projected frame {frame} is outside the addressed clip"));
+                return Err(format!(
+                    "projected frame {frame} is outside the addressed clip"
+                ));
             }
             let local = project
                 .keyframe_time(address, timeline_time)
@@ -191,7 +209,11 @@ where
     let TimelineBase::Keyframes(kfs) = &value.base else {
         return Err("property is not keyframed".into());
     };
-    let fallback = kfs.first().ok_or("property has no keyframes")?.value.clone();
+    let fallback = kfs
+        .first()
+        .ok_or("property has no keyframes")?
+        .value
+        .clone();
     for (frame, time) in frames {
         if !kfs.iter().any(|kf| kf.time.approx_eq(*time)) {
             return Err(format!("no keyframe exists at projected frame {frame}"));

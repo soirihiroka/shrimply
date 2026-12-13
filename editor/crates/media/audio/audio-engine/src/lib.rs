@@ -40,10 +40,7 @@ pub fn atempo_spec(playback_speed: panko_core::Fraction) -> String {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn write_json_hash(
-    hasher: &mut impl std::hash::Hasher,
-    value: &impl serde::Serialize,
-) {
+pub(crate) fn write_json_hash(hasher: &mut impl std::hash::Hasher, value: &impl serde::Serialize) {
     struct HashWriter<'a, H>(&'a mut H);
     impl<H: std::hash::Hasher> std::io::Write for HashWriter<'_, H> {
         fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
@@ -68,10 +65,7 @@ pub(crate) fn json_hash(value: &impl serde::Serialize) -> u64 {
 pub(crate) fn write_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
     let dir = path.parent().ok_or_else(|| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "missing parent directory",
-        )
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "missing parent directory")
     })?;
     std::fs::create_dir_all(dir)?;
     let mut file = tempfile::NamedTempFile::new_in(dir)?;

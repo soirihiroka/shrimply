@@ -10,7 +10,6 @@ use ffmpeg::{ffi, format, frame};
 use ffmpeg_next as ffmpeg;
 use panko_core::{Fraction, Time};
 use shrimply_project_types::{LiveTelemetryMap, RecordedFeatureTelemetry};
-use std::borrow::Cow;
 use std::ffi::{CStr, CString};
 use std::sync::{
     Arc,
@@ -374,7 +373,7 @@ fn run_live_camera(
                     alpha: None,
                 },
                 stride,
-                Cow::Borrowed(converted.data(0)),
+                converted.data(0),
                 None,
             );
             if !recorder.is_recording() {

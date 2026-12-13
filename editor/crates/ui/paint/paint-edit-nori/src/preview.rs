@@ -1,6 +1,3 @@
-mod onion;
-use onion::draw_onion_skins;
-
 use panko::{Mat3, Vec2};
 use panko_geometry::{
     ResolvedTransform2D, normalized_angle_degrees, try_inverse, vector_angle_degrees,
@@ -30,16 +27,16 @@ pub const DEFAULT_PAINT_ERASER_SCALE: f32 = 2.0;
 
 pub use shrimply_paint_render::ResolvedShakyPath;
 
-pub(super) struct PaintLayer {
-    pub(super) mapping: PaintMapping,
-    pub(super) stroke_options: ResolvedPaintStrokeOptions,
-    pub(super) fill_options: ResolvedPaintFillOptions,
-    pub(super) path_offsets: Vec<shrimply_paint_geometry::ResolvedPathOffset>,
-    pub(super) shaky_paths: Vec<ResolvedShakyPath>,
-    pub(super) canvas_operations: Vec<CanvasOperation>,
-    pub(super) opacity: f32,
-    pub(super) blend_mode: LayerBlendMode,
-    pub(super) palette: Vec<shrimply_paint_render::ResolvedPaintPaletteEntry>,
+struct PaintLayer {
+    mapping: PaintMapping,
+    stroke_options: ResolvedPaintStrokeOptions,
+    fill_options: ResolvedPaintFillOptions,
+    path_offsets: Vec<shrimply_paint_geometry::ResolvedPathOffset>,
+    shaky_paths: Vec<ResolvedShakyPath>,
+    canvas_operations: Vec<CanvasOperation>,
+    opacity: f32,
+    blend_mode: LayerBlendMode,
+    palette: Vec<shrimply_paint_render::ResolvedPaintPaletteEntry>,
 }
 
 impl PaintLayer {
@@ -78,25 +75,129 @@ impl PaintLayer {
         }
     }
 
-    pub(super) fn renderer(&self) -> PreviewPaintRenderer<'_> {
-        PreviewPaintRenderer {
-            mapping: self.mapping,
-            stroke_options: &self.stroke_options,
-            fill_options: self.fill_options,
-            path_offsets: &self.path_offsets,
-            shaky_paths: &self.shaky_paths,
-            canvas_operations: &self.canvas_operations,
-            opacity: self.opacity,
-            blend_mode: self.blend_mode,
-            palette: &self.palette,
-        }
+    fn prepare_with(
+        &self,
+        cache: &mut shrimply_paint_render::PaintCache,
+        drawing: &PaintDrawing,
+        revision: u64,
+        mapping: PaintMapping,
+        stroke_options: &ResolvedPaintStrokeOptions,
+        fill_options: ResolvedPaintFillOptions,
+    ) -> shrimply_paint_render::PreparedPaintFrame {
+        shrimply_paint_render::prepare_frame(
+            cache,
+            (drawing, revision),
+            stroke_options,
+            fill_options,
+            &self.path_offsets,
+            mapping.stroke,
+            mapping.source_size,
+        )
+    }
+
+    fn draw_frame(
+        &self,
+        cache: &mut shrimply_paint_render::PaintCache,
+        canvas: &PreviewCanvas,
+        frame: &shrimply_paint_render::PreparedPaintFrame,
+        palette: &[shrimply_paint_render::ResolvedPaintPaletteEntry],
+    ) {
+        shrimply_paint_render::draw(
+            cache,
+            canvas,
+            frame,
+            shrimply_paint_render::ResolvedPaintAppearance {
+                palette,
+                reveal: None,
+            },
+            &self.shaky_paths,
+        )
+        .expect("preview paint could not be rendered");
+    }
+
+    fn draw_layer(&self, canvas: &PreviewCanvas, mut draw: impl FnMut(&PreviewCanvas)) {
+        canvas.save();
+        canvas.concat(self.mapping.canvas_to_screen);
+        shrimply_preview_provider_nori::drawing::draw_composited(
+            canvas,
+            self.opacity,
+            self.blend_mode,
+            |canvas| {
+                canvas
+                    .draw_operations(&self.canvas_operations, || {
+                        canvas.save();
+                        canvas.concat(self.mapping.local_to_canvas);
+                        draw(canvas);
+                        canvas.restore();
+                        Ok(())
+                    })
+                    .expect("paint overlay records into the canvas");
+            },
+        );
+        canvas.restore();
+    }
+
+    fn draw_drawing(
+        &self,
+        cache: &mut shrimply_paint_render::PaintCache,
+        canvas: &PreviewCanvas,
+        drawing: &PaintDrawing,
+        revision: u64,
+        palette: &[shrimply_paint_render::ResolvedPaintPaletteEntry],
+    ) {
+        let frame = self.prepare_with(
+            cache,
+            drawing,
+            revision,
+            self.mapping,
+            &self.stroke_options,
+            self.fill_options,
+        );
+        self.draw_layer(canvas, |canvas| {
+            self.draw_frame(cache, canvas, &frame, palette)
+        });
+    }
+}
+
+fn draw_onion_skins(
+    canvas: &PreviewCanvas,
+    frames: &[Option<PaintOnionFrame>; 2],
+    cache: &mut shrimply_paint_render::PaintCache,
+    state: &PaintPreviewState,
+) {
+    let mut palette = Vec::new();
+    for (enabled, frame, color) in [
+        (
+            state.onion_previous,
+            &frames[0],
+            Color::<u8>::new(240, 71, 71, 148),
+        ),
+        (
+            state.onion_next,
+            &frames[1],
+            Color::<u8>::new(71, 143, 255, 148),
+        ),
+    ] {
+        let Some(frame) = enabled.then_some(frame).and_then(Option::as_ref) else {
+            continue;
+        };
+        palette.clear();
+        palette.extend(frame.layer.palette.iter().map(|entry| {
+            shrimply_paint_render::ResolvedPaintPaletteEntry {
+                color,
+                texture: entry.texture.clone(),
+            }
+        }));
+        frame
+            .layer
+            .draw_drawing(cache, canvas, &frame.drawing, frame.revision, &palette);
     }
 }
 
 pub struct PaintOnionFrame {
-    pub(super) drawing: PaintDrawing,
-    pub(super) revision: u64,
-    pub(super) layer: PaintLayer,
+    drawing: PaintDrawing,
+    revision: u64,
+    layer: PaintLayer,
 }
 
 pub struct PaintPreviewRender {
@@ -136,7 +237,7 @@ pub enum PaintPreviewMode {
     StrokeTransform,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum PaintPointSelection {
     Stroke {
         stroke_id: Uuid,
@@ -209,18 +310,6 @@ impl PaintPreviewState {
         }
     }
 
-    pub fn set_brush_scale(&mut self, eraser: bool, scale: f32) {
-        if !scale.is_finite() {
-            return;
-        }
-        let scale = scale.clamp(0.1, 99.0);
-        if eraser {
-            self.eraser_scale = scale;
-        } else {
-            self.pen_scale = scale;
-        }
-    }
-
     pub fn tool_size(&self) -> f32 {
         if self.mode == PaintPreviewMode::Fill {
             self.fill_tolerance
@@ -247,16 +336,18 @@ impl PaintPreviewState {
     }
 
     pub fn set_tool_size(&mut self, value: f32) {
-        if self.mode == PaintPreviewMode::Fill {
-            self.set_fill_tolerance(value.round())
-        } else {
-            self.set_brush_scale(self.eraser, crate::math::rounded_tool_size(value))
+        if !value.is_finite() {
+            return;
         }
-    }
-
-    pub fn set_fill_tolerance(&mut self, tolerance: f32) {
-        if tolerance.is_finite() {
-            self.fill_tolerance = tolerance.clamp(1.0, 99.0);
+        if self.mode == PaintPreviewMode::Fill {
+            self.fill_tolerance = value.round().clamp(1.0, MAX_TOOL_SIZE);
+        } else {
+            let scale = crate::math::rounded_tool_size(value).clamp(MIN_TOOL_SIZE, MAX_TOOL_SIZE);
+            if self.eraser {
+                self.eraser_scale = scale;
+            } else {
+                self.pen_scale = scale;
+            }
         }
     }
 
@@ -301,9 +392,9 @@ struct PaintHandler {
     drawing: PaintDrawing,
     layer: PaintLayer,
     onion_frames: [Option<PaintOnionFrame>; 2],
-    drawing_cache: std::cell::RefCell<shrimply_paint_render::PaintCache>,
-    active_cache: std::cell::RefCell<shrimply_paint_render::PaintCache>,
-    onion_cache: std::cell::RefCell<shrimply_paint_render::PaintCache>,
+    drawing_cache: shrimply_paint_render::PaintCache,
+    active_cache: shrimply_paint_render::PaintCache,
+    onion_cache: shrimply_paint_render::PaintCache,
     state: PaintPreviewState,
     previous_mode: PaintPreviewMode,
     control_adjusting: bool,
@@ -336,9 +427,9 @@ impl PaintHandler {
             drawing: builder.resolve(&paint.drawing),
             layer,
             onion_frames,
-            drawing_cache: std::cell::RefCell::new(shrimply_paint_render::PaintCache::default()),
-            active_cache: std::cell::RefCell::new(shrimply_paint_render::PaintCache::default()),
-            onion_cache: std::cell::RefCell::new(shrimply_paint_render::PaintCache::default()),
+            drawing_cache: shrimply_paint_render::PaintCache::default(),
+            active_cache: shrimply_paint_render::PaintCache::default(),
+            onion_cache: shrimply_paint_render::PaintCache::default(),
             previous_mode: state.mode,
             state,
             control_adjusting: false,
@@ -524,32 +615,26 @@ impl PreviewProvider for PaintHandler {
     fn on_draw(&mut self, canvas: &PreviewCanvas, context: &dyn PreviewContext) {
         let state = self.current_state(context).unwrap_or(&self.state);
         let adjusting = state.adjusting || self.control_adjusting;
-        let renderer = self.layer.renderer();
         let drew_active = self.gesture.as_ref().is_some_and(|gesture| {
             gesture.draw_active(
                 canvas,
-                &mut self.drawing_cache.borrow_mut(),
-                &mut self.active_cache.borrow_mut(),
-                renderer,
+                &mut self.drawing_cache,
+                &mut self.active_cache,
+                &self.layer,
                 &self.drawing,
                 self.paint.revision,
             )
         });
         if !drew_active {
-            draw_preview_drawing(
-                &mut self.drawing_cache.borrow_mut(),
+            self.layer.draw_drawing(
+                &mut self.drawing_cache,
                 canvas,
                 &self.drawing,
                 self.paint.revision,
-                renderer,
+                &self.layer.palette,
             );
         }
-        draw_onion_skins(
-            canvas,
-            &self.onion_frames,
-            &mut self.onion_cache.borrow_mut(),
-            state,
-        );
+        draw_onion_skins(canvas, &self.onion_frames, &mut self.onion_cache, state);
         shrimply_preview_provider_nori::with_control_outline(canvas, |canvas| {
             let selection_color = shrimply_preview_provider_nori::selection_color();
             match state.mode {
@@ -724,7 +809,7 @@ impl PreviewProvider for PaintHandler {
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct PaintMapping {
+struct PaintMapping {
     stroke: ResolvedTransform2D,
     local_to_canvas: Mat3,
     canvas_to_screen: Mat3,
@@ -849,96 +934,6 @@ struct PaintGesture {
     transform_drag: Option<(StrokeTransformDrag, ResolvedTransform2D, Vec2)>,
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct PreviewPaintRenderer<'a> {
-    mapping: PaintMapping,
-    stroke_options: &'a ResolvedPaintStrokeOptions,
-    fill_options: ResolvedPaintFillOptions,
-    path_offsets: &'a [shrimply_paint_geometry::ResolvedPathOffset],
-    shaky_paths: &'a [ResolvedShakyPath],
-    canvas_operations: &'a [CanvasOperation],
-    opacity: f32,
-    blend_mode: LayerBlendMode,
-    palette: &'a [shrimply_paint_render::ResolvedPaintPaletteEntry],
-}
-
-impl PreviewPaintRenderer<'_> {
-    fn prepare(
-        self,
-        cache: &mut shrimply_paint_render::PaintCache,
-        drawing: &PaintDrawing,
-        revision: u64,
-    ) -> shrimply_paint_render::PreparedPaintFrame {
-        shrimply_paint_render::prepare_frame(
-            cache,
-            (drawing, revision),
-            self.stroke_options,
-            self.fill_options,
-            self.path_offsets,
-            self.mapping.stroke,
-            self.mapping.source_size,
-        )
-    }
-
-    fn draw(
-        self,
-        cache: &mut shrimply_paint_render::PaintCache,
-        canvas: &PreviewCanvas,
-        frame: &shrimply_paint_render::PreparedPaintFrame,
-    ) {
-        shrimply_paint_render::draw(
-            cache,
-            canvas,
-            frame,
-            shrimply_paint_render::ResolvedPaintAppearance {
-                palette: self.palette,
-                reveal: None,
-            },
-            self.shaky_paths,
-        )
-        .expect("preview paint could not be rendered");
-    }
-}
-
-fn draw_preview_drawing(
-    cache: &mut shrimply_paint_render::PaintCache,
-    canvas: &PreviewCanvas,
-    drawing: &PaintDrawing,
-    revision: u64,
-    renderer: PreviewPaintRenderer<'_>,
-) {
-    let frame = renderer.prepare(cache, drawing, revision);
-    draw_paint_layer(canvas, renderer, |canvas| {
-        renderer.draw(cache, canvas, &frame)
-    });
-}
-
-fn draw_paint_layer(
-    canvas: &PreviewCanvas,
-    renderer: PreviewPaintRenderer<'_>,
-    mut draw: impl FnMut(&PreviewCanvas),
-) {
-    canvas.save();
-    canvas.concat(renderer.mapping.canvas_to_screen);
-    shrimply_preview_provider_nori::drawing::draw_composited(
-        canvas,
-        renderer.opacity,
-        renderer.blend_mode,
-        |canvas| {
-            canvas
-                .draw_operations(renderer.canvas_operations, || {
-                    canvas.save();
-                    canvas.concat(renderer.mapping.local_to_canvas);
-                    draw(canvas);
-                    canvas.restore();
-                    Ok(())
-                })
-                .expect("paint overlay records into the canvas");
-        },
-    );
-    canvas.restore();
-}
-
 impl PaintGesture {
     fn update(
         &mut self,
@@ -993,9 +988,7 @@ impl PaintGesture {
                 pressure: sample.pressure,
             })
         });
-        let time = edits.keyframe_time();
-        let paint = paint_mut(edits, self.target);
-        let (drawing, revision) = editable_drawing_mut(paint, time);
+        let (drawing, revision) = editable_drawing(edits, self.target);
         let Some(stroke) = append_points(
             drawing,
             revision,
@@ -1022,9 +1015,7 @@ impl PaintGesture {
         edits: &mut dyn PreviewEditSink,
     ) -> bool {
         let mut changed = false;
-        let time = edits.keyframe_time();
-        let paint = paint_mut(edits, self.target);
-        let (drawing, revision) = editable_drawing_mut(paint, time);
+        let (drawing, revision) = editable_drawing(edits, self.target);
         for sample in samples {
             let Some(raw) = self.mapping.screen_to_raw(sample.position) else {
                 continue;
@@ -1079,9 +1070,7 @@ impl PaintGesture {
         let Some(raw) = self.mapping.screen_to_raw(samples[0].position) else {
             return false;
         };
-        let time = edits.keyframe_time();
-        let paint = paint_mut(edits, self.target);
-        let (drawing, revision) = editable_drawing_mut(paint, time);
+        let (drawing, revision) = editable_drawing(edits, self.target);
         let geometry = self.prepare_geometry(drawing, *revision);
         toggle_fill(
             drawing,
@@ -1117,9 +1106,7 @@ impl PaintGesture {
             return false;
         }
         let transform = self.mapping.stroke;
-        let time = edits.keyframe_time();
-        let paint = paint_mut(edits, self.target);
-        let (drawing, revision) = editable_drawing_mut(paint, time);
+        let (drawing, revision) = editable_drawing(edits, self.target);
         let geometry = self.prepare_geometry(drawing, *revision);
         let path: Vec<_> = self
             .object_erase_path
@@ -1199,9 +1186,7 @@ impl PaintGesture {
                 } => fills.push((fill_id, boundary_index, point_index, position + delta)),
             }
         }
-        let time = edits.keyframe_time();
-        let paint = paint_mut(edits, self.target);
-        let (drawing, revision) = editable_drawing_mut(paint, time);
+        let (drawing, revision) = editable_drawing(edits, self.target);
         move_samples(drawing, revision, &strokes, &fills)
     }
 
@@ -1279,10 +1264,7 @@ impl PaintGesture {
             }
         }
         if changed {
-            paint.revision = paint
-                .revision
-                .checked_add(1)
-                .expect("paint revision overflow");
+            crate::bump_revision(&mut paint.revision);
         }
         changed
     }
@@ -1320,26 +1302,35 @@ impl PaintGesture {
         canvas: &PreviewCanvas,
         drawing_cache: &mut shrimply_paint_render::PaintCache,
         active_cache: &mut shrimply_paint_render::PaintCache,
-        renderer: PreviewPaintRenderer<'_>,
+        layer: &PaintLayer,
         drawing: &PaintDrawing,
         revision: u64,
     ) -> bool {
         let Some(stroke) = self.live.strokes.first() else {
             return false;
         };
-        let active_renderer = PreviewPaintRenderer {
-            mapping: self.mapping,
-            stroke_options: &self.stroke_options,
-            fill_options: ResolvedPaintFillOptions {
-                closure_tolerance: self.fill_tolerance,
-            },
-            ..renderer
+        let fill_options = ResolvedPaintFillOptions {
+            closure_tolerance: self.fill_tolerance,
         };
-        let base = active_renderer.prepare(drawing_cache, drawing, revision);
-        let active = active_renderer.prepare(active_cache, &self.live, stroke.points.len() as u64);
-        draw_paint_layer(canvas, renderer, |canvas| {
+        let base = layer.prepare_with(
+            drawing_cache,
+            drawing,
+            revision,
+            self.mapping,
+            &self.stroke_options,
+            fill_options,
+        );
+        let active = layer.prepare_with(
+            active_cache,
+            &self.live,
+            stroke.points.len() as u64,
+            self.mapping,
+            &self.stroke_options,
+            fill_options,
+        );
+        layer.draw_layer(canvas, |canvas| {
             for (cache, frame) in [(&mut *drawing_cache, &base), (&mut *active_cache, &active)] {
-                active_renderer.draw(cache, canvas, frame);
+                layer.draw_frame(cache, canvas, frame, &layer.palette);
             }
         });
         true
@@ -1367,12 +1358,13 @@ fn resolve_stroke_transform(
     paint: &PaintItem,
     builder: &impl PreviewBuilder,
 ) -> ResolvedTransform2D {
+    let t = &paint.stroke_transform;
     ResolvedTransform2D {
-        position: builder.resolve(&paint.stroke_transform.position),
-        anchor: builder.resolve(&paint.stroke_transform.anchor),
-        scale: builder.resolve(&paint.stroke_transform.scale),
-        shear: builder.resolve(&paint.stroke_transform.shear),
-        rotation_degrees: builder.resolve(&paint.stroke_transform.rotation_degrees),
+        position: builder.resolve(&t.position),
+        anchor: builder.resolve(&t.anchor),
+        scale: builder.resolve(&t.scale),
+        shear: builder.resolve(&t.shear),
+        rotation_degrees: builder.resolve(&t.rotation_degrees),
     }
 }
 
@@ -1380,6 +1372,11 @@ fn resolve_stroke_options(
     paint: &PaintItem,
     builder: &impl PreviewBuilder,
 ) -> ResolvedPaintStrokeOptions {
+    let end = |end: &shrimply_paint_model::PaintStrokeEndOptions| ResolvedPaintStrokeEndOptions {
+        cap: builder.resolve(&end.cap).get(),
+        taper: builder.resolve(&end.taper),
+        taper_distance: builder.resolve(&end.taper_distance),
+    };
     ResolvedPaintStrokeOptions {
         width: builder.resolve(&paint.stroke.width),
         thinning: builder.resolve(&paint.stroke.thinning),
@@ -1387,16 +1384,8 @@ fn resolve_stroke_options(
         streamline: builder.resolve(&paint.stroke.streamline),
         simplification_tolerance: builder.resolve(&paint.stroke.simplification_tolerance),
         maximum_subdivision_spacing: builder.resolve(&paint.stroke.maximum_subdivision_spacing),
-        start: ResolvedPaintStrokeEndOptions {
-            cap: builder.resolve(&paint.stroke.start.cap).get(),
-            taper: builder.resolve(&paint.stroke.start.taper),
-            taper_distance: builder.resolve(&paint.stroke.start.taper_distance),
-        },
-        end: ResolvedPaintStrokeEndOptions {
-            cap: builder.resolve(&paint.stroke.end.cap).get(),
-            taper: builder.resolve(&paint.stroke.end.taper),
-            taper_distance: builder.resolve(&paint.stroke.end.taper_distance),
-        },
+        start: end(&paint.stroke.start),
+        end: end(&paint.stroke.end),
     }
 }
 
@@ -1423,13 +1412,22 @@ fn resolve_palette(
 }
 
 fn resolved_stroke_at(paint: &PaintItem, time: Time) -> ResolvedTransform2D {
+    let t = &paint.stroke_transform;
     ResolvedTransform2D {
-        position: paint.stroke_transform.position.value_at(time),
-        anchor: paint.stroke_transform.anchor.value_at(time),
-        scale: paint.stroke_transform.scale.value_at(time),
-        shear: paint.stroke_transform.shear.value_at(time),
-        rotation_degrees: paint.stroke_transform.rotation_degrees.value_at(time),
+        position: t.position.value_at(time),
+        anchor: t.anchor.value_at(time),
+        scale: t.scale.value_at(time),
+        shear: t.shear.value_at(time),
+        rotation_degrees: t.rotation_degrees.value_at(time),
     }
+}
+
+fn editable_drawing<'a>(
+    edits: &'a mut dyn PreviewEditSink,
+    target: PreviewTarget,
+) -> (&'a mut PaintDrawing, &'a mut u64) {
+    let time = edits.keyframe_time();
+    editable_drawing_mut(paint_mut(edits, target), time)
 }
 
 fn upsert_keyframe_mut<T: TimelineValueType>(
@@ -1602,98 +1600,65 @@ fn draw_adjust_nodes(
     state: &PaintPreviewState,
     selection_color: Color,
 ) {
-    let connection = Stroke::new(
+    let connection = Paint::stroke(Stroke::new(
         Color::new(0.125, 0.5, 0.875, SELECTION_ALPHA),
         CONNECTION_WIDTH,
-    );
+    ));
     let mut points = Vec::new();
+    let mut nodes = Vec::new();
     for stroke in &drawing.strokes {
         points.clear();
-        points.extend(
-            stroke
-                .points
-                .iter()
-                .map(|point| mapping.raw_to_screen.transform_point2(point.position)),
-        );
-        shrimply_preview_provider_nori::drawing::polyline(
-            painter,
-            &points,
-            false,
-            Paint::stroke(connection),
-        );
-    }
-    for fill in &drawing.fills {
-        for boundary in &fill.loops {
-            points.clear();
-            points.extend(
-                boundary
-                    .iter()
-                    .map(|point| mapping.raw_to_screen.transform_point2(*point)),
-            );
-            shrimply_preview_provider_nori::drawing::polyline(
-                painter,
-                &points,
-                true,
-                Paint::stroke(connection),
-            );
-        }
-    }
-    let node = |position: Vec2, selection: PaintPointSelection| {
-        let focused = state.focused == Some(selection);
-        let selected = state.selected.contains(&selection);
-        shrimply_preview_provider_nori::drawing::circle(
-            painter,
-            position,
-            if focused {
-                7.0
-            } else if selected {
-                6.0
-            } else {
-                5.0
-            },
-            Paint::fill(Color::new(1.0, 1.0, 1.0, 0.86)),
-        );
-        shrimply_preview_provider_nori::drawing::circle(
-            painter,
-            position,
-            if focused {
-                4.5
-            } else if selected {
-                4.0
-            } else {
-                3.0
-            },
-            Paint::fill(if focused {
-                Color::new(1.0, 0.5, 0.0, 1.0)
-            } else {
-                selection_color
-            }),
-        );
-    };
-    for stroke in &drawing.strokes {
         for (sample_index, point) in stroke.points.iter().enumerate() {
-            node(
-                mapping.raw_to_screen.transform_point2(point.position),
+            let pos = mapping.raw_to_screen.transform_point2(point.position);
+            points.push(pos);
+            nodes.push((
+                pos,
                 PaintPointSelection::Stroke {
                     stroke_id: stroke.id,
                     sample_index,
                 },
-            );
+            ));
         }
+        shrimply_preview_provider_nori::drawing::polyline(painter, &points, false, connection);
     }
     for fill in &drawing.fills {
         for (boundary_index, boundary) in fill.loops.iter().enumerate() {
+            points.clear();
             for (point_index, point) in boundary.iter().enumerate() {
-                node(
-                    mapping.raw_to_screen.transform_point2(*point),
+                let pos = mapping.raw_to_screen.transform_point2(*point);
+                points.push(pos);
+                nodes.push((
+                    pos,
                     PaintPointSelection::Fill {
                         fill_id: fill.id,
                         boundary_index,
                         point_index,
                     },
-                );
+                ));
             }
+            shrimply_preview_provider_nori::drawing::polyline(painter, &points, true, connection);
         }
+    }
+    let selected_set: Option<std::collections::HashSet<_>> =
+        (state.selected.len() > 8).then(|| state.selected.iter().copied().collect());
+    let ring = Paint::fill(Color::new(1.0, 1.0, 1.0, 0.86));
+    let focused_fill = Paint::fill(Color::new(1.0, 0.5, 0.0, 1.0));
+    let normal_fill = Paint::fill(selection_color);
+    for (position, selection) in nodes {
+        let focused = state.focused == Some(selection);
+        let selected = selected_set.as_ref().map_or_else(
+            || state.selected.contains(&selection),
+            |s| s.contains(&selection),
+        );
+        let (outer, inner, fill) = if focused {
+            (7.0, 4.5, focused_fill)
+        } else if selected {
+            (6.0, 4.0, normal_fill)
+        } else {
+            (5.0, 3.0, normal_fill)
+        };
+        shrimply_preview_provider_nori::drawing::circle(painter, position, outer, ring);
+        shrimply_preview_provider_nori::drawing::circle(painter, position, inner, fill);
     }
 }
 

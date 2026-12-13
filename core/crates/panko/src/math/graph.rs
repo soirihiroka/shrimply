@@ -25,8 +25,7 @@ pub fn to_polar([x, y]: [f64; 2]) -> [f64; 2] {
 /// Clip a segment to an axis-aligned viewport. This keeps excursions outside
 /// the plotting window separate from the visible portions of a sampled path.
 pub fn clip(a: [f64; 2], b: [f64; 2], bounds: [[f64; 2]; 2]) -> Option<[[f64; 2]; 2]> {
-    let mut begin: f64 = 0.;
-    let mut end: f64 = 1.;
+    let (mut begin, mut end) = (0.0_f64, 1.0_f64);
     for (axis, [low, high]) in bounds.into_iter().enumerate() {
         let delta = b[axis] - a[axis];
         if delta == 0. {
@@ -35,8 +34,7 @@ pub fn clip(a: [f64; 2], b: [f64; 2], bounds: [[f64; 2]; 2]) -> Option<[[f64; 2]
             }
             continue;
         }
-        let first = (low - a[axis]) / delta;
-        let last = (high - a[axis]) / delta;
+        let (first, last) = ((low - a[axis]) / delta, (high - a[axis]) / delta);
         begin = begin.max(first.min(last));
         end = end.min(first.max(last));
         if begin >= end {
@@ -52,14 +50,12 @@ pub fn clip(a: [f64; 2], b: [f64; 2], bounds: [[f64; 2]; 2]) -> Option<[[f64; 2]
 }
 
 pub fn contour(xs: &[f64], ys: &[f64], heights: &[f64], level: f64) -> Vec<[[f64; 2]; 2]> {
-    let mut lines = vec![];
-    for (y, y_pair) in ys.windows(2).enumerate() {
-        for (x, x_pair) in xs.windows(2).enumerate() {
+    let mut lines = Vec::new();
+    for (y, &[y0, y1]) in ys.array_windows::<2>().enumerate() {
+        for (x, &[x0, x1]) in xs.array_windows::<2>().enumerate() {
             let corner = y * xs.len() + x;
-            let indices = [corner, corner + 1, corner + 1 + xs.len(), corner + xs.len()];
-            let values = indices.map(|i| heights[i] - level);
-            let [x0, x1] = *x_pair else { unreachable!() };
-            let [y0, y1] = *y_pair else { unreachable!() };
+            let values = [corner, corner + 1, corner + 1 + xs.len(), corner + xs.len()]
+                .map(|i| heights[i] - level);
             let corners = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
             let mut crossings = [[0.; 2]; 4];
             let mut count = 0;
@@ -89,8 +85,7 @@ pub fn contour(xs: &[f64], ys: &[f64], heights: &[f64], level: f64) -> Vec<[[f64
 
 /// Combine clipped segments without joining disjoint or explicitly split paths.
 pub fn paths(segments: impl IntoIterator<Item = Option<[[f64; 2]; 2]>>) -> Vec<Vec<[f64; 2]>> {
-    let mut paths = Vec::new();
-    let mut path = Vec::new();
+    let (mut paths, mut path) = (Vec::new(), Vec::new());
     for segment in segments {
         if segment.is_none_or(|[start, _]| path.last().is_some_and(|&end| end != start))
             && !path.is_empty()
@@ -120,33 +115,32 @@ pub fn streamlines(
 ) -> Result<Vec<Vec<[f64; 2]>>, String> {
     let inside = |point: [f64; 2]| {
         point
-            .iter()
+            .into_iter()
             .zip(bounds)
-            .all(|(&value, [low, high])| (low..=high).contains(&value))
+            .all(|(value, [low, high])| (low..=high).contains(&value))
     };
-    let advance = |point: [f64; 2], velocity: [f64; 2], step| {
-        std::array::from_fn(|axis| point[axis] + step * velocity[axis])
+    let advance = |point: [f64; 2], velocity: [f64; 2], dt| {
+        std::array::from_fn(|axis| point[axis] + dt * velocity[axis])
+    };
+    let clip_exit = |point: [f64; 2], target: [f64; 2], path: &mut Vec<[f64; 2]>| {
+        if !inside(target) {
+            if let Some([_, edge]) = clip(point, target, bounds) {
+                path.push(edge);
+            }
+            return true;
+        }
+        false
     };
     let mut paths = Vec::new();
     for seed in seeds {
-        let mut point = seed;
-        let mut path = vec![point];
+        let (mut point, mut path) = (seed, vec![seed]);
         for _ in 0..steps {
-            let midpoint = advance(point, field(point)?, step / 2.);
-            if !inside(midpoint) {
-                if let Some([_, edge]) = clip(point, midpoint, bounds) {
-                    path.push(edge);
-                }
+            let midpoint = advance(point, field(point)?, step * 0.5);
+            if clip_exit(point, midpoint, &mut path) {
                 break;
             }
             let next = advance(point, field(midpoint)?, step);
-            if point == next {
-                break;
-            }
-            if !inside(next) {
-                if let Some([_, edge]) = clip(point, next, bounds) {
-                    path.push(edge);
-                }
+            if point == next || clip_exit(point, next, &mut path) {
                 break;
             }
             point = next;

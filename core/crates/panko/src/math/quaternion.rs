@@ -236,7 +236,13 @@ macro_rules! quaternion {
     };
 }
 
-quaternion!(#[repr(align(16))] Quat, Vec3, f32, "[f32; 4]");
+quaternion!(
+    #[repr(align(16))]
+    Quat,
+    Vec3,
+    f32,
+    "[f32; 4]"
+);
 quaternion!(DQuat, DVec3, f64, "[f64; 4]");
 
 impl DQuat {

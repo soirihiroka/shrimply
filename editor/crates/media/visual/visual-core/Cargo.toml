@@ -59,14 +59,3 @@ num-traits.workspace = true
 rusqlite = { workspace = true, features = ["bundled"] }
 png.workspace = true
 tempfile.workspace = true
-
-ffmpeg-next.workspace = true
-libc.workspace = true
-
-[target.'cfg(any(target_os = "linux", target_os = "android", windows))'.dependencies]
-shrimply-gpu-vulkan.workspace = true
-
-[target.'cfg(target_os = "macos")'.dependencies]
-shrimply-gpu-metal.workspace = true
-shrimply-render-metal.workspace = true
-shrimply-visual-frame.workspace = true

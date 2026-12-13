@@ -294,11 +294,7 @@ static int compile(const CompileRequest& request)
     for (size_t index = 0; index < entry_count; ++index)
     {
         Slang::ComPtr<slang::IEntryPoint> entry;
-        const auto result = explicit_entries && request.target == Target::Metal
-            ? module->findAndCheckEntryPoint(
-                request.entries[index],
-                SLANG_STAGE_COMPUTE, entry.writeRef(), diagnostics.writeRef())
-            : explicit_entries
+        const auto result = explicit_entries
             ? module->findEntryPointByName(request.entries[index], entry.writeRef())
             : module->getDefinedEntryPoint(static_cast<SlangInt32>(index), entry.writeRef());
         if (!diagnosed(result))

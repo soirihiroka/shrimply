@@ -42,7 +42,8 @@ impl Expression {
             expression_editor::completion_words(control.kind),
         );
         #[cfg(not(target_arch = "wasm32"))]
-        let inline = expression_editor::property_expression(control.kind).map(Inline::new);
+        let inline = expression_editor::property_expression(control.kind)
+            .map(|context| Inline::new(Some(context)));
         Self {
             property,
             field: CodeField::new(

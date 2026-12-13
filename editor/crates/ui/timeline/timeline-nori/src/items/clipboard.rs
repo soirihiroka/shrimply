@@ -1,5 +1,5 @@
 use super::*;
-use crate::project::{ItemAddress, SequenceScopeId, TrackAddress};
+use crate::project::{ItemAddress, SequenceScopeId};
 use crate::timeline_operation::SequenceTimeline;
 
 pub fn selected_item_addresses(
@@ -7,7 +7,10 @@ pub fn selected_item_addresses(
     project: &Project,
     selection: TimelineSelection,
 ) -> Vec<ItemAddress> {
-    let (start, end) = (selection.start.min(selection.end), selection.start.max(selection.end));
+    let (start, end) = (
+        selection.start.min(selection.end),
+        selection.start.max(selection.end),
+    );
     let mut selected = Vec::new();
     for (row, track) in track_rows(project).into_iter().enumerate() {
         let track = track.address;
@@ -32,7 +35,10 @@ pub fn selected_item_addresses(
 
 pub fn copy_items(project: &Project, selected_items: &[ItemAddress]) -> Option<TimelineClipboard> {
     let scope = project.item_scope(selected_items.first()?)?;
-    if selected_items.iter().any(|a| project.item_scope(a).as_ref() != Some(&scope)) {
+    if selected_items
+        .iter()
+        .any(|a| project.item_scope(a).as_ref() != Some(&scope))
+    {
         return None;
     }
     let origin = selected_items
@@ -49,7 +55,7 @@ pub fn copy_items(project: &Project, selected_items: &[ItemAddress]) -> Option<T
         };
         let (start, end) = project.projected_item_times(address)?;
         items.push(CopiedItem {
-            track_index: scoped_track_index(project, &address.track())?,
+            track_index: crate::rows::track_index_in_path(project, &address.track())?,
             start_offset: start.saturating_sub(origin),
             duration: end.saturating_sub(start),
             item,
@@ -128,19 +134,6 @@ struct PasteRemapping {
     item_map: HashMap<Uuid, Uuid>,
 }
 
-fn scoped_track_index(project: &Project, track: &TrackAddress) -> Option<usize> {
-    match track {
-        TrackAddress::Comment { track_id } => project.comment_tracks.iter().position(|t| t.id == *track_id),
-        TrackAddress::Caption { track_id } => project.caption_tracks.iter().position(|t| t.id == *track_id),
-        TrackAddress::Video { sequence_path, track_id } => {
-            project.video_tracks_for_path(sequence_path)?.iter().position(|t| t.id == *track_id)
-        }
-        TrackAddress::Audio { sequence_path, track_id } => {
-            project.audio_tracks_for_path(sequence_path)?.iter().position(|t| t.id == *track_id)
-        }
-    }
-}
-
 pub fn remap_item_group_id(
     next_group_id: &mut u64,
     group_map: &mut HashMap<u64, u64>,
@@ -217,10 +210,19 @@ fn paste_root_kind<T: TimelineTrack>(
         .filter_map(|copied| {
             let mut item = extract(&copied.item)?;
             item.set_id(Uuid::new_v4());
-            let group_id = remap_item_group_id(&mut remapping.next_group_id, &mut remapping.group_map, item.group_id());
+            let group_id = remap_item_group_id(
+                &mut remapping.next_group_id,
+                &mut remapping.group_map,
+                item.group_id(),
+            );
             item.set_group_id(group_id);
             let item_start = start.saturating_add(copied.start_offset);
-            Some((copied.track_index, item_start, item_start.saturating_add(copied.duration), item))
+            Some((
+                copied.track_index,
+                item_start,
+                item_start.saturating_add(copied.duration),
+                item,
+            ))
         })
         .collect();
     place_pasted_into_tracks(
@@ -244,7 +246,6 @@ fn paste_media_kind<T: MediaTrack>(
     let Some(sequence_path) = project.sequence_path_for_scope(T::KIND, sequence_scope) else {
         return false;
     };
-    let frame_step = project.frame_step();
     let mut items: Vec<_> = clipboard
         .items
         .iter()
@@ -253,7 +254,11 @@ fn paste_media_kind<T: MediaTrack>(
             let source_id = item.id();
             item.set_id(Uuid::new_v4());
             remapping.item_map.insert(source_id, item.id());
-            let group_id = remap_item_group_id(&mut remapping.next_group_id, &mut remapping.group_map, item.group_id());
+            let group_id = remap_item_group_id(
+                &mut remapping.next_group_id,
+                &mut remapping.group_map,
+                item.group_id(),
+            );
             item.set_group_id(group_id);
             if let Some(reference) = T::folded_reference_mut(&mut item) {
                 reference.instance_id = *remapping
@@ -263,9 +268,8 @@ fn paste_media_kind<T: MediaTrack>(
             }
             let tl_start = timeline_start.saturating_add(copied.start_offset);
             let tl_end = tl_start.saturating_add(copied.duration);
-            let first = project.timeline_time_to_sequence_path(T::KIND, &sequence_path, tl_start)?.snapped(frame_step);
-            let second = project.timeline_time_to_sequence_path(T::KIND, &sequence_path, tl_end)?.snapped(frame_step);
-            (first != second).then_some((copied.track_index, first.min(second), first.max(second), item))
+            let (start, end) = sequence_range(project, T::KIND, &sequence_path, tl_start, tl_end)?;
+            Some((copied.track_index, start, end, item))
         })
         .collect();
     for (_, _, _, item) in &mut items {
@@ -297,7 +301,9 @@ fn tracks_mut_for_path<'a, T: MediaTrack>(
         .find(|item| item.id() == *host_id)
         .and_then(T::folded_reference)?
         .sequence_id;
-    Some(T::folded_tracks_mut(project.folded_sequence_mut(sequence_id)?))
+    Some(T::folded_tracks_mut(
+        project.folded_sequence_mut(sequence_id)?,
+    ))
 }
 
 pub fn ensure_tracks<T: Default>(tracks: &mut Vec<T>, count: usize) {
@@ -319,7 +325,10 @@ pub fn push_moved_selection(selection: &mut Vec<ItemKey>, key: ItemKey) {
 }
 
 pub fn selection_intersects_row(selection: TimelineSelection, row: usize) -> bool {
-    let (top, bottom) = (selection.start_y.min(selection.end_y), selection.start_y.max(selection.end_y));
+    let (top, bottom) = (
+        selection.start_y.min(selection.end_y),
+        selection.start_y.max(selection.end_y),
+    );
     let row_top = row_y(row);
     top <= row_top + TRACK_HEIGHT && bottom >= row_top
 }

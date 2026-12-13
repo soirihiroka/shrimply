@@ -1,6 +1,14 @@
 use super::*;
 use crate::import_queue::timeline_drop_row;
 
+pub(super) struct PreviewSpec {
+    pub source: project::Asset,
+    pub duration: Time,
+    pub visual_kind: Option<import::VisualMediaKind>,
+    pub video_streams: usize,
+    pub audio_streams: usize,
+}
+
 impl Scene {
     pub(crate) fn external_placement(&self, point: Option<Vec2>) -> crate::import_queue::Placement {
         match point {
@@ -52,15 +60,7 @@ impl Scene {
         self.import_preview = None;
     }
 
-    pub(super) fn set_import_preview(
-        &mut self,
-        point: Vec2,
-        source: project::Asset,
-        duration: Time,
-        visual_kind: Option<import::VisualMediaKind>,
-        video_streams: usize,
-        audio_streams: usize,
-    ) -> bool {
+    pub(super) fn set_import_preview(&mut self, point: Vec2, spec: PreviewSpec) -> bool {
         let project = self.project.borrow();
         let placement = self.external_placement(Some(point));
         let y = self.external_drop_y(point);
@@ -74,14 +74,14 @@ impl Scene {
             }
         };
         self.import_preview = Some(TimelineImportPreview {
-            source,
-            duration,
-            visual_kind,
+            source: spec.source,
+            duration: spec.duration,
+            visual_kind: spec.visual_kind,
             preview: import::preview(
                 &project,
-                duration,
-                video_streams,
-                audio_streams,
+                spec.duration,
+                spec.video_streams,
+                spec.audio_streams,
                 placement.start,
                 target,
                 placement.collision,
@@ -94,10 +94,14 @@ impl Scene {
     #[cfg(target_arch = "wasm32")]
     fn bin_info(&self, path: &str) -> Option<Arc<import::MediaInfo>> {
         let project = self.project.borrow();
-        let mut info = self.media_info.get(project.asset_files.get(path)?.path())?.clone();
+        let mut info = self
+            .media_info
+            .get(project.asset_files.get(path)?.path())?
+            .clone();
         if info.source.project_path() != Some(path) {
-            Arc::make_mut(&mut info).source =
-                project.asset_files[path].clone().with_project_path(path.to_owned());
+            Arc::make_mut(&mut info).source = project.asset_files[path]
+                .clone()
+                .with_project_path(path.to_owned());
         }
         Some(info)
     }
@@ -114,11 +118,13 @@ impl Scene {
         if self.project.borrow().text_files.get(&paths[0]).is_some() {
             return self.set_import_preview(
                 point,
-                project::Asset::default(),
-                self.default_visual_duration,
-                Some(import::VisualMediaKind::Ebi),
-                1,
-                0,
+                PreviewSpec {
+                    source: project::Asset::default(),
+                    duration: self.default_visual_duration,
+                    visual_kind: Some(import::VisualMediaKind::Ebi),
+                    video_streams: 1,
+                    audio_streams: 0,
+                },
             );
         }
         let Some(info) = self.bin_info(&paths[0]) else {
@@ -126,11 +132,13 @@ impl Scene {
         };
         self.set_import_preview(
             point,
-            info.source.clone(),
-            info.duration,
-            info.visual_kind,
-            info.video_streams,
-            info.audio_streams,
+            PreviewSpec {
+                source: info.source.clone(),
+                duration: info.duration,
+                visual_kind: info.visual_kind,
+                video_streams: info.video_streams,
+                audio_streams: info.audio_streams,
+            },
         )
     }
 
@@ -144,10 +152,15 @@ impl Scene {
             .iter()
             .map(|path| {
                 if project.text_files.get(path).is_some() {
-                    return import::inspect_project_ebi(&project, path, self.default_visual_duration)
-                        .map(Arc::new);
+                    return import::inspect_project_ebi(
+                        &project,
+                        path,
+                        self.default_visual_duration,
+                    )
+                    .map(Arc::new);
                 }
-                self.bin_info(path).ok_or_else(|| format!("Missing project file {path}"))
+                self.bin_info(path)
+                    .ok_or_else(|| format!("Missing project file {path}"))
             })
             .collect::<Result<Vec<_>, _>>()?;
         self.import_media(project, files, Some(point), None)

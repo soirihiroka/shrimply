@@ -5,6 +5,7 @@ use crate::{
 };
 use shrimply_timeline_edit::{TrackKind, selection_state};
 use std::sync::Arc;
+
 #[derive(Clone, Copy)]
 pub struct Placement {
     pub start: Time,
@@ -17,6 +18,7 @@ pub struct Destination {
     target: Target,
     start: Time,
     collision: DragCollisionMode,
+    #[cfg(not(target_arch = "wasm32"))]
     sync_sources: bool,
 }
 
@@ -40,6 +42,7 @@ pub fn destination(project: &Project, placement: Placement) -> Result<Destinatio
         target: Target::Timeline(track),
         start: placement.start,
         collision: placement.collision,
+        #[cfg(not(target_arch = "wasm32"))]
         sync_sources: true,
     })
 }
@@ -166,7 +169,7 @@ fn apply_pending(
             let target = if let Some(track) = track {
                 let row = crate::items::row_for_address(project, track)
                     .ok_or("drop destination track was removed while inspecting media")?;
-                NewItemTarget::AtY(crate::drawing::row_y(row))
+                NewItemTarget::AtY(crate::math::row_y(row))
             } else {
                 NewItemTarget::Automatic
             };
@@ -190,7 +193,7 @@ fn apply_pending(
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             let kind = keys.first().expect("validated import tracks").kind;
-            let indices = keys.iter().map(|key| key.track_index).collect::<Vec<_>>();
+            let indices: Vec<_> = keys.iter().map(|key| key.track_index).collect();
             let imported = if kind == TrackKind::Caption {
                 import::apply_vtt_cues_to_tracks(project, &info.caption_cues, &indices, start)?
             } else {
@@ -205,8 +208,8 @@ fn apply_pending(
         }
     }
 }
-#[cfg(target_arch = "wasm32")]
 
+#[cfg(target_arch = "wasm32")]
 impl crate::scene::Scene {
     pub fn import_media(
         &mut self,
@@ -229,7 +232,6 @@ impl crate::scene::Scene {
                 start,
                 target: Target::Tracks(tracks),
                 collision: DragCollisionMode::NewTrack,
-                sync_sources: false,
             }
         } else {
             destination(&project, self.external_placement(point))?
@@ -242,8 +244,10 @@ impl crate::scene::Scene {
         import::finish_track_import(&self.player, &self.selection, Ok((imported, duration)))
     }
 }
+
 #[cfg(not(target_arch = "wasm32"))]
 pub use desktop::*;
+
 #[cfg(not(target_arch = "wasm32"))]
 mod desktop {
     use super::*;
@@ -265,6 +269,25 @@ mod desktop {
     };
 
     static NEXT_BATCH: AtomicU64 = AtomicU64::new(0);
+
+    pub(crate) fn poll_inspection(
+        subscription: &mut Subscription<import::InspectionKey, (), import::MediaInfo>,
+    ) -> Option<Result<Arc<import::MediaInfo>, String>> {
+        loop {
+            match subscription.try_next() {
+                TryNext::Empty => return None,
+                TryNext::Event(Event::Progress(_)) => continue,
+                TryNext::Event(Event::Finished(info)) => return Some(Ok(info)),
+                TryNext::Event(Event::Failed(error)) => return Some(Err(error.to_string())),
+                TryNext::Event(Event::Cancelled) => {
+                    return Some(Err("media inspection was cancelled".into()));
+                }
+                TryNext::Closed => {
+                    return Some(Err("media inspection worker stopped unexpectedly".into()));
+                }
+            }
+        }
+    }
 
     #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
     pub struct BatchId(u64);
@@ -431,6 +454,7 @@ mod desktop {
         }
     }
 
+    #[derive(Default)]
     struct PreparedFiles {
         paths: Vec<PathBuf>,
         owned_files: Vec<OwnedFile>,
@@ -460,8 +484,7 @@ mod desktop {
                 Self::inspect(
                     PreparedFiles {
                         paths,
-                        owned_files: Vec::new(),
-                        source_deletions: Vec::new(),
+                        ..Default::default()
                     },
                     canvas_size,
                     default_duration,
@@ -552,24 +575,18 @@ mod desktop {
                 if inspection.info.is_some() {
                     continue;
                 }
-                loop {
-                    let error = match inspection.subscription.try_next() {
-                        TryNext::Empty => return None,
-                        TryNext::Event(Event::Progress(_)) => continue,
-                        TryNext::Event(Event::Finished(info)) => {
-                            if info.source.path() != inspection.path {
-                                return Some(Err(
-                                    "Media inspection returned a different source".into()
-                                ));
-                            }
-                            inspection.info = Some(info);
-                            break;
+                match poll_inspection(&mut inspection.subscription)? {
+                    Ok(info) => {
+                        if info.source.path() != inspection.path {
+                            return Some(
+                                Err("Media inspection returned a different source".into()),
+                            );
                         }
-                        TryNext::Event(Event::Failed(error)) => error.to_string(),
-                        TryNext::Event(Event::Cancelled) => "media inspection was cancelled".into(),
-                        TryNext::Closed => "media inspection worker stopped unexpectedly".into(),
-                    };
-                    return Some(Err(format!("{}: {error}", inspection.path.display())));
+                        inspection.info = Some(info);
+                    }
+                    Err(error) => {
+                        return Some(Err(format!("{}: {error}", inspection.path.display())));
+                    }
                 }
             }
             Some(Ok(()))
@@ -622,6 +639,16 @@ mod desktop {
     }
 
     impl ImportQueue {
+        pub(crate) fn reserve_batch(&mut self) -> BatchId {
+            BatchId(
+                NEXT_BATCH
+                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |batch| {
+                        batch.checked_add(1)
+                    })
+                    .expect("import batch counter overflow"),
+            )
+        }
+
         pub(crate) fn enqueue_project_files(
             &mut self,
             project_path: PathBuf,
@@ -644,8 +671,8 @@ mod desktop {
                     default_duration,
                     preparation,
                 },
-            });
-            batch
+            })
+            .batch
         }
 
         pub fn enqueue(
@@ -656,37 +683,14 @@ mod desktop {
             default_duration: Time,
         ) -> Result<ImportStart, String> {
             let batch = self.reserve_batch();
-            self.enqueue_reserved(
+            self.enqueue_batch(
                 batch,
                 paths.into_iter().collect(),
                 project,
-                placement,
+                destination(project, placement)?,
                 default_duration,
                 AssetOrigin::Imported,
             )
-        }
-
-        pub(crate) fn reserve_batch(&mut self) -> BatchId {
-            BatchId(
-                NEXT_BATCH
-                    .try_update(Ordering::Relaxed, Ordering::Relaxed, |batch| {
-                        batch.checked_add(1)
-                    })
-                    .expect("import batch counter overflow"),
-            )
-        }
-
-        pub(crate) fn enqueue_reserved(
-            &mut self,
-            batch: BatchId,
-            paths: Vec<PathBuf>,
-            project: &Project,
-            placement: Placement,
-            default_duration: Time,
-            origin: AssetOrigin,
-        ) -> Result<ImportStart, String> {
-            let destination = destination(project, placement)?;
-            self.enqueue_captured(batch, paths, project, destination, default_duration, origin)
         }
 
         pub fn enqueue_destination(
@@ -697,7 +701,7 @@ mod desktop {
             default_duration: Time,
         ) -> Result<ImportStart, String> {
             let batch = self.reserve_batch();
-            self.enqueue_captured(
+            self.enqueue_batch(
                 batch,
                 paths,
                 project,
@@ -707,7 +711,7 @@ mod desktop {
             )
         }
 
-        fn enqueue_captured(
+        pub(crate) fn enqueue_batch(
             &mut self,
             batch: BatchId,
             paths: Vec<PathBuf>,
@@ -717,7 +721,7 @@ mod desktop {
             origin: AssetOrigin,
         ) -> Result<ImportStart, String> {
             crate::external_content::validate_dropped_files(&paths)?;
-            let pending = PendingBatch {
+            Ok(self.push(PendingBatch {
                 batch,
                 sync_sources: destination.sync_sources
                     && origin == AssetOrigin::Imported
@@ -727,8 +731,7 @@ mod desktop {
                 start: destination.start,
                 collision: destination.collision,
                 phase: Phase::new(paths, project.canvas_size, default_duration),
-            };
-            Ok(self.push(pending))
+            }))
         }
 
         pub fn enqueue_tracks(
@@ -765,7 +768,7 @@ mod desktop {
                 }
             }
             let batch = self.reserve_batch();
-            let pending = PendingBatch {
+            Ok(self.push(PendingBatch {
                 batch,
                 origin: AssetOrigin::Imported,
                 sync_sources: shared_project(),
@@ -773,8 +776,7 @@ mod desktop {
                 start,
                 collision: DragCollisionMode::NewTrack,
                 phase: Phase::new(paths, project.canvas_size, default_duration),
-            };
-            Ok(self.push(pending))
+            }))
         }
 
         fn push(&mut self, pending: PendingBatch) -> ImportStart {
@@ -821,52 +823,7 @@ mod desktop {
             let spawned = std::thread::Builder::new()
                 .name("media-remux".into())
                 .spawn(move || {
-                    let result = (|| {
-                        let mut prepared = PreparedFiles {
-                            paths: Vec::new(),
-                            owned_files: Vec::new(),
-                            source_deletions: Vec::new(),
-                        };
-                        for path in paths {
-                            if worker_cancellation.is_cancelled() {
-                                return Err("Media import was cancelled".into());
-                            }
-                            if import::file_kind(&path) == Some(import::FileKind::RemuxToMp4) {
-                                let source = Asset::new(path.clone()).snapshot()?;
-                                let sync_original = if let Some(directory) = &sync_directory {
-                                    let name = path
-                                        .file_name()
-                                        .and_then(|name| name.to_str())
-                                        .ok_or("Media filename must be valid UTF-8")?;
-                                    let staged =
-                                        import::stage_source_in(&path, None, name, directory)?;
-                                    if staged.created {
-                                        prepared
-                                            .owned_files
-                                            .push(OwnedFile::new(staged.path.clone()));
-                                    }
-                                    Some(staged.path)
-                                } else {
-                                    None
-                                };
-                                let input = sync_original.as_deref().unwrap_or(&path);
-                                let output =
-                                    import::remux_to_mp4(input, worker_cancellation.clone())?;
-                                source.verify_current()?;
-                                prepared.source_deletions.push(SourceDeletion {
-                                    source,
-                                    output: Asset::new(output.path()).snapshot()?,
-                                    sync_original,
-                                });
-                                prepared.paths.push(output.path().to_path_buf());
-                                prepared.owned_files.push(output);
-                            } else {
-                                prepared.paths.push(path);
-                            }
-                        }
-                        Ok(prepared)
-                    })();
-                    let _ = sender.send(result);
+                    let _ = sender.send(remux_paths(paths, sync_directory, worker_cancellation));
                 });
             pending.phase = match spawned {
                 Ok(_) => Phase::Remuxing {
@@ -992,6 +949,50 @@ mod desktop {
         pub fn take_source_deletion(&mut self) -> Option<SourceDeletion> {
             self.source_deletions.pop_front()
         }
+    }
+
+    fn remux_paths(
+        paths: Vec<PathBuf>,
+        sync_directory: Option<PathBuf>,
+        cancellation: CancelToken,
+    ) -> Result<PreparedFiles, String> {
+        let mut prepared = PreparedFiles::default();
+        for path in paths {
+            if cancellation.is_cancelled() {
+                return Err("Media import was cancelled".into());
+            }
+            if import::file_kind(&path) == Some(import::FileKind::RemuxToMp4) {
+                let source = Asset::new(path.clone()).snapshot()?;
+                let sync_original = if let Some(directory) = &sync_directory {
+                    let name = path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .ok_or("Media filename must be valid UTF-8")?;
+                    let staged = import::stage_source_in(&path, None, name, directory)?;
+                    if staged.created {
+                        prepared
+                            .owned_files
+                            .push(OwnedFile::new(staged.path.clone()));
+                    }
+                    Some(staged.path)
+                } else {
+                    None
+                };
+                let input = sync_original.as_deref().unwrap_or(&path);
+                let output = import::remux_to_mp4(input, cancellation.clone())?;
+                source.verify_current()?;
+                prepared.source_deletions.push(SourceDeletion {
+                    source,
+                    output: Asset::new(output.path()).snapshot()?,
+                    sync_original,
+                });
+                prepared.paths.push(output.path().to_path_buf());
+                prepared.owned_files.push(output);
+            } else {
+                prepared.paths.push(path);
+            }
+        }
+        Ok(prepared)
     }
 
     fn shared_project() -> bool {

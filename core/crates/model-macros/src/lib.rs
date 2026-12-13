@@ -125,7 +125,9 @@ pub fn derive_visit_timelines(input: TokenStream) -> TokenStream {
                         muts.push(quote!(v.visit_id(&mut self.#ident);));
                     } else {
                         imm.push(quote!(VisitTimelines::visit_timelines(&self.#ident, v);));
-                        muts.push(quote!(VisitTimelines::visit_timelines_mut(&mut self.#ident, v);));
+                        muts.push(
+                            quote!(VisitTimelines::visit_timelines_mut(&mut self.#ident, v);),
+                        );
                     }
                 }
                 (quote!(#(#imm)*), quote!(#(#muts)*))

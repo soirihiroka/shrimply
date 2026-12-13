@@ -185,10 +185,7 @@ pub mod tools;
 #[cfg(not(target_arch = "wasm32"))]
 use audio::beat::BeatMap;
 use audio::waveform::{self, WaveformMap};
-use project::{
-    AudioItem, Project, Time, TransitionSide, VideoItemContent, media_item_natural_end_position,
-    media_natural_end_interval, media_real_span,
-};
+use project::{AudioItem, Project, Time, TransitionSide, VideoItemContent};
 use renderer::{FontId, Rect, Stroke, StrokeKind, TimelinePainter, Vec2, vec2};
 pub use shrimply_cross_ui_theme as theme;
 #[cfg(not(target_arch = "wasm32"))]
@@ -208,26 +205,22 @@ pub mod geometry;
 mod import_placement;
 pub mod items;
 pub mod metrics;
-mod rows;
 #[cfg(not(target_arch = "wasm32"))]
 mod performance;
+mod rows;
 pub use drawing::ruler;
 pub mod timeline_operation;
 pub mod track_controls;
 pub mod view;
 use draw_state::*;
-#[cfg(not(target_arch = "wasm32"))]
-use math::row_screen_y;
-use math::row_y;
 use geometry::*;
 use items::{
     DragIndicator, DragPreviewStatus, DraggedGroup, ItemKey, ResizeDrag, TrackKind,
     fitted_transition_durations, is_item_dragged, is_item_selected, resize_item_times,
     row_for_track, target_item_times, target_track_index, transition_durations,
 };
+use math::{row_screen_y, row_y};
 use metrics::*;
-#[cfg(not(target_arch = "wasm32"))]
-use project::{CaptionItem, CommentItem};
 use track_controls::*;
 use view::*;
 

@@ -87,34 +87,64 @@ macro_rules! step_type {
     };
 }
 
-step_type!(TextFontStyle, Normal, [
-    (Normal, "normal", "Normal", None),
-    (Italic, "italic", "Italic", None),
-    (Oblique, "oblique", "Oblique", None),
-]);
-step_type!(TextHorizontalAlign, Center, [
-    (Left, "left", "Left", Some("text-left-symbolic")),
-    (Center, "center", "Center", Some("text-center-symbolic")),
-    (Right, "right", "Right", Some("text-right-symbolic")),
-    (Fill, "fill", "Fill", Some("text-fill-symbolic")),
-]);
-step_type!(VerticalAlign, Bottom, [
-    (Top, "top", "Top", Some("valign-start-symbolic")),
-    (Middle, "middle", "Middle", Some("valign-center-symbolic")),
-    (Bottom, "bottom", "Bottom", Some("valign-end-symbolic")),
-]);
-step_type!(TextDirection, Horizontal, [
-    (Horizontal, "horizontal", "Horizontal", Some("text-direction-horizontal-symbolic")),
-    (Vertical, "vertical", "Vertical", Some("text-direction-vertical-symbolic")),
-]);
-step_type!(TextureAddressMode, Transparent, [
-    (Transparent, "transparent", "Transparent", None),
-    (ClampToEdge, "clamp", "Clamp to edge", None),
-    (Repeat, "repeat", "Repeat", None),
-    (MirrorRepeat, "mirror", "Mirror repeat", None),
-    (BlurredMirror, "blurred_mirror", "Blurred mirror", None),
-    (Stochastic, "stochastic", "Stochastic", None),
-]);
+step_type!(
+    TextFontStyle,
+    Normal,
+    [
+        (Normal, "normal", "Normal", None),
+        (Italic, "italic", "Italic", None),
+        (Oblique, "oblique", "Oblique", None),
+    ]
+);
+step_type!(
+    TextHorizontalAlign,
+    Center,
+    [
+        (Left, "left", "Left", Some("text-left-symbolic")),
+        (Center, "center", "Center", Some("text-center-symbolic")),
+        (Right, "right", "Right", Some("text-right-symbolic")),
+        (Fill, "fill", "Fill", Some("text-fill-symbolic")),
+    ]
+);
+step_type!(
+    VerticalAlign,
+    Bottom,
+    [
+        (Top, "top", "Top", Some("valign-start-symbolic")),
+        (Middle, "middle", "Middle", Some("valign-center-symbolic")),
+        (Bottom, "bottom", "Bottom", Some("valign-end-symbolic")),
+    ]
+);
+step_type!(
+    TextDirection,
+    Horizontal,
+    [
+        (
+            Horizontal,
+            "horizontal",
+            "Horizontal",
+            Some("text-direction-horizontal-symbolic")
+        ),
+        (
+            Vertical,
+            "vertical",
+            "Vertical",
+            Some("text-direction-vertical-symbolic")
+        ),
+    ]
+);
+step_type!(
+    TextureAddressMode,
+    Transparent,
+    [
+        (Transparent, "transparent", "Transparent", None),
+        (ClampToEdge, "clamp", "Clamp to edge", None),
+        (Repeat, "repeat", "Repeat", None),
+        (MirrorRepeat, "mirror", "Mirror repeat", None),
+        (BlurredMirror, "blurred_mirror", "Blurred mirror", None),
+        (Stochastic, "stochastic", "Stochastic", None),
+    ]
+);
 
 shrimply_timeline_value::timeline_struct! {
     pub struct VisualEdges {

@@ -450,6 +450,8 @@ impl EditorSession {
 }
 
 fn editor_title(project_name: &str, status: &project::CommitStatus) -> EditorTitle {
+    let with_project =
+        |template| shrimply_i18n::text_args(template, &[("project", project_name.to_owned())]);
     let text = match status {
         project::CommitStatus::InProgress(action) => shrimply_i18n::text_args(
             "%{project} — %{action}",
@@ -458,18 +460,9 @@ fn editor_title(project_name: &str, status: &project::CommitStatus) -> EditorTit
                 ("action", shrimply_i18n::text(action).into_owned()),
             ],
         ),
-        project::CommitStatus::SavePending => shrimply_i18n::text_args(
-            "%{project} — Unsaved",
-            &[("project", project_name.to_owned())],
-        ),
-        project::CommitStatus::Saving => shrimply_i18n::text_args(
-            "%{project} — Saving",
-            &[("project", project_name.to_owned())],
-        ),
-        project::CommitStatus::SaveFailed(_) => shrimply_i18n::text_args(
-            "%{project} — Unsaved — Save failed",
-            &[("project", project_name.to_owned())],
-        ),
+        project::CommitStatus::SavePending => with_project("%{project} — Unsaved"),
+        project::CommitStatus::Saving => with_project("%{project} — Saving"),
+        project::CommitStatus::SaveFailed(_) => with_project("%{project} — Unsaved — Save failed"),
         project::CommitStatus::Idle => project_name.to_string(),
     };
     EditorTitle {

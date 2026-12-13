@@ -226,14 +226,7 @@ pub fn parse(bytes: &[u8]) -> Result<Document, String> {
 }
 
 fn read_entry(archive: &mut ZipArchive<Cursor<&[u8]>>, name: &str) -> Result<Vec<u8>, String> {
-    let mut file = archive
-        .by_name(name)
-        .map_err(|error| format!("missing {name}: {error}"))?;
-    let capacity = usize::try_from(file.size()).map_err(|_| format!("{name} is too large"))?;
-    let mut bytes = Vec::with_capacity(capacity);
-    file.read_to_end(&mut bytes)
-        .map_err(|error| format!("could not read {name}: {error}"))?;
-    Ok(bytes)
+    read_optional_entry(archive, name)?.ok_or_else(|| format!("missing {name}"))
 }
 
 fn read_optional_entry(
@@ -268,32 +261,22 @@ fn parse_xml(bytes: &[u8]) -> Result<XmlDocument, String> {
     let mut nodes = Vec::new();
     let mut scopes = Vec::<Option<u32>>::new();
     loop {
-        match reader.read_event().map_err(|error| error.to_string())? {
-            Event::Start(element) => match element.local_name().as_ref() {
-                "IMAGE" => {
-                    width = Some(parse_attribute(&element, "width")?);
-                    height = Some(parse_attribute(&element, "height")?);
-                    image_name = Some(required_attribute(&element, "name")?);
-                    if let Some(value) = attribute(&element, "colorspacename")? {
-                        document_color_space = value;
-                    }
-                    profile_name = attribute(&element, "profile")?;
+        let event = reader.read_event().map_err(|error| error.to_string())?;
+        let is_start = matches!(event, Event::Start(_));
+        match event {
+            Event::Start(element) if element.local_name().as_ref() == "IMAGE" => {
+                width = Some(parse_attribute(&element, "width")?);
+                height = Some(parse_attribute(&element, "height")?);
+                image_name = Some(required_attribute(&element, "name")?);
+                if let Some(value) = attribute(&element, "colorspacename")? {
+                    document_color_space = value;
                 }
-                "layer" => {
-                    let scope = parse_layer(
-                        &element,
-                        &document_color_space,
-                        &scopes,
-                        &mut layers,
-                        &mut groups,
-                        &mut nodes,
-                    )?;
-                    scopes.push(scope);
-                }
-                _ => {}
-            },
-            Event::Empty(element) if element.local_name().as_ref() == "layer" => {
-                parse_layer(
+                profile_name = attribute(&element, "profile")?;
+            }
+            Event::Start(element) | Event::Empty(element)
+                if element.local_name().as_ref() == "layer" =>
+            {
+                let scope = parse_layer(
                     &element,
                     &document_color_space,
                     &scopes,
@@ -301,6 +284,9 @@ fn parse_xml(bytes: &[u8]) -> Result<XmlDocument, String> {
                     &mut groups,
                     &mut nodes,
                 )?;
+                if is_start {
+                    scopes.push(scope);
+                }
             }
             Event::End(element) if element.local_name().as_ref() == "layer" => {
                 scopes.pop();
@@ -337,7 +323,7 @@ fn parse_layer(
             name: required_attribute(element, "name")?,
             parent,
             visible: bool_attribute(element, "visible", true)?,
-            opacity: u8_attribute(element, "opacity", u8::MAX)?,
+            opacity: parse_attribute_or(element, "opacity", u8::MAX)?,
         });
         nodes.push(Node::Group(id));
         return Ok(Some(id));
@@ -357,7 +343,7 @@ fn parse_layer(
             ),
             parent,
             visible: bool_attribute(element, "visible", true)?,
-            opacity: u8_attribute(element, "opacity", u8::MAX)?,
+            opacity: parse_attribute_or(element, "opacity", u8::MAX)?,
             blend_mode: attribute(element, "compositeop")?.unwrap_or_else(|| "normal".to_string()),
         });
         nodes.push(Node::Layer(index));
@@ -412,14 +398,6 @@ fn bool_attribute(element: &BytesStart<'_>, key: &str, default: bool) -> Result<
         .unwrap_or(default))
 }
 
-fn u8_attribute(element: &BytesStart<'_>, key: &str, default: u8) -> Result<u8, String> {
-    attribute(element, key)?.map_or(Ok(default), |value| {
-        value
-            .parse::<u8>()
-            .map_err(|_| format!("invalid {key} attribute"))
-    })
-}
-
 fn decode_tiles(
     bytes: &[u8],
     size: UVec2,
@@ -438,11 +416,11 @@ fn decode_tiles(
         native.extend_from_slice(default_pixel);
     }
     let mut cursor = Cursor::new(bytes);
-    expect_header(&mut cursor, "VERSION", "2")?;
-    expect_header(&mut cursor, "TILEWIDTH", &TILE_WIDTH.to_string())?;
-    expect_header(&mut cursor, "TILEHEIGHT", &TILE_HEIGHT.to_string())?;
-    expect_header(&mut cursor, "PIXELSIZE", &pixel_size.to_string())?;
-    let tile_count = read_header(&mut cursor, "DATA")?
+    read_header(&mut cursor, "VERSION", Some("2"))?;
+    read_header(&mut cursor, "TILEWIDTH", Some(&TILE_WIDTH.to_string()))?;
+    read_header(&mut cursor, "TILEHEIGHT", Some(&TILE_HEIGHT.to_string()))?;
+    read_header(&mut cursor, "PIXELSIZE", Some(&pixel_size.to_string()))?;
+    let tile_count = read_header(&mut cursor, "DATA", None)?
         .parse::<usize>()
         .map_err(|_| "invalid Krita tile count".to_string())?;
     let tile_bytes = TILE_WIDTH * TILE_HEIGHT * pixel_size;
@@ -494,16 +472,11 @@ fn decode_tiles(
     Ok(native)
 }
 
-fn expect_header(cursor: &mut Cursor<&[u8]>, key: &str, expected: &str) -> Result<(), String> {
-    let actual = read_header(cursor, key)?;
-    if actual == expected {
-        Ok(())
-    } else {
-        Err(format!("unsupported Krita {key} {actual}"))
-    }
-}
-
-fn read_header(cursor: &mut Cursor<&[u8]>, key: &str) -> Result<String, String> {
+fn read_header(
+    cursor: &mut Cursor<&[u8]>,
+    key: &str,
+    expected: Option<&str>,
+) -> Result<String, String> {
     let mut line = String::new();
     cursor
         .read_line(&mut line)
@@ -514,6 +487,9 @@ fn read_header(cursor: &mut Cursor<&[u8]>, key: &str) -> Result<String, String> 
         .ok_or_else(|| format!("invalid Krita layer header {line:?}"))?;
     if actual_key != key {
         return Err(format!("expected Krita {key} header, found {actual_key}"));
+    }
+    if expected.is_some_and(|expected| value != expected) {
+        return Err(format!("unsupported Krita {key} {value}"));
     }
     Ok(value.to_string())
 }
@@ -536,21 +512,21 @@ fn copy_tile(
     tile_position: I64Vec2,
     tile: &[u8],
 ) {
+    let x_start = (-tile_position.x).clamp(0, TILE_WIDTH as i64) as usize;
+    let x_end = (i64::from(canvas_size.x) - tile_position.x).clamp(0, TILE_WIDTH as i64) as usize;
+    if x_start >= x_end {
+        return;
+    }
+    let copy_bytes = (x_end - x_start) * pixel_size;
+    let dst_x = (tile_position.x + x_start as i64) as usize;
     for row in 0..TILE_HEIGHT {
         let y = tile_position.y + row as i64;
         if !(0..i64::from(canvas_size.y)).contains(&y) {
             continue;
         }
-        for column in 0..TILE_WIDTH {
-            let x = tile_position.x + column as i64;
-            if !(0..i64::from(canvas_size.x)).contains(&x) {
-                continue;
-            }
-            let source = (row * TILE_WIDTH + column) * pixel_size;
-            let destination = (y as usize * canvas_size.x as usize + x as usize) * pixel_size;
-            canvas[destination..destination + pixel_size]
-                .copy_from_slice(&tile[source..source + pixel_size]);
-        }
+        let src = (row * TILE_WIDTH + x_start) * pixel_size;
+        let dst = (y as usize * canvas_size.x as usize + dst_x) * pixel_size;
+        canvas[dst..dst + copy_bytes].copy_from_slice(&tile[src..src + copy_bytes]);
     }
 }
 

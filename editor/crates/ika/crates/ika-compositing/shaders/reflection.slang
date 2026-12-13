@@ -26,4 +26,8 @@ import abi;
     [RustType("panko::LayerBlendMode")]
     uniform LayerBlendMode layer_blend_mode,
     [RustType("ika_compositing::VideoSampleMethod")]
-    uniform VideoSampleMethod video_sample_method) {}
+    uniform VideoSampleMethod video_sample_method,
+    [RustType("ika_compositing::ColorGradingTransfer")]
+    uniform ColorGradingTransfer color_grading_transfer,
+    [RustType("ika_compositing::ColorGradingGamut")]
+    uniform ColorGradingGamut color_grading_gamut) {}

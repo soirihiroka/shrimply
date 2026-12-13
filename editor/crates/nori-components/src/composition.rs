@@ -122,12 +122,22 @@ impl ButtonRecord {
     }
 }
 
-#[derive(Default)]
 struct ControlEntry<A> {
     label: Option<Rc<str>>,
     button: Option<ButtonRecord>,
     motion: Option<[Transition; 3]>,
     edit: Option<(A, Transition)>,
+}
+
+impl<A> Default for ControlEntry<A> {
+    fn default() -> Self {
+        Self {
+            label: None,
+            button: None,
+            motion: None,
+            edit: None,
+        }
+    }
 }
 
 impl<A> ControlEntry<A> {
@@ -351,6 +361,7 @@ impl<A: Copy + Eq + Hash> Controls<A> {
         };
         self.entries.retain(|&(depth, action), entry| {
             if !mounted(&(depth, action)) {
+                entry.label = None;
                 entry.button = None;
                 entry.motion = None;
             }
@@ -619,7 +630,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
     }
 
     pub(crate) fn is_visible(&self, bounds: Rect) -> bool {
-        self.hit_bounds(bounds).size().min_element() > 0.0
+        self.is_visible_padded(bounds, 0.0)
     }
 
     pub(crate) fn is_visible_padded(&self, bounds: Rect, pad: f32) -> bool {
@@ -630,14 +641,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
     }
 
     pub fn with_disabled_layer(&mut self, disabled: bool, draw: impl FnOnce(&mut Self)) {
-        if disabled {
-            let canvas = self.painter.canvas();
-            canvas.save_layer(0.5);
-            draw(self);
-            canvas.restore();
-        } else {
-            draw(self);
-        }
+        self.with_opacity_layer(None, if disabled { 0.5 } else { 1.0 }, draw);
     }
 
     pub fn interactive_control<R>(
@@ -914,31 +918,32 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
     /// transition under the stable identity of the display component.
     pub(crate) fn edit_transition(&mut self, action: A, field: Option<A>) -> f32 {
         let key = (self.controls.depth, action);
-        let (owner, transition) = if let Some(field) = field {
-            self.controls
+        let edit = match field {
+            Some(field) => self
+                .controls
                 .entries
                 .entry(key)
                 .or_default()
                 .edit
-                .get_or_insert((field, Transition::default()))
-        } else if let Some(edit) = self
-            .controls
-            .entries
-            .get_mut(&key)
-            .and_then(|e| e.edit.as_mut())
-        {
-            edit
-        } else {
-            return 0.;
+                .get_or_insert((field, Transition::default())),
+            None => match self
+                .controls
+                .entries
+                .get_mut(&key)
+                .and_then(|e| e.edit.as_mut())
+            {
+                Some(edit) => edit,
+                None => return 0.,
+            },
         };
-        *owner = field.unwrap_or(action);
-        let running = transition.advance(
+        edit.0 = field.unwrap_or(action);
+        let running = edit.1.advance(
             Instant::now(),
             f64::from(field.is_some()),
             self.theme.button_appearance().timing,
         );
         self.controls.animating |= running;
-        let amount = transition.value().clamp(0., 1.) as f32;
+        let amount = edit.1.value().clamp(0., 1.) as f32;
         if !running
             && field.is_none()
             && let Some(entry) = self.controls.entries.get_mut(&key)

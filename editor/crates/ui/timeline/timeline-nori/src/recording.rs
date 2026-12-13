@@ -331,7 +331,9 @@ impl Scene {
             track_index,
         };
         let current = player_state::current_time(&self.player);
-        let end = active.stop_at.map_or(current, |stop_at| current.min(stop_at));
+        let end = active
+            .stop_at
+            .map_or(current, |stop_at| current.min(stop_at));
         (
             Some(key),
             (active.ready && end > active.start).then_some(LiveVideoRecordingDraw {
@@ -366,8 +368,8 @@ impl Scene {
             return Ok(());
         }
         let mut candidate = self.project.borrow().clone();
-        let track_index = video_track_index(&candidate, active.track_id)
-            .ok_or("Video track no longer exists")?;
+        let track_index =
+            video_track_index(&candidate, active.track_id).ok_or("Video track no longer exists")?;
         let recorded_end = active
             .start
             .saturating_add(finished.duration)
@@ -378,8 +380,11 @@ impl Scene {
         if end <= active.start {
             return Err("The recording has no free space on the video track".into());
         }
-        if crate::timeline_search::collides(&candidate.video_tracks[track_index].items, active.start, end)
-        {
+        if crate::timeline_search::collides(
+            &candidate.video_tracks[track_index].items,
+            active.start,
+            end,
+        ) {
             return Err("The recording position overlaps another video item".into());
         }
         let mut transform =
