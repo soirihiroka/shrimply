@@ -55,11 +55,11 @@ pub(crate) fn prepared_path(
     let (identity, source): (GeometryIdentity, Weak<dyn Any>) = match element.geometry.as_ref() {
         Geometry::Text { outline, .. } => (
             GeometryIdentity::TextOutline(Arc::as_ptr(outline) as usize),
-            Arc::downgrade(outline),
+            Arc::downgrade(outline) as Weak<dyn Any>,
         ),
         _ => (
             GeometryIdentity::Geometry(Arc::as_ptr(&element.geometry) as usize),
-            Arc::downgrade(&element.geometry),
+            Arc::downgrade(&element.geometry) as Weak<dyn Any>,
         ),
     };
     if let Some(path) = renderer
@@ -272,7 +272,9 @@ impl Contours {
         let mut path = Path::builder();
         for &(event, length) in &self.events {
             match event {
-                PathEvent::Begin { at } => path.begin(at),
+                PathEvent::Begin { at } => {
+                    path.begin(at);
+                }
                 PathEvent::Line { from, to }
                 | PathEvent::End {
                     last: from,
@@ -283,7 +285,9 @@ impl Contours {
                     path.end(false);
                     break;
                 }
-                PathEvent::Line { to, .. } => path.line_to(to),
+                PathEvent::Line { to, .. } => {
+                    path.line_to(to);
+                }
                 PathEvent::End { close, .. } => {
                     path.end(close);
                     if remaining <= length {

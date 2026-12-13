@@ -609,17 +609,17 @@ pub fn scalar_handles<M: Clone + 'static, const N: usize>(
     builder: &impl PreviewBuilder,
     handles: [ScalarHandle<M>; N],
 ) -> Option<Box<dyn PreviewProvider>> {
-    let editable = std::array::from_fn(|i| editable((handles[i].get)(modifier)));
+    let editable: [bool; N] = std::array::from_fn(|i| editable((handles[i].get)(modifier)));
     if !editable.iter().any(|v| *v) {
         return None;
     }
-    let values = std::array::from_fn(|i| builder.resolve((handles[i].get)(modifier)));
+    let values: [f32; N] = std::array::from_fn(|i| builder.resolve((handles[i].get)(modifier)));
     spokes_preview(
         modifier,
         target,
         builder,
         (values, editable, handles),
-        |(values, editable, handles), size| {
+        |(values, editable, handles), size| -> [Spoke; N] {
             std::array::from_fn(|i| Spoke {
                 offset: (handles[i].offset)(values[i], size),
                 color: handles[i].color,

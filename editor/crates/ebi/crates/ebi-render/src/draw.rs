@@ -225,7 +225,7 @@ impl Surface {
         Ok(Some(Self::BuiltIn(built)))
     }
 
-    fn ripple(ripple: &Ripple) -> Result<Option<Self>, String> {
+    fn ripple(ripple: &ebi_core::ripple::Ripple) -> Result<Option<Self>, String> {
         if ripple.tint.0.a == 0.into() {
             return Ok(None);
         }

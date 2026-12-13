@@ -292,9 +292,9 @@ impl TransformHandler {
                 if axes.y != 0.0 {
                     proposed.y = (target_local.y / local_span.y).max(MIN_SCALE);
                 }
-                let mut factor = uniform_factor(drag.start.scale, proposed, axes);
+                let factor = uniform_factor(drag.start.scale, proposed, axes);
                 if drag.free_resize || matches!(self.resize, ResizeTarget::Transform) {
-                    let mut scale = if drag.free_resize {
+                    let scale = if drag.free_resize {
                         Vec2::new(
                             if axes.x == 0.0 {
                                 drag.start.scale.x
