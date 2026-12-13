@@ -12,6 +12,20 @@ pub mod scene;
 #[cfg(feature = "scene")]
 pub mod waveform;
 
+// Browser WebGPU returns no submission index even when queue.submit succeeds.
+#[cfg(feature = "scene")]
+fn submit(
+    queue: &wgpu::Queue,
+    encoder: wgpu::CommandEncoder,
+) -> Result<Option<wgpu::SubmissionIndex>, String> {
+    let submission = queue.submit([encoder.finish()]);
+    #[cfg(not(target_arch = "wasm32"))]
+    if submission.is_none() {
+        return Err("WebGPU submission failed".into());
+    }
+    Ok(submission)
+}
+
 /// Allocate a single-layer 2D render or sampled texture.
 pub fn texture_2d(
     device: &wgpu::Device,

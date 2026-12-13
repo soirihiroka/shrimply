@@ -4,7 +4,6 @@ pub mod code;
 pub mod expression;
 pub mod inspect;
 pub use inspect::Player;
-#[cfg(not(target_arch = "wasm32"))]
 mod scope;
 use crate::gpu::Gpu;
 #[cfg(not(target_arch = "wasm32"))]
@@ -19,7 +18,6 @@ use nori_signals::{ReadSignal, Runtime, WriteSignal};
 use panko::{Affine2, Color, Vec2, vec2};
 use shrimply_components_nori::audio_meter::AudioMeter;
 use shrimply_inspector_ffi::{InspectorDocument, MediaBinSelection, media_bin_matches};
-#[cfg(not(target_arch = "wasm32"))]
 use shrimply_preview_render_core::scopes;
 use std::{cell::RefCell, rc::Rc};
 
@@ -62,13 +60,11 @@ pub struct Editor {
     pub paint: Option<Rc<surface::paint_toolbar::Presentation>>,
     pub meter: AudioMeter,
     pub meter_revision: u64,
-    #[cfg(not(target_arch = "wasm32"))]
     pub scope: scopes::Pane,
-    #[cfg(not(target_arch = "wasm32"))]
     scope_surface: nori_ui::Surface,
     #[cfg(not(target_arch = "wasm32"))]
     scope_audio: Option<ika::gpu::audio_scope::AudioScope>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
     waveform: Option<ika::gpu::waveform::Waveform>,
     pub scopes_visible: bool,
     pub scope_extent: [f32; 2],
@@ -81,7 +77,6 @@ pub struct Editor {
     pub files: MediaBinSelection,
     pub search: crate::app::TextField,
     pub code: code::Scripts,
-    #[cfg(not(target_arch = "wasm32"))]
     pub inspection: Option<inspect::Inspection>,
     #[cfg(not(target_arch = "wasm32"))]
     retiring: Vec<PreviewMedia<VideoFrame>>,
@@ -231,13 +226,11 @@ impl Editor {
             paint: None,
             meter: AudioMeter::default(),
             meter_revision: 0,
-            #[cfg(not(target_arch = "wasm32"))]
             scope_surface: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             scope_audio: None,
-            #[cfg(target_os = "macos")]
+            #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
             waveform: None,
-            #[cfg(not(target_arch = "wasm32"))]
             scope: scopes::Pane::default(),
             scopes_visible: false,
             scope_extent: [0.0; 2],
@@ -249,7 +242,6 @@ impl Editor {
             files: Default::default(),
             search: crate::app::TextField::new(String::new()),
             code: Default::default(),
-            #[cfg(not(target_arch = "wasm32"))]
             inspection: None,
             #[cfg(not(target_arch = "wasm32"))]
             retiring: Vec::new(),
@@ -295,32 +287,28 @@ impl Editor {
                 self.meter_revision += 1;
                 redraw |= bounds.meter.is_some();
             }
-            if self
-                .inspection
-                .as_mut()
-                .and_then(|i| i.video.as_mut())
-                .is_some_and(|video| video.poll())
-                || self
-                    .inspector_state
-                    .performance
-                    .as_mut()
-                    .is_some_and(|live| live.poll(now))
-            {
-                self.layers.inspector.invalidate();
-                redraw = true;
-            }
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let inspection_changed = self
+            .inspection
+            .as_mut()
+            .and_then(|i| i.video.as_mut())
+            .is_some_and(|video| video.poll());
         #[cfg(target_arch = "wasm32")]
-        {
-            if self
+        let inspection_changed = self
+            .inspection
+            .as_ref()
+            .and_then(|i| i.video.as_ref())
+            .is_some_and(browser::Video::pending);
+        if inspection_changed
+            || self
                 .inspector_state
                 .performance
                 .as_mut()
                 .is_some_and(|live| live.poll(now))
-            {
-                self.layers.inspector.invalidate();
-                redraw = true;
-            }
+        {
+            self.layers.inspector.invalidate();
+            redraw = true;
         }
         if self
             .fullscreen_until
@@ -352,9 +340,12 @@ impl Editor {
         redraw |= imported.is_some();
         #[cfg(target_arch = "wasm32")]
         {
-            redraw |= self.media.pending();
+            redraw |= self.media.video.needs_frame(state);
         }
-        redraw |= state.playing;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            redraw |= state.playing;
+        }
         redraw |= self.surface.frame_pending();
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -726,14 +717,23 @@ impl ProjectPreview<'_> {
         {
             canvas.save();
             canvas.clip_rect(ika_rect(layout.clip_rect), Corners::Round(0.0));
-            let result = self.media.draw(
+            let state = player_state::snapshot(self.player_state);
+            let result = self.media.video.preview(
+                &mut self.media.sources,
                 &project,
-                player_state::snapshot(self.player_state),
-                canvas,
-                &gpu.renderer,
+                state,
+                &mut gpu.renderer,
                 content_rect,
-                None,
+                scale,
             );
+            if let Ok(view) = &result {
+                canvas.image_view_premultiplied(
+                    ika_rect(content_rect),
+                    view,
+                    1.,
+                    ImageSampling::Linear,
+                );
+            }
             canvas.restore();
             if let Err(e) = result {
                 canvas.restore();

@@ -232,10 +232,15 @@ impl EditorSession {
         Ok(None)
     }
 
-    pub fn new(
+    #[cfg(not(target_arch = "wasm32"))]
+    pub fn new(project: Project, forced: &[VersionMismatch]) -> Result<Self, String> {
+        Self::with_preferences(project, forced, preferences::open_with_defaults())
+    }
+
+    pub fn with_preferences(
         project: Project,
         #[cfg(not(target_arch = "wasm32"))] forced: &[VersionMismatch],
-        #[cfg(target_arch = "wasm32")] preferences: preferences::SharedPreferences,
+        preferences: preferences::SharedPreferences,
     ) -> Result<Self, String> {
         #[cfg(not(target_arch = "wasm32"))]
         let playback_performance = shrimply_playback_performance::open(Arc::new(project.clone()));
@@ -271,8 +276,6 @@ impl EditorSession {
                 tracing::error!(%error, "could not watch project assets");
             }
         });
-        #[cfg(not(target_arch = "wasm32"))]
-        let preferences = preferences::open_with_defaults();
         #[cfg(not(target_arch = "wasm32"))]
         let preference = preferences::snapshot(&preferences);
         #[cfg(not(target_arch = "wasm32"))]

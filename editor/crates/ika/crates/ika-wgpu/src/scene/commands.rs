@@ -331,6 +331,7 @@ pub enum Image<'a> {
     WebVideo {
         frame: &'a wgpu::ExternalImageSource,
         id: u32,
+        sampling: ImageSampling,
     },
     /// Repeated single-byte alpha coverage tinted by the geometry's normal brush.
     AlphaPattern {

@@ -156,7 +156,11 @@ pub fn invert(
     evaluation: &VisualEvaluation,
     expressions: &mut TransformExpressionCache,
 ) -> PixelEffect {
-    PixelEffect::Invert(crate::color_effects::invert(modifier, evaluation, expressions))
+    PixelEffect::Invert(crate::color_effects::invert(
+        modifier,
+        evaluation,
+        expressions,
+    ))
 }
 
 pub fn color_correction(
@@ -164,7 +168,11 @@ pub fn color_correction(
     evaluation: &VisualEvaluation,
     expressions: &mut TransformExpressionCache,
 ) -> PixelEffect {
-    PixelEffect::ColorCorrection(crate::color_effects::color_correction(modifier, evaluation, expressions))
+    PixelEffect::ColorCorrection(crate::color_effects::color_correction(
+        modifier,
+        evaluation,
+        expressions,
+    ))
 }
 
 pub fn gaussian_blur(
@@ -192,7 +200,11 @@ pub fn posterize(
     evaluation: &VisualEvaluation,
     expressions: &mut TransformExpressionCache,
 ) -> PixelEffect {
-    PixelEffect::Posterize(crate::color_effects::posterize(modifier, evaluation, expressions))
+    PixelEffect::Posterize(crate::color_effects::posterize(
+        modifier,
+        evaluation,
+        expressions,
+    ))
 }
 
 pub fn mirror(modifier: &MirrorModifier) -> PixelEffect {
@@ -401,7 +413,11 @@ pub fn channel_mixer(
     evaluation: &VisualEvaluation,
     expressions: &mut TransformExpressionCache,
 ) -> PixelEffect {
-    PixelEffect::ChannelMixer(crate::color_effects::channel_mixer(modifier, evaluation, expressions))
+    PixelEffect::ChannelMixer(crate::color_effects::channel_mixer(
+        modifier,
+        evaluation,
+        expressions,
+    ))
 }
 
 pub fn colorize_duotone(
@@ -409,7 +425,8 @@ pub fn colorize_duotone(
     evaluation: &VisualEvaluation,
     expressions: &mut TransformExpressionCache,
 ) -> PixelEffect {
-    let (shadow, highlight) = crate::color_effects::colorize_duotone(modifier, evaluation, expressions);
+    let (shadow, highlight) =
+        crate::color_effects::colorize_duotone(modifier, evaluation, expressions);
     PixelEffect::ColorizeDuotone(shrimply_render_core::ColorizeDuotoneParams { shadow, highlight })
 }
 
@@ -419,7 +436,11 @@ pub fn threshold(
     expressions: &mut TransformExpressionCache,
 ) -> PixelEffect {
     let (low, high, threshold) = crate::color_effects::threshold(modifier, evaluation, expressions);
-    PixelEffect::Threshold(shrimply_render_core::ThresholdParams { low, high, threshold })
+    PixelEffect::Threshold(shrimply_render_core::ThresholdParams {
+        low,
+        high,
+        threshold,
+    })
 }
 
 pub fn edge_detection(

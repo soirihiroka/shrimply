@@ -380,6 +380,9 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         if self.context {
             style.placement = DropdownPlacement::BelowStart;
             style.gap = 0.;
+            if matches!(style.indicator, DropdownIndicator::AfterLabel) {
+                style.indicator = DropdownIndicator::Trailing;
+            }
         }
         const SEARCH_GAP: f32 = 6.;
         let header = if self.search.is_some() {
@@ -664,8 +667,12 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
                                     viewport.width(),
                                     style.row_height,
                                 );
-                                MenuRow::new(&style, state, row_index, font)
-                                    .draw(frame, slot, item);
+                                MenuRow::new(&style, state, row_index, font).draw(
+                                    frame,
+                                    slot,
+                                    item,
+                                    self.context,
+                                );
                             }
                         };
                     let mut x = 0.;
@@ -770,6 +777,7 @@ impl<'a> MenuRow<'a> {
         frame: &mut Frame<'_, A, T>,
         slot: Rect,
         item: DropdownOption<'_, A>,
+        context: bool,
     ) {
         let style = self.style;
         let content = slot.outset(vec2(-style.row_padding.min(slot.width() / 2.), 0.));
@@ -799,7 +807,9 @@ impl<'a> MenuRow<'a> {
         let role = crate::Role::ListBoxOption;
         let state = frame.control_state(item.action, slot, item.selected, item.disabled);
         let mut foreground = style.foreground;
-        if let Some((bg, fg)) = style.hover_fill {
+        if context && item.selected {
+            frame.register_control(item.action, item.label, slot, state, role);
+        } else if let Some((bg, fg)) = style.hover_fill {
             if !item.disabled && (state.hovered || state.focused && self.highlighted) {
                 frame.painter.rect_filled(slot, style.row_radius, bg);
                 foreground = fg;

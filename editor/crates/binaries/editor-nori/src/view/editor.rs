@@ -100,7 +100,6 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, mut ctx: Context<'_>) {
                 ui.theme.colors.window_fg,
             );
     }
-    #[cfg(not(target_arch = "wasm32"))]
     if let Some(split) = &layout.scopes {
         if let Err(error) = editor.draw_scope(
             ctx.gpu,
@@ -220,10 +219,8 @@ fn header(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>) {
         ui.painter
             .rect_filled(bounds, 0.0, ui.theme.colors.window_bg);
         let square = |x| Rect::from_xywh(x, bounds.center().y - BUTTON * 0.5, BUTTON, BUTTON);
-        let radius = ui.action_group(Rect::from_min_max(
-            square(start).min,
-            square(start + 80.).max,
-        ));
+        let group = Rect::from_min_max(square(start).min, square(start + 80.).max);
+        let radius = ui.action_group(group.outset(vec2(2., 2.)));
         for (i, (action, name, label)) in [
             (
                 Action::Inspector,

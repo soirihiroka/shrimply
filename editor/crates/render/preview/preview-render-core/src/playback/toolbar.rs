@@ -102,7 +102,7 @@ pub struct TextSelection {
 }
 
 #[derive(Default)]
-pub(super) struct Toolbar {
+pub struct Toolbar {
     indicator: LoadingIndicator,
     pub(super) render_loading: bool,
     loading: bool,
@@ -121,7 +121,7 @@ pub struct Presentation {
 }
 
 impl Toolbar {
-    pub(super) fn update(
+    pub fn update(
         &mut self,
         loading: Option<bool>,
         render_elapsed: Option<Duration>,
@@ -141,7 +141,7 @@ impl Toolbar {
         changed
     }
 
-    pub(super) fn presentation(&self, speed: Fraction) -> Presentation {
+    pub fn presentation(&self, speed: Fraction) -> Presentation {
         let loading_status = shrimply_i18n::text("Loading preview").into_owned();
         Presentation {
             loading: self.loading,

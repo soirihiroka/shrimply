@@ -296,9 +296,11 @@ impl App {
         let server = preferences.compute_server_url;
         if server.trim().is_empty() {
             self.ui.dialog = Some(
-                Dialog::new(text("Compute server is not configured"), vec![]).message(text(
-                    "Set the Server URL in Preferences before generating speech.",
-                )),
+                Dialog::new(text("Compute server is not configured"), vec![])
+                    .warning()
+                    .message(text(
+                        "Set the Server URL in Preferences before generating speech.",
+                    )),
             );
             return Ok(());
         }
@@ -434,7 +436,7 @@ impl App {
             ),
             Some(Update::Finished(_)) => None,
             Some(Update::Failed(error)) => {
-                Some(Dialog::new(text("Could not generate speech"), vec![]).message(error))
+                Some(Dialog::error(text("Could not generate speech"), vec![]).message(error))
             }
         };
         let closing = std::mem::replace(&mut self.ui.dialog, result);

@@ -73,11 +73,6 @@ impl ScrollOverlay {
         height: f32,
         scroll: &mut nori::virtual_list::VirtualList,
     ) {
-        self.transform = ui.surface_transform();
-        if height <= bounds.height() || bounds.height() <= 0. {
-            *self = Self::default();
-            return;
-        }
         ui.controls.animating |= scroll.advance_overscroll();
         if scroll.overscroll() != 0. {
             ui.draw(
@@ -88,6 +83,22 @@ impl ScrollOverlay {
                 }),
                 bounds,
             );
+        }
+        self.show_bar(ui, bounds, height, scroll);
+    }
+
+    /// Lists with pull-to-refresh draw their own overscroll effects.
+    pub fn show_bar<A: Copy + Eq + std::hash::Hash, T: Theme>(
+        &mut self,
+        ui: &mut Frame<'_, A, T>,
+        bounds: Rect,
+        height: f32,
+        scroll: &nori::virtual_list::VirtualList,
+    ) {
+        self.transform = ui.surface_transform();
+        if height <= bounds.height() || bounds.height() <= 0. {
+            *self = Self::default();
+            return;
         }
         let style = ui.theme.scrollbar_style(0., false);
         self.bar = Some(Scrollbar {

@@ -45,13 +45,10 @@ impl Draft {
 }
 
 impl Dialog {
-    pub(super) fn create_project() -> Self {
+    pub(super) fn create_project(servers: Vec<String>) -> Self {
         let mut dialog = Self::new(text("Create Project"), Vec::new());
         dialog.creation = Some(Box::new(Draft {
-            #[cfg(not(target_arch = "wasm32"))]
-            servers: launcher::project_servers(),
-            #[cfg(target_arch = "wasm32")]
-            servers: Vec::new(),
+            servers,
             location: 0,
             locked: false,
             settings: ProjectSettings::default(),

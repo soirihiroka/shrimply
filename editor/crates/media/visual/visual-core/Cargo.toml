@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+uuid.workspace = true
 shrimply-resource-pipeline.workspace = true
 panko-geometry = { workspace = true }
 panko-core = { workspace = true }
@@ -28,7 +29,6 @@ ebi-runtime.workspace = true
 ebi-core.workspace = true
 ebi-data = { workspace = true, features = ["native-text", "media"] }
 shrimply-paint-render = { workspace = true }
-uuid.workspace = true
 shrimply-render-core = { workspace = true, features = ["shaders", "webgpu"] }
 shrimply-visual-modifiers = { workspace = true, features = ["preview", "text-mesh"] }
 shrimply-asset = { workspace = true }

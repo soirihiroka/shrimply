@@ -6,6 +6,7 @@ use crate::{
     layout::{Item, row},
     text_entry::TextEntry,
 };
+use nori_theme::StepperStyle;
 
 pub struct SpinRow<'a, A> {
     pub title: &'a str,
@@ -18,26 +19,31 @@ pub struct SpinRow<'a, A> {
 }
 
 impl<A> SpinRow<'_, A> {
-    pub fn preferred_height(title: &str, subtitle: &str, width: f32) -> f32 {
-        let label = Self::slots(Rect::from_xywh(0., 0., width, 34.))[0];
+    pub fn preferred_height(theme: &impl Theme, title: &str, subtitle: &str, width: f32) -> f32 {
+        let label = Self::slots(theme.stepper_style(), Rect::from_xywh(0., 0., width, 34.))[0];
         Label::new(title)
             .subtitle(subtitle)
             .row_height(label.width())
     }
 
-    fn slots(bounds: Rect) -> [Rect; 4] {
+    fn slots(style: StepperStyle, bounds: Rect) -> [Rect; 3] {
         let content = crate::layout::row_content(bounds);
+        let (size, spacing) = match style {
+            StepperStyle::Horizontal { diameter, spacing } => {
+                (vec2(2. * diameter + spacing, diameter), spacing)
+            }
+            StepperStyle::Vertical { size, spacing, .. } => (size, spacing),
+        };
         row(
             content,
-            10.,
+            spacing,
             [
                 Item::stretch(vec2(0., content.height())),
                 Item::fixed(vec2(
                     crate::canvas::sp(76.).min(content.width() * 0.32),
                     34_f32.max(FontId::body().line_height()),
                 )),
-                Item::square(30.),
-                Item::square(30.),
+                Item::fixed(size),
             ],
         )
     }
@@ -45,7 +51,8 @@ impl<A> SpinRow<'_, A> {
 
 impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for SpinRow<'_, A> {
     fn draw(self, ui: &mut Frame<'_, A, T>, bounds: Rect) {
-        let [label, value, minus, plus] = Self::slots(bounds);
+        let style = ui.theme.stepper_style();
+        let [label, value, stepper] = Self::slots(style, bounds);
         let amount = ui.edit_transition(self.edit, self.draft.as_ref().map(|_| self.edit));
         if amount < 1. {
             ui.row_surface(self.edit, self.title, bounds, self.disabled, 1. - amount);
@@ -68,17 +75,38 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for SpinRow<'_, A
                 value,
             )
         });
-        for ((action, label, enabled), (slot, icon)) in self
-            .steps
-            .into_iter()
-            .zip([(minus, "list-remove-symbolic"), (plus, "list-add-symbolic")])
+        let (slots, icons, surface, size) = match style {
+            StepperStyle::Horizontal { diameter, spacing } => (
+                row(stepper, spacing, [Item::square(diameter); 2]),
+                ["list-remove-symbolic", "list-add-symbolic"],
+                ButtonStyle::SURFACE,
+                Icon::SIZE,
+            ),
+            StepperStyle::Vertical { arrow, .. } => {
+                let half = stepper.height() * 0.5;
+                let top = Rect::from_xywh(stepper.left(), stepper.top(), stepper.width(), half);
+                // One continuous housing. Increase is above decrease, while
+                // the two halves retain independent repeat and focus targets.
+                let fill = ui.foreground().alpha_multiply(0.08);
+                ui.painter.rect_filled(stepper, half, fill);
+                ui.action_group(stepper);
+                (
+                    [top.translated(vec2(0., half)), top],
+                    ["pan-down-symbolic", "pan-up-symbolic"],
+                    ButtonStyle::TEXT,
+                    arrow,
+                )
+            }
+        };
+        for ((action, label, enabled), (slot, icon)) in
+            self.steps.into_iter().zip(slots.into_iter().zip(icons))
         {
             ui.draw(
                 Button::new(label, action)
-                    .style(ButtonStyle::SURFACE)
+                    .style(surface)
                     .radius(Radius::Full)
-                    .disabled(!enabled)
-                    .child(Icon::new(icon)),
+                    .disabled(self.disabled || !enabled)
+                    .child(Icon::new(icon).size(size)),
                 slot,
             );
         }

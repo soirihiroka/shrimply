@@ -21,7 +21,7 @@ extern "C" {
     #[wasm_bindgen(catch)]
     async fn recent() -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch)]
-    async fn access(handle: &Handle) -> Result<JsValue, JsValue>;
+    async fn access(handle: &Handle, mode: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch)]
     async fn remember(
         handle: &Handle,
@@ -61,7 +61,7 @@ fn picker_error(e: JsValue) -> String {
 }
 
 async fn prepare(handle: Handle) -> Result<(Handle, ProjectPreparation), String> {
-    access(&handle).await.map_err(error)?;
+    access(&handle, "readwrite").await.map_err(error)?;
     if project::has_unpublished_edits() {
         project::save().await?;
     }
@@ -101,6 +101,9 @@ impl App {
             && self.browser.revision != project::history_revision()
         {
             self.browser.revision = project::history_revision();
+            if self.status.starts_with("Offline media: ") {
+                self.refresh_offline_media();
+            }
             if let Err(e) = self.attach_generated_audio(false) {
                 self.report(e);
             }
@@ -205,6 +208,27 @@ impl App {
         );
     }
 
+    fn refresh_offline_media(&mut self) {
+        let Screen::Editor(editor) = &self.screen else {
+            return;
+        };
+        let doc = editor.session.project.borrow();
+        let missing: Vec<_> = doc
+            .asset_files
+            .iter()
+            .filter(|(_, asset)| !editor.media.sources.contains_key(asset.path()))
+            .map(|(name, _)| name.as_str())
+            .collect();
+        if !missing.is_empty() {
+            self.status = format!(
+                "Offline media: {}. Relink using File Properties.",
+                missing.join(", ")
+            );
+        } else if self.status.starts_with("Offline media: ") {
+            self.status.clear();
+        }
+    }
+
     fn open_file(
         &mut self,
         (handle, prepared): (Handle, ProjectPreparation),
@@ -221,7 +245,6 @@ impl App {
             async move {
                 let doc = prepared.document_mut();
                 let key = Self::remember_file(&handle, doc, None).await?;
-                let mut missing = Vec::new();
                 let mut sources = Vec::new();
                 for (name, asset) in doc.asset_files.iter() {
                     let stored = stored_file(&key, doc, name).await?;
@@ -230,26 +253,25 @@ impl App {
                         Source::open(file, asset.path().to_owned(), duration).await
                     }
                     .await;
-                    let Ok((source, info)) = result else {
-                        missing.push(name.clone());
-                        continue;
-                    };
-                    sources.push(entry(name.clone(), source, info));
+                    match result {
+                        Ok((source, info)) => sources.push(entry(name.clone(), source, info)),
+                        Err(error) => tracing::warn!("Could not open linked media {name}: {error}"),
+                    }
                 }
                 for (name, _, info) in &sources {
                     Arc::make_mut(&mut doc.asset_files)
                         .insert(name.clone(), info.snapshot.asset().clone());
                 }
                 doc.bind_project_files();
-                Ok((handle, prepared, key, sources, missing))
+                Ok((handle, prepared, key, sources))
             },
-            |app, (handle, prepared, key, sources, missing)| {
+            |app, (handle, prepared, key, sources)| {
                 if project::has_unpublished_edits() {
                     return Err(
                         "The current project changed while opening. Save and try again.".into(),
                     );
                 }
-                let session = EditorSession::new(
+                let session = EditorSession::with_preferences(
                     project::activate_project(prepared),
                     app.preferences.clone(),
                 )?;
@@ -258,12 +280,7 @@ impl App {
                 app.browser.current = Some(handle);
                 app.browser.key = key;
                 app.load_recent();
-                if !missing.is_empty() {
-                    app.status = format!(
-                        "Offline media: {}. Relink using File Properties.",
-                        missing.join(", ")
-                    );
-                }
+                app.refresh_offline_media();
                 Ok(())
             },
         );
@@ -423,11 +440,8 @@ impl App {
                 spawn_local(async move {
                     let files = files.await;
                     done(Box::new(move |app| {
-                        if app.browser.busy
-                            || app.browser.recording.is_some()
-                            || app.ui.dialog.is_some()
-                        {
-                            return Ok(());
+                        if app.ui.dialog.is_some() {
+                            return Err("Close the dialog before dropping files".into());
                         }
                         let files = Array::from(&files.map_err(error)?);
                         if files.length() == 1
@@ -436,6 +450,9 @@ impl App {
                         {
                             app.file_task(prepare(handle), Self::open_file);
                             return Ok(());
+                        }
+                        if !matches!(app.screen, Screen::Editor(_)) {
+                            return Err("Open a project before dropping media".into());
                         }
                         let point = Vec2::new(x, y);
                         let tracks = app
@@ -476,6 +493,7 @@ extern "C" {
 
 async fn resolve(value: JsValue) -> Result<File, String> {
     if let Some(handle) = value.dyn_ref::<Handle>() {
+        access(handle, "read").await.map_err(error)?;
         return JsFuture::from(handle.get_file())
             .await
             .map_err(error)?
@@ -681,6 +699,7 @@ impl App {
         self.file_task(
             async move {
                 let mut entries = Vec::new();
+                let bindings = Array::new();
                 for value in files.iter() {
                     let file = resolve(value.clone()).await?;
                     let mut path = PathBuf::from(file.name());
@@ -709,11 +728,13 @@ impl App {
                         )?;
                         asset.project_path().unwrap().to_owned()
                     };
-                    store_file(&media_key(&key, &candidate, &name), &value)
-                        .await
-                        .map_err(error)?;
+                    bindings.push(&Array::of2(
+                        &media_key(&key, &candidate, &name).into(),
+                        &value,
+                    ));
                     entries.push(entry(name, source, info));
                 }
+                store_files(&bindings).await.map_err(error)?;
                 Ok((candidate, entries))
             },
             move |app, (candidate, entries)| {
@@ -794,6 +815,7 @@ impl App {
                     );
                 }
                 editor.reload_document();
+                app.refresh_offline_media();
                 Ok(())
             },
         );

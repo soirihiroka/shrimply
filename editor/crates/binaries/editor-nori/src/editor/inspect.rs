@@ -3,7 +3,6 @@ use super::*;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::gpu::VideoStream;
 use panko_core::Time;
-#[cfg(not(target_arch = "wasm32"))]
 use shrimply_inspector_core::InspectorTarget;
 use shrimply_inspector_core::preview::{self, Preview};
 #[cfg(not(target_arch = "wasm32"))]
@@ -21,7 +20,9 @@ pub enum Player {
     Waveform,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(target_arch = "wasm32")]
+use super::browser::Video;
+
 pub struct Inspection {
     pub target: InspectorTarget,
     pub video: Option<Video>,
@@ -127,11 +128,11 @@ impl Editor {
         }
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub fn inspect(&mut self, visible: bool) {
         if self.inspection.as_ref().map(|i| &i.target) == visible.then_some(&self.document.target) {
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(old) = self.inspection.take() {
             self.inspector.set_preview_visible(&old.target, false);
             if let Some(video) = old.video
@@ -140,10 +141,20 @@ impl Editor {
                 self.retiring.push(video.media);
             }
         }
+        #[cfg(target_arch = "wasm32")]
+        {
+            self.inspection = None;
+        }
         if visible {
             let target = self.document.target.clone();
+            #[cfg(target_arch = "wasm32")]
+            let video = (preview::media_kind(&target)
+                == Some(shrimply_project_document::project::ItemKind::Video))
+            .then(|| Video::inspection(target.clone()));
+            #[cfg(not(target_arch = "wasm32"))]
             let video =
                 preview::capture_target(&target).map(|capture| Video::new(&self.session, capture));
+            #[cfg(not(target_arch = "wasm32"))]
             if video.is_none() {
                 self.inspector.set_preview_visible(&target, true);
                 self.reload_document();

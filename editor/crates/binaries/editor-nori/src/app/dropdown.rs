@@ -147,7 +147,7 @@ impl App {
         if choices.is_empty() {
             return;
         }
-        let keymap = shortcuts::keymap(&self.settings_store());
+        let keymap = shortcuts::keymap(&self.preferences);
         for (index, item) in choices.iter().enumerate() {
             let shortcut = match item.action {
                 ChoiceAction::Run(Command::Project(action)) => Shortcut::from_id(action.id()),

@@ -1,6 +1,8 @@
 //! Animated color parameters shared by native and Ika layer rendering.
-use shrimply_project_evaluation::{TransformExpressionCache, VisualEvaluation, resolve_scalar, resolve_color};
 use panko::{Color, ColorCorrectionParams, Mat3};
+use shrimply_project_evaluation::{
+    TransformExpressionCache, VisualEvaluation, resolve_color, resolve_scalar,
+};
 use shrimply_visual_modifiers::{
     channel_mixer::ChannelMixerModifier, color_correction::ColorCorrectionModifier,
     colorize_duotone::ColorizeDuotoneModifier, invert::InvertModifier,
@@ -31,8 +33,7 @@ pub fn posterize(
     evaluation: &VisualEvaluation,
     expressions: &mut TransformExpressionCache,
 ) -> f32 {
-    
-        resolve_scalar(&modifier.levels, evaluation, expressions).clamp(2.0, 256.0)
+    resolve_scalar(&modifier.levels, evaluation, expressions).clamp(2.0, 256.0)
 }
 
 pub fn invert(
@@ -67,8 +68,10 @@ pub fn colorize_duotone(
     evaluation: &VisualEvaluation,
     expressions: &mut TransformExpressionCache,
 ) -> (Color, Color) {
-    (resolve_color(&modifier.shadow_color, evaluation, expressions).into(),
-     resolve_color(&modifier.highlight_color, evaluation, expressions).into())
+    (
+        resolve_color(&modifier.shadow_color, evaluation, expressions).into(),
+        resolve_color(&modifier.highlight_color, evaluation, expressions).into(),
+    )
 }
 
 pub fn threshold(
@@ -76,8 +79,9 @@ pub fn threshold(
     evaluation: &VisualEvaluation,
     expressions: &mut TransformExpressionCache,
 ) -> (Color, Color, f32) {
-    (resolve_color(&modifier.low_color, evaluation, expressions).into(),
-     resolve_color(&modifier.high_color, evaluation, expressions).into(),
-     resolve_scalar(&modifier.threshold, evaluation, expressions).clamp(0.0, 1.0))
+    (
+        resolve_color(&modifier.low_color, evaluation, expressions).into(),
+        resolve_color(&modifier.high_color, evaluation, expressions).into(),
+        resolve_scalar(&modifier.threshold, evaluation, expressions).clamp(0.0, 1.0),
+    )
 }
-

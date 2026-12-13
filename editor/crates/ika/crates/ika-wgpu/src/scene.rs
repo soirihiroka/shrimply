@@ -247,7 +247,7 @@ struct RetainedLayer {
 #[derive(Default)]
 struct FrameData {
     #[cfg(target_arch = "wasm32")]
-    video_images: HashMap<u32, Arc<wgpu::BindGroup>>,
+    video_images: HashMap<(u32, ImageSampling), Arc<wgpu::BindGroup>>,
     shader_images: HashMap<usize, Arc<wgpu::BindGroup>>,
     tiles: HashMap<TileKey, Arc<wgpu::BindGroup>>,
     tile_pixels: usize,
@@ -347,7 +347,7 @@ pub struct GpuRenderer {
     retained_layers: Cache<TileKey, RetainedLayer>,
     input_textures: HashMap<u64, Arc<wgpu::BindGroup>>,
     #[cfg(target_arch = "wasm32")]
-    video_uploads: Cache<([u32; 2], usize), VideoUpload, std::rc::Rc<VideoUpload>>,
+    video_uploads: Cache<([u32; 2], usize, ImageSampling), VideoUpload, std::rc::Rc<VideoUpload>>,
     strokes: Cache<usize, CachedStroke>,
     shaders: Cache<String, wgpu::ComputePipeline>,
     shader_targets: Cache<shader::TargetKey, shader::Target>,
@@ -594,13 +594,7 @@ impl GpuRenderer {
         &mut self,
         encoder: wgpu::CommandEncoder,
     ) -> Result<Option<wgpu::SubmissionIndex>, String> {
-        let submission = self.queue.submit([encoder.finish()]);
-        #[cfg(not(target_arch = "wasm32"))]
-        if submission.is_none() {
-            self.discard_encoded_resources();
-            return Err("WebGPU scene submission failed".into());
-        }
-        Ok(submission)
+        crate::submit(&self.queue, encoder).inspect_err(|_| self.discard_encoded_resources())
     }
 
     fn discard_encoded_resources(&mut self) {
@@ -1078,9 +1072,13 @@ impl GpuRenderer {
                             None,
                         ),
                         #[cfg(target_arch = "wasm32")]
-                        Some(Image::WebVideo { frame: pixels, id }) => (
-                            self.web_video(pixels, id, &mut frame.video_images)?,
-                            ImageSampling::Linear.mode(),
+                        Some(Image::WebVideo {
+                            frame: pixels,
+                            id,
+                            sampling,
+                        }) => (
+                            self.web_video(pixels, id, sampling, &mut frame.video_images)?,
+                            sampling.mode(),
                             None,
                         ),
                         Some(Image::AlphaPattern {
@@ -1505,15 +1503,16 @@ impl GpuRenderer {
         &mut self,
         frame: &wgpu::ExternalImageSource,
         id: u32,
-        images: &mut HashMap<u32, Arc<wgpu::BindGroup>>,
+        sampling: ImageSampling,
+        images: &mut HashMap<(u32, ImageSampling), Arc<wgpu::BindGroup>>,
     ) -> Result<Arc<wgpu::BindGroup>, String> {
-        if let Some(binding) = images.get(&id) {
+        if let Some(binding) = images.get(&(id, sampling)) {
             return Ok(binding.clone());
         }
         let size = [frame.width(), frame.height()];
         // Each draw source gets a slot for the whole submission. The queue orders
         // its next upload after the preceding submission that sampled the slot.
-        let key = (size, images.len());
+        let key = (size, images.len(), sampling);
         let upload = if let Some(upload) = self.video_uploads.get(&key) {
             if upload.frame_id.get() != id {
                 crate::update_external_rgba(&self.queue, &upload.texture, frame);
@@ -1525,7 +1524,7 @@ impl GpuRenderer {
             let binding = Arc::new(bind_image(
                 &self.device,
                 &self.image_layout,
-                &self.linear_sampler,
+                self.image_sampler(sampling),
                 &texture.create_view(&Default::default()),
             ));
             let upload = std::rc::Rc::new(VideoUpload {
@@ -1537,7 +1536,7 @@ impl GpuRenderer {
                 .insert(key, upload.clone(), size[0] as usize * size[1] as usize * 4);
             upload
         };
-        images.insert(id, upload.binding.clone());
+        images.insert((id, sampling), upload.binding.clone());
         Ok(upload.binding.clone())
     }
 

@@ -1,3 +1,6 @@
+use ika::gpu::waveform::Mode as RgbMode;
+use shrimply_i18n::text;
+#[cfg(not(target_arch = "wasm32"))]
 use std::{
     collections::HashSet,
     sync::{
@@ -7,26 +10,33 @@ use std::{
     },
 };
 
+#[cfg(not(target_arch = "wasm32"))]
 use ika::gpu::{
     audio_scope::{AudioScope, FLOOR_DB, LOW_HZ, Plot},
     canvas::{Canvas, ImageSampling},
-    waveform::Mode as RgbMode,
     wgpu::{Device, Queue, TextureView},
 };
+#[cfg(not(target_arch = "wasm32"))]
 use panko::{Affine2, Color, Mat3, Vec2};
+#[cfg(not(target_arch = "wasm32"))]
 use panko_core::{Time, time_from_frame, time_ratio_f64};
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_audio_engine::spectrogram::{self, Window};
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_components_nori::{
     canvas::{FontId, Rect, Stroke, TimelinePainter, ika_rect, vec2},
     tree::{ROW_HEIGHT, Row},
 };
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_editor_state::player_state::Snapshot;
-use shrimply_i18n::text;
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_project_document::{
     project::{AudioItem, ItemAddress, Project, VideoItemContent},
     time_format::playback_time,
 };
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_timeline_edit::selection_state::{self, SharedSelectionState};
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_visual_core::ebi::inspection::{FrameSource, FrameSources, RenderedElement};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,6 +99,7 @@ impl Mode {
         }
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn audio(self) -> Option<Plot> {
         match self {
             Self::Selection => Some(Plot::Spectrogram),
@@ -99,6 +110,7 @@ impl Mode {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Clone, Copy)]
 pub struct Viewport {
     pub size: [u32; 2],
@@ -106,6 +118,7 @@ pub struct Viewport {
     pub dark: bool,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Viewport {
     pub fn background(self) -> Color {
         if self.dark {
@@ -117,22 +130,28 @@ impl Viewport {
 }
 
 pub struct Pane {
+    #[cfg(not(target_arch = "wasm32"))]
     focus: Option<ItemAddress>,
     context: Option<Context>,
     mode: Mode,
     rgb: Mode,
+    #[cfg(not(target_arch = "wasm32"))]
     audio: Audio,
+    #[cfg(not(target_arch = "wasm32"))]
     tree: Tree,
 }
 
 impl Default for Pane {
     fn default() -> Self {
         Self {
+            #[cfg(not(target_arch = "wasm32"))]
             focus: None,
             context: None,
             mode: Mode::Selection,
             rgb: Mode::Waveform,
+            #[cfg(not(target_arch = "wasm32"))]
             audio: Audio::default(),
+            #[cfg(not(target_arch = "wasm32"))]
             tree: Tree::default(),
         }
     }
@@ -154,10 +173,16 @@ impl Pane {
         self.mode = mode;
         if mode.rgb().is_some() {
             self.rgb = mode;
-            self.tree.hover = None;
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                self.tree.hover = None;
+            }
         }
     }
+}
 
+#[cfg(not(target_arch = "wasm32"))]
+impl Pane {
     pub fn sync(
         &mut self,
         project: &Project,
@@ -363,6 +388,7 @@ impl Pane {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn draw_highlight(canvas: &Canvas, quad: Option<[[f32; 2]; 4]>, canvas_to_screen: Mat3) {
     let Some(quad) = quad else { return };
     let points = quad.map(|point| canvas_to_screen.transform_point2(Vec2::from_array(point)));
@@ -376,6 +402,7 @@ pub fn draw_highlight(canvas: &Canvas, quad: Option<[[f32; 2]; 4]>, canvas_to_sc
     shrimply_preview_provider_nori::draw_control_polyline(canvas, &points, true, accent);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 struct Tree {
     elements: Option<Arc<[RenderedElement]>>,
@@ -386,6 +413,7 @@ struct Tree {
     offset: f32,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Tree {
     fn rebuild(&mut self) {
         self.visible.clear();
@@ -491,23 +519,27 @@ impl Tree {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct AudioInput {
     id: u64,
     samples: Arc<[[f32; 2]]>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 struct AudioWork {
     cancel: Arc<AtomicBool>,
     request: mpsc::SyncSender<Window>,
     result: mpsc::Receiver<(Window, spectrogram::Samples)>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Drop for AudioWork {
     fn drop(&mut self) {
         self.cancel.store(true, Ordering::Relaxed);
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 struct Audio {
     key: Option<(uuid::Uuid, u64)>,
@@ -517,6 +549,7 @@ struct Audio {
     position: Time,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 impl Audio {
     fn clear(&mut self) {
         *self = Self::default();

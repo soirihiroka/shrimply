@@ -30,6 +30,10 @@ struct Source {
 }
 
 impl Source {
+    fn is_still(&self) -> bool {
+        !matches!(self.kind, Kind::Video | Kind::Animation)
+    }
+
     fn is_red(&self) -> bool {
         self.file
             .path()
@@ -85,7 +89,8 @@ impl Request {
     }
 
     fn matches_sample(&self, other: &Self) -> bool {
-        self.time == other.time && decode_equivalent(self.accuracy, other.accuracy)
+        self.source.is_still()
+            || (self.time == other.time && decode_equivalent(self.accuracy, other.accuracy))
     }
 }
 
@@ -521,6 +526,45 @@ mod playback_tests {
     }
 
     #[test]
+    fn a_cut_reuses_the_same_artwork_but_never_another_reader_at_the_same_path() {
+        let shared = Shared::default();
+        let mut cache = HashMap::new();
+        let mut clip = request("still.svg");
+        let artwork = |color: &str| {
+            Asset::from_bytes("still.svg", format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="{color}"/></svg>"#
+        ).into_bytes())
+        };
+        clip.source.file = artwork("red");
+        clip.source.kind = Kind::Svg;
+        let mut render = |clip: &Request| {
+            let batch = Batch {
+                requests: vec![clip.clone()],
+                decode: DecodeTarget {
+                    epoch: 0,
+                    generation: 0,
+                    reduced_raw: false,
+                },
+            };
+            let frames = decode_batch(&batch, &mut cache, &shared, 1).unwrap();
+            assert_eq!(cache.len(), 1);
+            let Frame::Svg(svg) = &frames[&clip.id].1 else {
+                panic!("expected SVG")
+            };
+            svg.prepared.clone()
+        };
+        let first = render(&clip);
+        let ItemAddress::Video { item_id, .. } = &mut clip.id.address else {
+            unreachable!()
+        };
+        *item_id = uuid::Uuid::from_u128(2);
+        clip.accuracy = CompositeAccuracy::FULLY_ACCURATE;
+        assert!(Arc::ptr_eq(&first, &render(&clip)));
+        clip.source.file = artwork("tan");
+        assert!(!Arc::ptr_eq(&first, &render(&clip)));
+    }
+
+    #[test]
     fn playback_resumes_a_partial_decode_when_the_source_holds() {
         let shared = Arc::new(Shared::default());
         let mut media = media_without_worker(shared.clone());
@@ -674,6 +718,14 @@ struct Cached {
     animation: Option<Animation>,
     last_used: Instant,
     frame: Option<(Time, CompositeAccuracy, Result<Frame, String>)>,
+}
+
+impl Cached {
+    fn matches(&self, source: &Source, snapshot: &AssetSnapshot) -> bool {
+        self.source == *source
+            && self.snapshot == *snapshot
+            && self.snapshot.bound_reader_identity() == snapshot.bound_reader_identity()
+    }
 }
 
 fn worker(shared: Arc<Shared>) {
@@ -871,7 +923,9 @@ fn decode_batch(
         .max_by_key(|(_, entry)| entry.last_used)
         .map(|(id, _)| id.clone());
     cache.retain(|id, entry| {
-        if active.contains(id) {
+        // A cut can replace a clip with another instance of the same
+        // document. Keep the previous stills until the new batch is bound.
+        if active.contains(id) || entry.source.is_still() {
             return true;
         }
         if Some(id) == warm_raw.as_ref() {
@@ -885,14 +939,16 @@ fn decode_batch(
         }
         false
     });
-    batch
+    let frames = batch
         .requests
         .iter()
         .map(|request| {
             let frame = decode_request(request, cache, shared, batch.decode, decoder_limit)?;
             Ok((request.id.clone(), (request.clone(), frame)))
         })
-        .collect()
+        .collect();
+    cache.retain(|id, entry| !entry.source.is_still() || active.contains(id));
+    frames
 }
 
 fn decode_request(
@@ -939,23 +995,37 @@ fn load(
     let snapshot = source.file.snapshot()?;
     if cache
         .get(&request.id)
-        .is_some_and(|entry| entry.source != *source || entry.snapshot != snapshot)
+        .is_some_and(|entry| !entry.matches(source, &snapshot))
     {
         cache.remove(&request.id);
     }
-    if let std::collections::hash_map::Entry::Vacant(entry) = cache.entry(request.id.clone()) {
-        entry.insert(Cached {
-            source: source.clone(),
-            snapshot,
-            decoder: None,
-            animation: None,
-            last_used: Instant::now(),
-            frame: None,
-        });
+    if !cache.contains_key(&request.id) {
+        // Raster pixels, parsed SVGs and layered documents are shared via
+        // Arc. Never share temporal decoder state between clip addresses.
+        let mut frame = None;
+        if source.is_still() {
+            frame = cache
+                .values()
+                .find(|cached| {
+                    cached.matches(source, &snapshot) && matches!(cached.frame, Some((_, _, Ok(_))))
+                })
+                .and_then(|cached| cached.frame.clone());
+        }
+        cache.insert(
+            request.id.clone(),
+            Cached {
+                source: source.clone(),
+                snapshot,
+                decoder: None,
+                animation: None,
+                last_used: Instant::now(),
+                frame,
+            },
+        );
     }
     let entry = cache.get(&request.id).expect("preview cache inserted");
     if let Some((time, accuracy, frame)) = &entry.frame
-        && (!matches!(source.kind, Kind::Video | Kind::Animation)
+        && (source.is_still()
             || (*time == request.time && decode_equivalent(*accuracy, request.accuracy)))
     {
         return frame.clone();
@@ -1112,7 +1182,9 @@ fn load(
     })();
     // A stable bad source must report its error, not reopen FFmpeg on every
     // paint. A new request or asset snapshot can retry; cancellation is not cached.
-    if decode.is_current(shared) {
+    // A superseded seek cannot publish its batch, but a successfully
+    // decoded still remains valid for this exact asset snapshot.
+    if decode.is_current(shared) || (source.is_still() && result.is_ok()) {
         if result.is_err() {
             entry.decoder = None;
         }

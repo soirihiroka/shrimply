@@ -756,12 +756,12 @@ impl App {
                 );
                 return;
             }
-            #[cfg(not(target_arch = "wasm32"))]
             if !layout.overlay
                 && let Some(split) = &layout.scopes
                 && split.trailing.contains(position)
                 && let Screen::Editor(editor) = &mut self.screen
             {
+                #[cfg(not(target_arch = "wasm32"))]
                 if primary {
                     editor
                         .scope
@@ -1033,7 +1033,7 @@ impl App {
         if let Screen::Launcher(launcher) = &self.screen {
             let layout = self.launcher_layout(self.logical_size());
             return vertical(
-                layout.projects.contains(position)
+                layout.project_viewport.contains(position)
                     && launcher.model.project_count() as f32 * layout.project_stride
                         > layout.projects.height()
                     || !layout.compact
@@ -1207,7 +1207,7 @@ impl App {
         }
         if matches!(self.screen, Screen::Launcher(_)) {
             let layout = self.launcher_layout(self.logical_size());
-            if layout.projects.contains(position) {
+            if layout.project_viewport.contains(position) {
                 self.scroll_projects(-delta.y, false);
             } else if !layout.compact
                 && layout.sources.contains(position)
@@ -2224,7 +2224,8 @@ impl App {
         let point = self.ui.pointer.position;
         let result = match &mut self.screen {
             Screen::Launcher(_) => {
-                launcher::launch_editor(&path).map(|process| self.watch_child(process))
+                self.launch_editor(path);
+                Ok(())
             }
             Screen::Editor(editor) => {
                 let tracks = layout.and_then(|layout| layout.tracks);
@@ -2276,6 +2277,12 @@ impl App {
             dialog.scroll_target(
                 dialog.search_bar.dragging() || point.is_some_and(|p| dialog.search_bar.hit(p)),
             )
+        } else if let Screen::Launcher(launcher) = &mut self.screen {
+            if launcher.source_bar.dragging() || point.is_some_and(|p| launcher.source_bar.hit(p)) {
+                (&mut launcher.source_bar, &mut launcher.sources)
+            } else {
+                (&mut launcher.project_bar, &mut launcher.projects)
+            }
         } else {
             (&mut self.ui.inspector_bar, &mut self.inspector_scroll)
         }

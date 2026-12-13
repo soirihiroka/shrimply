@@ -261,23 +261,16 @@ impl Dialog {
 }
 
 impl App {
-    pub(super) fn settings_store(&self) -> preferences::SharedPreferences {
-        match &self.screen {
-            Screen::Editor(editor) => editor.session.preferences.clone(),
-            _ => self.preferences.clone(),
-        }
-    }
-
     #[cfg(target_arch = "wasm32")]
     fn video_cache_bytes(&self) -> usize {
         ika::video::BrowserDecoder::cached_bytes(match &self.screen {
-            Screen::Editor(editor) => editor.media.decoder.as_ref(),
+            Screen::Editor(editor) => editor.media.video.decoder.as_ref(),
             _ => None,
         })
     }
 
     pub(super) fn show_settings(&mut self, page: Page) {
-        let store = self.settings_store();
+        let store = self.preferences.clone();
         let mut dialog = match page {
             Page::Shortcuts(key) => {
                 self.settings.offset = 0.;
@@ -312,7 +305,9 @@ impl App {
                 }
                 self.settings.page = Some(category);
                 #[cfg(target_arch = "wasm32")]
-                { self.settings.bridge.video_cache_bytes = self.video_cache_bytes(); }
+                {
+                    self.settings.bridge.video_cache_bytes = self.video_cache_bytes();
+                }
                 let document = if category == PreferencePage::Appearance {
                     preferences::remote::appearance_document(&store)
                 } else {
@@ -524,12 +519,9 @@ impl App {
             .as_ref()
             .is_some_and(|p| matches!(p.category, Page::Shortcuts(_)))
         {
-            shrimply_settings_ffi::category_search(
-                SHORTCUTS.snapshot(&self.settings_store()),
-                &query,
-            )
+            shrimply_settings_ffi::category_search(SHORTCUTS.snapshot(&self.preferences), &query)
         } else {
-            let store = self.settings_store();
+            let store = self.preferences.clone();
             let Ok(document) = self
                 .settings
                 .bridge
@@ -608,7 +600,7 @@ impl App {
             dialog.update_export(&request);
             return Ok(());
         }
-        let store = self.settings_store();
+        let store = self.preferences.clone();
         if let Some(page @ Page::Shortcuts(_)) = self
             .ui
             .modal_parents
@@ -625,7 +617,7 @@ impl App {
         #[cfg(target_arch = "wasm32")]
         if request["action"] == "http_cache_clear" {
             ika::video::BrowserDecoder::clear_cache(match &mut self.screen {
-                Screen::Editor(editor) => editor.media.decoder.as_mut(),
+                Screen::Editor(editor) => editor.media.video.decoder.as_mut(),
                 _ => None,
             })?;
             self.show_settings(Page::Category(PreferencePage::Cache));
@@ -742,7 +734,7 @@ impl App {
         {
             return false;
         }
-        let store = self.settings_store();
+        let store = self.preferences.clone();
         let previous = self.ui.dialog.as_ref().expect("open settings panel");
         let page = self.settings.page.unwrap_or(PreferencePage::Appearance);
         if previous.number_edit.is_some() || self.settings_search_active() {
@@ -750,13 +742,12 @@ impl App {
         }
         let pending = self.settings.bridge.has_pending_changes();
         #[cfg(target_arch = "wasm32")]
-        let pending = pending || page == PreferencePage::Cache && {
-            let bytes = self.video_cache_bytes();
-            std::mem::replace(&mut self.settings.bridge.video_cache_bytes, bytes) != bytes
-        };
-        if !(pending
-            || page == PreferencePage::Servers && self.settings.bridge.poll_servers())
-        {
+        let pending = pending
+            || page == PreferencePage::Cache && {
+                let bytes = self.video_cache_bytes();
+                std::mem::replace(&mut self.settings.bridge.video_cache_bytes, bytes) != bytes
+            };
+        if !(pending || page == PreferencePage::Servers && self.settings.bridge.poll_servers()) {
             return false;
         }
         let document = self.settings.bridge.snapshot(&store);
@@ -853,7 +844,7 @@ impl App {
             .as_ref()
             .is_some_and(|p| matches!(p.category, Page::Category(_)))
         {
-            let store = self.settings_store();
+            let store = self.preferences.clone();
             if dialog
                 .panel
                 .as_ref()

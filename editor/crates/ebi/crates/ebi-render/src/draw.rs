@@ -298,6 +298,7 @@ impl render::DrawCommand for Command {
                         ika::video::BrowserVideo::External(video) => render::Image::WebVideo {
                             frame: video,
                             id: frame.id(),
+                            sampling: render::ImageSampling::Linear,
                         },
                         ika::video::BrowserVideo::Texture {
                             view,

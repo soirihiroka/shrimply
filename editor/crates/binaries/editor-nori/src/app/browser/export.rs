@@ -233,12 +233,12 @@ impl App {
             let gpu = self.gpu.as_mut().unwrap();
             let canvas = Canvas::new([element.width(), element.height()]);
             let bounds = Rect::from_xywh(0., 0., element.width() as f32, element.height() as f32);
-            editor.media.draw(
+            editor.media.video.draw(
+                &mut editor.media.sources,
                 project,
                 state,
                 &canvas,
                 &gpu.renderer,
-                bounds,
                 Some(&mut export.decoder),
             )?;
             if export.decoder.as_ref().is_some_and(|d| d.missing_frame()) {

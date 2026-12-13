@@ -198,7 +198,6 @@ enum Command {
     SetProjectOption(creation::OptionField, usize),
     CreateProject,
     RecoverScript(PathBuf, bool),
-    #[cfg(not(target_arch = "wasm32"))]
     Scope(shrimply_preview_render_core::scopes::Mode),
     Preview(shrimply_preview_render_core::playback::toolbar::ContextAction),
     Settings(settings::Page),
@@ -415,6 +414,7 @@ pub struct Dialog {
     speech_job: Option<caption::Job>,
     pub title: String,
     pub message: String,
+    pub(crate) status_icon: &'static str,
     pub(crate) busy: bool,
     pub input: Option<TextField>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -466,6 +466,11 @@ impl Dialog {
             caption: None,
             speech_job: None,
             message: String::new(),
+            status_icon: if choices.is_empty() {
+                "dialog-information-symbolic"
+            } else {
+                "dialog-question-symbolic"
+            },
             busy: false,
             input: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -504,6 +509,18 @@ impl Dialog {
     fn input(mut self, value: String) -> Self {
         self.input = Some(TextField::new(value));
         self.cancel = true;
+        self
+    }
+
+    fn error(title: impl Into<String>, choices: Vec<Choice>) -> Self {
+        Self {
+            status_icon: "dialog-error-symbolic",
+            ..Self::new(title, choices)
+        }
+    }
+
+    fn warning(mut self) -> Self {
+        self.status_icon = "dialog-warning-symbolic";
         self
     }
 
@@ -969,7 +986,7 @@ impl App {
             return;
         }
         self.ui
-            .push_modal(Dialog::new("Shrimply", Vec::new()).message(error));
+            .push_modal(Dialog::error("Shrimply", Vec::new()).message(error));
     }
 
     fn text_options(&self) -> nori_ui::canvas::TextOptions {
@@ -1155,7 +1172,7 @@ impl App {
             editor.finish_text(true)?;
             if let Err((path, error)) = editor.code.close(&editor.inspector) {
                 self.ui.dialog = Some(
-                    Dialog::new(
+                    Dialog::error(
                         "Save failed",
                         vec![
                             Choice::new("Copy draft", Command::RecoverScript(path.clone(), false)),
@@ -1384,6 +1401,18 @@ impl ApplicationHandler<Event> for App {
                 return;
             }
         };
+        // Overlap the loader's I/O with GPU startup. Process the first
+        // event only after the window is attached so prompts have a host.
+        #[cfg(not(target_arch = "wasm32"))]
+        let initial_load = match &mut self.screen {
+            Screen::Loading(loading) => Some(loading.loader.begin()),
+            Screen::Launcher(_) => {
+                self.refresh_catalog();
+                self.reactive.flush();
+                None
+            }
+            _ => None,
+        };
         #[cfg(not(target_arch = "wasm32"))]
         let surface = window.surface_handle();
         self.window_preferences = Some(window::Preferences::watch(&self.proxy));
@@ -1444,33 +1473,25 @@ impl ApplicationHandler<Event> for App {
                 nori_ui::canvas::PreparedText::install,
             ));
         }
-        match &mut self.screen {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(event) = initial_load {
+            self.load_event(event, event_loop);
+        }
+        if matches!(self.screen, Screen::Launcher(_)) {
+            self.ui.controls.focus(Some(Action::Search));
+            #[cfg(target_arch = "wasm32")]
+            self.refresh_catalog();
             #[cfg(not(target_arch = "wasm32"))]
-            Screen::Loading(loading) => {
-                let event = loading.loader.begin();
-                self.load_event(event, event_loop);
+            if let Some(path) = self.path.take() {
+                self.launch_editor(path);
+            } else if let Some(action) = launcher::requested_project_dialog() {
+                let action = if action == project_menu::Action::NewProject {
+                    Action::NewProject
+                } else {
+                    Action::OpenProject
+                };
+                self.activate(action, event_loop);
             }
-            Screen::Launcher(_) => {
-                self.ui.controls.focus(Some(Action::Search));
-                self.refresh_catalog();
-                #[cfg(not(target_arch = "wasm32"))]
-                if let Some(path) = self.path.take() {
-                    match launcher::launch_editor(&path) {
-                        Ok(process) => self.watch_child(process),
-                        Err(error) => self.report(error),
-                    }
-                } else if let Some(action) = launcher::requested_project_dialog() {
-                    let action = if action == project_menu::Action::NewProject {
-                        Action::NewProject
-                    } else {
-                        Action::OpenProject
-                    };
-                    self.activate(action, event_loop);
-                }
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            Screen::Revision(_) => unreachable!(),
-            Screen::Editor(_) => unreachable!(),
         }
         self.window().request_redraw();
     }
@@ -1514,8 +1535,8 @@ impl ApplicationHandler<Event> for App {
             #[cfg(not(target_arch = "wasm32"))]
             Event::ProjectCreated(result) => {
                 self.refresh_catalog();
-                match result.and_then(|path| launcher::launch_editor(&path)) {
-                    Ok(process) => self.watch_child(process),
+                match result {
+                    Ok(path) => self.launch_editor(path),
                     Err(error) => self.report(error),
                 }
             }
@@ -1534,7 +1555,8 @@ impl ApplicationHandler<Event> for App {
                             choices.push(Choice::new("Copy Log", Command::CopyLog(path)));
                         }
                         self.ui.push_modal(
-                            Dialog::new(launcher::EDITOR_STOPPED_HEADING, choices).message(message),
+                            Dialog::error(launcher::EDITOR_STOPPED_HEADING, choices)
+                                .message(message),
                         );
                     }
                     Err(error) => self.report(error),
@@ -1691,8 +1713,32 @@ impl App {
             }
             WindowEvent::CursorMoved { position, .. } => {
                 let point = self.window_host().content_position(position);
+                let previous = self.ui.pointer.position;
                 self.motion(point);
                 self.capture_relative_drag(point);
+                // Launcher hover visuals only change at control or scrollbar boundaries.
+                if let Screen::Launcher(launcher) = &self.screen
+                    && let Some(old) = previous
+                    && !self.ui.pointer.pressed
+                    && self.ui.controls.captured().is_none()
+                    && self.ui.auto_scroll.is_none()
+                    && self.ui.dropdown.is_none()
+                    && self
+                        .ui
+                        .dialog
+                        .as_ref()
+                        .is_none_or(|dialog| dialog.creation.is_some())
+                    && !launcher.project_bar.dragging()
+                    && !launcher.source_bar.dragging()
+                    && launcher.project_bar.hit(old) == launcher.project_bar.hit(point)
+                    && launcher.source_bar.hit(old) == launcher.source_bar.hit(point)
+                    && self.ui.controls.targets().iter().all(|target| {
+                        target.hover_bounds.contains(old) == target.hover_bounds.contains(point)
+                            && target.bounds.contains(old) == target.bounds.contains(point)
+                    })
+                {
+                    return;
+                }
             }
             WindowEvent::CursorLeft { .. } => self.leave(),
             WindowEvent::MouseInput { state, button, .. } => {
@@ -1778,7 +1824,9 @@ impl App {
                     );
                     choices.push(response);
                 }
-                Dialog::new("Service Version Mismatch", choices).message(prompt.to_string())
+                Dialog::new("Service Version Mismatch", choices)
+                    .warning()
+                    .message(prompt.to_string())
             }
             LoadEvent::ConfirmKdenlive => Dialog::new(
                 "Import Kdenlive project?",
@@ -1813,11 +1861,16 @@ impl App {
                 "Import warnings",
                 vec![choice("Continue", Command::ImportWarnings)],
             )
+            .warning()
             .message(warnings.join("\n")),
             LoadEvent::Ready {
                 project, forced, ..
             } => {
-                let session = match EditorSession::new(*project, &forced) {
+                let session = match EditorSession::with_preferences(
+                    *project,
+                    &forced,
+                    self.preferences.clone(),
+                ) {
                     Ok(session) => session,
                     Err(error) => {
                         self.exit_status = 1;
@@ -1839,7 +1892,7 @@ impl App {
             }
             LoadEvent::Error { heading, body } => {
                 self.exit_status = 1;
-                Dialog::new(heading, Vec::new()).message(body)
+                Dialog::error(heading, Vec::new()).message(body)
             }
         };
         self.ui.dialog = Some(dialog);
@@ -1859,6 +1912,7 @@ fn trust_dialog(review: &shrimply_trust_core::Review) -> Dialog {
             Choice::new("Trust folders", Command::Trust(Kind::Folder)),
         ],
     )
+    .warning()
     .message(format!(
         "{}\n{}",
         shrimply_trust_core::EXPLANATION,

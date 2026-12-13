@@ -2,6 +2,7 @@ use super::*;
 use crate::editor::{Player, inspect::Inspection, layout::GAP};
 use panko_core::Time;
 use shrimply_cross_ui_core::editor::EditorSession;
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_editor_state::preferences;
 use shrimply_inspector_core::preview::{Preview, media_kind, waveform_bars};
 use shrimply_project_document::project::ItemKind;
@@ -11,6 +12,9 @@ pub(super) struct Clip<'a> {
     pub inspection: &'a mut Inspection,
     pub model: Option<&'a Preview>,
     pub session: &'a EditorSession,
+    #[cfg(target_arch = "wasm32")]
+    pub media: &'a mut crate::editor::browser::Media,
+    #[cfg(not(target_arch = "wasm32"))]
     pub prefs: &'a preferences::PreferencesSnapshot,
     pub gpu: &'a mut Gpu,
     pub scale: f32,
@@ -70,19 +74,52 @@ impl Clip<'_> {
 
     fn body(&mut self, ui: &mut Ui<'_>, bounds: Rect) {
         if let Some(video) = &mut self.inspection.video {
-            let result = video.draw(
-                self.gpu,
-                ui.painter.canvas(),
-                bounds,
-                self.scale,
-                self.prefs,
-            );
-            if let Some(error) = result.err().as_ref().or(video.error.as_ref()) {
-                ui.label(bounds, error, 13.);
-                return;
+            #[cfg(target_arch = "wasm32")]
+            {
+                let mut state = self.player;
+                if let Some([start, end]) = self.range
+                    && !(start..end).contains(&state.position)
+                {
+                    state.position = start;
+                }
+                let project = self.session.project.borrow();
+                let view = video.preview(
+                    &mut self.media.sources,
+                    &project,
+                    state,
+                    &mut self.gpu.renderer,
+                    bounds,
+                    self.scale,
+                );
+                match view {
+                    Ok(view) => ui.painter.canvas().image_view_premultiplied(
+                        ika_rect(bounds),
+                        view,
+                        1.,
+                        ika::gpu::scene::ImageSampling::Linear,
+                    ),
+                    Err(error) => return ui.label(bounds, &error, 13.),
+                }
+                if !video.pending() {
+                    return;
+                }
             }
-            if !video.pending {
-                return;
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let result = video.draw(
+                    self.gpu,
+                    ui.painter.canvas(),
+                    bounds,
+                    self.scale,
+                    self.prefs,
+                );
+                if let Some(error) = result.err().as_ref().or(video.error.as_ref()) {
+                    ui.label(bounds, error, 13.);
+                    return;
+                }
+                if !video.pending {
+                    return;
+                }
             }
         } else {
             match self.model {
@@ -92,10 +129,12 @@ impl Clip<'_> {
                 Some(Preview::Waveform { bars, range, .. }) => {
                     return waveform(ui, bounds, self.player, bars, *range);
                 }
-                Some(Preview::Empty) => return ui.label(bounds, "No preview available", 13.),
+                Some(Preview::Empty) | None => {
+                    return ui.label(bounds, "No preview available", 13.);
+                }
                 Some(Preview::Loading) => {}
                 // Video targets use the scoped compositor and never request CPU thumbnails.
-                Some(Preview::Image(_)) | None => unreachable!("unexpected non-video preview"),
+                Some(Preview::Image(_)) => unreachable!("unexpected non-video preview"),
             }
         }
         spinner::draw(

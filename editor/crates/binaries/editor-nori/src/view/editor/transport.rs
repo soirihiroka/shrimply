@@ -76,7 +76,11 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, layout: &Layout) {
         #[cfg(not(target_arch = "wasm32"))]
         let ocr = editor.media.text_selection_toolbar();
         #[cfg(target_arch = "wasm32")]
-        let bar = toolbar::Presentation::idle(player.playback_speed);
+        let bar = editor
+            .media
+            .video
+            .toolbar
+            .presentation(player.playback_speed);
         #[cfg(target_arch = "wasm32")]
         let ocr = toolbar::TextSelection::default();
         let performance = editor.session.performance_inspector_active();

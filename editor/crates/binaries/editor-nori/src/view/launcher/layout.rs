@@ -39,6 +39,7 @@ pub struct Layout {
     pub source_stride: f32,
     pub sidebar: Rect,
     pub projects: Rect,
+    pub project_viewport: Rect,
     pub sources: Rect,
     pub settings: Rect,
     pub logo: Rect,
@@ -163,6 +164,10 @@ impl Layout {
             sources,
             settings,
             projects,
+            project_viewport: Rect::from_min_max(
+                vec2(split.split.trailing.left(), projects.top()),
+                split.split.trailing.max,
+            ),
             search,
             create,
             open,

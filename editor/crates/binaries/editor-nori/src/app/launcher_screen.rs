@@ -12,6 +12,8 @@ pub struct LauncherScreen {
     pub model: launcher::Launcher,
     pub projects: VirtualList,
     pub sources: VirtualList,
+    pub project_bar: nori_ui::ScrollOverlay,
+    pub source_bar: nori_ui::ScrollOverlay,
     pub search: TextField,
     pub source_rows: ReadSignal<Vec<SourceRow>>,
     pub project_rows: ReadSignal<Vec<ProjectRow>>,
@@ -77,6 +79,8 @@ impl LauncherScreen {
             model,
             projects: VirtualList::default(),
             sources: VirtualList::default(),
+            project_bar: Default::default(),
+            source_bar: Default::default(),
             search: TextField::new(String::new()),
             source_rows,
             set_sources,
@@ -222,10 +226,13 @@ impl App {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn watch_child(&self, editor: launcher::EditorProcess) {
+    pub(super) fn launch_editor(&self, path: std::path::PathBuf) {
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {
-            let result = editor.wait().map_err(|error| error.to_string());
+            // File validation can touch a network mount. Keep it and the
+            // process launch on the same worker that reaps the editor.
+            let result = launcher::launch_editor(&path)
+                .and_then(|editor| editor.wait().map_err(|error| error.to_string()));
             let _ = proxy.send_event(Event::EditorClosed(result));
         });
     }

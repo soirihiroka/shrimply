@@ -296,9 +296,24 @@ impl Bridge {
         }
     }
 
-    #[cfg(not(target_os = "android"))]
     pub fn executable() -> Result<PathBuf, BridgeError> {
-        std::env::current_exe().map_err(|error| BridgeError::Transport(error.to_string()))
+        let path =
+            std::env::current_exe().map_err(|error| BridgeError::Transport(error.to_string()))?;
+        // Linux marks the proc symlink target as deleted after an upgrade or
+        // rebuild. Relaunch the running image, including for project owners.
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::ffi::OsStrExt;
+            if let Some(original) = path.as_os_str().as_bytes().strip_suffix(b" (deleted)") {
+                // The Flatpak portal runs in another process and starts the
+                // same deployment, so give it the installed path.
+                if Path::new("/.flatpak-info").is_file() {
+                    return Ok(PathBuf::from(std::ffi::OsStr::from_bytes(original)));
+                }
+                return Ok(PathBuf::from("/proc/self/exe"));
+            }
+        }
+        Ok(path)
     }
 
     /// Start the same binary as a detached project owner; concurrent callers reuse the winner.
@@ -330,7 +345,10 @@ impl Bridge {
             command.creation_flags(CREATE_NEW_PROCESS_GROUP.0 | CREATE_NO_WINDOW.0);
         }
         let child = command.spawn().map_err(|error| {
-            BridgeError::Transport(format!("could not start headless session: {error}"))
+            BridgeError::Transport(format!(
+                "could not start headless session at {}: {error}",
+                Path::new(command.get_program()).display()
+            ))
         })?;
         Self::wait_for_owner(path, child.id(), Some(child))
     }

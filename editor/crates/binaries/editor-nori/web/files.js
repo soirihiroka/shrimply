@@ -60,9 +60,10 @@ export async function remember(handle, entry, copyFrom) {
     return entry.path
 }
 
-export async function access(handle) {
-    if (await handle.requestPermission({mode: "readwrite"}) !== "granted")
-        throw new Error("Read and write access is required to edit this project.")
+export async function access(handle, mode) {
+    if (await handle.requestPermission({mode}) !== "granted")
+        throw new Error(mode === "read" ? "Read access is required for this media file."
+            : "Read and write access is required to edit this project.")
 }
 
 export function pick(name, project, multiple) {
@@ -80,10 +81,19 @@ export function listen(canvas, drop) {
         e.preventDefault()
         // All handle requests must start while the data store is still accessible.
         const items = Array.from(e.dataTransfer.items).filter(item => item.kind === "file")
-        drop(Promise.all(items.map(async item => {
-            const file = item.getAsFile()
-            return await item.getAsFileSystemHandle?.() ?? file
-        })), e.offsetX, e.offsetY)
+        const files = Array.from(e.dataTransfer.files)
+        const pending = items.map(async (item, i) => {
+            const file = item.getAsFile() ?? files[i]
+            let handle
+            try {
+                handle = await item.getAsFileSystemHandle?.()
+            } catch (error) {
+                if (!file) throw error
+            }
+            if (handle?.kind === "directory") throw new Error("Drop individual media files.")
+            return handle ?? file
+        })
+        drop(Promise.all(pending.length ? pending : files), e.offsetX, e.offsetY)
     })
 }
 
@@ -106,7 +116,7 @@ export function storeFiles(bindings) {
 export async function removeProject(key) {
     const row = "project:" + key
     const {handle} = await lookup(row)
-    await access(handle)
+    await access(handle, "readwrite")
     await handle.remove()
     await files("readwrite", store => {
         store.delete(mediaRange(key))

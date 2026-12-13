@@ -157,9 +157,7 @@ impl AudioScope {
             dispatch(&self.analyze, &resources[..3]);
         }
         dispatch(&self.draw, &resources);
-        queue
-            .submit([encoder.finish()])
-            .ok_or("Compute Ika audio scope")?;
+        crate::submit(queue, encoder)?;
         self.spectrum_ready |= analyze;
         self.plotted = Some(plot);
         Ok(&self.output)

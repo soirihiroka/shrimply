@@ -403,8 +403,28 @@ impl crate::Theme for ResolvedTheme {
             .draw_scroll_effect(painter, effect, self.palette());
     }
 
+    fn stepper_style(&self) -> crate::StepperStyle {
+        match self.style {
+            Style::LiquidGlass => crate::StepperStyle::Vertical {
+                size: panko::Vec2::new(20., 28.),
+                spacing: 4.,
+                arrow: 12.,
+            },
+            _ => crate::StepperStyle::STANDARD,
+        }
+    }
+
     fn scrollbar_layout(&self) -> crate::ScrollbarLayout {
-        if self.style == Style::MaterialExpressive {
+        if self.style == Style::LiquidGlass {
+            crate::ScrollbarLayout {
+                thickness: [6., 10.],
+                edge_inset: [3., 2.],
+                end_inset: 3.,
+                min_thumb: 26.,
+                max_thumb_fraction: 1.,
+                fade: None,
+            }
+        } else if self.style == Style::MaterialExpressive {
             // AndroidX Compose Material3 InteractiveScrollbarDefaults.
             crate::ScrollbarLayout {
                 thickness: [8.0; 2],
@@ -412,10 +432,7 @@ impl crate::Theme for ResolvedTheme {
                 end_inset: 2.0,
                 min_thumb: 24.0,
                 max_thumb_fraction: 0.9,
-                fade: Some(crate::ScrollbarFade {
-                    delay: std::time::Duration::from_millis(400),
-                    duration: std::time::Duration::from_millis(250),
-                }),
+                fade: None,
             }
         } else {
             crate::ScrollbarLayout::OVERLAY
@@ -429,7 +446,16 @@ impl crate::Theme for ResolvedTheme {
             expansion,
             active,
         );
-        if self.style == Style::MaterialExpressive {
+        if self.style == Style::LiquidGlass {
+            let opacity = if active {
+                0.72
+            } else {
+                0.45 + 0.15 * expansion
+            };
+            style.thumb = self.colors.window_fg.alpha_multiply(opacity);
+            style.outline = self.colors.window_bg.alpha_multiply(0.22);
+            style.track = self.colors.window_fg.alpha_multiply(0.06 * expansion);
+        } else if self.style == Style::MaterialExpressive {
             style.track = Color::TRANSPARENT;
             let opacity = if active {
                 0.95

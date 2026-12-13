@@ -3,13 +3,12 @@
 #[cfg(not(target_arch = "wasm32"))]
 pub mod alpha_mask;
 pub mod background;
-pub mod color_effects;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod blender;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod camera_reconstruction;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod clip_transition;
+pub mod color_effects;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod ebi;
 #[cfg(not(target_arch = "wasm32"))]
@@ -35,7 +34,6 @@ pub mod raster_modifiers;
 pub mod raster_morph;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod sam2;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod sequence;
 pub mod shape;
 #[cfg(not(target_arch = "wasm32"))]

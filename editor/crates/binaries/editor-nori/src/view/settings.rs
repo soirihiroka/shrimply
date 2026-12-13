@@ -48,7 +48,9 @@ fn row_height(theme: shrimply_components_nori::theme::Theme, row: &SettingRow, f
         SettingRow::Footer(_) => theme.sheet_style().control_height,
         SettingRow::Add(_) => 40.,
         SettingRow::Action { .. } if theme.style == Style::Adwaita => 54.,
-        SettingRow::Setting { subtitle, .. } if subtitle.is_empty() => {
+        SettingRow::Spin { subtitle, .. } | SettingRow::Setting { subtitle, .. }
+            if subtitle.is_empty() =>
+        {
             theme.sheet_style().row_height
         }
         _ => base,
@@ -86,7 +88,7 @@ fn measure_row(
             .row_height(action_slots(slot)[0].width()),
         SettingRow::Spin {
             title, subtitle, ..
-        } => nori_ui::SpinRow::<Action>::preferred_height(title, subtitle, width),
+        } => nori_ui::SpinRow::<Action>::preferred_height(&theme, title, subtitle, width),
         SettingRow::Setting {
             title,
             subtitle,

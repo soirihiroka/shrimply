@@ -193,7 +193,7 @@ impl App {
             .pop()
             .and_then(|d| d.export_page)
             .expect("checked export page");
-        let preferences = preferences::snapshot(&self.settings_store());
+        let preferences = preferences::snapshot(&self.preferences);
         let proxy = self.proxy.clone();
         self.export = Some(request.start(
             page.project,

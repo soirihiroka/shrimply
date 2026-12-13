@@ -170,9 +170,7 @@ pub fn held_item(
     }
 }
 
-pub fn color_layer(
-    transition: ActiveClipTransition,
-) -> Option<(shrimply_render_core::Color<u8>, f32)> {
+pub fn color_layer(transition: ActiveClipTransition) -> Option<(panko::Color<u8>, f32)> {
     (transition.role == ClipTransitionRole::Outgoing
         && transition.definition.kind == VisualClipTransitionKind::FadeThroughColor)
         .then_some((

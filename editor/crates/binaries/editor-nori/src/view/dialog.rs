@@ -112,7 +112,9 @@ pub(super) fn draw(
                 Rect::from_min_size(viewport.min - vec2(0., dialog.scroll.offset), alert.size);
             dialog.focus_order.clear();
             ui.with_vertical_scroll(viewport, |ui| {
-                let (message, extra) = alert.draw(ui, panel, |ui, rect| launcher::logo(ui, rect));
+                let (message, extra) = alert.draw(ui, panel, |ui, rect| {
+                    ui.draw(Icon::new(dialog.status_icon).size(rect.height()), rect)
+                });
                 if dialog.busy {
                     ui.draw(
                         nori_ui::Spinner(dialog.opened_at.elapsed()),

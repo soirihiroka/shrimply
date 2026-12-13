@@ -326,6 +326,10 @@ impl<A: Copy + Eq + Hash> Content<A> {
 pub struct Surface(Option<wgpu::TextureView>);
 
 impl Surface {
+    pub fn view(&self) -> Option<&wgpu::TextureView> {
+        self.0.as_ref()
+    }
+
     pub fn render(
         &mut self,
         renderer: &mut GpuRenderer,
@@ -349,9 +353,7 @@ impl Surface {
                 .create_view(&Default::default()),
             );
         }
-        canvas
-            .render(renderer, self.0.as_ref().unwrap(), clear)?
-            .ok_or("Could not submit Nori component")?;
+        canvas.render(renderer, self.0.as_ref().unwrap(), clear)?;
         Ok(())
     }
 

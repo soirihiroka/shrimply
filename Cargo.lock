@@ -9004,6 +9004,7 @@ version = "0.2.1"
 dependencies = [
  "async-channel",
  "chrono",
+ "ebi-core",
  "ffmpeg-next",
  "getrandom 0.4.3",
  "gio",

@@ -183,10 +183,9 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         if !self.theme.header_style().glass_actions {
             return Radius::Style;
         }
-        let panel = bounds.outset(Vec2::splat(2.));
         crate::glass_handle::paint_lens(
             self.painter.canvas(),
-            crate::canvas::ika_rect(panel),
+            crate::canvas::ika_rect(bounds),
             self.colors().panel.alpha_multiply(0.18),
             nori_theme::GlassHandleStyle::LIQUID.refraction,
         );

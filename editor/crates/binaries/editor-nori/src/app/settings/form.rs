@@ -55,7 +55,7 @@ impl App {
             return Err("Settings editor has no fields".into());
         }
         let discovery = if model["discovery"].is_object() {
-            let store = self.settings_store();
+            let store = self.preferences.clone();
             self.settings.bridge.apply(&store, &model["discovery"])?["project_server_discovery"]
                 .take()
         } else {
@@ -79,7 +79,7 @@ impl App {
         Ok(())
     }
     pub(in crate::app) fn submit_form(&mut self) {
-        let store = self.settings_store();
+        let store = self.preferences.clone();
         let Some(form) = self
             .ui
             .dialog
@@ -148,7 +148,7 @@ impl App {
             if !pending && !discovering {
                 return false;
             }
-            let store = self.settings_store();
+            let store = self.preferences.clone();
             let Some(mut snapshot) =
                 self.settings
                     .bridge

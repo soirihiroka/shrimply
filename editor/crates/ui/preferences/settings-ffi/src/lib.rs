@@ -253,23 +253,23 @@ impl Preferences {
             let bytes = shrimply_asset::remote::cached_bytes() as u64 + project_media_bytes;
             ("Downloaded assets", bytes)
         };
-            let cache = pages
-                .iter_mut()
-                .find(|page| page["id"] == "preferences:cache")
-                .expect("Cache settings page");
-            *cache = preferences::remote::page(
-                preferences::PreferencePage::Cache,
-                vec![json!({
-                    "widget":"group",
-                    "label":shrimply_i18n::text(label),
-                        "controls":[{"widget":"text","label":shrimply_i18n::text("Cached"),
-                        "display":if bytes > 0 && bytes < 1024 * 1024 {format!("{} KiB", bytes.div_ceil(1024))} else {format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))},
-                        "editable":false}],
-                    "header_action":{"widget":"button","label":shrimply_i18n::text("Clear cache"),
-                        "icon":"user-trash-symbolic","enabled":bytes != 0,
-                        "command":{"action":"http_cache_clear"}}
-                })],
-            );
+        let cache = pages
+            .iter_mut()
+            .find(|page| page["id"] == "preferences:cache")
+            .expect("Cache settings page");
+        *cache = preferences::remote::page(
+            preferences::PreferencePage::Cache,
+            vec![json!({
+                "widget":"group",
+                "label":shrimply_i18n::text(label),
+                    "controls":[{"widget":"text","label":shrimply_i18n::text("Cached"),
+                    "display":if bytes > 0 && bytes < 1024 * 1024 {format!("{} KiB", bytes.div_ceil(1024))} else {format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))},
+                    "editable":false}],
+                "header_action":{"widget":"button","label":shrimply_i18n::text("Clear cache"),
+                    "icon":"user-trash-symbolic","enabled":bytes != 0,
+                    "command":{"action":"http_cache_clear"}}
+            })],
+        );
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(picker) = self.fonts.snapshot(
             &[preferences::snapshot(store).default_text_font_family],

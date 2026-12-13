@@ -98,7 +98,6 @@ impl App {
         } else {
             *live = None;
         }
-        #[cfg(not(target_arch = "wasm32"))]
         editor.inspect(tab == Some(CategoryIcon::Preview));
         let visible = tab == Some(CategoryIcon::Code);
         let changed = editor

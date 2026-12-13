@@ -122,6 +122,27 @@ pub struct Palette {
     pub tonal_surface: bool,
 }
 
+/// Increment and decrement stay separate accessible buttons in both presentations.
+#[derive(Clone, Copy)]
+pub enum StepperStyle {
+    Horizontal {
+        diameter: f32,
+        spacing: f32,
+    },
+    Vertical {
+        size: Vec2,
+        spacing: f32,
+        arrow: f32,
+    },
+}
+
+impl StepperStyle {
+    pub const STANDARD: Self = Self::Horizontal {
+        diameter: 30.,
+        spacing: 10.,
+    };
+}
+
 #[derive(Clone, Copy)]
 pub struct ScrollbarStyle {
     pub track: Color,
@@ -468,6 +489,10 @@ pub trait Theme {
         SwitchStyle::from_palette(self.palette(), state)
     }
 
+    fn stepper_style(&self) -> StepperStyle {
+        StepperStyle::STANDARD
+    }
+
     fn scrollbar_layout(&self) -> ScrollbarLayout {
         ScrollbarLayout::default()
     }
@@ -572,6 +597,10 @@ impl<T: Theme + ?Sized> Theme for &T {
 
     fn switch_style(&self, state: ButtonState) -> SwitchStyle {
         (*self).switch_style(state)
+    }
+
+    fn stepper_style(&self) -> StepperStyle {
+        (*self).stepper_style()
     }
 
     fn scrollbar_layout(&self) -> ScrollbarLayout {

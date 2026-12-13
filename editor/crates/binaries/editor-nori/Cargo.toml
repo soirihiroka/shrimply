@@ -64,6 +64,7 @@ shrimply-preferences-core.workspace = true
 shrimply-property-transfer.workspace = true
 shrimply-asset.workspace = true
 shrimply-background.workspace = true
+ebi-core.workspace = true
 shrimply-visual-core.workspace = true
 shrimply-visual-modifiers.workspace = true
 panko-media.workspace = true

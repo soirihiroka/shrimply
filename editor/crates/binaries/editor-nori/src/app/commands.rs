@@ -96,7 +96,13 @@ impl App {
                     self.close(event_loop)?;
                 }
             }
-            Action::NewProject => self.ui.push_modal(Dialog::create_project()),
+            Action::NewProject => {
+                #[cfg(not(target_arch = "wasm32"))]
+                let servers = preferences::snapshot(&self.preferences).project_server_urls;
+                #[cfg(target_arch = "wasm32")]
+                let servers = Vec::new();
+                self.ui.push_modal(Dialog::create_project(servers));
+            }
             Action::OpenProject => self.open_path(PathAction::Open),
             Action::Nearby => self.nearby_menu(),
             Action::SubmitForm => self.submit_form(),
@@ -201,7 +207,7 @@ impl App {
                     && let Some(entry) = launcher.model.project(index)
                 {
                     #[cfg(not(target_arch = "wasm32"))]
-                    self.watch_child(launcher::launch_listed_project(entry)?);
+                    self.launch_editor(entry.destination()?);
                     #[cfg(target_arch = "wasm32")]
                     self.open_listed(&entry.clone())?;
                 }
@@ -271,7 +277,7 @@ impl App {
                     .save_error
                     .clone()
                     .ok_or("No save error")?;
-                self.ui.dialog = Some(Dialog::new("Save failed", Vec::new()).message(error));
+                self.ui.dialog = Some(Dialog::error("Save failed", Vec::new()).message(error));
             }
             Action::Rename => {
                 let editor = self.active_editor()?;
@@ -297,21 +303,20 @@ impl App {
                     self.inspector_scroll.reset();
                 }
             }
-            #[cfg(not(target_arch = "wasm32"))]
             Action::Scopes => {
                 let editor = self.active_editor()?;
                 editor.scopes_visible = !editor.scopes_visible;
+                #[cfg(not(target_arch = "wasm32"))]
                 if !editor.scopes_visible {
                     editor.scope.suspend();
                 }
+                #[cfg(not(target_arch = "wasm32"))]
                 editor.media.sync_scope_selection(
                     editor
                         .scopes_visible
                         .then_some(&editor.session.selection_state),
                 );
             }
-            #[cfg(target_arch = "wasm32")]
-            Action::Scopes => return Err("Video scopes require the desktop renderer".into()),
             Action::TextSelection => {
                 let prefs = &self.active_editor()?.session.preferences;
                 preferences::set_preview_ocr_enabled(
@@ -505,13 +510,12 @@ impl App {
                 };
                 let normalized =
                     picked.map(|color| shrimply_components_core::color::color_hex(color, true));
-                let input = dialog.input.take();
+                // Panel input is the live search query, never a response to a row action.
+                let input = dialog.input.as_ref().filter(|_| dialog.panel.is_none());
                 if let Err(error) = self
                     .command(
                         command,
-                        normalized
-                            .as_deref()
-                            .or_else(|| input.as_ref().map(TextField::text)),
+                        normalized.as_deref().or_else(|| input.map(TextField::text)),
                         event_loop,
                     )
                     .inspect(|_| {
@@ -520,11 +524,10 @@ impl App {
                         }
                     })
                 {
-                    if input.is_some()
+                    if dialog.input.is_some()
                         || matches!(dialog.settings_return, Some(settings::Page::Shortcuts(_)))
                     {
                         dialog.message = error;
-                        dialog.input = input;
                         self.ui.dialog = Some(dialog);
                     } else {
                         return Err(error);
@@ -533,7 +536,6 @@ impl App {
                     && self.ui.dialog.is_none()
                     && dialog.panel.is_some()
                 {
-                    dialog.input = input;
                     self.ui.dialog = Some(dialog);
                 } else if let Some(next) = &mut self.ui.dialog {
                     if next.title == dialog.title
@@ -543,7 +545,6 @@ impl App {
                     } else if next.settings_return.is_some()
                         && (dialog.panel.is_some() || dialog.settings_return.is_some())
                     {
-                        dialog.input = input;
                         self.ui.modal_parents.push(dialog);
                     }
                 }
@@ -951,6 +952,7 @@ impl App {
                         Command::ReplaceFile(action, destination),
                     )],
                 )
+                .warning()
                 .message(message),
             );
             return Ok(());
@@ -977,7 +979,7 @@ impl App {
         match action {
             Project::Shortcuts => {
                 self.ui
-                    .push_modal(settings::shortcuts_dialog(&self.settings_store(), "all"));
+                    .push_modal(settings::shortcuts_dialog(&self.preferences, "all"));
                 return Ok(());
             }
             Project::About => {
@@ -997,7 +999,7 @@ impl App {
             #[cfg(not(target_arch = "wasm32"))]
             Project::NewProject | Project::OpenProject => launcher::launch_project_dialog(action)?,
             #[cfg(target_arch = "wasm32")]
-            Project::NewProject => self.ui.push_modal(Dialog::create_project()),
+            Project::NewProject => self.activate_checked(Action::NewProject, event_loop)?,
             #[cfg(target_arch = "wasm32")]
             Project::OpenProject => self.open_path(PathAction::Open),
             #[cfg(target_arch = "wasm32")]
@@ -1058,7 +1060,6 @@ impl App {
                     unreachable!("native preview action");
                 }
             }
-            #[cfg(not(target_arch = "wasm32"))]
             Command::Scope(mode) => self.active_editor()?.scope.select(mode),
             Command::RecoverScript(path, discard) => {
                 if let Some(text) = self.active_editor()?.code.recover(&path, discard)? {
@@ -1202,6 +1203,7 @@ impl App {
                             Command::ConfirmDeleteProject(entry.clone()),
                         )],
                     )
+                    .warning()
                     .message(entry.name),
                 );
             }
@@ -1298,7 +1300,7 @@ impl App {
             PathAction::New(request) => {
                 self.create_launcher_project(launcher::ProjectLocation::Local(path), request)
             }
-            PathAction::Open => self.watch_child(launcher::launch_editor(&path)?),
+            PathAction::Open => self.launch_editor(path),
             PathAction::SaveAs => {
                 self.active_editor()?.session.save_as(path)?;
             }
@@ -1386,6 +1388,7 @@ impl App {
                         "Delete selected tracks?",
                         vec![Choice::new("Delete", Command::DeleteTracks)],
                     )
+                    .warning()
                     .message(format!("{clip_count} clips will be removed.")),
                 );
             }
@@ -1395,6 +1398,7 @@ impl App {
                         "Delete folded track?",
                         vec![Choice::new("Delete", Command::DeleteFoldedTrack)],
                     )
+                    .warning()
                     .message(format!("{clip_count} clips will be removed.")),
                 );
             }
@@ -1580,7 +1584,7 @@ impl App {
                     .message(done.path.display().to_string()),
                     Outcome::Cancelled => Dialog::new("Export cancelled", Vec::new()),
                     Outcome::Failed(error) => {
-                        Dialog::new("Export failed", Vec::new()).message(error)
+                        Dialog::error("Export failed", Vec::new()).message(error)
                     }
                 };
                 if self

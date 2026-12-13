@@ -176,9 +176,7 @@ impl Waveform {
             bindings::PARAMETERS_FLAGS_OFFSET as u64,
             &flags.to_le_bytes(),
         );
-        queue
-            .submit([encoder.finish()])
-            .ok_or("Compute Ika waveform")?;
+        crate::submit(queue, encoder)?;
         Ok(())
     }
 

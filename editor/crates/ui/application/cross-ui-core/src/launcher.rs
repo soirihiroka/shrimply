@@ -54,14 +54,8 @@ mod launch {
     }
 
     pub(super) fn editor_executable() -> Result<PathBuf, String> {
-        let path = std::env::current_exe().map_err(|error| format!("locate Shrimply: {error}"))?;
-        // Linux appends " (deleted)" to the proc link target after an upgrade
-        // or rebuild. Execute the still-open image, never a guessed replacement.
-        #[cfg(target_os = "linux")]
-        if path.as_os_str().as_encoded_bytes().ends_with(b" (deleted)") {
-            return Ok(PathBuf::from("/proc/self/exe"));
-        }
-        Ok(path)
+        shrimply_editing_api::bridge::Bridge::executable()
+            .map_err(|error| format!("locate Shrimply: {error}"))
     }
 
     pub fn launch_project_dialog(action: Action) -> Result<(), String> {

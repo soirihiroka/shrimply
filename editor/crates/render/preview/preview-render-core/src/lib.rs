@@ -19,7 +19,6 @@ pub mod math;
 #[cfg(not(target_arch = "wasm32"))]
 mod media;
 pub mod playback;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod scopes;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod worker;

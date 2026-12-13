@@ -206,7 +206,7 @@ pub(crate) enum Item {
     Geometry(Geometry),
     Image(Geometry, Bitmap, ImageSampling),
     #[cfg(target_arch = "wasm32")]
-    WebVideo(Geometry, Box<wgpu::ExternalImageSource>, u32),
+    WebVideo(Geometry, Box<wgpu::ExternalImageSource>, u32, ImageSampling),
     Texture(
         Geometry,
         Box<RecordedResource<wgpu::TextureView>>,
@@ -349,10 +349,14 @@ impl DrawCommand for Item {
                 }),
             },
             #[cfg(target_arch = "wasm32")]
-            Self::WebVideo(geometry, frame, id) => Command::Draw {
+            Self::WebVideo(geometry, frame, id, sampling) => Command::Draw {
                 geometry,
                 projection: None,
-                image: Some(Image::WebVideo { frame, id: *id }),
+                image: Some(Image::WebVideo {
+                    frame,
+                    id: *id,
+                    sampling: *sampling,
+                }),
             },
             Self::Texture(geometry, view, sampling, premultiplied) => Command::Draw {
                 geometry,
@@ -1236,9 +1240,10 @@ impl Canvas {
         frame: &wgpu::ExternalImageSource,
         id: u32,
         opacity: f32,
+        sampling: ImageSampling,
     ) {
         self.image_quad(bounds, opacity, |geometry| {
-            Item::WebVideo(geometry, Box::new(frame.clone()), id)
+            Item::WebVideo(geometry, Box::new(frame.clone()), id, sampling)
         });
     }
 
