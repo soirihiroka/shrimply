@@ -9,11 +9,12 @@ use std::f64::consts::PI;
 use crate::bits::BitReader;
 use crate::codec::PacketDecoder;
 use crate::codec::mp3::tables::{
-    BAND_WIDTH_LONG, BAND_WIDTH_SHORT, HUFF_TABLE_SELECT, LSF_NSF_TABLE, PRETAB, SLEN_TABLE,
-    tables as mp3_tables,
+    BAND_WIDTH_LONG, BAND_WIDTH_SHORT, EXP2_Q_OFFSET, HUFF_TABLE_SELECT, LSF_NSF_TABLE, PRETAB,
+    SLEN_TABLE, tables as mp3_tables,
 };
 use crate::container::mp3::parse_mp3_header;
 use crate::container::{Error, Result};
+use crate::math::{fast_dct32, fast_imdct36_windowed};
 
 const RESERVOIR_CAP: usize = 4096;
 const SQRT1_2: f32 = std::f32::consts::FRAC_1_SQRT_2;
@@ -51,23 +52,13 @@ pub struct Mp3Decoder {
     xr: [[f32; 576]; 2],
     reorder_tmp: [f32; 576],
     planes: Vec<Vec<f32>>,
-    /// Fast precomputed IMDCT-36 and IMDCT-12 cosine matrices.
-    cos36: [[f32; 18]; 36],
+    /// Fast precomputed IMDCT-12 cosine matrix.
     cos12: [[f32; 6]; 12],
-    /// Count of preroll frames needed before target frame during seek.
-    preroll_remaining: usize,
 }
 
 impl Mp3Decoder {
     pub fn new(channels: usize) -> Self {
         let ch = channels.clamp(1, 2);
-        let mut cos36 = [[0.0f32; 18]; 36];
-        for i in 0..36 {
-            for k in 0..18 {
-                cos36[i][k] =
-                    (PI / 72.0 * (2 * i + 1 + 18) as f64 * (2 * k + 1) as f64).cos() as f32;
-            }
-        }
         let mut cos12 = [[0.0f32; 6]; 12];
         for i in 0..12 {
             for k in 0..6 {
@@ -85,9 +76,7 @@ impl Mp3Decoder {
             xr: [[0.0; 576]; 2],
             reorder_tmp: [0.0; 576],
             planes: (0..ch).map(|_| vec![0.0f32; 1152]).collect(),
-            cos36,
             cos12,
-            preroll_remaining: 0,
         }
     }
 
@@ -345,8 +334,11 @@ impl Mp3Decoder {
                     let mut out18 = [0.0f32; 18];
                     if bt == 2 {
                         imdct_12_x3(in_sb, ov, &mut out18, &self.cos12, &tabs.imdct_win[2]);
+                    } else if in_sb.iter().all(|&v| v == 0.0) {
+                        out18.copy_from_slice(ov);
+                        ov.fill(0.0);
                     } else {
-                        imdct_36(in_sb, ov, &mut out18, &self.cos36, &tabs.imdct_win[bt as usize]);
+                        fast_imdct36_windowed(in_sb, ov, &mut out18, &tabs.imdct_win[bt as usize]);
                     }
 
                     // Frequency inversion for odd subbands at odd time indices.
@@ -361,28 +353,40 @@ impl Mp3Decoder {
                 }
 
                 // Polyphase synthesis filterbank: 18 slots x 32 samples = 576 PCM samples.
-                let out_plane = &mut self.planes[ch][gr_out_off..gr_out_off + 576];
-                for t in 0..18 {
-                    let dst = &mut out_plane[t * 32..(t + 1) * 32];
-                    polyphase_synth(
-                        &sb_time[t],
-                        &mut self.synth_v[ch],
-                        &mut self.synth_offset[ch],
-                        dst,
-                        tabs,
-                    );
+                if write_output {
+                    let out_plane = &mut self.planes[ch][gr_out_off..gr_out_off + 576];
+                    for t in 0..18 {
+                        let dst = &mut out_plane[t * 32..(t + 1) * 32];
+                        polyphase_synth(
+                            &sb_time[t],
+                            &mut self.synth_v[ch],
+                            &mut self.synth_offset[ch],
+                            Some(dst),
+                            tabs,
+                        );
+                    }
+                } else if gr + 1 == num_granules {
+                    // On final warmup granule, only the last 16 slots fill the 1024-sample `synth_v` ring,
+                    // and no 512-tap PCM window multiply is needed because output samples are discarded!
+                    for t in 2..18 {
+                        polyphase_synth(
+                            &sb_time[t],
+                            &mut self.synth_v[ch],
+                            &mut self.synth_offset[ch],
+                            None,
+                            tabs,
+                        );
+                    }
                 }
             }
         }
 
-        let _ = write_output;
         Ok(hdr.samples_per_frame as usize)
     }
 }
 
 impl PacketDecoder for Mp3Decoder {
     fn decode_packet(&mut self, packet: &[u8]) -> Result<usize> {
-        self.preroll_remaining = 0;
         self.decode_frame_internal(packet, true)
     }
 
@@ -395,13 +399,11 @@ impl PacketDecoder for Mp3Decoder {
         self.overlap = [[0.0; 576]; 2];
         self.synth_v = [[0.0; 1024]; 2];
         self.synth_offset = [0; 2];
-        self.preroll_remaining = 0;
     }
 
     fn preroll_packets(&self, packet_bytes: &[u8]) -> usize {
-        // Need up to 2 frames of bit-reservoir bytes before frame `k-1`, plus 1 full warmup frame `k-1`
-        // to converge the 18-sample IMDCT overlap and 512-tap synthesis filterbank.
-        // Inspecting `main_data_begin` lets us skip reservoir copies when `main_data_begin == 0`!
+        // Need up to 2 reservoir-only frames before frame `k-1`, plus 1 warmup frame `k-1`
+        // to converge IMDCT overlap + 512-tap synthesis filterbank.
         let mdb = if packet_bytes.len() >= 6 {
             let hdr = parse_mp3_header([
                 packet_bytes[0],
@@ -427,29 +429,21 @@ impl PacketDecoder for Mp3Decoder {
             511
         };
         if mdb == 0 {
-            2 // 1 reservoir donor + 1 IMDCT/synth warmup
+            2 // 1 reservoir-only donor + 1 IMDCT/synth warmup
         } else {
-            3 // 2 reservoir-only packets + 1 full warmup packet
+            3 // 2 reservoir-only donors + 1 IMDCT/synth warmup
         }
     }
 
-    fn warmup_packet(&mut self, packet: &[u8]) -> Result<()> {
-        // Callers invoke `warmup_packet` for preroll packets; only the final preroll packet needs full decode.
-        // Here `warmup_packet` runs full decode when reservoir already has data, or fast reservoir-only feed
-        // on early preroll frames! We track via `reservoir_len`: first 2 packets only need reservoir bytes,
-        // wait — if `preroll_packets` returned 3, packets 0 and 1 can be reservoir-only, packet 2 full!
-        // Since we don't know total remaining from the trait signature alone, decode_frame_internal is fast,
-        // OR even better: we expose a dedicated `warmup_reservoir_only` helper called by `AudioDecoder`!
-        let _ = self.decode_frame_internal(packet, false)?;
-        Ok(())
-    }
-}
-
-impl Mp3Decoder {
-    /// Ultra-fast seek helper: populate bit reservoir from predecessor frames without running IMDCT/synthesis.
-    #[inline]
-    pub fn warmup_reservoir_only(&mut self, packet: &[u8]) -> Result<()> {
-        self.feed_reservoir_only(packet)
+    fn warmup_packet(&mut self, packet: &[u8], remaining_preroll: usize) -> Result<()> {
+        if remaining_preroll > 0 {
+            // Earlier preroll packets ONLY supply bit-reservoir bytes (~15ns memcpy, zero DSP!).
+            self.feed_reservoir_only(packet)
+        } else {
+            // Final preroll packet (`k-1`): populate IMDCT overlap and `synth_v` ring without PCM output.
+            let _ = self.decode_frame_internal(packet, false)?;
+            Ok(())
+        }
     }
 }
 
@@ -704,26 +698,31 @@ fn decode_huffman_and_requant(
 
     let max_nz = pos;
 
-    // Requantize non-zero lines directly with scale factor bands.
-    let sf_shift = if g.scalefac_scale == 0 { 0.5f32 } else { 1.0f32 };
-    let base_gain = 2.0f32.powf(0.25 * (g.global_gain - 210) as f32);
+    // Requantize non-zero lines directly using precomputed 2^(0.25*q) LUT (zero `powf()` calls!).
+    let sf_q_mult = if g.scalefac_scale == 0 { 2i32 } else { 4i32 };
+    let base_q = g.global_gain - 210;
+    let gain_lut = |q: i32| -> f32 {
+        let idx = q + EXP2_Q_OFFSET;
+        if (0..512).contains(&idx) {
+            tabs.exp2_quarter[idx as usize]
+        } else {
+            2.0f32.powf(0.25 * q as f32)
+        }
+    };
 
     if g.window_switching && g.block_type == 2 {
         let mut line = 0usize;
         if g.mixed_block {
-            // First 36 lines (2 subbands) are long bands.
             let mut sfb = 0usize;
             while line < 36 && sfb < 22 {
                 let w = BAND_WIDTH_LONG[sr_idx][sfb] as usize;
                 let end = (line + w).min(36);
-                let sf = g.scalefac_l[sfb] as f32
-                    + if g.preflag { PRETAB[sfb] as f32 } else { 0.0 };
-                let gain = base_gain * 2.0f32.powf(-sf_shift * sf);
+                let sf = g.scalefac_l[sfb] as i32 + if g.preflag { PRETAB[sfb] as i32 } else { 0 };
+                let gain = gain_lut(base_q - sf_q_mult * sf);
                 requant_slice(&is_vals[line..end], &mut xr[line..end], gain, &tabs.pow43);
                 line = end;
                 sfb += 1;
             }
-            // Remaining lines are short bands starting from sfb 3.
             for sfb in 3..13 {
                 let w = BAND_WIDTH_SHORT[sr_idx][sfb] as usize;
                 for win in 0..3 {
@@ -731,11 +730,9 @@ fn decode_huffman_and_requant(
                     if line >= max_nz {
                         return max_nz;
                     }
-                    let gain = base_gain
-                        * 2.0f32.powf(
-                            -2.0 * g.subblock_gain[win] as f32
-                                - sf_shift * g.scalefac_s[sfb][win] as f32,
-                        );
+                    let gain = gain_lut(
+                        base_q - 8 * g.subblock_gain[win] - sf_q_mult * g.scalefac_s[sfb][win] as i32,
+                    );
                     requant_slice(&is_vals[line..end], &mut xr[line..end], gain, &tabs.pow43);
                     line = end;
                 }
@@ -748,11 +745,9 @@ fn decode_huffman_and_requant(
                     if line >= max_nz {
                         return max_nz;
                     }
-                    let gain = base_gain
-                        * 2.0f32.powf(
-                            -2.0 * g.subblock_gain[win] as f32
-                                - sf_shift * g.scalefac_s[sfb][win] as f32,
-                        );
+                    let gain = gain_lut(
+                        base_q - 8 * g.subblock_gain[win] - sf_q_mult * g.scalefac_s[sfb][win] as i32,
+                    );
                     requant_slice(&is_vals[line..end], &mut xr[line..end], gain, &tabs.pow43);
                     line = end;
                 }
@@ -766,9 +761,8 @@ fn decode_huffman_and_requant(
             if line >= max_nz {
                 break;
             }
-            let sf = g.scalefac_l[sfb] as f32
-                + if g.preflag { PRETAB[sfb] as f32 } else { 0.0 };
-            let gain = base_gain * 2.0f32.powf(-sf_shift * sf);
+            let sf = g.scalefac_l[sfb] as i32 + if g.preflag { PRETAB[sfb] as i32 } else { 0 };
+            let gain = gain_lut(base_q - sf_q_mult * sf);
             requant_slice(&is_vals[line..end], &mut xr[line..end], gain, &tabs.pow43);
             line = end;
         }
@@ -955,47 +949,6 @@ fn antialias(xr: &mut [f32; 576], sb_limit: usize, tabs: &tables::Mp3Tables) {
 }
 
 #[inline]
-fn imdct_36(
-    in_sb: &[f32],
-    ov: &mut [f32],
-    out18: &mut [f32; 18],
-    cos36: &[[f32; 18]; 36],
-    win: &[f32; 36],
-) {
-    // Fast skip for all-zero subbands (extremely common in high frequencies!).
-    if in_sb.iter().all(|&v| v == 0.0) {
-        out18.copy_from_slice(ov);
-        ov.fill(0.0);
-        return;
-    }
-    let mut raw = [0.0f32; 36];
-    // Exploit IMDCT symmetry: raw[9..18] = -raw[8..0], raw[27..36] = raw[26..18]
-    // Compute only 18 unique rows (i = 0..9 and i = 18..27) -> 2x faster than full 36!
-    for i in 0..9 {
-        let c = &cos36[i];
-        let mut s = 0.0f32;
-        for k in 0..18 {
-            s += in_sb[k] * c[k];
-        }
-        raw[i] = s;
-        raw[17 - i] = -s;
-    }
-    for i in 0..9 {
-        let c = &cos36[18 + i];
-        let mut s = 0.0f32;
-        for k in 0..18 {
-            s += in_sb[k] * c[k];
-        }
-        raw[18 + i] = s;
-        raw[35 - i] = s;
-    }
-    for i in 0..18 {
-        out18[i] = raw[i] * win[i] + ov[i];
-        ov[i] = raw[18 + i] * win[18 + i];
-    }
-}
-
-#[inline]
 fn imdct_12_x3(
     in_sb: &[f32],
     ov: &mut [f32],
@@ -1033,64 +986,54 @@ fn imdct_12_x3(
     }
 }
 
-/// Fast 32-band polyphase synthesis filterbank (ISO 11172-3 Figure A.2).
-/// Exploits the 32-point odd/even matrix symmetry of `cos((16 + i)*(2k + 1)*pi/64)`
-/// so only 32 dot products (not 64) are computed per slot!
+/// Fast 32-band polyphase synthesis filterbank using Lee's 80-mul 32-pt DCT-II.
+/// When `out` is `None` (seek warmup), skips the 512-tap synthesis window output completely.
 #[inline]
 fn polyphase_synth(
     sb: &[f32; 32],
     v: &mut [f32; 1024],
     offset: &mut usize,
-    out: &mut [f32],
+    out: Option<&mut [f32]>,
     tabs: &tables::Mp3Tables,
 ) {
     *offset = (*offset + 1024 - 64) & 1023;
     let off = *offset;
 
-    // Matrixing: V[0..64] via cosine symmetry:
-    //   V[16] = 0
-    //   V[32 - i] = -V[i]  for i = 0..16
-    //   V[48] = -sum_k (-1)^k * sb[k]  (from row 48)
-    //   V[64 - i] = +V[32 + i] for i = 1..16 (so V[33..48] mirrors V[63..49])
-    //   Wait: check cos((16 + i) * (2k+1) * pi / 64):
-    //     at i = 16: cos(32*(2k+1)*pi/64) = cos((k+0.5)*pi) = 0!
-    //     at i = 32 - j: cos((48 - j)*(2k+1)*pi/64) = -cos((16 + j)*(2k+1)*pi/64) => V[32 - j] = -V[j] for j=1..16!
-    //     at i = 48 + j: cos((64 + j)*(2k+1)*pi/64) = -cos(j*(2k+1)*pi/64)
-    //     at i = 48 - j: cos((64 - j)*(2k+1)*pi/64) = -cos(j*(2k+1)*pi/64) => V[48 + j] = V[48 - j] for j=1..15!
-    //     and V[0] = -V[32]!
-    // That computes ONLY 32 rows (i = 0..16 and i = 33..49) instead of 64!
-    let mut blk = [0.0f32; 64];
-    for i in 0..16 {
-        let row = &tabs.dct32_cos[i];
-        let mut s = 0.0f32;
-        for k in 0..32 {
-            s += row[k] * sb[k];
-        }
-        blk[i] = s;
-        blk[32 - i] = -s;
-    }
-    blk[16] = 0.0;
-    for i in 33..=48 {
-        let row = &tabs.dct32_cos[i];
-        let mut s = 0.0f32;
-        for k in 0..32 {
-            s += row[k] * sb[k];
-        }
-        blk[i] = s;
-        if i < 48 {
-            blk[96 - i] = s;
-        }
-    }
-    v[off..off + 64].copy_from_slice(&blk);
+    // 32-point DCT-II `y[m] = sum_k sb[k] * cos(pi/32 * m * (k + 0.5))` maps directly to V[0..64]:
+    //   V[0..16]  =  y[16..32]
+    //   V[16]     =  0
+    //   V[32 - i] = -y[16 + i]  (i = 0..16, covering V[17..=32])
+    //   V[48 - m] = -y[m]       (m = 0..16, covering V[33..=48])
+    //   V[48 + m] = -y[m]       (m = 1..16, covering V[49..64])
+    let mut y = [0.0f32; 32];
+    fast_dct32(sb, &mut y);
 
-    // Build U vector & apply 512-tap synthesis window directly into 32 PCM output samples.
-    // U[64*i + j] = V[128*i + j], U[64*i + 32 + j] = V[128*i + 96 + j] for i=0..8, j=0..32.
+    let dst_v = &mut v[off..off + 64];
+    dst_v[0] = y[16];
+    dst_v[16] = 0.0;
+    dst_v[32] = -y[16];
+    dst_v[48] = -y[0];
+    for i in 1..16 {
+        let v_hi = y[16 + i];
+        dst_v[i] = v_hi;
+        dst_v[32 - i] = -v_hi;
+        let v_lo = -y[i];
+        dst_v[48 - i] = v_lo;
+        dst_v[48 + i] = v_lo;
+    }
+
+    let Some(out) = out else {
+        return;
+    };
+
+    // Apply 512-tap synthesis window directly into 32 PCM output samples.
     let w = &tabs.synth_win;
     for j in 0..32 {
         let mut sum = 0.0f32;
         for i in 0..8 {
-            let u0 = v[(off + (i << 7) + j) & 1023];
-            let u1 = v[(off + (i << 7) + 96 + j) & 1023];
+            let base = (off + (i << 7)) & 1023;
+            let u0 = v[base + j];
+            let u1 = v[((base + 96) & 1023) + j];
             let wi = i << 6;
             sum += u0 * w[wi + j] + u1 * w[wi + 32 + j];
         }

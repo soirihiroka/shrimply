@@ -13,31 +13,25 @@ const SINC_PHASES: usize = 256;
 const KAISER_BETA: f64 = 7.5;
 const SQRT1_2: f32 = std::f32::consts::FRAC_1_SQRT_2;
 
-/// Mix planar multi-channel audio (`channels[ch][frame]`) to interleaved stereo `[L, R, ...]`.
-pub fn downmix_planar_to_stereo(
-    channels: &[&[f32]],
-    frames: usize,
-    out: &mut Vec<f32>,
-) {
-    out.reserve(frames * 2);
+/// Mix planar multi-channel audio (`channels[ch][frame]`) directly into an interleaved stereo slice.
+#[inline]
+pub fn downmix_planar_to_stereo_slice(channels: &[&[f32]], frames: usize, out: &mut [f32]) {
+    let dst = &mut out[..frames * 2];
     match channels.len() {
-        0 => {
-            out.resize(out.len() + frames * 2, 0.0);
-        }
+        0 => dst.fill(0.0),
         1 => {
             let c0 = &channels[0][..frames];
-            for &s in c0 {
-                let s = sanitize_sample(s);
-                out.push(s);
-                out.push(s);
+            for (&s, pair) in c0.iter().zip(dst.chunks_exact_mut(2)) {
+                pair[0] = s;
+                pair[1] = s;
             }
         }
         2 => {
             let l = &channels[0][..frames];
             let r = &channels[1][..frames];
-            for i in 0..frames {
-                out.push(sanitize_sample(l[i]));
-                out.push(sanitize_sample(r[i]));
+            for ((&lv, &rv), pair) in l.iter().zip(r.iter()).zip(dst.chunks_exact_mut(2)) {
+                pair[0] = lv;
+                pair[1] = rv;
             }
         }
         6 => {
@@ -50,18 +44,15 @@ pub fn downmix_planar_to_stereo(
                 &channels[5][..frames],
             );
             let norm = 1.0 / (1.0 + 2.0 * SQRT1_2);
-            for i in 0..frames {
+            for (i, pair) in dst.chunks_exact_mut(2).enumerate() {
                 let c = fc[i] * SQRT1_2;
-                let l = (fl[i] + c + bl[i] * SQRT1_2) * norm;
-                let r = (fr[i] + c + br[i] * SQRT1_2) * norm;
-                out.push(sanitize_sample(l));
-                out.push(sanitize_sample(r));
+                pair[0] = (fl[i] + c + bl[i] * SQRT1_2) * norm;
+                pair[1] = (fr[i] + c + br[i] * SQRT1_2) * norm;
             }
         }
         n => {
-            // Generic multichannel fold-down (FL/FR + center + surrounds).
             let scale = 1.0 / (n as f32).sqrt();
-            for i in 0..frames {
+            for (i, pair) in dst.chunks_exact_mut(2).enumerate() {
                 let mut l = 0.0f32;
                 let mut r = 0.0f32;
                 for (ch, plane) in channels.iter().enumerate() {
@@ -72,11 +63,18 @@ pub fn downmix_planar_to_stereo(
                         r += s;
                     }
                 }
-                out.push(sanitize_sample(l * scale));
-                out.push(sanitize_sample(r * scale));
+                pair[0] = l * scale;
+                pair[1] = r * scale;
             }
         }
     }
+}
+
+/// Mix planar multi-channel audio (`channels[ch][frame]`) to interleaved stereo `[L, R, ...]`.
+pub fn downmix_planar_to_stereo(channels: &[&[f32]], frames: usize, out: &mut Vec<f32>) {
+    let start = out.len();
+    out.resize(start + frames * 2, 0.0);
+    downmix_planar_to_stereo_slice(channels, frames, &mut out[start..]);
 }
 
 /// Mix interleaved multi-channel audio to interleaved stereo `[L, R, ...]`.

@@ -439,6 +439,13 @@ impl App {
         }
     }
 
+    fn cancel_touch_scroll(&mut self) {
+        if let Some(popup) = &mut self.ui.dropdown {
+            popup.state.swipe.end(true, 0.);
+        }
+        self.ui.touch_scroll = Default::default();
+    }
+
     pub(super) fn cancel_input(&mut self) {
         self.release_timeline_pointer();
         self.cancel_graph();
@@ -450,10 +457,7 @@ impl App {
         self.cancel_drag();
         self.ui.controls.dispatch(ControlEvent::Cancel);
         self.end_pull(true);
-        if let Some(popup) = &mut self.ui.dropdown {
-            popup.state.swipe.end(true, 0.);
-        }
-        self.ui.touch_scroll = Default::default();
+        self.cancel_touch_scroll();
         self.ui.trackpad = None;
         self.ui.canvas_contacts.clear();
         self.ui.touch_pointer = None;
@@ -490,7 +494,7 @@ impl App {
         native: bool,
     ) {
         if press {
-            self.ui.touch_scroll = Default::default();
+            self.cancel_touch_scroll();
             self.ui.trackpad = None;
         }
         if !press && button == MouseButton::Middle {
@@ -1025,7 +1029,7 @@ impl App {
     pub(super) fn advance_scroll(&mut self) -> bool {
         if let Some((origin, delta)) = self.ui.touch_scroll.advance(Instant::now()) {
             if self.scroll_axes(origin).is_none() {
-                self.ui.touch_scroll = Default::default();
+                self.cancel_touch_scroll();
                 return false;
             }
             self.scroll_at(origin, delta, TimelineScrollInput::Surface);
@@ -1186,7 +1190,7 @@ impl App {
     }
 
     pub(super) fn scroll_gesture(&mut self, delta: MouseScrollDelta, phase: TouchPhase) {
-        self.ui.touch_scroll = Default::default();
+        self.cancel_touch_scroll();
         if let MouseScrollDelta::PixelDelta(pixels) = delta {
             if phase == TouchPhase::Started {
                 self.ui.trackpad = self
@@ -1305,7 +1309,7 @@ impl App {
             if self.ui.touch_pointer.is_some() {
                 return;
             }
-            self.ui.touch_scroll = Default::default();
+            self.cancel_touch_scroll();
             let canvas = self.layout().and_then(|layout| {
                 if self.ui.dialog.is_some()
                     || self.ui.dropdown.is_some()

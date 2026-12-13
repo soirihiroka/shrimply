@@ -310,6 +310,8 @@ pub const ENWINDOW: [i32; 257] = [
     -69679, -70590, -71420, -72169, -72835, -73415, -73908, -74313, -74630, -74856, -74992, 75038,
 ];
 
+pub const EXP2_Q_OFFSET: i32 = 384;
+
 pub struct Mp3Tables {
     pub big: Vec<HuffTable>,
     pub quad: [HuffTable; 2],
@@ -321,7 +323,8 @@ pub struct Mp3Tables {
     pub band_start_long: [[usize; 23]; 9],
     pub band_start_short: [[usize; 14]; 9],
     pub is_mpeg1: [f32; 8],
-    pub dct32_cos: [[f32; 32]; 64],
+    /// Precomputed `2^(0.25 * (i - EXP2_Q_OFFSET))` for zero-`powf` MP3 requantization.
+    pub exp2_quarter: [f32; 512],
 }
 
 static MP3_TABLES: OnceLock<Mp3Tables> = OnceLock::new();
@@ -452,13 +455,9 @@ fn build_tables() -> Mp3Tables {
         *slot = (t / (1.0 + t)) as f32;
     }
 
-    // Synthesis matrixing cosine table `cos((16 + i) * (2*k + 1) * pi / 64)`.
-    let mut dct32_cos = [[0.0f32; 32]; 64];
-    for i in 0..64 {
-        for k in 0..32 {
-            dct32_cos[i][k] =
-                (((16 + i) as f64) * ((2 * k + 1) as f64) * pi / 64.0).cos() as f32;
-        }
+    let mut exp2_quarter = [0.0f32; 512];
+    for (i, slot) in exp2_quarter.iter_mut().enumerate() {
+        *slot = 2.0f64.powf(0.25 * (i as i32 - EXP2_Q_OFFSET) as f64) as f32;
     }
 
     Mp3Tables {
@@ -472,6 +471,6 @@ fn build_tables() -> Mp3Tables {
         band_start_long,
         band_start_short,
         is_mpeg1,
-        dct32_cos,
+        exp2_quarter,
     }
 }

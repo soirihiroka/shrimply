@@ -32,7 +32,7 @@ impl SheetSwipe {
                 return false;
             }
             // AdwSwipeTracker's drag threshold, after scroll arbitration.
-            if travel.y < 16. {
+            if travel.length_squared() < 16. * 16. {
                 return true;
             }
             self.claimed = true;

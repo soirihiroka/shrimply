@@ -26,60 +26,76 @@ impl PcmDecoder {
         }
     }
 
-    /// Direct decode from raw PCM bytes into interleaved stereo `f32` (zero intermediate planar copy).
-    pub fn decode_to_stereo_interleaved(
+    /// Direct decode from raw PCM bytes into caller's interleaved stereo `f32` slice (zero double-copy!).
+    pub fn decode_to_stereo_slice(
         format: PcmFormat,
         channels: usize,
         raw: &[u8],
-        out: &mut Vec<f32>,
+        out: &mut [f32],
     ) -> usize {
         let bps = format.bytes_per_sample();
         let stride = bps * channels;
         if stride == 0 {
             return 0;
         }
-        let frames = raw.len() / stride;
+        let frames = (raw.len() / stride).min(out.len() / 2);
         let data = &raw[..frames * stride];
-        out.reserve(frames * 2);
+        let dst = &mut out[..frames * 2];
 
-        // Ultra-fast specialized paths for the most common formats (16-bit LE stereo/mono & f32le stereo).
         if channels == 2 {
             match format {
                 PcmFormat::I16Le => {
-                    for chunk in data.chunks_exact(4) {
-                        let l = i16::from_le_bytes([chunk[0], chunk[1]]) as f32 * INV_I16;
-                        let r = i16::from_le_bytes([chunk[2], chunk[3]]) as f32 * INV_I16;
-                        out.push(l);
-                        out.push(r);
+                    for (chunk, pair) in data.chunks_exact(4).zip(dst.chunks_exact_mut(2)) {
+                        pair[0] = i16::from_le_bytes([chunk[0], chunk[1]]) as f32 * INV_I16;
+                        pair[1] = i16::from_le_bytes([chunk[2], chunk[3]]) as f32 * INV_I16;
                     }
                     return frames;
                 }
                 PcmFormat::I16Be => {
-                    for chunk in data.chunks_exact(4) {
-                        let l = i16::from_be_bytes([chunk[0], chunk[1]]) as f32 * INV_I16;
-                        let r = i16::from_be_bytes([chunk[2], chunk[3]]) as f32 * INV_I16;
-                        out.push(l);
-                        out.push(r);
+                    for (chunk, pair) in data.chunks_exact(4).zip(dst.chunks_exact_mut(2)) {
+                        pair[0] = i16::from_be_bytes([chunk[0], chunk[1]]) as f32 * INV_I16;
+                        pair[1] = i16::from_be_bytes([chunk[2], chunk[3]]) as f32 * INV_I16;
                     }
                     return frames;
                 }
                 PcmFormat::F32Le => {
-                    for chunk in data.chunks_exact(8) {
-                        let l = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-                        let r = f32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
-                        out.push(if l.is_finite() { l } else { 0.0 });
-                        out.push(if r.is_finite() { r } else { 0.0 });
+                    for (chunk, slot) in data.chunks_exact(4).zip(dst.iter_mut()) {
+                        *slot = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                    }
+                    return frames;
+                }
+                PcmFormat::F32Be => {
+                    for (chunk, slot) in data.chunks_exact(4).zip(dst.iter_mut()) {
+                        *slot = f32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
                     }
                     return frames;
                 }
                 PcmFormat::I24Le => {
-                    for chunk in data.chunks_exact(6) {
-                        let l = (i32::from_le_bytes([0, chunk[0], chunk[1], chunk[2]]) >> 8) as f32
-                            * INV_I24;
-                        let r = (i32::from_le_bytes([0, chunk[3], chunk[4], chunk[5]]) >> 8) as f32
-                            * INV_I24;
-                        out.push(l);
-                        out.push(r);
+                    for (chunk, pair) in data.chunks_exact(6).zip(dst.chunks_exact_mut(2)) {
+                        pair[0] =
+                            (i32::from_le_bytes([0, chunk[0], chunk[1], chunk[2]]) >> 8) as f32
+                                * INV_I24;
+                        pair[1] =
+                            (i32::from_le_bytes([0, chunk[3], chunk[4], chunk[5]]) >> 8) as f32
+                                * INV_I24;
+                    }
+                    return frames;
+                }
+                PcmFormat::I24Be => {
+                    for (chunk, pair) in data.chunks_exact(6).zip(dst.chunks_exact_mut(2)) {
+                        pair[0] =
+                            (i32::from_be_bytes([chunk[0], chunk[1], chunk[2], 0]) >> 8) as f32
+                                * INV_I24;
+                        pair[1] =
+                            (i32::from_be_bytes([chunk[3], chunk[4], chunk[5], 0]) >> 8) as f32
+                                * INV_I24;
+                    }
+                    return frames;
+                }
+                PcmFormat::I32Le => {
+                    for (chunk, slot) in data.chunks_exact(4).zip(dst.iter_mut()) {
+                        *slot = i32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as f32
+                            * INV_I32;
                     }
                     return frames;
                 }
@@ -88,19 +104,27 @@ impl PcmDecoder {
         } else if channels == 1 {
             match format {
                 PcmFormat::I16Le => {
-                    for chunk in data.chunks_exact(2) {
+                    for (chunk, pair) in data.chunks_exact(2).zip(dst.chunks_exact_mut(2)) {
                         let s = i16::from_le_bytes([chunk[0], chunk[1]]) as f32 * INV_I16;
-                        out.push(s);
-                        out.push(s);
+                        pair[0] = s;
+                        pair[1] = s;
                     }
                     return frames;
                 }
                 PcmFormat::F32Le => {
-                    for chunk in data.chunks_exact(4) {
+                    for (chunk, pair) in data.chunks_exact(4).zip(dst.chunks_exact_mut(2)) {
                         let s = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
-                        let s = if s.is_finite() { s } else { 0.0 };
-                        out.push(s);
-                        out.push(s);
+                        pair[0] = s;
+                        pair[1] = s;
+                    }
+                    return frames;
+                }
+                PcmFormat::I24Be => {
+                    for (chunk, pair) in data.chunks_exact(3).zip(dst.chunks_exact_mut(2)) {
+                        let s = (i32::from_be_bytes([chunk[0], chunk[1], chunk[2], 0]) >> 8) as f32
+                            * INV_I24;
+                        pair[0] = s;
+                        pair[1] = s;
                     }
                     return frames;
                 }
@@ -111,25 +135,25 @@ impl PcmDecoder {
         // General path for all sample formats and channel counts.
         let mut frame_buf = [0.0f32; 16];
         let active_ch = channels.min(frame_buf.len());
-        for frame in data.chunks_exact(stride) {
+        for (frame, pair) in data.chunks_exact(stride).zip(dst.chunks_exact_mut(2)) {
             for (ch, slot) in frame_buf[..active_ch].iter_mut().enumerate() {
                 *slot = read_sample(format, &frame[ch * bps..(ch + 1) * bps]);
             }
             match active_ch {
                 1 => {
-                    out.push(frame_buf[0]);
-                    out.push(frame_buf[0]);
+                    pair[0] = frame_buf[0];
+                    pair[1] = frame_buf[0];
                 }
                 2 => {
-                    out.push(frame_buf[0]);
-                    out.push(frame_buf[1]);
+                    pair[0] = frame_buf[0];
+                    pair[1] = frame_buf[1];
                 }
                 6 => {
                     let s2 = std::f32::consts::FRAC_1_SQRT_2;
                     let norm = 1.0 / (1.0 + 2.0 * s2);
                     let c = frame_buf[2] * s2;
-                    out.push((frame_buf[0] + c + frame_buf[4] * s2) * norm);
-                    out.push((frame_buf[1] + c + frame_buf[5] * s2) * norm);
+                    pair[0] = (frame_buf[0] + c + frame_buf[4] * s2) * norm;
+                    pair[1] = (frame_buf[1] + c + frame_buf[5] * s2) * norm;
                 }
                 n => {
                     let scale = 1.0 / (n as f32).sqrt();
@@ -141,8 +165,8 @@ impl PcmDecoder {
                             r += s;
                         }
                     }
-                    out.push(l * scale);
-                    out.push(r * scale);
+                    pair[0] = l * scale;
+                    pair[1] = r * scale;
                 }
             }
         }

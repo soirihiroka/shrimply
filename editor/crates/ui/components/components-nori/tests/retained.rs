@@ -672,6 +672,28 @@ fn filtering_keeps_source_indices_across_scroll_and_selection() {
 }
 
 #[test]
+fn sheet_drag_preserves_scroll_ownership_and_cancellation() {
+    let mut swipe = nori_ui::DropdownState::default().swipe;
+    let pull = Vec2::new(0., 120.);
+    swipe.begin(false);
+    assert!(!swipe.drag(pull, 180.));
+    assert_eq!(swipe.end(false, 600.), None);
+    swipe.begin(true);
+    assert!(!swipe.drag(-pull, 180.));
+    assert!(!swipe.drag(pull, 180.));
+    assert_eq!(swipe.end(false, 600.), None);
+    swipe.begin(true);
+    assert!(swipe.drag(pull, 180.));
+    assert_eq!(swipe.end(true, 600.), Some(false));
+    swipe.begin(true);
+    assert!(swipe.drag(Vec2::new(11., 13.), 180.));
+    assert_eq!(swipe.end(false, 350.), Some(true));
+    swipe.begin(true);
+    assert!(swipe.drag(pull, 180.));
+    assert_eq!(swipe.end(false, 0.), Some(true));
+}
+
+#[test]
 fn touch_dropdown_keeps_the_selection_visible_in_a_modal_sheet() {
     use nori_ui::{Dropdown, DropdownOption, DropdownState};
     let runtime = Runtime::new(|| {});
@@ -709,7 +731,7 @@ fn touch_dropdown_keeps_the_selection_visible_in_a_modal_sheet() {
             let bounds = Rect::from_xywh(0., 0., size[0] as f32, size[1] as f32);
             tree.render(&Canvas::new(size), bounds, activate(style, false), &());
             let rows = tree.controls().targets();
-            assert!(rows.len() < 20);
+            assert!(rows.iter().count() < 20);
             assert!(!rows.iter().any(|row| row.action == 1000));
             assert!(rows.iter().any(|row| row.action == 999 && row.selected));
         }

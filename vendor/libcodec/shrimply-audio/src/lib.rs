@@ -20,7 +20,7 @@ use std::sync::Arc;
 use crate::codec::{PacketDecoder, create_decoder};
 use crate::container::parse_container;
 use crate::index::{PacketEntry, PacketIndex};
-use crate::resample::{StereoResampler, downmix_planar_to_stereo};
+use crate::resample::{StereoResampler, downmix_planar_to_stereo, downmix_planar_to_stereo_slice};
 use crate::source::{MediaSource, ReadSeek};
 
 pub use crate::container::{AudioStreamInfo, CodecConfig, CodecId, Error, PcmFormat, Result};
@@ -237,7 +237,8 @@ impl AudioDecoder {
                 &mut self.pkt_scratch,
                 p_entry.len as usize,
             )?;
-            let _ = dec.warmup_packet(bytes);
+            let remaining_preroll = pkt_idx - 1 - p;
+            let _ = dec.warmup_packet(bytes, remaining_preroll);
         }
 
         // Decode target packet `pkt_idx` and trim leading samples up to `raw_target`.
@@ -333,15 +334,12 @@ impl AudioDecoder {
             let byte_off = data_offset + self.source_pos * u64::from(block_align);
             let byte_len = max_frames * block_align as usize;
             let raw = self.source.slice_at(byte_off, byte_len)?;
-            self.pending_stereo.clear();
-            let decoded = crate::codec::pcm::PcmDecoder::decode_to_stereo_interleaved(
+            let take = crate::codec::pcm::PcmDecoder::decode_to_stereo_slice(
                 fmt,
                 self.info.channels as usize,
                 raw,
-                &mut self.pending_stereo,
+                &mut out[..max_frames * 2],
             );
-            let take = decoded.min(max_frames);
-            out[..take * 2].copy_from_slice(&self.pending_stereo[..take * 2]);
             self.source_pos += take as u64;
             return Ok(take);
         }
@@ -360,22 +358,30 @@ impl AudioDecoder {
                 self.source_pos += take as u64;
                 continue;
             }
-            if !self.decode_next_packet_into_pending()? {
-                break;
+            // Fast zero-double-copy path: decode directly into `out` when enough room remains.
+            let remaining = max_frames - written;
+            let decoded_direct = self.decode_next_packet_direct(&mut out[written * 2..], remaining)?;
+            match decoded_direct {
+                DirectDecode::Eof => break,
+                DirectDecode::Direct(frames) => {
+                    written += frames;
+                    self.source_pos += frames as u64;
+                }
+                DirectDecode::Buffered => {}
             }
         }
         Ok(written)
     }
 
-    fn decode_next_packet_into_pending(&mut self) -> Result<bool> {
+    fn decode_next_packet_direct(&mut self, out: &mut [f32], max_frames: usize) -> Result<DirectDecode> {
         self.pending_stereo.clear();
         self.pending_read = 0;
 
         let PacketIndex::Packets { entries, side_data, .. } = &self.index else {
-            return Ok(false);
+            return Ok(DirectDecode::Eof);
         };
         if self.next_packet >= entries.len() {
-            return Ok(false);
+            return Ok(DirectDecode::Eof);
         }
         let entry = entries[self.next_packet];
         self.next_packet += 1;
@@ -389,17 +395,36 @@ impl AudioDecoder {
         )?;
         let dec = self.decoder.as_mut().unwrap();
         let frames = dec.decode_packet(bytes)?;
-        if frames > 0 {
-            let planes = dec.channels();
-            let mut refs: [&[f32]; 8] = [&[]; 8];
-            let n_ch = planes.len().min(8);
-            for (i, p) in planes.iter().take(n_ch).enumerate() {
-                refs[i] = &p[..frames];
-            }
-            downmix_planar_to_stereo(&refs[..n_ch], frames, &mut self.pending_stereo);
+        if frames == 0 {
+            return Ok(DirectDecode::Buffered);
         }
-        Ok(true)
+        let planes = dec.channels();
+        let mut refs: [&[f32]; 8] = [&[]; 8];
+        let n_ch = planes.len().min(8);
+        for (i, p) in planes.iter().take(n_ch).enumerate() {
+            refs[i] = &p[..frames];
+        }
+        if frames <= max_frames {
+            downmix_planar_to_stereo_slice(&refs[..n_ch], frames, out);
+            Ok(DirectDecode::Direct(frames))
+        } else {
+            downmix_planar_to_stereo(&refs[..n_ch], frames, &mut self.pending_stereo);
+            Ok(DirectDecode::Buffered)
+        }
     }
+
+    fn decode_next_packet_into_pending(&mut self) -> Result<bool> {
+        Ok(!matches!(
+            self.decode_next_packet_direct(&mut [], 0)?,
+            DirectDecode::Eof
+        ))
+    }
+}
+
+enum DirectDecode {
+    Eof,
+    Direct(usize),
+    Buffered,
 }
 
 #[inline]

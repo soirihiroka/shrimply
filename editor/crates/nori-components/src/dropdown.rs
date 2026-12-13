@@ -468,6 +468,10 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
             }
             style.foreground = frame.colors().foreground;
             style.indicator = DropdownIndicator::Trailing;
+            if !state.commands {
+                style.row_radius = 0.;
+                style.row_gap = 0.;
+            }
         }
         let available = parent.outset(Vec2::splat(-style.padding));
         if available.width() <= 0.0
@@ -574,43 +578,54 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
                     .show_search(frame, field, action, clear, hint);
                 viewport.min.y = (viewport.top() + header).min(viewport.bottom());
             }
-            let paint_rows = |frame: &mut Frame<'_, A, T>| {
-                let draw_page =
-                    |frame: &mut Frame<'_, A, T>, state: &DropdownState, options, x: f32| {
-                        for row_index in state.visible.clone() {
-                            let item = get(options, row_index);
-                            let slot = Rect::from_xywh(
-                                viewport.left() + x,
-                                viewport.top() + state.top(row_index) - state.list.offset,
-                                viewport.width(),
-                                style.row_height,
-                            );
-                            MenuRow::new(&style, state, row_index, font).draw(frame, slot, item);
-                        }
-                    };
-                let mut x = 0.;
-                if let Some((slide, t)) = slide {
-                    let travel = if slide.forward {
-                        viewport.width()
-                    } else {
-                        -viewport.width()
-                    };
-                    x = (travel * (1. - t)).round();
-                    frame.without_input(|frame| {
-                        draw_page(frame, slide.previous, slide.options, x - travel)
-                    });
-                }
-                draw_page(frame, state, self.options, x);
-            };
             if sheet && !state.commands && state.viewport > 0. {
-                // GtkDropDown's touch chooser uses a boxed list. Keep only
-                // visible rows mounted even for a list of thousands of items.
+                // GtkDropDown uses a boxed list of action rows. Only materialize
+                // the visible range, with the same pitch used for focus and input.
                 let mut card = viewport;
                 card.max.y = card.min.y + state.viewport;
-                crate::RowGroup::new(&frame.theme)
-                    .card(frame, card, true, |frame, _| paint_rows(frame));
+                let gap = frame.theme.row_group_style().gap;
+                let rows = state.visible.clone().map(|index| {
+                    let start = state.top(index) - state.list.offset;
+                    (index, start..start + style.row_height - gap)
+                });
+                crate::RowGroup::new(&frame.theme).show_layout(
+                    frame,
+                    card,
+                    rows,
+                    |frame, index, slot| {
+                        MenuRow::new(&style, state, index, font).draw(frame, slot, option(index));
+                    },
+                );
             } else {
-                frame.with_clip(viewport, paint_rows);
+                frame.with_clip(viewport, |frame| {
+                    let draw_page =
+                        |frame: &mut Frame<'_, A, T>, state: &DropdownState, options, x: f32| {
+                            for row_index in state.visible.clone() {
+                                let item = get(options, row_index);
+                                let slot = Rect::from_xywh(
+                                    viewport.left() + x,
+                                    viewport.top() + state.top(row_index) - state.list.offset,
+                                    viewport.width(),
+                                    style.row_height,
+                                );
+                                MenuRow::new(&style, state, row_index, font)
+                                    .draw(frame, slot, item);
+                            }
+                        };
+                    let mut x = 0.;
+                    if let Some((slide, t)) = slide {
+                        let travel = if slide.forward {
+                            viewport.width()
+                        } else {
+                            -viewport.width()
+                        };
+                        x = (travel * (1. - t)).round();
+                        frame.without_input(|frame| {
+                            draw_page(frame, slide.previous, slide.options, x - travel)
+                        });
+                    }
+                    draw_page(frame, state, self.options, x);
+                });
             }
             viewport.max.x = panel.right();
             crate::ScrollView::new(viewport).overlay(frame, &mut state.list);
@@ -874,6 +889,7 @@ struct MenuRow<'a> {
     highlighted: bool,
     metadata: Option<&'a Rc<MenuItem>>,
     commands: bool,
+    boxed: bool,
     keyboard: bool,
 }
 
@@ -910,6 +926,7 @@ impl<'a> MenuRow<'a> {
             highlighted: state.highlighted == Some(index),
             metadata,
             commands: state.commands,
+            boxed: state.bottom_sheet && !state.commands,
             keyboard: state.keyboard,
         }
     }
@@ -967,7 +984,7 @@ impl<'a> MenuRow<'a> {
         if self.keyboard {
             state.hovered = self.highlighted;
         }
-        state.selected = !self.commands && !self.keyboard && item.selected;
+        state.selected = !self.commands && !self.boxed && !self.keyboard && item.selected;
         let mut foreground = style.foreground;
         if let Some((bg, fg)) = style.hover_fill {
             if !item.disabled && state.hovered {

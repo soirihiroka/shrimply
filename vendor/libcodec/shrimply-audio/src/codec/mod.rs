@@ -31,7 +31,9 @@ pub trait PacketDecoder: Send {
     }
 
     /// Optional fast warmup hook for predecessor packets during a seek (skips unused output work).
-    fn warmup_packet(&mut self, packet: &[u8]) -> Result<()> {
+    /// `remaining_preroll` is the number of preroll packets still to come after this one
+    /// (`0` = the final preroll packet immediately before the target packet).
+    fn warmup_packet(&mut self, packet: &[u8], _remaining_preroll: usize) -> Result<()> {
         let _ = self.decode_packet(packet)?;
         Ok(())
     }
