@@ -47,6 +47,9 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for CheckButton<'_, A> {
             Role::CheckBox
         };
         frame.register_control(self.action, self.label, bounds, state, role);
+        if !frame.is_visible_padded(bounds, 6.0) && !state.focused {
+            return;
+        }
         let timing = frame.theme.button_appearance().timing;
         let (check, press, hover) = frame.control_transitions(
             self.action,

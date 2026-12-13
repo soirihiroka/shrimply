@@ -945,9 +945,7 @@ impl Compiler<'_, '_, '_> {
                 && matches!(builtin.name, "sin" | "cos" | "tan")
                 && self
                     .runtime
-                    .loaded
-                    .iter()
-                    .find(|module| module.id == scope.module)
+                    .module_by_id(scope.module)
                     .and_then(|module| {
                         module
                             .checked

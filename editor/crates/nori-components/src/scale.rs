@@ -170,16 +170,23 @@ impl<A: Copy + Eq + Hash> Scale<'_, A> {
             return;
         }
         let state = frame.control_state(self.action, bounds, false, self.disabled);
-        if self.disabled {
-            frame.painter.canvas().save_layer(0.5);
-        } else if frame.controls.captured() == Some(self.action)
+        if !self.disabled
+            && frame.controls.captured() == Some(self.action)
             && let Some(value) = frame.controls.slider.and_then(|drag| drag.live_fraction)
         {
             self.fraction = value;
         }
         self.fraction = self.fraction.clamp(0., 1.);
-        let handle = paint(&self, frame, bounds, state);
-        if self.disabled {
+        let visible = frame.is_visible_padded(bounds, 8.0) || state.focused;
+        if visible && self.disabled {
+            frame.painter.canvas().save_layer(0.5);
+        }
+        let handle = if visible {
+            paint(&self, frame, bounds, state)
+        } else {
+            None
+        };
+        if visible && self.disabled {
             frame.painter.canvas().restore();
         }
         frame.register_control(self.action, self.label, bounds, state, crate::Role::Slider);

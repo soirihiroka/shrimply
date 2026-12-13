@@ -222,9 +222,6 @@ pub(crate) fn callback_type<'a>(
 pub(crate) fn ordered(ty: &Type) -> bool {
     *ty == Type::Unknown || ebi_core::math::operations::binary_type("<", ty, ty).is_ok()
 }
-pub(crate) fn record(fields: impl IntoIterator<Item = (&'static str, Type)>) -> Type {
-    Type::record(fields)
-}
 pub(crate) fn constant_count(
     expression: Option<&crate::ast::Expr>,
     default: Option<usize>,

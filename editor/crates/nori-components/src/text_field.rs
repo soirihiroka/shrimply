@@ -130,59 +130,62 @@ impl<'a> TextField<'a> {
         let entry = frame.theme.entry_style(false);
         let inset = if entry.filled_row.is_some() { 16. } else { 12. };
         let mut area = bounds.outset(vec2(entry.horizontal_padding - inset, 0.));
-        // AdwEntryRow interpolates the empty state over 150 ms.
-        let (raised, focus, _) = frame.control_motion(
-            action,
-            label,
-            nori_theme::ButtonState {
-                selected: focused || !self.entry.text().is_empty(),
-                pressed: focused,
-                ..Default::default()
-            },
-            nori_theme::Timing {
-                duration: std::time::Duration::from_millis(150),
-                easing: nori::animation::ease_out_cubic,
-            },
-        );
-        if let Some(fill) = entry.filled_row {
-            // Extend the lower corners past the clip for the flat baseline.
-            let mut container = bounds;
-            container.max.y += fill.top_radius;
-            frame.with_clip(bounds, |ui| {
-                ui.painter
-                    .rect_filled(container, fill.top_radius, fill.background);
-                let bottom =
-                    |h: f32| Rect::from_xywh(bounds.left(), bounds.bottom() - h, bounds.width(), h);
-                ui.painter.rect_filled(bottom(1.), 0., fill.indicator);
-                if focus > 0. {
-                    ui.painter.rect_filled(
-                        bottom(1. + focus),
-                        0.,
-                        fill.focused.alpha_multiply(focus),
-                    );
-                }
-            });
-        } else if focus > 0. {
-            frame.row_focus(bounds, entry, focus);
+        let visible = frame.is_visible_padded(bounds, 4.0) || focused;
+        if visible {
+            // AdwEntryRow interpolates the empty state over 150 ms.
+            let (raised, focus, _) = frame.control_motion(
+                action,
+                label,
+                nori_theme::ButtonState {
+                    selected: focused || !self.entry.text().is_empty(),
+                    pressed: focused,
+                    ..Default::default()
+                },
+                nori_theme::Timing {
+                    duration: std::time::Duration::from_millis(150),
+                    easing: nori::animation::ease_out_cubic,
+                },
+            );
+            if let Some(fill) = entry.filled_row {
+                // Extend the lower corners past the clip for the flat baseline.
+                let mut container = bounds;
+                container.max.y += fill.top_radius;
+                frame.with_clip(bounds, |ui| {
+                    ui.painter
+                        .rect_filled(container, fill.top_radius, fill.background);
+                    let bottom =
+                        |h: f32| Rect::from_xywh(bounds.left(), bounds.bottom() - h, bounds.width(), h);
+                    ui.painter.rect_filled(bottom(1.), 0., fill.indicator);
+                    if focus > 0. {
+                        ui.painter.rect_filled(
+                            bottom(1. + focus),
+                            0.,
+                            fill.focused.alpha_multiply(focus),
+                        );
+                    }
+                });
+            } else if focus > 0. {
+                frame.row_focus(bounds, entry, focus);
+            }
+            let mut title = self.text_bounds(area, &frame.theme);
+            let center = title.center().y;
+            let caption = FontId::supporting().line_height();
+            let y = center + (title.top() + 6. + caption * 0.5 - center) * raised;
+            title.min.y = y - caption * 0.5;
+            title.max.y = y + caption * 0.5;
+            let normal = self.font.resolved_size();
+            let size = normal + (FontId::supporting().resolved_size() - normal) * raised;
+            let color = if focused {
+                entry.focused_label
+            } else {
+                entry.placeholder
+            };
+            frame
+                .painter
+                .draw_ellipsized(title, label, FontId::proportional(size), color);
+            area.min.y += (7. + caption) * raised;
+            area.max.y -= 5. * raised;
         }
-        let mut title = self.text_bounds(area, &frame.theme);
-        let center = title.center().y;
-        let caption = FontId::supporting().line_height();
-        let y = center + (title.top() + 6. + caption * 0.5 - center) * raised;
-        title.min.y = y - caption * 0.5;
-        title.max.y = y + caption * 0.5;
-        let normal = self.font.resolve().size;
-        let size = normal + (FontId::supporting().resolve().size - normal) * raised;
-        let color = if focused {
-            entry.focused_label
-        } else {
-            entry.placeholder
-        };
-        frame
-            .painter
-            .system_text_ellipsized(title, label, FontId::proportional(size), color);
-        area.min.y += (7. + caption) * raised;
-        area.max.y -= 5. * raised;
         if disabled {
             frame.draw(self, area);
         } else {
@@ -282,6 +285,9 @@ impl<'a> TextField<'a> {
 
 impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for TextField<'_> {
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
+        if !self.focused && self.entry.multiline.is_none() && !frame.is_visible_padded(bounds, 4.0) {
+            return;
+        }
         let palette = frame.theme.palette();
         let style = frame.theme.entry_style(self.search);
         let [symbol, text] = self.slots(bounds, &frame.theme);
@@ -471,6 +477,21 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for EditableLabel
         let mut leading = 0.;
         let mut trailing = 0.;
         let label = self.input_label.unwrap_or(self.value);
+        let state = frame.control_state(self.action, bounds, false, self.disabled);
+        if self.draft.is_none() && !state.focused && !frame.is_visible_padded(bounds, 4.0) {
+            let role = if self.input_label.is_some() {
+                crate::Role::TextInput
+            } else {
+                crate::Role::Button
+            };
+            frame.register_control(self.action, label, bounds, state, role);
+            if self.input_label.is_some()
+                && let Some(target) = frame.last_target(self.action)
+            {
+                target.value = Some(self.value.into());
+            }
+            return;
+        }
         let edit = self
             .draft
             .as_ref()
@@ -481,7 +502,6 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for EditableLabel
                 .colors()
                 .foreground
                 .alpha_multiply(if self.disabled { 0.5 } else { 1. });
-        let state = frame.control_state(self.action, bounds, false, self.disabled);
         if !self.inline {
             let amount = frame.edit_transition(self.action, edit);
             let button = crate::Button::new(label, self.action)
@@ -503,6 +523,7 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for EditableLabel
                 paint_entry(frame, bounds, style, style.background, focused, amount);
             }
         }
+        let mut measured_value = None;
         if let Some((prefix, unit)) = self.number {
             // Reserve affixes independently of the value. Only the digits can
             // scroll, participate in selection or move the IME candidate box.
@@ -515,7 +536,11 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for EditableLabel
                 .draft
                 .as_ref()
                 .map_or(self.value, |(draft, _, _)| draft.text());
-            let required = self.font.width(value).ceil()
+            let value_width = self.font.width(value);
+            if self.draft.is_none() {
+                measured_value = Some(value_width);
+            }
+            let required = value_width.ceil()
                 + 1.
                 + if prefix.is_empty() { 0. } else { start }
                 + if unit.is_empty() { 0. } else { suffix };
@@ -549,14 +574,20 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for EditableLabel
                 crate::Role::Button
             };
             if self.alignment > 0. {
-                text.min.x +=
-                    (text.width() - self.font.width(self.value) - 1.).max(0.) * self.alignment;
+                let width = measured_value.unwrap_or_else(|| self.font.width(self.value));
+                text.min.x += (text.width() - width - 1.).max(0.) * self.alignment;
             }
             frame.register_control(self.action, label, bounds, state, role);
-            frame
-                .painter
-                .with_clip_rect(bounds)
-                .system_text_ellipsized(text, self.value, self.font, color);
+            if self.font.line_height() > bounds.height() {
+                frame
+                    .painter
+                    .with_clip_rect(bounds)
+                    .draw_ellipsized(text, self.value, self.font, color);
+            } else {
+                frame
+                    .painter
+                    .draw_ellipsized(text, self.value, self.font, color);
+            }
             if self.input_label.is_some()
                 && let Some(target) = frame.last_target(self.action)
             {
@@ -574,7 +605,7 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for EditableLabel
                 (unit, area.right() - trailing + 4., trailing),
             ] {
                 if space > 4. {
-                    frame.painter.system_text_ellipsized(
+                    frame.painter.draw_ellipsized(
                         Rect::from_xywh(left, area.top(), space - 4., area.height()),
                         label,
                         self.font,

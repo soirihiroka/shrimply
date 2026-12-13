@@ -1,8 +1,6 @@
-use ika::draw::Corners;
+use ika::draw::{Corners, Path, Point, StrokeOptions};
 use panko::{Affine2, IVec2, Vec2, vec2};
-use shrimply_preview_provider_nori::{
-    Cursor, PreviewCanvas, PreviewViewport, Rect, Stroke, drawing,
-};
+use shrimply_preview_provider_nori::{Cursor, PreviewCanvas, PreviewViewport, Rect, drawing};
 use shrimply_project_document::project::{CanvasSize, PreviewGuides};
 
 const RULER_SIZE_PX: f32 = 24.0;
@@ -300,23 +298,24 @@ pub fn draw(
     viewport: PreviewViewport,
     surface_rect: Rect,
 ) {
-    let stroke = Stroke::new(shrimply_preview_provider_nori::selection_color(), 1.5);
-    for &guide in &guides.vertical {
-        let x = viewport.canvas_point_to_screen(vec2(guide, 0.0)).x;
-        drawing::line(
-            canvas,
-            vec2(x, surface_rect.top() + RULER_SIZE_PX),
-            vec2(x, surface_rect.bottom()),
-            stroke,
-        );
-    }
-    for &guide in &guides.horizontal {
-        let y = viewport.canvas_point_to_screen(vec2(0.0, guide)).y;
-        drawing::line(
-            canvas,
-            vec2(surface_rect.left() + RULER_SIZE_PX, y),
-            vec2(surface_rect.right(), y),
-            stroke,
+    if !guides.vertical.is_empty() || !guides.horizontal.is_empty() {
+        let mut path = Path::builder();
+        for &guide in &guides.vertical {
+            let x = viewport.canvas_point_to_screen(vec2(guide, 0.0)).x;
+            path.begin(Point::new(x, surface_rect.top() + RULER_SIZE_PX));
+            path.line_to(Point::new(x, surface_rect.bottom()));
+            path.end(false);
+        }
+        for &guide in &guides.horizontal {
+            let y = viewport.canvas_point_to_screen(vec2(0.0, guide)).y;
+            path.begin(Point::new(surface_rect.left() + RULER_SIZE_PX, y));
+            path.line_to(Point::new(surface_rect.right(), y));
+            path.end(false);
+        }
+        canvas.stroke(
+            &path.build(),
+            shrimply_preview_provider_nori::selection_color(),
+            StrokeOptions::default().with_line_width(1.5),
         );
     }
     draw_rulers(canvas, viewport, surface_rect);
@@ -338,7 +337,8 @@ fn draw_rulers(canvas: &PreviewCanvas, viewport: PreviewViewport, surface_rect: 
     ] {
         canvas.rect(drawing::path_rect(strip), Corners::Round(0.0), background);
     }
-    let tick_stroke = Stroke::new(foreground, 1.0);
+    let mut ticks = Path::builder();
+    let mut has_ticks = false;
     let mut label = String::new();
     for (axis, start_pt, end_pt) in [
         (
@@ -370,7 +370,10 @@ fn draw_rulers(canvas: &PreviewCanvas, viewport: PreviewViewport, surface_rect: 
             } else {
                 (vec2(RULER_SIZE_PX - tick, pos), vec2(RULER_SIZE_PX, pos))
             };
-            drawing::line(canvas, a, b, tick_stroke);
+            ticks.begin(Point::new(a.x, a.y));
+            ticks.line_to(Point::new(b.x, b.y));
+            ticks.end(false);
+            has_ticks = true;
             if major {
                 use std::fmt::Write as _;
                 label.clear();
@@ -389,5 +392,12 @@ fn draw_rulers(canvas: &PreviewCanvas, viewport: PreviewViewport, surface_rect: 
                 }
             }
         }
+    }
+    if has_ticks {
+        canvas.stroke(
+            &ticks.build(),
+            foreground,
+            StrokeOptions::default().with_line_width(1.0),
+        );
     }
 }

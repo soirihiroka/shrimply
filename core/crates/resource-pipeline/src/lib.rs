@@ -2,6 +2,7 @@ pub mod analysis;
 pub mod baked_cache;
 pub mod cache;
 pub mod fingerprint;
+pub mod process;
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -448,6 +449,7 @@ where
             subscriber.report(progress.clone());
         }
         last.report(progress);
+        process::notify_change();
         true
     })
 }
@@ -561,6 +563,7 @@ fn publish_terminal<P, O>(subscribers: Vec<Arc<Mailbox<P, O>>>, terminal: Termin
             }
         }
     }
+    process::notify_change();
 }
 
 fn panic_message(payload: Box<dyn Any + Send>) -> String {

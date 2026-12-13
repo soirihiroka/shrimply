@@ -133,8 +133,8 @@ impl App {
                 let layers = self.ui.controls.layer_stats();
                 Ok(json!({
                     "layers": {"recorded":layers.recorded, "reused":layers.reused},
-                    "screen": state,"auto_scroll":self.ui.auto_scroll.is_some(), "gpu": gpu, "theme": self.appearance().style.label(), "dark": self.appearance().dark(), "size": [size.x, size.y],
-                    "pointer_locked":self.ui.pointer_lock.is_some(),
+                    "screen": state,"auto_scroll":self.ui.gesture.auto_scroll().is_some(), "gpu": gpu, "theme": self.appearance().style.label(), "dark": self.appearance().dark(), "size": [size.x, size.y],
+                    "pointer_locked":self.ui.gesture.pointer_lock().is_some(),
                     "software_cursor": match &self.screen {Screen::Editor(editor)=>editor.timeline.pointer_state().software_position.map(|p|p.to_array()), _=>None},
                     "window_inset": self.window_host().inset(),
                     "frame_size": self.ui.last_canvas.as_ref().map(ika::gpu::canvas::Canvas::size),

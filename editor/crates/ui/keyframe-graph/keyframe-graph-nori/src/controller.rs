@@ -19,9 +19,13 @@ use shrimply_components_nori::{
 use uuid::Uuid;
 
 use crate::{
-    CURSOR_LANE_HEIGHT, GRAPH_PAD, GraphDomain, KeyframeGraph, KeyframeGraphDraw, KeyframePoint,
-    RawSegment, draw_keyframes, fill_curve_progresses, graph_plot_width, graph_value_at,
-    math::{for_each_graph_point, for_each_keyframe_position, graph_range, value_at_y, value_y},
+    CURSOR_LANE_HEIGHT, GRAPH_PAD, GraphDomain, GraphScratch, KeyframeGraph, KeyframeGraphDraw,
+    KeyframePoint, RawSegment, draw_keyframes, fill_curve_progresses, graph_plot_width,
+    graph_value_at,
+    math::{
+        for_each_graph_point, for_each_keyframe_position, graph_range, key_neighbors, value_at_y,
+        value_y,
+    },
     raw_range, segment_speed_at, segment_time, sort_dedup_times, speed_range, time_x,
 };
 
@@ -330,11 +334,11 @@ pub struct FrameGraphState {
     accent_color: Color,
     viewport_width: f64,
     pending_move: Option<PendingMove>,
+    scratch: GraphScratch,
 }
 
 pub struct FrameGraphComponents {
-    states: Vec<FrameGraphState>,
-    active_component: usize,
+    state: FrameGraphState,
     touch: nori::input::TouchInput,
     touch_playhead: Option<Time>,
 }
@@ -342,91 +346,83 @@ pub struct FrameGraphComponents {
 impl FrameGraphComponents {
     pub fn single(state: FrameGraphState) -> Self {
         Self {
-            states: vec![state],
-            active_component: 0,
+            state,
             touch: Default::default(),
             touch_playhead: None,
         }
     }
 
     pub fn active_component(&self) -> usize {
-        self.active_component
+        0
     }
 
     pub fn playhead(&self) -> Time {
-        self.states[self.active_component].playhead
-    }
-
-    fn state_mut(&mut self, component: usize) -> &mut FrameGraphState {
-        self.states
-            .get_mut(component)
-            .expect("frame graph component is out of bounds")
-    }
-
-    fn for_each(&mut self, mut f: impl FnMut(&mut FrameGraphState)) {
-        for state in &mut self.states {
-            f(state);
-        }
+        self.state.playhead
     }
 
     pub fn replace_component_graph(&mut self, component: usize, graph: KeyframeGraph) {
-        self.state_mut(component).replace_graph(graph);
+        assert_eq!(component, 0, "frame graph component is out of bounds");
+        self.state.replace_graph(graph);
     }
 
     pub fn set_item_range(&mut self, item_range: GraphDomain) {
-        self.for_each(|s| s.set_item_range(item_range));
+        self.state.set_item_range(item_range);
     }
 
     pub fn set_frame_step(&mut self, frame_step: Time) {
-        self.for_each(|s| s.set_frame_step(frame_step));
+        self.state.set_frame_step(frame_step);
     }
 
     pub fn set_playhead(&mut self, playhead: Time) {
-        self.for_each(|s| s.set_playhead(playhead));
+        self.state.set_playhead(playhead);
     }
 
     pub fn set_snapping(&mut self, enabled: bool, radius_px: f64) {
-        self.for_each(|s| s.set_snapping(enabled, radius_px));
+        self.state.set_snapping(enabled, radius_px);
     }
 
     pub fn set_external_clipboard(&mut self, enabled: bool) {
-        self.for_each(|s| s.set_external_clipboard(enabled));
+        self.state.set_external_clipboard(enabled);
     }
 
     pub fn set_text_interpolation(&mut self, enabled: bool) {
-        self.for_each(|s| s.set_text_interpolation(enabled));
+        self.state.set_text_interpolation(enabled);
     }
 
     pub fn active_actions(
         &mut self,
         action: impl FnOnce(&mut FrameGraphState) -> Vec<FrameGraphAction>,
     ) -> Vec<FrameGraphComponentAction> {
-        let component = self.active_component;
-        action(&mut self.states[component])
+        action(&mut self.state)
             .into_iter()
-            .map(|action| FrameGraphComponentAction { component, action })
+            .map(|action| FrameGraphComponentAction {
+                component: 0,
+                action,
+            })
             .collect()
     }
 
     pub fn reconcile_component_moves(&mut self, component: usize, moves: &[(Time, Time, Time)]) {
-        self.state_mut(component).reconcile_moves(moves);
+        assert_eq!(component, 0, "frame graph component is out of bounds");
+        self.state.reconcile_moves(moves);
     }
 
     pub fn rollback_component_moves(&mut self, component: usize, moves: &[(Time, Time)]) {
-        self.state_mut(component).rollback_moves(moves);
+        assert_eq!(component, 0, "frame graph component is out of bounds");
+        self.state.rollback_moves(moves);
     }
 }
 
 impl Deref for FrameGraphComponents {
     type Target = FrameGraphState;
     fn deref(&self) -> &Self::Target {
-        &self.states[self.active_component]
+        &self.state
     }
 }
 
 impl DerefMut for FrameGraphComponents {
     fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.states[self.active_component]
+        &mut self.state
     }
 }
 
@@ -464,6 +460,7 @@ impl FrameGraphState {
             accent_color: Color::<u8>::new(0x35, 0x84, 0xe4, 0xff).into(),
             viewport_width: 1.0,
             pending_move: None,
+            scratch: GraphScratch::default(),
         }
     }
 
@@ -500,6 +497,7 @@ impl FrameGraphState {
             selected_keys: &self.selected_keys,
             focused_key: self.focused_key,
             accent_color: self.accent_color,
+            scratch: &mut self.scratch,
         });
         if let Some(selection_box) = self.selection_box {
             draw_selection_box(painter, selection_box, content_height);
@@ -507,11 +505,11 @@ impl FrameGraphState {
     }
 
     pub fn status(&self) -> FrameGraphStatus {
-        let times = self.graph.key_times();
+        let (prev, exact, next) = key_neighbors(&self.graph, self.playhead);
         FrameGraphStatus {
-            can_previous: adjacent_key(&times, self.playhead, false).is_some(),
-            can_next: adjacent_key(&times, self.playhead, true).is_some(),
-            key_at_playhead: key_at(&times, self.playhead).is_some(),
+            can_previous: prev.is_some(),
+            can_next: next.is_some(),
+            key_at_playhead: exact.is_some(),
             value: graph_value_at(&self.graph, self.playhead),
         }
     }
@@ -823,7 +821,7 @@ impl FrameGraphState {
             }
             DragTarget::Point(focus_time) => {
                 let domain = self.domain(width);
-                let range = graph_range(&self.graph);
+                let range = graph_range(&self.graph, &mut self.scratch.progresses);
                 let point_x = if matches!(self.graph, KeyframeGraph::Step { .. }) {
                     x - shrimply_discrete_keyframe_graph_nori::frame_width(
                         width,
@@ -1009,17 +1007,19 @@ impl FrameGraphState {
     }
 
     pub fn previous_key(&mut self) -> Vec<FrameGraphAction> {
-        adjacent_key(&self.graph.key_times(), self.playhead, false)
+        key_neighbors(&self.graph, self.playhead)
+            .0
             .map_or_else(Vec::new, |time| self.seek(time))
     }
 
     pub fn next_key(&mut self) -> Vec<FrameGraphAction> {
-        adjacent_key(&self.graph.key_times(), self.playhead, true)
+        key_neighbors(&self.graph, self.playhead)
+            .2
             .map_or_else(Vec::new, |time| self.seek(time))
     }
 
     pub fn toggle_key(&mut self) -> Vec<FrameGraphAction> {
-        if let Some(time) = key_at(&self.graph.key_times(), self.playhead) {
+        if let Some(time) = key_neighbors(&self.graph, self.playhead).1 {
             delete_graph_key(&mut self.graph, time);
             self.selected_keys
                 .retain(|selected| !selected.approx_eq(time));
@@ -1039,7 +1039,7 @@ impl FrameGraphState {
     pub fn delete_selected(&mut self) -> Vec<FrameGraphAction> {
         let mut times = self.selected_keys.clone();
         if times.is_empty()
-            && let Some(time) = key_at(&self.graph.key_times(), self.playhead)
+            && let Some(time) = key_neighbors(&self.graph, self.playhead).1
         {
             times.push(time);
         }
@@ -1282,14 +1282,18 @@ impl FrameGraphState {
             KeyframeGraph::RawValue {
                 points, segments, ..
             } => {
-                let range = raw_range(points, segments);
+                let mut range_progresses = Vec::new();
+                let range = raw_range(points, segments, &mut range_progresses);
                 for s in segments {
-                    let mut f = |p| Some(s.start_value + (s.end_value - s.start_value) * s.interpolation.value(p));
+                    let mut f = |p| {
+                        Some(s.start_value + (s.end_value - s.start_value) * s.interpolation.value(p))
+                    };
                     check_segment(s.owner_id, s.interpolation, s.start, s.end, range, &mut f);
                 }
             }
             KeyframeGraph::Speed { segments, .. } => {
-                let range = speed_range(segments);
+                let mut range_progresses = Vec::new();
+                let range = speed_range(segments, &mut range_progresses);
                 for s in segments {
                     let mut f = |p| segment_speed_at(s, p);
                     check_segment(s.owner_id, s.interpolation, s.start, s.end, range, &mut f);
@@ -1338,25 +1342,6 @@ fn graph_duration_seconds((start, end): GraphDomain) -> f64 {
 fn time_at_x(x: f64, width: f64, domain: GraphDomain) -> Time {
     let progress = ((x - GRAPH_PAD) / graph_plot_width(width)).clamp(0.0, 1.0);
     segment_time(domain.0, domain.1, progress)
-}
-
-fn key_at(times: &[Time], playhead: Time) -> Option<Time> {
-    times.iter().copied().find(|time| time.approx_eq(playhead))
-}
-
-fn adjacent_key(times: &[Time], playhead: Time, forward: bool) -> Option<Time> {
-    if forward {
-        times
-            .iter()
-            .copied()
-            .find(|time| *time > playhead && !time.approx_eq(playhead))
-    } else {
-        times
-            .iter()
-            .copied()
-            .rev()
-            .find(|time| *time < playhead && !time.approx_eq(playhead))
-    }
 }
 
 fn hit_graph_point(

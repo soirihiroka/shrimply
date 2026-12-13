@@ -173,7 +173,7 @@ impl Op {
                     }
                     let p0 = DVec3::from_array(read_vector(pt, Unit::Length)?);
                     let p1 = DVec3::from_array(read_vector(&points[i + 1], Unit::Length)?);
-                    super::output_vector(p0.lerp(p1, position.fract()).to_array().into(), Unit::Length)
+                    super::output_vector(p0.lerp(p1, position.fract()).to_array(), Unit::Length)
                 };
                 if self == Self::PathPoint {
                     return sample(progress.clamp(0., 1.) * last);
@@ -221,7 +221,7 @@ impl Op {
                 let camera = camera(args.get("camera"))?;
                 let [x, y, z] = read_vector(required("point")?, Unit::Length)?;
                 let depth = a.f64_or("depth", Scene::full_depth())?;
-                super::output_vector(camera.project([x, y, z * Scene::depth(depth)?])?.into(), Unit::Length)
+                super::output_vector(camera.project([x, y, z * Scene::depth(depth)?])?, Unit::Length)
             }
             Self::ToPlane
             | Self::FromPlane
@@ -236,7 +236,7 @@ impl Op {
                 let transform = |axis: Axis, value| if inverse { axis.value(value) } else { axis.coordinate(value) };
                 if matches!(self, Self::ToWorld | Self::FromWorld) {
                     let [x, y, z] = read_vector(point, input)?;
-                    let result = vec![
+                    let result = [
                         transform(coordinates::axis(settings, "x", [-3., 3.], 220., 1.)?, x)?,
                         transform(coordinates::axis(settings, "y", [-3., 3.], 220., 1.)?, y)?,
                         transform(coordinates::axis(settings, "z", [-3., 3.], 180., 1.)?, z)?,
@@ -250,7 +250,7 @@ impl Op {
                     transform(coordinates::axis(settings, "y", [-3., 3.], 180., -1.)?, y)?,
                 ];
                 let result = if self == Self::ToPolar { coordinates::to_polar(result) } else { result };
-                super::output_vector(result.into(), output)
+                super::output_vector(result, output)
             }
             Self::Path | Self::Scatter | Self::SurfaceGrid => {
                 let points = required("points")?;

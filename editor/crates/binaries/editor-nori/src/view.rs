@@ -335,7 +335,7 @@ pub fn draw(
                     &mut ui,
                     content_bounds,
                     Default::default(),
-                    &mut Vec::new(),
+                    None,
                     appearance,
                 );
             }
@@ -354,7 +354,7 @@ pub fn draw(
                 &mut ui,
                 content_bounds,
                 app.ui.pointer,
-                &mut app.ui.nodes,
+                Some(&mut app.ui.nodes),
                 appearance,
             );
             #[cfg(target_os = "android")]
@@ -376,7 +376,7 @@ pub fn draw(
                         ui,
                         content_bounds,
                         Default::default(),
-                        &mut Vec::new(),
+                        None,
                         appearance,
                     );
                 });
@@ -551,7 +551,7 @@ pub fn draw(
     if let Some(action) = app.ui.restore_dropdown_focus.take().or(popup_focus) {
         ui.controls.focus(Some(action));
     }
-    if let Some(scroll) = &app.ui.auto_scroll {
+    if let Some(scroll) = app.ui.gesture.auto_scroll() {
         ui.draw(
             scroll,
             Rect::from_center_size(scroll.origin(), Vec2::splat(28.)),

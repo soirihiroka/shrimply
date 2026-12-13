@@ -267,6 +267,8 @@ pub struct InspectorController {
     pub(crate) project_settings:
         Rc<RefCell<Option<shrimply_components_core::project_settings::ProjectSettings>>>,
     pub(crate) ebi_reflection: Rc<RefCell<crate::ebi_parameters::Tracker>>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) last_process_revision: Rc<std::cell::Cell<u64>>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -344,6 +346,8 @@ impl InspectorController {
             bin_imports: Rc::default(),
             project_settings: Rc::new(RefCell::new(None)),
             ebi_reflection: Rc::new(RefCell::new(Default::default())),
+            #[cfg(not(target_arch = "wasm32"))]
+            last_process_revision: Rc::new(std::cell::Cell::new(0)),
         }
     }
 

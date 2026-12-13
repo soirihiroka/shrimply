@@ -1,7 +1,6 @@
 use super::MARGIN;
-use ika::layout::flow::Justify;
 use nori_ui::canvas::{FontId, TextOptions, sp, with_typography};
-use nori_ui::layout::{Direction, Item, Stack, aligned_row, column, row};
+use nori_ui::layout::{Direction, Item, Stack, column, row};
 use panko::{Vec2, vec2};
 use shrimply_components_nori::Rect;
 
@@ -115,7 +114,8 @@ impl Layout {
             ],
         );
         let centered_icon = |bounds: Rect, size: f32| {
-            aligned_row(bounds, 0.0, Justify::Center, &[Item::square(size)])[0]
+            let side = size.min(bounds.width()).min(bounds.height()).max(0.0);
+            Rect::from_center_size(bounds.center(), Vec2::splat(side))
         };
         let logo_size = LOGO_SIZE.min(identity.width());
         let (logo, identity_labels, settings) = if split.compact {

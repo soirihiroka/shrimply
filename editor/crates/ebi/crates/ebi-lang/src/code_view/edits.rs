@@ -16,11 +16,9 @@ pub(super) fn execute(
         return Err(format!("'{name}' requires a Code"));
     }
     math::temporal::writer_end(*context.cursor, context.duration)?;
-    let Some(interval) = (math::temporal::Window {
-        cycle: context.cycle,
-        clip: context.clip,
-    })
-    .interval(*context.cursor, context.duration)?
+    let Some(interval) = context
+        .window()
+        .interval(*context.cursor, context.duration)?
     else {
         return Ok(Value::Unit);
     };
@@ -192,21 +190,18 @@ pub(super) fn execute(
             state.selection = selection.into();
         }
         "Code.style" => {
+            let a = Args::new(args);
             let mut options = state.options.as_ref().clone();
-            if let Some(value) = args.get("spans") {
+            if let Some(value) = a.get("spans") {
                 context.created.push(value.clone());
                 options.spans = spans(value)?;
             }
-            if let Some(value) = args.get("theme") {
+            if let Some(value) = a.get("theme") {
                 context.created.push(value.clone());
                 options.theme = Arc::new(theme(value)?);
             }
-            if let Some(value) = args.get("line_numbers") {
-                options.line_numbers = value.boolean()?;
-            }
-            if let Some(value) = args.get("scope_indicators") {
-                options.scope_indicators = value.boolean()?;
-            }
+            options.line_numbers = a.bool_or("line_numbers", options.line_numbers)?;
+            options.scope_indicators = a.bool_or("scope_indicators", options.scope_indicators)?;
             ebi_core::code::view::validate_ranges(
                 &view.id,
                 &state.document,
@@ -241,7 +236,7 @@ pub(super) fn execute(
         }
         _ => return Err(format!("unknown code operation '{name}'")),
     }
-    let animation = args.get("animation").map(Value::string).transpose()?;
+    let animation = Args::new(args).opt_str("animation")?;
     let animation = match name {
         "Code.patch" => PatchAnimation::parse(animation.unwrap_or("morph"))?,
         "Code.fold" | "Code.unfold" => {

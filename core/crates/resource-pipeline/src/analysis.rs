@@ -147,25 +147,37 @@ where
         status: S,
         meta: M,
     ) -> (RunId, CancelToken, Option<ActiveJob<S, M>>) {
-        let mut state = self.lock();
-        let replaced = state.remove_active_cancelled(&key);
-        let (run_id, cancel) = state.insert_active(key, status, meta);
-        (run_id, cancel, replaced)
+        let result = {
+            let mut state = self.lock();
+            let replaced = state.remove_active_cancelled(&key);
+            let (run_id, cancel) = state.insert_active(key, status, meta);
+            (run_id, cancel, replaced)
+        };
+        crate::process::notify_change();
+        result
     }
 
     pub fn insert_terminal(&self, key: K, status: S, meta: M) -> Option<ActiveJob<S, M>> {
-        let mut state = self.lock();
-        let replaced = state.remove_active_cancelled(&key);
-        state.insert_terminal(key, RunId::next(), status, meta);
+        let replaced = {
+            let mut state = self.lock();
+            let replaced = state.remove_active_cancelled(&key);
+            state.insert_terminal(key, RunId::next(), status, meta);
+            replaced
+        };
+        crate::process::notify_change();
         replaced
     }
 
     pub fn try_start(&self, key: K, status: S, meta: M) -> Option<(RunId, CancelToken)> {
-        let mut state = self.lock();
-        if state.active.contains_key(&key) {
-            return None;
-        }
-        Some(state.insert_active(key, status, meta))
+        let started = {
+            let mut state = self.lock();
+            if state.active.contains_key(&key) {
+                return None;
+            }
+            state.insert_active(key, status, meta)
+        };
+        crate::process::notify_change();
+        Some(started)
     }
 
     pub fn try_start_without_conflict(
@@ -175,11 +187,15 @@ where
         meta: M,
         mut conflicts: impl FnMut(&K, &ActiveJob<S, M>) -> bool,
     ) -> Option<(RunId, CancelToken)> {
-        let mut state = self.lock();
-        if state.active.iter().any(|(k, job)| conflicts(k, job)) {
-            return None;
-        }
-        Some(state.insert_active(key, status, meta))
+        let started = {
+            let mut state = self.lock();
+            if state.active.iter().any(|(k, job)| conflicts(k, job)) {
+                return None;
+            }
+            state.insert_active(key, status, meta)
+        };
+        crate::process::notify_change();
+        Some(started)
     }
 
     pub fn status(&self, key: &K) -> Option<S>
@@ -250,12 +266,16 @@ where
         run_id: RunId,
         update: impl FnOnce(&mut ActiveJob<S, M>) -> R,
     ) -> Option<R> {
-        let mut state = self.lock();
-        let job = state
-            .active
-            .get_mut(key)
-            .filter(|job| job.run_id == run_id)?;
-        Some(update(job))
+        let result = {
+            let mut state = self.lock();
+            let job = state
+                .active
+                .get_mut(key)
+                .filter(|job| job.run_id == run_id)?;
+            update(job)
+        };
+        crate::process::notify_change();
+        Some(result)
     }
 
     pub fn transition_active<T>(
@@ -263,27 +283,34 @@ where
         key: &K,
         transition: impl FnOnce(&mut ActiveJob<S, M>) -> Option<(Transition<S>, T)>,
     ) -> Option<T> {
-        let mut state = self.lock();
-        let (action, output) = {
-            let job = state.active.get_mut(key)?;
-            transition(job)?
+        let (changed, output) = {
+            let mut state = self.lock();
+            let (action, output) = {
+                let job = state.active.get_mut(key)?;
+                transition(job)?
+            };
+            let changed = !matches!(action, Transition::Unchanged);
+            match action {
+                Transition::Unchanged => {}
+                Transition::Keep(status) => {
+                    state
+                        .active
+                        .get_mut(key)
+                        .expect("active analysis job disappeared")
+                        .status = status;
+                }
+                Transition::Finish(status) => {
+                    let job = state
+                        .active
+                        .remove(key)
+                        .expect("active analysis job disappeared");
+                    state.insert_terminal(key.clone(), job.run_id, status, job.meta);
+                }
+            }
+            (changed, output)
         };
-        match action {
-            Transition::Unchanged => {}
-            Transition::Keep(status) => {
-                state
-                    .active
-                    .get_mut(key)
-                    .expect("active analysis job disappeared")
-                    .status = status;
-            }
-            Transition::Finish(status) => {
-                let job = state
-                    .active
-                    .remove(key)
-                    .expect("active analysis job disappeared");
-                state.insert_terminal(key.clone(), job.run_id, status, job.meta);
-            }
+        if changed {
+            crate::process::notify_change();
         }
         Some(output)
     }
@@ -294,21 +321,24 @@ where
         run_id: RunId,
         terminal: impl FnOnce(ActiveJob<S, M>) -> Option<(S, M)>,
     ) -> bool {
-        let mut state = self.lock();
-        if state
-            .active
-            .get(key)
-            .is_none_or(|job| job.run_id != run_id)
         {
-            return false;
+            let mut state = self.lock();
+            if state
+                .active
+                .get(key)
+                .is_none_or(|job| job.run_id != run_id)
+            {
+                return false;
+            }
+            let job = state
+                .active
+                .remove(key)
+                .expect("checked active analysis job must exist");
+            if let Some((status, meta)) = terminal(job) {
+                state.insert_terminal(key.clone(), run_id, status, meta);
+            }
         }
-        let job = state
-            .active
-            .remove(key)
-            .expect("checked active analysis job must exist");
-        if let Some((status, meta)) = terminal(job) {
-            state.insert_terminal(key.clone(), run_id, status, meta);
-        }
+        crate::process::notify_change();
         true
     }
 
@@ -318,28 +348,31 @@ where
         should_cancel: impl FnOnce(&ActiveJob<S, M>) -> bool,
         cancelled: impl FnOnce(ActiveJob<S, M>) -> Option<(S, M)>,
     ) -> bool {
-        let mut state = self.lock();
-        let Some(key) = state
-            .active
-            .iter()
-            .find_map(|(key, job)| (job.run_id == run_id).then(|| key.clone()))
-        else {
-            return false;
-        };
-        if !should_cancel(
-            state
+        {
+            let mut state = self.lock();
+            let Some(key) = state
                 .active
-                .get(&key)
-                .expect("located active analysis job must exist"),
-        ) {
-            return false;
+                .iter()
+                .find_map(|(key, job)| (job.run_id == run_id).then(|| key.clone()))
+            else {
+                return false;
+            };
+            if !should_cancel(
+                state
+                    .active
+                    .get(&key)
+                    .expect("located active analysis job must exist"),
+            ) {
+                return false;
+            }
+            let job = state
+                .remove_active_cancelled(&key)
+                .expect("located active analysis job must exist");
+            if let Some((status, meta)) = cancelled(job) {
+                state.insert_terminal(key, run_id, status, meta);
+            }
         }
-        let job = state
-            .remove_active_cancelled(&key)
-            .expect("located active analysis job must exist");
-        if let Some((status, meta)) = cancelled(job) {
-            state.insert_terminal(key, run_id, status, meta);
-        }
+        crate::process::notify_change();
         true
     }
 

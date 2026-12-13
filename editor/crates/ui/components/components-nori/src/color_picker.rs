@@ -4,7 +4,7 @@ use crate::{
     canvas::{Stroke, TimelinePainter, ika_rect, vec2},
 };
 use ColorSelection::{Alpha, Hue, Plane};
-use ika::draw::Corners;
+use ika::draw::{Corners, Path, Point};
 use nori_ui::{Frame, Icon, Label, Role, Theme};
 pub use shrimply_components_core::math::ColorSelection;
 use shrimply_components_core::{
@@ -218,16 +218,15 @@ impl ColorPicker {
                 let point =
                     track.min + track.size() * vec2(self.draft.value, 1. - self.draft.saturation);
                 let clip = painter.with_clip_rect(track);
-                for line in [
+                let lines = [
                     [vec2(track.left(), point.y), vec2(track.right(), point.y)],
                     [vec2(point.x, track.top()), vec2(point.x, track.bottom())],
-                ] {
-                    clip.line_segment(
-                        line,
-                        Stroke::new(2., Color::<f32>::BLACK.alpha_multiply(0.32)),
-                    );
-                    clip.line_segment(line, Stroke::new(1., Color::WHITE));
-                }
+                ];
+                clip.stroke_segments(
+                    lines,
+                    Stroke::new(2., Color::<f32>::BLACK.alpha_multiply(0.32)),
+                );
+                clip.stroke_segments(lines, Stroke::new(1., Color::WHITE));
                 if state.focused {
                     painter.focus_ring(track, 0., ui.colors().primary);
                 }
@@ -280,6 +279,9 @@ impl ColorPicker {
                 let selected = color == self.color();
                 let state = ui.control_state(id, rect, selected, false);
                 ui.register_control(id, label, rect, state, Role::ListBoxOption);
+                if ui.hit_bounds(rect).size().min_element() <= 0. && !state.focused {
+                    return;
+                }
                 let p = &ui.painter;
                 sample(p, rect, color, radius);
                 let light =
@@ -383,30 +385,26 @@ fn checker(p: &TimelinePainter<'_>, r: Rect, radius: f32) {
     canvas.save();
     canvas.clip_rect(ika_rect(r), p.corners(r, radius));
     let side = CHECKER_SIZE as f32;
-    p.rect_filled(
-        r,
-        0.,
-        Color::from_rgb(
-            CHECKER_LIGHT as f32,
-            CHECKER_LIGHT as f32,
-            CHECKER_LIGHT as f32,
-        ),
-    );
-    for y in 0..(r.height() / side).ceil() as usize {
-        for x in ((y % 2)..(r.width() / side).ceil() as usize).step_by(2) {
-            let rect =
-                Rect::from_min_size(r.min + vec2(x as f32, y as f32) * side, Vec2::splat(side));
-            p.rect_filled(
-                rect,
-                0.,
-                Color::from_rgb(
-                    CHECKER_DARK as f32,
-                    CHECKER_DARK as f32,
-                    CHECKER_DARK as f32,
-                ),
-            );
+    let light = CHECKER_LIGHT as f32;
+    let dark = CHECKER_DARK as f32;
+    p.rect_filled(r, 0., Color::from_rgb(light, light, light));
+    let cols = (r.width() / side).ceil() as usize;
+    let rows = (r.height() / side).ceil() as usize;
+    let mut path = Path::builder();
+    for y in 0..rows {
+        let top = r.min.y + y as f32 * side;
+        let bottom = top + side;
+        for x in (y % 2..cols).step_by(2) {
+            let left = r.min.x + x as f32 * side;
+            let right = left + side;
+            path.begin(Point::new(left, top));
+            path.line_to(Point::new(right, top));
+            path.line_to(Point::new(right, bottom));
+            path.line_to(Point::new(left, bottom));
+            path.end(true);
         }
     }
+    p.path_filled(&path.build(), Color::from_rgb(dark, dark, dark));
     canvas.restore();
 }
 fn sample(p: &TimelinePainter<'_>, rect: Rect, color: Color<u8>, radius: f32) {

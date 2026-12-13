@@ -464,17 +464,20 @@ impl App {
     }
 
     pub(super) fn scrub_property(&mut self, x: f32) -> bool {
-        let (Some(scrub), Screen::Editor(editor)) = (&mut self.ui.scrub, &mut self.screen) else {
+        let (Gesture::Scrub { scrub, lock }, Screen::Editor(editor)) =
+            (&mut self.ui.gesture, &mut self.screen)
+        else {
             return false;
         };
         if editor.document.target != scrub.property.target {
             return self.finish_scrub(false);
         }
-        scrub.update(x, self.ui.pointer_lock.is_some())
+        scrub.update(x, lock.is_some())
     }
 
     pub(super) fn flush_scrub(&mut self) {
-        if let (Some(scrub), Screen::Editor(editor)) = (&mut self.ui.scrub, &mut self.screen)
+        if let (Gesture::Scrub { scrub, .. }, Screen::Editor(editor)) =
+            (&mut self.ui.gesture, &mut self.screen)
             && let Err(error) = scrub.flush(editor)
         {
             self.finish_scrub(false);
@@ -483,16 +486,15 @@ impl App {
     }
 
     pub(super) fn finish_scrub(&mut self, commit: bool) -> bool {
-        if self.ui.scrub.is_none() {
+        if !self.ui.gesture.is_scrub() {
             return false;
         }
         if commit {
             self.flush_scrub();
         }
-        let Some(scrub) = self.ui.scrub.take() else {
+        let Gesture::Scrub { scrub, .. } = std::mem::take(&mut self.ui.gesture) else {
             return true;
         };
-        self.ui.pointer_lock = None;
         if commit && !scrub.drag.moved() {
             return false;
         }

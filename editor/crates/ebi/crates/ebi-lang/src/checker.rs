@@ -2073,18 +2073,16 @@ impl Checker<'_> {
                 });
         let ordered = self.arguments(
             args,
-            &signature
+            signature
                 .parameters
                 .iter()
                 .enumerate()
                 .map(|(i, parameter)| {
                     (
                         parameter.name.as_str(),
-                        parameter.ty.clone(),
                         !named_partial && i < signature.parameters.len() - signature.default_count,
                     )
-                })
-                .collect::<Vec<_>>(),
+                }),
             expr.span,
         )?;
         let partial = ordered[..signature.parameters.len() - signature.default_count]
@@ -2187,13 +2185,26 @@ impl Checker<'_> {
         }
         self.substitute(&signature.result, &substitutions, expr.span)
     }
-    fn arguments<'a>(
+    fn builtin_arguments<'a>(
         &self,
         args: &'a [(Option<String>, Expr)],
-        parameters: &[(&str, Type, bool)],
+        builtin: &prelude::Builtin,
         span: Span,
     ) -> Result<Vec<Option<&'a Expr>>, Diagnostic> {
-        let names: Vec<_> = parameters.iter().map(|(name, _, _)| *name).collect();
+        self.arguments(
+            args,
+            builtin.parameters.iter().map(|p| (p.name, p.required)),
+            span,
+        )
+    }
+    fn arguments<'a, 'b>(
+        &self,
+        args: &'a [(Option<String>, Expr)],
+        parameters: impl IntoIterator<Item = (&'b str, bool)>,
+        span: Span,
+    ) -> Result<Vec<Option<&'a Expr>>, Diagnostic> {
+        let parameters: Vec<(&'b str, bool)> = parameters.into_iter().collect();
+        let names: Vec<_> = parameters.iter().map(|(name, _)| *name).collect();
         let slots =
             crate::ast::argument_slots(args.iter().map(|(name, _)| name.as_deref()), &names)
                 .map_err(|(index, message)| self.error("S124", message, args[index].1.span))?;
@@ -2201,7 +2212,7 @@ impl Checker<'_> {
             .into_iter()
             .map(|slot| slot.map(|index| &args[index].1))
             .collect();
-        for ((name, _, required), value) in parameters.iter().zip(&ordered) {
+        for ((name, required), value) in parameters.iter().zip(&ordered) {
             if *required && value.is_none() {
                 return Err(self.error(
                     "S124",

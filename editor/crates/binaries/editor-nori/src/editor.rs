@@ -502,17 +502,21 @@ impl Editor {
         Ok(())
     }
 
-    pub fn cancel_preview(&mut self) {
-        let response = self.surface.cancel(&mut self.session.project.borrow_mut());
+    fn apply_interaction(&mut self, response: &surface::PreviewResponse) {
         #[cfg(target_arch = "wasm32")]
         shrimply_preview_render_core::playback::apply_interaction_edit(
             &self.session.player_state,
-            &response,
+            response,
             |apply| apply(&mut self.surface),
         );
         #[cfg(not(target_arch = "wasm32"))]
         self.media
-            .apply_interaction(&response, |apply| apply(&mut self.surface));
+            .apply_interaction(response, |apply| apply(&mut self.surface));
+    }
+
+    pub fn cancel_preview(&mut self) {
+        let response = self.surface.cancel(&mut self.session.project.borrow_mut());
+        self.apply_interaction(&response);
     }
 
     pub fn set_preview_focus(&mut self, focus: Option<FocusedPreview>) {
@@ -649,15 +653,7 @@ impl Editor {
             self.surface
                 .dispatch(&mut project, selected.as_ref(), clock, config, event.into())?
         };
-        #[cfg(target_arch = "wasm32")]
-        shrimply_preview_render_core::playback::apply_interaction_edit(
-            &self.session.player_state,
-            &response.response,
-            |apply| apply(&mut self.surface),
-        );
-        #[cfg(not(target_arch = "wasm32"))]
-        self.media
-            .apply_interaction(&response.response, |apply| apply(&mut self.surface));
+        self.apply_interaction(&response.response);
         Ok(response)
     }
 

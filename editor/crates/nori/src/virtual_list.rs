@@ -246,6 +246,9 @@ impl VirtualList {
     }
 
     pub fn advance_overscroll(&mut self) -> bool {
+        if self.release.is_none() && !self.rebound.pending() {
+            return false;
+        }
         let now = Instant::now();
         if let Some(release) = self.release {
             if now < release {

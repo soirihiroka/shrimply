@@ -126,13 +126,16 @@ impl crate::InspectorController {
             changed |= self.visual_sources.borrow_mut().poll();
             changed |= self.voice_models.borrow_mut().poll();
             changed |= self.camera_models.borrow_mut().poll();
-            changed |= self.poll_camera_analysis();
-            changed |= self.poll_sam2_analysis();
+            let rev = shrimply_resource_pipeline::process::revision();
+            if self.last_process_revision.replace(rev) != rev {
+                changed |= self.poll_camera_analysis();
+                changed |= self.poll_sam2_analysis();
+                changed |= self.poll_transparent_fill_analysis();
+                changed |= self.poll_visual_caches();
+                changed |= self.poll_audio_caches();
+            }
             changed |= self.poll_tts();
             changed |= self.poll_video_generation();
-            changed |= self.poll_transparent_fill_analysis();
-            changed |= self.poll_visual_caches();
-            changed |= self.poll_audio_caches();
             let loading = self.audio_beat_detection_loading(&self.target());
             self.beat_detection_loading.replace(loading) != loading || changed
         }

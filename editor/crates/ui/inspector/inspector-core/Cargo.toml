@@ -30,6 +30,7 @@ shrimply-property-transfer = { workspace = true }
 shrimply-preview-provider-nori = { workspace = true }
 shrimply-project-document = { workspace = true, features = ["editor", "preview"] }
 shrimply-project-types.workspace = true
+shrimply-resource-pipeline.workspace = true
 shrimply-compute-client = { workspace = true }
 shrimply-scene-3d = { workspace = true }
 shrimply-shape-3d = { workspace = true }

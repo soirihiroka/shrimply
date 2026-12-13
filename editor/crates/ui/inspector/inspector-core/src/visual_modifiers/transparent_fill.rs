@@ -106,62 +106,22 @@ pub(super) fn presentation(
 
 #[cfg(not(target_arch = "wasm32"))]
 fn analysis_status(status: Status, can_analyze: bool) -> AnalysisControlPresentation {
-    match status {
-        Status::Running { completed, total } => AnalysisControlPresentation {
-            label: "Analyzing…".to_string(),
-            progress: if total == 0 {
-                -1.0
-            } else {
-                completed as f64 / total as f64
-            },
-            tooltip: AnalysisTooltip::MessageKey(ANALYZE_TOOLTIP),
-            sensitive: true,
-            running: true,
-            cancelling: false,
-            terminal: false,
-            suggested: false,
-        },
-        Status::Complete => AnalysisControlPresentation {
-            label: "Reanalyze".to_string(),
-            progress: -1.0,
-            tooltip: AnalysisTooltip::MessageKey(ANALYZE_TOOLTIP),
-            sensitive: can_analyze,
-            running: false,
-            cancelling: false,
-            terminal: true,
-            suggested: false,
-        },
-        Status::Failed(error) => AnalysisControlPresentation {
-            label: "Analyze".to_string(),
-            progress: -1.0,
-            tooltip: AnalysisTooltip::RawError(error),
-            sensitive: can_analyze,
-            running: false,
-            cancelling: false,
-            terminal: true,
-            suggested: true,
-        },
-        Status::Cancelled => AnalysisControlPresentation {
-            label: "Analyze".to_string(),
-            progress: -1.0,
-            tooltip: AnalysisTooltip::MessageKey(ANALYZE_TOOLTIP),
-            sensitive: can_analyze,
-            running: false,
-            cancelling: false,
-            terminal: true,
-            suggested: true,
-        },
-        Status::Missing => AnalysisControlPresentation {
-            label: "Analyze".to_string(),
-            progress: -1.0,
-            tooltip: AnalysisTooltip::MessageKey(ANALYZE_TOOLTIP),
-            sensitive: can_analyze,
-            running: false,
-            cancelling: false,
-            terminal: false,
-            suggested: true,
-        },
-    }
+    use shrimply_resource_pipeline::process::ProcessState;
+    let state = match status {
+        Status::Running { completed, total } => ProcessState::running("Analyzing…", completed, total),
+        Status::Complete => ProcessState::Ready,
+        Status::Failed(error) => ProcessState::Failed(error),
+        Status::Cancelled => ProcessState::Cancelled,
+        Status::Missing => ProcessState::Idle,
+    };
+    AnalysisControlPresentation::from_process(
+        state,
+        ANALYZE_TOOLTIP,
+        can_analyze,
+        "Analyze",
+        "Reanalyze",
+        "Analyze",
+    )
 }
 
 impl InspectorController {
@@ -269,27 +229,6 @@ impl InspectorController {
         let project = self.project.borrow();
         let fill = transparent_fill_modifier(&project, target, modifier_id)?;
         Ok(analysis_status(status, !fill.points.is_empty()))
-    }
-
-    pub fn set_transparent_fill_maximum_gap(
-        &self,
-        target: &InspectorTarget,
-        modifier_id: uuid::Uuid,
-        maximum_gap: u32,
-    ) -> Result<(), String> {
-        if maximum_gap > MAXIMUM_GAP {
-            return Err(format!("maximum gap must not exceed {MAXIMUM_GAP}"));
-        }
-        let mut project = self.project.borrow_mut();
-        let fill = transparent_fill_modifier_mut(&mut project, target, modifier_id)?;
-        if fill.maximum_gap == maximum_gap {
-            return Ok(());
-        }
-        fill.maximum_gap = maximum_gap;
-        shrimply_project_document::project::commit_edit(&project, EDIT_COMMIT);
-        drop(project);
-        super::refresh(&self.player_state);
-        Ok(())
     }
 
     pub fn remove_transparent_fill_point(

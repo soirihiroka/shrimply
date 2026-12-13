@@ -36,13 +36,7 @@ impl Runtime<'_, '_> {
         if query_method.name != "Code.range" {
             return Ok(None);
         }
-        let checked = self
-            .loaded
-            .iter()
-            .find(|module| module.id == self.module)
-            .expect("checked module")
-            .checked
-            .clone();
+        let checked = &self.current_module().expect("checked module").checked;
         let query_args = checked.call_arguments(receiver.span, query_args);
         let args = checked.call_arguments(expression.span, args);
         let query = crate::timing::builtin_call(query_callee, query_args, &checked.native_methods)
@@ -54,25 +48,13 @@ impl Runtime<'_, '_> {
         for (name, value) in query_args {
             values.push((name.clone(), self.expression(value, env)?));
         }
-        let names = query
-            .builtin
-            .parameters
-            .iter()
-            .map(|parameter| parameter.name.to_owned())
-            .collect::<Vec<_>>();
-        let mut query = order_values(&values, &names);
+        let mut query = order_values(&values, query.builtin.parameters.iter().map(|p| p.name));
         let view = query.remove("view").expect("checked Code receiver");
         let values = args
             .iter()
             .map(|(name, value)| Ok((name.clone(), self.expression(value, env)?)))
             .collect::<Result<Vec<_>, Diagnostic>>()?;
-        let names = action
-            .parameters
-            .iter()
-            .skip(1)
-            .map(|parameter| parameter.name.to_owned())
-            .collect::<Vec<_>>();
-        let mut arguments = order_values(&values, &names);
+        let mut arguments = order_values(&values, action.parameters.iter().skip(1).map(|p| p.name));
         arguments.insert("query".into(), Value::Record(query));
         arguments.insert("view".into(), view);
         self.native(

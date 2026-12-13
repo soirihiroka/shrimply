@@ -13,7 +13,7 @@ impl Runtime<'_, '_> {
         if !self.measure_only {
             return Ok(None);
         }
-        let Some(module) = self.loaded.iter().find(|module| module.id == self.module) else {
+        let Some(module) = self.current_module() else {
             return Ok(None);
         };
         let Some(call) = crate::timing::builtin_call(callee, args, &module.checked.native_methods)

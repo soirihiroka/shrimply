@@ -4,136 +4,59 @@ use imbl::OrdMap;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Op {
-    Curve,
-    Keyframe,
-    CurveAt,
-    CurveSample,
-    CurveDuration,
-    CurveDirection,
+define_native_ops! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Op {
+        Curve => ("Curve", "Construct a sampled path or an interpolated timeline of typed keyframes."),
+        Keyframe => ("Keyframe", "Define a curve sample at a time, with optional interpolation and tangent handles."),
+        CurveSample => ("Curve.sample", "Evaluate the timed curve at an elapsed duration."),
+        CurveDuration => ("Curve.duration", "Return the duration of a timed curve from its keyframes."),
+        CurveAt => ("Curve.at", "Sample a path at normalized progress along the curve."),
+        CurveDirection => ("Curve.direction", "Return the path's direction at normalized progress."),
+    }
 }
-const OPERATIONS: &[(Op, &str, &str)] = &[
-    (
-        Op::Curve,
-        "Curve",
-        "Construct a sampled path or an interpolated timeline of typed keyframes.",
-    ),
-    (
-        Op::Keyframe,
-        "Keyframe",
-        "Define a curve sample at a time, with optional interpolation and tangent handles.",
-    ),
-    (
-        Op::CurveSample,
-        "Curve.sample",
-        "Evaluate the timed curve at an elapsed duration.",
-    ),
-    (
-        Op::CurveDuration,
-        "Curve.duration",
-        "Return the duration of a timed curve from its keyframes.",
-    ),
-    (
-        Op::CurveAt,
-        "Curve.at",
-        "Sample a path at normalized progress along the curve.",
-    ),
-    (
-        Op::CurveDirection,
-        "Curve.direction",
-        "Return the path's direction at normalized progress.",
-    ),
-];
 impl Op {
     pub fn all() -> impl Iterator<Item = Self> {
-        OPERATIONS.iter().map(|(op, _, _)| *op)
-    }
-    pub fn name(self) -> &'static str {
-        self.declaration().0
-    }
-    pub fn declaration(self) -> (&'static str, &'static str) {
-        let (_, name, documentation) = OPERATIONS
-            .iter()
-            .find(|(op, _, _)| *op == self)
-            .expect("registered curve operation");
-        (name, documentation)
-    }
-    pub fn from_name(name: &str) -> Option<Self> {
-        OPERATIONS
-            .iter()
-            .find(|(_, n, _)| *n == name)
-            .map(|(op, _, _)| *op)
+        Self::ALL.into_iter()
     }
     pub fn is_method(self) -> bool {
         self.name().contains('.')
     }
 }
 pub fn curve_type() -> Type {
-    Type::Curve(Box::new(crate::curve::values::value_type()))
-}
-fn choices(values: &[&str]) -> Type {
-    Type::union(values.iter().map(|v| Type::StringLiteral((*v).into()))).expect("curve choices")
+    Type::curve(crate::curve::values::value_type())
 }
 
 pub fn signature(op: Op) -> (Vec<(&'static str, Type, bool)>, Type) {
-    let num = Type::Numeric(Unit::Number);
+    let val = crate::curve::values::value_type();
     match op {
         Op::Curve => (
             vec![
                 (
                     "points",
-                    Type::List(
-                        Box::new(Type::List(
-                            Box::new(
-                                Type::union(
-                                    [Unit::Number, Unit::Length, Unit::Percent, Unit::Angle]
-                                        .map(Type::Numeric),
-                                )
-                                .expect("geometric units"),
-                            ),
-                            ListLength::Unknown,
-                        )),
-                        ListLength::Unknown,
-                    ),
+                    Type::list(Type::list(Type::union_of(
+                        [Unit::Number, Unit::Length, Unit::Percent, Unit::Angle].map(Type::num),
+                    ))),
                     false,
                 ),
-                (
-                    "keys",
-                    Type::List(
-                        Box::new(crate::curve::values::keyframe_type(
-                            crate::curve::values::value_type(),
-                        )),
-                        ListLength::Unknown,
-                    ),
-                    false,
-                ),
-                ("interpolation", choices(&["linear", "centripetal"]), false),
+                ("keys", Type::list(crate::curve::values::keyframe_type(val)), false),
+                ("interpolation", Type::string_choices(["linear", "centripetal"]), false),
                 ("closed", Type::Bool, false),
             ],
             curve_type(),
         ),
         Op::Keyframe => (
-            crate::curve::values::parameters(crate::curve::values::value_type()),
-            crate::curve::values::keyframe_type(crate::curve::values::value_type()),
+            crate::curve::values::parameters(val.clone()),
+            crate::curve::values::keyframe_type(val),
         ),
         Op::CurveSample => (
-            vec![
-                ("curve", curve_type(), true),
-                ("time", Type::Numeric(Unit::Duration), true),
-            ],
-            crate::curve::values::value_type(),
+            vec![("curve", curve_type(), true), ("time", Type::duration(), true)],
+            val,
         ),
-        Op::CurveDuration => (
-            vec![("curve", curve_type(), true)],
-            Type::Numeric(Unit::Duration),
-        ),
+        Op::CurveDuration => (vec![("curve", curve_type(), true)], Type::duration()),
         Op::CurveAt | Op::CurveDirection => (
-            vec![("curve", curve_type(), true), ("progress", num, true)],
-            match curve_type() {
-                Type::Curve(t) => *t,
-                _ => unreachable!(),
-            },
+            vec![("curve", curve_type(), true), ("progress", Type::number(), true)],
+            val,
         ),
     }
 }
@@ -241,12 +164,8 @@ pub fn execute(op: Op, args: &OrdMap<String, Value>) -> Result<Value, String> {
         ));
     }
     if op == Op::Curve {
-        let interpolation = match args
-            .get("interpolation")
-            .map(Value::string)
-            .transpose()?
-            .unwrap_or("centripetal")
-        {
+        let a = crate::args::Args::new(args);
+        let interpolation = match a.str_or("interpolation", "centripetal")? {
             "linear" => super::Interpolation::Linear,
             "centripetal" => Default::default(),
             _ => return Err("Curve interpolation must be linear or centripetal".into()),

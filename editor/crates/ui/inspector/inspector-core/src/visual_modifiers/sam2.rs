@@ -174,81 +174,28 @@ pub fn sam2_analysis_control(
     prompt_signature: u64,
     can_analyze: bool,
 ) -> AnalysisControlPresentation {
-    match sam2_analysis::get_for_prompt(target, generation, prompt_signature) {
+    use shrimply_resource_pipeline::process::ProcessState;
+    let state = match sam2_analysis::get_for_prompt(target, generation, prompt_signature) {
         Some(sam2_analysis::Status::Running {
             message,
             completed_frames,
             total_frames,
             ..
-        }) => AnalysisControlPresentation {
-            label: message,
-            progress: if total_frames == 0 {
-                -1.0
-            } else {
-                completed_frames as f64 / total_frames as f64
-            },
-            tooltip: AnalysisTooltip::MessageKey(ANALYZE_TOOLTIP),
-            sensitive: true,
-            running: true,
-            cancelling: false,
-            terminal: false,
-            suggested: false,
-        },
-        Some(sam2_analysis::Status::Complete { .. }) => AnalysisControlPresentation {
-            label: "Reanalyze".to_string(),
-            progress: -1.0,
-            tooltip: AnalysisTooltip::MessageKey(ANALYZE_TOOLTIP),
-            sensitive: can_analyze,
-            running: false,
-            cancelling: false,
-            terminal: true,
-            suggested: false,
-        },
-        Some(sam2_analysis::Status::Failed(error)) => AnalysisControlPresentation {
-            label: if error == "Compute server connection failed" {
-                error.clone()
-            } else {
-                "Analyze".to_string()
-            },
-            progress: -1.0,
-            tooltip: AnalysisTooltip::RawError(error),
-            sensitive: can_analyze,
-            running: false,
-            cancelling: false,
-            terminal: true,
-            suggested: true,
-        },
-        Some(sam2_analysis::Status::Cancelling) => AnalysisControlPresentation {
-            label: "Cancelling…".to_string(),
-            progress: -1.0,
-            tooltip: AnalysisTooltip::MessageKey(ANALYZE_TOOLTIP),
-            sensitive: false,
-            running: false,
-            cancelling: true,
-            terminal: false,
-            suggested: false,
-        },
-        Some(sam2_analysis::Status::Cancelled) => AnalysisControlPresentation {
-            label: "Cancelled".to_string(),
-            progress: -1.0,
-            tooltip: AnalysisTooltip::MessageKey(ANALYZE_TOOLTIP),
-            sensitive: can_analyze,
-            running: false,
-            cancelling: false,
-            terminal: true,
-            suggested: true,
-        },
-        None => AnalysisControlPresentation {
-            label: "Analyze".to_string(),
-            progress: -1.0,
-            tooltip: AnalysisTooltip::MessageKey(ANALYZE_TOOLTIP),
-            sensitive: can_analyze,
-            running: false,
-            cancelling: false,
-            terminal: false,
-            suggested: true,
-        },
-    }
+        }) => ProcessState::running(message, completed_frames, total_frames),
+        Some(sam2_analysis::Status::Complete { .. }) => ProcessState::Ready,
+        Some(sam2_analysis::Status::Failed(error)) => ProcessState::Failed(error),
+        Some(sam2_analysis::Status::Cancelling) => ProcessState::Cancelling,
+        Some(sam2_analysis::Status::Cancelled) => ProcessState::Cancelled,
+        None => ProcessState::Idle,
+    };
+    AnalysisControlPresentation::from_process(
+        state,
+        ANALYZE_TOOLTIP,
+        can_analyze,
+        "Analyze",
+        "Reanalyze",
+        "Cancelled",
+    )
 }
 
 impl InspectorController {
@@ -405,21 +352,6 @@ impl InspectorController {
         drop(project);
         super::refresh(&self.player_state);
         Ok(())
-    }
-
-    pub fn set_sam2_inverted(
-        &self,
-        target: &InspectorTarget,
-        modifier_id: uuid::Uuid,
-        inverted: bool,
-    ) -> Result<(), String> {
-        self.edit_sam2(target, modifier_id, |sam2| {
-            if sam2.invert == inverted {
-                return false;
-            }
-            sam2.invert = inverted;
-            true
-        })
     }
 
     #[cfg(not(target_arch = "wasm32"))]

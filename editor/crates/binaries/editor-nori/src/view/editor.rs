@@ -13,8 +13,26 @@ use shrimply_preview_render_core::playback::toolbar;
 use shrimply_timeline_nori::{TimelineTools, ToolState, tools};
 use std::{rc::Rc, sync::Arc};
 
-type WaveformLayer = Layer<Action, (Arc<[u8]>, shrimply_inspector_core::preview::WaveformClip)>;
-type HeaderProps = (Rc<EditorTitle>, [bool; 3], (f32, f32), Option<u64>);
+#[derive(Clone)]
+pub(super) struct PtrRc<T>(pub Rc<T>);
+
+impl<T> PartialEq for PtrRc<T> {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+#[derive(Clone)]
+pub(super) struct PtrArc<T: ?Sized>(pub Arc<T>);
+
+impl<T: ?Sized> PartialEq for PtrArc<T> {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+type WaveformLayer = Layer<Action, (PtrArc<[u8]>, shrimply_inspector_core::preview::WaveformClip)>;
+type HeaderProps = (PtrRc<EditorTitle>, [bool; 3], (f32, f32), Option<u64>);
 pub(crate) struct Layers {
     header: Layer<Action, HeaderProps>,
     tools: View<Action, Theme>,
@@ -198,7 +216,7 @@ fn header(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>) {
         editor.scopes_visible,
     ];
     let props = (
-        editor.title.clone(),
+        PtrRc(editor.title.clone()),
         toggles,
         ctx.chrome,
         editor

@@ -407,10 +407,7 @@ impl PreparedEdit<'_> {
             }
             EditKind::Sample(uv, repeat_x) => {
                 let rgba = image::sample(source, uv, repeat_x);
-                return math::projection::output_vector(
-                    rgba.into_iter().map(f64::from).collect(),
-                    Unit::Number,
-                );
+                return math::projection::output_vector(rgba.map(f64::from), Unit::Number);
             }
             EditKind::Identity(target) => return Ok(Value::Texture(target.clone())),
             EditKind::Crop(min, size) => image::crop(source, min, size),

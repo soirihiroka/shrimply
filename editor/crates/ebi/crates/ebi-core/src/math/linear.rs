@@ -151,7 +151,7 @@ impl ListFunction {
                 Self::PerlinNoise => super::noise::perlin(point),
                 _ => super::noise::simplex(point),
             };
-            return super::projection::output_vector(sample.map(f64::from).to_vec(), Unit::Number);
+            return super::projection::output_vector(sample.map(f64::from), Unit::Number);
         }
         if matches!(self, Self::Norm | Self::Normalize) {
             let length = super::functions::evaluate("sqrt", &[list_dot(a, a)?])?;

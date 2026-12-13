@@ -42,6 +42,7 @@ pub struct FontLoader<K> {
     results: async_channel::Receiver<LoadResult<K>>,
     visible: Arc<Mutex<HashMap<K, u64>>>,
     current_visible: HashSet<K>,
+    scratch_visible: HashSet<K>,
     pending: HashMap<K, u64>,
     queue_full: bool,
     failed: HashSet<K>,
@@ -105,6 +106,7 @@ where
             results,
             visible,
             current_visible: HashSet::new(),
+            scratch_visible: HashSet::new(),
             pending: HashMap::new(),
             queue_full: false,
             failed: HashSet::new(),
@@ -127,10 +129,11 @@ where
         self.drain_results();
         self.queue_full = false;
         let range = visible_range(width, scroll, viewport_height, item_count);
-        let next = range.clone().map(&mut key_at).collect::<HashSet<_>>();
-        if next != self.current_visible {
+        self.scratch_visible.clear();
+        self.scratch_visible.extend(range.clone().map(&mut key_at));
+        if self.scratch_visible != self.current_visible {
             self.generation = self.generation.wrapping_add(1);
-            self.current_visible = next;
+            std::mem::swap(&mut self.current_visible, &mut self.scratch_visible);
             self.pending
                 .retain(|key, _| self.current_visible.contains(key));
             let mut visible = self

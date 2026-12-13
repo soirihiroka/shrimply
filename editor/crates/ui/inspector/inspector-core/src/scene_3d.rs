@@ -449,24 +449,6 @@ pub fn color(scene: &ObjScene, id: uuid::Uuid) -> Option<&TimelineValue<Color<u8
         .find(|value| value.id == id)
 }
 
-pub(crate) fn is_structural_path(path: &str) -> bool {
-    matches!(
-        path,
-        "/content/camera/projection"
-            | "/content/camera/background_plane_enabled"
-            | "/content/camera/background_address_mode"
-            | "/content/material/shading_model"
-            | "/content/material/toon/outline/mode"
-            | "/content/material/toon/outline/method"
-            | "/content/material/toon/texture_filter"
-            | "/content/material/toon/shadow_kind"
-            | "/content/material/path_tracing"
-            | "/content/material/light_sampling_quality"
-            | "/content/material/denoising"
-            | "/content/environment/source"
-    )
-}
-
 pub fn is_timeline_path(path: &str) -> bool {
     path.starts_with("/content/material/toon/")
         || matches!(

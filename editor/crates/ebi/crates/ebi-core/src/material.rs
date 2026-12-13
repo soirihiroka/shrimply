@@ -233,54 +233,19 @@ impl Material {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Op {
-    Glass,
-    Shader,
-    Paper,
-    Eggshell,
-    Marble,
-    Hatches,
+define_native_ops! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Op {
+        Glass => ("Material.glass", "Blur, refract and tint the previously drawn scene inside a Box."),
+        Shader => ("Material.shader", "Use an Ebi GPU function from ShaderContext to Color as a Box surface. The function runs directly in the surface render pass."),
+        Paper => ("Material.paper", "Draw smooth matte paper with fine pulp fibers and subtle grain. Animate seed to blend between repeatable patterns."),
+        Eggshell => ("Material.eggshell", "Draw a softly textured eggshell finish with a base color. Grain controls contrast from 0 to 1. Scale changes the texture size from 0.01 to 100."),
+        Marble => ("Material.marble", "Draw still, softly veined stone with a base color and vein color. Contrast sets vein strength and scale sets the size of the pattern."),
+        Hatches => ("Material.hatches", "Draw overlapping bundles of fine ink strokes. Density is measured in lines per 100 points. Roughness varies stroke direction. Crosshatch alternates between perpendicular directions."),
+    }
 }
 
 impl Op {
-    pub const ALL: [Self; 6] = [
-        Self::Glass,
-        Self::Shader,
-        Self::Paper,
-        Self::Eggshell,
-        Self::Marble,
-        Self::Hatches,
-    ];
-
-    pub fn declaration(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Glass => (
-                "Material.glass",
-                "Blur, refract and tint the previously drawn scene inside a Box.",
-            ),
-            Self::Paper => (
-                "Material.paper",
-                "Draw smooth matte paper with fine pulp fibers and subtle grain. Animate seed to blend between repeatable patterns.",
-            ),
-            Self::Eggshell => (
-                "Material.eggshell",
-                "Draw a softly textured eggshell finish with a base color. Grain controls contrast from 0 to 1. Scale changes the texture size from 0.01 to 100.",
-            ),
-            Self::Marble => (
-                "Material.marble",
-                "Draw still, softly veined stone with a base color and vein color. Contrast sets vein strength and scale sets the size of the pattern.",
-            ),
-            Self::Hatches => (
-                "Material.hatches",
-                "Draw overlapping bundles of fine ink strokes. Density is measured in lines per 100 points. Roughness varies stroke direction. Crosshatch alternates between perpendicular directions.",
-            ),
-            Self::Shader => (
-                "Material.shader",
-                "Use an Ebi GPU function from ShaderContext to Color as a Box surface. The function runs directly in the surface render pass.",
-            ),
-        }
-    }
 
     fn tag(self) -> &'static str {
         self.declaration()

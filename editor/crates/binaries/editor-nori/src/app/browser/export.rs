@@ -209,10 +209,7 @@ impl App {
             editor.media.stop_audio();
         }
         self.export = Some(export);
-        self.ui.dialog = Some(Dialog::new(
-            commands::EXPORT_PROGRESS_TITLE,
-            vec![Choice::new("Cancel export", Command::CancelExport)],
-        ));
+        self.ui.dialog = Some(Dialog::export_progress());
     }
 
     pub(in crate::app) fn cancel_export(&mut self) {
@@ -362,11 +359,7 @@ async fn output_file(
     extension: &str,
     inputs: Vec<String>,
 ) -> Result<Handle, String> {
-    let handle = pick(&filename, false, false)
-        .await
-        .map_err(picker_error)?
-        .dyn_into::<Handle>()
-        .map_err(error)?;
+    let handle = pick_handle(filename, false).await?;
     if !handle
         .name()
         .to_ascii_lowercase()
@@ -376,10 +369,7 @@ async fn output_file(
     }
     for key in inputs {
         if let Ok(input) = lookup(&key).await.map_err(error)?.dyn_into::<Handle>()
-            && JsFuture::from(handle.is_same_entry(&input))
-                .await
-                .map_err(error)?
-                .is_truthy()
+            && same_entry(&handle, &input).await?
         {
             return Err("Export cannot replace a project source".into());
         }

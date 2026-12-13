@@ -548,12 +548,27 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         self.controls.passive = passive;
     }
 
+    pub(crate) fn is_visible(&self, bounds: Rect) -> bool {
+        self.hit_bounds(bounds).size().min_element() > 0.0
+    }
+
+    pub(crate) fn is_visible_padded(&self, bounds: Rect, pad: f32) -> bool {
+        self.hit_bounds(bounds.outset(Vec2::splat(pad)))
+            .size()
+            .min_element()
+            > 0.0
+    }
+
     pub(crate) fn with_opacity_layer(
         &mut self,
         clip: Option<Rect>,
         opacity: f32,
         draw: impl FnOnce(&mut Self),
     ) {
+        if clip.is_none() && opacity >= 1.0 {
+            draw(self);
+            return;
+        }
         let canvas = self.painter.canvas();
         canvas.save();
         if let Some(clip) = clip {
@@ -647,6 +662,10 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         transform: Affine2,
         draw: impl FnOnce(&mut Self),
     ) {
+        if transform == Affine2::IDENTITY {
+            draw(self);
+            return;
+        }
         let previous_transform = self.controls.modal_transform;
         let previous_pointer = self.pointer.position;
         self.controls.modal_transform *= transform;
@@ -883,6 +902,9 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         disabled: bool,
         opacity: f32,
     ) {
+        if opacity <= 0.0 || !self.is_visible_padded(bounds, 4.0) {
+            return;
+        }
         let button = Button::new(label, action)
             .style(crate::ButtonStyle::TEXT)
             .radius(Radius::Fixed(0.))
@@ -982,7 +1004,11 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
             button.selected && button.role != crate::Role::DisclosureTriangle,
             button.disabled,
         );
-        let (content, foreground) = self.button_surface(&button, bounds, state, 1.);
+        let (content, foreground) = if self.is_visible_padded(bounds, 6.0) || state.focused {
+            self.button_surface(&button, bounds, state, 1.)
+        } else {
+            (bounds, self.foreground())
+        };
         self.register_control(action, button.label, bounds, state, button.role);
         if let Some(target) = self.last_target(action) {
             target.on_activate = match button.on_click {
@@ -1017,7 +1043,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
     }
 
     pub fn label(&self, bounds: Rect, label: &str, font_size: f32) {
-        self.painter.system_text_ellipsized(
+        self.painter.draw_ellipsized(
             bounds,
             label,
             FontId::proportional(font_size),
@@ -1099,7 +1125,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
 }
 
 pub fn icon(painter: &Painter<'_>, name: &str, bounds: Rect, color: Color) {
-    if bounds.width() > 0.0 && bounds.height() > 0.0 {
+    if !color.is_transparent() && bounds.width() > 0.0 && bounds.height() > 0.0 {
         ika::icons::draw(painter.canvas(), name, ika_rect(bounds), color)
             .unwrap_or_else(|error| panic!("Render icon {name}: {error}"));
     }
@@ -1155,6 +1181,9 @@ impl ButtonPainter for IkaButtonPainter<'_> {
     }
 
     fn fill(&mut self, color: Color) {
+        if self.opacity <= 0.0 || color.is_transparent() {
+            return;
+        }
         self.canvas.rect(
             self.draw().background.bounds,
             self.corners(),
@@ -1163,11 +1192,17 @@ impl ButtonPainter for IkaButtonPainter<'_> {
     }
 
     fn lens(&mut self, tint: Color, refraction: f32) {
+        if self.opacity <= 0.0 {
+            return;
+        }
         let shape = self.draw().background;
         crate::glass_handle::paint_lens(self.canvas, shape.bounds, tint, refraction);
     }
 
     fn state_layer(&mut self) {
+        if self.opacity <= 0.0 {
+            return;
+        }
         let mut draw = self.draw();
         draw.background.color = draw.background.color.alpha_multiply(self.opacity);
         if let Some(ripple) = &mut draw.ripple {
@@ -1177,6 +1212,9 @@ impl ButtonPainter for IkaButtonPainter<'_> {
     }
 
     fn outline(&mut self, color: Color, width: f32) {
+        if width <= 0.0 || self.opacity <= 0.0 || color.is_transparent() {
+            return;
+        }
         let shape = self.draw().background;
         self.canvas.border(
             shape.bounds.inflate(width * 0.5, width * 0.5),

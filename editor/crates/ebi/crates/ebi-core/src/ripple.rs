@@ -37,15 +37,16 @@ impl Ripple {
             Type::Fraction,
             self.origin.into_iter().map(Value::Fraction).collect(),
         );
-        [
-            ("tint".to_owned(), Value::Color(self.tint.clone())),
-            ("origin".into(), Value::List(origin)),
-            ("grain".into(), Value::Fraction(self.grain)),
-            ("phase".into(), Value::Fraction(self.phase)),
-            ("elapsed".into(), Value::Fraction(self.elapsed)),
-        ]
-        .into_iter()
-        .collect()
+        let Value::Record(fields) = Value::record([
+            ("tint", Value::Color(self.tint.clone())),
+            ("origin", Value::List(origin)),
+            ("grain", Value::Fraction(self.grain)),
+            ("phase", Value::Fraction(self.phase)),
+            ("elapsed", Value::Fraction(self.elapsed)),
+        ]) else {
+            unreachable!()
+        };
+        fields
     }
 
     pub(crate) fn from_value(value: &Value) -> Result<Self, String> {

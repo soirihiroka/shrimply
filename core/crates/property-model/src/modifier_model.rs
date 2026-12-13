@@ -55,6 +55,9 @@ pub trait ModifierModel {
     fn sample_method_mut(&mut self, _id: Uuid) -> Option<&mut TimelineValue<VideoSampleMethod>> {
         None
     }
+    fn params(&self) -> Vec<crate::Param<'_>> {
+        Vec::new()
+    }
 }
 
 impl<T: ModifierModel + ?Sized> ModifierModel for Box<T> {
@@ -128,6 +131,10 @@ impl<T: ModifierModel + ?Sized> ModifierModel for Box<T> {
 
     fn sample_method_mut(&mut self, id: Uuid) -> Option<&mut TimelineValue<VideoSampleMethod>> {
         (**self).sample_method_mut(id)
+    }
+
+    fn params(&self) -> Vec<crate::Param<'_>> {
+        (**self).params()
     }
 }
 
@@ -391,6 +398,9 @@ macro_rules! impl_modifier_model_enum {
             fn sample_method_mut(&mut self, id: uuid::Uuid) -> Option<&mut $crate::timeline_value::TimelineValue<$crate::VideoSampleMethod>> {
                 self.model_mut().sample_method_mut(id)
             }
+            fn params(&self) -> Vec<$crate::Param<'_>> {
+                self.model().params()
+            }
         }
     };
 }
@@ -404,10 +414,11 @@ macro_rules! define_modifier {
         pub struct $name:ident ($display:expr $(, [$($kw:expr),* $(,)?])?) {
             $($fields:tt)*
         }
+        $(params($pself:ident) => $pbody:expr;)?
     )+) => {
         $(
             $crate::__define_modifier_parse! {
-                @struct [$(#[$meta])*] $name ($display, [$($($kw),*)?])
+                @struct [$(#[$meta])*] $name ($display, [$($($kw),*)?]) [$(($pself) => $pbody)?]
                 @fields []
                 @nums [] @v2 [] @v3 [] @cols [] @txts [] @ints [] @sms [] @oths []
                 @rest $($fields)*
@@ -421,7 +432,7 @@ macro_rules! define_modifier {
 macro_rules! __define_modifier_parse {
     // Base case: emit struct, Default, and ModifierModel.
     (
-        @struct [$(#[$meta:meta])*] $name:ident ($display:expr, [$($kw:expr),*])
+        @struct [$(#[$meta:meta])*] $name:ident ($display:expr, [$($kw:expr),*]) [$(($pself:ident) => $pbody:expr)?]
         @fields [$( ( [$(#[$fmeta:meta])*] $fname:ident : $fty:ty = $fdef:expr ) )*]
         @nums [$($num:ident)*]
         @v2 [$($v2:ident)*]
@@ -487,18 +498,23 @@ macro_rules! __define_modifier_parse {
             $crate::__define_modifier_lookup!(text, text_mut, String, [$($txt)*]);
             $crate::__define_modifier_lookup!(integer, integer_mut, u32, [$($int)*]);
             $crate::__define_modifier_lookup!(sample_method, sample_method_mut, $crate::VideoSampleMethod, [$($sm)*]);
+            $(
+                fn params(&$pself) -> Vec<$crate::Param<'_>> {
+                    $pbody
+                }
+            )?
         }
     };
 
     // number field
     (
-        @struct $hdr:tt $name:ident $meta:tt
+        @struct $hdr:tt $name:ident $meta:tt $params:tt
         @fields [$($fields:tt)*]
         @nums [$($num:ident)*] @v2 $v2:tt @v3 $v3:tt @cols $cols:tt @txts $txts:tt @ints $ints:tt @sms $sms:tt @oths $oths:tt
         @rest $(#[$fmeta:meta])* number $fname:ident = $fdef:expr $(, $($rest:tt)*)?
     ) => {
         $crate::__define_modifier_parse! {
-            @struct $hdr $name $meta
+            @struct $hdr $name $meta $params
             @fields [$($fields)* ( [$(#[$fmeta])*] $fname : $crate::timeline_value::TimelineValue<f32> = $crate::timeline_value::TimelineValue::new_const($fdef) )]
             @nums [$($num)* $fname] @v2 $v2 @v3 $v3 @cols $cols @txts $txts @ints $ints @sms $sms @oths $oths
             @rest $($($rest)*)?
@@ -506,13 +522,13 @@ macro_rules! __define_modifier_parse {
     };
     // number2 field
     (
-        @struct $hdr:tt $name:ident $meta:tt
+        @struct $hdr:tt $name:ident $meta:tt $params:tt
         @fields [$($fields:tt)*]
         @nums $nums:tt @v2 [$($v2:ident)*] @v3 $v3:tt @cols $cols:tt @txts $txts:tt @ints $ints:tt @sms $sms:tt @oths $oths:tt
         @rest $(#[$fmeta:meta])* number2 $fname:ident = $fdef:expr $(, $($rest:tt)*)?
     ) => {
         $crate::__define_modifier_parse! {
-            @struct $hdr $name $meta
+            @struct $hdr $name $meta $params
             @fields [$($fields)* ( [$(#[$fmeta])*] $fname : $crate::timeline_value::TimelineValue<panko::Vec2> = $crate::timeline_value::TimelineValue::new_const($fdef) )]
             @nums $nums @v2 [$($v2)* $fname] @v3 $v3 @cols $cols @txts $txts @ints $ints @sms $sms @oths $oths
             @rest $($($rest)*)?
@@ -520,13 +536,13 @@ macro_rules! __define_modifier_parse {
     };
     // number3 field
     (
-        @struct $hdr:tt $name:ident $meta:tt
+        @struct $hdr:tt $name:ident $meta:tt $params:tt
         @fields [$($fields:tt)*]
         @nums $nums:tt @v2 $v2:tt @v3 [$($v3:ident)*] @cols $cols:tt @txts $txts:tt @ints $ints:tt @sms $sms:tt @oths $oths:tt
         @rest $(#[$fmeta:meta])* number3 $fname:ident = $fdef:expr $(, $($rest:tt)*)?
     ) => {
         $crate::__define_modifier_parse! {
-            @struct $hdr $name $meta
+            @struct $hdr $name $meta $params
             @fields [$($fields)* ( [$(#[$fmeta])*] $fname : $crate::timeline_value::TimelineValue<panko::Vec3> = $crate::timeline_value::TimelineValue::new_const($fdef) )]
             @nums $nums @v2 $v2 @v3 [$($v3)* $fname] @cols $cols @txts $txts @ints $ints @sms $sms @oths $oths
             @rest $($($rest)*)?
@@ -534,13 +550,13 @@ macro_rules! __define_modifier_parse {
     };
     // color field
     (
-        @struct $hdr:tt $name:ident $meta:tt
+        @struct $hdr:tt $name:ident $meta:tt $params:tt
         @fields [$($fields:tt)*]
         @nums $nums:tt @v2 $v2:tt @v3 $v3:tt @cols [$($col:ident)*] @txts $txts:tt @ints $ints:tt @sms $sms:tt @oths $oths:tt
         @rest $(#[$fmeta:meta])* color $fname:ident = $fdef:expr $(, $($rest:tt)*)?
     ) => {
         $crate::__define_modifier_parse! {
-            @struct $hdr $name $meta
+            @struct $hdr $name $meta $params
             @fields [$($fields)* ( [$(#[$fmeta])*] $fname : $crate::timeline_value::TimelineValue<$crate::Color<u8>> = $crate::timeline_value::TimelineValue::new_const($fdef) )]
             @nums $nums @v2 $v2 @v3 $v3 @cols [$($col)* $fname] @txts $txts @ints $ints @sms $sms @oths $oths
             @rest $($($rest)*)?
@@ -548,13 +564,13 @@ macro_rules! __define_modifier_parse {
     };
     // text field
     (
-        @struct $hdr:tt $name:ident $meta:tt
+        @struct $hdr:tt $name:ident $meta:tt $params:tt
         @fields [$($fields:tt)*]
         @nums $nums:tt @v2 $v2:tt @v3 $v3:tt @cols $cols:tt @txts [$($txt:ident)*] @ints $ints:tt @sms $sms:tt @oths $oths:tt
         @rest $(#[$fmeta:meta])* text $fname:ident = $fdef:expr $(, $($rest:tt)*)?
     ) => {
         $crate::__define_modifier_parse! {
-            @struct $hdr $name $meta
+            @struct $hdr $name $meta $params
             @fields [$($fields)* ( [$(#[$fmeta])*] $fname : $crate::timeline_value::TimelineValue<String> = $crate::timeline_value::TimelineValue::new_const($fdef) )]
             @nums $nums @v2 $v2 @v3 $v3 @cols $cols @txts [$($txt)* $fname] @ints $ints @sms $sms @oths $oths
             @rest $($($rest)*)?
@@ -562,13 +578,13 @@ macro_rules! __define_modifier_parse {
     };
     // integer field
     (
-        @struct $hdr:tt $name:ident $meta:tt
+        @struct $hdr:tt $name:ident $meta:tt $params:tt
         @fields [$($fields:tt)*]
         @nums $nums:tt @v2 $v2:tt @v3 $v3:tt @cols $cols:tt @txts $txts:tt @ints [$($int:ident)*] @sms $sms:tt @oths $oths:tt
         @rest $(#[$fmeta:meta])* integer $fname:ident = $fdef:expr $(, $($rest:tt)*)?
     ) => {
         $crate::__define_modifier_parse! {
-            @struct $hdr $name $meta
+            @struct $hdr $name $meta $params
             @fields [$($fields)* ( [$(#[$fmeta])*] $fname : $crate::timeline_value::TimelineValue<u32> = $crate::timeline_value::TimelineValue::new_const($fdef) )]
             @nums $nums @v2 $v2 @v3 $v3 @cols $cols @txts $txts @ints [$($int)* $fname] @sms $sms @oths $oths
             @rest $($($rest)*)?
@@ -576,13 +592,13 @@ macro_rules! __define_modifier_parse {
     };
     // sample_method field
     (
-        @struct $hdr:tt $name:ident $meta:tt
+        @struct $hdr:tt $name:ident $meta:tt $params:tt
         @fields [$($fields:tt)*]
         @nums $nums:tt @v2 $v2:tt @v3 $v3:tt @cols $cols:tt @txts $txts:tt @ints $ints:tt @sms [$($sm:ident)*] @oths $oths:tt
         @rest $(#[$fmeta:meta])* sample_method $fname:ident = $fdef:expr $(, $($rest:tt)*)?
     ) => {
         $crate::__define_modifier_parse! {
-            @struct $hdr $name $meta
+            @struct $hdr $name $meta $params
             @fields [$($fields)* ( [$(#[$fmeta])*] $fname : $crate::timeline_value::TimelineValue<$crate::VideoSampleMethod> = $crate::timeline_value::TimelineValue::new_const($fdef) )]
             @nums $nums @v2 $v2 @v3 $v3 @cols $cols @txts $txts @ints $ints @sms [$($sm)* $fname] @oths $oths
             @rest $($($rest)*)?
@@ -590,13 +606,13 @@ macro_rules! __define_modifier_parse {
     };
     // other timeline field (e.g. enum wrapped in TimelineValue<T>)
     (
-        @struct $hdr:tt $name:ident $meta:tt
+        @struct $hdr:tt $name:ident $meta:tt $params:tt
         @fields [$($fields:tt)*]
         @nums $nums:tt @v2 $v2:tt @v3 $v3:tt @cols $cols:tt @txts $txts:tt @ints $ints:tt @sms $sms:tt @oths [$($oth:ident)*]
         @rest $(#[$fmeta:meta])* other $fname:ident : $fty:ty = $fdef:expr $(, $($rest:tt)*)?
     ) => {
         $crate::__define_modifier_parse! {
-            @struct $hdr $name $meta
+            @struct $hdr $name $meta $params
             @fields [$($fields)* ( [$(#[$fmeta])*] $fname : $crate::timeline_value::TimelineValue<$fty> = $crate::timeline_value::TimelineValue::new_const($fdef) )]
             @nums $nums @v2 $v2 @v3 $v3 @cols $cols @txts $txts @ints $ints @sms $sms @oths [$($oth)* $fname]
             @rest $($($rest)*)?
@@ -604,13 +620,13 @@ macro_rules! __define_modifier_parse {
     };
     // plain non-timeline field
     (
-        @struct $hdr:tt $name:ident $meta:tt
+        @struct $hdr:tt $name:ident $meta:tt $params:tt
         @fields [$($fields:tt)*]
         @nums $nums:tt @v2 $v2:tt @v3 $v3:tt @cols $cols:tt @txts $txts:tt @ints $ints:tt @sms $sms:tt @oths $oths:tt
         @rest $(#[$fmeta:meta])* plain $fname:ident : $fty:ty = $fdef:expr $(, $($rest:tt)*)?
     ) => {
         $crate::__define_modifier_parse! {
-            @struct $hdr $name $meta
+            @struct $hdr $name $meta $params
             @fields [$($fields)* ( [$(#[$fmeta])*] $fname : $fty = $fdef )]
             @nums $nums @v2 $v2 @v3 $v3 @cols $cols @txts $txts @ints $ints @sms $sms @oths $oths
             @rest $($($rest)*)?
@@ -670,6 +686,12 @@ macro_rules! __define_modifier_enum_parse {
             pub const CATALOG: &[fn() -> Self] = &[
                 $(|| Self::$cat(Default::default()),)*
             ];
+
+            pub fn default_same_kind(&self) -> Self {
+                match self {
+                    $(Self::$var(_) => Self::$var(Default::default()),)*
+                }
+            }
         }
 
         $crate::impl_modifier_model_enum!($name, $($var),*);

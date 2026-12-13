@@ -66,6 +66,21 @@ fn picker_error(e: JsValue) -> String {
     }
 }
 
+async fn pick_handle(name: &str, project: bool) -> Result<Handle, String> {
+    pick(name, project, false)
+        .await
+        .map_err(picker_error)?
+        .dyn_into::<Handle>()
+        .map_err(error)
+}
+
+async fn same_entry(a: &Handle, b: &Handle) -> Result<bool, String> {
+    Ok(JsFuture::from(a.is_same_entry(b))
+        .await
+        .map_err(error)?
+        .is_truthy())
+}
+
 async fn prepare(handle: Handle) -> Result<(Handle, ProjectPreparation), String> {
     access(&handle, "readwrite").await.map_err(error)?;
     if project::has_unpublished_edits() {
@@ -189,16 +204,8 @@ impl App {
             async move {
                 let name = source.name();
                 let stem = Path::new(&name).file_stem().unwrap().to_string_lossy();
-                let handle = pick(&format!("{stem}-fix.shrimp"), true, false)
-                    .await
-                    .map_err(picker_error)?
-                    .dyn_into::<Handle>()
-                    .map_err(error)?;
-                if JsFuture::from(handle.is_same_entry(&source))
-                    .await
-                    .map_err(error)?
-                    .is_truthy()
-                {
+                let handle = pick_handle(&format!("{stem}-fix.shrimp"), true).await?;
+                if same_entry(&handle, &source).await? {
                     return Err("Choose a different file for the repaired copy".into());
                 }
                 let mut project = Rc::unwrap_or_clone(doc);
@@ -327,11 +334,7 @@ impl App {
                         let project =
                             NewProject::from_settings(&request.name, size, fps, &request.tags)?
                                 .into_document();
-                        let handle = pick(&format!("{}.shrimp", project.name), true, false)
-                            .await
-                            .map_err(picker_error)?
-                            .dyn_into::<Handle>()
-                            .map_err(error)?;
+                        let handle = pick_handle(&format!("{}.shrimp", project.name), true).await?;
                         if project::has_unpublished_edits() {
                             project::save().await?;
                         }
@@ -358,16 +361,8 @@ impl App {
                 let current = self.browser.current.clone().unwrap();
                 self.file_task(
                     async move {
-                        let handle = pick(&name, true, false)
-                            .await
-                            .map_err(picker_error)?
-                            .dyn_into::<Handle>()
-                            .map_err(error)?;
-                        if JsFuture::from(handle.is_same_entry(&current))
-                            .await
-                            .map_err(error)?
-                            .is_truthy()
-                        {
+                        let handle = pick_handle(&name, true).await?;
+                        if same_entry(&handle, &current).await? {
                             project::save().await?;
                             return Ok((handle, old));
                         }

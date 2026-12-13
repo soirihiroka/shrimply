@@ -9,10 +9,10 @@ use crate::app::{
 use ika::fonts::typography::HeadingLevel;
 use ika::layout::flow::Justify;
 use nori_ui::{
-    Button, ButtonColor, ButtonStyle, ButtonVariant, Icon, Label, Modal, Pointer, Theme as _,
+    Button, ButtonColor, ButtonStyle, ButtonVariant, Icon, Label, Pointer, Theme as _,
     button::Radius,
     canvas::sp,
-    layout::{Item, column, row, row_content, stack},
+    layout::{Item, column, row, row_content},
 };
 use panko::Vec2;
 use shrimply_components_core::layout::category_dialog as category;
@@ -264,11 +264,9 @@ pub(crate) fn draw(
     // footer row there. It must not remain in the scroll or tab order.
     let footer_action = form && matches!(style.dismiss, nori_ui::theme::DismissPlacement::Footer);
     let size = modal_size(panel, ui.theme, parent, appearance, form, footer_action);
-    Modal::new(size)
+    super::dialog::modal(dialog, size)
         .margin(style.margin)
         .background(ui.colors().background)
-        .opening_elapsed(dialog.opened_at.elapsed())
-        .exit_elapsed(dialog.closed_at.map(|closed| closed.elapsed()))
         .show(ui, parent, pointer, |ui, bounds| {
             dialog.modal_bounds = Some(ui.surface_bounds(bounds));
             if standalone {
@@ -964,7 +962,7 @@ fn draw_page(
     if focus_order.is_empty() && ui.is_interactive() {
         header_focus(focus_order, ui);
     }
-    let mut groups = ui.scratch.vec();
+    let mut group_heights = ui.scratch.vec();
     let mut height = bottom_padding + page_padding;
     for (index, group) in body.iter().enumerate() {
         if index > 0 {
@@ -1001,7 +999,7 @@ fn draw_page(
             push_row_focus(focus_order, choices, entry, start, range, tab_stop);
             group_height = heading_height + range.end;
         }
-        groups.push(Item::fixed(vec2(viewport.width(), group_height)));
+        group_heights.push(group_height);
         height += group_height;
     }
     scroll.set_extent(height, viewport.height());
@@ -1013,11 +1011,14 @@ fn draw_page(
         // Keep only visible tiles. During entrance/exit the surface is
         // transformed each frame, so record directly into the modal.
         let stable = ui.surface_transform() == panko::Affine2::IDENTITY;
-        for ((group, ranges), bounds) in body
+        let mut y = list.top();
+        for ((group, ranges), &group_height) in body
             .iter_mut()
             .zip(ranges)
-            .zip(stack(list, group_gap, &groups))
+            .zip(&group_heights)
         {
+            let bounds = Rect::from_xywh(list.left(), y, list.width(), group_height);
+            y += group_height + group_gap;
             let ink = bounds.outset(Vec2::splat(group_gap / 2.));
             if ink.bottom() <= content.top() || ink.top() >= content.bottom() {
                 group.layer = None;

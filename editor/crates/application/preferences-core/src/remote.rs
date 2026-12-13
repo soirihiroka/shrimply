@@ -5,7 +5,6 @@ use std::{collections::HashMap, sync::mpsc};
 use panko_core::{Fraction, fraction_is_finite, fraction_scaled_integer};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use shrimply_components_core::presentation::normalize_control;
 use shrimply_i18n::text;
 
 use super::{PreferenceId as Id, PreferenceValue as StoredValue, *};
@@ -916,13 +915,3 @@ fn preference_pages<const N: usize>(
     })
 }
 
-/// Legacy JSON helpers retained for `shrimply-inspector-ffi::property_navigation`.
-pub fn category_page(id: &str, label: &str, icon: &str, color: &str, controls: Vec<Value>) -> Value {
-    let mut document = json!({"widget":"group","label":text(label),"icon":icon,"color":color,"controls":controls});
-    normalize_control(&mut document, id);
-    document
-}
-
-pub fn category_document(title: &str, controls: impl IntoIterator<Item = Value>) -> Value {
-    json!({"title": text(title), "controls": controls.into_iter().collect::<Vec<_>>()})
-}

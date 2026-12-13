@@ -355,7 +355,7 @@ impl Runtime<'_, '_> {
                 .map(|(_, property)| property)
                 .collect::<Vec<_>>()
             } else {
-                vec![property_name(label).ok_or_else(||self.error("S140",format!("'{label}' is not a retained animation property; snapshot dynamic topology/metadata with let, and retain scalar properties such as radius, width, position or fill"),expr.span))?]
+                vec![Property::from_name(label).ok_or_else(||self.error("S140",format!("'{label}' is not a retained animation property; snapshot dynamic topology/metadata with let, and retain scalar properties such as radius, width, position or fill"),expr.span))?]
             };
             if properties.is_empty() {
                 continue;
@@ -465,18 +465,14 @@ impl Runtime<'_, '_> {
                             self.reactive.lowered.insert(*id, node);
                             return Ok(node);
                         }
-                        let previous = std::mem::replace(&mut self.module, signal.module.clone());
-                        let previous_types =
-                            std::mem::replace(&mut self.type_bindings, signal.types.clone());
-                        let result = self.lower_expression(
-                            &signal.expression,
-                            &signal.scope,
-                            &BTreeMap::new(),
-                            depth + 1,
-                        );
-                        self.module = previous;
-                        self.type_bindings = previous_types;
-                        result?
+                        self.with_module_types(signal.module, signal.types, |rt| {
+                            rt.lower_expression(
+                                &signal.expression,
+                                &signal.scope,
+                                &BTreeMap::new(),
+                                depth + 1,
+                            )
+                        })?
                     }
                 };
                 self.reactive.lowered.insert(*id, node);
@@ -581,7 +577,7 @@ impl Runtime<'_, '_> {
                         self.graph_node(Node::Field{record,name:name.clone()},expr.span)
                     }
                     Value::Element(element)=>{
-                        let property=property_name(name).ok_or_else(||self.error("S140","unsupported retained element property",expr.span))?;
+                        let property=Property::from_name(name).ok_or_else(||self.error("S140","unsupported retained element property",expr.span))?;
                         self.animation.reactive.binding(&element.id,property).ok_or_else(||self.error("S140","retaining an element's ordinary motion property is unsupported; derive both properties from the same mut input, or snapshot this getter with let",expr.span))
                     }
                     _ if !self.signal_in(base,env)=>{let value=self.expression(expr,env)?;self.graph_node(Node::Constant(value),expr.span)},
@@ -590,7 +586,8 @@ impl Runtime<'_, '_> {
             }
             ExprKind::Call{callee,args,..}=>{
                 let args = self.call_arguments(&self.module, expr, args);
-                let native_call = self.loaded.iter().find(|module| module.id == self.module)
+                let native_call = self
+                    .current_module()
                     .and_then(|module| crate::timing::builtin_call(callee, args, &module.checked.native_methods));
                 if let Some(call) = native_call {
                     let name = call.builtin.name;
@@ -778,15 +775,13 @@ impl Runtime<'_, '_> {
                 .unwrap_or_default()
         });
         let bindings = self.call_type_bindings(span, &group.types);
-        let previous_types = std::mem::replace(&mut self.type_bindings, bindings);
-        let previous = std::mem::replace(&mut self.module, function.module.clone());
-        let result = (|| {
+        self.with_module_types(function.module.clone(), bindings, |rt| {
             for parameter in &function.parameters {
                 let name = &parameter.name;
                 let default = &parameter.default;
                 if !inputs.contains_key(name) {
                     let default = default.as_ref().ok_or_else(|| {
-                        self.error(
+                        rt.error(
                             "S140",
                             format!("retained helper is missing argument '{name}'"),
                             span,
@@ -794,27 +789,34 @@ impl Runtime<'_, '_> {
                     })?;
                     inputs.insert(
                         name.clone(),
-                        self.lower_expression(default, &scope, &inputs, depth + 1)?,
+                        rt.lower_expression(default, &scope, &inputs, depth + 1)?,
                     );
                 }
             }
             for statement in &function.body {
                 match &statement.kind {
-                            StatementKind::Bind{kind:BindingKind::Let|BindingKind::Mut,name,value,..}=>{let node=self.lower_expression(value,&scope,&inputs,depth+1)?;inputs.insert(name.clone(),node);},
-                            StatementKind::Assign{name,value} if inputs.contains_key(name)=>{let node=self.lower_expression(value,&scope,&inputs,depth+1)?;inputs.insert(name.clone(),node);},
-                            StatementKind::Return(Some(value))=>return self.lower_expression(value,&scope,&inputs,depth+1),
-                            _=>return Err(self.error("S140","retained animated helpers require straight-line pure arithmetic and return; snapshot branching/data work with let or express it as signal arithmetic",statement.span)),
-                        }
+                    StatementKind::Bind { kind: BindingKind::Let | BindingKind::Mut, name, value, .. } => {
+                        let node = rt.lower_expression(value, &scope, &inputs, depth + 1)?;
+                        inputs.insert(name.clone(), node);
+                    }
+                    StatementKind::Assign { name, value } if inputs.contains_key(name) => {
+                        let node = rt.lower_expression(value, &scope, &inputs, depth + 1)?;
+                        inputs.insert(name.clone(), node);
+                    }
+                    StatementKind::Return(Some(value)) => {
+                        return rt.lower_expression(value, &scope, &inputs, depth + 1);
+                    }
+                    _ => {
+                        return Err(rt.error("S140", "retained animated helpers require straight-line pure arithmetic and return; snapshot branching/data work with let or express it as signal arithmetic", statement.span));
+                    }
+                }
             }
-            Err(self.error(
+            Err(rt.error(
                 "S140",
                 "retained helper must return a supported scalar, numeric List, or Color value",
                 span,
             ))
-        })();
-        self.module = previous;
-        self.type_bindings = previous_types;
-        result
+        })
     }
 
     fn retain_plot_parameter(
@@ -859,42 +861,4 @@ impl Runtime<'_, '_> {
             .bind(element.id.clone(), Property::PlotPoints, node)
             .map_err(|error| self.error("S140", error, function.span))
     }
-}
-
-pub(super) fn property_name(name: &str) -> Option<Property> {
-    if let Some((_, property)) = ebi_core::code::view::INPUTS
-        .iter()
-        .find(|(input, _)| *input == name)
-    {
-        return Some(*property);
-    }
-    Some(match name {
-        "position" => Property::Position,
-        "position_mode" => Property::PositionMode,
-        "scroll" => Property::Scroll,
-        "white_space" => Property::WhiteSpace,
-        "overflow_wrap" => Property::OverflowWrap,
-        "overflow" => Property::Overflow,
-        "overflow_x" => Property::OverflowX,
-        "overflow_y" => Property::OverflowY,
-        "rotation" => Property::Rotation,
-        "segments" => Property::PathSegments,
-        "scale" => Property::Scale,
-        "opacity" => Property::Opacity,
-        "fill" => Property::Fill,
-        "radius" => Property::Radius,
-        "material" => Property::Material,
-        "corner_style" => Property::CornerStyle,
-        "effects" => Property::Effects,
-        "width" => Property::Width,
-        "height" => Property::Height,
-        "text" => Property::Text,
-        "cursors" => Property::TextCursors,
-        "font" => Property::Font,
-        "font_size" => Property::FontSize,
-        "font_weight" => Property::FontWeight,
-        "x_align" => Property::XAlign,
-        "y_align" => Property::YAlign,
-        _ => return None,
-    })
 }

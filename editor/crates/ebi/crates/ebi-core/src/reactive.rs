@@ -1142,11 +1142,7 @@ fn node_bytes(node: &Node) -> Result<usize, String> {
             Node::Coerce { expected, .. } => state_schema_bytes(expected)?,
             Node::Field { name, .. } => name.len(),
             Node::List { values } => values.len() * std::mem::size_of::<NodeId>(),
-            Node::Record { fields } => fields
-                .keys()
-                .map(|name| name.len() + std::mem::size_of::<(String, NodeId)>())
-                .sum(),
-            Node::NativeConfig { arguments, .. } => arguments
+            Node::Record { fields } | Node::NativeConfig { arguments: fields, .. } => fields
                 .keys()
                 .map(|name| name.len() + std::mem::size_of::<(String, NodeId)>())
                 .sum(),
@@ -1273,12 +1269,7 @@ impl Sampler<'_> {
                         .collect::<Result<Vec<_>, _>>()?,
                 ))
             }
-            Node::Record { fields } => Value::Record(
-                fields
-                    .iter()
-                    .map(|(name, id)| self.value(*id).map(|value| (name.clone(), value)))
-                    .collect::<Result<_, _>>()?,
-            ),
+            Node::Record { fields } => Value::Record(self.native_arguments(fields)?),
             Node::Cell(cell) => self.graph.sample_cell_at(*cell, self.time)?,
             Node::Unary { op, value } => math::operations::unary(op, self.value(*value)?)?,
             Node::Binary { op, left, right } => {
@@ -1341,7 +1332,7 @@ impl Sampler<'_> {
                 fields.get(name).cloned().ok_or_else(|| {
                     format!(
                         "retained field '{name}' is missing; available fields: {}",
-                        fields.keys().cloned().collect::<Vec<_>>().join(", ")
+                        fields.keys().map(String::as_str).collect::<Vec<_>>().join(", ")
                     )
                 })?
             }

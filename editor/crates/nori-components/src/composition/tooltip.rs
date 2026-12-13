@@ -59,15 +59,21 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         if available.min_element() <= 0. {
             return;
         }
-        let font = FontId::body().resolve();
-        let width = available.x.min(50. * font.size * 0.5);
-        let layout = crate::canvas::text_layout_with_style(text, &font, Some(width), true);
+        let body = FontId::body();
+        let width = available.x.min(50. * body.resolved_size() * 0.5);
+        let layout =
+            crate::canvas::cached_layout_font(text, body, Some(width), crate::canvas::TextFlow::Wrap);
         let size = layout.size.min(available) + padding * 2.;
         let bounds = crate::math::tooltip_bounds(viewport, anchor, size);
         let (background, foreground, border) = self.theme.tooltip_colors();
         self.painter.rect_bordered(bounds, 9., background, border);
-        self.painter
-            .with_clip_rect(bounds)
-            .draw_text(bounds.min + padding, &layout, foreground);
+        let origin = bounds.min + padding;
+        if layout.size.x > available.x || layout.size.y > available.y {
+            self.painter
+                .with_clip_rect(bounds)
+                .draw_text(origin, &layout, foreground);
+        } else {
+            self.painter.draw_text(origin, &layout, foreground);
+        }
     }
 }

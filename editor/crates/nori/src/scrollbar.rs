@@ -260,13 +260,17 @@ pub fn draw_with_style(
     if !style.track.is_transparent() {
         shape(rounded_rect(metrics.track, radius, style.track, None));
     }
-    shape(rounded_rect(metrics.thumb, radius, style.thumb, None));
-    shape(rounded_rect(
-        metrics.thumb,
-        radius,
-        style.outline,
-        Some(1.0),
-    ));
+    if !style.thumb.is_transparent() {
+        shape(rounded_rect(metrics.thumb, radius, style.thumb, None));
+    }
+    if !style.outline.is_transparent() {
+        shape(rounded_rect(
+            metrics.thumb,
+            radius,
+            style.outline,
+            Some(1.0),
+        ));
+    }
 }
 
 pub fn animate_scroll(animation: ScrollAnimation) -> (f64, bool) {

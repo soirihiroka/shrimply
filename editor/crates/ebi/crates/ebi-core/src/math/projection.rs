@@ -226,7 +226,7 @@ impl Camera {
             ("zoom", approx(self.zoom, Unit::Number)?),
             ("focal_distance", approx(self.focal_distance, Unit::Length)?),
             ("perspective", Value::Bool(self.perspective)),
-            ("target", output_vector(self.target.into(), Unit::Length)?),
+            ("target", output_vector(self.target, Unit::Length)?),
         ]))
     }
 
@@ -1362,23 +1362,22 @@ impl Series {
 }
 
 pub fn vector_list<const N: usize>(points: &[[f64; N]], unit: Unit) -> Result<Value, String> {
-    Ok(Value::List(
-        points
-            .iter()
-            .map(|point| output_vector(point.to_vec(), unit))
-            .collect::<Result<Vec<_>, String>>()?
-            .into(),
-    ))
+    points
+        .iter()
+        .map(|&point| output_vector(point, unit))
+        .collect::<Result<crate::List, String>>()
+        .map(Value::List)
 }
 
-pub(super) fn output_vector(values: Vec<f64>, unit: Unit) -> Result<Value, String> {
-    Ok(Value::List(
-        values
-            .into_iter()
-            .map(|value| approx(value, unit))
-            .collect::<Result<Vec<_>, String>>()?
-            .into(),
-    ))
+pub(super) fn output_vector(
+    values: impl IntoIterator<Item = f64>,
+    unit: Unit,
+) -> Result<Value, String> {
+    values
+        .into_iter()
+        .map(|value| approx(value, unit))
+        .collect::<Result<crate::List, String>>()
+        .map(Value::List)
 }
 
 pub(crate) fn mesh_triangles(value: &Value, vertices: usize) -> Result<Vec<[usize; 3]>, String> {
@@ -1415,11 +1414,9 @@ pub(crate) fn triangle_list(triangles: &[[usize; 3]]) -> Value {
                     triangle
                         .iter()
                         .map(|&index| Value::scalar(index as u64))
-                        .collect::<Vec<_>>()
-                        .into(),
+                        .collect(),
                 )
             })
-            .collect::<Vec<_>>()
-            .into(),
+            .collect(),
     )
 }

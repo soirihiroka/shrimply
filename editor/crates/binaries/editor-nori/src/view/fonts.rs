@@ -1,6 +1,6 @@
 use super::{Action, Button, Icon, Rect, Ui, vec2};
 use crate::app::{Dialog, fonts::KeyFace};
-use nori_ui::{Label, Modal, Pointer, Role, TextField, button::Radius};
+use nori_ui::{Label, Pointer, Role, TextField, button::Radius};
 use shrimply_components_nori::font_grid;
 use shrimply_inspector_core::font_cache::FontSource;
 
@@ -46,10 +46,7 @@ pub(super) fn selector(
 }
 
 pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Pointer) {
-    Modal::new(vec2(1180., 760.))
-        .opening_elapsed(dialog.opened_at.elapsed())
-        .exit_elapsed(dialog.closed_at.map(|closed| closed.elapsed()))
-        .show(ui, body, pointer, |ui, bounds| {
+    super::dialog::modal(dialog, vec2(1180., 760.)).show(ui, body, pointer, |ui, bounds| {
             let fonts = dialog.fonts.as_mut().expect("font browser");
             dialog.modal_bounds = Some(ui.surface_bounds(bounds));
             let sheet = nori_ui::Sheet::show(ui, bounds, bounds, false, Action::Dismiss);
@@ -98,6 +95,7 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
                 families.len(),
                 key,
             );
+            let elapsed = dialog.opened_at.elapsed();
             ui.with_clip(area, |ui| {
                 for i in visible {
                     let font = &families[i];
@@ -128,7 +126,7 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
                                     glyphs.as_deref(),
                                     google,
                                     color,
-                                    dialog.opened_at.elapsed(),
+                                    elapsed,
                                 );
                             }
                         });

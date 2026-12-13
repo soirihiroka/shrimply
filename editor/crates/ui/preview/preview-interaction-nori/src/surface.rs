@@ -650,35 +650,21 @@ impl Surface {
                 tool: PointerTool::Touch,
                 ..Default::default()
             };
-            match action {
-                TouchAction::Press(point) => output.response.merge(self.pointer(
-                    project,
-                    selected,
-                    clock,
-                    configuration,
-                    PointerEvent::Begin(pointer(point)),
-                )?),
-                TouchAction::Move(point) => output.response.merge(self.pointer(
-                    project,
-                    selected,
-                    clock,
-                    configuration,
-                    PointerEvent::Samples {
-                        input: pointer(point),
-                        samples: &[],
-                    },
-                )?),
-                TouchAction::Release(point) => output.response.merge(self.pointer(
-                    project,
-                    selected,
-                    clock,
-                    configuration,
-                    PointerEvent::End(pointer(point)),
-                )?),
-                TouchAction::Cancel(_) => output.response.merge(self.cancel_pointer(project)),
+            let event = match action {
+                TouchAction::Press(point) => Some(PointerEvent::Begin(pointer(point))),
+                TouchAction::Move(point) => Some(PointerEvent::Samples {
+                    input: pointer(point),
+                    samples: &[],
+                }),
+                TouchAction::Release(point) => Some(PointerEvent::End(pointer(point))),
+                TouchAction::Cancel(_) => {
+                    output.response.merge(self.cancel_pointer(project));
+                    None
+                }
                 TouchAction::History { redo } => {
                     output.response.merge(self.cancel_pointer(project));
                     output.history = Some(redo);
+                    None
                 }
                 TouchAction::Transform {
                     previous_center,
@@ -697,7 +683,17 @@ impl Surface {
                         self.invalidate();
                         output.response.redraw = true;
                     }
+                    None
                 }
+            };
+            if let Some(event) = event {
+                output.response.merge(self.pointer(
+                    project,
+                    selected,
+                    clock,
+                    configuration,
+                    event,
+                )?);
             }
         }
         Ok(output)

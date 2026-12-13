@@ -61,19 +61,14 @@ impl Native {
             .or_else(|| crate::math::texture::Op::from_name(name).map(Self::Texture))
             .or_else(|| crate::math::color::Op::from_name(name).map(Self::Perceptual))
             .or_else(|| crate::curve::native::Op::from_name(name).map(Self::Curve))
-            .or_else(|| {
-                crate::math::spatial::Op::ALL
-                    .into_iter()
-                    .find(|op| op.declaration().0 == name)
-                    .map(|op| Self::Plot(plot::Op::Spatial(op)))
-            })
+            .or_else(|| crate::material::Op::from_name(name).map(Self::Material))
+            .or_else(|| crate::math::mesh_shader::Stage::from_name(name).map(Self::MeshShader))
+            .or_else(|| crate::math::spatial::Op::from_name(name).map(|op| Self::Plot(plot::Op::Spatial(op))))
             .or_else(|| plot::Op::from_method(name).map(Self::Plot))
             .or_else(|| {
                 [Self::Color, Self::Len]
                     .into_iter()
                     .chain(Self::CODE_VALUES.iter().copied())
-                    .chain(crate::material::Op::ALL.into_iter().map(Self::Material))
-                    .chain(crate::math::mesh_shader::Stage::ALL.into_iter().map(Self::MeshShader))
                     .chain(crate::effect::Op::ALL.into_iter().map(Self::Effect))
                     .chain(plot::Op::ALL.into_iter().map(Self::Plot))
                     .find(|operation| operation.name() == name)
@@ -315,12 +310,6 @@ impl Native {
         }
     }
 }
-pub fn record(fields: impl IntoIterator<Item = (&'static str, Type)>) -> Type {
-    Type::record(fields)
-}
-pub fn option(ty: Type) -> Type {
-    Type::opt(ty)
-}
 pub fn style_type() -> Type {
     Type::record([
         ("fill", Type::opt(Type::Color)),
@@ -402,13 +391,14 @@ pub fn style(value: &Value) -> Result<Style, String> {
             .map(|v| v.color().cloned().map_err(|_| "CodeStyle color must be Color".into()))
             .transpose()
     };
+    let flag = |name| optional(name)?.map(Value::boolean).transpose();
     Ok(Style {
         fill: color("fill")?,
         background: color("background")?,
-        bold: optional("bold")?.map(Value::boolean).transpose()?,
-        italic: optional("italic")?.map(Value::boolean).transpose()?,
-        underline: optional("underline")?.map(Value::boolean).transpose()?,
-        strike: optional("strike")?.map(Value::boolean).transpose()?,
+        bold: flag("bold")?,
+        italic: flag("italic")?,
+        underline: flag("underline")?,
+        strike: flag("strike")?,
         opacity,
     })
 }
@@ -423,17 +413,8 @@ pub fn range(value: &Value) -> Result<Range, String> {
         origin: match f.get("origin") {
             None | Some(Value::None) => None,
             Some(Value::Some(value)) => {
-                let origin = fields(value)?;
-                let get = |name| {
-                    origin
-                        .get(name)
-                        .ok_or_else(|| format!("CodeRange origin missing {name}"))
-                };
-                let string = |name| match get(name)? {
-                    Value::String(value) => Ok(value.clone()),
-                    _ => Err(format!("CodeRange origin {name} must be String")),
-                };
-                let scope_id = match get("scope_id")? {
+                let a = crate::args::Args::named(fields(value)?, "CodeRange origin");
+                let scope_id = match a.req("scope_id")? {
                     Value::None => None,
                     Value::Some(v) => match v.as_ref() {
                         Value::String(s) => Some(s.clone()),
@@ -442,8 +423,8 @@ pub fn range(value: &Value) -> Result<Range, String> {
                     _ => return Err("CodeRange origin scope_id must be Option<String>".into()),
                 };
                 Some(Arc::new(RangeOrigin {
-                    owner: string("owner")?,
-                    revision: string("revision")?,
+                    owner: a.arc_str("owner")?,
+                    revision: a.arc_str("revision")?,
                     scope_id,
                 }))
             }

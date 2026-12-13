@@ -19,7 +19,7 @@ nnnoiseless.workspace = true
 rayon.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
-shrimply-audio-modifiers = { workspace = true }
+shrimply-audio-modifiers = { workspace = true, features = ["dsp"] }
 shrimply-asset = { workspace = true }
 shrimply-profiling = { workspace = true }
 shrimply-property-model = { workspace = true }

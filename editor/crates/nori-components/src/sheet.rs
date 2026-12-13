@@ -267,7 +267,7 @@ impl Sheet {
         });
         let color = ui.colors().foreground;
         if leading {
-            painter.system_text_ellipsized(bounds, title, font, color);
+            painter.draw_ellipsized(bounds, title, font, color);
         } else {
             painter.centered_text_ellipsized(bounds, title, font, color);
         }

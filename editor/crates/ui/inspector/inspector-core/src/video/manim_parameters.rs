@@ -217,16 +217,6 @@ pub fn poll_scenes() -> bool {
     receive_scenes(&mut cache.lock().expect("Manim scene cache mutex poisoned"))
 }
 
-pub fn take_scene_errors() -> Vec<String> {
-    let cache = scene_cache();
-    std::mem::take(
-        &mut cache
-            .lock()
-            .expect("Manim scene cache mutex poisoned")
-            .errors,
-    )
-}
-
 fn resolve_scenes(options: Vec<String>, current: &str) -> Result<ManimSceneDiscovery, String> {
     let Some(first) = options.first() else {
         return Err("Manim scene discovery returned no scenes".to_string());

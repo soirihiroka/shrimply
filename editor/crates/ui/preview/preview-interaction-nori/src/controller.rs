@@ -1,14 +1,14 @@
 use crate::provider::{
-    BuildContext, GeometryPreparation, SnapPreparation, item_source_bounds, prepare_geometry,
-    prepare_snap_scene, update_text_source_bounds,
+    BuildContext, GeometryPreparation, PreparedGeometry, SnapPreparation, item_source_bounds,
+    prepare_geometry, prepare_snap_scene, update_text_source_bounds,
 };
 use shrimply_preview_provider_nori::{
     KeyboardEvent, PointerEvent, PointerInput, PointerTool, PreviewEditSink, PreviewExtensionKey,
     PreviewItemGeometry, PreviewProvider, PreviewRefresh, PreviewResponse, PreviewTarget,
-    PreviewViewport, Rect, SnapScene,
+    PreviewViewport, SnapScene,
 };
 use shrimply_project_document::project::{ItemAddress, PreviewGuides, Project, Time};
-use shrimply_project_evaluation::{FrameAudioAnalysis, TransformExpressionCache, VisualEvaluation};
+use shrimply_project_evaluation::{FrameAudioAnalysis, TransformExpressionCache};
 use std::{any::Any, cell::RefCell, collections::HashMap};
 
 pub(crate) struct PreparedProvider {
@@ -23,15 +23,10 @@ pub(crate) struct PreparedProvider {
 }
 
 pub(crate) struct PreparedContext {
-    pub evaluation: VisualEvaluation,
+    pub prepared: PreparedGeometry,
     pub timeline_position: Time,
-    pub keyframe_time: Time,
     pub viewport: PreviewViewport,
-    pub geometry: PreviewItemGeometry,
-    pub source_bounds: HashMap<uuid::Uuid, Rect>,
     pub snap_scene: Option<SnapScene>,
-    pub tracked_camera: Option<shrimply_project_document::project::TrackedCameraPreview>,
-    pub item_id: uuid::Uuid,
 }
 
 impl PreparedContext {
@@ -40,18 +35,10 @@ impl PreparedContext {
         expression_cache: &'a RefCell<TransformExpressionCache>,
         extensions: Option<&'a HashMap<PreviewExtensionKey, Box<dyn Any>>>,
     ) -> BuildContext<'a> {
-        BuildContext::new(
-            &self.evaluation,
-            self.timeline_position,
-            expression_cache,
-            self.viewport,
-            &self.source_bounds,
-            self.item_id,
-        )
-        .geometry(self.geometry)
-        .snapping(self.snap_scene.as_ref())
-        .tracked_camera(self.tracked_camera.as_ref())
-        .extensions(extensions)
+        self.prepared
+            .context(self.timeline_position, expression_cache, self.viewport)
+            .snapping(self.snap_scene.as_ref())
+            .extensions(extensions)
     }
 }
 
@@ -147,15 +134,10 @@ fn prepare_target(
         target,
         project_revision: preparation.project_revision,
         context: PreparedContext {
-            evaluation: prepared.evaluation,
+            prepared,
             timeline_position: position,
-            keyframe_time: prepared.keyframe_time,
             viewport,
-            geometry: prepared.geometry,
-            source_bounds: prepared.source_bounds,
             snap_scene: None,
-            tracked_camera: prepared.tracked_camera,
-            item_id: prepared.item_id,
         },
         provider,
         deferred_refresh: PreviewRefresh::NONE,
@@ -186,7 +168,7 @@ impl PreparedProvider {
             project,
             extensions,
             item: &self.item,
-            keyframe_time: self.context.keyframe_time,
+            keyframe_time: self.context.prepared.keyframe_time,
             context,
         };
         let response = run(&mut *self.provider, &context, &mut edits);
@@ -221,7 +203,7 @@ impl PreparedProvider {
                 &self.item,
                 self.context.timeline_position,
                 self.context.viewport,
-                &mut self.context.source_bounds,
+                &mut self.context.prepared.source_bounds,
                 SnapPreparation {
                     audio_analysis: &self.audio_analysis,
                     expression_cache,
@@ -435,7 +417,7 @@ impl Controller {
                     || prepared.context.viewport != preparation.viewport
                     || project.video_item(&prepared.item).is_some_and(|item| {
                         item.is_live()
-                            && prepared.context.source_bounds.get(&item.id)
+                            && prepared.context.prepared.source_bounds.get(&item.id)
                                 != Some(&item_source_bounds(project, item))
                     })
             });

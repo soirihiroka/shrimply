@@ -1,7 +1,6 @@
 use std::{
     borrow::Cow,
     collections::VecDeque,
-    ops::Range,
     path::{Path, PathBuf},
 };
 
@@ -113,11 +112,7 @@ pub fn media_bin(project: &Project) -> InspectorSection {
 
 #[derive(Clone)]
 pub struct MediaFileProperties {
-    pub path: String,
-    pub selection: Range<usize>,
     pub fields: Vec<(&'static str, String)>,
-    pub rename_token: String,
-    pub replacement_files: Option<Vec<String>>,
     #[cfg(not(target_arch = "wasm32"))]
     pub sync: Option<MediaFileSync>,
 }
@@ -219,67 +214,22 @@ fn sync_store() -> Option<(PathBuf, Store)> {
     Some((path, Store::new(workspace.link())))
 }
 
-type MediaFileIdentity = (Option<PathBuf>, Option<String>);
-type MediaFileToken = (PathBuf, String, MediaFileIdentity);
-
-fn media_file_identity(project: &Project, path: &str) -> Result<MediaFileIdentity, String> {
-    let backing = project
-        .asset_files
-        .get(path)
-        .map(|asset| asset.path().to_owned());
-    let digest = project.text_files.get(path).map(project::text_digest);
-    if backing.is_none() && digest.is_none() {
-        return Err(format!("Project file {path:?} no longer exists"));
-    }
-    Ok((backing, digest))
-}
-
-fn media_file_target(token: &str) -> Result<(String, MediaFileIdentity), String> {
-    let (document_path, path, identity): MediaFileToken =
-        serde_json::from_str(token).map_err(|_| "Invalid project file selection")?;
-    if document_path != project::active_project_path() {
-        return Err("The active project changed".into());
-    }
-    Ok((path, identity))
-}
-
-fn verify_media_file(
-    project: &Project,
-    path: &str,
-    identity: &MediaFileIdentity,
-) -> Result<(), String> {
-    if &media_file_identity(project, path)? != identity {
-        return Err("The project file changed. Reopen its properties to edit it.".into());
-    }
-    Ok(())
-}
-
 #[cfg(not(target_arch = "wasm32"))]
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum BinAction {
-    Add,
-    Replace,
-}
-
+type BinEdit = Box<dyn FnOnce(Project, &Path, Time) -> Result<PreparedEdit, String> + Send>;
 #[cfg(not(target_arch = "wasm32"))]
-type BinPreparation = (PreparedEdit, Vec<imports::BinFileStamp>);
-#[cfg(not(target_arch = "wasm32"))]
-type BinEdit = Box<dyn FnOnce(Project, &Path, Time) -> Result<BinPreparation, String> + Send>;
-#[cfg(not(target_arch = "wasm32"))]
-type PreparedBinEdit =
-    ImportPreparation<(PreparedEdit, ProjectChanges, Vec<imports::BinFileStamp>)>;
+type PreparedBinEdit = ImportPreparation<(PreparedEdit, ProjectChanges)>;
 
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 pub(crate) struct BinImports {
     project_path: Option<PathBuf>,
-    queued: VecDeque<(BinAction, BinEdit)>,
-    active: Option<(BinAction, PreparedBinEdit)>,
+    queued: VecDeque<BinEdit>,
+    active: Option<PreparedBinEdit>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl BinImports {
-    fn queue(&mut self, action: BinAction, prepare: BinEdit) {
+    fn queue(&mut self, prepare: BinEdit) {
         let path = shrimply_project_document::project::active_project_path();
         if self.project_path.as_ref() != Some(&path) {
             *self = Self {
@@ -287,7 +237,7 @@ impl BinImports {
                 ..Self::default()
             };
         }
-        self.queued.push_back((action, prepare));
+        self.queued.push_back(prepare);
     }
 }
 
@@ -295,17 +245,11 @@ impl crate::InspectorController {
     pub fn media_file_properties(&self, path: &str) -> Result<MediaFileProperties, String> {
         let project = self.project.borrow();
         let project = project.indexed_assets()?;
-        let identity = media_file_identity(&project, path)?;
-        let rename_token =
-            serde_json::to_string(&(project::active_project_path(), path, &identity))
-                .map_err(|error| error.to_string())?;
-        let name_start = path.rfind('/').map_or(0, |index| index + 1);
-        let name = &path[name_start..];
-        let stem = Path::new(name)
-            .file_stem()
-            .and_then(|stem| stem.to_str())
-            .unwrap_or(name);
         let asset = project.asset_files.get(path);
+        if asset.is_none() && project.text_files.get(path).is_none() {
+            return Err(format!("Project file {path:?} no longer exists"));
+        }
+        let name = path.rsplit('/').next().unwrap_or(path);
         let kind = asset
             .map_or(Path::new(path), project::Asset::path)
             .extension()
@@ -347,23 +291,6 @@ impl crate::InspectorController {
         if let AssetOrigin::Internet { url } = source {
             fields.push(("Source URL", url.clone()));
         }
-        #[cfg(target_arch = "wasm32")]
-        let replacement_files = None;
-        #[cfg(not(target_arch = "wasm32"))]
-        let replacement_files = asset
-            .filter(|asset| asset.has_bound_reader() || project::session_is_attached())
-            .map(|asset| {
-                project
-                    .asset_files
-                    .iter()
-                    .filter(|(_, other)| {
-                        other.has_bound_reader()
-                            && other.path() != asset.path()
-                            && imports::bin_file_accepts_source(asset.path(), other.path())
-                    })
-                    .map(|(key, _)| key.clone())
-                    .collect()
-            });
         #[cfg(not(target_arch = "wasm32"))]
         let original = project.asset_originals.get(path).or(asset);
         #[cfg(not(target_arch = "wasm32"))]
@@ -399,88 +326,10 @@ impl crate::InspectorController {
             None
         };
         Ok(MediaFileProperties {
-            path: path.to_owned(),
-            selection: name_start..name_start + stem.len(),
             fields,
-            rename_token,
-            replacement_files,
             #[cfg(not(target_arch = "wasm32"))]
             sync,
         })
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn rename_media_file(&self, rename_token: &str, new_path: &str) -> Result<(), String> {
-        let (path, identity) = media_file_target(rename_token)?;
-        if self.control_edit_active() {
-            return Err("Finish the current control gesture before renaming a project file".into());
-        }
-        let project = {
-            let project = self.project.borrow();
-            project.indexed_assets()?.into_owned()
-        };
-        verify_media_file(&project, &path, &identity)?;
-        if path == new_path {
-            return Ok(());
-        }
-        let edit = imports::rename_bin_file(project, &path, new_path)?;
-        self.commit_bin_edit(edit, "Rename project file", false)
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn replace_media_file_from<S: AsRef<Path> + Send + 'static>(
-        &self,
-        rename_token: &str,
-        source: impl FnOnce() -> Result<S, String> + Send + 'static,
-    ) -> Result<(), String> {
-        self.queue_bin_replacement(rename_token, move |project, path, document, duration| {
-            let source = source()?;
-            let edit = imports::replace_bin_local_file(
-                project,
-                path,
-                source.as_ref(),
-                document,
-                duration,
-            )?;
-            Ok((edit, Vec::new()))
-        })
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn replace_media_file_with_blob(
-        &self,
-        rename_token: &str,
-        source_key: &str,
-    ) -> Result<(), String> {
-        let source_key = source_key.to_owned();
-        self.queue_bin_replacement(rename_token, move |project, path, _, duration| {
-            let source = imports::BinFileStamp::new(&project, source_key.clone());
-            let edit = imports::replace_bin_with_blob(project, path, &source_key, duration)?;
-            Ok((edit, vec![source]))
-        })
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn queue_bin_replacement(
-        &self,
-        rename_token: &str,
-        prepare: impl FnOnce(Project, &str, &Path, Time) -> Result<BinPreparation, String>
-        + Send
-        + 'static,
-    ) -> Result<(), String> {
-        let (path, identity) = media_file_target(rename_token)?;
-        self.bin_imports.borrow_mut().queue(
-            BinAction::Replace,
-            Box::new(move |mut project, document, duration| {
-                project.index_assets()?;
-                verify_media_file(&project, &path, &identity)?;
-                let target = imports::BinFileStamp::for_replacement(&project, path.clone());
-                let (edit, mut sources) = prepare(project, &path, document, duration)?;
-                sources.push(target);
-                Ok((edit, sources))
-            }),
-        );
-        Ok(())
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -499,13 +348,11 @@ impl crate::InspectorController {
         if self.target() != crate::InspectorTarget::MediaBin {
             return Err("Open the Media Bin before importing files".into());
         }
-        self.bin_imports.borrow_mut().queue(
-            BinAction::Add,
-            Box::new(move |project, path, duration| {
+        self.bin_imports
+            .borrow_mut()
+            .queue(Box::new(move |project, path, duration| {
                 imports::add_bin_files(project, &files()?, path, duration)
-                    .map(|edit| (edit, Vec::new()))
-            }),
-        );
+            }));
         Ok(())
     }
 
@@ -520,17 +367,13 @@ impl crate::InspectorController {
             *imports = BinImports::default();
             return None;
         }
-        if let Some((action, active)) = &imports.active {
+        if let Some(active) = &imports.active {
             let result = active.poll()?;
-            let action = *action;
             imports.active = None;
             drop(imports);
-            let result = result.and_then(|(mut edit, changes, sources)| {
+            let result = result.and_then(|(mut edit, changes)| {
                 {
                     let project = self.project.borrow();
-                    for source in sources {
-                        source.verify(&project)?;
-                    }
                     let mut candidate =
                         changes.apply(&project).map_err(|error| error.to_string())?;
                     candidate.asset_import_sources =
@@ -538,28 +381,21 @@ impl crate::InspectorController {
                     edit.project = candidate;
                     edit.project.asset_source_revision = project.asset_source_revision;
                 }
-                self.commit_bin_edit(
-                    edit,
-                    match action {
-                        BinAction::Add => "Add to Media Bin",
-                        BinAction::Replace => "Replace project file source",
-                    },
-                    action != BinAction::Add,
-                )
+                self.commit_bin_edit(edit, "Add to Media Bin", false)
             });
             return Some(result);
         }
-        let (action, prepare) = imports.queued.pop_front()?;
+        let prepare = imports.queued.pop_front()?;
         let project = self.project.borrow().clone();
         let duration = self.bin_default_duration();
         match ImportPreparation::start(move || {
-            let (edit, sources) = prepare(project.clone(), &path, duration)?;
+            let edit = prepare(project.clone(), &path, duration)?;
             let changes = ProjectChanges::between(&project, &edit.project)
                 .map_err(|error| error.to_string())?;
-            Ok((edit, changes, sources))
+            Ok((edit, changes))
         }) {
             Ok(active) => {
-                imports.active = Some((action, active));
+                imports.active = Some(active);
                 None
             }
             Err(error) => Some(Err(error)),

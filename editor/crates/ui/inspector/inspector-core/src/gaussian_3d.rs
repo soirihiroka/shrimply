@@ -210,28 +210,6 @@ pub fn camera_reset() -> VideoReset {
     )
 }
 
-pub fn clamp_scalar(path: &str, value: f32, projection: CameraProjection) -> f32 {
-    match path {
-        CAMERA_FOCUS_DISTANCE_PATH => value.max(0.0),
-        CAMERA_ORTHOGRAPHIC_HEIGHT_PATH => value.max(0.001),
-        CAMERA_FOV_PATH if projection == CameraProjection::Fisheye => value.clamp(1.0, 360.0),
-        CAMERA_FOV_PATH => value.clamp(1.0, 179.0),
-        CAMERA_F_STOP_PATH => value.clamp(
-            shrimply_3dgs_core::MIN_F_STOP,
-            shrimply_3dgs_core::MAX_F_STOP,
-        ),
-        CAMERA_EXPOSURE_PATH => value.clamp(
-            shrimply_3dgs_core::MIN_EXPOSURE_EV,
-            shrimply_3dgs_core::MAX_EXPOSURE_EV,
-        ),
-        _ => value,
-    }
-}
-
-pub fn rotation_order_timeline(scene: &GaussianScene) -> &TimelineValue<RotationOrder> {
-    &scene.model.rotation_order
-}
-
 fn card(
     key: &'static str,
     title: &'static str,

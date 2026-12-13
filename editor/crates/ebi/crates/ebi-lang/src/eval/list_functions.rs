@@ -139,19 +139,8 @@ impl Runtime<'_, '_> {
         let Some(Value::List(items)) = args.get("items") else {
             return Err(self.error("S305", "List method requires List<T>", span));
         };
-        let result_type = self
-            .loaded
-            .iter()
-            .find(|module| module.id == self.module)
-            .and_then(|module| module.checked.result_types.get(&(span.start, span.end)))
-            .map(|ty| ty.substitute(&self.type_bindings))
-            .ok_or_else(|| {
-                self.error(
-                    "S301",
-                    "List call is missing its checked result schema",
-                    span,
-                )
-            })?;
+        let result_type =
+            self.checked_result_type(span, "List call is missing its checked result schema")?;
         let list_type = if let Type::List(inner, _) = &result_type {
             Some(Arc::new(inner.as_ref().clone()))
         } else {
@@ -224,10 +213,7 @@ impl Runtime<'_, '_> {
                     hi = middle;
                 }
             }
-            return Ok(Value::Number(Number {
-                value: Fraction::from(lo as u64),
-                unit: Unit::Number,
-            }));
+            return Ok(Value::scalar(lo as u64));
         }
         if definition.operation == Reduce && items.is_empty() {
             return Err(self.error("S305","List.reduce cannot reduce an empty list; use items.fold(initial, callback) to supply an empty-list result",span));
@@ -371,41 +357,19 @@ impl Runtime<'_, '_> {
                     match definition.operation {
                         Any if selected => return Ok(Value::Bool(true)),
                         All if !selected => return Ok(Value::Bool(false)),
-                        Find if selected => return Ok(Value::Some(Arc::new(item.clone()))),
-                        Position if selected => {
-                            return Ok(Value::Some(Arc::new(Value::Number(Number {
-                                value: Fraction::from(position as u64),
-                                unit: Unit::Number,
-                            }))));
-                        }
+                        Find if selected => return Ok(Value::some(item.clone())),
+                        Position if selected => return Ok(Value::some(Value::scalar(position as u64))),
                         _ => {}
                     }
                 }
-                Enumerate => append(Value::Record(
-                    [
-                        (
-                            "index".to_string(),
-                            Value::Number(Number {
-                                value: Fraction::from(position as u64),
-                                unit: Unit::Number,
-                            }),
-                        ),
-                        ("value".to_string(), item.clone()),
-                    ]
-                    .into_iter()
-                    .collect(),
-                ))?,
-                Zip => append(Value::Record(
-                    [
-                        ("left".to_string(), item.clone()),
-                        (
-                            "right".to_string(),
-                            other.expect("zip input")[position].clone(),
-                        ),
-                    ]
-                    .into_iter()
-                    .collect(),
-                ))?,
+                Enumerate => append(Value::record([
+                    ("index", Value::scalar(position as u64)),
+                    ("value", item.clone()),
+                ]))?,
+                Zip => append(Value::record([
+                    ("left", item.clone()),
+                    ("right", other.expect("zip input")[position].clone()),
+                ]))?,
                 Sort | Unique => {
                     let key = Key::new(called.as_ref().unwrap_or(item)).map_err(|reason| {
                         self.error("S305", format!("{} key: {reason}", builtin.name), span)

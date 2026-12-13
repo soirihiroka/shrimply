@@ -76,11 +76,17 @@ impl<A: Copy + Eq + Hash, T: Theme, L: Component<A, T>, R: Component<A, T>> Comp
             return;
         }
         let palette = frame.theme.palette();
-        frame.painter.with_clip_rect(visible).rect_filled(
-            bounds,
-            palette.list_radius,
-            palette.list_surface,
-        );
+        if visible == bounds {
+            frame
+                .painter
+                .rect_filled(bounds, palette.list_radius, palette.list_surface);
+        } else {
+            frame.painter.with_clip_rect(visible).rect_filled(
+                bounds,
+                palette.list_radius,
+                palette.list_surface,
+            );
+        }
         let inner = bounds.outset(vec2(-INSET.min(bounds.width() * 0.5), 0.0));
         let leading = if self.leading.is_some() {
             ICON_SIZE

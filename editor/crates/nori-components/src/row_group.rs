@@ -1,9 +1,6 @@
 //! Grouped preferences. The group owns both the layout and the clip used
 //! for backgrounds, hover states and child controls.
-use crate::{
-    Frame, Theme,
-    canvas::{Rect, ika_rect, vec2},
-};
+use crate::{Frame, Theme, canvas::Rect};
 use panko::Color;
 use std::hash::Hash;
 
@@ -103,9 +100,10 @@ impl RowGroup {
                     &mut ui.controls.row_radii,
                     [edge(i == 0), edge(i + 1 == count)],
                 );
+                let row_visible = ui.is_visible(slot);
                 if let Some(separator) = self.style.separator {
                     draw(ui, entry, slot);
-                    if i + 1 < count {
+                    if row_visible && i + 1 < count {
                         let y = slot.bottom() + (self.style.gap - 1.) * 0.5;
                         ui.painter.rect_filled(
                             Rect::from_xywh(slot.left(), y, slot.width(), 1.),
@@ -114,8 +112,10 @@ impl RowGroup {
                         );
                     }
                 } else {
-                    ui.painter
-                        .rect_filled(slot, self.style.inner, self.style.fill);
+                    if row_visible {
+                        ui.painter
+                            .rect_filled(slot, self.style.inner, self.style.fill);
+                    }
                     ui.with_rounded_clip(slot, self.style.inner, |ui| draw(ui, entry, slot));
                 }
                 ui.controls.row_radii = previous;
@@ -139,18 +139,12 @@ impl RowGroup {
         if self.style.card_shadow && visible {
             // libadwaita %card in widgets/_misc.scss. Paint beneath the opaque fill.
             let ink = Color::<f32>::from(Color::from_rgb_u32(0x000006));
-            for (y, spread, blur, alpha) in
-                [(2., 2., 6., 0.03), (1., 1., 3., 0.07), (0., 1., 0., 0.03)]
-            {
-                ui.painter.canvas().offset_shadow(
-                    ika_rect(card),
-                    self.style.outer,
-                    vec2(0., y),
-                    spread,
-                    blur,
-                    ink.alpha_multiply(alpha),
-                );
-            }
+            ui.painter.offset_shadows(
+                card,
+                self.style.outer,
+                ink,
+                &[(2., 2., 6., 0.03), (1., 1., 3., 0.07), (0., 1., 0., 0.03)],
+            );
         }
         if fill && visible {
             ui.painter

@@ -30,18 +30,73 @@ pub const DEFAULT_PAINT_ERASER_SCALE: f32 = 2.0;
 
 pub use shrimply_paint_render::ResolvedShakyPath;
 
+pub(super) struct PaintLayer {
+    pub(super) mapping: PaintMapping,
+    pub(super) stroke_options: ResolvedPaintStrokeOptions,
+    pub(super) fill_options: ResolvedPaintFillOptions,
+    pub(super) path_offsets: Vec<shrimply_paint_geometry::ResolvedPathOffset>,
+    pub(super) shaky_paths: Vec<ResolvedShakyPath>,
+    pub(super) canvas_operations: Vec<CanvasOperation>,
+    pub(super) opacity: f32,
+    pub(super) blend_mode: LayerBlendMode,
+    pub(super) palette: Vec<shrimply_paint_render::ResolvedPaintPaletteEntry>,
+}
+
+impl PaintLayer {
+    fn resolve(
+        paint: &PaintItem,
+        geometry: PreviewItemGeometry,
+        render: PaintPreviewRender,
+        builder: &impl PreviewBuilder,
+    ) -> Self {
+        let PaintPreviewRender {
+            path_offsets,
+            shaky_paths,
+            canvas_operations,
+            opacity,
+            blend_mode,
+        } = render;
+        Self {
+            mapping: PaintMapping::new(
+                geometry.local_to_canvas,
+                builder.viewport().canvas_to_screen,
+                builder.viewport().surface_rect,
+                resolve_stroke_transform(paint, builder),
+                geometry.source_size,
+                &canvas_operations,
+            ),
+            stroke_options: resolve_stroke_options(paint, builder),
+            fill_options: ResolvedPaintFillOptions {
+                closure_tolerance: builder.resolve(&paint.fill.closure_tolerance),
+            },
+            path_offsets,
+            shaky_paths,
+            canvas_operations,
+            opacity,
+            blend_mode,
+            palette: resolve_palette(paint, builder),
+        }
+    }
+
+    pub(super) fn renderer(&self) -> PreviewPaintRenderer<'_> {
+        PreviewPaintRenderer {
+            mapping: self.mapping,
+            stroke_options: &self.stroke_options,
+            fill_options: self.fill_options,
+            path_offsets: &self.path_offsets,
+            shaky_paths: &self.shaky_paths,
+            canvas_operations: &self.canvas_operations,
+            opacity: self.opacity,
+            blend_mode: self.blend_mode,
+            palette: &self.palette,
+        }
+    }
+}
+
 pub struct PaintOnionFrame {
-    drawing: PaintDrawing,
-    revision: u64,
-    mapping: PaintMapping,
-    stroke_options: ResolvedPaintStrokeOptions,
-    fill_options: ResolvedPaintFillOptions,
-    path_offsets: Vec<shrimply_paint_geometry::ResolvedPathOffset>,
-    shaky_paths: Vec<ResolvedShakyPath>,
-    canvas_operations: Vec<CanvasOperation>,
-    opacity: f32,
-    blend_mode: LayerBlendMode,
-    palette: Vec<shrimply_paint_render::ResolvedPaintPaletteEntry>,
+    pub(super) drawing: PaintDrawing,
+    pub(super) revision: u64,
+    pub(super) layer: PaintLayer,
 }
 
 pub struct PaintPreviewRender {
@@ -59,34 +114,10 @@ pub fn resolve_onion_frame(
     render: PaintPreviewRender,
     builder: &impl PreviewBuilder,
 ) -> PaintOnionFrame {
-    let PaintPreviewRender {
-        path_offsets,
-        shaky_paths,
-        canvas_operations,
-        opacity,
-        blend_mode,
-    } = render;
     PaintOnionFrame {
         drawing,
         revision: paint.revision,
-        mapping: PaintMapping::new(
-            geometry.local_to_canvas,
-            builder.viewport().canvas_to_screen,
-            builder.viewport().surface_rect,
-            resolve_stroke_transform(paint, builder),
-            geometry.source_size,
-            &canvas_operations,
-        ),
-        stroke_options: resolve_stroke_options(paint, builder),
-        fill_options: ResolvedPaintFillOptions {
-            closure_tolerance: builder.resolve(&paint.fill.closure_tolerance),
-        },
-        path_offsets,
-        shaky_paths,
-        canvas_operations,
-        opacity,
-        blend_mode,
-        palette: resolve_palette(paint, builder),
+        layer: PaintLayer::resolve(paint, geometry, render, builder),
     }
 }
 
@@ -268,16 +299,8 @@ struct PaintHandler {
     target: PreviewTarget,
     paint: PaintItem,
     drawing: PaintDrawing,
-    mapping: PaintMapping,
-    stroke_options: ResolvedPaintStrokeOptions,
-    fill_options: ResolvedPaintFillOptions,
-    path_offsets: Vec<shrimply_paint_geometry::ResolvedPathOffset>,
-    shaky_paths: Vec<ResolvedShakyPath>,
-    canvas_operations: Vec<CanvasOperation>,
-    opacity: f32,
-    blend_mode: LayerBlendMode,
+    layer: PaintLayer,
     onion_frames: [Option<PaintOnionFrame>; 2],
-    palette: Vec<shrimply_paint_render::ResolvedPaintPaletteEntry>,
     drawing_cache: std::cell::RefCell<shrimply_paint_render::PaintCache>,
     active_cache: std::cell::RefCell<shrimply_paint_render::PaintCache>,
     onion_cache: std::cell::RefCell<shrimply_paint_render::PaintCache>,
@@ -298,25 +321,10 @@ impl PaintHandler {
         target: PreviewTarget,
         builder: &impl PreviewBuilder,
     ) -> Self {
-        let PaintPreviewRender {
-            path_offsets,
-            shaky_paths,
-            canvas_operations,
-            opacity,
-            blend_mode,
-        } = render;
         let geometry = builder
             .target_geometry(target)
             .expect("paint preview target geometry is missing");
-        let stroke_transform = resolve_stroke_transform(paint, builder);
-        let mapping = PaintMapping::new(
-            geometry.local_to_canvas,
-            builder.viewport().canvas_to_screen,
-            builder.viewport().surface_rect,
-            stroke_transform,
-            geometry.source_size,
-            &canvas_operations,
-        );
+        let layer = PaintLayer::resolve(paint, geometry, render, builder);
         let state = builder
             .extension(target, PAINT_PREVIEW_STATE)
             .and_then(|state| state.downcast_ref::<PaintPreviewState>())
@@ -326,18 +334,8 @@ impl PaintHandler {
             target,
             paint: paint.clone(),
             drawing: builder.resolve(&paint.drawing),
-            mapping,
-            stroke_options: resolve_stroke_options(paint, builder),
-            fill_options: ResolvedPaintFillOptions {
-                closure_tolerance: builder.resolve(&paint.fill.closure_tolerance),
-            },
-            path_offsets,
-            shaky_paths,
-            canvas_operations,
-            opacity,
-            blend_mode,
+            layer,
             onion_frames,
-            palette: resolve_palette(paint, builder),
             drawing_cache: std::cell::RefCell::new(shrimply_paint_render::PaintCache::default()),
             active_cache: std::cell::RefCell::new(shrimply_paint_render::PaintCache::default()),
             onion_cache: std::cell::RefCell::new(shrimply_paint_render::PaintCache::default()),
@@ -374,8 +372,8 @@ impl PaintHandler {
             eraser_scale: self.state.eraser_scale,
             fill_tolerance: self.state.fill_tolerance,
             palette_index: self.state.palette_index.min(maximum_palette_index),
-            mapping: self.mapping,
-            stroke_options: self.stroke_options,
+            mapping: self.layer.mapping,
+            stroke_options: self.layer.stroke_options,
             initial: Some(input.sample),
             latest: input.sample,
             live: PaintDrawing::default(),
@@ -391,9 +389,9 @@ impl PaintHandler {
     }
 
     fn accepts_pointer(&self, point: Vec2, mode: PaintPreviewMode) -> bool {
-        self.mapping.contains_screen(point)
+        self.layer.mapping.contains_screen(point)
             || (mode == PaintPreviewMode::StrokeTransform
-                && self.mapping.hits_transform_control(point))
+                && self.layer.mapping.hits_transform_control(point))
     }
 
     fn current_state<'a>(&self, context: &'a dyn PreviewContext) -> Option<&'a PaintPreviewState> {
@@ -419,7 +417,8 @@ impl PaintHandler {
     fn refresh_paint(&mut self, context: &dyn PreviewContext, edits: &mut dyn PreviewEditSink) {
         self.paint = paint_mut(edits, self.target).clone();
         self.drawing = self.paint.drawing.value_at(context.local_time());
-        self.mapping = self
+        self.layer.mapping = self
+            .layer
             .mapping
             .with_stroke(resolved_stroke_at(&self.paint, context.local_time()));
     }
@@ -525,17 +524,7 @@ impl PreviewProvider for PaintHandler {
     fn on_draw(&mut self, canvas: &PreviewCanvas, context: &dyn PreviewContext) {
         let state = self.current_state(context).unwrap_or(&self.state);
         let adjusting = state.adjusting || self.control_adjusting;
-        let renderer = PreviewPaintRenderer {
-            mapping: self.mapping,
-            stroke_options: &self.stroke_options,
-            fill_options: self.fill_options,
-            path_offsets: &self.path_offsets,
-            shaky_paths: &self.shaky_paths,
-            canvas_operations: &self.canvas_operations,
-            opacity: self.opacity,
-            blend_mode: self.blend_mode,
-            palette: &self.palette,
-        };
+        let renderer = self.layer.renderer();
         let drew_active = self.gesture.as_ref().is_some_and(|gesture| {
             gesture.draw_active(
                 canvas,
@@ -564,10 +553,16 @@ impl PreviewProvider for PaintHandler {
         shrimply_preview_provider_nori::with_control_outline(canvas, |canvas| {
             let selection_color = shrimply_preview_provider_nori::selection_color();
             match state.mode {
-                PaintPreviewMode::Pen if adjusting && !state.eraser => {
-                    draw_adjust_nodes(canvas, &self.drawing, &self.mapping, state, selection_color)
+                PaintPreviewMode::Pen if adjusting && !state.eraser => draw_adjust_nodes(
+                    canvas,
+                    &self.drawing,
+                    &self.layer.mapping,
+                    state,
+                    selection_color,
+                ),
+                PaintPreviewMode::StrokeTransform => {
+                    draw_stroke_transform(canvas, &self.layer.mapping)
                 }
-                PaintPreviewMode::StrokeTransform => draw_stroke_transform(canvas, &self.mapping),
                 PaintPreviewMode::Pen | PaintPreviewMode::Fill => {}
             }
             if let Some(gesture) = &self.gesture {
@@ -575,9 +570,9 @@ impl PreviewProvider for PaintHandler {
             } else if !adjusting && let Some(pointer) = self.pointer {
                 draw_tool_cursor(
                     canvas,
-                    self.mapping,
+                    self.layer.mapping,
                     state,
-                    self.stroke_options,
+                    self.layer.stroke_options,
                     pointer,
                     selection_color,
                 );
@@ -798,36 +793,21 @@ impl PaintMapping {
         })
     }
 
+    fn bounds(self) -> shrimply_preview_provider_nori::Rect {
+        shrimply_preview_provider_nori::Rect::from_min_size(Vec2::ZERO, self.source_size)
+    }
+
     fn hits_transform_control(self, point: Vec2) -> bool {
-        let anchor = self.item_to_screen.transform_point2(self.stroke.position);
-        let (_, rotation) = rotation_handle(self);
-        let bounds =
-            shrimply_preview_provider_nori::Rect::from_min_size(Vec2::ZERO, self.source_size);
-        shrimply_preview_provider_nori::hit_keypoint(point, anchor)
-            || shrimply_preview_provider_nori::hit_keypoint(point, rotation)
-            || shrimply_preview_provider_nori::hit_bounds_handle(point, self.raw_to_screen, bounds)
-                .is_some()
+        hit_stroke_transform_handle(self, point).is_some()
     }
 
     fn screen_radius_to_raw(self, radius: f32) -> f32 {
-        let Some(inverse) = self.screen_to_raw else {
-            return 0.0;
-        };
-        inverse
-            .transform_vector2(Vec2::X * radius)
-            .length()
-            .max(inverse.transform_vector2(Vec2::Y * radius).length())
+        self.screen_to_raw
+            .map_or(0.0, |matrix| max_axis_scale(matrix, radius))
     }
 
     fn item_radius_to_screen(self, radius: f32) -> f32 {
-        self.item_to_screen
-            .transform_vector2(Vec2::X * radius)
-            .length()
-            .max(
-                self.item_to_screen
-                    .transform_vector2(Vec2::Y * radius)
-                    .length(),
-            )
+        max_axis_scale(self.item_to_screen, radius)
     }
 }
 
@@ -1049,12 +1029,7 @@ impl PaintGesture {
             let Some(raw) = self.mapping.screen_to_raw(sample.position) else {
                 continue;
             };
-            let diameter = self.stroke_options.width
-                * self.eraser_scale
-                * shrimply_paint_geometry::pressure_diameter_scale(
-                    self.stroke_options.thinning,
-                    sample.pressure,
-                );
+            let diameter = stroke_diameter(self.stroke_options, self.eraser_scale, sample.pressure);
             let raw_radius = self
                 .mapping
                 .screen_radius_to_raw(self.mapping.item_radius_to_screen(diameter * 0.5))
@@ -1074,6 +1049,23 @@ impl PaintGesture {
         changed
     }
 
+    fn prepare_geometry(
+        &self,
+        drawing: &PaintDrawing,
+        revision: u64,
+    ) -> shrimply_paint_geometry::PreparedGeometry {
+        shrimply_paint_geometry::prepare_geometry(
+            drawing,
+            revision,
+            &self.stroke_options,
+            ResolvedPaintFillOptions {
+                closure_tolerance: self.fill_tolerance,
+            },
+            self.mapping.stroke,
+            self.mapping.source_size,
+        )
+    }
+
     fn fill(
         &mut self,
         samples: &[PointerSample],
@@ -1089,25 +1081,14 @@ impl PaintGesture {
         };
         let time = edits.keyframe_time();
         let paint = paint_mut(edits, self.target);
-        let transform = self.mapping.stroke;
-        let source_size = self.mapping.source_size;
         let (drawing, revision) = editable_drawing_mut(paint, time);
-        let geometry = shrimply_paint_geometry::prepare_geometry(
-            drawing,
-            *revision,
-            &self.stroke_options,
-            ResolvedPaintFillOptions {
-                closure_tolerance: self.fill_tolerance,
-            },
-            transform,
-            source_size,
-        );
+        let geometry = self.prepare_geometry(drawing, *revision);
         toggle_fill(
             drawing,
             revision,
             &geometry,
             raw,
-            transform.matrix(),
+            self.mapping.stroke.matrix(),
             self.palette_index,
         )
     }
@@ -1136,20 +1117,10 @@ impl PaintGesture {
             return false;
         }
         let transform = self.mapping.stroke;
-        let source_size = self.mapping.source_size;
         let time = edits.keyframe_time();
         let paint = paint_mut(edits, self.target);
         let (drawing, revision) = editable_drawing_mut(paint, time);
-        let geometry = shrimply_paint_geometry::prepare_geometry(
-            drawing,
-            *revision,
-            &self.stroke_options,
-            ResolvedPaintFillOptions {
-                closure_tolerance: self.fill_tolerance,
-            },
-            transform,
-            source_size,
-        );
+        let geometry = self.prepare_geometry(drawing, *revision);
         let path: Vec<_> = self
             .object_erase_path
             .iter()
@@ -1158,15 +1129,7 @@ impl PaintGesture {
         let radii: Vec<_> = self
             .object_erase_path
             .iter()
-            .map(|(_, pressure)| {
-                self.stroke_options.width
-                    * self.eraser_scale
-                    * shrimply_paint_geometry::pressure_diameter_scale(
-                        self.stroke_options.thinning,
-                        *pressure,
-                    )
-                    * 0.5
-            })
+            .map(|(_, pressure)| stroke_diameter(self.stroke_options, self.eraser_scale, *pressure) * 0.5)
             .collect();
         let hits = shrimply_paint_geometry::hit_test_objects_sweep(&geometry, &path, &radii);
         let changed = erase_objects(drawing, revision, &hits.stroke_ids, &hits.fill_ids);
@@ -1385,22 +1348,16 @@ impl PaintGesture {
         canvas: &PreviewCanvas,
         selection_color: shrimply_preview_provider_nori::Color,
     ) {
-        if !self.eraser {
-            return;
-        }
-        let diameter = self.stroke_options.width
-            * self.eraser_scale
-            * shrimply_paint_geometry::pressure_diameter_scale(
-                self.stroke_options.thinning,
-                self.latest.pressure,
+        if self.eraser {
+            draw_brush_ring(
+                canvas,
+                self.mapping,
+                self.stroke_options,
+                self.eraser_scale,
+                self.latest,
+                selection_color,
             );
-        let radius = self.mapping.item_radius_to_screen(diameter * 0.5);
-        shrimply_preview_provider_nori::drawing::circle(
-            canvas,
-            self.latest.position,
-            radius,
-            Paint::stroke(Stroke::new(selection_color, 2.0)),
-        );
+        }
     }
 }
 
@@ -1473,31 +1430,11 @@ fn resolved_stroke_at(paint: &PaintItem, time: Time) -> ResolvedTransform2D {
     }
 }
 
-fn editable_drawing_mut(paint: &mut PaintItem, time: Time) -> (&mut PaintDrawing, &mut u64) {
-    let drawing = match &mut paint.drawing.base {
-        TimelineBase::Const(drawing) => drawing,
-        TimelineBase::Keyframes(keyframes) => {
-            if let Some(key) = keyframes.iter_mut().find(|key| key.time().approx_eq(time)) {
-                *key.time_mut() = time;
-            } else {
-                keyframes.push(PaintDrawing::keyframe(time, PaintDrawing::default()));
-            }
-            keyframes.sort_by_key(|keyframe| keyframe.time());
-            let index = keyframes
-                .iter()
-                .position(|keyframe| keyframe.time() == time)
-                .expect("paint drawing keyframe is missing");
-            keyframes[index].value_mut()
-        }
-    };
-    (drawing, &mut paint.revision)
-}
-
-fn set_timeline_value<T: TimelineValueType + PartialEq>(
+fn upsert_keyframe_mut<T: TimelineValueType>(
     timeline: &mut TimelineValue<T>,
     time: Time,
-    value: T,
-) -> bool {
+    default_value: impl FnOnce() -> T,
+) -> (&mut T, bool) {
     let mut changed_time = false;
     let current = match &mut timeline.base {
         TimelineBase::Const(current) => current,
@@ -1507,16 +1444,30 @@ fn set_timeline_value<T: TimelineValueType + PartialEq>(
                 *key.time_mut() = time;
             } else {
                 changed_time = true;
-                keyframes.push(T::keyframe(time, value.clone()));
+                keyframes.push(T::keyframe(time, default_value()));
             }
             keyframes.sort_by_key(|keyframe| keyframe.time());
             let index = keyframes
                 .iter()
                 .position(|keyframe| keyframe.time() == time)
-                .expect("transform keyframe is missing");
+                .expect("timeline keyframe is missing");
             keyframes[index].value_mut()
         }
     };
+    (current, changed_time)
+}
+
+fn editable_drawing_mut(paint: &mut PaintItem, time: Time) -> (&mut PaintDrawing, &mut u64) {
+    let (drawing, _) = upsert_keyframe_mut(&mut paint.drawing, time, PaintDrawing::default);
+    (drawing, &mut paint.revision)
+}
+
+fn set_timeline_value<T: TimelineValueType + PartialEq>(
+    timeline: &mut TimelineValue<T>,
+    time: Time,
+    value: T,
+) -> bool {
+    let (current, changed_time) = upsert_keyframe_mut(timeline, time, || value.clone());
     if *current == value {
         return changed_time;
     }
@@ -1653,12 +1604,15 @@ fn draw_adjust_nodes(
         Color::new(0.125, 0.5, 0.875, SELECTION_ALPHA),
         CONNECTION_WIDTH,
     );
+    let mut points = Vec::new();
     for stroke in &drawing.strokes {
-        let points: Vec<_> = stroke
-            .points
-            .iter()
-            .map(|point| mapping.raw_to_screen.transform_point2(point.position))
-            .collect();
+        points.clear();
+        points.extend(
+            stroke
+                .points
+                .iter()
+                .map(|point| mapping.raw_to_screen.transform_point2(point.position)),
+        );
         shrimply_preview_provider_nori::drawing::polyline(
             painter,
             &points,
@@ -1668,10 +1622,12 @@ fn draw_adjust_nodes(
     }
     for fill in &drawing.fills {
         for boundary in &fill.loops {
-            let points: Vec<_> = boundary
-                .iter()
-                .map(|point| mapping.raw_to_screen.transform_point2(*point))
-                .collect();
+            points.clear();
+            points.extend(
+                boundary
+                    .iter()
+                    .map(|point| mapping.raw_to_screen.transform_point2(*point)),
+            );
             shrimply_preview_provider_nori::drawing::polyline(
                 painter,
                 &points,
@@ -1741,8 +1697,7 @@ fn draw_adjust_nodes(
 
 fn draw_stroke_transform(painter: &PreviewCanvas, mapping: &PaintMapping) {
     let color = shrimply_preview_provider_nori::selection_color();
-    let bounds =
-        shrimply_preview_provider_nori::Rect::from_min_size(Vec2::ZERO, mapping.source_size);
+    let bounds = mapping.bounds();
     let (stem, rotation) = rotation_handle(*mapping);
     let anchor = mapping
         .item_to_screen
@@ -1764,12 +1719,12 @@ fn draw_stroke_transform(painter: &PreviewCanvas, mapping: &PaintMapping) {
     shrimply_preview_provider_nori::draw_anchor(painter, anchor);
 }
 
-fn hit_stroke_transform(mapping: PaintMapping, point: Vec2) -> StrokeTransformDrag {
+fn hit_stroke_transform_handle(mapping: PaintMapping, point: Vec2) -> Option<StrokeTransformDrag> {
     let anchor = mapping
         .item_to_screen
         .transform_point2(mapping.stroke.position);
     if shrimply_preview_provider_nori::hit_keypoint(point, anchor) {
-        return StrokeTransformDrag::Anchor;
+        return Some(StrokeTransformDrag::Anchor);
     }
     let (_, rotation) = rotation_handle(mapping);
     if shrimply_preview_provider_nori::hit_keypoint(point, rotation) {
@@ -1777,30 +1732,45 @@ fn hit_stroke_transform(mapping: PaintMapping, point: Vec2) -> StrokeTransformDr
             .screen_to_item(point)
             .and_then(|point| vector_angle_degrees(point - mapping.stroke.position))
             .unwrap_or(mapping.stroke.rotation_degrees);
-        return StrokeTransformDrag::Rotate { start_angle };
+        return Some(StrokeTransformDrag::Rotate { start_angle });
     }
-    let bounds =
-        shrimply_preview_provider_nori::Rect::from_min_size(Vec2::ZERO, mapping.source_size);
-    shrimply_preview_provider_nori::hit_bounds_handle(point, mapping.raw_to_screen, bounds).map_or(
-        StrokeTransformDrag::Move,
-        |handle| {
-            let (x, y) = handle.axes();
-            StrokeTransformDrag::Scale {
-                x: x != 0,
-                y: y != 0,
-            }
-        },
+    shrimply_preview_provider_nori::hit_bounds_handle(
+        point,
+        mapping.raw_to_screen,
+        mapping.bounds(),
     )
+    .map(|handle| {
+        let (x, y) = handle.axes();
+        StrokeTransformDrag::Scale {
+            x: x != 0,
+            y: y != 0,
+        }
+    })
+}
+
+fn hit_stroke_transform(mapping: PaintMapping, point: Vec2) -> StrokeTransformDrag {
+    hit_stroke_transform_handle(mapping, point).unwrap_or(StrokeTransformDrag::Move)
 }
 
 fn rotation_handle(mapping: PaintMapping) -> (Vec2, Vec2) {
-    let bounds =
-        shrimply_preview_provider_nori::Rect::from_min_size(Vec2::ZERO, mapping.source_size);
     shrimply_preview_provider_nori::rotation_handle_segment(
         mapping.raw_to_screen,
-        bounds,
+        mapping.bounds(),
         mapping.surface_rect,
     )
+}
+
+fn max_axis_scale(matrix: Mat3, radius: f32) -> f32 {
+    matrix
+        .transform_vector2(Vec2::X * radius)
+        .length()
+        .max(matrix.transform_vector2(Vec2::Y * radius).length())
+}
+
+fn stroke_diameter(options: ResolvedPaintStrokeOptions, scale: f32, pressure: Option<f32>) -> f32 {
+    options.width
+        * scale
+        * shrimply_paint_geometry::pressure_diameter_scale(options.thinning, pressure)
 }
 
 fn scale_component(pointer: f32, start_pointer: f32, start_scale: f32) -> f32 {
@@ -1831,6 +1801,23 @@ pub fn step_fill_tolerance(tolerance: f32, larger: bool) -> f32 {
     (tolerance.round() + direction).clamp(1.0, MAX_TOOL_SIZE)
 }
 
+fn draw_brush_ring(
+    painter: &PreviewCanvas,
+    mapping: PaintMapping,
+    options: ResolvedPaintStrokeOptions,
+    scale: f32,
+    sample: PointerSample,
+    color: Color,
+) {
+    let diameter = stroke_diameter(options, scale, sample.pressure);
+    shrimply_preview_provider_nori::drawing::circle(
+        painter,
+        sample.position,
+        mapping.item_radius_to_screen(diameter * 0.5),
+        Paint::stroke(Stroke::new(color, 2.0)),
+    );
+}
+
 fn draw_tool_cursor(
     painter: &PreviewCanvas,
     mapping: PaintMapping,
@@ -1849,18 +1836,12 @@ fn draw_tool_cursor(
     {
         return;
     }
-    let scale = if eraser {
-        state.eraser_scale
-    } else {
-        state.pen_scale
-    };
-    let diameter = options.width
-        * scale
-        * shrimply_paint_geometry::pressure_diameter_scale(options.thinning, input.sample.pressure);
-    shrimply_preview_provider_nori::drawing::circle(
+    draw_brush_ring(
         painter,
-        input.sample.position,
-        mapping.item_radius_to_screen(diameter * 0.5),
-        Paint::stroke(Stroke::new(color, 2.0)),
+        mapping,
+        options,
+        state.brush_scale(eraser),
+        input.sample,
+        color,
     );
 }

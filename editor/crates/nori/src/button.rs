@@ -174,7 +174,8 @@ impl Button {
     }
 
     pub fn draw(&mut self, config: Config) -> Draw {
-        let now = Instant::now();
+        let mut now = None;
+        let mut clock = || *now.get_or_insert_with(Instant::now);
         let appearance = config.appearance.unwrap_or_else(|| APPEARANCE.get());
         self.ripple_enabled = appearance.ripple;
         let (hovered, pressed) = config.interaction.unwrap_or((self.hovered, self.pressed));
@@ -191,17 +192,16 @@ impl Button {
         let background = self
             .background
             .get_or_insert_with(|| Transition::new(target));
-        let animating = background.advance(now, target, appearance.timing);
+        let animating =
+            !background.is_settled(target) && background.advance(clock(), target, appearance.timing);
+        let scale_target = if pressed {
+            f64::from(appearance.pressed_scale)
+        } else {
+            1.0
+        };
         let scale = self.scale.get_or_insert_with(|| Transition::new(1.0));
-        let scaling = scale.advance(
-            now,
-            if pressed {
-                f64::from(appearance.pressed_scale)
-            } else {
-                1.0
-            },
-            appearance.spatial_timing,
-        );
+        let scaling = !scale.is_settled(scale_target)
+            && scale.advance(clock(), scale_target, appearance.spatial_timing);
         let size = config.bounds.size() * scale.value() as f32;
         let center = config.bounds.center();
         let bounds = Rect::from_min_max(center - size * 0.5, center + size * 0.5);
@@ -220,11 +220,12 @@ impl Button {
                 None
             };
             let normal = normal_radius.min(radius_limit);
-            let target = target_radius.unwrap_or(normal).min(radius_limit);
+            let target = f64::from(target_radius.unwrap_or(normal).min(radius_limit));
             let corner = self
                 .corner
                 .get_or_insert_with(|| Transition::new(f64::from(normal)));
-            let rounding = corner.advance(now, f64::from(target), appearance.spatial_timing);
+            let rounding = !corner.is_settled(target)
+                && corner.advance(clock(), target, appearance.spatial_timing);
             ((corner.value() as f32).clamp(0.0, radius_limit), rounding)
         } else {
             self.corner = None;
@@ -235,14 +236,14 @@ impl Button {
                 self.ripple = Some(Ripple::new(center));
             }
             if !pressed && let Some(ripple) = &mut self.ripple {
-                ripple.release(now);
+                ripple.release(clock());
             }
         } else {
             self.ripple = None;
         }
         let ripple = self
             .ripple
-            .and_then(|ripple| ripple.draw(now, bounds, config.color));
+            .and_then(|ripple| ripple.draw(clock(), bounds, config.color));
         if ripple.is_none() {
             self.ripple = None;
         }
@@ -270,7 +271,9 @@ impl Draw {
     }
 
     pub fn paint_with(&self, canvas: &ika::gpu::canvas::Canvas, corners: ika::draw::Corners) {
-        canvas.rect(self.background.bounds, corners, self.background.color);
+        if !self.background.color.is_transparent() {
+            canvas.rect(self.background.bounds, corners, self.background.color);
+        }
         if let Some(ripple) = self.ripple {
             canvas.save();
             canvas.clip_rect(self.background.bounds, corners);

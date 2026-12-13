@@ -1427,7 +1427,7 @@ impl<'a, 's> Runtime<'a, 's> {
                             return Ok(Value::String(element.id.clone().into()));
                         }
                         let property =
-                            reactive_animation::property_name(name).ok_or_else(|| {
+                            Property::from_name(name).ok_or_else(|| {
                                 self.error(
                                     "S305",
                                     format!("unknown element property '{name}'"),

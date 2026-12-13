@@ -592,6 +592,84 @@ pub struct Property {
     pub control: shrimply_inspector_core::InspectorControl,
 }
 
+#[derive(Default)]
+pub(crate) enum Gesture {
+    #[default]
+    None,
+    Seek(crate::editor::inspect::SeekDrag),
+    StepRepeat(Action, Instant),
+    Scrub {
+        scrub: property::Scrub,
+        lock: Option<nori_winit::PointerLock>,
+    },
+    Divider(Divider),
+    Timeline {
+        button: shrimply_timeline_nori::scene::PointerButton,
+        lock: Option<nori_winit::PointerLock>,
+    },
+    Preview(shrimply_preview_interaction_nori::surface::PointerButton),
+    AutoScroll(nori_ui::AutoScroll),
+}
+
+impl Gesture {
+    pub(crate) fn is_none(&self) -> bool {
+        matches!(self, Self::None)
+    }
+
+    pub(crate) fn auto_scroll(&self) -> Option<&nori_ui::AutoScroll> {
+        match self {
+            Self::AutoScroll(scroll) => Some(scroll),
+            _ => None,
+        }
+    }
+
+    fn auto_scroll_mut(&mut self) -> Option<&mut nori_ui::AutoScroll> {
+        match self {
+            Self::AutoScroll(scroll) => Some(scroll),
+            _ => None,
+        }
+    }
+
+    fn pointer_lock(&self) -> Option<&nori_winit::PointerLock> {
+        match self {
+            Self::Scrub { lock, .. } | Self::Timeline { lock, .. } => lock.as_ref(),
+            _ => None,
+        }
+    }
+
+    fn pointer_lock_mut(&mut self) -> Option<&mut nori_winit::PointerLock> {
+        match self {
+            Self::Scrub { lock, .. } | Self::Timeline { lock, .. } => lock.as_mut(),
+            _ => None,
+        }
+    }
+
+    fn step_deadline(&self) -> Option<Instant> {
+        match *self {
+            Self::StepRepeat(_, at) => Some(at),
+            _ => None,
+        }
+    }
+
+    fn preview_button(&self) -> Option<shrimply_preview_interaction_nori::surface::PointerButton> {
+        match *self {
+            Self::Preview(button) => Some(button),
+            _ => None,
+        }
+    }
+
+    fn timeline_button(&self) -> Option<shrimply_timeline_nori::scene::PointerButton> {
+        match *self {
+            Self::Timeline { button, .. } => Some(button),
+            _ => None,
+        }
+    }
+
+    fn is_scrub(&self) -> bool {
+        matches!(self, Self::Scrub { .. })
+    }
+}
+
 /// Input, focus, retained controls and accessibility belong to one native
 /// window. Documents, signals and the GPU device belong to the application.
 #[derive(Default)]
@@ -601,8 +679,7 @@ pub(crate) struct WindowState {
     close_after_picker: bool,
     pub(crate) presenter: Option<ika::gpu::scene::SurfacePresenter>,
     closed: bool,
-    seeking: Option<crate::editor::inspect::SeekDrag>,
-    step_repeat: Option<(Action, Instant)>,
+    pub(crate) gesture: Gesture,
     #[cfg(not(target_arch = "wasm32"))]
     access_adapter: Option<access::Adapter>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -611,15 +688,12 @@ pub(crate) struct WindowState {
     pub controls: Controls<Action>,
     pub pointer: Pointer,
     text_cursor: bool,
-    pub(crate) auto_scroll: Option<nori_ui::AutoScroll>,
     pub nodes: Vec<(&'static str, &'static str, Rect)>,
     pub dialog: Option<Dialog>,
     pub(crate) modal_parents: Vec<Dialog>,
     pub(crate) exiting_dialog: Option<Dialog>,
     pub(crate) dropdown: Option<dropdown::Popup>,
     pub(crate) restore_dropdown_focus: Option<Action>,
-    pointer_lock: Option<nori_winit::PointerLock>,
-    scrub: Option<property::Scrub>,
     drag: nori_ui::drag::DragDrop<String, String, Pane>,
     touch_scroll: nori::input::scroll::TouchScroll,
     trackpad: Option<nori_ui::scale::ScrollGesture<Action>>,
@@ -631,9 +705,6 @@ pub(crate) struct WindowState {
     #[cfg(not(target_arch = "wasm32"))]
     last_canvas: Option<Canvas>,
     modifiers: ModifiersState,
-    divider: Option<Divider>,
-    timeline_capture: Option<shrimply_timeline_nori::scene::PointerButton>,
-    preview_capture: Option<shrimply_preview_interaction_nori::surface::PointerButton>,
     last_press: Option<(Instant, Vec2)>,
     entry_press: Option<(Instant, Vec2, u8)>,
     #[cfg(target_os = "android")]
@@ -683,6 +754,7 @@ pub struct App {
     preferences: preferences::SharedPreferences,
     settings: settings::Settings,
     proxy: EventLoopProxy<Event>,
+    _process_observer: shrimply_resource_pipeline::process::ProcessObserver,
     #[cfg(not(target_arch = "wasm32"))]
     path: Option<PathBuf>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -798,6 +870,12 @@ pub fn run(
             let _ = wake.send_event(Event::Wake);
         })))
     };
+    let process_observer = {
+        let wake = proxy.clone();
+        shrimply_resource_pipeline::process::subscribe_changes(move || {
+            let _ = wake.send_event(Event::Wake);
+        })
+    };
     let mut app = App {
         ui: Box::default(),
         children: Vec::new(),
@@ -833,6 +911,7 @@ pub fn run(
         preferences,
         settings: settings::Settings::default(),
         proxy,
+        _process_observer: process_observer,
         window_preferences: None,
         #[cfg(not(target_arch = "wasm32"))]
         gpu: None,
@@ -1025,7 +1104,7 @@ impl App {
     }
 
     fn redraw(&mut self, event_loop: &ActiveEventLoop) {
-        if let Some(seek) = &mut self.ui.seeking {
+        if let Gesture::Seek(seek) = &mut self.ui.gesture {
             seek.flush();
         }
         self.flush_scrub();
@@ -1093,13 +1172,10 @@ impl App {
             })
         });
         self.frame_arena = arena;
-        if self
-            .ui
-            .seeking
-            .as_ref()
-            .is_some_and(|seek| self.ui.controls.captured() != Some(Action::Seek(seek.player)))
+        if let Gesture::Seek(seek) = &self.ui.gesture
+            && self.ui.controls.captured() != Some(Action::Seek(seek.player))
         {
-            self.ui.seeking = None;
+            self.ui.gesture = Gesture::None;
         }
         if self.ui.presenter.is_none()
             && self.ui.dialog.is_none()
@@ -1155,7 +1231,7 @@ impl App {
             self.window().request_redraw();
         }
         self.update_ime();
-        let text_cursor = self.ui.auto_scroll.is_none()
+        let text_cursor = self.ui.gesture.auto_scroll().is_none()
             && self
                 .ui
                 .dropdown
@@ -1400,7 +1476,7 @@ impl App {
 
         let interval = if child_active
             || self.ui.controls.animating
-            || self.ui.auto_scroll.is_some()
+            || self.ui.gesture.auto_scroll().is_some()
             || self.ui.touch_scroll.animating()
         {
             FRAME
@@ -1707,8 +1783,8 @@ impl ApplicationHandler<Event> for App {
     ) {
         if self
             .ui
-            .pointer_lock
-            .as_ref()
+            .gesture
+            .pointer_lock()
             .is_some_and(nori_winit::PointerLock::uses_raw_motion)
             && let winit::event::DeviceEvent::MouseMotion { delta: (dx, dy) } = event
         {
@@ -1792,12 +1868,14 @@ impl App {
                 }
                 return;
             }
-            WindowEvent::CursorLeft { .. } if self.ui.pointer_lock.is_some() => return,
-            WindowEvent::CursorMoved { position, .. } if self.ui.pointer_lock.is_some() => {
+            WindowEvent::CursorLeft { .. } if self.ui.gesture.pointer_lock().is_some() => return,
+            WindowEvent::CursorMoved { position, .. }
+                if self.ui.gesture.pointer_lock().is_some() =>
+            {
                 if let Some(delta) = self
                     .ui
-                    .pointer_lock
-                    .as_mut()
+                    .gesture
+                    .pointer_lock_mut()
                     .and_then(|lock| lock.cursor_moved(position))
                 {
                     self.relative_motion(delta);
@@ -1815,7 +1893,7 @@ impl App {
                     && let Some(old) = previous
                     && !self.ui.pointer.pressed
                     && self.ui.controls.captured().is_none()
-                    && self.ui.auto_scroll.is_none()
+                    && self.ui.gesture.is_none()
                     && self.ui.dropdown.is_none()
                     && self
                         .ui

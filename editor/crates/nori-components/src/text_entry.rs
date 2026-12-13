@@ -806,7 +806,7 @@ impl TextEntry {
         style: EntryStyle<'_>,
     ) {
         let font = style.font;
-        self.font = font.resolve();
+        font.sync_style(&mut self.font);
         self.caret = None;
         if !style.focused {
             self.preedit = None;
@@ -836,6 +836,11 @@ impl TextEntry {
                 )
             };
         let empty = text.is_empty();
+        if empty && !style.focused && self.multiline.is_none() {
+            self.offset = 0.0;
+            painter.draw_ellipsized(bounds, style.placeholder, font, style.placeholder_color);
+            return;
+        }
         let masked = Self::display(text, self.password);
         let layout = self.layout(&masked);
         let at = |offset, affinity| {
@@ -867,14 +872,14 @@ impl TextEntry {
             self.offset = (layout.size.x + 1. - bounds.width()) * style.alignment;
         }
         let origin = self.origin(bounds, layout.size.y);
-        let painter = painter.with_clip_rect(bounds);
+        let needs_clip = self.multiline.is_some()
+            || self.offset != 0.0
+            || layout.size.x > bounds.width()
+            || layout.size.y > bounds.height();
+        let clipped = needs_clip.then(|| painter.with_clip_rect(bounds));
+        let painter = clipped.as_ref().unwrap_or(painter);
         if empty {
-            painter.system_text_ellipsized(
-                bounds,
-                style.placeholder,
-                font,
-                style.placeholder_color,
-            );
+            painter.draw_ellipsized(bounds, style.placeholder, font, style.placeholder_color);
         } else {
             painter.draw_text(origin, &layout, style.foreground);
         }

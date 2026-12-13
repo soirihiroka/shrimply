@@ -61,30 +61,20 @@ impl Stroke {
     }
 }
 
-macro_rules! spatial_ops {
-    ($( $variant:ident => ($name:literal, $doc:literal) ),+ $(,)?) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-        pub enum Op { $( $variant ),+ }
-        impl Op {
-            pub const ALL: [Self; [$(stringify!($variant)),+].len()] = [$(Self::$variant),+];
-            pub fn declaration(self) -> (&'static str, &'static str) {
-                match self { $( Self::$variant => ($name, $doc) ),+ }
-            }
-        }
-    };
-}
-
-spatial_ops! {
-    Mesh => ("Mesh3D", "Make an indexed triangle mesh from world-space vertices."),
-    Transform => ("Transform3D", "Scale, rotate, and translate a 3D object around the world origin."),
-    Cube => ("Cube", "Make a cube at the world origin."),
-    Prism => ("Prism", "Make a rectangular prism from three lengths."),
-    Sphere => ("Sphere", "Make a sphere at the world origin."),
-    Torus => ("Torus", "Make a torus around the world z-axis."),
-    Cylinder => ("Cylinder", "Make a capped cylinder along the world z-axis."),
-    Cone => ("Cone", "Make a cone along the world z-axis."),
-    Line => ("Line3D", "Make a solid cylindrical segment between two world points."),
-    Dot => ("Dot3D", "Make a small sphere centered at a world point."),
+define_native_ops! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Op {
+        Mesh => ("Mesh3D", "Make an indexed triangle mesh from world-space vertices."),
+        Transform => ("Transform3D", "Scale, rotate, and translate a 3D object around the world origin."),
+        Cube => ("Cube", "Make a cube at the world origin."),
+        Prism => ("Prism", "Make a rectangular prism from three lengths."),
+        Sphere => ("Sphere", "Make a sphere at the world origin."),
+        Torus => ("Torus", "Make a torus around the world z-axis."),
+        Cylinder => ("Cylinder", "Make a capped cylinder along the world z-axis."),
+        Cone => ("Cone", "Make a cone along the world z-axis."),
+        Line => ("Line3D", "Make a solid cylindrical segment between two world points."),
+        Dot => ("Dot3D", "Make a small sphere centered at a world point."),
+    }
 }
 
 const LEN: Type = Type::Numeric(Unit::Length);
@@ -241,7 +231,6 @@ impl Op {
         mut reserve: impl FnMut(NativeCost) -> Result<(), String>,
     ) -> Result<Value, String> {
         let a = Args::new(args);
-        let required = |key| args.get(key).ok_or_else(|| format!("missing {key}"));
         if self == Self::Mesh {
             use super::mesh_shader::{Generator, Stage};
             let fields = Generator::COUNTS
@@ -269,38 +258,28 @@ impl Op {
                 args.insert("generator".into(), generator.value());
                 return mesh_value(Value::List(Vec::new().into()), args);
             }
-            let points = required("points")?;
-            let normal_count = args
-                .get("normals")
-                .map(Value::list)
-                .transpose()?
-                .map_or(0, |list| list.len());
-            let count = points.list()?.len() + required("triangles")?.list()?.len() + normal_count;
+            let points = a.req("points")?;
+            let triangles_val = a.req("triangles")?;
+            let normal_count = a.opt_list("normals")?.map_or(0, |list| list.len());
+            let count = points.list()?.len() + triangles_val.list()?.len() + normal_count;
             reserve(cost(count))?;
             let positions = super::projection::read_points::<3>(points, Unit::Length)?;
-            let triangles = mesh_triangles(required("triangles")?, positions.len())?;
+            let triangles = mesh_triangles(triangles_val, positions.len())?;
             if triangles.is_empty() {
                 return Err("Mesh3D requires at least one triangle".into());
             }
-            if let Some(normals) = args.get("normals")
-                && normals.list()?.len() != positions.len()
-            {
+            if a.opt_list("normals")?.is_some_and(|n| n.len() != positions.len()) {
                 return Err("Mesh3D requires one normal per vertex".into());
             }
             return mesh_value(points.clone(), args.clone());
         }
         if self == Self::Transform {
-            let Value::Record(mut fields) = required("object")?.clone() else {
+            let Value::Record(mut fields) = a.req("object")?.clone() else {
                 return Err("Transform3D requires a 3D object".into());
             };
-            let points = fields
-                .get("points")
-                .ok_or("3D object is missing its points")?;
-            let normal_count = fields
-                .get("normals")
-                .map(Value::list)
-                .transpose()?
-                .map_or(0, |list| list.len());
+            let f = Args::new(&fields);
+            let points = f.req("points").map_err(|_| "3D object is missing its points")?;
+            let normal_count = f.opt_list("normals")?.map_or(0, |list| list.len());
             reserve(cost(points.list()?.len() + normal_count))?;
             let points = super::projection::read_points::<3>(points, Unit::Length)?;
             let vector = |key, unit| {
@@ -355,7 +334,7 @@ impl Op {
             let size = if self == Self::Cube {
                 [a.positive_f64("size", 120.)?; 3]
             } else {
-                let size = read_vector(required("size")?, Unit::Length)?;
+                let size = read_vector(a.req("size")?, Unit::Length)?;
                 if size.iter().any(|&side| side <= 0.) {
                     return Err("Prism dimensions must be positive".into());
                 }
@@ -402,7 +381,7 @@ impl Op {
             let tube = if torus { a.positive_f64("tube_radius", 20.)? } else { 0. };
             reserve(cost(segments * (rows + 1) * if smooth { 4 } else { 3 }))?;
             let offset = if self == Self::Dot {
-                DVec3::from_array(read_vector(required("point")?, Unit::Length)?)
+                DVec3::from_array(read_vector(a.req("point")?, Unit::Length)?)
             } else {
                 DVec3::ZERO
             };
@@ -444,8 +423,8 @@ impl Op {
         }
 
         let (center, height, rotation) = if self == Self::Line {
-            let start = DVec3::from_array(read_vector(required("start")?, Unit::Length)?);
-            let end = DVec3::from_array(read_vector(required("end")?, Unit::Length)?);
+            let start = DVec3::from_array(read_vector(a.req("start")?, Unit::Length)?);
+            let end = DVec3::from_array(read_vector(a.req("end")?, Unit::Length)?);
             let direction = (end - start)
                 .try_normalize()
                 .ok_or("Line3D requires distinct endpoints")?;

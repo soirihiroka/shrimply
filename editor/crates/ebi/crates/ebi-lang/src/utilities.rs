@@ -2,46 +2,36 @@
 mod gradient;
 use crate::{
     native::Context,
-    native_types,
-    prelude::{Builtin, Execution, Parameter, Timing},
+    prelude::{Builtin, opt},
 };
-use ebi_core::{paint::MAX_GRADIENT_STOPS, *};
+use ebi_core::{args::Args, paint::MAX_GRADIENT_STOPS, *};
 pub(crate) use gradient::Gradient;
 use imbl::OrdMap;
-fn parameter(name: &'static str, ty: Type, required: bool) -> Parameter {
-    Parameter { name, ty, required }
-}
+
 pub(crate) fn builtins() -> Vec<Builtin> {
     let Type::Record(fields) = Paint::gradient_type() else {
         unreachable!()
     };
-    vec![Builtin {
-        name: "LinearGradient",
-        documentation: "Construct a gradient paint from colors or a list of stops and an orientation.",
-        parameters: vec![
-            parameter("from", Type::Color, false),
-            parameter("to", Type::Color, false),
-            parameter("angle", Type::Numeric(Unit::Angle), false),
-            parameter("stops", fields["stops"].clone(), false),
+    vec![Builtin::pure(
+        "LinearGradient",
+        "Construct a gradient paint from colors or a list of stops and an orientation.",
+        vec![
+            opt("from", Type::Color),
+            opt("to", Type::Color),
+            opt("angle", Type::angle()),
+            opt("stops", fields["stops"].clone()),
         ],
-        result: Paint::gradient_type(),
-        state_effect: false,
-        timing: Timing::default(),
-        content: Default::default(),
-        execute: Execution::Native(gradient),
-        check: native_types::fixed,
-    }]
+        Paint::gradient_type(),
+        gradient,
+    )]
 }
 fn gradient(
     _name: &str,
     args: &OrdMap<String, Value>,
     mut context: Context<'_>,
 ) -> Result<Value, String> {
-    let count = args
-        .get("stops")
-        .map(|value| value.list().map(|values| values.len()))
-        .transpose()?
-        .unwrap_or(2);
+    let a = Args::new(args);
+    let count = a.opt_list("stops")?.map_or(2, |values| values.len());
     context.charge_work(count)?;
     if count > MAX_GRADIENT_STOPS {
         return Err(format!(
@@ -51,64 +41,28 @@ fn gradient(
     if args.contains_key("stops") && (args.contains_key("from") || args.contains_key("to")) {
         return Err("LinearGradient accepts stops or from/to, not both".into());
     }
-    let stops = if let Some(stops) = args.get("stops") {
+    let stops = if let Some(stops) = a.get("stops") {
         stops.clone()
     } else {
         Value::List(
             vec![
-                Value::Record(
-                    [
-                        (
-                            "offset".to_string(),
-                            number(Fraction::from(0), Unit::Number),
-                        ),
-                        (
-                            "color".to_string(),
-                            args.get("from")
-                                .cloned()
-                                .unwrap_or(Value::Color(Color::parse("blue3")?)),
-                        ),
-                    ]
-                    .into_iter()
-                    .collect(),
-                ),
-                Value::Record(
-                    [
-                        (
-                            "offset".to_string(),
-                            number(Fraction::from(1), Unit::Number),
-                        ),
-                        (
-                            "color".to_string(),
-                            args.get("to")
-                                .cloned()
-                                .unwrap_or(Value::Color(Color::parse("purple3")?)),
-                        ),
-                    ]
-                    .into_iter()
-                    .collect(),
-                ),
+                Value::record([
+                    ("offset", Value::scalar(0)),
+                    ("color", Value::Color(a.color_or("from", "blue3")?)),
+                ]),
+                Value::record([
+                    ("offset", Value::scalar(1)),
+                    ("color", Value::Color(a.color_or("to", "purple3")?)),
+                ]),
             ]
             .into(),
         )
     };
-    let value = Value::Record(
-        [
-            (
-                "angle".to_string(),
-                args.get("angle")
-                    .cloned()
-                    .unwrap_or(number(Fraction::from(0), Unit::Angle)),
-            ),
-            ("stops".to_string(), stops),
-        ]
-        .into_iter()
-        .collect(),
-    );
+    let value = Value::record([
+        ("angle", a.get("angle").cloned().unwrap_or_else(|| Value::num(0.into(), Unit::Angle))),
+        ("stops", stops),
+    ]);
     Paint::from_value(&value).map(|paint| paint.value())
-}
-fn number(value: Fraction, unit: Unit) -> Value {
-    Value::Number(Number { value, unit })
 }
 #[derive(Clone, Copy)]
 enum Utility {
@@ -369,18 +323,9 @@ pub fn completions(element: &str, prefix: &str) -> Vec<Description> {
                 .map(ToString::to_string)
                 .collect(),
             Values::Color => vec![],
-            Values::WhiteSpace => ebi_core::text::WhiteSpace::VALUES
-                .iter()
-                .map(|(name, _)| (*name).to_owned())
-                .collect(),
-            Values::OverflowWrap => ebi_core::text::OverflowWrap::VALUES
-                .iter()
-                .map(|(name, _)| (*name).to_owned())
-                .collect(),
-            Values::Overflow => Overflow::VALUES
-                .iter()
-                .map(|(name, _)| (*name).to_owned())
-                .collect(),
+            Values::WhiteSpace => ebi_core::text::WhiteSpace::VALUES.iter().map(|(n, _)| (*n).to_owned()).collect(),
+            Values::OverflowWrap => ebi_core::text::OverflowWrap::VALUES.iter().map(|(n, _)| (*n).to_owned()).collect(),
+            Values::Overflow => Overflow::VALUES.iter().map(|(n, _)| (*n).to_owned()).collect(),
         };
         if matches!(family.values, Values::Length { relative: true }) {
             values.extend(["full", "25%", "50%", "75%", "100%"].map(str::to_owned));
@@ -505,26 +450,18 @@ pub(crate) fn lower(
 }
 fn enum_expression<E: NativeEnum + PartialEq>(value: &E, span: Span) -> crate::ast::Expr {
     use crate::ast::{Expr, ExprKind};
-    let Type::Enum { name, .. } = E::ty() else {
-        unreachable!("native enum name")
-    };
     let case = E::VARIANTS
         .iter()
         .find(|(_, candidate)| candidate == value)
         .expect("native enum case")
         .0;
-    Expr {
-        cache_id: crate::ast::next_expr_identity(),
-        kind: ExprKind::Member(
-            Box::new(Expr {
-                cache_id: crate::ast::next_expr_identity(),
-                kind: ExprKind::Name(name),
-                span,
-            }),
+    Expr::new(
+        ExprKind::Member(
+            Box::new(Expr::new(ExprKind::Name(E::NAME.into()), span)),
             case.into(),
         ),
         span,
-    }
+    )
 }
 fn nonnegative(value: &str, token: &str) -> Result<Fraction, String> {
     let value = math::decimal(value)

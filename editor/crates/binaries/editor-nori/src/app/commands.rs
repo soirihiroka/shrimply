@@ -66,6 +66,15 @@ impl About {
 
 use super::clipboard::{CopyText, Request};
 
+impl Dialog {
+    pub(super) fn export_progress() -> Self {
+        Self::new(
+            EXPORT_PROGRESS_TITLE,
+            vec![Choice::new("Cancel export", Command::CancelExport)],
+        )
+    }
+}
+
 impl App {
     pub(super) fn activate(&mut self, action: Action, event_loop: &ActiveEventLoop) {
         let result = self.activate_checked(action, event_loop).and_then(|()| {
@@ -353,211 +362,7 @@ impl App {
                     fonts.choose(index)?;
                 }
             }
-            Action::Choice(index) => {
-                #[cfg(not(target_arch = "wasm32"))]
-                if self
-                    .ui
-                    .dialog
-                    .as_ref()
-                    .is_some_and(|d| d.location.is_some())
-                {
-                    return self.location_action(index);
-                }
-                if self.begin_number_edit(action, false) {
-                    return Ok(());
-                }
-                let mut dialog = self.ui.dialog.take().ok_or("No active dialog")?;
-                let choice = dialog
-                    .choices
-                    .get(index)
-                    .ok_or("Dialog choice is no longer available")?;
-                if !choice.enabled {
-                    self.ui.dialog = Some(dialog);
-                    return Ok(());
-                }
-                if matches!(choice.action, ChoiceAction::Run(Command::CreateProject)) {
-                    self.ui.dialog = Some(dialog);
-                    return self.submit_creation();
-                }
-                if let ChoiceAction::Run(Command::Caption(edit)) = &choice.action {
-                    let edit = edit.clone();
-                    self.ui.dialog = Some(dialog);
-                    return self.edit_caption(edit);
-                }
-                if dialog.export_page.is_some() {
-                    match &choice.action {
-                        ChoiceAction::Run(Command::ChooseExport) => {
-                            self.ui.dialog = Some(dialog);
-                            return self.choose_export();
-                        }
-                        ChoiceAction::Run(Command::SettingsApply(request)) => {
-                            let request = request.clone();
-                            dialog.update_export(&request);
-                            self.ui.dialog = Some(dialog);
-                            return Ok(());
-                        }
-                        _ => {}
-                    }
-                }
-                if let ChoiceAction::Run(Command::Settings(page)) = choice.action
-                    && dialog.panel.is_some()
-                {
-                    self.ui.dialog = Some(dialog);
-                    self.show_settings(page);
-                    return Ok(());
-                }
-                if let Some(page @ settings::Page::Shortcuts(_)) =
-                    dialog.panel.as_ref().map(|p| p.category)
-                    && let ChoiceAction::Run(Command::SettingsForm(model)) = &choice.action
-                {
-                    let next = settings::shortcut_prompt(page, model);
-                    self.settings.offset = dialog.scroll.offset;
-                    self.ui.dialog = Some(dialog);
-                    self.ui.push_modal(next);
-                    return Ok(());
-                }
-                #[cfg(not(target_arch = "wasm32"))]
-                if let ChoiceAction::Run(Command::History(revision)) = choice.action {
-                    self.ui.dialog = Some(dialog);
-                    return self.history_command(event_loop, revision);
-                }
-                if let ChoiceAction::Run(Command::ProjectSetting(op)) = &choice.action {
-                    let op = op.clone();
-                    self.ui.dialog = Some(dialog);
-                    return self.project_setting(op);
-                }
-                if let ChoiceAction::Run(Command::About(target)) = choice.action {
-                    let result = match target {
-                        About::Version => {
-                            self.submit_clipboard(Request::Write(CopyText::Version));
-                            Ok(())
-                        }
-                        About::Link(url) => open_external(url),
-                        page => {
-                            let mut next = if page == About::Overview {
-                                *dialog.previous_page.take().expect("About overview")
-                            } else {
-                                page.dialog()
-                            };
-                            next.opened_at = dialog.opened_at;
-                            next.slide = std::mem::take(&mut dialog.slide);
-                            dialog.previous_page = None;
-                            next.previous_page = Some(Box::new(dialog));
-                            dialog = next;
-                            Ok(())
-                        }
-                    };
-                    self.ui.dialog = Some(dialog);
-                    return result;
-                }
-                if let ChoiceAction::Run(Command::ShowFolder(path)) = &choice.action {
-                    self.show_media_folder(path);
-                    self.ui.dialog = Some(dialog);
-                    return Ok(());
-                }
-                if dialog.properties().is_some()
-                    && let ChoiceAction::Run(Command::PropertyValue(property, Some(value))) =
-                        &choice.action
-                {
-                    let result = property.set_value(&self.active_editor()?.inspector, value);
-                    self.ui.dialog = Some(dialog);
-                    return result;
-                }
-                let options = match &choice.action {
-                    ChoiceAction::Run(Command::Submenu(items)) => {
-                        let items = items.clone();
-                        self.ui.dialog = Some(dialog);
-                        self.command_menu(
-                            MenuAnchor::Control(Action::Choice(index)),
-                            items,
-                            Default::default(),
-                        );
-                        return Ok(());
-                    }
-                    ChoiceAction::Run(Command::Options(items)) => Some(items.clone()),
-                    ChoiceAction::Run(Command::SettingsChoices(_, values))
-                        if dialog.panel.is_some() =>
-                    {
-                        Some(Self::settings_choice_items(values))
-                    }
-                    ChoiceAction::Run(Command::PropertyOptions(property)) => {
-                        Some(property.choices())
-                    }
-                    _ => None,
-                };
-                if let Some(choices) = options {
-                    self.ui.dialog = Some(dialog);
-                    self.present_dropdown(Action::Choice(index), choices);
-                    return Ok(());
-                }
-                if dialog.panel.is_some() && dialog.properties().is_none() {
-                    self.settings.offset = dialog.scroll.offset;
-                }
-                let command = match &choice.action {
-                    ChoiceAction::Run(command) => command.clone(),
-                    ChoiceAction::Callback(_) => {
-                        self.ui.dialog = Some(dialog);
-                        return Ok(());
-                    }
-                };
-                let picked = if let Some(session) = &dialog.picker {
-                    if !session.valid || session.sampling() {
-                        self.ui.dialog = Some(dialog);
-                        return Ok(());
-                    }
-                    let reset = session.reset
-                        && dialog
-                            .input
-                            .as_ref()
-                            .expect("picker entry")
-                            .text()
-                            .trim()
-                            .is_empty();
-                    (!reset).then(|| session.picker.color())
-                } else {
-                    None
-                };
-                let normalized =
-                    picked.map(|color| shrimply_components_core::color::color_hex(color, true));
-                // Panel input is the live search query, never a response to a row action.
-                let input = dialog.input.as_ref().filter(|_| dialog.panel.is_none());
-                if let Err(error) = self
-                    .command(
-                        command,
-                        normalized.as_deref().or_else(|| input.map(TextField::text)),
-                        event_loop,
-                    )
-                    .inspect(|_| {
-                        if let Some(color) = picked {
-                            shrimply_cross_ui_core::screen_color::remember_color(color);
-                        }
-                    })
-                {
-                    if dialog.input.is_some()
-                        || matches!(dialog.settings_return, Some(settings::Page::Shortcuts(_)))
-                    {
-                        dialog.message = error;
-                        self.ui.dialog = Some(dialog);
-                    } else {
-                        return Err(error);
-                    }
-                } else if self.ui.file_picker.is_some()
-                    && self.ui.dialog.is_none()
-                    && dialog.panel.is_some()
-                {
-                    self.ui.dialog = Some(dialog);
-                } else if let Some(next) = &mut self.ui.dialog {
-                    if next.title == dialog.title
-                        || (next.panel.is_some() && dialog.panel.is_some())
-                    {
-                        next.inherit_navigation(&mut dialog);
-                    } else if next.settings_return.is_some()
-                        && (dialog.panel.is_some() || dialog.settings_return.is_some())
-                    {
-                        self.ui.modal_parents.push(dialog);
-                    }
-                }
-            }
+            Action::Choice(index) => self.activate_choice(index, event_loop)?,
             Action::InspectNode(index) => {
                 let editor = self.active_editor()?;
                 let state = &mut editor.inspector_state;
@@ -726,6 +531,169 @@ impl App {
             }
         }
         Ok(())
+    }
+
+    fn activate_choice(
+        &mut self,
+        index: usize,
+        event_loop: &ActiveEventLoop,
+    ) -> Result<(), String> {
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.ui.dialog.as_ref().is_some_and(|d| d.location.is_some()) {
+            return self.location_action(index);
+        }
+        let action = Action::Choice(index);
+        if self.begin_number_edit(action, false) {
+            return Ok(());
+        }
+        let dialog = self.ui.dialog.as_ref().ok_or("No active dialog")?;
+        let choice = dialog
+            .choices
+            .get(index)
+            .ok_or("Dialog choice is no longer available")?;
+        if !choice.enabled {
+            return Ok(());
+        }
+        let ChoiceAction::Run(command) = choice.action.clone() else {
+            return Ok(());
+        };
+        let has_panel = dialog.panel.is_some();
+        let has_export = dialog.export_page.is_some();
+        let is_properties = dialog.properties().is_some();
+        let category = dialog.panel.as_ref().map(|p| p.category);
+        let scroll_offset = dialog.scroll.offset;
+        let picker_blocked = dialog
+            .picker
+            .as_ref()
+            .is_some_and(|session| !session.valid || session.sampling());
+        match command {
+            Command::CreateProject => return self.submit_creation(),
+            Command::Caption(edit) => return self.edit_caption(edit),
+            Command::ChooseExport if has_export => return self.choose_export(),
+            Command::SettingsApply(request) if has_export => {
+                self.ui.dialog.as_mut().unwrap().update_export(&request);
+                return Ok(());
+            }
+            Command::Settings(page) if has_panel => {
+                self.show_settings(page);
+                return Ok(());
+            }
+            Command::SettingsForm(model)
+                if matches!(category, Some(settings::Page::Shortcuts(_))) =>
+            {
+                let next = settings::shortcut_prompt(category.unwrap(), &model);
+                self.settings.offset = scroll_offset;
+                self.ui.push_modal(next);
+                return Ok(());
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            Command::History(revision) => return self.history_command(event_loop, revision),
+            Command::ProjectSetting(op) => return self.project_setting(op),
+            Command::About(About::Version) => {
+                self.submit_clipboard(Request::Write(CopyText::Version));
+                return Ok(());
+            }
+            Command::About(About::Link(url)) => return open_external(url),
+            Command::About(page) => {
+                let mut current = self.ui.dialog.take().unwrap();
+                let mut next = if page == About::Overview {
+                    *current.previous_page.take().expect("About overview")
+                } else {
+                    page.dialog()
+                };
+                next.opened_at = current.opened_at;
+                next.slide = std::mem::take(&mut current.slide);
+                current.previous_page = None;
+                next.previous_page = Some(Box::new(current));
+                self.ui.dialog = Some(next);
+                return Ok(());
+            }
+            Command::ShowFolder(path) => {
+                self.show_media_folder(&path);
+                return Ok(());
+            }
+            Command::PropertyValue(property, Some(value)) if is_properties => {
+                return property.set_value(&self.active_editor()?.inspector, &value);
+            }
+            Command::Submenu(items) => {
+                self.command_menu(MenuAnchor::Control(action), items, Default::default());
+                return Ok(());
+            }
+            Command::Options(items) => {
+                self.present_dropdown(action, items);
+                return Ok(());
+            }
+            Command::SettingsChoices(_, values) if has_panel => {
+                let choices = Self::settings_choice_items(&values);
+                self.present_dropdown(action, choices);
+                return Ok(());
+            }
+            Command::PropertyOptions(property) => {
+                self.present_dropdown(action, property.choices());
+                return Ok(());
+            }
+            command => {
+                if picker_blocked {
+                    return Ok(());
+                }
+                if has_panel && !is_properties {
+                    self.settings.offset = scroll_offset;
+                }
+                let mut dialog = self.ui.dialog.take().unwrap();
+                let picked = dialog.picker.as_ref().and_then(|session| {
+                    let reset = session.reset
+                        && dialog
+                            .input
+                            .as_ref()
+                            .expect("picker entry")
+                            .text()
+                            .trim()
+                            .is_empty();
+                    (!reset).then(|| session.picker.color())
+                });
+                let normalized =
+                    picked.map(|color| shrimply_components_core::color::color_hex(color, true));
+                // Panel input is the live search query, never a response to a row action.
+                let input = dialog.input.as_ref().filter(|_| dialog.panel.is_none());
+                if let Err(error) = self
+                    .command(
+                        command,
+                        normalized.as_deref().or_else(|| input.map(TextField::text)),
+                        event_loop,
+                    )
+                    .inspect(|_| {
+                        if let Some(color) = picked {
+                            shrimply_cross_ui_core::screen_color::remember_color(color);
+                        }
+                    })
+                {
+                    if dialog.input.is_some()
+                        || matches!(dialog.settings_return, Some(settings::Page::Shortcuts(_)))
+                    {
+                        dialog.message = error;
+                        self.ui.dialog = Some(dialog);
+                    } else {
+                        return Err(error);
+                    }
+                } else if self.ui.file_picker.is_some()
+                    && self.ui.dialog.is_none()
+                    && dialog.panel.is_some()
+                {
+                    self.ui.dialog = Some(dialog);
+                } else if let Some(next) = &mut self.ui.dialog {
+                    if next.title == dialog.title
+                        || (next.panel.is_some() && dialog.panel.is_some())
+                    {
+                        next.inherit_navigation(&mut dialog);
+                    } else if next.settings_return.is_some()
+                        && (dialog.panel.is_some() || dialog.settings_return.is_some())
+                    {
+                        self.ui.modal_parents.push(dialog);
+                    }
+                }
+                Ok(())
+            }
+        }
     }
 
     pub(super) fn active_editor(&mut self) -> Result<&mut Editor, String> {
@@ -1402,28 +1370,22 @@ impl App {
                     self.submit_clipboard(Request::Paste(editor.timeline.clipboard_paste()));
                 }
             }
-            ContextMenuRequest::DeleteTracks { clip_count } => {
-                let Screen::Editor(editor) = &self.screen else {
-                    return;
+            ContextMenuRequest::DeleteTracks { clip_count }
+            | ContextMenuRequest::DeleteFoldedTrack { clip_count } => {
+                let (title, command) = if matches!(request, ContextMenuRequest::DeleteTracks { .. })
+                {
+                    let Screen::Editor(editor) = &self.screen else {
+                        return;
+                    };
+                    self.pending_delete = Some(editor.timeline.track_deletion());
+                    ("Delete selected tracks?", Command::DeleteTracks)
+                } else {
+                    ("Delete folded track?", Command::DeleteFoldedTrack)
                 };
-                self.pending_delete = Some(editor.timeline.track_deletion());
                 self.ui.dialog = Some(
-                    Dialog::new(
-                        "Delete selected tracks?",
-                        vec![Choice::new("Delete", Command::DeleteTracks)],
-                    )
-                    .warning()
-                    .message(format!("{clip_count} clips will be removed.")),
-                );
-            }
-            ContextMenuRequest::DeleteFoldedTrack { clip_count } => {
-                self.ui.dialog = Some(
-                    Dialog::new(
-                        "Delete folded track?",
-                        vec![Choice::new("Delete", Command::DeleteFoldedTrack)],
-                    )
-                    .warning()
-                    .message(format!("{clip_count} clips will be removed.")),
+                    Dialog::new(title, vec![Choice::new("Delete", command)])
+                        .warning()
+                        .message(format!("{clip_count} clips will be removed.")),
                 );
             }
             ContextMenuRequest::CopyFrame(selection) | ContextMenuRequest::SaveFrame(selection) => {

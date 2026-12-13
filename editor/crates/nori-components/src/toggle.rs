@@ -73,7 +73,19 @@ impl<A: Copy + Eq + Hash> Switch<'_, A> {
 
 impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for Switch<'_, A> {
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
+        if bounds.size().min_element() <= 0.0 {
+            return;
+        }
         let state = frame.control_state(self.action, bounds, self.checked, self.disabled);
+        frame.register_control(self.action, self.label, bounds, state, crate::Role::Switch);
+        if self.busy
+            && let Some(target) = frame.last_target(self.action)
+        {
+            target.progress = Some(crate::Progress::Indeterminate);
+        }
+        if !frame.is_visible_padded(bounds, 8.0) && !state.focused {
+            return;
+        }
         let mut style = frame.theme.switch_style(state);
         let (position, press, _) = frame.control_transitions(
             self.action,
@@ -202,12 +214,6 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for Switch<'_, A> {
         }
         if state.disabled && style.icon.is_none() {
             canvas.restore();
-        }
-        frame.register_control(self.action, self.label, bounds, state, crate::Role::Switch);
-        if self.busy
-            && let Some(target) = frame.last_target(self.action)
-        {
-            target.progress = Some(crate::Progress::Indeterminate);
         }
     }
 }

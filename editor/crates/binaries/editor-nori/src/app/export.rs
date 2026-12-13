@@ -242,10 +242,7 @@ impl App {
                 )
             },
         )?);
-        self.ui.dialog = Some(Dialog::new(
-            commands::EXPORT_PROGRESS_TITLE,
-            vec![Choice::new("Cancel export", Command::CancelExport)],
-        ));
+        self.ui.dialog = Some(Dialog::export_progress());
         Ok(())
     }
 }

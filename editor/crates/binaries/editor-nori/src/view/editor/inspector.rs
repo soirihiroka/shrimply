@@ -382,11 +382,14 @@ fn document(
             InspectorListItem::Item(item) => {
                 let key = &item.presentation.key;
                 let open = ctx.state.list.expanded(&doc.target, key);
-                let reveal = ctx
-                    .state
-                    .transitions
-                    .entry(key.clone())
-                    .or_insert_with(|| nori_ui::layout::Revealer::new(open));
+                let reveal = if let Some(reveal) = ctx.state.transitions.get_mut(key.as_str()) {
+                    reveal
+                } else {
+                    ctx.state
+                        .transitions
+                        .entry(key.clone())
+                        .or_insert_with(|| nori_ui::layout::Revealer::new(open))
+                };
                 let progress = reveal.progress(
                     &mut ui.controls.animating,
                     open,
@@ -586,7 +589,11 @@ fn measure_control<'a>(
     if !control.visible || control.kind == ControlKind::InfoArtwork {
         return ControlLayout::default();
     }
-    let label = scratch.text(&shrimply_i18n::text(&control.label));
+    let label = if control.label.is_empty() {
+        ""
+    } else {
+        scratch.text(&shrimply_i18n::text(&control.label))
+    };
     let kind = control.kind;
     let mut wrapped = false;
     let editor_height = if kind == ControlKind::ReadOnly && control.value.is_empty() {
@@ -710,20 +717,23 @@ fn font_list(
             13.,
         );
     }
+    let remove_label = shrimply_i18n::text("Remove");
+    let down_label = shrimply_i18n::text("Move down");
+    let up_label = shrimply_i18n::text("Move up");
     for (index, family) in families.iter().enumerate() {
         let mut right = bounds.right();
         for (op, name, icon, enabled) in [
-            (Remove(index), "Remove", "user-trash-symbolic", true),
+            (Remove(index), &*remove_label, "user-trash-symbolic", true),
             (
                 Down(index),
-                "Move down",
+                &*down_label,
                 "go-down-symbolic",
                 index + 1 < families.len(),
             ),
-            (Up(index), "Move up", "go-up-symbolic", index > 0),
+            (Up(index), &*up_label, "go-up-symbolic", index > 0),
         ] {
             ui.draw(
-                Button::new(&shrimply_i18n::text(name), action(op))
+                Button::new(name, action(op))
                     .disabled(!editable || !enabled)
                     .style(ButtonStyle::TEXT)
                     .child(Icon::new(icon)),
@@ -901,11 +911,16 @@ fn draw_value(
         control.kind,
         ControlKind::Boolean | ControlKind::LayeredBoolean | ControlKind::BeatDetection
     ) {
+        let subtitle = if control.subtitle.is_empty() {
+            std::borrow::Cow::Borrowed("")
+        } else {
+            shrimply_i18n::text(&control.subtitle)
+        };
         Switch::new(label, action)
             .checked(control.value == "true")
             .disabled(!editable)
             .busy(control.busy)
-            .show_row(ui, row, &shrimply_i18n::text(&control.subtitle));
+            .show_row(ui, row, &subtitle);
     } else if stacked {
         ui.draw(nori_ui::Label::new(label).color(dim), row);
         if control.kind == ControlKind::LayeredDrawing {
@@ -1073,22 +1088,23 @@ fn draw_value(
                     )
                 });
                 let fields = crate::view::controls::number_fields(ui, field, count, lock, editable);
+                let config = property::config(control);
+                let scrubbing = ctx
+                    .state
+                    .scrubbing
+                    .as_ref()
+                    .filter(|(index, _)| *index == i)
+                    .map(|(_, values)| *values);
                 for (axis, slot) in fields.enumerate() {
                     let action = Action::Property(i, axis);
                     let prefix = control.prefixes.get(axis).map_or("", String::as_str);
                     use shrimply_components_core::number::{format_value, parse_fraction};
-                    let value = ctx
-                        .state
-                        .scrubbing
-                        .as_ref()
-                        .filter(|(index, _)| *index == i)
-                        .map(|(_, values)| values[axis])
-                        .unwrap_or_else(|| {
-                            parse_fraction(&property::value(control, axis))
-                                .expect("numeric presentation")
-                        });
-                    let text = format_value(&property::config(control), value);
-                    let name = if kind.is_vector() {
+                    let value = scrubbing.map(|values| values[axis]).unwrap_or_else(|| {
+                        parse_fraction(&property::value(control, axis))
+                            .expect("numeric presentation")
+                    });
+                    let text = format_value(&config, value);
+                    let name: std::borrow::Cow<'_, str> = if kind.is_vector() {
                         format!(
                             "{} {}",
                             label,
@@ -1097,8 +1113,9 @@ fn draw_value(
                                 .get(axis)
                                 .map_or(["X", "Y", "Z"][axis], String::as_str)
                         )
+                        .into()
                     } else {
-                        label.to_string()
+                        std::borrow::Cow::Borrowed(label)
                     };
                     let draft = ctx
                         .edit

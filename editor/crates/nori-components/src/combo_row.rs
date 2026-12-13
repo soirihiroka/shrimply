@@ -123,7 +123,9 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for ComboRow<'_, A> {
         let [label, trigger, value, arrow] = self.slots(style, slot);
         let caption = Label::new(title).subtitle(self.subtitle).font(font);
         let button = if self.expanded {
-            caption.paint_row(&ui.painter, label, ui.foreground().alpha_multiply(0.65));
+            if ui.is_visible(label) {
+                caption.paint_row(&ui.painter, label, ui.foreground().alpha_multiply(0.65));
+            }
             self.button
                 .style(crate::ButtonStyle::SURFACE)
                 .radius(Radius::Fixed(9.))
@@ -141,7 +143,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for ComboRow<'_, A> {
                     if !self.expanded {
                         caption.paint_row(painter, label, color);
                     }
-                    painter.system_text_ellipsized(
+                    painter.draw_ellipsized(
                         value,
                         self.value,
                         if self.expanded { font.semibold() } else { font },

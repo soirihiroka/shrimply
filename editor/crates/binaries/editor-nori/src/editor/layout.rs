@@ -31,17 +31,23 @@ impl Panels {
     }
 
     pub fn advance(&mut self, view: EditorLayout, scopes: bool) -> bool {
+        let inspector = f64::from(view.inspector_visible);
+        let timeline = f64::from(view.timeline_visible);
+        let scopes = f64::from(scopes);
+        if self.inspector.is_settled(inspector)
+            && self.timeline.is_settled(timeline)
+            && self.scopes.is_settled(scopes)
+        {
+            return false;
+        }
         let timing = Timing {
             duration: Duration::from_millis(PANEL_ANIMATION_DURATION_MS.into()),
             easing: ease_out_cubic,
         };
         let now = Instant::now();
-        self.inspector
-            .advance(now, f64::from(view.inspector_visible), timing)
-            | self
-                .timeline
-                .advance(now, f64::from(view.timeline_visible), timing)
-            | self.scopes.advance(now, f64::from(scopes), timing)
+        self.inspector.advance(now, inspector, timing)
+            | self.timeline.advance(now, timeline, timing)
+            | self.scopes.advance(now, scopes, timing)
     }
 }
 

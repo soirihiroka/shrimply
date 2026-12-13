@@ -58,10 +58,8 @@ pub(super) fn draw(
         + version_height()
         + 24.
         + actions;
-    Modal::new(vec2(360., height))
+    modal(dialog, vec2(360., height))
         .background(ui.colors().background)
-        .opening_elapsed(dialog.opened_at.elapsed())
-        .exit_elapsed(dialog.closed_at.map(|t| t.elapsed()))
         .show(ui, body, pointer, |ui, panel| {
             dialog.modal_bounds = Some(ui.surface_bounds(panel));
             let mut slide = std::mem::take(&mut dialog.slide);
@@ -140,22 +138,23 @@ fn draw_page(dialog: &mut Dialog, page: About, ui: &mut Ui<'_>, panel: Rect) {
                 y += h + LABEL_GAP;
             }
             let version = &dialog.choices[0].label;
+            let version_h = version_height();
             let version_top = y + VERSION_MARGIN - origin;
-            dialog.focus_order[0].range = Some(version_top..version_top + version_height());
+            dialog.focus_order[0].range = Some(version_top..version_top + version_h);
             ui.draw(
                 Button::new(version, Action::Choice(0))
                     .radius(Radius::Full)
                     .style(ButtonStyle::SURFACE)
                     .color(ButtonColor::Primary),
                 Rect::from_center_size(
-                    vec2(center, y + VERSION_MARGIN + version_height() * 0.5),
+                    vec2(center, y + VERSION_MARGIN + version_h * 0.5),
                     vec2(
                         (FontId::body().semibold().width(version) + 36.).min(width),
-                        version_height(),
+                        version_h,
                     ),
                 ),
             );
-            y += VERSION_MARGIN + version_height() + 24.;
+            y += VERSION_MARGIN + version_h + 24.;
         } else if page != About::Credits {
             let text =
                 nori_ui::Paragraph::new(&dialog.message, FontId::body(), width, sp(20.), false);

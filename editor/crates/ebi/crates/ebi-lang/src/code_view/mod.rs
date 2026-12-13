@@ -5,10 +5,10 @@ mod selectors;
 mod syntax;
 use crate::{
     native::Context,
-    native_types,
-    prelude::{Builtin, Execution, Parameter},
+    prelude::{Builtin, Execution, Parameter, opt, parameter, req},
 };
 use ebi_core::{
+    args::Args,
     code::{
         Language,
         view::{Options, PatchAnimation, Range},
@@ -22,58 +22,49 @@ use ebi_core::code::values::*;
 pub(crate) const NAME: &str = "Code";
 
 pub(crate) fn register(output: &mut Vec<Builtin>, common: Vec<Parameter>) {
-    let p = |name, ty, required| Parameter { name, ty, required };
     for operation in Native::CODE_VALUES {
         let (parameters, result) = operation.signature();
-        output.push(Builtin {
-            name: operation.name(),
-            documentation: operation.documentation(),
-            parameters: parameters
+        output.push(Builtin::pure(
+            operation.name(),
+            operation.documentation(),
+            parameters
                 .into_iter()
-                .map(|(name, ty, required)| p(name, ty, required))
+                .map(|(name, ty, required)| parameter(name, ty, required))
                 .collect(),
             result,
-            state_effect: false,
-            timing: Default::default(),
-            content: Default::default(),
-            execute: Execution::Native(execute),
-            check: native_types::fixed,
-        });
+            execute,
+        ));
     }
     let mut parameters = vec![
-        p("src", Type::String, false),
-        p("code", Type::String, false),
-        p("lang", Language::ty(), false),
-        p("font", Type::Font, false),
-        p("font_size", Type::Numeric(Unit::Length), false),
-        p("line_height", Type::Numeric(Unit::Length), false),
-        p("tab_size", Type::Numeric(Unit::Number), false),
-        p("line_numbers", Type::Bool, false),
-        p("scope_indicators", Type::Bool, false),
-        p("theme", theme_type(), false),
-        p(
-            "spans",
-            Type::List(Box::new(span_type()), ebi_core::ListLength::Unknown),
-            false,
-        ),
+        opt("src", Type::String),
+        opt("code", Type::String),
+        opt("lang", Language::ty()),
+        opt("font", Type::Font),
+        opt("font_size", Type::length()),
+        opt("line_height", Type::length()),
+        opt("tab_size", Type::number()),
+        opt("line_numbers", Type::Bool),
+        opt("scope_indicators", Type::Bool),
+        opt("theme", theme_type()),
+        opt("spans", Type::list(span_type())),
     ];
     parameters.extend(common);
     parameters.push(crate::prelude::corner_radius_parameter());
-    parameters.push(p("cursors", ebi_core::text::Cursor::list_type(), false));
-    output.push(Builtin {
-        name: NAME,
-        documentation: "Render source code with syntax highlighting, optional line numbers, folding, selections, and animated edits.",
-        parameters,
-        result: Type::Element,
-        state_effect: false,
-        timing: Default::default(),
-        content: crate::prelude::MarkupContent::Literal {
+    parameters.push(opt("cursors", ebi_core::text::Cursor::list_type()));
+    output.push(
+        Builtin::source(
+            NAME,
+            "Render source code with syntax highlighting, optional line numbers, folding, selections, and animated edits.",
+            parameters,
+            Type::Element,
+            execute,
+        )
+        .with_content(crate::prelude::MarkupContent::Literal {
             parameter: "code",
             dedent: true,
-        },
-        execute: Execution::Source(execute),
-        check: check_source,
-    });
+        })
+        .with_check(check_source),
+    );
 }
 fn check_source(builtin: &Builtin, actuals: &[Type]) -> Result<Type, String> {
     let src = actuals.first().is_some_and(|ty| *ty != Type::Unit);
@@ -125,15 +116,14 @@ fn check_edit(builtin: &Builtin, actuals: &[Type]) -> Result<Type, String> {
 pub(crate) fn methods() -> &'static [Builtin] {
     static METHODS: std::sync::OnceLock<Vec<Builtin>> = std::sync::OnceLock::new();
     METHODS.get_or_init(|| {
-        let p = |name, ty, required| Parameter { name, ty, required };
         let mut methods = Vec::new();
         for (name, documentation, arguments, result, schedule) in [
             (
                 "Element.edit", "Animate a change to Text, Code, or Tex. Use part= and occurrence= to replace a particular Tex fragment.",
                 vec![
-                    p("text", Type::String, false),
-                    p("font", Type::Font, false),
-                    p("animation", PatchAnimation::ty(), false),
+                    opt("text", Type::String),
+                    opt("font", Type::Font),
+                    opt("animation", PatchAnimation::ty()),
                 ],
                 Type::Unit,
                 true,
@@ -141,100 +131,62 @@ pub(crate) fn methods() -> &'static [Builtin] {
             (
                 "Code.patch", "Apply an inline unified diff with patch=, or use src= for a diff or replacement file. Optionally restrict the edit to a range.",
                 vec![
-                    p("src", Type::String, false),
-                    p("animation", PatchAnimation::ty(), false),
-                    p("file", Type::String, false),
-                    p("range", range_type(), false),
+                    opt("src", Type::String),
+                    opt("animation", PatchAnimation::ty()),
+                    opt("file", Type::String),
+                    opt("range", range_type()),
                 ],
                 Type::Unit,
                 true,
             ),
             (
                 "Code.select", "Highlight Code ranges or a Tex part. Omit the selection to clear it.",
-                vec![p(
-                    "ranges",
-                    Type::List(Box::new(range_type()), ebi_core::ListLength::Unknown),
-                    false,
-                )],
+                vec![opt("ranges", Type::list(range_type()))],
                 Type::Unit,
                 true,
             ),
             (
                 "Code.style", "Schedule changes to presentation settings such as style spans, theme, or line numbers.",
                 vec![
-                    p(
-                        "spans",
-                        Type::List(Box::new(span_type()), ebi_core::ListLength::Unknown),
-                        false,
-                    ),
-                    p("theme", theme_type(), false),
-                    p("line_numbers", Type::Bool, false),
-                    p("scope_indicators", Type::Bool, false),
+                    opt("spans", Type::list(span_type())),
+                    opt("theme", theme_type()),
+                    opt("line_numbers", Type::Bool),
+                    opt("scope_indicators", Type::Bool),
                 ],
                 Type::Unit,
                 true,
             ),
-            (
-                "Code.fold", "Schedule folding of the syntax scope identified by the range.",
-                vec![p("range", range_type(), true)],
-                Type::Unit,
-                true,
-            ),
-            (
-                "Code.unfold", "Schedule expansion of the syntax scope identified by the range.",
-                vec![p("range", range_type(), true)],
-                Type::Unit,
-                true,
-            ),
-            (
-                "Code.range", "Find one source range by syntax name or level, source coordinates, regex, or occurrence.",
-                selectors::parameters(false),
-                range_type(),
-                false,
-            ),
-            (
-                "Code.ranges", "Find all source ranges that match a syntax, coordinate, or regex selector.",
-                selectors::parameters(true),
-                Type::List(Box::new(range_type()), ebi_core::ListLength::Unknown),
-                false,
-            ),
+            ("Code.fold", "Schedule folding of the syntax scope identified by the range.", vec![req("range", range_type())], Type::Unit, true),
+            ("Code.unfold", "Schedule expansion of the syntax scope identified by the range.", vec![req("range", range_type())], Type::Unit, true),
+            ("Code.range", "Find one source range by syntax name or level, source coordinates, regex, or occurrence.", selectors::parameters(false), range_type(), false),
+            ("Code.ranges", "Find all source ranges that match a syntax, coordinate, or regex selector.", selectors::parameters(true), Type::list(range_type()), false),
             ("CodeRange.fold", "Schedule folding of the syntax scope identified by this range.", vec![], Type::Unit, true),
             ("CodeRange.unfold", "Schedule expansion of the syntax scope identified by this range.", vec![], Type::Unit, true),
             ("CodeRange.select", "Schedule a selection highlight for this range in its owning view.", vec![], Type::Unit, true),
-            (
-                "CodeRange.scroll_to", "Scroll the owning view to this range with the requested alignment.",
-                vec![p("align", crate::scrolling::alignment_type(), false)],
-                Type::Unit,
-                true,
-            ),
-            (
-                "CodeRange.style", "Apply a style override to this range in its owning view.",
-                vec![p("style", style_type(), true)],
-                Type::Unit,
-                true,
-            ),
+            ("CodeRange.scroll_to", "Scroll the owning view to this range with the requested alignment.", vec![opt("align", crate::scrolling::alignment_type())], Type::Unit, true),
+            ("CodeRange.style", "Apply a style override to this range in its owning view.", vec![req("style", style_type())], Type::Unit, true),
             (
                 "CodeRange.edit", "Replace the selected source with inline code, replacement source, or a unified patch scoped to the range.",
                 vec![
-                    p("code", Type::String, false),
-                    p("src", Type::String, false),
-                    p("animation", PatchAnimation::ty(), false),
-                    p("file", Type::String, false),
+                    opt("code", Type::String),
+                    opt("src", Type::String),
+                    opt("animation", PatchAnimation::ty()),
+                    opt("file", Type::String),
                 ],
                 Type::Unit,
                 true,
             ),
         ] {
             let mut parameters = vec![if name.starts_with("CodeRange.") {
-                p("range", range_type(), true)
+                req("range", range_type())
             } else {
-                p("view", Type::Element, true)
+                req("view", Type::Element)
             }];
             parameters.extend(arguments);
             if schedule {
                 parameters.extend([
-                    p("duration", crate::animation_plan::duration_type(), false),
-                    p("ease", ebi_core::easing_type(), false),
+                    opt("duration", crate::animation_plan::duration_type()),
+                    opt("ease", ebi_core::easing_type()),
                 ]);
             }
             let unfolding = match name {
@@ -243,46 +195,42 @@ pub(crate) fn methods() -> &'static [Builtin] {
                 _ => None,
             };
             if let Some(unfolding) = unfolding {
-                parameters.push(p("animation", PatchAnimation::fold_ty(unfolding), false));
+                parameters.push(opt("animation", PatchAnimation::fold_ty(unfolding)));
             } else if name == "Code.patch" {
-                parameters.push(p("patch", Type::String, false));
+                parameters.push(opt("patch", Type::String));
             }
             if matches!(name, "Element.edit" | "Code.select") {
                 parameters.extend(crate::latex::part_parameters());
             }
             if name == "Code.select" {
-                parameters.push(p("color", Type::Color, false));
+                parameters.push(opt("color", Type::Color));
             }
-            let mut builtin = Builtin {
+            let mut builtin = Builtin::new(
                 name,
                 documentation,
                 parameters,
-                result: if schedule { Type::Animation } else { result },
-                state_effect: false,
-                timing: crate::timing::Timing {
-                    default: if unfolding.is_some() {
-                        Fraction::new(1u64, 10u64)
-                    } else if schedule && name != "Element.edit" {
-                        Fraction::new(3u64, 10u64)
-                    } else {
-                        0.into()
-                    },
-                    ..Default::default()
-                },
-                content: Default::default(),
-                execute: if matches!(name, "Code.patch" | "CodeRange.edit") {
+                if schedule { Type::Animation } else { result },
+                if matches!(name, "Code.patch" | "CodeRange.edit") {
                     Execution::Source(execute)
                 } else {
                     Execution::Native(execute)
                 },
-                check: if matches!(name, "Code.range" | "Code.ranges") {
-                    check_query
-                } else if matches!(name, "Element.edit" | "Code.patch" | "CodeRange.edit") {
-                    check_edit
+            )
+            .with_timing(crate::timing::Timing {
+                default: if unfolding.is_some() {
+                    Fraction::new(1u64, 10u64)
+                } else if schedule && name != "Element.edit" {
+                    Fraction::new(3u64, 10u64)
                 } else {
-                    native_types::fixed
+                    0.into()
                 },
-            };
+                ..Default::default()
+            });
+            if matches!(name, "Code.range" | "Code.ranges") {
+                builtin = builtin.with_check(check_query);
+            } else if matches!(name, "Element.edit" | "Code.patch" | "CodeRange.edit") {
+                builtin = builtin.with_check(check_edit);
+            }
             crate::prelude::finalize(&mut builtin);
             methods.push(builtin);
         }
@@ -441,24 +389,20 @@ pub(crate) fn execute_effect(
 
     match name {
         NAME => {
-            let document = if let Some(value) = args.get("document") {
+            let a = Args::new(args);
+            let document = if let Some(value) = a.get("document") {
                 document(value)?
             } else {
                 if args.contains_key("src") {
                     return Err("Code src was not loaded by the source runtime".into());
                 }
-                let text = args.get("code").ok_or(
+                let text = a.get("code").ok_or(
                     r#"Code requires src="file.py", code=String, or a literal markup body"#,
                 )?;
                 let Value::String(text) = text else {
                     return Err("Code code must be String".into());
                 };
-                let language = Language::parse(
-                    args.get("lang")
-                        .map(Value::string)
-                        .transpose()?
-                        .unwrap_or("plain"),
-                )?;
+                let language = Language::parse(a.str_or("lang", "plain")?)?;
                 Arc::new(ebi_core::code::Document::source_shared(
                     "",
                     text.clone(),
@@ -468,7 +412,7 @@ pub(crate) fn execute_effect(
             document.source()?;
             context.charge_work(document.text.len())?;
             let document = Arc::new(syntax::parse(document.as_ref().clone())?);
-            let font = match args.get("font") {
+            let font = match a.get("font") {
                 Some(Value::Font(font)) => font.clone(),
                 None => Font::family("monospace", "monospace")?,
                 _ => return Err("Code font requires Font".into()),
@@ -480,22 +424,18 @@ pub(crate) fn execute_effect(
             if size <= 0.into() || options.line_height <= 0.into() {
                 return Err("Code font_size and line_height must be positive".into());
             }
-            if let Some(value) = args.get("tab_size") {
+            if let Some(value) = a.get("tab_size") {
                 options.tab_size = integer(value, "tab_size")?;
                 if !(1..=32).contains(&options.tab_size) {
                     return Err("Code tab_size must be an integer from 1 to 32".into());
                 }
             }
-            if let Some(value) = args.get("line_numbers") {
-                options.line_numbers = value.boolean()?;
-            }
-            if let Some(value) = args.get("scope_indicators") {
-                options.scope_indicators = value.boolean()?;
-            }
-            if let Some(value) = args.get("theme") {
+            options.line_numbers = a.bool_or("line_numbers", options.line_numbers)?;
+            options.scope_indicators = a.bool_or("scope_indicators", options.scope_indicators)?;
+            if let Some(value) = a.get("theme") {
                 options.theme = Arc::new(theme(value)?);
             }
-            if let Some(value) = args.get("spans") {
+            if let Some(value) = a.get("spans") {
                 options.spans = spans(value)?;
             }
             let options = Arc::new(options);
@@ -540,14 +480,8 @@ pub(crate) fn execute_effect(
                 children: Default::default(),
             });
             element.set_corner_radius(radius);
-            element.layout.x_align = match args.get("x_align") {
-                Some(Value::Variant { tag, .. }) => Align::from_name(tag)?,
-                _ => Align::Center,
-            };
-            element.layout.y_align = match args.get("y_align") {
-                Some(Value::Variant { tag, .. }) => Align::from_name(tag)?,
-                _ => Align::Center,
-            };
+            element.layout.x_align = a.enum_or("x_align", Align::Center)?;
+            element.layout.y_align = a.enum_or("y_align", Align::Center)?;
             Ok(Value::Element(root))
         }
         "Code.range" | "Code.ranges" => selectors::query(args, &mut context, name == "Code.ranges"),

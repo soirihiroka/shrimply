@@ -103,30 +103,6 @@ impl InspectorController {
         super::refresh(&self.player_state);
         Ok(())
     }
-
-    pub fn set_mask_inverted(
-        &self,
-        target: &InspectorTarget,
-        modifier_id: uuid::Uuid,
-        inverted: bool,
-    ) -> Result<(), String> {
-        let mut project = self.project.borrow_mut();
-        let mask = mask_modifier_mut(&mut project, target, modifier_id)?;
-        if mask.invert == inverted {
-            return Ok(());
-        }
-        mask.invert = inverted;
-        shrimply_project_document::project::commit_edit(&project, "edit-mask");
-        drop(project);
-        shrimply_editor_state::player_state::refresh_project(
-            &self.player_state,
-            shrimply_editor_state::player_state::ProjectChange {
-                video: true,
-                ..Default::default()
-            },
-        );
-        Ok(())
-    }
 }
 
 fn mask_modifier_mut<'a>(

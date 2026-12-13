@@ -1,14 +1,8 @@
 use hashbrown::{HashMap, HashSet};
-#[cfg(not(target_arch = "wasm32"))]
-mod native;
-#[cfg(not(target_arch = "wasm32"))]
-pub use native::{
-    NativeFontPreview, native_preview_ready, native_preview_source, prepare_native_preview,
-};
+use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
-use std::{fs, io::Write};
 
 pub use ika_fonts::catalog::FontAxis;
 use ika_fonts::catalog::{self, FontFace};
@@ -60,13 +54,6 @@ pub struct GoogleFamily {
 }
 
 #[derive(Clone, Debug)]
-pub enum FontPreviewSource {
-    Installed,
-    File(PathBuf),
-    Remote(Url),
-}
-
-#[derive(Clone, Debug)]
 struct GoogleFace {
     filename: String,
     style: String,
@@ -96,19 +83,8 @@ mod installed {
         _directory: TempDir,
     }
 
-    enum PreviewFile {
-        Preparing(Arc<PreviewPreparation>),
-        Ready(PathBuf),
-    }
-
-    struct PreviewPreparation {
-        result: Mutex<Option<Result<PathBuf, String>>>,
-        ready: Condvar,
-    }
-
     static ACTIVE_FAMILIES: OnceLock<Mutex<HashMap<String, ActiveFamily>>> = OnceLock::new();
     static GOOGLE_FAMILY_CATALOG: OnceLock<Mutex<Option<Vec<FontFamily>>>> = OnceLock::new();
-    static PREVIEW_FILES: OnceLock<Mutex<HashMap<(String, i64), PreviewFile>>> = OnceLock::new();
 
     pub struct ProjectFontActivation {
         receiver: async_channel::Receiver<()>,
@@ -120,15 +96,6 @@ mod installed {
                 Ok(()) | Err(async_channel::TryRecvError::Closed) => true,
                 Err(async_channel::TryRecvError::Empty) => false,
             }
-        }
-    }
-
-    impl GoogleFamily {
-        fn preview_url(&self) -> Option<&Url> {
-            self.faces
-                .iter()
-                .rev()
-                .find_map(|face| face.source_url.as_ref())
         }
     }
 
@@ -226,31 +193,6 @@ mod installed {
         };
         activate_family(materialize_family(&family.name)?)?;
         Ok(family)
-    }
-
-    pub fn preview_source(
-        family: &FontFamily,
-        lookup: Option<&GoogleFamily>,
-    ) -> Result<FontPreviewSource, String> {
-        match family.source {
-            FontSource::Local => Ok(FontPreviewSource::Installed),
-            FontSource::Google if family.revision < 0 => lookup
-                .filter(|metadata| metadata.name.eq_ignore_ascii_case(&family.name))
-                .and_then(GoogleFamily::preview_url)
-                .cloned()
-                .map(FontPreviewSource::Remote)
-                .ok_or_else(|| format!("Google font {} has no preview URL", family.name)),
-            FontSource::Google => cached_preview_path(&family.name, family.revision)
-                .map(FontPreviewSource::File)
-                .ok_or_else(|| format!("Google font {} preview is not ready", family.name)),
-        }
-    }
-
-    pub fn prepare_cached_preview(family: &FontFamily) -> Result<(), String> {
-        if family.source != FontSource::Google || family.revision < 0 {
-            return Ok(());
-        }
-        materialize_cached_preview(&family.name, family.revision).map(drop)
     }
 
     fn project_google_fonts(
@@ -524,126 +466,6 @@ mod installed {
             directory,
             paths,
         })
-    }
-
-    fn cached_preview_path(name: &str, revision: i64) -> Option<PathBuf> {
-        let key = (name.to_lowercase(), revision);
-        match PREVIEW_FILES.get()?.try_lock().ok()?.get(&key) {
-            Some(PreviewFile::Ready(path)) => Some(path.clone()),
-            Some(PreviewFile::Preparing(_)) | None => None,
-        }
-    }
-
-    fn materialize_cached_preview(name: &str, revision: i64) -> Result<PathBuf, String> {
-        let key = (name.to_lowercase(), revision);
-        let previews = PREVIEW_FILES.get_or_init(Default::default);
-        let (preparation, prepare) = {
-            let mut previews = previews
-                .lock()
-                .unwrap_or_else(|_| panic!("font preview cache lock died"));
-            match previews.get(&key) {
-                Some(PreviewFile::Ready(path)) => return Ok(path.clone()),
-                Some(PreviewFile::Preparing(preparation)) => (preparation.clone(), false),
-                None => {
-                    let preparation = Arc::new(PreviewPreparation {
-                        result: Mutex::new(None),
-                        ready: Condvar::new(),
-                    });
-                    previews.insert(key.clone(), PreviewFile::Preparing(preparation.clone()));
-                    (preparation, true)
-                }
-            }
-        };
-        if !prepare {
-            let mut result = preparation
-                .result
-                .lock()
-                .unwrap_or_else(|_| panic!("font preview preparation lock died"));
-            while result.is_none() {
-                result = preparation
-                    .ready
-                    .wait(result)
-                    .unwrap_or_else(|_| panic!("font preview preparation lock died"));
-            }
-            return result
-                .clone()
-                .expect("completed font preview preparation must have a result");
-        }
-
-        let result = materialize_cached_preview_file(name, revision);
-        let mut previews = previews
-            .lock()
-            .unwrap_or_else(|_| panic!("font preview cache lock died"));
-        let mut completed = preparation
-            .result
-            .lock()
-            .unwrap_or_else(|_| panic!("font preview preparation lock died"));
-        *completed = Some(result.clone());
-        if previews.get(&key).is_some_and(|preview| {
-        matches!(preview, PreviewFile::Preparing(current) if Arc::ptr_eq(current, &preparation))
-    }) {
-        match &result {
-            Ok(path) => {
-                previews.insert(key, PreviewFile::Ready(path.clone()));
-            }
-            Err(_) => {
-                previews.remove(&key);
-            }
-        }
-    }
-        drop(completed);
-        drop(previews);
-        preparation.ready.notify_all();
-        result
-    }
-
-    fn materialize_cached_preview_file(name: &str, revision: i64) -> Result<PathBuf, String> {
-        let connection = connection()?;
-        let (canonical, filename, data): (String, String, Vec<u8>) = connection
-            .query_row(
-                "SELECT families.name, font_files.filename, font_files.data \
-             FROM families JOIN font_files ON font_files.family = families.name \
-             WHERE families.name = ?1 COLLATE NOCASE AND families.revision = ?2 \
-             ORDER BY CASE font_files.style WHEN 'normal' THEN 0 ELSE 1 END, \
-             ABS(font_files.weight - 400), font_files.filename LIMIT 1",
-                params![name, revision],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .map_err(database_error)?;
-        let (filename, data) = native_font_file(&filename, data)?;
-        let family = canonical
-            .chars()
-            .map(|character| {
-                if character.is_ascii_alphanumeric() || matches!(character, '-' | '_') {
-                    character
-                } else {
-                    '_'
-                }
-            })
-            .collect::<String>();
-        let directory = cache_database_path()?
-            .parent()
-            .expect("font cache database must have a parent")
-            .join("font-previews");
-        fs::create_dir_all(&directory)
-            .map_err(|error| format!("could not create font preview cache: {error}"))?;
-        let path = directory.join(format!(
-            "{family}-{revision}-{}",
-            filename.to_string_lossy()
-        ));
-        if !path.exists() {
-            let format_error = |error: std::io::Error| {
-                format!("could not cache font preview {}: {error}", path.display())
-            };
-            let mut file = tempfile::NamedTempFile::new_in(&directory).map_err(format_error)?;
-            file.write_all(&data).map_err(format_error)?;
-            if let Err(error) = file.persist_noclobber(&path)
-                && error.error.kind() != std::io::ErrorKind::AlreadyExists
-            {
-                return Err(format_error(error.error));
-            }
-        }
-        Ok(path)
     }
 
     fn native_font_file(filename: &str, data: Vec<u8>) -> Result<(PathBuf, Vec<u8>), String> {

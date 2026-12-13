@@ -1,6 +1,9 @@
 pub use shrimply_timeline_value::{ShapeKind, ShapeRoundingStrategy};
 pub mod modifier_model;
+pub mod param;
 pub mod timeline_value;
+
+pub use param::{NumberRange, Param};
 
 pub use panko::{Color, LayerBlendMode};
 use serde::{Deserialize, Serialize};

@@ -217,78 +217,6 @@ pub fn media_bin_drag_payload<'a>(rows: impl IntoIterator<Item = &'a str>) -> Op
     }
 }
 
-#[derive(Clone, Copy)]
-pub enum MediaFileAction {
-    Rename,
-    ReplaceSource,
-    Properties,
-    Sync(shrimply_inspector_core::MediaSyncAction),
-}
-
-impl MediaFileAction {
-    pub const ALL: [Self; 3] = [Self::Rename, Self::ReplaceSource, Self::Properties];
-
-    pub fn for_file(properties: &shrimply_inspector_core::MediaFileProperties) -> Vec<Self> {
-        let mut actions = Self::ALL.to_vec();
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(sync) = &properties.sync {
-            actions.extend(sync.actions().into_iter().map(Self::Sync));
-        }
-        actions
-    }
-
-    pub const fn label(self) -> &'static str {
-        match self {
-            Self::Rename => "Rename…",
-            Self::ReplaceSource => "Replace Source…",
-            Self::Properties => "Properties",
-            Self::Sync(action) => action.label(),
-        }
-    }
-
-    const fn id(self) -> &'static str {
-        match self {
-            Self::Rename => "rename",
-            Self::ReplaceSource => "replace_source",
-            Self::Properties => "properties",
-            Self::Sync(_) => "sync",
-        }
-    }
-}
-
-pub fn media_file_actions() -> Value {
-    Value::Array(
-        MediaFileAction::ALL
-            .into_iter()
-            .map(|action| {
-                serde_json::json!({
-                    "id": action.id(),
-                    "label": shrimply_i18n::text(action.label()),
-                })
-            })
-            .collect(),
-    )
-}
-
-pub fn media_file_properties(
-    controller: &InspectorController,
-    path: &str,
-) -> Result<Value, String> {
-    let properties = controller.media_file_properties(path)?;
-    let utf16_offset = |byte| properties.path[..byte].encode_utf16().count();
-    let fields: Vec<_> = properties.fields.into_iter().map(|(label, value)| {
-        serde_json::json!({"label": shrimply_i18n::text(label), "value": value})
-    }).collect();
-    Ok(serde_json::json!({
-        "path": properties.path,
-        "selection_start": utf16_offset(properties.selection.start),
-        "selection_end": utf16_offset(properties.selection.end),
-        "fields": fields,
-        "rename_token": properties.rename_token,
-        "replacement_files": properties.replacement_files,
-    }))
-}
-
 #[derive(Clone, Debug, PartialEq)]
 pub struct InspectorCategory {
     pub key: &'static str,
@@ -726,14 +654,18 @@ pub fn property_section(category: &InspectorCategory) -> &InspectorSection {
     section
 }
 
-pub fn property_navigation(model: &[InspectorCategory], target: &InspectorTarget) -> Value {
-    use serde_json::json;
-    use shrimply_preferences_core::remote::{category_document, category_page};
+pub fn property_navigation(
+    model: &[InspectorCategory],
+    target: &InspectorTarget,
+) -> shrimply_preferences_core::remote::SettingsDocument {
+    use shrimply_preferences_core::remote::{
+        SettingsDocument, SettingsGroup, SettingsPage, SettingsRow,
+    };
     use shrimply_project_document::project::ItemKind;
 
-    category_document(
-        "Properties",
-        model.iter().map(|category| {
+    let pages = model
+        .iter()
+        .map(|category| {
             let icon = match (category.key, target) {
                 ("track", InspectorTarget::Track(track)) => match track.kind() {
                     ItemKind::Video => "video-x-generic-symbolic",
@@ -742,23 +674,29 @@ pub fn property_navigation(model: &[InspectorCategory], target: &InspectorTarget
                 },
                 _ => category.icon.symbolic_name(),
             };
-            let controls = property_section(category)
+            let rows = property_section(category)
                 .controls
                 .iter()
                 .filter(|control| control.visible)
                 .map(|control| {
-                    json!({"label":shrimply_i18n::text(&control.label),"display":control.value,"subtitle":control.subtitle})
+                    SettingsRow::text(shrimply_i18n::text(&control.label), &control.value)
+                        .subtitle(&control.subtitle)
                 })
-                .collect::<Vec<_>>();
-            category_page(
-                category.key,
-                category.label,
-                icon,
-                "#336AC6",
-                vec![json!({"controls":controls})],
-            )
-        }),
-    )
+                .collect();
+            SettingsPage {
+                id: category.key.into(),
+                label: shrimply_i18n::text(category.label).into_owned(),
+                icon: icon.into(),
+                color: "#336AC6".into(),
+                searchable: true,
+                groups: vec![SettingsGroup::new("", rows)],
+            }
+        })
+        .collect();
+    SettingsDocument {
+        pages,
+        ..Default::default()
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]

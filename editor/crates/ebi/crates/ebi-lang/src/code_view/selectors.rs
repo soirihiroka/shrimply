@@ -11,58 +11,18 @@ const MAX_EXAMPLES: usize = 8;
 
 pub(super) fn parameters(plural: bool) -> Vec<Parameter> {
     let mut output = vec![
-        Parameter {
-            name: "name",
-            ty: Type::String,
-            required: false,
-        },
-        Parameter {
-            name: "level",
-            ty: Type::Numeric(Unit::Number),
-            required: false,
-        },
-        Parameter {
-            name: "line",
-            ty: Type::Numeric(Unit::Number),
-            required: false,
-        },
-        Parameter {
-            name: "end_line",
-            ty: Type::Numeric(Unit::Number),
-            required: false,
-        },
-        Parameter {
-            name: "column",
-            ty: Type::Numeric(Unit::Number),
-            required: false,
-        },
-        Parameter {
-            name: "character",
-            ty: Type::Numeric(Unit::Number),
-            required: false,
-        },
-        Parameter {
-            name: "length",
-            ty: Type::Numeric(Unit::Number),
-            required: false,
-        },
-        Parameter {
-            name: "regex",
-            ty: Type::String,
-            required: false,
-        },
-        Parameter {
-            name: "within",
-            ty: range_type(),
-            required: false,
-        },
+        opt("name", Type::String),
+        opt("level", Type::number()),
+        opt("line", Type::number()),
+        opt("end_line", Type::number()),
+        opt("column", Type::number()),
+        opt("character", Type::number()),
+        opt("length", Type::number()),
+        opt("regex", Type::String),
+        opt("within", range_type()),
     ];
     if !plural {
-        output.push(Parameter {
-            name: "occurrence",
-            ty: Type::Numeric(Unit::Number),
-            required: false,
-        });
+        output.push(opt("occurrence", Type::number()));
     }
     output
 }
@@ -129,14 +89,15 @@ pub(super) fn query(
         revision,
         scope_id: None,
     });
-    let name = args.get("name").map(Value::string).transpose()?;
+    let a = Args::new(args);
+    let name = a.opt_str("name")?;
     let level = argument(args, "level")?;
     let line = argument(args, "line")?;
     let column = argument(args, "column")?;
     let end_line = argument(args, "end_line")?;
     let character = argument(args, "character")?;
     let length = argument(args, "length")?;
-    let pattern = args.get("regex").map(Value::string).transpose()?;
+    let pattern = a.opt_str("regex")?;
     let occurrence = argument(args, "occurrence")?;
     let ast = name.is_some()
         || level.is_some()

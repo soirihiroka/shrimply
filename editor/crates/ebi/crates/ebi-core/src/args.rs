@@ -79,25 +79,21 @@ impl<'a> Args<'a> {
         self.opt(name).map(Value::number).transpose()
     }
 
-    pub fn fraction(&self, name: &str, unit: Unit) -> Result<Fraction, String> {
-        let n = self.number(name)?;
+    fn check_unit(&self, name: &str, v: &Value, unit: Unit) -> Result<Fraction, String> {
+        let n = v.number()?;
         if n.unit != unit || !math::finite(&n.value) {
             return Err(self.err(name, &format!("requires a finite {unit:?}")));
         }
         Ok(n.value)
     }
 
+    pub fn fraction(&self, name: &str, unit: Unit) -> Result<Fraction, String> {
+        self.check_unit(name, self.req(name)?, unit)
+    }
+
     pub fn fraction_or(&self, name: &str, unit: Unit, default: Fraction) -> Result<Fraction, String> {
-        match self.opt(name) {
-            None => Ok(default),
-            Some(v) => {
-                let n = v.number()?;
-                if n.unit != unit || !math::finite(&n.value) {
-                    return Err(self.err(name, &format!("requires a finite {unit:?}")));
-                }
-                Ok(n.value)
-            }
-        }
+        self.opt(name)
+            .map_or(Ok(default), |v| self.check_unit(name, v, unit))
     }
 
     pub fn f64(&self, name: &str) -> Result<f64, String> {
@@ -115,23 +111,13 @@ impl<'a> Args<'a> {
     }
 
     pub fn f64_unit(&self, name: &str, unit: Unit) -> Result<f64, String> {
-        let n = self.number(name)?;
-        if n.unit != unit || !math::finite(&n.value) {
-            return Err(self.err(name, &format!("requires a finite {unit:?}")));
-        }
-        math::to_f64(n.value)
+        math::to_f64(self.fraction(name, unit)?)
     }
 
     pub fn f64_unit_or(&self, name: &str, unit: Unit, default: f64) -> Result<f64, String> {
         match self.opt(name) {
             None => Ok(default),
-            Some(v) => {
-                let n = v.number()?;
-                if n.unit != unit || !math::finite(&n.value) {
-                    return Err(self.err(name, &format!("requires a finite {unit:?}")));
-                }
-                math::to_f64(n.value)
-            }
+            Some(v) => math::to_f64(self.check_unit(name, v, unit)?),
         }
     }
 
@@ -171,12 +157,12 @@ impl<'a> Args<'a> {
         self.number(name)?.usize()
     }
 
+    pub fn opt_usize(&self, name: &str) -> Result<Option<usize>, String> {
+        self.opt(name).map(|v| v.number()?.usize()).transpose()
+    }
+
     pub fn usize_or(&self, name: &str, default: usize) -> Result<usize, String> {
-        Ok(self
-            .opt(name)
-            .map(|v| v.number()?.usize())
-            .transpose()?
-            .unwrap_or(default))
+        Ok(self.opt_usize(name)?.unwrap_or(default))
     }
 
     pub fn usize_in(&self, name: &str, min: usize, max: usize, default: usize) -> Result<usize, String> {
@@ -228,6 +214,29 @@ impl<'a> Args<'a> {
 
     pub fn fields(&self, name: &str) -> Result<&'a OrdMap<String, Value>, String> {
         self.req(name)?.fields()
+    }
+
+    pub fn list(&self, name: &str) -> Result<&'a crate::Values, String> {
+        self.req(name)?.list()
+    }
+
+    pub fn opt_list(&self, name: &str) -> Result<Option<&'a crate::Values>, String> {
+        self.opt(name).map(Value::list).transpose()
+    }
+
+    pub fn arc_str(&self, name: &str) -> Result<Arc<str>, String> {
+        match self.req(name)? {
+            Value::String(s) => Ok(s.clone()),
+            _ => Err(self.err(name, "must be String")),
+        }
+    }
+
+    pub fn enum_or<E: crate::NativeEnum>(&self, name: &str, default: E) -> Result<E, String> {
+        match self.get(name) {
+            Some(Value::Variant { tag, .. }) => E::from_name(tag),
+            None => Ok(default),
+            _ => Err(format!("{name} requires a {} enum case", E::NAME)),
+        }
     }
 
     pub fn parsed<T>(

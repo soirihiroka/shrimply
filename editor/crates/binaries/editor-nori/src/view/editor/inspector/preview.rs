@@ -185,13 +185,11 @@ fn waveform(
     mask: &mut WaveformLayer,
 ) {
     use shrimply_preview_render_core::playback::visible_times;
+    static LABEL: std::sync::LazyLock<String> =
+        std::sync::LazyLock::new(|| shrimply_i18n::text("Waveform").into_owned());
     let (position, duration) = visible_times(player, Some(clip.range));
     let fraction = panko_core::time_ratio_f64(position, duration) as f32;
-    nori_ui::scale::Scale::new(
-        &shrimply_i18n::text("Waveform"),
-        Action::Seek(Player::Waveform),
-        fraction,
-    )
+    nori_ui::scale::Scale::new(&LABEL, Action::Seek(Player::Waveform), fraction)
     .draw_with(ui, bounds, |ui, bounds, fraction| {
         let head = bounds.left() + bounds.width() * fraction;
         let accent = ui.theme.colors.accent_bg;
@@ -204,7 +202,7 @@ fn waveform(
         mask.draw_with(
             ui,
             bounds,
-            &(wave.peaks.clone(), clip),
+            &(PtrArc(wave.peaks.clone()), clip),
             Some(brush),
             |ui, bounds| {
                 for (x, span) in clip.columns(wave.peaks.len(), bounds.width().into()) {

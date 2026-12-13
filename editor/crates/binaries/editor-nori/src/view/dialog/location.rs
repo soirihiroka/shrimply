@@ -3,10 +3,7 @@ use crate::app::FocusTarget;
 use nori_ui::{Label, Role, Sheet, SheetResponse};
 
 pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Pointer) {
-    Modal::new(vec2(620., 500.))
-        .opening_elapsed(dialog.opened_at.elapsed())
-        .exit_elapsed(dialog.closed_at.map(|t| t.elapsed()))
-        .show(ui, body, pointer, |ui, panel| {
+    modal(dialog, vec2(620., 500.)).show(ui, body, pointer, |ui, panel| {
             dialog.modal_bounds = Some(ui.surface_bounds(panel));
             let browser = dialog.location.as_mut().expect("directory");
             let input = dialog.input.as_mut().expect("location");

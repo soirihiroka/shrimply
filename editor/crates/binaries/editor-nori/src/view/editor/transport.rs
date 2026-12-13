@@ -34,7 +34,7 @@ impl PlaybackControls {
             guides: bar.guides,
             tools,
         };
-        let height = props.height();
+        let (height, fps_y) = props.metrics();
         nori_ui::ScrollView::new(bounds).show(
             ui,
             &mut self.scroll,
@@ -43,11 +43,9 @@ impl PlaybackControls {
                 let area =
                     Rect::from_xywh(bounds.left(), bounds.top() - offset, bounds.width(), height);
                 // The live FPS changes on almost every rendered frame.
-                if let Some(tools) = &props.tools
-                    && let Some((_, rect)) = props
-                        .layout(area)
-                        .find(|(s, _)| matches!(s, Slot::Main(RailSlot::FrameRate)))
-                {
+                if let (Some(tools), Some(y)) = (&props.tools, fps_y) {
+                    let side = SideRail::GTK.slot_size as f32;
+                    let rect = Rect::from_xywh(area.center().x - side / 2., area.top() + y, side, side);
                     frame_rate(ui, rect, &bar.frame_rate, tools.performance);
                 }
                 self.rail.draw(ui, area, &props);
@@ -95,14 +93,17 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, layout: &Layout) {
         #[cfg(target_arch = "wasm32")]
         let ocr = toolbar::TextSelection::default();
         let performance = editor.session.performance_inspector_active();
-        editor.paint = selected_paint(
+        let next_paint = selected_paint(
             &editor.session.project.borrow(),
             editor.timeline.focused_video_address(),
             player.position,
         )
         .map(|(_, paint, time)| editor.surface.paint_toolbar(paint, time));
+        if !matches!((&editor.paint, &next_paint), (Some(a), Some(b)) if Rc::ptr_eq(a, b)) {
+            editor.paint = next_paint;
+        }
         let tools = Tools {
-            paint: editor.paint.clone(),
+            paint: editor.paint.clone().map(PtrRc),
             ocr,
             performance,
         };
@@ -139,7 +140,7 @@ struct Rail {
 struct Tools {
     ocr: toolbar::TextSelection,
     performance: bool,
-    paint: Option<Rc<paint_toolbar::Presentation>>,
+    paint: Option<PtrRc<paint_toolbar::Presentation>>,
 }
 
 enum Slot<'a> {
@@ -175,7 +176,7 @@ impl Rail {
             .as_ref()
             .and_then(|t| t.paint.as_ref())
             .into_iter()
-            .flat_map(|model| &model.buttons)
+            .flat_map(|model| &model.0.buttons)
             .flat_map(|button| {
                 button
                     .separator
@@ -193,13 +194,17 @@ impl Rail {
         })
     }
 
-    fn height(&self) -> f32 {
+    fn metrics(&self) -> (f32, Option<f32>) {
         let metrics = SideRail::GTK;
-        (2 * metrics.padding - metrics.spacing) as f32
-            + self
-                .slots()
-                .map(|(_, height)| height + metrics.spacing as f32)
-                .sum::<f32>()
+        let mut y = metrics.padding as f32;
+        let mut fps_y = None;
+        for (slot, height) in self.slots() {
+            if matches!(slot, Slot::Main(RailSlot::FrameRate)) {
+                fps_y = Some(y);
+            }
+            y += height + metrics.spacing as f32;
+        }
+        (y + (metrics.padding - metrics.spacing) as f32, fps_y)
     }
 }
 
@@ -350,6 +355,9 @@ pub(super) enum Mode {
 pub(super) struct Playbar {
     steps: Layer<Action, (Player, bool, bool, bool)>,
     trailing: Layer<Action, (ActionIcon, bool)>,
+    playback_label: std::borrow::Cow<'static, str>,
+    mono_cell: Option<((ika::fonts::FontEpoch, nori_ui::Style, u32), f32)>,
+    readout: Option<((panko_core::Time, panko_core::Time, bool, u32), String)>,
 }
 
 // A lens samples the actual scene underneath the button. An isolated
@@ -414,7 +422,29 @@ impl Playbar {
         Self {
             steps: mount.layer(),
             trailing: mount.layer(),
+            playback_label: shrimply_i18n::text("Playback"),
+            mono_cell: None,
+            readout: None,
         }
+    }
+
+    fn mono_cell_width(
+        cache: &mut Option<((ika::fonts::FontEpoch, nori_ui::Style, u32), f32)>,
+        style: nori_ui::Style,
+    ) -> f32 {
+        let key = (
+            ika::fonts::portable::epoch(),
+            style,
+            nori_ui::canvas::sp(1.0).to_bits(),
+        );
+        if let Some((cached, width)) = *cache
+            && cached == key
+        {
+            return width;
+        }
+        let width = FontId::monospace().width("0");
+        *cache = Some((key, width));
+        width
     }
 
     pub(super) fn draw(
@@ -519,20 +549,29 @@ impl Playbar {
         } else {
             shrimply_preview_render_core::playback::visible_times(player, range)
         };
-        let mut readout = time_format::playback_readout(position, duration, stacked);
-        let width = if stacked {
-            row.right() - start
+        let (width, cell) = if stacked {
+            (row.right() - start, 0.0)
         } else {
             // Keep one button of travel on each side of the midpoint, even
             // when text scaling consumes the time label's spare columns.
             let min_seek = 2. * (BUTTON + ui.theme.scale_style(0., 0.).inset);
-            let cell = FontId::monospace().width("0");
+            let cell = Self::mono_cell_width(&mut self.mono_cell, ui.theme.style);
             let width = (TRANSPORT_TIME_COLUMNS as f32 * cell).min(end - start - GAP - min_seek);
-            if readout.len() as f32 * cell > width {
-                readout = time_format::playback_readout(position, duration, true);
-            }
-            width
+            (width, cell)
         };
+        let readout_key = (position, duration, stacked, width.to_bits());
+        if self
+            .readout
+            .as_ref()
+            .is_none_or(|(cached, _)| *cached != readout_key)
+        {
+            let mut text = time_format::playback_readout(position, duration, stacked);
+            if !stacked && text.len() as f32 * cell > width {
+                text = time_format::playback_readout(position, duration, true);
+            }
+            self.readout = Some((readout_key, text));
+        }
+        let readout = self.readout.as_ref().unwrap().1.as_str();
         let time = Rect::from_xywh(if stacked { start } else { end - width }, y, width, BUTTON);
         let seek_start = if stacked { row.left() } else { start };
         let seek_end = if stacked { end } else { time.left() - GAP };
@@ -544,17 +583,13 @@ impl Playbar {
         );
         let fraction = panko_core::time_ratio_f64(position, duration.max(position)) as f32;
         ui.draw(
-            nori_ui::scale::Scale::new(
-                &shrimply_i18n::text("Playback"),
-                Action::Seek(source),
-                fraction,
-            )
-            .disabled(disabled),
+            nori_ui::scale::Scale::new(&self.playback_label, Action::Seek(source), fraction)
+                .disabled(disabled),
             seek,
         );
         ui.draw(
             nori_ui::Readout {
-                text: &readout,
+                text: readout,
                 trailing: stacked,
             },
             time,

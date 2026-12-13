@@ -313,11 +313,14 @@ impl Client {
                 Err(TryRecvError::Empty) => break,
             }
         }
-        let expired: Vec<_> = self
-            .connection_mut()
-            .pending
+        let pending = &self.connection_mut().pending;
+        if pending.is_empty() {
+            return;
+        }
+        let now = Instant::now();
+        let expired: Vec<_> = pending
             .iter()
-            .filter_map(|(id, (deadline, _))| (*deadline <= Instant::now()).then_some(*id))
+            .filter_map(|(id, (deadline, _))| (*deadline <= now).then_some(*id))
             .collect();
         for id in expired {
             let connection = self.connection_mut();

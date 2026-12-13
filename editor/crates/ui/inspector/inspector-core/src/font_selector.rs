@@ -1,30 +1,14 @@
-use std::collections::{HashMap, HashSet, VecDeque};
-use std::ops::Range;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::mpsc;
 use std::thread;
 
 use shrimply_project_document::project::FontFamily as ProjectFontFamily;
 
-use crate::font_cache::{self, FontCatalog, FontFamily, FontSource, GoogleFamily};
+use crate::font_cache::{self, FontCatalog, FontFamily, GoogleFamily};
 
 pub const GOOGLE_LOOKUP_DELAY: std::time::Duration = std::time::Duration::from_millis(500);
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub enum PreviewFormat {
-    Typeface,
-    FontFile,
-}
-type PreviewKey = (FontSource, String, i64, PreviewFormat);
-
 enum Message {
     Catalog(FontCatalog),
-    Preview {
-        family: FontFamily,
-        format: PreviewFormat,
-        generation: u64,
-        result: Option<Result<(), String>>,
-    },
     Lookup {
         generation: u64,
         result: Result<GoogleFamily, String>,
@@ -48,11 +32,7 @@ pub struct Browser {
     query: String,
     status: String,
     generation: u64,
-    current_generation: Arc<AtomicU64>,
     lookup_generation: Option<u64>,
-    pending_previews: HashMap<PreviewKey, u64>,
-    preview_queue: VecDeque<(FontFamily, PreviewFormat)>,
-    active_previews: usize,
     catalog_loaded: bool,
     loading_catalog: bool,
     looking_up: bool,
@@ -71,11 +51,7 @@ impl Default for Browser {
             query: String::new(),
             status: String::new(),
             generation: 0,
-            current_generation: Arc::new(AtomicU64::new(0)),
             lookup_generation: None,
-            pending_previews: HashMap::new(),
-            preview_queue: VecDeque::new(),
-            active_previews: 0,
             catalog_loaded: false,
             loading_catalog: false,
             looking_up: false,
@@ -121,12 +97,8 @@ impl Browser {
         self.query = query;
         self.lookup = None;
         self.generation = self.generation.wrapping_add(1);
-        self.current_generation
-            .store(self.generation, Ordering::Release);
         self.lookup_generation = None;
         self.looking_up = false;
-        self.pending_previews.clear();
-        self.preview_queue.clear();
         if self.loading_catalog && self.families.is_empty() {
             self.status = "Loading installed fonts…".to_string();
         } else {
@@ -161,47 +133,6 @@ impl Browser {
             });
         });
         true
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn request_previews(&mut self, range: Range<usize>, format: PreviewFormat) {
-        let end = range.end.min(self.visible.len());
-        let wanted = self.visible[range.start.min(end)..end]
-            .iter()
-            .map(|family| preview_key(family, format))
-            .collect::<HashSet<_>>();
-        self.pending_previews
-            .retain(|key, _| key.3 != format || wanted.contains(key));
-        self.preview_queue.retain(|(family, queued_format)| {
-            self.pending_previews
-                .contains_key(&preview_key(family, *queued_format))
-        });
-        for family in self
-            .visible
-            .get(range.start.min(end)..end)
-            .into_iter()
-            .flatten()
-        {
-            let ready = match format {
-                PreviewFormat::Typeface => {
-                    family.source != FontSource::Google
-                        || family.revision < 0
-                        || font_cache::preview_source(family, self.lookup.as_ref()).is_ok()
-                }
-                PreviewFormat::FontFile => font_cache::native_preview_ready(family),
-            };
-            if ready {
-                continue;
-            }
-            let key = preview_key(family, format);
-            if let Some(generation) = self.pending_previews.get_mut(&key) {
-                *generation = self.generation;
-            } else {
-                self.pending_previews.insert(key, self.generation);
-                self.preview_queue.push_back((family.clone(), format));
-            }
-        }
-        self.start_preview_jobs();
     }
 
     pub fn activating(&self) -> bool {
@@ -257,42 +188,6 @@ impl Browser {
                     self.rebuild();
                     #[cfg(not(target_arch = "wasm32"))]
                     self.begin_lookup(self.generation);
-                }
-                Message::Preview {
-                    family,
-                    format,
-                    generation,
-                    result,
-                } => {
-                    self.active_previews = self.active_previews.saturating_sub(1);
-                    let key = preview_key(&family, format);
-                    let requested_generation = self.pending_previews.get(&key).copied();
-                    if requested_generation == Some(generation) {
-                        self.pending_previews.remove(&key);
-                    }
-                    let current = self.visible.iter().any(|candidate| {
-                        candidate.source == family.source
-                            && candidate.revision == family.revision
-                            && candidate.name.eq_ignore_ascii_case(&family.name)
-                    });
-                    match result {
-                        Some(Ok(()))
-                            if generation == self.generation
-                                && current
-                                && requested_generation == Some(generation) =>
-                        {
-                            poll.changed = true;
-                        }
-                        Some(Ok(())) | None => {}
-                        Some(Err(error)) if generation == self.generation => tracing::warn!(
-                            family = family.name,
-                            revision = family.revision,
-                            "Could not prepare Google font preview: {error}"
-                        ),
-                        Some(Err(_)) => {}
-                    }
-                    #[cfg(not(target_arch = "wasm32"))]
-                    self.start_preview_jobs();
                 }
                 Message::Lookup { generation, result } if generation == self.generation => {
                     poll.changed = true;
@@ -354,53 +249,6 @@ impl Browser {
         self.visible =
             font_cache::matching_families(&self.families, &self.query, self.lookup.as_ref());
     }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn start_preview_jobs(&mut self) {
-        const MAX_PREVIEW_WORKERS: usize = 2;
-        while self.active_previews < MAX_PREVIEW_WORKERS {
-            let Some((family, format)) = self.preview_queue.pop_front() else {
-                break;
-            };
-            if !self
-                .pending_previews
-                .contains_key(&preview_key(&family, format))
-            {
-                continue;
-            }
-            let generation = self.generation;
-            self.active_previews += 1;
-            let sender = self.sender.clone();
-            let current_generation = Arc::clone(&self.current_generation);
-            let lookup = self.lookup.clone();
-            #[cfg(not(target_arch = "wasm32"))]
-            thread::spawn(move || {
-                let result = (current_generation.load(Ordering::Acquire) == generation)
-                    .then(|| match format {
-                        PreviewFormat::Typeface => font_cache::prepare_cached_preview(&family),
-                        PreviewFormat::FontFile => {
-                            font_cache::prepare_native_preview(&family, lookup.as_ref())
-                        }
-                    })
-                    .filter(|_| current_generation.load(Ordering::Acquire) == generation);
-                let _ = sender.send(Message::Preview {
-                    family,
-                    format,
-                    generation,
-                    result,
-                });
-            });
-        }
-    }
-}
-
-fn preview_key(family: &FontFamily, format: PreviewFormat) -> PreviewKey {
-    (
-        family.source,
-        family.name.to_lowercase(),
-        family.revision,
-        format,
-    )
 }
 
 pub fn normalized_families(families: &[ProjectFontFamily]) -> Vec<ProjectFontFamily> {

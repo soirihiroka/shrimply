@@ -132,18 +132,16 @@ impl Checker<'_> {
         let first = &signatures[0];
         let ordered = self.arguments(
             args,
-            &first
+            first
                 .parameters
                 .iter()
                 .enumerate()
                 .map(|(index, p)| {
                     (
                         p.name.as_str(),
-                        p.ty.clone(),
                         index < first.parameters.len() - first.default_count,
                     )
-                })
-                .collect::<Vec<_>>(),
+                }),
             span,
         )?;
         let mut actual = ordered

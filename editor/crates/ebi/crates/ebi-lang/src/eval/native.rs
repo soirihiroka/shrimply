@@ -12,13 +12,11 @@ impl Runtime<'_, '_> {
         if let Some(host) = &self.host
             && let Some(builtin) = host.interface.functions.get(name)
         {
-            let params = builtin
-                .parameters
-                .iter()
-                .map(|parameter| parameter.name.to_owned())
-                .collect::<Vec<_>>();
-            let value = (host.call)(name, &order_values(&arguments, &params))
-                .map_err(|message| self.error("S305", message, span))?;
+            let value = (host.call)(
+                name,
+                &order_values(&arguments, builtin.parameters.iter().map(|p| p.name)),
+            )
+            .map_err(|message| self.error("S305", message, span))?;
             let expected = builtin.result.clone();
             self.retain_binding_value(&value, span)?;
             ebi_core::validate_value(&expected, &value)
@@ -79,12 +77,7 @@ impl Runtime<'_, '_> {
         } else {
             arguments
         };
-        let params = builtin
-            .parameters
-            .iter()
-            .map(|v| v.name.to_string())
-            .collect::<Vec<_>>();
-        let mut args = order_values(&arguments, &params);
+        let mut args = order_values(&arguments, builtin.parameters.iter().map(|v| v.name));
         if name == "Mesh3D" {
             for stage in ebi_core::math::mesh_shader::Stage::ALL {
                 if let Some(callback) = args.remove(stage.parameter()) {
@@ -173,13 +166,7 @@ impl Runtime<'_, '_> {
             return self.font(&args["source"], span);
         }
         if matches!(builtin.execute, prelude::Execution::Read) {
-            let ty = self
-                .loaded
-                .iter()
-                .find(|v| v.id == self.module)
-                .and_then(|v| v.checked.result_types.get(&(span.start, span.end)))
-                .ok_or_else(|| self.error("S301", "missing read schema", span))?
-                .substitute(&self.type_bindings);
+            let ty = self.checked_result_type(span, "missing read schema")?;
             let path = args
                 .get("path")
                 .ok_or_else(|| self.error("S305", "missing path", span))?
@@ -191,13 +178,7 @@ impl Runtime<'_, '_> {
             builtin.execute,
             prelude::Execution::Decode | prelude::Execution::Query
         ) {
-            let ty = self
-                .loaded
-                .iter()
-                .find(|v| v.id == self.module)
-                .and_then(|v| v.checked.result_types.get(&(span.start, span.end)))
-                .ok_or_else(|| self.error("S301", "missing prepared data schema", span))?
-                .substitute(&self.type_bindings);
+            let ty = self.checked_result_type(span, "missing prepared data schema")?;
             return if matches!(builtin.execute, prelude::Execution::Decode) {
                 let resource = format!("{}:{}", self.module, span.line);
                 self.progress

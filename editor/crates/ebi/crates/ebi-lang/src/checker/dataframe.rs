@@ -99,12 +99,7 @@ impl Checker<'_> {
         env: &Environment,
         variables: &BTreeMap<String, Type>,
     ) -> Result<Type, Diagnostic> {
-        let params = builtin
-            .parameters
-            .iter()
-            .map(|p| (p.name, p.ty.clone(), p.required))
-            .collect::<Vec<_>>();
-        let ordered = self.arguments(args, &params, expr.span)?;
+        let ordered = self.builtin_arguments(args, builtin, expr.span)?;
         let mut actual = BTreeMap::new();
         let mut syntax = BTreeMap::new();
         for (parameter, arg) in builtin.parameters.iter().zip(ordered) {

@@ -1,10 +1,7 @@
-use shrimply_audio_modifiers::{
-    AudioModifierEffect, CacheModifier, DenoiseEngine, PNEUMA_MAX_PITCH_OFFSET, PNEUMA_MAX_SPEED,
-    PNEUMA_MIN_PITCH_OFFSET, PNEUMA_MIN_SPEED, ReverbMode,
-};
+use shrimply_audio_modifiers::{AudioModifierEffect, CacheModifier};
 use shrimply_editor_state::player_state::SharedPlayerState;
 use shrimply_project_document::project::{AudioSource, ItemAddress, Project, Time};
-use shrimply_property_model::{modifier_model::ModifierModel, timeline_value::TimelineValue};
+use shrimply_property_model::{Param, modifier_model::ModifierModel, timeline_value::TimelineValue};
 use std::sync::{Mutex, OnceLock};
 
 use crate::{AudioModifierChoice, InspectorTarget};
@@ -67,472 +64,103 @@ pub enum AudioModifierControl {
 }
 
 pub fn audio_modifier_controls(effect: &AudioModifierEffect) -> Vec<AudioModifierControl> {
-    match effect {
-        AudioModifierEffect::Cache(value) => vec![AudioModifierControl::Cache(value.clone())],
-        AudioModifierEffect::Gain(value) => vec![scalar(
-            "decibels",
-            "Level",
-            &value.decibels,
-            -60.0,
-            36.0,
-            Some("dB"),
-        )],
-        AudioModifierEffect::Pan(value) => vec![scalar(
-            "position",
-            "Position",
-            &value.position,
-            -1.0,
-            1.0,
-            None,
-        )],
-        AudioModifierEffect::Pitch(value) => {
-            let mut controls = vec![
-                selector(
-                    "quality",
-                    "Quality",
-                    match value.quality {
-                        shrimply_audio_modifiers::PitchQuality::Balanced => "balanced",
-                        shrimply_audio_modifiers::PitchQuality::LowLatency => "low_latency",
+    if let AudioModifierEffect::Cache(cache) = effect {
+        return vec![AudioModifierControl::Cache(cache.clone())];
+    }
+    effect
+        .params()
+        .into_iter()
+        .filter_map(|param| match param {
+            Param::Scalar {
+                field,
+                label,
+                value,
+                range,
+                ..
+            } => {
+                let unit = (!range.unit.is_empty()).then_some(range.unit);
+                let percentage = unit == Some("%") && range.min >= 0.0 && range.max <= 1.0;
+                let display_multiplier = if percentage { 100.0 } else { 1.0 };
+                Some(AudioModifierControl::Scalar {
+                    path: format!("/effect/config/{field}"),
+                    label,
+                    value: value.clone(),
+                    presentation: AudioModifierScalarPresentation {
+                        minimum: range.min * display_multiplier,
+                        maximum: range.max * display_multiplier,
+                        drag_step: if percentage { 1.0 } else { 0.01 },
+                        digits: if percentage { 0 } else { 2 },
+                        unit,
+                        store_multiplier: if percentage { 0.01 } else { 1.0 },
+                        display: if percentage {
+                            |value| f64::from(value) * 100.0
+                        } else {
+                            f64::from
+                        },
+                        store: if percentage {
+                            |value| (value / 100.0) as f32
+                        } else {
+                            |value| value as f32
+                        },
                     },
-                    &[("balanced", "Balanced"), ("low_latency", "Low latency")],
-                ),
-                scalar(
-                    "semitones",
-                    "Semitones",
-                    &value.semitones,
-                    -24.0,
-                    24.0,
-                    Some("st"),
-                ),
-                boolean(
-                    "preserve_formants",
-                    "Preserve formants",
-                    value.preserve_formants,
-                ),
-            ];
-            if !value.preserve_formants {
-                controls.push(scalar(
-                    "formant_semitones",
-                    "Formant shift",
-                    &value.formant_semitones,
-                    -12.0,
-                    12.0,
-                    Some("st"),
-                ));
+                })
             }
-            controls.push(boolean(
-                "link_channels",
-                "Link stereo channels",
-                value.link_channels,
-            ));
-            controls
-        }
-        AudioModifierEffect::Denoise(value) => {
-            let mut controls = vec![
-                selector(
-                    "engine",
-                    "Engine",
-                    match value.engine {
-                        DenoiseEngine::Rnnoise => "rnnoise",
-                        DenoiseEngine::DeepFilterNet => "deep_filter_net",
-                    },
-                    &[("rnnoise", "RNNoise"), ("deep_filter_net", "DeepFilterNet")],
-                ),
-                scalar("amount", "Amount", &value.amount, 0.0, 1.0, Some("%")),
-            ];
-            if value.engine == DenoiseEngine::DeepFilterNet {
-                controls.push(scalar(
-                    "reduction_db",
-                    "Reduction",
-                    &value.reduction_db,
-                    0.01,
-                    97.0,
-                    Some("dB"),
-                ));
-            }
-            controls
-        }
-        AudioModifierEffect::Equalizer(value) => vec![
-            scalar("low_db", "Low", &value.low_db, -24.0, 24.0, Some("dB")),
-            scalar("mid_db", "Mid", &value.mid_db, -24.0, 24.0, Some("dB")),
-            scalar("high_db", "High", &value.high_db, -24.0, 24.0, Some("dB")),
-        ],
-        AudioModifierEffect::Filter(value) => vec![
-            selector(
-                "mode",
-                "Mode",
-                match value.mode {
-                    shrimply_audio_modifiers::FilterMode::LowPass => "low_pass",
-                    shrimply_audio_modifiers::FilterMode::HighPass => "high_pass",
-                },
-                &[("low_pass", "Low-pass"), ("high_pass", "High-pass")],
-            ),
-            scalar(
-                "cutoff_hz",
-                "Cutoff",
-                &value.cutoff_hz,
-                20.0,
-                20_000.0,
-                Some("Hz"),
-            ),
-            scalar(
-                "resonance",
-                "Resonance",
-                &value.resonance,
-                0.5,
-                10.0,
-                Some("Q"),
-            ),
-        ],
-        AudioModifierEffect::NoiseGate(value) => vec![
-            scalar(
-                "threshold_db",
-                "Threshold",
-                &value.threshold_db,
-                -80.0,
-                0.0,
-                Some("dB"),
-            ),
-            scalar(
-                "attack_ms",
-                "Attack",
-                &value.attack_ms,
-                0.1,
-                500.0,
-                Some("ms"),
-            ),
-            scalar(
-                "release_ms",
-                "Release",
-                &value.release_ms,
-                1.0,
-                2_000.0,
-                Some("ms"),
-            ),
-        ],
-        AudioModifierEffect::StereoWidth(value) => {
-            vec![scalar("width", "Width", &value.width, 0.0, 2.0, Some("%"))]
-        }
-        AudioModifierEffect::Tremolo(value) => vec![
-            scalar("rate_hz", "Rate", &value.rate_hz, 0.1, 20.0, Some("Hz")),
-            scalar("depth", "Depth", &value.depth, 0.0, 1.0, Some("%")),
-        ],
-        AudioModifierEffect::Bitcrusher(value) => vec![
-            scalar(
-                "resolution_bits",
-                "Resolution",
-                &value.resolution_bits,
-                2.0,
-                24.0,
-                Some("bit"),
-            ),
-            scalar(
-                "sample_rate_hz",
-                "Sample rate",
-                &value.sample_rate_hz,
-                1_000.0,
-                48_000.0,
-                Some("Hz"),
-            ),
-            scalar("mix", "Mix", &value.mix, 0.0, 1.0, Some("%")),
-        ],
-        AudioModifierEffect::Chorus(value) => vec![
-            scalar("rate_hz", "Rate", &value.rate_hz, 0.05, 5.0, Some("Hz")),
-            scalar("depth_ms", "Depth", &value.depth_ms, 0.0, 10.0, Some("ms")),
-            scalar("delay_ms", "Delay", &value.delay_ms, 5.0, 30.0, Some("ms")),
-            scalar("mix", "Mix", &value.mix, 0.0, 1.0, Some("%")),
-        ],
-        AudioModifierEffect::Compressor(value) => vec![
-            scalar(
-                "threshold_db",
-                "Threshold",
-                &value.threshold_db,
-                -60.0,
-                0.0,
-                Some("dB"),
-            ),
-            scalar("ratio", "Ratio", &value.ratio, 1.0, 20.0, Some(":1")),
-            scalar(
-                "attack_ms",
-                "Attack",
-                &value.attack_ms,
-                0.01,
-                2_000.0,
-                Some("ms"),
-            ),
-            scalar(
-                "release_ms",
-                "Release",
-                &value.release_ms,
-                0.01,
-                9_000.0,
-                Some("ms"),
-            ),
-            scalar(
-                "makeup_db",
-                "Makeup",
-                &value.makeup_db,
-                0.0,
-                36.0,
-                Some("dB"),
-            ),
-            scalar("mix", "Mix", &value.mix, 0.0, 1.0, None),
-        ],
-        AudioModifierEffect::Limiter(value) => vec![
-            scalar(
-                "ceiling_db",
-                "Ceiling",
-                &value.ceiling_db,
-                -24.0,
-                0.0,
-                Some("dB"),
-            ),
-            scalar(
-                "release_ms",
-                "Release",
-                &value.release_ms,
-                1.0,
-                8_000.0,
-                Some("ms"),
-            ),
-        ],
-        AudioModifierEffect::Reverb(value) => {
-            let mut controls = vec![selector(
-                "mode",
-                "Mode",
-                match value.mode {
-                    ReverbMode::RoomCapture => "room_capture",
-                    ReverbMode::Classic => "classic",
-                },
-                &[("room_capture", "Room capture"), ("classic", "Classic")],
-            )];
-            if value.mode == ReverbMode::RoomCapture {
-                controls.push(scalar(
-                    "distance_m",
-                    "Distance",
-                    &value.distance_m,
-                    0.2,
-                    5.0,
-                    Some("m"),
-                ));
-            }
-            controls.push(scalar(
-                "room_size",
-                "Room scale",
-                &value.room_size,
-                0.0,
-                1.0,
-                Some("%"),
-            ));
-            if value.mode == ReverbMode::RoomCapture {
-                controls.push(scalar(
-                    "damping",
-                    "Absorption",
-                    &value.damping,
-                    0.0,
-                    1.0,
-                    Some("%"),
-                ));
-            } else {
-                controls.extend([
-                    scalar(
-                        "decay_seconds",
-                        "Decay",
-                        &value.decay_seconds,
-                        0.1,
-                        20.0,
-                        Some("s"),
-                    ),
-                    scalar("damping", "Damping", &value.damping, 0.0, 1.0, Some("%")),
-                    scalar(
-                        "pre_delay_ms",
-                        "Pre-delay",
-                        &value.pre_delay_ms,
-                        0.0,
-                        500.0,
-                        Some("ms"),
-                    ),
-                    scalar("mix", "Mix", &value.mix, 0.0, 1.0, Some("%")),
-                ]);
-            }
-            controls
-        }
-        AudioModifierEffect::CloseUp(value) => vec![scalar(
-            "distance_cm",
-            "Distance",
-            &value.distance_cm,
-            3.0,
-            100.0,
-            Some("cm"),
-        )],
-        AudioModifierEffect::VoiceColor(value) => vec![
-            scalar(
-                "amount",
-                "Effect strength",
-                &value.amount,
-                0.0,
-                1.0,
-                Some("%"),
-            ),
-            boolean("auto_level", "Auto level", value.auto_level),
-        ],
-        AudioModifierEffect::Echo(value) => vec![
-            scalar(
-                "delay_ms",
-                "Delay",
-                &value.delay_ms,
-                1.0,
-                2_000.0,
-                Some("ms"),
-            ),
-            scalar(
-                "feedback",
-                "Feedback",
-                &value.feedback,
-                0.0,
-                0.95,
-                Some("%"),
-            ),
-            boolean("ping_pong", "Ping-pong", value.ping_pong),
-            scalar("mix", "Mix", &value.mix, 0.0, 1.0, Some("%")),
-        ],
-        AudioModifierEffect::Distortion(value) => vec![
-            scalar("drive_db", "Drive", &value.drive_db, 0.0, 48.0, Some("dB")),
-            scalar("tone", "Tone", &value.tone, 0.0, 1.0, Some("%")),
-            scalar("mix", "Mix", &value.mix, 0.0, 1.0, Some("%")),
-        ],
-        AudioModifierEffect::VoiceChange(value) => vec![
-            AudioModifierControl::VoiceModel {
-                path: "/effect/config/model".to_string(),
-                label: "Model",
-                value: value.model.clone(),
-            },
-            AudioModifierControl::Number {
-                path: "/effect/config/pitch_offset".to_string(),
-                label: "Pitch offset",
-                value: f64::from(value.pitch_offset),
-                minimum: f64::from(PNEUMA_MIN_PITCH_OFFSET),
-                maximum: f64::from(PNEUMA_MAX_PITCH_OFFSET),
-                step: 1.0,
-                digits: 0,
-            },
-            selector(
-                "f0_method",
-                "F0 method",
-                match value.f0_method {
-                    shrimply_audio_modifiers::F0Method::Crepe => "crepe",
-                    shrimply_audio_modifiers::F0Method::Rmvpe => "rmvpe",
-                    shrimply_audio_modifiers::F0Method::Fcpe => "fcpe",
-                    shrimply_audio_modifiers::F0Method::SwiftF0 => "swift-f0",
-                },
-                &[
-                    ("crepe", "CREPE"),
-                    ("rmvpe", "RMVPE"),
-                    ("fcpe", "FCPE"),
-                    ("swift-f0", "Swift F0"),
-                ],
-            ),
-            AudioModifierControl::Number {
-                path: "/effect/config/speed".to_string(),
-                label: "Speed",
-                value: f64::from(value.speed),
-                minimum: f64::from(PNEUMA_MIN_SPEED),
-                maximum: f64::from(PNEUMA_MAX_SPEED),
-                step: 0.1,
-                digits: 1,
-            },
-            boolean(
-                "maintain_pitch",
-                "Maintain pitch while changing speed",
-                value.maintain_pitch,
-            ),
-        ],
-    }
-}
-
-fn scalar(
-    field: &'static str,
-    label: &'static str,
-    value: &TimelineValue<f32>,
-    minimum: f64,
-    maximum: f64,
-    unit: Option<&'static str>,
-) -> AudioModifierControl {
-    let percentage = unit == Some("%") && minimum >= 0.0 && maximum <= 1.0;
-    let display_multiplier = if percentage { 100.0 } else { 1.0 };
-    AudioModifierControl::Scalar {
-        path: format!("/effect/config/{field}"),
-        label,
-        value: value.clone(),
-        presentation: AudioModifierScalarPresentation {
-            minimum: minimum * display_multiplier,
-            maximum: maximum * display_multiplier,
-            drag_step: if percentage { 1.0 } else { 0.01 },
-            digits: if percentage { 0 } else { 2 },
-            unit,
-            store_multiplier: if percentage { 0.01 } else { 1.0 },
-            display: if percentage {
-                |value| f64::from(value) * 100.0
-            } else {
-                f64::from
-            },
-            store: if percentage {
-                |value| (value / 100.0) as f32
-            } else {
-                |value| value as f32
-            },
-        },
-    }
-}
-
-fn boolean(field: &'static str, label: &'static str, value: bool) -> AudioModifierControl {
-    AudioModifierControl::Boolean {
-        path: format!("/effect/config/{field}"),
-        label,
-        value,
-    }
-}
-
-fn selector(
-    field: &'static str,
-    label: &'static str,
-    value: &str,
-    options: &[(&'static str, &'static str)],
-) -> AudioModifierControl {
-    AudioModifierControl::Selector {
-        path: format!("/effect/config/{field}"),
-        label,
-        value: value.to_string(),
-        options: options
-            .iter()
-            .map(|(value, label)| AudioModifierOption { value, label })
-            .collect(),
-    }
+            Param::Boolean {
+                field,
+                label,
+                value,
+                ..
+            } => Some(AudioModifierControl::Boolean {
+                path: format!("/effect/config/{field}"),
+                label,
+                value,
+            }),
+            Param::Selector {
+                field,
+                label,
+                value,
+                options,
+                ..
+            } => Some(AudioModifierControl::Selector {
+                path: format!("/effect/config/{field}"),
+                label,
+                value: value.to_string(),
+                options: options
+                    .iter()
+                    .map(|&(value, label)| AudioModifierOption { value, label })
+                    .collect(),
+            }),
+            Param::Number {
+                field,
+                label,
+                value,
+                range,
+            } => Some(AudioModifierControl::Number {
+                path: format!("/effect/config/{field}"),
+                label,
+                value,
+                minimum: range.min,
+                maximum: range.max,
+                step: range.step,
+                digits: range.digits,
+            }),
+            Param::Resource {
+                field,
+                label,
+                value,
+                ..
+            } => Some(AudioModifierControl::VoiceModel {
+                path: format!("/effect/config/{field}"),
+                label,
+                value: value.to_string(),
+            }),
+            _ => None,
+        })
+        .collect()
 }
 
 pub fn default_audio_modifier_effect(effect: &AudioModifierEffect) -> AudioModifierEffect {
-    match effect {
-        AudioModifierEffect::Cache(_) => AudioModifierEffect::Cache(Default::default()),
-        AudioModifierEffect::Gain(_) => AudioModifierEffect::Gain(Default::default()),
-        AudioModifierEffect::Pan(_) => AudioModifierEffect::Pan(Default::default()),
-        AudioModifierEffect::Pitch(_) => AudioModifierEffect::Pitch(Default::default()),
-        AudioModifierEffect::Denoise(_) => AudioModifierEffect::Denoise(Default::default()),
-        AudioModifierEffect::Equalizer(_) => AudioModifierEffect::Equalizer(Default::default()),
-        AudioModifierEffect::Filter(_) => AudioModifierEffect::Filter(Default::default()),
-        AudioModifierEffect::NoiseGate(_) => AudioModifierEffect::NoiseGate(Default::default()),
-        AudioModifierEffect::StereoWidth(_) => AudioModifierEffect::StereoWidth(Default::default()),
-        AudioModifierEffect::Tremolo(_) => AudioModifierEffect::Tremolo(Default::default()),
-        AudioModifierEffect::Bitcrusher(_) => AudioModifierEffect::Bitcrusher(Default::default()),
-        AudioModifierEffect::Chorus(_) => AudioModifierEffect::Chorus(Default::default()),
-        AudioModifierEffect::Compressor(_) => AudioModifierEffect::Compressor(Default::default()),
-        AudioModifierEffect::Limiter(_) => AudioModifierEffect::Limiter(Default::default()),
-        AudioModifierEffect::Reverb(_) => AudioModifierEffect::Reverb(Default::default()),
-        AudioModifierEffect::CloseUp(_) => AudioModifierEffect::CloseUp(Default::default()),
-        AudioModifierEffect::VoiceColor(_) => AudioModifierEffect::VoiceColor(Default::default()),
-        AudioModifierEffect::Echo(_) => AudioModifierEffect::Echo(Default::default()),
-        AudioModifierEffect::Distortion(_) => AudioModifierEffect::Distortion(Default::default()),
-        AudioModifierEffect::VoiceChange(_) => AudioModifierEffect::VoiceChange(Default::default()),
-    }
+    effect.default_same_kind()
 }
 
 pub fn same_audio_modifier_effect(left: &AudioModifierEffect, right: &AudioModifierEffect) -> bool {
@@ -604,14 +232,6 @@ pub fn cached_voice_change_models(server_url: &str, current: &str) -> Option<Vec
         .map(|models| voice_models_with_current(models, current))
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub fn voice_change_models(server_url: &str, current: &str) -> Result<Vec<String>, String> {
-    Ok(voice_models_with_current(
-        voice_change_model_catalog(server_url)?,
-        current,
-    ))
-}
-
 fn voice_models_with_current(mut models: Vec<String>, current: &str) -> Vec<String> {
     if !models.iter().any(|model| model == current) {
         models.insert(0, current.to_string());
@@ -643,11 +263,7 @@ pub(crate) fn audio_modifier_number<'a>(
 ) -> Result<&'a TimelineValue<f32>, String> {
     project
         .audio_item(audio_item_address(target)?)
-        .and_then(|item| {
-            item.modifiers
-                .iter()
-                .find(|modifier| modifier.id == modifier_id)
-        })
+        .and_then(|item| item.modifiers.iter().find(|modifier| modifier.id == modifier_id))
         .and_then(|modifier| modifier.effect.number(value_id))
         .ok_or_else(|| "audio modifier number is no longer available".to_string())
 }

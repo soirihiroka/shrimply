@@ -21,19 +21,52 @@ pub(crate) fn value_at_y(y: f64, height: f64, (minimum, maximum): (f64, f64)) ->
     minimum + (bottom - y) / plot_height * (maximum - minimum).max(1.0)
 }
 
-pub(crate) fn graph_range(graph: &KeyframeGraph) -> (f64, f64) {
+pub(crate) fn graph_range(graph: &KeyframeGraph, progresses: &mut Vec<f64>) -> (f64, f64) {
     match graph {
         KeyframeGraph::Step { .. } => STEP_GRAPH_RANGE,
         KeyframeGraph::RawValue {
             points, segments, ..
-        } => raw_range(points, segments),
+        } => raw_range(points, segments, progresses),
         KeyframeGraph::Speed {
             segments,
             static_value,
             ..
         } if segments.is_empty() => (0.0, static_value.max(1.0)),
-        KeyframeGraph::Speed { segments, .. } => speed_range(segments),
+        KeyframeGraph::Speed { segments, .. } => speed_range(segments, progresses),
     }
+}
+
+pub(crate) fn for_each_key_time(graph: &KeyframeGraph, mut visit: impl FnMut(Time)) {
+    match graph {
+        KeyframeGraph::Step { points } | KeyframeGraph::RawValue { points, .. } => {
+            for point in points {
+                visit(point.time);
+            }
+        }
+        KeyframeGraph::Speed { keys, .. } => {
+            for &time in keys {
+                visit(time);
+            }
+        }
+    }
+}
+
+pub(crate) fn key_neighbors(
+    graph: &KeyframeGraph,
+    playhead: Time,
+) -> (Option<Time>, Option<Time>, Option<Time>) {
+    let (mut prev, mut exact, mut next): (Option<Time>, Option<Time>, Option<Time>) =
+        (None, None, None);
+    for_each_key_time(graph, |time| {
+        if time.approx_eq(playhead) {
+            exact = Some(exact.map_or(time, |cur| cur.min(time)));
+        } else if time < playhead {
+            prev = Some(prev.map_or(time, |cur| cur.max(time)));
+        } else {
+            next = Some(next.map_or(time, |cur| cur.min(time)));
+        }
+    });
+    (prev, exact, next)
 }
 
 pub(crate) fn for_each_graph_point(graph: &KeyframeGraph, mut visit: impl FnMut(KeyframePoint)) {
@@ -76,9 +109,22 @@ pub(crate) fn for_each_keyframe_position(
     width: f64,
     height: f64,
     frame_step: Time,
+    visit: impl FnMut(Time, DVec2),
+) {
+    let mut progresses = Vec::new();
+    let range = graph_range(graph, &mut progresses);
+    for_each_keyframe_position_in_range(graph, domain, range, width, height, frame_step, visit);
+}
+
+pub(crate) fn for_each_keyframe_position_in_range(
+    graph: &KeyframeGraph,
+    domain: GraphDomain,
+    range: (f64, f64),
+    width: f64,
+    height: f64,
+    frame_step: Time,
     mut visit: impl FnMut(Time, DVec2),
 ) {
-    let range = graph_range(graph);
     let is_step = matches!(graph, KeyframeGraph::Step { .. });
     for_each_graph_point(graph, |point| {
         let (x, y) = if is_step {

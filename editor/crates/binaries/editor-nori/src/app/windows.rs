@@ -17,7 +17,7 @@ impl WindowState {
         self.controls
             .next_redraw()
             .into_iter()
-            .chain(self.step_repeat.map(|(_, at)| at))
+            .chain(self.gesture.step_deadline())
             .min()
     }
 }

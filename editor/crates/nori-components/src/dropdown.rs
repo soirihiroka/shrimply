@@ -24,16 +24,8 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
     pub fn popover_surface(&self, panel: Rect, native: Option<DropdownSurface<'_>>) {
         let style = self.theme.dropdown_style();
         let canvas = self.painter.canvas();
-        for &(y, spread, blur, alpha) in style.shadows {
-            canvas.offset_shadow(
-                ika_rect(panel),
-                style.radius,
-                vec2(0., y),
-                spread,
-                blur,
-                Color::<f32>::BLACK.alpha_multiply(alpha),
-            );
-        }
+        self.painter
+            .offset_shadows(panel, style.radius, Color::<f32>::BLACK, style.shadows);
         if native.is_some() && style.glass.is_some() {
             // The desktop behind a separate swapchain is not our backdrop.
             self.painter.rect_filled(panel, style.radius, style.surface);
@@ -961,6 +953,9 @@ impl<'a> MenuRow<'a> {
         if let Some(target) = frame.last_target(item.action) {
             target.menu = self.metadata.cloned();
         }
+        if !frame.is_visible(slot) {
+            return;
+        }
         // A check mark reports the value. Only the current input device
         // controls the active row, even if the pointer is still over a peer.
         state.focused = false;
@@ -987,12 +982,13 @@ impl<'a> MenuRow<'a> {
         if item.disabled {
             foreground = foreground.alpha_multiply(0.5);
         }
-        let painter = frame.painter.with_clip_rect(slot);
-        painter.system_text_ellipsized(label, item.label, self.font, foreground);
+        let clipped = (slot.height() < self.font.line_height()).then(|| frame.painter.with_clip_rect(slot));
+        let painter = clipped.as_ref().unwrap_or(&frame.painter);
+        let label_width = painter.draw_ellipsized(label, item.label, self.font, foreground);
         if let Some((keys, width)) = self.shortcut
             && width < content.width()
         {
-            painter.system_text_ellipsized(
+            painter.draw_ellipsized(
                 Rect::from_xywh(content.right() - width, slot.top(), width, slot.height()),
                 keys,
                 self.font,
@@ -1011,7 +1007,7 @@ impl<'a> MenuRow<'a> {
                     DropdownIndicator::Leading => content.left(),
                     DropdownIndicator::Trailing => content.right() - size,
                     DropdownIndicator::AfterLabel => {
-                        (label.left() + self.font.width(item.label).ceil() + style.indicator_gap)
+                        (label.left() + label_width.ceil() + style.indicator_gap)
                             .min(content.right() - size)
                     }
                 },
@@ -1020,7 +1016,7 @@ impl<'a> MenuRow<'a> {
             return;
         };
         icon(
-            &painter,
+            painter,
             symbol,
             Rect::from_xywh(x, slot.center().y - size / 2., size, size),
             foreground,

@@ -410,19 +410,6 @@ fn domain(args: &ArgMap, name: &str, default: [f64; 2]) -> Result<Domain, String
     .map_err(|e| format!("{name}: {e}"))
 }
 
-fn sample_axis(
-    args: &ArgMap,
-    range_key: &str,
-    default_ends: [f64; 2],
-    samples_key: &str,
-    default_samples: usize,
-    max_samples: usize,
-) -> Result<(Domain, Vec<f64>), String> {
-    let d = domain(args, range_key, default_ends)?;
-    let values = d.samples(Args::new(args).usize_in(samples_key, 1, max_samples, default_samples)?)?;
-    Ok((d, values))
-}
-
 #[derive(Clone, Copy)]
 struct Axes<const N: usize>([Axis; N]);
 
@@ -481,19 +468,6 @@ impl Axes<2> {
     }
     fn y(self) -> Axis {
         self.0[1]
-    }
-}
-
-impl Axes<3> {
-    fn read_3d(args: &ArgMap) -> Result<Self, String> {
-        Self::read(
-            args,
-            [
-                ("x", [-3., 3.], 220., 1.),
-                ("y", [-3., 3.], 220., 1.),
-                ("z", [-3., 3.], 180., 1.),
-            ],
-        )
     }
 }
 

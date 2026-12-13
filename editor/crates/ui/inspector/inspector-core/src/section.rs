@@ -143,6 +143,84 @@ impl AnalysisTooltip {
 }
 
 impl AnalysisControlPresentation {
+    pub fn from_process(
+        state: shrimply_resource_pipeline::process::ProcessState,
+        tooltip_key: &'static str,
+        can_run: bool,
+        idle_label: &str,
+        ready_label: &str,
+        cancelled_label: &str,
+    ) -> Self {
+        use shrimply_resource_pipeline::process::ProcessState;
+        let default_tooltip = AnalysisTooltip::MessageKey(tooltip_key);
+        match state {
+            ProcessState::Running { label, progress } => Self {
+                label,
+                progress,
+                tooltip: default_tooltip,
+                sensitive: true,
+                running: true,
+                cancelling: false,
+                terminal: false,
+                suggested: false,
+            },
+            ProcessState::Cancelling => Self {
+                label: "Cancelling…".to_string(),
+                progress: -1.0,
+                tooltip: default_tooltip,
+                sensitive: false,
+                running: false,
+                cancelling: true,
+                terminal: false,
+                suggested: false,
+            },
+            ProcessState::Ready => Self {
+                label: ready_label.to_string(),
+                progress: -1.0,
+                tooltip: default_tooltip,
+                sensitive: can_run,
+                running: false,
+                cancelling: false,
+                terminal: true,
+                suggested: false,
+            },
+            ProcessState::Cancelled => Self {
+                label: cancelled_label.to_string(),
+                progress: -1.0,
+                tooltip: default_tooltip,
+                sensitive: can_run,
+                running: false,
+                cancelling: false,
+                terminal: true,
+                suggested: true,
+            },
+            ProcessState::Failed(error) => Self {
+                label: if error == "Compute server connection failed" {
+                    error.clone()
+                } else {
+                    idle_label.to_string()
+                },
+                progress: -1.0,
+                tooltip: AnalysisTooltip::RawError(error),
+                sensitive: can_run,
+                running: false,
+                cancelling: false,
+                terminal: true,
+                suggested: true,
+            },
+            ProcessState::Idle => Self {
+                label: idle_label.to_string(),
+                progress: -1.0,
+                tooltip: default_tooltip,
+                sensitive: can_run,
+                running: false,
+                cancelling: false,
+                terminal: false,
+                suggested: true,
+            },
+        }
+    }
+
     pub fn active(&self) -> bool {
         self.running || self.cancelling
     }

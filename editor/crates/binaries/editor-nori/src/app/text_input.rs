@@ -316,11 +316,7 @@ impl App {
             self.ui.modifiers.control_key(),
             self.ui.modifiers.alt_key(),
         );
-        let primary = if cfg!(target_os = "macos") {
-            self.ui.modifiers.super_key()
-        } else {
-            control
-        };
+        let primary = self.primary();
         let field = self.input_field();
         let Some(field) = field else { return false };
         let word = control || (cfg!(target_os = "macos") && alt);

@@ -44,6 +44,7 @@ shrimply-project-document = { workspace = true, features = ["editor"] }
 tracing.workspace = true
 url.workspace = true
 shrimply-project-types.workspace = true
+shrimply-resource-pipeline.workspace = true
 
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
 ika-video-render = { workspace = true, features = ["preview"] }

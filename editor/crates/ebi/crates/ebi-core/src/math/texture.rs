@@ -18,50 +18,35 @@ pub const MAX_WORK: usize = 64 * 1024 * 1024;
 type Arguments = imbl::OrdMap<String, Value>;
 type Signature = Vec<(&'static str, Type, bool)>;
 
-macro_rules! texture_ops {
-    ($( $variant:ident => ($name:literal, $doc:literal) ),+ $(,)?) => {
-        #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
-        pub enum Op { $( $variant ),+ }
-        impl Op {
-            pub const ALL: [Self; [$(stringify!($variant)),+].len()] = [$(Self::$variant),+];
-            pub const fn declaration(self) -> (&'static str, &'static str) {
-                match self { $( Self::$variant => ($name, $doc) ),+ }
-            }
-            pub const fn name(self) -> &'static str { self.declaration().0 }
-            pub const fn documentation(self) -> &'static str { self.declaration().1 }
-            pub fn from_name(name: &str) -> Option<Self> {
-                match name { $( $name => Some(Self::$variant), )+ _ => None }
-            }
-        }
-    };
-}
-
-texture_ops! {
-    Texture => ("Texture", "Build a texture from pixels or a solid fill."),
-    Size => ("Texture.size", "Return the texture dimensions in pixels."),
-    Pixel => ("Texture.pixel", "Read the color at a pixel coordinate."),
-    Sample => ("Texture.sample", "Sample linear RGBA channels bilinearly at normalized coordinates."),
-    Crop => ("Texture.crop", "Copy a rectangular region of the texture into a new texture."),
-    Resize => ("Texture.resize", "Resample the texture to the requested pixel dimensions using a filter."),
-    Flip => ("Texture.flip", "Mirror the texture along the requested axes."),
-    Rotate => ("Texture.rotate", "Rotate the texture with optional expansion, sampling filter, and edge fill."),
-    Pad => ("Texture.pad", "Place the texture on a canvas of a new size with a background fill."),
-    Tile => ("Texture.tile", "Repeat the texture to cover the requested size."),
-    Blur => ("Texture.blur", "Blur the image using the supplied radius."),
-    Sharpen => ("Texture.sharpen", "Sharpen details with a radius, amount, and threshold."),
-    Grayscale => ("Texture.grayscale", "Convert the color channels to grayscale."),
-    Invert => ("Texture.invert", "Invert the texture's colors."),
-    Brightness => ("Texture.brightness", "Adjust brightness by a factor."),
-    Contrast => ("Texture.contrast", "Adjust pixel contrast by a factor."),
-    Saturation => ("Texture.saturation", "Scale pixel color saturation."),
-    Hue => ("Texture.hue", "Rotate the hues of texture pixels by an angle."),
-    Blend => ("Texture.blend", "Interpolate the texture with another texture in the selected color space."),
-    Composite => ("Texture.composite", "Composite an overlay at a position using a blend mode and opacity."),
-    Mask => ("Texture.mask", "Mask the texture using a channel from another texture."),
-    WithAlpha => ("Texture.with_alpha", "Set the texture's alpha using a constant or a channel from another texture."),
-    Cutout => ("Texture.cutout", "Turn alpha into a hard mask using a threshold."),
-    Draw => ("Texture.draw", "Render scene element content over the texture."),
-    Shader => ("ShaderTexture", "Run an Ebi shader from ShaderContext to Color on the GPU. Omit size to use the displaying Image’s pixel dimensions."),
+define_native_ops! {
+    #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+    pub enum Op {
+        Texture => ("Texture", "Build a texture from pixels or a solid fill."),
+        Size => ("Texture.size", "Return the texture dimensions in pixels."),
+        Pixel => ("Texture.pixel", "Read the color at a pixel coordinate."),
+        Sample => ("Texture.sample", "Sample linear RGBA channels bilinearly at normalized coordinates."),
+        Crop => ("Texture.crop", "Copy a rectangular region of the texture into a new texture."),
+        Resize => ("Texture.resize", "Resample the texture to the requested pixel dimensions using a filter."),
+        Flip => ("Texture.flip", "Mirror the texture along the requested axes."),
+        Rotate => ("Texture.rotate", "Rotate the texture with optional expansion, sampling filter, and edge fill."),
+        Pad => ("Texture.pad", "Place the texture on a canvas of a new size with a background fill."),
+        Tile => ("Texture.tile", "Repeat the texture to cover the requested size."),
+        Blur => ("Texture.blur", "Blur the image using the supplied radius."),
+        Sharpen => ("Texture.sharpen", "Sharpen details with a radius, amount, and threshold."),
+        Grayscale => ("Texture.grayscale", "Convert the color channels to grayscale."),
+        Invert => ("Texture.invert", "Invert the texture's colors."),
+        Brightness => ("Texture.brightness", "Adjust brightness by a factor."),
+        Contrast => ("Texture.contrast", "Adjust pixel contrast by a factor."),
+        Saturation => ("Texture.saturation", "Scale pixel color saturation."),
+        Hue => ("Texture.hue", "Rotate the hues of texture pixels by an angle."),
+        Blend => ("Texture.blend", "Interpolate the texture with another texture in the selected color space."),
+        Composite => ("Texture.composite", "Composite an overlay at a position using a blend mode and opacity."),
+        Mask => ("Texture.mask", "Mask the texture using a channel from another texture."),
+        WithAlpha => ("Texture.with_alpha", "Set the texture's alpha using a constant or a channel from another texture."),
+        Cutout => ("Texture.cutout", "Turn alpha into a hard mask using a threshold."),
+        Draw => ("Texture.draw", "Render scene element content over the texture."),
+        Shader => ("ShaderTexture", "Run an Ebi shader from ShaderContext to Color on the GPU. Omit size to use the displaying Image’s pixel dimensions."),
+    }
 }
 
 impl Op {

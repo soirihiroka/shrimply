@@ -721,20 +721,6 @@ impl InspectorController {
         }
         Ok(())
     }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn video_stabilization_generating(&self, target: &InspectorTarget) -> Option<bool> {
-        let InspectorTarget::Item(
-            address @ shrimply_project_document::project::ItemAddress::Video { .. },
-        ) = target
-        else {
-            return None;
-        };
-        self.project
-            .borrow()
-            .video_item(address)
-            .map(shrimply_visual_core::stabilization::is_generating)
-    }
 }
 
 fn validate_video_edit(target: &InspectorTarget, commit_name: &str) -> Result<(), String> {

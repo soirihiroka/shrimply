@@ -1,7 +1,7 @@
 //! The typed registry adapts the same pure operations used by retained sampling.
 use crate::{
     native::configuration_builtin,
-    prelude::{Builtin, Execution, parameter},
+    prelude::{Builtin, Execution, opt, req},
 };
 use ebi_core::math::mesh_shader::{Input, Stage};
 use ebi_core::{
@@ -20,13 +20,12 @@ pub(crate) enum ShaderTarget {
 
 pub(crate) fn register(out: &mut Vec<Builtin>) {
     out.push(configuration_builtin(Native::Texture(Op::Texture)));
-    let number = Type::Numeric(Unit::Number);
     let (material, material_documentation) = ebi_core::material::Op::Shader.declaration();
     let targets = [
         (
             Op::Shader.name(),
             Op::Shader.documentation(),
-            Type::union([Type::Texture, Type::Shader]).expect("shader outputs"),
+            Type::union_of([Type::Texture, Type::Shader]),
             ShaderTarget::Texture,
         ),
         (
@@ -45,31 +44,26 @@ pub(crate) fn register(out: &mut Vec<Builtin>) {
     for (name, documentation, result, target) in targets {
         let mut parameters = vec![];
         if target == ShaderTarget::Texture {
-            parameters.push(parameter(
-                "size",
-                Type::List(Box::new(number.clone()), ListLength::Exact(2)),
-                false,
-            ));
+            parameters.push(opt("size", Type::vec(Type::number(), 2)));
         }
-        parameters.push(parameter("shader", target.function_type(), true));
-        out.push(Builtin {
-            name,
-            documentation,
-            parameters,
-            result,
-            execute: Execution::Shader { target },
-            check: |builtin, actual| match builtin.execute {
+        parameters.push(req("shader", target.function_type()));
+        out.push(
+            Builtin::new(
+                name,
+                documentation,
+                parameters,
+                result,
+                Execution::Shader { target },
+            )
+            .with_check(|builtin, actual| match builtin.execute {
                 Execution::Shader {
                     target: ShaderTarget::Texture,
                 } => Ok(ebi_core::math::texture::shader::output_type(
                     actual.first() != Some(&Type::Unit),
                 )),
                 _ => Ok(builtin.result.clone()),
-            },
-            state_effect: false,
-            timing: Default::default(),
-            content: Default::default(),
-        });
+            }),
+        );
     }
 }
 
@@ -87,23 +81,15 @@ pub(crate) const CONTEXT_FIELDS: [(&str, ShaderType, &str); 6] = [
 ];
 
 pub(crate) fn context_type() -> Type {
-    let number = Type::Numeric(Unit::Number);
-    Type::Record(
-        CONTEXT_FIELDS
-            .into_iter()
-            .map(|(name, ty, _)| {
-                (
-                    name.into(),
-                    match ty {
-                        ShaderType::List(count) => {
-                            Type::List(Box::new(number.clone()), ListLength::Exact(count))
-                        }
-                        _ => number.clone(),
-                    },
-                )
-            })
-            .collect(),
-    )
+    Type::record(CONTEXT_FIELDS.into_iter().map(|(name, ty, _)| {
+        (
+            name,
+            match ty {
+                ShaderType::List(count) => Type::vec(Type::number(), count),
+                _ => Type::number(),
+            },
+        )
+    }))
 }
 
 fn shader_capabilities() -> FnCapabilities {
@@ -147,25 +133,12 @@ impl ShaderTarget {
 
     pub(crate) fn result(self) -> Type {
         match self {
-            Self::Mesh(Stage::Vertex) => {
-                ebi_core::math::projection::vector_type(Type::Numeric(Unit::Length), 3)
-            }
-            Self::Mesh(Stage::GenerateVertices) => Type::Record(
-                [
-                    (
-                        "position".into(),
-                        ebi_core::math::projection::vector_type(Type::Numeric(Unit::Length), 3),
-                    ),
-                    (
-                        "normal".into(),
-                        ebi_core::math::projection::vector_type(Type::Numeric(Unit::Number), 3),
-                    ),
-                ]
-                .into(),
-            ),
-            Self::Mesh(Stage::GenerateTriangles) => {
-                ebi_core::math::projection::vector_type(Type::Numeric(Unit::Number), 3)
-            }
+            Self::Mesh(Stage::Vertex) => Type::vec(Type::length(), 3),
+            Self::Mesh(Stage::GenerateVertices) => Type::record([
+                ("position", Type::vec(Type::length(), 3)),
+                ("normal", Type::vec(Type::number(), 3)),
+            ]),
+            Self::Mesh(Stage::GenerateTriangles) => Type::vec(Type::number(), 3),
             _ => Type::Color,
         }
     }
@@ -209,20 +182,15 @@ impl ShaderTarget {
 
 pub(crate) fn mesh_context(stage: Stage) -> Type {
     if stage.generated() {
-        return Type::Record(
-            ["index", "triangle_count", "vertex_count"]
-                .map(|name| (name.into(), Type::Numeric(Unit::Number)))
-                .into(),
-        );
+        return Type::record(["index", "triangle_count", "vertex_count"].map(|n| (n, Type::number())));
     }
-    let point = |unit| ebi_core::math::projection::vector_type(Type::Numeric(unit), 3);
     let mut fields = std::collections::BTreeMap::from([
-        ("position".into(), point(Unit::Length)),
-        ("normal".into(), point(Unit::Number)),
+        ("position".into(), Type::vec(Type::length(), 3)),
+        ("normal".into(), Type::vec(Type::number(), 3)),
     ]);
     if stage == Stage::Fragment {
         fields.insert("front_facing".into(), Type::Bool);
-        fields.insert("pixel_size".into(), Type::Numeric(Unit::Length));
+        fields.insert("pixel_size".into(), Type::length());
     }
     Type::Record(fields)
 }

@@ -210,22 +210,16 @@ impl Modal {
                 let canvas = frame.painter.canvas();
                 if !compact && style.shadow > 0.0 {
                     let shadow = Color::<f32>::from(Color::from_rgb_u32(0x000006));
-                    for (sigma, opacity) in [(style.shadow, 0.03), (style.shadow * (5. / 14.), 0.10)]
-                    {
-                        canvas.outer_shadow(
-                            ika_rect(shell),
-                            radius,
-                            2.,
-                            sigma * 2.,
-                            shadow.alpha_multiply(opacity * style.shadow_strength),
-                        );
-                    }
-                    canvas.outer_shadow(
-                        ika_rect(shell),
+                    let s = style.shadow_strength;
+                    frame.painter.offset_shadows(
+                        shell,
                         radius,
-                        1.,
-                        0.,
-                        shadow.alpha_multiply(0.05 * style.shadow_strength),
+                        shadow,
+                        &[
+                            (0., 2., style.shadow * 2., 0.03 * s),
+                            (0., 2., style.shadow * (10. / 14.), 0.10 * s),
+                            (0., 1., 0., 0.05 * s),
+                        ],
                     );
                 }
                 frame.overlay_surface(shell, radius, self.background.unwrap_or(palette.dialog));

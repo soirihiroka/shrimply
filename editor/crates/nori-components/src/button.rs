@@ -166,16 +166,21 @@ impl<'a, A> Button<'a, A> {
         A: Copy + Eq + Hash,
     {
         let (rect, foreground) = frame.paint_button(self, bounds);
-        content(&frame.painter.with_clip_rect(bounds), rect, foreground);
+        if frame.is_visible(bounds) {
+            content(&frame.painter.with_clip_rect(bounds), rect, foreground);
+        }
     }
 }
 
 impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for Button<'_, A> {
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
         let (label, font) = (self.label, self.font);
-        self.draw_with(frame, bounds, |painter, content, color| {
-            painter.centered_text_ellipsized(content, label, font, color);
-        });
+        let (content, color) = frame.paint_button(self, bounds);
+        if frame.is_visible(content) {
+            frame
+                .painter
+                .draw_centered_ellipsized_clipped(bounds, content, label, font, color);
+        }
     }
 }
 
@@ -204,11 +209,16 @@ impl<A: Copy + Eq + Hash, T: Theme, C: Component<A, T>> Component<A, T>
         let font = self.button.font;
         let disclosure = self.button.role == crate::Role::DisclosureTriangle;
         let (content, color) = frame.paint_button(self.button, bounds);
+        if !frame.is_visible(bounds) {
+            return;
+        }
         let side = SYMBOL_SIZE.min(content.size().min_element()).max(0.);
-        let width = font
-            .width(label)
-            .ceil()
-            .min((content.width() - side - SYMBOL_GAP).max(0.));
+        let max_text = (content.width() - side - SYMBOL_GAP).max(0.);
+        let layout = (!label.is_empty() && max_text > 0.)
+            .then(|| crate::canvas::ellipsized_layout_font(label, font, max_text));
+        let width = layout
+            .as_ref()
+            .map_or(0., |l| l.size.x.ceil().min(max_text));
         let gap = if width > 0. { SYMBOL_GAP } else { 0. };
         let x = if disclosure {
             content.left()
@@ -219,12 +229,13 @@ impl<A: Copy + Eq + Hash, T: Theme, C: Component<A, T>> Component<A, T>
         let symbol_x = if self.leading { x } else { x + width + gap };
         let symbol = Rect::from_xywh(symbol_x, content.center().y - side * 0.5, side, side);
         frame.draw_child(self.child, symbol, color);
-        frame.painter.system_text_ellipsized(
-            Rect::from_xywh(text_x, content.top(), width, content.height()),
-            label,
-            font,
-            color,
-        );
+        if let Some(layout) = layout {
+            frame.painter.draw_text(
+                crate::canvas::vec2(text_x, content.center().y - layout.size.y * 0.5),
+                &layout,
+                color,
+            );
+        }
     }
 }
 
@@ -236,6 +247,8 @@ pub struct ButtonChild<'a, A, C> {
 impl<A: Copy + Eq + Hash, T: Theme, C: Component<A, T>> Component<A, T> for ButtonChild<'_, A, C> {
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
         let (_, foreground) = frame.paint_button(self.button, bounds);
-        frame.draw_child(self.child, bounds, foreground);
+        if frame.is_visible(bounds) {
+            frame.draw_child(self.child, bounds, foreground);
+        }
     }
 }

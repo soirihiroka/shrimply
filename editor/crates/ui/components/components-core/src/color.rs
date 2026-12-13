@@ -108,11 +108,16 @@ pub fn color_hex(color: Color<u8>, with_alpha: bool) -> String {
 }
 
 pub fn parse_hex(value: &str, with_alpha: bool) -> Option<Color<u8>> {
-    let value = value.trim().strip_prefix('#').unwrap_or(value.trim());
-    if !value.bytes().all(|digit| digit.is_ascii_hexdigit()) {
+    let trimmed = value.trim();
+    let digits = trimmed.strip_prefix('#').unwrap_or(trimmed);
+    if !digits.bytes().all(|digit| digit.is_ascii_hexdigit()) {
         return None;
     }
-    let mut color = panko::parse_css_color(&format!("#{value}"))?;
+    let mut color = if trimmed.starts_with('#') {
+        panko::parse_css_color(trimmed)?
+    } else {
+        panko::parse_css_color(&format!("#{digits}"))?
+    };
     if !with_alpha {
         color.a = u8::MAX;
     }

@@ -10,8 +10,26 @@ pub fn searchable(choice_count: usize) -> bool {
     choice_count > MAX_OPTIONS_WITHOUT_SEARCH
 }
 
+fn contains_lowercased(haystack: &str, needle_lower: &str) -> bool {
+    if needle_lower.is_empty() {
+        return true;
+    }
+    if haystack.is_ascii() && needle_lower.is_ascii() {
+        return haystack
+            .as_bytes()
+            .windows(needle_lower.len())
+            .any(|window| window.eq_ignore_ascii_case(needle_lower.as_bytes()));
+    }
+    haystack.to_lowercase().contains(needle_lower)
+}
+
 pub fn matches_query(label: &str, query: &str) -> bool {
-    label.to_lowercase().contains(&query.trim().to_lowercase())
+    let trimmed = query.trim();
+    if label.is_ascii() && trimmed.is_ascii() {
+        contains_lowercased(label, trimmed)
+    } else {
+        contains_lowercased(label, &trimmed.to_lowercase())
+    }
 }
 
 pub fn ranked_matching_indices(
@@ -19,13 +37,17 @@ pub fn ranked_matching_indices(
     keyword_groups: &[String],
     query: &str,
 ) -> Vec<usize> {
+    let query_lower = query.trim().to_lowercase();
     let mut matches: Vec<_> = labels
         .iter()
         .enumerate()
         .filter_map(|(index, label)| {
-            let rank = if matches_query(label, query) {
+            let rank = if contains_lowercased(label, &query_lower) {
                 0_u8
-            } else if matches_query(keyword_groups.get(index).map_or("", String::as_str), query) {
+            } else if contains_lowercased(
+                keyword_groups.get(index).map_or("", String::as_str),
+                &query_lower,
+            ) {
                 1
             } else {
                 return None;

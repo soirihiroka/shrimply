@@ -63,7 +63,7 @@ pub use audio_modifiers::{
     default_audio_modifier_effect, same_audio_modifier_effect,
 };
 #[cfg(not(target_arch = "wasm32"))]
-pub use audio_modifiers::{voice_change_model_catalog, voice_change_models};
+pub use audio_modifiers::voice_change_model_catalog;
 pub use camera_source::CameraSourcePresentation;
 pub use document::BasicInspectorAction;
 pub use info::InspectorMedia;

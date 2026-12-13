@@ -3,9 +3,13 @@ name = "shrimply-audio-modifiers"
 version = "0.1.0"
 edition = "2024"
 
+[features]
+dsp = ["dep:panko-media"]
+
 [dependencies]
 hashbrown.workspace = true
 panko.workspace = true
+panko-media = { workspace = true, optional = true }
 serde = { workspace = true, features = ["derive"] }
 shrimply-property-model = { workspace = true }
 strum = { workspace = true, features = ["derive"] }

@@ -35,22 +35,3 @@ pub fn tag_editor(tags: &[String]) -> Value {
         "tags":tags.iter().map(|tag|json!({"value":tag,"remove_label":text_args("Remove tag %{tag}",&[("tag",tag.clone())])})).collect::<Vec<_>>()})
 }
 
-/// Supply the native widget contract and stable child identities recursively.
-pub fn normalize_control(control: &mut Value, id: &str) {
-    control["id"] = json!(id);
-    for (key, value) in [
-        ("subtitle", json!("")),
-        ("display", json!("")),
-        ("enabled", json!(true)),
-        ("editable", json!(true)),
-    ] {
-        if control.get(key).is_none_or(Value::is_null) {
-            control[key] = value;
-        }
-    }
-    if let Some(children) = control["controls"].as_array_mut() {
-        for (index, child) in children.iter_mut().enumerate() {
-            normalize_control(child, &format!("{id}:{index}"));
-        }
-    }
-}

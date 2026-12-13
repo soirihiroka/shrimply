@@ -1,7 +1,6 @@
 use crate::{
     Component, Frame, Theme,
-    canvas::{Color, FontId, Rect, TimelinePainter, Vec2, vec2},
-    layout::{Direction, Item, Stack},
+    canvas::{Color, FontId, Rect, TextFlow, TimelinePainter, Vec2, cached_layout_font, text_layout, vec2},
 };
 use ika_fonts::typography::HeadingLevel;
 
@@ -45,24 +44,22 @@ impl<'a> Label<'a> {
 
     /// Size of the unwrapped label, including its optional subtitle.
     pub fn natural_size(&self) -> Vec2 {
-        let mut size = vec2(self.font.width(self.text), self.font.line_height());
+        let mut size = text_layout(self.text, self.font, None).size;
         if !self.subtitle.is_empty() {
-            let supporting = FontId::supporting();
-            size.x = size.x.max(supporting.width(self.subtitle));
-            size.y += supporting.line_height();
+            let sub = text_layout(self.subtitle, FontId::supporting(), None).size;
+            size.x = size.x.max(sub.x);
+            size.y += sub.y;
         }
         size.ceil()
     }
 
     /// Shape once at the available width so measurement and paint use identical line breaks.
     pub fn wrapped(self, width: f32) -> WrappedLabel {
-        let layout = |text, font: FontId| {
-            crate::canvas::text_layout_with_style(text, &font.resolve(), Some(width.max(1.)), true)
-        };
+        let width = Some(width.max(1.));
         WrappedLabel {
-            title: layout(self.text, self.font),
+            title: cached_layout_font(self.text, self.font, width, TextFlow::Wrap),
             subtitle: (!self.subtitle.is_empty())
-                .then(|| layout(self.subtitle, FontId::supporting())),
+                .then(|| cached_layout_font(self.subtitle, FontId::supporting(), width, TextFlow::Wrap)),
             color: self.color,
         }
     }
@@ -89,26 +86,17 @@ impl<'a> Label<'a> {
     pub fn paint(&self, painter: &TimelinePainter<'_>, bounds: Rect, fallback: Color) {
         let color = self.color.unwrap_or(fallback);
         if self.subtitle.is_empty() {
-            painter.system_text_ellipsized(bounds, self.text, self.font, color);
+            painter.draw_ellipsized(bounds, self.text, self.font, color);
             return;
         }
         let supporting = FontId::supporting();
-        let width = bounds.width();
-        let title_size = vec2(width, self.font.line_height());
-        let subtitle_size = vec2(width, supporting.line_height());
-        let block = Rect::from_center_size(
-            bounds.center(),
-            vec2(width, (title_size.y + subtitle_size.y).min(bounds.height())),
-        );
-        let [title, subtitle] = Stack::new(Direction::Column)
-            .resolve(block, [Item::fixed(title_size), Item::fixed(subtitle_size)]);
-        painter.system_text_ellipsized(title, self.text, self.font, color);
-        painter.system_text_ellipsized(
-            subtitle,
-            self.subtitle,
-            supporting,
-            color.alpha_multiply(0.62),
-        );
+        let title_h = self.font.line_height();
+        let sub_h = supporting.line_height();
+        let top = bounds.center().y - (title_h + sub_h).min(bounds.height()) * 0.5;
+        let title = Rect::from_xywh(bounds.left(), top, bounds.width(), title_h);
+        let subtitle = Rect::from_xywh(bounds.left(), top + title_h, bounds.width(), sub_h);
+        painter.draw_ellipsized(title, self.text, self.font, color);
+        painter.draw_ellipsized(subtitle, self.subtitle, supporting, color.alpha_multiply(0.62));
     }
 }
 
@@ -131,6 +119,10 @@ pub struct Readout<'a> {
 }
 
 impl<A, T: Theme> Component<A, T> for Readout<'_> {
+    fn paint_bounds(&self, bounds: Rect) -> Option<Rect> {
+        Some(bounds)
+    }
+
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
         if self.text.is_empty() || bounds.width() <= 0. {
             return;

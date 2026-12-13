@@ -168,26 +168,6 @@ pub fn preview_focus(
 }
 
 impl InspectorController {
-    pub fn alpha_mask_presentation(
-        &self,
-        target: &InspectorTarget,
-        mask_target: VisualAlphaMaskTarget,
-    ) -> Result<AlphaMaskPresentation, String> {
-        let project = self.project.borrow();
-        let address = video_address(target)?;
-        let item = project
-            .video_item(address)
-            .ok_or_else(|| "alpha-mask item is no longer available".to_string())?;
-        let (base, owner_id) = target_path(item, mask_target)?;
-        Ok(presentation(
-            item.alpha_mask(mask_target),
-            &base,
-            owner_id,
-            preview_focus(item.id, mask_target, true),
-            crate::model::target_runtime(&project, &self.player_state, target),
-        ))
-    }
-
     pub fn set_alpha_mask_enabled(
         &self,
         target: &InspectorTarget,

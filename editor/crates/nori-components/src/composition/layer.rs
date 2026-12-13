@@ -50,16 +50,16 @@ impl<T: Theme + Copy + PartialEq, P: Clone + PartialEq> Inputs<T, P> {
         state: &mut Option<Box<Self>>,
         theme: &T,
         props: &P,
-        text: TextEnvironment,
+        text: &TextEnvironment,
     ) -> u64 {
         if let Some(previous) = state {
             if &previous.props != props {
                 previous.props.clone_from(props);
-            } else if &previous.theme == theme && previous.text == text {
+            } else if &previous.theme == theme && previous.text == *text {
                 return previous.revision;
             }
             previous.theme = *theme;
-            previous.text = text;
+            previous.text.clone_from(text);
             previous.revision = crate::next_revision();
             previous.revision
         } else {
@@ -67,7 +67,7 @@ impl<T: Theme + Copy + PartialEq, P: Clone + PartialEq> Inputs<T, P> {
             *state = Some(Box::new(Self {
                 theme: *theme,
                 props: props.clone(),
-                text,
+                text: text.clone(),
                 revision,
             }));
             revision
@@ -120,8 +120,17 @@ impl<A: Copy + Eq + Hash, K, T> Layer<A, K, T> {
         T: Theme + Copy + PartialEq,
         K: Clone + PartialEq,
     {
-        let text = TextEnvironment::new(frame.theme.typography());
-        let revision = Inputs::revision(&mut self.inputs, &frame.theme, props, text);
+        let typography = frame.theme.typography();
+        let revision = if let Some(previous) = &self.inputs
+            && previous.theme == frame.theme
+            && previous.props == *props
+            && previous.text.matches_typography(&typography)
+        {
+            previous.revision
+        } else {
+            let text = TextEnvironment::new(typography);
+            Inputs::revision(&mut self.inputs, &frame.theme, props, &text)
+        };
         self.content.draw(frame, bounds, revision, mask, render);
     }
 
@@ -164,13 +173,24 @@ impl<A: Copy + Eq + Hash> Content<A> {
             .layout
             .as_ref()
             .is_some_and(|layout| layout.depth + self.modal_depth == controls.previous_depth);
-        let contains = |action: &A| active && self.targets.iter().any(|t| t.action == *action);
+        let active_modal = self.modal_depth != 0 && active;
+        if !active || self.targets.is_empty() {
+            return Interaction {
+                active_modal,
+                hover: None,
+                press: None,
+                focus: None,
+                cursor: None,
+                keyboard_focus: false,
+            };
+        }
+        let contains = |action: &A| self.targets.iter().any(|t| t.action == *action);
         let focus = controls.focused().filter(contains);
         Interaction {
             // Only a modal recording can discard covered targets that used to
             // contribute hover or focus. Ordinary layers retain those targets.
-            active_modal: self.modal_depth != 0 && active,
-            hover: frame.pointer.position.filter(|_| active).and_then(|point| {
+            active_modal,
+            hover: frame.pointer.position.and_then(|point| {
                 let point = controls.modal_transform.transform_point2(point);
                 self.targets
                     .iter()

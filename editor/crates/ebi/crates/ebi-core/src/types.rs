@@ -320,7 +320,7 @@ impl Type {
             Self::Record(fields) => fields.get(name).cloned().ok_or_else(|| {
                 format!(
                     "unknown field '{name}'; available fields: {}",
-                    fields.keys().cloned().collect::<Vec<_>>().join(", ")
+                    fields.keys().map(String::as_str).collect::<Vec<_>>().join(", ")
                 )
             }),
             Self::Union(alternatives) => Self::union(
@@ -1164,39 +1164,19 @@ impl Value {
         Self::Record(fields.into_iter().map(|(k, v)| (k.into(), v)).collect())
     }
     pub fn fields(&self) -> Result<&imbl::OrdMap<String, Value>, String> {
-        if let Self::Record(fields) = self {
-            Ok(fields)
-        } else {
-            Err("expected a record".into())
-        }
+        match self { Self::Record(v) => Ok(v), _ => Err("expected a record".into()) }
     }
     pub fn color(&self) -> Result<&Color, String> {
-        if let Self::Color(color) = self {
-            Ok(color)
-        } else {
-            Err("expected Color".into())
-        }
+        match self { Self::Color(v) => Ok(v), _ => Err("expected Color".into()) }
     }
     pub fn element(&self) -> Result<&Arc<Element>, String> {
-        if let Self::Element(element) = self {
-            Ok(element)
-        } else {
-            Err("expected Element".into())
-        }
+        match self { Self::Element(v) => Ok(v), _ => Err("expected Element".into()) }
     }
     pub fn texture(&self) -> Result<&Arc<crate::math::texture::Texture>, String> {
-        if let Self::Texture(texture) = self {
-            Ok(texture)
-        } else {
-            Err("expected Texture".into())
-        }
+        match self { Self::Texture(v) => Ok(v), _ => Err("expected Texture".into()) }
     }
     pub fn curve(&self) -> Result<&Arc<crate::curve::Curve>, String> {
-        if let Self::Curve(curve) = self {
-            Ok(curve)
-        } else {
-            Err("expected Curve".into())
-        }
+        match self { Self::Curve(v) => Ok(v), _ => Err("expected Curve".into()) }
     }
     pub fn ty(&self) -> Type {
         match self {
@@ -1292,8 +1272,7 @@ impl Value {
                     list.values
                         .iter()
                         .map(|value| value.with_type(inner))
-                        .collect::<Result<Vec<_>, _>>()?
-                        .into()
+                        .collect::<Result<crate::Values, _>>()?
                 },
             )),
             (Type::Array(inner), Self::Array { shape, values, .. }) => Self::Array {
@@ -1331,18 +1310,10 @@ impl Value {
         }
     }
     pub fn string(&self) -> Result<&str, String> {
-        if let Self::String(v) = self {
-            Ok(v)
-        } else {
-            Err("expected a string".into())
-        }
+        match self { Self::String(v) => Ok(v), _ => Err("expected a string".into()) }
     }
     pub fn boolean(&self) -> Result<bool, String> {
-        if let Self::Bool(v) = self {
-            Ok(*v)
-        } else {
-            Err("expected Bool".into())
-        }
+        match self { Self::Bool(v) => Ok(*v), _ => Err("expected Bool".into()) }
     }
     /// Convert canonical numeric Lists at the native geometry boundary only.
     pub fn vector(&self) -> Result<(Vec<f64>, Unit), String> {
@@ -1446,6 +1417,21 @@ pub trait NativeEnum: Copy + Sized + 'static {
                 .iter()
                 .map(|(name, _)| ((*name).into(), vec![]))
                 .collect(),
+        }
+    }
+    fn variant_value(self) -> Value
+    where
+        Self: PartialEq,
+    {
+        let tag = Self::VARIANTS
+            .iter()
+            .find(|(_, value)| *value == self)
+            .expect("registered native enum variant")
+            .0;
+        Value::Variant {
+            ty: Arc::new(Self::ty()),
+            tag: tag.into(),
+            fields: vec![].into(),
         }
     }
 }

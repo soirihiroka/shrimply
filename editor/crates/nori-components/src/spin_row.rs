@@ -53,18 +53,21 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for SpinRow<'_, A
     fn draw(self, ui: &mut Frame<'_, A, T>, bounds: Rect) {
         let style = ui.theme.stepper_style();
         let [label, value, stepper] = Self::slots(style, bounds);
-        let amount = ui.edit_transition(self.edit, self.draft.as_ref().map(|_| self.edit));
-        if amount < 1. {
-            ui.row_surface(self.edit, self.title, bounds, self.disabled, 1. - amount);
+        let visible = ui.is_visible_padded(bounds, 4.0);
+        if visible {
+            let amount = ui.edit_transition(self.edit, self.draft.as_ref().map(|_| self.edit));
+            if amount < 1. {
+                ui.row_surface(self.edit, self.title, bounds, self.disabled, 1. - amount);
+            }
+            if amount > 0. {
+                ui.row_focus(bounds, ui.theme.entry_style(false), amount);
+            }
+            Label::new(self.title).subtitle(self.subtitle).paint_row(
+                &ui.painter,
+                label,
+                ui.foreground(),
+            );
         }
-        if amount > 0. {
-            ui.row_focus(bounds, ui.theme.entry_style(false), amount);
-        }
-        Label::new(self.title).subtitle(self.subtitle).paint_row(
-            &ui.painter,
-            label,
-            ui.foreground(),
-        );
         ui.with_activation_area(self.edit, bounds, |ui| {
             ui.draw(
                 EditableLabel::new(self.value, self.edit)
@@ -85,11 +88,13 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for SpinRow<'_, A
             StepperStyle::Vertical { arrow, .. } => {
                 let half = stepper.height() * 0.5;
                 let top = Rect::from_xywh(stepper.left(), stepper.top(), stepper.width(), half);
-                // One continuous housing. Increase is above decrease, while
-                // the two halves retain independent repeat and focus targets.
-                let fill = ui.foreground().alpha_multiply(0.08);
-                ui.painter.rect_filled(stepper, half, fill);
-                ui.action_group(stepper);
+                if visible {
+                    // One continuous housing. Increase is above decrease, while
+                    // the two halves retain independent repeat and focus targets.
+                    ui.painter
+                        .rect_filled(stepper, half, ui.foreground().alpha_multiply(0.08));
+                    ui.action_group(stepper);
+                }
                 (
                     [top.translated(vec2(0., half)), top],
                     ["pan-down-symbolic", "pan-up-symbolic"],

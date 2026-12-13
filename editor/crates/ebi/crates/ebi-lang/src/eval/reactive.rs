@@ -348,55 +348,18 @@ impl Runtime<'_, '_> {
             };
             return Ok(Binding::Reactive(signal.id));
         }
-        let node = if kind == BindingKind::Mut {
+        let id = if kind == BindingKind::Mut {
             let value = self
                 .expression(expr, env)?
                 .with_type(&ty)
                 .map_err(|e| self.error("S140", e, span))?;
             validate_value(&ty, &value)
                 .map_err(|e| self.error("S140", format!("mutable binding '{name}': {e}"), span))?;
-            self.retain_binding_value(&value, span)?;
-            Node::Cell(Cell {
-                value,
-                ty: Arc::new(ty),
-                name: name.into(),
-                module: self.module.clone(),
-                span,
-                sampled_at: None,
-            })
+            self.insert_cell(name, &ty, value, span)?
         } else {
-            let mut names = BTreeSet::new();
-            dependencies(expr, &mut names);
-            let scope = env
-                .iter()
-                .filter(|(name, _)| names.contains(*name))
-                .map(|(name, value)| (name.clone(), value.clone()))
-                .collect();
-            self.charge_signal_metadata(name, expr, &scope, &ty, span)?;
-            Node::Signal(Signal {
-                frozen_at: None,
-                expression: Arc::new(expr.clone()),
-                scope,
-                module: self.module.clone(),
-                name: name.into(),
-                span,
-                ty: Arc::new(ty),
-                types: self.type_bindings.clone(),
-                identity: self.identity.clone(),
-                source_calls: self.source_calls.clone(),
-                cached: None,
-                dependencies: Default::default(),
-                dirty: true,
-                temporal: false,
-                sampled_at: None,
-            })
+            let scope = signals::capture_scope(expr, env);
+            self.insert_signal(name, expr, scope, ty, None, span)?
         };
-        let id = self.reactive.next;
-        self.reactive.next = id.checked_add(1).ok_or_else(|| {
-            self.error("S303", "reactive binding identity counter overflow", span)
-        })?;
-        self.reactive.nodes.insert(id, node);
-        self.reactive.touch();
         Ok(Binding::Reactive(id))
     }
     pub(super) fn assign(
@@ -719,7 +682,7 @@ pub(super) fn instance_paths(module: &Module) -> BTreeMap<usize, String> {
 
 impl Runtime<'_, '_> {
     pub(super) fn expression_mutates(&self, expr: &Expr) -> bool {
-        let Some(module) = self.loaded.iter().find(|module| module.id == self.module) else {
+        let Some(module) = self.current_module() else {
             return true;
         };
         let mut mutates = false;

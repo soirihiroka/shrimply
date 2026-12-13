@@ -452,6 +452,43 @@ impl Property {
                 | Self::CodeScopeIndicators
         )
     }
+    pub fn from_name(name: &str) -> Option<Self> {
+        if let Some((_, property)) = crate::code::view::INPUTS
+            .iter()
+            .find(|(input, _)| *input == name)
+        {
+            return Some(*property);
+        }
+        Some(match name {
+            "position" => Self::Position,
+            "position_mode" => Self::PositionMode,
+            "scroll" => Self::Scroll,
+            "white_space" => Self::WhiteSpace,
+            "overflow_wrap" => Self::OverflowWrap,
+            "overflow" => Self::Overflow,
+            "overflow_x" => Self::OverflowX,
+            "overflow_y" => Self::OverflowY,
+            "rotation" => Self::Rotation,
+            "segments" => Self::PathSegments,
+            "scale" => Self::Scale,
+            "opacity" => Self::Opacity,
+            "fill" => Self::Fill,
+            "radius" => Self::Radius,
+            "material" => Self::Material,
+            "corner_style" => Self::CornerStyle,
+            "effects" => Self::Effects,
+            "width" => Self::Width,
+            "height" => Self::Height,
+            "text" => Self::Text,
+            "cursors" => Self::TextCursors,
+            "font" => Self::Font,
+            "font_size" => Self::FontSize,
+            "font_weight" => Self::FontWeight,
+            "x_align" => Self::XAlign,
+            "y_align" => Self::YAlign,
+            _ => return None,
+        })
+    }
 }
 
 fn checked_number(
@@ -816,24 +853,8 @@ impl Element {
             Property::Opacity => Value::scalar(self.opacity),
             Property::Reveal => Value::scalar(self.reveal.progress),
             Property::Fill => self.fill.value(),
-            Property::XAlign | Property::YAlign => {
-                use crate::NativeEnum;
-                let alignment = if property == Property::XAlign {
-                    self.layout.x_align
-                } else {
-                    self.layout.y_align
-                };
-                Value::Variant {
-                    ty: Arc::new(Align::ty()),
-                    tag: Align::VARIANTS
-                        .iter()
-                        .find(|(_, value)| *value == alignment)
-                        .expect("registered alignment")
-                        .0
-                        .into(),
-                    fields: vec![].into(),
-                }
-            }
+            Property::XAlign => crate::NativeEnum::variant_value(self.layout.x_align),
+            Property::YAlign => crate::NativeEnum::variant_value(self.layout.y_align),
             Property::Texture => match self.geometry.as_ref() {
                 Geometry::Media { asset, .. } => match asset.source() {
                     crate::media::Source::Texture(texture) => Value::Texture(texture.clone()),
@@ -1435,17 +1456,17 @@ impl Animation {
                 return Err(format!("duplicate element identity '{id}'"));
             }
         }
-        fn index(element: &Element, path: Vec<usize>, map: &mut OrdMap<String, Vector<usize>>) {
+        fn index(element: &Element, path: &mut Vec<usize>, map: &mut OrdMap<String, Vector<usize>>) {
             map.insert(element.id.clone(), path.iter().copied().collect());
             if let Some(children) = element.geometry.children() {
                 for (i, child) in children.iter().enumerate() {
-                    let mut path = path.clone();
                     path.push(i);
                     index(child, path, map);
+                    path.pop();
                 }
             }
         }
-        index(&element, vec![self.layers.len()], &mut self.element_index);
+        index(&element, &mut vec![self.layers.len()], &mut self.element_index);
         self.flow_controlled.extend(flow);
         self.layers.push_back(Layer {
             cycle: None,

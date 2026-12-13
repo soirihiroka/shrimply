@@ -475,20 +475,11 @@ fn analysis_control(
     matching: bool,
     can_analyze: bool,
 ) -> InspectorControl {
-    let presentation = analysis_presentation(status, matching, can_analyze);
-    let mut control = InspectorControl::new(ControlKind::Analysis, ANALYZE_PATH, "")
-        .value(presentation.label.clone())
-        .components(vec![
-            presentation.progress.to_string(),
-            u8::from(presentation.running).to_string(),
-            u8::from(presentation.cancelling).to_string(),
-            u8::from(presentation.suggested).to_string(),
-        ])
-        .sensitive(presentation.sensitive)
-        .busy(presentation.active())
-        .action(InspectorControlAction::ToggleCameraAnalysis);
-    control.analysis = Some(presentation);
-    control
+    crate::visual_modifiers::modifier_analysis_control(
+        ANALYZE_PATH.to_string(),
+        analysis_presentation(status, matching, can_analyze),
+        InspectorControlAction::ToggleCameraAnalysis,
+    )
 }
 
 #[cfg(not(target_arch = "wasm32"))]

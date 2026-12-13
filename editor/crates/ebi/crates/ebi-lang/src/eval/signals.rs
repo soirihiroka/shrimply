@@ -182,10 +182,39 @@ impl Runtime<'_, '_> {
             span,
         )
     }
+    pub(super) fn insert_signal(
+        &mut self,
+        name: &str,
+        expr: &Expr,
+        scope: Env,
+        ty: Type,
+        frozen_at: Option<Fraction>,
+        span: Span,
+    ) -> Result<u64, Diagnostic> {
+        self.charge_signal_metadata(name, expr, &scope, &ty, span)?;
+        self.reserve_signal(
+            Stored::Signal(Signal {
+                frozen_at,
+                expression: Arc::new(expr.clone()),
+                scope,
+                module: self.module.clone(),
+                name: name.into(),
+                span,
+                ty: Arc::new(ty),
+                types: self.type_bindings.clone(),
+                identity: self.identity.clone(),
+                source_calls: self.source_calls.clone(),
+                cached: None,
+                dependencies: Default::default(),
+                dirty: true,
+                temporal: false,
+                sampled_at: None,
+            }),
+            span,
+        )
+    }
     pub(super) fn call_returns_signal(&self, expr: &Expr) -> bool {
-        self.loaded
-            .iter()
-            .find(|module| module.id == self.module)
+        self.current_module()
             .is_some_and(|module| crate::analysis::returns_signal(expr, module.checked.as_ref()))
     }
 
@@ -240,38 +269,20 @@ impl Runtime<'_, '_> {
         if self.expression_mutates(expr) {
             return Err(self.error("S140", "sig arguments and returns require pure expressions; evaluate effects into a let binding first", expr.span));
         }
-        let mut names = BTreeSet::new();
-        dependencies(expr, &mut names);
-        let scope = env
-            .iter()
-            .filter(|(name, _)| names.contains(*name))
-            .map(|(name, value)| (name.clone(), value.clone()))
-            .collect();
-        self.charge_signal_metadata("returned signal", expr, &scope, ty, expr.span)?;
-        let id = self.reserve_signal(
-            Stored::Signal(Signal {
-                frozen_at: None,
-                expression: Arc::new(expr.clone()),
-                scope,
-                module: self.module.clone(),
-                name: "returned signal".into(),
-                span: expr.span,
-                ty: Arc::new(ty.clone()),
-                types: self.type_bindings.clone(),
-                identity: self.identity.clone(),
-                source_calls: self.source_calls.clone(),
-                cached: None,
-                dependencies: Default::default(),
-                dirty: true,
-                temporal: false,
-                sampled_at: None,
-            }),
-            expr.span,
-        )?;
-        let value = Value::Signal(ebi_core::SignalRef {
+        let scope = capture_scope(expr, env);
+        let id = self.insert_signal("returned signal", expr, scope, ty.clone(), None, expr.span)?;
+        Ok(Value::Signal(ebi_core::SignalRef {
             id,
             ty: Arc::new(ty.clone()),
-        });
-        Ok(value)
+        }))
     }
+}
+
+pub(super) fn capture_scope(expr: &Expr, env: &Env) -> Env {
+    let mut names = BTreeSet::new();
+    dependencies(expr, &mut names);
+    env.iter()
+        .filter(|(name, _)| names.contains(*name))
+        .map(|(name, value)| (name.clone(), value.clone()))
+        .collect()
 }

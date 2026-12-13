@@ -295,7 +295,7 @@ impl<A: Copy + Eq + Hash, T: Theme + Copy + PartialEq, P: PartialEq + Clone> Vie
         let revision = frame.compose(|frame| {
             let text = TextEnvironment::current();
             self.arrange(frame.scratch, bounds, &text);
-            Inputs::revision(&mut self.inputs, &frame.theme, props, text)
+            Inputs::revision(&mut self.inputs, &frame.theme, props, &text)
         });
         self.paint(frame, props, revision);
     }

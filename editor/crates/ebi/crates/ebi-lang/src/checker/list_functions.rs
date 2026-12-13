@@ -1,7 +1,7 @@
 //! Higher-order list calls are checked against declared callable signatures, not sampled values.
 use super::clauses::{accepts_argument, candidates, overlaps_argument, ranked_candidates};
 use super::*;
-use crate::list_functions::{Operation, ordered, record};
+use crate::list_functions::{Operation, ordered};
 use ebi_core::ListLength;
 
 impl Checker<'_> {
@@ -16,12 +16,7 @@ impl Checker<'_> {
     ) -> Result<Type, Diagnostic> {
         let definition =
             crate::list_functions::definition(builtin.name).expect("registered list operation");
-        let parameters = builtin
-            .parameters
-            .iter()
-            .map(|p| (p.name, p.ty.clone(), p.required))
-            .collect::<Vec<_>>();
-        let ordered_args = self.arguments(args, &parameters, expr.span)?;
+        let ordered_args = self.builtin_arguments(args, builtin, expr.span)?;
         let mut actuals = Vec::with_capacity(ordered_args.len());
         for (parameter, value) in builtin.parameters.iter().zip(&ordered_args) {
             actuals.push(if let Some(value)=value {
@@ -85,20 +80,11 @@ impl Checker<'_> {
         };
         let input_length = *input_length;
         let inner = inner.as_ref().clone();
-        let argument = |name| {
-            builtin
-                .parameters
-                .iter()
-                .position(|parameter| parameter.name == name)
-                .map(|index| &actuals[index])
-        };
+        let argument = |name| param_index(builtin, name).map(|index| &actuals[index]);
         let initial = argument("initial")
             .cloned()
             .unwrap_or_else(|| inner.clone());
-        let seed = builtin
-            .parameters
-            .iter()
-            .position(|parameter| parameter.name == "initial")
+        let seed = param_index(builtin, "initial")
             .and_then(|index| ordered_args[index])
             .and_then(|value| match &value.kind {
                 ExprKind::String(value) => Some(Type::StringLiteral(value.clone().into())),
@@ -316,11 +302,7 @@ impl Checker<'_> {
         };
         use Operation::*;
         let count = |name, default: Option<usize>| {
-            let at = builtin
-                .parameters
-                .iter()
-                .position(|parameter| parameter.name == name)?;
-            crate::list_functions::constant_count(ordered_args[at], default)
+            crate::list_functions::constant_count(ordered_args[param_index(builtin, name)?], default)
         };
         let length = match definition.operation {
             Map | Scan | Enumerate | Reverse | Sort => input_length,
@@ -432,17 +414,17 @@ impl Checker<'_> {
             }
             Scan => list(accumulator),
             Any | All => Type::Bool,
-            Find => Type::Option(Box::new(inner.clone())),
-            Position => Type::Option(Box::new(Type::Numeric(Unit::Number))),
-            Enumerate => list(record([
-                ("index", Type::Numeric(Unit::Number)),
+            Find => Type::opt(inner.clone()),
+            Position => Type::opt(Type::number()),
+            Enumerate => list(Type::record([
+                ("index", Type::number()),
                 ("value", inner.clone()),
             ])),
             Zip => {
                 let Type::List(other, _) = argument("other").expect("required other") else {
                     unreachable!("checked list argument")
                 };
-                list(record([
+                list(Type::record([
                     ("left", inner.clone()),
                     ("right", other.as_ref().clone()),
                 ]))

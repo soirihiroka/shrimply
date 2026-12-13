@@ -63,15 +63,15 @@ macro_rules! define_native_ops {
         }
         impl $name {
             pub const ALL: [Self; [$( stringify!($variant) ),+].len()] = [$( Self::$variant ),+];
-            pub fn declaration(self) -> (&'static str, &'static str) {
+            pub const fn declaration(self) -> (&'static str, &'static str) {
                 match self {
                     $( Self::$variant => ($op_name, $doc) ),+
                 }
             }
-            pub fn name(self) -> &'static str {
+            pub const fn name(self) -> &'static str {
                 self.declaration().0
             }
-            pub fn documentation(self) -> &'static str {
+            pub const fn documentation(self) -> &'static str {
                 self.declaration().1
             }
             pub fn from_name(name: &str) -> Option<Self> {

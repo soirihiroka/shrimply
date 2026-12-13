@@ -13,22 +13,17 @@ pub const VERTEX_ADDRESS: u32 = 1 << 30;
 pub const VARYING_COMPONENTS: usize = 8;
 const MAX_TEXTURES: usize = 4;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum Stage {
-    Vertex,
-    Fragment,
-    GenerateVertices,
-    GenerateTriangles,
+define_native_ops! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+    pub enum Stage {
+        Vertex => ("mesh.vertex", "Compile a function that moves Mesh3D vertices in object space."),
+        Fragment => ("mesh.fragment", "Compile a function that shades Mesh3D fragments."),
+        GenerateVertices => ("mesh.generate_vertex", "Generate a mesh vertex on the GPU."),
+        GenerateTriangles => ("mesh.generate_triangle", "Generate a mesh triangle on the GPU."),
+    }
 }
 
 impl Stage {
-    pub const ALL: [Self; 4] = [
-        Self::Vertex,
-        Self::Fragment,
-        Self::GenerateVertices,
-        Self::GenerateTriangles,
-    ];
-
     pub fn parameter(self) -> &'static str {
         match self {
             Self::Vertex => "vertex",
@@ -40,26 +35,6 @@ impl Stage {
 
     pub fn generated(self) -> bool {
         matches!(self, Self::GenerateVertices | Self::GenerateTriangles)
-    }
-
-    pub fn declaration(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Vertex => (
-                "mesh.vertex",
-                "Compile a function that moves Mesh3D vertices in object space.",
-            ),
-            Self::Fragment => (
-                "mesh.fragment",
-                "Compile a function that shades Mesh3D fragments.",
-            ),
-            Self::GenerateVertices => {
-                ("mesh.generate_vertex", "Generate a mesh vertex on the GPU.")
-            }
-            Self::GenerateTriangles => (
-                "mesh.generate_triangle",
-                "Generate a mesh triangle on the GPU.",
-            ),
-        }
     }
 
     pub fn ty(self) -> Type {

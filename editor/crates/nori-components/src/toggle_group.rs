@@ -2,7 +2,7 @@
 use crate::{Button, ButtonStyle, Component, Frame, Icon, Role, Theme, canvas::Rect};
 use crate::{
     button::Radius,
-    canvas::{Color, FontId, ika_rect, vec2},
+    canvas::{Color, FontId, vec2},
 };
 use std::hash::Hash;
 
@@ -66,16 +66,13 @@ where
             let mut button = button.role(role).style(ButtonStyle::TEXT);
             if let Some((_, active)) = colors {
                 let radius = (radius - padding).max(0.);
-                if selected {
-                    for (offset, blur, alpha) in [(1., 3., 0.07), (2., 6., 0.03)] {
-                        ui.painter.canvas().outer_shadow(
-                            ika_rect(slot),
-                            radius,
-                            offset,
-                            blur,
-                            Color::<f32>::BLACK.alpha_multiply(alpha),
-                        );
-                    }
+                if selected && ui.is_visible_padded(slot, 6.0) {
+                    ui.painter.offset_shadows(
+                        slot,
+                        radius,
+                        Color::<f32>::BLACK,
+                        &[(0., 1., 3., 0.07), (0., 2., 6., 0.03)],
+                    );
                     ui.painter.rect_filled(slot, radius, active);
                 }
                 button = button

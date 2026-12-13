@@ -3,9 +3,10 @@ mod math;
 
 use std::{cell::Cell, ops::Range, rc::Rc};
 
+use ika::draw::{FillRule, Path, Point};
 use panko::{Color, Vec2};
 use shrimply_compute_client::ocr;
-use shrimply_preview_provider_nori::{Paint, PreviewCanvas, PreviewViewport, drawing};
+use shrimply_preview_provider_nori::{PreviewCanvas, PreviewViewport};
 use shrimply_project_document::project::Time;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -338,9 +339,22 @@ impl Selection {
 
     pub fn draw(&self, canvas: &PreviewCanvas, viewport: PreviewViewport, color: Color<u8>) {
         let color = Color::<f32>::from(color);
-        let paint = Paint::fill(color.with_alpha(color.a * HIGHLIGHT_ALPHA));
+        let fill = color.with_alpha(color.a * HIGHLIGHT_ALPHA);
+        if fill.is_transparent() {
+            return;
+        }
+        let mut path = Path::builder();
+        let mut any = false;
         for quad in self.screen_quads(viewport) {
-            drawing::polyline(canvas, &quad, true, paint);
+            path.begin(Point::new(quad[0].x, quad[0].y));
+            for point in &quad[1..] {
+                path.line_to(Point::new(point.x, point.y));
+            }
+            path.end(true);
+            any = true;
+        }
+        if any {
+            canvas.fill(&path.build(), fill, FillRule::NonZero);
         }
     }
 }

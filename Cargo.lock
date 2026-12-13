@@ -8197,6 +8197,7 @@ version = "0.1.0"
 dependencies = [
  "hashbrown 0.17.2",
  "panko",
+ "panko-media",
  "serde",
  "shrimply-property-model",
  "strum 0.28.0",
@@ -8582,6 +8583,7 @@ dependencies = [
  "shrimply-project-service",
  "shrimply-project-types",
  "shrimply-property-transfer",
+ "shrimply-resource-pipeline",
  "shrimply-settings-ffi",
  "shrimply-surface-metal",
  "shrimply-timeline-edit",
@@ -8759,6 +8761,7 @@ dependencies = [
  "shrimply-property-model",
  "shrimply-property-transfer",
  "shrimply-render-3d-core",
+ "shrimply-resource-pipeline",
  "shrimply-scene-3d",
  "shrimply-shape-3d",
  "shrimply-text-3d",
@@ -9641,6 +9644,7 @@ dependencies = [
 name = "shrimply-resource-pipeline"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "sha2",
 ]
 

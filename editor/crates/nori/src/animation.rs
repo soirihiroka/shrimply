@@ -36,6 +36,10 @@ impl Transition {
         self.motion.is_some()
     }
 
+    pub fn is_settled(self, target: f64) -> bool {
+        self.motion.is_none() && self.value == target
+    }
+
     /// Sample at `now`, continuing from that value if the target changed.
     pub fn advance(&mut self, now: Instant, target: f64, timing: Timing) -> bool {
         if timing.duration.is_zero() {

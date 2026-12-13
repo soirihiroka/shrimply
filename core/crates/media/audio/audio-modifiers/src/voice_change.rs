@@ -69,6 +69,60 @@ impl ModifierModel for VoiceChangeModifier {
     fn keyframe_span(&self) -> KeyframeSpan {
         KeyframeSpan::default()
     }
+
+    fn params(&self) -> Vec<shrimply_property_model::Param<'_>> {
+        use shrimply_property_model::{NumberRange, Param};
+        vec![
+            Param::Resource {
+                field: "model",
+                label: "Model",
+                kind: "voice_model",
+                value: &self.model,
+            },
+            Param::number(
+                "pitch_offset",
+                "Pitch offset",
+                f64::from(self.pitch_offset),
+                NumberRange::new(
+                    f64::from(PNEUMA_MIN_PITCH_OFFSET),
+                    f64::from(PNEUMA_MAX_PITCH_OFFSET),
+                    1.0,
+                    0,
+                    "",
+                ),
+            ),
+            Param::selector(
+                "f0_method",
+                "F0 method",
+                self.f0_method.as_str(),
+                &[
+                    ("crepe", "CREPE"),
+                    ("rmvpe", "RMVPE"),
+                    ("fcpe", "FCPE"),
+                    ("swift-f0", "Swift F0"),
+                ],
+                "",
+            ),
+            Param::number(
+                "speed",
+                "Speed",
+                f64::from(self.speed),
+                NumberRange::new(
+                    f64::from(PNEUMA_MIN_SPEED),
+                    f64::from(PNEUMA_MAX_SPEED),
+                    0.1,
+                    1,
+                    "",
+                ),
+            ),
+            Param::boolean(
+                "maintain_pitch",
+                "Maintain pitch while changing speed",
+                self.maintain_pitch,
+                "",
+            ),
+        ]
+    }
 }
 
 fn default_speed() -> f32 {

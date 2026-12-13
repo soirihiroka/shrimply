@@ -57,11 +57,11 @@ impl App {
         }
         if target_changed {
             self.inspector_scroll.reset();
-            if let Some(scrub) = self.ui.scrub.take() {
-                self.ui.pointer_lock = None;
-                if let Err(error) = scrub.finish(editor, false) {
-                    self.proxy.send_event(Event::ReportError(error)).ok();
-                }
+            if self.ui.gesture.is_scrub()
+                && let Gesture::Scrub { scrub, .. } = std::mem::take(&mut self.ui.gesture)
+                && let Err(error) = scrub.finish(editor, false)
+            {
+                self.proxy.send_event(Event::ReportError(error)).ok();
             }
             let state = &mut editor.inspector_state;
             state.tree.clear();

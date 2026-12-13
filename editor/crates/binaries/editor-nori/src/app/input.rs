@@ -68,17 +68,21 @@ impl App {
     }
 
     fn preview_modifiers(&self) -> PreviewModifiers {
-        [
-            (self.ui.modifiers.shift_key(), PreviewModifiers::SHIFT),
-            (self.ui.modifiers.control_key(), PreviewModifiers::CONTROL),
-            (self.ui.modifiers.alt_key(), PreviewModifiers::ALT),
-            (self.ui.modifiers.super_key(), PreviewModifiers::META),
-        ]
-        .into_iter()
-        .filter(|(active, _)| *active)
-        .fold(PreviewModifiers::NONE, |result, (_, modifier)| {
-            result | modifier
-        })
+        let m = self.ui.modifiers;
+        let mut result = PreviewModifiers::NONE;
+        if m.shift_key() {
+            result |= PreviewModifiers::SHIFT;
+        }
+        if m.control_key() {
+            result |= PreviewModifiers::CONTROL;
+        }
+        if m.alt_key() {
+            result |= PreviewModifiers::ALT;
+        }
+        if m.super_key() {
+            result |= PreviewModifiers::META;
+        }
+        result
     }
 
     fn preview_input(&self, position: Vec2, button: PreviewButton, clicks: u32) -> PointerInput {
@@ -97,15 +101,24 @@ impl App {
     pub(super) fn capture_relative_drag(&mut self, point: Vec2) {
         if self.ui.touch_pointer.is_some()
             || self.ui.presenter.is_some()
-            || self.ui.pointer_lock.is_some()
+            || self.ui.gesture.pointer_lock().is_some()
         {
             return;
         }
-        if self.ui.scrub.as_ref().is_some_and(property::Scrub::moved) {
-            self.ui.pointer_lock = self.window_host().lock_pointer(point);
+        if matches!(&self.ui.gesture, Gesture::Scrub { scrub, .. } if scrub.moved()) {
+            let acquired = self.window_host().lock_pointer(point);
+            if let Gesture::Scrub { lock, .. } = &mut self.ui.gesture {
+                *lock = acquired;
+            }
             return;
         }
-        if !matches!(self.ui.timeline_capture, Some(PointerButton::Middle)) {
+        if !matches!(
+            self.ui.gesture,
+            Gesture::Timeline {
+                button: PointerButton::Middle,
+                ..
+            }
+        ) {
             return;
         }
         let Some(tracks) = self.layout().and_then(|layout| layout.tracks) else {
@@ -117,7 +130,7 @@ impl App {
         if !editor.timeline.pointer_state().capture_requested {
             return;
         }
-        let Some(lock) = self
+        let Some(acquired) = self
             .ui
             .window
             .as_ref()
@@ -149,11 +162,13 @@ impl App {
         editor
             .timeline
             .begin_relative_pointer(point - tracks.min, hand);
-        self.ui.pointer_lock = Some(lock);
+        if let Gesture::Timeline { lock, .. } = &mut self.ui.gesture {
+            *lock = Some(acquired);
+        }
     }
 
     pub(super) fn relative_motion(&mut self, delta: Vec2) {
-        if self.ui.scrub.is_some() {
+        if self.ui.gesture.is_scrub() {
             self.scrub_property(delta.x);
         } else if let Screen::Editor(editor) = &mut self.screen {
             editor
@@ -163,10 +178,11 @@ impl App {
     }
 
     fn release_timeline_pointer(&mut self) {
-        if self.ui.scrub.is_some() {
-            return;
-        }
-        if let Some(mut lock) = self.ui.pointer_lock.take()
+        let lock = match &mut self.ui.gesture {
+            Gesture::Timeline { lock, .. } => lock.take(),
+            _ => return,
+        };
+        if let Some(mut lock) = lock
             && let Screen::Editor(editor) = &mut self.screen
             && let Some(point) = editor.timeline.end_relative_pointer()
             && let Some(tracks) = self.layout().and_then(|l| l.tracks)
@@ -188,7 +204,7 @@ impl App {
             // A modal may have received the release while this pane was covered.
             list.end_drag();
         }
-        if let Some(scroll) = &mut self.ui.auto_scroll {
+        if let Some(scroll) = self.ui.gesture.auto_scroll_mut() {
             scroll.motion(position);
             self.window().set_cursor(CursorIcon::AllScroll);
             return;
@@ -217,7 +233,7 @@ impl App {
             return;
         }
         let layout = self.layout();
-        if self.ui.preview_capture.is_none()
+        if self.ui.gesture.preview_button().is_none()
             && self.ui.dialog.is_none()
             && let Some(layout) = &layout
             && previous.is_some_and(|p| layout.preview.contains(p))
@@ -225,12 +241,8 @@ impl App {
         {
             self.leave_preview();
         }
-        if self.ui.divider.is_none()
+        if self.ui.gesture.is_none()
             && self.ui.controls.captured().is_none()
-            && self.ui.timeline_capture.is_none()
-            && self.ui.preview_capture.is_none()
-            && self.ui.auto_scroll.is_none()
-            && self.ui.scrub.is_none()
             && self.graph_motion(position)
         {
             return;
@@ -246,18 +258,14 @@ impl App {
         {
             editor.reveal_controls();
         }
-        if self.ui.seeking.is_some() {
+        if matches!(self.ui.gesture, Gesture::Seek(_)) {
             self.seek_at(position);
             return;
         }
         if self.is_revision() {
             return;
         }
-        if self.ui.divider.is_none()
-            && self.ui.preview_capture.is_none()
-            && self.ui.timeline_capture.is_none()
-            && self.text_motion(position)
-        {
+        if self.ui.gesture.is_none() && self.text_motion(position) {
             self.ui.text_cursor = true;
             self.window().set_cursor(CursorIcon::Text);
             return;
@@ -272,10 +280,7 @@ impl App {
         {
             self.leave_code(id);
         }
-        if self.ui.auto_scroll.is_none()
-            && self.ui.divider.is_none()
-            && self.ui.preview_capture.is_none()
-            && self.ui.timeline_capture.is_none()
+        if self.ui.gesture.is_none()
             && let Some(Action::Code(id)) = code
         {
             self.code_pointer(id, position, TouchPhase::Moved);
@@ -295,7 +300,7 @@ impl App {
             return;
         }
         if let (Screen::Editor(editor), Some(layout)) = (&mut self.screen, layout.as_ref())
-            && let Some(drag) = &self.ui.divider
+            && let Gesture::Divider(drag) = &self.ui.gesture
         {
             if let Some(split) = layout.handle(drag.panel).filter(|s| s.axis == drag.axis) {
                 let leading = drag.drag.position(split.bounds(), position);
@@ -304,12 +309,14 @@ impl App {
             return;
         }
         let modifiers = self.timeline_modifiers();
+        let preview_capture = self.ui.gesture.preview_button();
+        let timeline_capture = self.ui.gesture.timeline_button();
         let input = self.preview_input(
             position
                 - layout
                     .as_ref()
                     .map_or(Vec2::ZERO, |layout| layout.preview.min),
-            self.ui.preview_capture.unwrap_or(PreviewButton::Other(0)),
+            preview_capture.unwrap_or(PreviewButton::Other(0)),
             0,
         );
         if let (Screen::Editor(editor), Some(layout)) = (&mut self.screen, layout.as_ref()) {
@@ -321,7 +328,7 @@ impl App {
                 );
             }
             if let Some(tracks) = layout.tracks {
-                if tracks.contains(position) || self.ui.timeline_capture.is_some() {
+                if tracks.contains(position) || timeline_capture.is_some() {
                     let point = position - tracks.min;
                     editor
                         .timeline
@@ -339,9 +346,9 @@ impl App {
             }
             if (layout.preview.contains(position)
                 && !(layout.overlay && layout.inspector.is_some()))
-                || self.ui.preview_capture.is_some()
+                || preview_capture.is_some()
             {
-                let event = if self.ui.preview_capture.is_some() {
+                let event = if preview_capture.is_some() {
                     PointerEvent::Samples {
                         input,
                         samples: &[input.sample],
@@ -387,12 +394,12 @@ impl App {
         if self.ui.presenter.is_some() {
             return;
         }
-        if self.ui.timeline_capture.is_none()
+        if self.ui.gesture.timeline_button().is_none()
             && let Screen::Editor(editor) = &mut self.screen
         {
             editor.timeline.event(TimelineEvent::Leave);
         }
-        if self.ui.preview_capture.is_none() {
+        if self.ui.gesture.preview_button().is_none() {
             self.leave_preview();
         }
     }
@@ -461,14 +468,21 @@ impl App {
         self.ui.trackpad = None;
         self.ui.canvas_contacts.clear();
         self.ui.touch_pointer = None;
-        self.ui.auto_scroll = None;
         self.text_release();
         self.ui.pointer.pressed = false;
         self.ui.pointer.position = None;
         if let Some(list) = self.scroll_target(None) {
             list.end_drag();
         }
-        self.end_transport();
+        match std::mem::take(&mut self.ui.gesture) {
+            Gesture::Seek(mut seek) => seek.flush(),
+            Gesture::Divider(divider) => {
+                if let Screen::Editor(editor) = &mut self.screen {
+                    *divider.value(editor) = divider.original;
+                }
+            }
+            _ => {}
+        }
         if self.ui.presenter.is_some() {
             return;
         }
@@ -476,14 +490,9 @@ impl App {
             self.window().set_cursor_visible(true);
         }
         if let Screen::Editor(editor) = &mut self.screen {
-            if let Some(divider) = self.ui.divider.take() {
-                *divider.value(editor) = divider.original;
-            }
-            self.ui.timeline_capture = None;
             editor.timeline.event(TimelineEvent::Cancel);
             editor.cancel_preview();
         }
-        self.ui.preview_capture = None;
     }
 
     pub(super) fn mouse(
@@ -507,25 +516,30 @@ impl App {
                 self.pane_focus = None;
             }
         }
-        if primary && !press && (self.ui.seeking.is_some() || self.ui.step_repeat.is_some()) {
-            self.end_transport();
-            self.ui.controls.dispatch(ControlEvent::Cancel);
-            return;
-        }
-        if primary && !press && self.text_release() {
-            return;
-        }
-        if primary
-            && !press
-            && let Some(divider) = self.ui.divider.take()
-        {
-            if divider.panel != crate::editor::Panel::Scopes
-                && let Screen::Editor(editor) = &mut self.screen
-                && let Err(error) = editor.save_view()
-            {
-                self.report(error);
+        if primary && !press {
+            match &self.ui.gesture {
+                Gesture::Seek(_) | Gesture::StepRepeat(..) => {
+                    self.end_transport();
+                    self.ui.controls.dispatch(ControlEvent::Cancel);
+                    return;
+                }
+                Gesture::Divider(_) => {
+                    let Gesture::Divider(divider) = std::mem::take(&mut self.ui.gesture) else {
+                        unreachable!()
+                    };
+                    if divider.panel != crate::editor::Panel::Scopes
+                        && let Screen::Editor(editor) = &mut self.screen
+                        && let Err(error) = editor.save_view()
+                    {
+                        self.report(error);
+                    }
+                    return;
+                }
+                _ => {}
             }
-            return;
+            if self.text_release() {
+                return;
+            }
         }
         let Some(position) = self.ui.pointer.position else {
             if !press {
@@ -538,15 +552,16 @@ impl App {
         }
         if button == MouseButton::Middle
             && !press
-            && let Some(scroll) = &self.ui.auto_scroll
+            && let Some(scroll) = self.ui.gesture.auto_scroll()
         {
             if scroll.stop_on_release() {
-                self.ui.auto_scroll = None;
+                self.ui.gesture = Gesture::None;
                 self.motion(position);
             }
             return;
         }
-        if press && self.ui.auto_scroll.take().is_some() {
+        if press && self.ui.gesture.auto_scroll().is_some() {
+            self.ui.gesture = Gesture::None;
             self.motion(position);
             return;
         }
@@ -619,8 +634,8 @@ impl App {
                 .controls
                 .dispatch(ControlEvent::MiddlePress(position))
                 .or_else(|| self.canvas_press(position, button, true, false));
-            self.ui.auto_scroll = result.auto_scroll(position, || self.scroll_axes(position));
-            if self.ui.auto_scroll.is_some() {
+            if let Some(scroll) = result.auto_scroll(position, || self.scroll_axes(position)) {
+                self.ui.gesture = Gesture::AutoScroll(scroll);
                 self.window().set_cursor(CursorIcon::AllScroll);
             }
             return;
@@ -720,7 +735,7 @@ impl App {
                     original: 0.,
                 };
                 divider.original = *divider.value(editor);
-                self.ui.divider = Some(divider);
+                self.ui.gesture = Gesture::Divider(divider);
                 return;
             }
             if let Some(split) = &layout.inspector {
@@ -827,13 +842,15 @@ impl App {
                             Some(Action::Property(index, axis))
                                 if let Screen::Editor(editor) = &mut self.screen =>
                             {
-                                self.ui.scrub = property::Scrub::begin(
+                                if let Some(scrub) = property::Scrub::begin(
                                     editor,
                                     self.inspector_tab,
                                     index,
                                     axis,
                                     position.x,
-                                );
+                                ) {
+                                    self.ui.gesture = Gesture::Scrub { scrub, lock: None };
+                                }
                             }
                             Some(Action::MediaFile(index))
                                 if let Screen::Editor(editor) = &mut self.screen =>
@@ -846,15 +863,18 @@ impl App {
                                 }
                             }
                             Some(action @ (Action::Previous(_) | Action::Next(_))) => {
-                                self.ui.step_repeat =
-                                    Some((action, Instant::now() + STEP_REPEAT_TICK));
+                                self.ui.gesture =
+                                    Gesture::StepRepeat(action, Instant::now() + STEP_REPEAT_TICK);
                                 self.activate(action, event_loop);
                             }
                             Some(Action::Seek(player)) => {
                                 self.ui.controls.focus(Some(Action::Seek(player)));
-                                self.ui.seeking = self
+                                if let Some(seek) = self
                                     .transport(player)
-                                    .map(|transport| transport.begin_seek(player));
+                                    .map(|transport| transport.begin_seek(player))
+                                {
+                                    self.ui.gesture = Gesture::Seek(seek);
+                                }
                                 self.seek_at(position);
                             }
                             _ => {}
@@ -910,9 +930,9 @@ impl App {
         let Screen::Editor(editor) = &mut self.screen else {
             return Dispatch::Ignored;
         };
-        if self.ui.preview_capture.is_some() {
-            if !press && self.ui.preview_capture == Some(preview_button) {
-                self.ui.preview_capture = None;
+        if let Some(captured) = self.ui.gesture.preview_button() {
+            if !press && captured == preview_button {
+                self.ui.gesture = Gesture::None;
                 if let Err(error) =
                     editor.preview_event(layout.preview.size(), PointerEvent::End(preview_input))
                 {
@@ -931,13 +951,13 @@ impl App {
             MouseButton::Middle => Some(PointerButton::Middle),
             _ => None,
         };
-        if let Some(captured) = self.ui.timeline_capture {
+        if let Some(captured) = self.ui.gesture.timeline_button() {
             if !press
                 && timeline_button.is_some_and(|button| {
                     std::mem::discriminant(&button) == std::mem::discriminant(&captured)
                 })
             {
-                self.ui.timeline_capture = None;
+                self.ui.gesture = Gesture::None;
                 let Some(tracks) = layout.tracks else {
                     editor.timeline.event(TimelineEvent::Cancel);
                     return Dispatch::Handled;
@@ -966,7 +986,7 @@ impl App {
                     touch: false,
                 });
             } else if press && let Some(button) = timeline_button {
-                self.ui.timeline_capture = Some(button);
+                self.ui.gesture = Gesture::Timeline { button, lock: None };
                 editor.timeline.event(TimelineEvent::Press {
                     point,
                     button,
@@ -982,7 +1002,7 @@ impl App {
             self.pane_focus = Some(Pane::Preview);
             match editor.preview_event(layout.preview.size(), PointerEvent::Begin(preview_input)) {
                 Ok(result) if result.response.handled => {
-                    self.ui.preview_capture = Some(preview_button);
+                    self.ui.gesture = Gesture::Preview(preview_button);
                     self.sync_preview_cursor();
                 }
                 Ok(_) => return Dispatch::Ignored,
@@ -1037,21 +1057,21 @@ impl App {
         }
         let Some(origin) = self
             .ui
-            .auto_scroll
-            .as_ref()
+            .gesture
+            .auto_scroll()
             .map(nori_ui::AutoScroll::origin)
         else {
             return false;
         };
         if self.scroll_axes(origin).is_none() {
-            self.ui.auto_scroll = None;
+            self.ui.gesture = Gesture::None;
             self.window().set_cursor(CursorIcon::Default);
             return true;
         }
         let delta = self
             .ui
-            .auto_scroll
-            .as_mut()
+            .gesture
+            .auto_scroll_mut()
             .expect("active autoscroll")
             .advance(self.ui.pointer.position, Instant::now());
         if delta == Vec2::ZERO {
@@ -1508,7 +1528,7 @@ impl App {
                     && key == PreviewKey::Escape
                     && editor.surface.is_idle()
                 {
-                    self.ui.preview_capture = None;
+                    self.ui.gesture = Gesture::None;
                     self.leave_preview();
                 } else if output.response.handled
                     && self
@@ -1551,7 +1571,7 @@ impl App {
             return;
         }
         // Keep keyboard commands from changing the target or history mid-gesture.
-        if self.ui.scrub.is_some() {
+        if self.ui.gesture.is_scrub() {
             if key == Key::Named(NamedKey::Escape) {
                 self.finish_scrub(false);
             }
@@ -1596,7 +1616,7 @@ impl App {
             return;
         }
         if key == Key::Named(NamedKey::Escape)
-            && (self.ui.timeline_capture.is_some() || self.ui.divider.is_some())
+            && matches!(self.ui.gesture, Gesture::Timeline { .. } | Gesture::Divider(_))
         {
             self.cancel_input();
             return;
@@ -1661,8 +1681,8 @@ impl App {
             self.window().set_cursor(CursorIcon::Default);
             return;
         }
-        if self.ui.auto_scroll.is_some() && key == Key::Named(NamedKey::Escape) {
-            self.ui.auto_scroll = None;
+        if self.ui.gesture.auto_scroll().is_some() && key == Key::Named(NamedKey::Escape) {
+            self.ui.gesture = Gesture::None;
             if let Some(position) = self.ui.pointer.position {
                 self.motion(position);
             }
@@ -1866,16 +1886,23 @@ impl App {
             && pane_cycle
             && let Some(layout) = self.layout()
         {
-            let panes = [
-                layout.inspector.is_some().then_some(Pane::Inspector),
-                Some(Pane::Preview),
-                layout.tracks.is_some().then_some(Pane::Timeline),
-            ]
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>();
-            self.pane_focus =
-                nori::navigation::cycle(&panes, self.pane_focus, self.ui.modifiers.shift_key());
+            let mut panes = [Pane::Preview; 3];
+            let mut len = 0;
+            if layout.inspector.is_some() {
+                panes[len] = Pane::Inspector;
+                len += 1;
+            }
+            panes[len] = Pane::Preview;
+            len += 1;
+            if layout.tracks.is_some() {
+                panes[len] = Pane::Timeline;
+                len += 1;
+            }
+            self.pane_focus = nori::navigation::cycle(
+                &panes[..len],
+                self.pane_focus,
+                self.ui.modifiers.shift_key(),
+            );
             self.ui.controls.focus(None);
             return;
         }
@@ -2075,20 +2102,13 @@ impl App {
                 self.application_shortcut(command, event_loop);
                 return;
             }
-            Command::Save => {
-                self.project_action(project_menu::Action::Save, event_loop);
-                return;
-            }
-            Command::SaveAs => {
-                self.project_action(project_menu::Action::SaveAs, event_loop);
-                return;
-            }
-            Command::Undo | Command::Redo => {
+            Command::Save | Command::SaveAs | Command::Undo | Command::Redo => {
                 self.project_action(
-                    if command == Command::Undo {
-                        project_menu::Action::Undo
-                    } else {
-                        project_menu::Action::Redo
+                    match command {
+                        Command::Save => project_menu::Action::Save,
+                        Command::SaveAs => project_menu::Action::SaveAs,
+                        Command::Undo => project_menu::Action::Undo,
+                        _ => project_menu::Action::Redo,
                     },
                     event_loop,
                 );
@@ -2244,7 +2264,7 @@ impl App {
     fn scroll_panel(&mut self, position: Vec2, delta: f32, reveal: bool) -> bool {
         let behavior = self.appearance().style.scroll_behavior();
         let gesture = self.ui.touch_scroll.owner().is_some() || self.ui.trackpad.is_some();
-        let programmatic = reveal || self.ui.auto_scroll.is_some();
+        let programmatic = reveal || self.ui.gesture.auto_scroll().is_some();
         let Some(list) = self.scroll_target(Some(position)) else {
             return false;
         };
@@ -2423,31 +2443,32 @@ impl App {
     }
 
     fn end_transport(&mut self) {
-        self.ui.step_repeat = None;
-        if let Some(mut seek) = self.ui.seeking.take() {
+        if matches!(self.ui.gesture, Gesture::Seek(_) | Gesture::StepRepeat(..))
+            && let Gesture::Seek(mut seek) = std::mem::take(&mut self.ui.gesture)
+        {
             seek.flush();
         }
     }
 
     pub(super) fn repeat_step(&mut self, event_loop: &ActiveEventLoop) -> bool {
-        let Some((action, next)) = self.ui.step_repeat else {
+        let Gesture::StepRepeat(action, next) = self.ui.gesture else {
             return false;
         };
         if self.ui.controls.captured() != Some(action) {
-            self.ui.step_repeat = None;
+            self.ui.gesture = Gesture::None;
             return false;
         }
         let now = Instant::now();
         if now < next {
             return false;
         }
-        self.ui.step_repeat = Some((action, now + STEP_REPEAT_TICK));
+        self.ui.gesture = Gesture::StepRepeat(action, now + STEP_REPEAT_TICK);
         self.activate(action, event_loop);
         true
     }
 
     fn seek_at(&mut self, position: Vec2) {
-        let Some(seek) = &mut self.ui.seeking else {
+        let Gesture::Seek(seek) = &mut self.ui.gesture else {
             return;
         };
         let Some(fraction) =

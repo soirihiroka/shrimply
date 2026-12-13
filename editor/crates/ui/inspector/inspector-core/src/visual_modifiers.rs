@@ -360,21 +360,13 @@ pub(crate) fn visual_modifier_at_path<'a, 'b>(
 }
 
 pub fn default_visual_modifier_effect(effect: &ModifierEffect) -> ModifierEffect {
-    if let ModifierEffect::Raster(effect) = effect {
-        match &**effect {
-            RasterModifierEffect::Transform(_) => {
-                return ModifierEffect::raster(RasterModifierEffect::Transform(Default::default()));
-            }
-            RasterModifierEffect::Opacity(_) => {
-                return ModifierEffect::raster(RasterModifierEffect::Opacity(Default::default()));
-            }
-            _ => {}
-        }
+    match effect {
+        ModifierEffect::Scene3d(e) => ModifierEffect::scene_3d(e.default_same_kind()),
+        ModifierEffect::Vectorize(_) => ModifierEffect::Vectorize(Default::default()),
+        ModifierEffect::Vector(e) => ModifierEffect::vector(e.default_same_kind()),
+        ModifierEffect::Rasterize(_) => ModifierEffect::Rasterize(Default::default()),
+        ModifierEffect::Raster(e) => ModifierEffect::raster(e.default_same_kind()),
     }
-    let key = visual_modifier_key(effect);
-    ModifierEffect::catalog()
-        .find(|candidate| visual_modifier_key(candidate) == key)
-        .expect("every visual modifier effect must have a catalog default")
 }
 
 pub(super) fn modifier_scalar_control(
@@ -385,22 +377,8 @@ pub(super) fn modifier_scalar_control(
     number: NumberSpec,
     rotating: bool,
 ) -> InspectorControl {
-    let value = timeline.value_at(runtime.local_time.unwrap_or(Time::ZERO));
-    let control = InspectorControl::new(ControlKind::LayeredNumber, path.clone(), label)
-        .value(value.to_string())
-        .number(number)
-        .width_characters(8)
-        .layered(path, LayeredState::from(timeline))
-        .timeline(
-            timeline.id,
-            crate::transform::scalar_graph(timeline, value, runtime),
-        )
-        .live_commit("visual-modifier-value");
-    if rotating {
-        control.rotating_icon("go-up-symbolic", 0.0)
-    } else {
-        control
-    }
+    let control = crate::present::layered_scalar(path, label, timeline, runtime, number, 8, "visual-modifier-value");
+    if rotating { control.rotating_icon("go-up-symbolic", 0.0) } else { control }
 }
 
 pub(super) fn modifier_vector2_control(
@@ -411,19 +389,7 @@ pub(super) fn modifier_vector2_control(
     number: NumberSpec,
     lock: bool,
 ) -> InspectorControl {
-    let value = timeline.value_at(runtime.local_time.unwrap_or(Time::ZERO));
-    let control = InspectorControl::new(ControlKind::LayeredVector2, path.clone(), label)
-        .components(vec![value.x.to_string(), value.y.to_string()])
-        .number(number)
-        .width_characters(7)
-        .prefixes(["X", "Y"])
-        .layered(path, LayeredState::from(timeline))
-        .timeline(
-            timeline.id,
-            crate::transform::vector_speed_graph(timeline, runtime),
-        )
-        .live_commit("visual-modifier-vector");
-    if lock { control.lock() } else { control }
+    crate::present::layered_vec2(path, label, timeline, runtime, number, ["X", "Y"], lock, "visual-modifier-vector")
 }
 
 pub(super) fn modifier_vector3_control(
@@ -435,25 +401,7 @@ pub(super) fn modifier_vector3_control(
     lock: bool,
     rotating: bool,
 ) -> InspectorControl {
-    let value = timeline.value_at(runtime.local_time.unwrap_or(Time::ZERO));
-    let control = InspectorControl::new(ControlKind::LayeredVector3, path.clone(), label)
-        .components(vec![
-            value.x.to_string(),
-            value.y.to_string(),
-            value.z.to_string(),
-        ])
-        .number(number)
-        .width_characters(5)
-        .prefixes(["X", "Y", "Z"])
-        .layered(path, LayeredState::from(timeline))
-        .timeline(timeline.id, vector3_speed_graph(timeline, runtime))
-        .live_commit("visual-modifier-vector");
-    let control = if lock { control.lock() } else { control };
-    if rotating {
-        control.rotating_icon("go-up-symbolic", 0.0)
-    } else {
-        control
-    }
+    crate::present::layered_vec3(path, label, timeline, runtime, number, lock, rotating, "visual-modifier-vector")
 }
 
 pub(super) fn modifier_color_control(
@@ -462,20 +410,7 @@ pub(super) fn modifier_color_control(
     timeline: &TimelineValue<shrimply_property_model::Color<u8>>,
     runtime: InspectorRuntime,
 ) -> InspectorControl {
-    let value = timeline.value_at(runtime.local_time.unwrap_or(Time::ZERO));
-    InspectorControl::new(ControlKind::LayeredColor, path.clone(), label)
-        .components(vec![
-            value.r.to_string(),
-            value.g.to_string(),
-            value.b.to_string(),
-            value.a.to_string(),
-        ])
-        .layered(path, LayeredState::from(timeline))
-        .timeline(
-            timeline.id,
-            crate::timeline_color::speed_graph(timeline, runtime),
-        )
-        .live_commit("visual-modifier-color")
+    crate::present::layered_color(path, label, timeline, runtime, "visual-modifier-color")
 }
 
 pub(super) fn modifier_boolean_control(
@@ -484,12 +419,10 @@ pub(super) fn modifier_boolean_control(
     value: bool,
     commit: &'static str,
 ) -> InspectorControl {
-    InspectorControl::new(ControlKind::Boolean, path, label)
-        .value(value.to_string())
-        .immediate_commit(commit)
+    crate::present::toggle(path, label, value, commit)
 }
 
-pub(super) fn modifier_analysis_control(
+pub(crate) fn modifier_analysis_control(
     path: String,
     status: AnalysisControlPresentation,
     action: InspectorControlAction,
@@ -534,14 +467,6 @@ pub(crate) fn vector3_speed_graph(
     runtime: InspectorRuntime,
 ) -> Option<crate::ScalarGraph> {
     crate::timeline_value::vector::scalar_speed_graph(timeline, runtime)
-}
-
-fn enum_text(value: impl serde::Serialize) -> String {
-    serde_json::to_value(value)
-        .expect("visual modifier enum must serialize")
-        .as_str()
-        .expect("visual modifier enum must serialize as text")
-        .to_string()
 }
 
 pub fn visual_modifier_action_valid(
@@ -597,17 +522,6 @@ impl InspectorController {
         drop(project);
         refresh(&self.player_state);
         Ok(())
-    }
-
-    pub fn reset_visual_modifier(
-        &self,
-        target: &InspectorTarget,
-        id: uuid::Uuid,
-        effect: serde_json::Value,
-    ) -> Result<(), String> {
-        let effect = serde_json::from_value(effect)
-            .map_err(|error| format!("invalid visual modifier: {error}"))?;
-        self.reset_visual_modifier_effect(target, id, effect)
     }
 
     pub fn reset_visual_modifier_effect(

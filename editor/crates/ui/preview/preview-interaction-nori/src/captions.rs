@@ -173,9 +173,12 @@ fn active_captions(
             item.start,
         )
     });
-    for item in &mut active {
-        if !item.styling_enabled || !item.layout_enabled {
-            let defaults = CaptionItem::new(item.start, item.end, item.text.clone());
+    let defaults = active
+        .iter()
+        .any(|item| !item.styling_enabled || !item.layout_enabled)
+        .then(|| CaptionItem::new(Time::ZERO, Time::ZERO, String::new()));
+    if let Some(defaults) = defaults {
+        for item in &mut active {
             if !item.styling_enabled {
                 item.text_color = defaults.text_color;
                 item.background_color = caption_background_color;
@@ -272,11 +275,13 @@ fn draw_caption(
     layout: CaptionLayout,
     caret: Option<(Rect, Color)>,
 ) {
-    canvas.rect(
-        path_rect(layout.background_rect),
-        Corners::Round(0.0),
-        item.background_color.into(),
-    );
+    if item.background_color.a > 0 {
+        canvas.rect(
+            path_rect(layout.background_rect),
+            Corners::Round(0.0),
+            item.background_color.into(),
+        );
+    }
     let shaped = portable::outlines(&layout.paragraph, CAPTION_TEXT_BUDGET)
         .expect("outline preview caption");
     let path = draw::outline(&shaped.outline);

@@ -65,21 +65,13 @@ impl Checker<'_> {
             ));
         }
         if matches!(builtin.execute, prelude::Execution::CellAnimation) {
-            let parameters = builtin
-                .parameters
-                .iter()
-                .map(|parameter| (parameter.name, parameter.ty.clone(), parameter.required))
-                .collect::<Vec<_>>();
-            let ordered = self.arguments(args, &parameters, expr.span)?;
+            let ordered = self.builtin_arguments(args, builtin, expr.span)?;
             let target = ordered[0].expect("animation target");
             let ExprKind::Name(binding) = &target.kind else {
                 return Err(self.error("S140","animate target must be a mutable binding name, such as animate(phase, to=360deg, duration=2s)",target.span));
             };
             if self
-                .binding_scopes
-                .iter()
-                .rev()
-                .find_map(|scope| scope.get(binding))
+                .lookup_binding(binding)
                 .is_none_or(|binding| binding.kind != BindingKind::Mut)
             {
                 return Err(self.error("S140",format!("animate target '{binding}' must be declared with mut; animate the input of a sig instead"),target.span));
@@ -105,20 +97,22 @@ impl Checker<'_> {
                 ));
             }
             if let Some(value) = to {
-                let actual = self.expression(value, env, Some(&ty), variables)?;
-                let actual = self.coerce_argument(&ty, actual, value.span)?;
-                self.expect(&ty, &actual, value.span)?;
+                self.check_and_expect(value, &ty, env, variables, Some(CastContext::Argument))?;
             }
             for (parameter, argument) in builtin.parameters.iter().zip(ordered).skip(2) {
                 if let Some(argument) = argument {
                     let expected = if parameter.name == "curve" {
-                        Type::Curve(Box::new(ty.clone()))
+                        Type::curve(ty.clone())
                     } else {
                         parameter.ty.clone()
                     };
-                    let actual = self.expression(argument, env, Some(&expected), variables)?;
-                    let actual = self.coerce_argument(&expected, actual, argument.span)?;
-                    self.expect(&expected, &actual, argument.span)?;
+                    self.check_and_expect(
+                        argument,
+                        &expected,
+                        env,
+                        variables,
+                        Some(CastContext::Argument),
+                    )?;
                 }
             }
             return Ok(Type::Animation);
@@ -143,12 +137,7 @@ impl Checker<'_> {
             if !types.is_empty() {
                 return Err(self.error("S123", "Data does not take type arguments", expr.span));
             }
-            let params = builtin
-                .parameters
-                .iter()
-                .map(|p| (p.name, p.ty.clone(), p.required))
-                .collect::<Vec<_>>();
-            let ordered = self.arguments(args, &params, expr.span)?;
+            let ordered = self.builtin_arguments(args, builtin, expr.span)?;
             self.data_expression(ordered[0].expect("required data argument"), env, variables)?;
             return Ok(Type::Data);
         }
@@ -196,12 +185,7 @@ impl Checker<'_> {
                     expr.span,
                 ));
             }
-            let params = builtin
-                .parameters
-                .iter()
-                .map(|p| (p.name, p.ty.clone(), p.required))
-                .collect::<Vec<_>>();
-            let ordered = self.arguments(args, &params, expr.span)?;
+            let ordered = self.builtin_arguments(args, builtin, expr.span)?;
             let empty_tables = ordered.get(1).is_some_and(|arg| matches!(arg, Some(Expr { kind: ExprKind::Dict(fields), .. }) if fields.is_empty()));
             if matches!(builtin.execute, prelude::Execution::Query) {
                 self.sql_template(ordered[0].expect("required SQL input"), env, variables)?;
@@ -285,16 +269,15 @@ impl Checker<'_> {
                     expr.span,
                 ));
             }
-            let params = builtin
-                .parameters
-                .iter()
-                .map(|p| (p.name, p.ty.clone(), p.required))
-                .collect::<Vec<_>>();
-            let ordered = self.arguments(args, &params, expr.span)?;
+            let ordered = self.builtin_arguments(args, builtin, expr.span)?;
             let path = ordered[0].ok_or_else(|| self.error("S125", "missing path", expr.span))?;
-            let actual = self.expression(path, env, Some(&Type::String), variables)?;
-            let actual = self.coerce_argument(&Type::String, actual, path.span)?;
-            self.expect(&Type::String, &actual, path.span)?;
+            self.check_and_expect(
+                path,
+                &Type::String,
+                env,
+                variables,
+                Some(CastContext::Argument),
+            )?;
             self.result_types
                 .insert((expr.span.start, expr.span.end), ty.clone());
             return Ok(ty);
@@ -306,12 +289,7 @@ impl Checker<'_> {
                 expr.span,
             ));
         }
-        let parameters = builtin
-            .parameters
-            .iter()
-            .map(|p| (p.name, p.ty.clone(), p.required))
-            .collect::<Vec<_>>();
-        let ordered = self.arguments(args, &parameters, expr.span)?;
+        let ordered = self.builtin_arguments(args, builtin, expr.span)?;
         let mut actuals = vec![];
         for (parameter, value) in builtin.parameters.iter().zip(ordered.iter().copied()) {
             if let Some(value) = value {
@@ -369,13 +347,7 @@ impl Checker<'_> {
             self.sql_template(ordered[0].expect("required SQL template"), env, variables)?;
         }
         if builtin.name == "str" {
-            let argument = |name| {
-                builtin
-                    .parameters
-                    .iter()
-                    .position(|parameter| parameter.name == name)
-                    .and_then(|index| ordered[index])
-            };
+            let argument = |name| param_index(builtin, name).and_then(|index| ordered[index]);
             let format = argument("format");
             let conversion = argument("conversion");
             let known_conversion = conversion.map(|expression| match &expression.kind {
@@ -411,11 +383,7 @@ impl Checker<'_> {
 
         if name == "range" {
             let count = |name, default| {
-                let at = builtin
-                    .parameters
-                    .iter()
-                    .position(|parameter| parameter.name == name)?;
-                crate::list_functions::constant_count(ordered[at], default)
+                crate::list_functions::constant_count(ordered[param_index(builtin, name)?], default)
             };
             if let (Some(start), Some(end), Some(step)) = (
                 count("start", Some(0)),

@@ -1,7 +1,7 @@
 //! Conservative call-by-need for expensive, zero-time immutable data values.
 //! Timeline operations, reflected declarations, and element identity stay ordered.
 use super::*;
-use reactive::{Node, Signal};
+use reactive::Node;
 
 impl Runtime<'_, '_> {
     pub(super) fn should_defer(&self, expression: &Expr, env: &Env, span: Span) -> bool {
@@ -24,7 +24,7 @@ impl Runtime<'_, '_> {
         {
             return false;
         }
-        let Some(module) = self.loaded.iter().find(|module| module.id == self.module) else {
+        let Some(module) = self.current_module() else {
             return false;
         };
         let mut pure = true;
@@ -120,32 +120,7 @@ impl Runtime<'_, '_> {
             }
         }
         let ty = self.binding_type(span)?;
-        self.charge_signal_metadata(name, expression, &scope, &ty, span)?;
-        let id = self.reactive.next;
-        self.reactive.next = id
-            .checked_add(1)
-            .ok_or_else(|| self.error("S303", "deferred value identity counter overflow", span))?;
-        self.reactive.nodes.insert(
-            id,
-            Node::Signal(Signal {
-                frozen_at: Some(self.cursor),
-                expression: Arc::new(expression.clone()),
-                scope,
-                module: self.module.clone(),
-                name: name.into(),
-                span,
-                ty: Arc::new(ty),
-                types: self.type_bindings.clone(),
-                identity: self.identity.clone(),
-                source_calls: self.source_calls.clone(),
-                cached: None,
-                dependencies: Default::default(),
-                dirty: true,
-                temporal: false,
-                sampled_at: None,
-            }),
-        );
-        self.reactive.touch();
+        let id = self.insert_signal(name, expression, scope, ty, Some(self.cursor), span)?;
         self.statistics.deferred_values += 1;
         Ok(Binding::Deferred(id))
     }

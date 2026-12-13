@@ -71,12 +71,15 @@ pub struct Drag {
 
 impl Lifecycle {
     pub fn frame(&mut self, scrollbar: Option<Scrollbar>, pointer: Option<Vec2>) -> Frame {
-        let over = self.drag.is_some() || scrollbar.is_some_and(|bar| hovered(bar, pointer));
+        let active = self.drag.is_some();
+        let over = active || scrollbar.is_some_and(|bar| hovered(bar, pointer));
+        let mut now = None;
+        let mut clock = || *now.get_or_insert_with(Instant::now);
         let mut fading = false;
         let opacity = if let Some((bar, fade)) =
             scrollbar.and_then(|bar| bar.layout.fade.map(|fade| (bar, fade)))
         {
-            let now = Instant::now();
+            let now = clock();
             let moved = self
                 .last_value
                 .replace(bar.value)
@@ -105,8 +108,16 @@ impl Lifecycle {
             self.was_over = false;
             1.0
         };
-        let (scrollbar, resizing) =
-            update_resize(&mut self.resize, scrollbar, pointer, self.drag.is_some());
+        let target = f64::from(u8::from(over));
+        let resizing = !self.resize.is_settled(target)
+            && self.resize.advance(clock(), target, RESIZE_TIMING);
+        let scrollbar = scrollbar.map(|mut scrollbar| {
+            scrollbar.state = ScrollbarState {
+                expansion: self.resize.value() as f32,
+                active,
+            };
+            scrollbar
+        });
         Frame {
             scrollbar,
             animating: resizing || fading,
@@ -258,26 +269,6 @@ pub fn idle_state() -> ScrollbarState {
         expansion: 0.0,
         active: false,
     }
-}
-
-fn update_resize(
-    state: &mut Transition,
-    scrollbar: Option<Scrollbar>,
-    pointer: Option<Vec2>,
-    active: bool,
-) -> (Option<Scrollbar>, bool) {
-    let over = active || scrollbar.is_some_and(|scrollbar| hovered(scrollbar, pointer));
-    let animating = state.advance(Instant::now(), f64::from(u8::from(over)), RESIZE_TIMING);
-    (
-        scrollbar.map(|mut scrollbar| {
-            scrollbar.state = ScrollbarState {
-                expansion: state.value() as f32,
-                active,
-            };
-            scrollbar
-        }),
-        animating,
-    )
 }
 
 fn cancel(state: &mut ScrollState) {

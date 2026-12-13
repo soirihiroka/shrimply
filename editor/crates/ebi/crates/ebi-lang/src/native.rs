@@ -483,16 +483,6 @@ pub(crate) fn make_element_with_geometry(
     if !(Fraction::from(0)..=Fraction::from(1)).contains(&opacity) {
         return Err("opacity must be in [0, 1]".into());
     }
-    let align_arg = |key, default| match a.get(key) {
-        Some(Value::Variant { tag, .. }) => Align::from_name(tag),
-        None => Ok(default),
-        _ => Err(format!("{key} requires an Align enum case")),
-    };
-    let justify = match a.get("justify") {
-        Some(Value::Variant { tag, .. }) => Justify::from_name(tag)?,
-        None => Justify::Start,
-        _ => return Err("justify requires a Justify enum case".into()),
-    };
     let default_align = if group { Align::Start } else { Align::Center };
     let mut layout = Layout {
         text: text::Layout {
@@ -501,8 +491,8 @@ pub(crate) fn make_element_with_geometry(
             overflow_wrap: a.opt_str("overflow_wrap")?.map(text::OverflowWrap::parse).transpose()?,
             ..Default::default()
         },
-        x_align: align_arg("x_align", default_align)?,
-        y_align: align_arg("y_align", default_align)?,
+        x_align: a.enum_or("x_align", default_align)?,
+        y_align: a.enum_or("y_align", default_align)?,
         position_mode: a.parsed("position_mode", PositionMode::default(), PositionMode::parse)?,
         direction: match a.opt_str("flex_direction")? {
             Some("row") => Some(Direction::Row),
@@ -519,8 +509,8 @@ pub(crate) fn make_element_with_geometry(
         corner_style: a.parsed("corner_style", CornerStyle::default(), CornerStyle::parse)?,
         material: a.get("material").map(Material::from_value).transpose()?.map(Arc::new),
         effects: a.get("effects").map(effect::list).transpose()?.flatten(),
-        justify,
-        align: align_arg("align", Align::Start)?,
+        justify: a.enum_or("justify", Justify::Start)?,
+        align: a.enum_or("align", Align::Start)?,
         wrap: a.bool_or("wrap", false)?,
         stroke_style: paint::StrokeStyle::from_values(a.get("cap"), a.get("join"))?,
         width: if name == "Path" { None } else { a.opt_number("width")? },

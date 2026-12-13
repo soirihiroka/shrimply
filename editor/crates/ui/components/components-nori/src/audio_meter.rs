@@ -20,6 +20,10 @@ const CHANNEL_GAP: f32 = 1.0;
 const FONT_SIZE: f32 = 8.0;
 const RULER_LABEL_ALPHA: f32 = 0.55;
 const RULER_TICK_ALPHA: f32 = 0.35;
+const DB_LABELS: [&str; 21] = [
+    "0", "-3", "-6", "-9", "-12", "-15", "-18", "-21", "-24", "-27", "-30", "-33", "-36", "-39",
+    "-42", "-45", "-48", "-51", "-54", "-57", "-60",
+];
 
 #[derive(Clone, Copy)]
 struct ChannelLevel {
@@ -89,6 +93,7 @@ fn amplitude_to_db(amplitude: f32) -> f32 {
 }
 
 fn draw_meter(painter: &TimelinePainter, width: f32, height: f32, channels: [ChannelLevel; 2]) {
+    let colors = theme::current();
     let top = METER_VERTICAL_PADDING.min((height - 1.0) / 2.0);
     let bottom = (height - METER_VERTICAL_PADDING).max(top + 1.0);
     let bars_right = (width - PADDING_RIGHT - RULER_WIDTH).max(PADDING_LEFT + CHANNEL_GAP + 2.0);
@@ -96,7 +101,7 @@ fn draw_meter(painter: &TimelinePainter, width: f32, height: f32, channels: [Cha
         vec2(PADDING_LEFT, top),
         vec2(bars_right - PADDING_LEFT, bottom - top),
     );
-    painter.rect_filled(meter, 1.0, theme::current().sidebar_bg);
+    painter.rect_filled(meter, 1.0, colors.sidebar_bg);
 
     let bar_left = meter.left();
     let bar_top = meter.top();
@@ -146,10 +151,24 @@ fn draw_meter(painter: &TimelinePainter, width: f32, height: f32, channels: [Cha
         }
     }
 
-    draw_ruler(painter, bars_right, width, meter.top(), meter.bottom());
+    draw_ruler(
+        painter,
+        bars_right,
+        width,
+        meter.top(),
+        meter.bottom(),
+        colors.view_fg,
+    );
 }
 
-fn draw_ruler(painter: &TimelinePainter, bars_right: f32, width: f32, top: f32, bottom: f32) {
+fn draw_ruler(
+    painter: &TimelinePainter,
+    bars_right: f32,
+    width: f32,
+    top: f32,
+    bottom: f32,
+    foreground: Color,
+) {
     let height = bottom - top;
     let step = if height * 3.0 / -MIN_DB >= 14.0 {
         3
@@ -162,25 +181,27 @@ fn draw_ruler(painter: &TimelinePainter, bars_right: f32, width: f32, top: f32, 
     let tick_end = tick_start + 3.0;
     let label_gap = 4.0;
     let font = FontId::proportional(FONT_SIZE);
-    let foreground = theme::current().view_fg;
     let tick_color = foreground.alpha_multiply(RULER_TICK_ALPHA);
     let label_color = foreground.alpha_multiply(RULER_LABEL_ALPHA);
 
+    painter.stroke_segments(
+        (0..=60).step_by(step).map(|db| {
+            let y = db_y(-(db as f32), top, bottom);
+            [vec2(tick_start, y), vec2(tick_end, y)]
+        }),
+        Stroke::new(1.0, tick_color),
+    );
+    let max_label_width = width - PADDING_RIGHT - (tick_end + label_gap);
+    if max_label_width <= 0.0 {
+        return;
+    }
+    let half_line = font.line_height() * 0.5;
     for db in (0..=60).step_by(step) {
-        let y = db_y(-(db as f32), top, bottom);
-        painter.line_segment(
-            [vec2(tick_start, y), vec2(tick_end, y)],
-            Stroke::new(1.0, tick_color),
-        );
-        let label = if db == 0 {
-            String::from("0")
-        } else {
-            format!("-{db}")
-        };
-        let size = painter.layout_no_wrap(&label, font, label_color).size();
-        if tick_end + label_gap + size.x <= width - PADDING_RIGHT {
+        let label = DB_LABELS[db / 3];
+        if font.width(label) <= max_label_width {
+            let y = db_y(-(db as f32), top, bottom);
             painter.text(
-                vec2(tick_end + label_gap, y - size.y / 2.0),
+                vec2(tick_end + label_gap, y - half_line),
                 Align2::LEFT_TOP,
                 label,
                 font,

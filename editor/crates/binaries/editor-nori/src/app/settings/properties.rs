@@ -56,7 +56,7 @@ impl Properties {
                 .label;
             shrimply_settings_ffi::project_navigation("", location, history)
         } else {
-            navigation_from_value(&property_navigation(categories, target))
+            property_navigation(categories, target)
         }
     }
 
@@ -584,41 +584,6 @@ impl App {
 impl Properties {
     pub(super) fn position(&self, row: usize) -> Option<(usize, Option<usize>)> {
         self.positions.get(row).copied()
-    }
-}
-
-fn navigation_from_value(doc: &Value) -> SettingsDocument {
-    let pages = model::items(&doc["controls"]).iter().map(|page| {
-        let groups = model::items(&page["controls"])
-            .iter()
-            .map(|group| {
-                let rows = model::items(&group["controls"])
-                    .iter()
-                    .map(|row| {
-                        SettingsRow::text(model::text(row, "label"), model::text(row, "display"))
-                            .subtitle(model::text(row, "subtitle"))
-                    })
-                    .collect();
-                SettingsGroup {
-                    id: "",
-                    label: model::text(group, "label").into(),
-                    header_action: None,
-                    rows,
-                }
-            })
-            .collect();
-        SettingsPage {
-            id: model::text(page, "id").into(),
-            label: model::text(page, "label").into(),
-            icon: model::text(page, "icon").into(),
-            color: model::text(page, "color").into(),
-            searchable: true,
-            groups,
-        }
-    });
-    SettingsDocument {
-        pages: pages.collect(),
-        ..Default::default()
     }
 }
 

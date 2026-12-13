@@ -18,8 +18,7 @@ use ika_fonts::{
 };
 use lyon_path::math::point;
 
-pub use panko::Affine2;
-pub use panko::Color;
+pub use panko::{Affine2, Color};
 pub use panko_geometry::{Rect, UVec2, Vec2, vec2};
 
 #[derive(Clone, Copy)]
@@ -72,7 +71,7 @@ pub struct FontId {
 }
 
 impl FontId {
-    fn role(role: TextRole) -> Self {
+    const fn role(role: TextRole) -> Self {
         Self {
             role,
             size: None,
@@ -84,19 +83,15 @@ impl FontId {
     pub fn body() -> Self {
         Self::role(TextRole::Body)
     }
-
     pub fn label() -> Self {
         Self::role(TextRole::Label)
     }
-
     pub fn heading(level: HeadingLevel) -> Self {
         Self::role(TextRole::Heading(level))
     }
-
     pub fn supporting() -> Self {
         Self::role(TextRole::Supporting)
     }
-
     pub fn monospace() -> Self {
         Self::role(TextRole::Monospace)
     }
@@ -113,16 +108,13 @@ impl FontId {
     pub fn semibold(self) -> Self {
         self.weight(FontWeight::Semibold)
     }
-
     pub fn weight(mut self, weight: FontWeight) -> Self {
         self.weight = Some(weight);
         self
     }
-
     pub fn italic(self) -> Self {
         self.style(FontStyle::Italic)
     }
-
     pub fn style(mut self, style: FontStyle) -> Self {
         self.style = Some(style);
         self
@@ -130,13 +122,14 @@ impl FontId {
 
     pub fn width(self, text: &str) -> f32 {
         if text.is_empty() {
-            return 0.0;
+            0.0
+        } else {
+            text_layout(text, self, None).size.x
         }
-        text_layout(text, self, None).size.x
     }
 
     pub fn wrapped_height(self, text: &str, width: f32) -> f32 {
-        text_layout_with_style(text, &self.resolve(), Some(width.max(1.)), true)
+        cached_layout_font(text, self, Some(width.max(1.)), TextFlow::Wrap)
             .size
             .y
     }
@@ -151,18 +144,54 @@ impl FontId {
         style
     }
 
+    fn resolved_from(self, base: &TextStyle) -> (f32, FontWeight, FontStyle) {
+        (
+            self.size.unwrap_or_else(|| sp(base.size)).max(1.),
+            self.weight.unwrap_or(base.weight),
+            self.style.unwrap_or(base.style),
+        )
+    }
+
+    pub(crate) fn resolved_size(self) -> f32 {
+        TYPOGRAPHY
+            .with_borrow(|t| self.size.unwrap_or_else(|| sp(t.resolve(self.role).size)))
+            .max(1.)
+    }
+
     pub(crate) fn resolve(self) -> TextStyle {
-        let mut font = TYPOGRAPHY.with_borrow(|typography| typography.resolve(self.role).clone());
-        // Explicit pixels are used for canvas annotations such as timeline
-        // ticks. Role-based UI fonts follow the host's text size preference.
-        font.size = self.size.unwrap_or_else(|| sp(font.size)).max(1.);
-        if let Some(weight) = self.weight {
-            font.weight = weight;
-        }
-        if let Some(style) = self.style {
-            font.style = style;
-        }
-        font
+        TYPOGRAPHY.with_borrow(|typography| {
+            let base = typography.resolve(self.role);
+            let (size, weight, style) = self.resolved_from(base);
+            TextStyle {
+                families: base.families.clone(),
+                size,
+                weight,
+                style,
+                tracking: base.tracking,
+            }
+        })
+    }
+
+    pub(crate) fn sync_style(self, target: &mut TextStyle) {
+        TYPOGRAPHY.with_borrow(|typography| {
+            let base = typography.resolve(self.role);
+            let (size, weight, style) = self.resolved_from(base);
+            if target.size != size
+                || target.weight != weight
+                || target.style != style
+                || target.tracking != base.tracking
+                || (!Arc::ptr_eq(target.families.native_names(), base.families.native_names())
+                    && target.families != base.families)
+            {
+                *target = TextStyle {
+                    families: base.families.clone(),
+                    size,
+                    weight,
+                    style,
+                    tracking: base.tracking,
+                };
+            }
+        });
     }
 }
 
@@ -180,7 +209,7 @@ pub(crate) struct CachedText {
 }
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
-enum TextFlow {
+pub(crate) enum TextFlow {
     Ellipsize,
     Wrap,
     Block { line_height: u32, centered: bool },
@@ -192,9 +221,9 @@ pub struct Paragraph(Rc<CachedText>);
 
 impl Paragraph {
     pub fn new(text: &str, font: FontId, width: f32, line_height: f32, centered: bool) -> Self {
-        Self(cached_layout(
+        Self(cached_layout_font(
             text,
-            &font.resolve(),
+            font,
             Some(width.max(1.)),
             TextFlow::Block {
                 line_height: line_height.to_bits(),
@@ -202,6 +231,7 @@ impl Paragraph {
             },
         ))
     }
+
     pub fn extent(&self) -> f32 {
         if self.0.paragraph.is_empty() || self.0.paragraph.text_len() == 0 {
             0.
@@ -209,6 +239,7 @@ impl Paragraph {
             self.0.size.y
         }
     }
+
     pub fn draw(&self, painter: &TimelinePainter<'_>, origin: Vec2, color: Color) {
         painter.draw_text(origin, &self.0, color);
     }
@@ -228,7 +259,8 @@ type TextCache = LruCache<TextKey, Rc<CachedText>>;
 thread_local! {
     static TEXT: RefCell<(Option<ika_fonts::FontEpoch>, TextCache, String)> = RefCell::new((
         None,
-        LruCache::builder().max_size(256).build().expect("valid Nori text cache"),String::new(),
+        LruCache::builder().max_size(512).build().expect("valid Nori text cache"),
+        String::new(),
     ));
 }
 
@@ -279,11 +311,20 @@ thread_local! {
     static TEXT_OPTIONS: Cell<TextOptions> = Cell::default();
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone)]
 pub struct TextEnvironment {
     typography: Arc<Typography>,
     epoch: ika_fonts::FontEpoch,
     options: TextOptions,
+}
+
+impl PartialEq for TextEnvironment {
+    fn eq(&self, other: &Self) -> bool {
+        self.epoch == other.epoch
+            && self.options == other.options
+            && (Arc::ptr_eq(&self.typography, &other.typography)
+                || self.typography == other.typography)
+    }
 }
 
 impl TextEnvironment {
@@ -294,8 +335,15 @@ impl TextEnvironment {
             options: TEXT_OPTIONS.get(),
         }
     }
+
     pub fn current() -> Self {
         Self::new(TYPOGRAPHY.with_borrow(Arc::clone))
+    }
+
+    pub(crate) fn matches_typography(&self, typography: &Arc<Typography>) -> bool {
+        self.epoch == portable::epoch()
+            && self.options == TEXT_OPTIONS.get()
+            && (Arc::ptr_eq(&self.typography, typography) || self.typography == *typography)
     }
 }
 
@@ -341,18 +389,22 @@ pub fn sp(value: f32) -> f32 {
 
 /// Apply the provider's typography during text measurement and drawing.
 pub fn with_typography<R>(typography: impl Into<Arc<Typography>>, draw: impl FnOnce() -> R) -> R {
+    let typography = typography.into();
+    if TYPOGRAPHY.with_borrow(|current| Arc::ptr_eq(current, &typography)) {
+        return draw();
+    }
     struct Restore(Option<Arc<Typography>>);
     impl Drop for Restore {
         fn drop(&mut self) {
             drop(TYPOGRAPHY.replace(self.0.take().expect("saved typography")));
         }
     }
-    let _restore = Restore(Some(TYPOGRAPHY.replace(typography.into())));
+    let _restore = Restore(Some(TYPOGRAPHY.replace(typography)));
     draw()
 }
 
 pub(crate) fn text_layout(text: &str, font: FontId, width: Option<f32>) -> Rc<CachedText> {
-    text_layout_with_style(text, &font.resolve(), width, false)
+    cached_layout_font(text, font, width, TextFlow::Ellipsize)
 }
 
 pub(crate) fn text_layout_with_style(
@@ -361,23 +413,73 @@ pub(crate) fn text_layout_with_style(
     width: Option<f32>,
     wrap: bool,
 ) -> Rc<CachedText> {
-    cached_layout(
+    cached_layout_parts(
         text,
-        font,
+        font.size,
+        font.weight,
+        font.style,
+        font.tracking,
+        font.families.native_names(),
         width,
         if wrap {
             TextFlow::Wrap
         } else {
             TextFlow::Ellipsize
         },
+        || font.clone(),
     )
 }
 
-fn cached_layout(
+pub(crate) fn cached_layout_font(
     text: &str,
-    font: &TextStyle,
+    font: FontId,
     width: Option<f32>,
     flow: TextFlow,
+) -> Rc<CachedText> {
+    TYPOGRAPHY.with_borrow(|typography| {
+        let base = typography.resolve(font.role);
+        let (size, weight, style) = font.resolved_from(base);
+        let tracking = base.tracking;
+        cached_layout_parts(
+            text,
+            size,
+            weight,
+            style,
+            tracking,
+            base.families.native_names(),
+            width,
+            flow,
+            || TextStyle {
+                families: base.families.clone(),
+                size,
+                weight,
+                style,
+                tracking,
+            },
+        )
+    })
+}
+
+pub(crate) fn ellipsized_layout_font(text: &str, font: FontId, width: f32) -> Rc<CachedText> {
+    let natural = text_layout(text, font, None);
+    if natural.size.x <= width + 1. / 64. {
+        natural
+    } else {
+        text_layout(text, font, Some(width))
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn cached_layout_parts(
+    text: &str,
+    size: f32,
+    weight: FontWeight,
+    style: FontStyle,
+    tracking: f32,
+    native_names: &Arc<str>,
+    width: Option<f32>,
+    flow: TextFlow,
+    make_style: impl FnOnce() -> TextStyle,
 ) -> Rc<CachedText> {
     let epoch = Some(portable::epoch());
     let width = width.map(f32::floor);
@@ -392,19 +494,20 @@ fn cached_layout(
         scratch.push_str(text);
         let key = (
             std::mem::take(scratch),
-            font.size.to_bits(),
-            font.weight,
-            font.style,
-            font.tracking.to_bits(),
+            size.to_bits(),
+            weight,
+            style,
+            tracking.to_bits(),
             width.map(f32::to_bits),
             flow,
-            font.families.native_names().clone(),
+            Arc::clone(native_names),
         );
         if let Some(layout) = cache.cache_get(&key) {
             *scratch = key.0;
             return layout.clone();
         }
-        let layout = Rc::new(prepare_text(text, font, width, flow));
+        let resolved = make_style();
+        let layout = Rc::new(prepare_text(text, &resolved, width, flow));
         cache.cache_set(key, layout.clone());
         layout
     })
@@ -431,8 +534,7 @@ fn prepare_text(text: &str, font: &TextStyle, width: Option<f32>, flow: TextFlow
         width.filter(|width| flow == TextFlow::Ellipsize && paragraph.full_width() > *width)
     {
         let ellipsis = "…";
-        let ellipsis_width = shape(ellipsis).full_width();
-        let fit = (width - ellipsis_width).max(0.0);
+        let fit = (width - shape(ellipsis).full_width()).max(0.0);
         let cursor = portable::Cursor::from_point(
             &paragraph,
             if paragraph.is_rtl() {
@@ -443,8 +545,12 @@ fn prepare_text(text: &str, font: &TextStyle, width: Option<f32>, flow: TextFlow
             0.0,
         );
         let mut end = cursor.index().min(text.len());
+        let mut buf = String::with_capacity(end + ellipsis.len());
         loop {
-            paragraph = shape(&format!("{}{ellipsis}", &text[..end]));
+            buf.clear();
+            buf.push_str(&text[..end]);
+            buf.push_str(ellipsis);
+            paragraph = shape(&buf);
             if paragraph.full_width() <= width || end == 0 {
                 break;
             }
@@ -477,9 +583,7 @@ pub trait CornerRadius {
 macro_rules! corner_radius {
     ($($number:ty),+ $(,)?) => {$(
         impl CornerRadius for $number {
-            fn into_f32(self) -> f32 {
-                self as f32
-            }
+            fn into_f32(self) -> f32 { self as f32 }
         }
     )+};
 }
@@ -537,6 +641,9 @@ impl<'a> TimelinePainter<'a> {
     }
 
     pub fn rect_filled(&self, rect: Rect, corner_radius: impl CornerRadius, fill: Color) {
+        if fill.is_transparent() || rect.width() <= 0.0 || rect.height() <= 0.0 {
+            return;
+        }
         self.canvas.rect(
             ika_rect(rect),
             self.corners(rect, corner_radius.into_f32()),
@@ -551,7 +658,11 @@ impl<'a> TimelinePainter<'a> {
         stroke: Stroke,
         _kind: StrokeKind,
     ) {
-        if rect.width() <= 0.0 || rect.height() <= 0.0 {
+        if stroke.width <= 0.0
+            || stroke.color.is_transparent()
+            || rect.width() <= 0.0
+            || rect.height() <= 0.0
+        {
             return;
         }
         self.canvas.border(
@@ -570,11 +681,36 @@ impl<'a> TimelinePainter<'a> {
         border: Color,
     ) {
         self.rect_filled(rect, corner_radius, fill);
-        self.rect_stroke(rect, corner_radius, Stroke::new(1.0, border), StrokeKind::Inside);
+        self.rect_stroke(
+            rect,
+            corner_radius,
+            Stroke::new(1.0, border),
+            StrokeKind::Inside,
+        );
     }
 
     pub fn focus_ring(&self, rect: Rect, radius: f32, color: Color) {
         self.rect_stroke(rect, radius, Stroke::new(2.0, color), StrokeKind::Inside);
+    }
+
+    pub(crate) fn offset_shadows(
+        &self,
+        rect: Rect,
+        radius: f32,
+        base: Color,
+        layers: &[(f32, f32, f32, f32)],
+    ) {
+        let bounds = ika_rect(rect);
+        for &(y, spread, blur, alpha) in layers {
+            self.canvas.offset_shadow(
+                bounds,
+                radius,
+                vec2(0., y),
+                spread,
+                blur,
+                base.alpha_multiply(alpha),
+            );
+        }
     }
 
     pub fn linear_gradient<const N: usize>(
@@ -605,13 +741,62 @@ impl<'a> TimelinePainter<'a> {
     }
 
     pub fn centered_text_ellipsized(&self, bounds: Rect, text: &str, font: FontId, color: Color) {
-        let width = font.width(text).ceil().min(bounds.width());
-        self.system_text_ellipsized(
-            Rect::from_center_size(bounds.center(), vec2(width, bounds.height())),
-            text,
-            font,
+        if text.is_empty() || bounds.width() <= 0.0 || color.is_transparent() {
+            return;
+        }
+        let layout = ellipsized_layout_font(text, font, bounds.width());
+        let width = layout.size.x.ceil().min(bounds.width());
+        self.draw_text(
+            vec2(
+                bounds.center().x - width * 0.5,
+                bounds.center().y - layout.size.y * 0.5,
+            ),
+            &layout,
             color,
         );
+    }
+
+    pub(crate) fn draw_ellipsized(
+        &self,
+        bounds: Rect,
+        text: &str,
+        font: FontId,
+        color: Color,
+    ) -> f32 {
+        if text.is_empty() || bounds.width() <= 0.0 || color.is_transparent() {
+            return 0.0;
+        }
+        let layout = ellipsized_layout_font(text, font, bounds.width());
+        self.draw_text(
+            vec2(bounds.min.x, bounds.center().y - layout.size.y * 0.5),
+            &layout,
+            color,
+        );
+        layout.size.x
+    }
+
+    pub(crate) fn draw_centered_ellipsized_clipped(
+        &self,
+        clip: Rect,
+        bounds: Rect,
+        text: &str,
+        font: FontId,
+        color: Color,
+    ) {
+        if text.is_empty() || bounds.width() <= 0.0 || color.is_transparent() {
+            return;
+        }
+        let layout = ellipsized_layout_font(text, font, bounds.width());
+        let width = layout.size.x.ceil().min(bounds.width());
+        let origin = vec2(
+            bounds.center().x - width * 0.5,
+            bounds.center().y - layout.size.y * 0.5,
+        );
+        if layout.size.y > clip.height() {
+            self.with_clip_rect(clip).draw_text(origin, &layout, color);
+        } else {
+            self.draw_text(origin, &layout, color);
+        }
     }
 
     pub fn text(
@@ -759,11 +944,13 @@ impl<'a> TimelinePainter<'a> {
     }
 
     pub fn circle_filled(&self, center: Vec2, radius: f32, fill: Color) {
-        self.canvas.circle(center, radius, fill);
+        if radius > 0.0 && !fill.is_transparent() {
+            self.canvas.circle(center, radius, fill);
+        }
     }
 
     pub fn circle_stroke(&self, center: Vec2, radius: f32, stroke: Stroke) {
-        if radius <= 0.0 {
+        if radius <= 0.0 || stroke.width <= 0.0 || stroke.color.is_transparent() {
             return;
         }
         let outer = radius + stroke.width * 0.5;
@@ -780,6 +967,11 @@ impl<'a> TimelinePainter<'a> {
     }
 
     pub fn convex_polygon(&self, points: &[Vec2], fill: Color, stroke: Stroke) {
+        let has_fill = !fill.is_transparent();
+        let has_stroke = stroke.width > 0.0 && !stroke.color.is_transparent();
+        if !has_fill && !has_stroke {
+            return;
+        }
         let Some((first, rest)) = points.split_first() else {
             return;
         };
@@ -790,8 +982,10 @@ impl<'a> TimelinePainter<'a> {
         }
         path.end(true);
         let path = path.build();
-        self.path_filled(&path, fill);
-        if stroke.width > 0. {
+        if has_fill {
+            self.path_filled(&path, fill);
+        }
+        if has_stroke {
             self.path_stroke(&path, stroke);
         }
     }
@@ -807,15 +1001,19 @@ impl<'a> TimelinePainter<'a> {
     }
 
     pub fn path_filled(&self, path: &Path, fill: Color) {
-        self.canvas.fill(path, fill, FillRule::NonZero);
+        if !fill.is_transparent() {
+            self.canvas.fill(path, fill, FillRule::NonZero);
+        }
     }
 
     pub fn path_stroke(&self, path: &Path, stroke: Stroke) {
-        self.canvas.stroke(
-            path,
-            stroke.color,
-            StrokeOptions::default().with_line_width(stroke.width),
-        );
+        if stroke.width > 0.0 && !stroke.color.is_transparent() {
+            self.canvas.stroke(
+                path,
+                stroke.color,
+                StrokeOptions::default().with_line_width(stroke.width),
+            );
+        }
     }
 
     pub fn with_clip_rect(&self, rect: Rect) -> Self {
