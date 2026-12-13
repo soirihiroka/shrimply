@@ -171,6 +171,8 @@ pub enum Screen {
 pub enum Event {
     #[cfg(not(target_arch = "wasm32"))]
     Accessibility(access::Event),
+    #[cfg(target_os = "android")]
+    Back,
     Wake,
     FlushSignals,
     ReportError(String),
@@ -691,12 +693,19 @@ pub struct App {
     waiters: Vec<automation::Waiter>,
 }
 
-pub fn run(#[cfg(target_arch = "wasm32")] gpu: Gpu) -> Result<u8, String> {
+pub fn run(
+    #[cfg(target_arch = "wasm32")] gpu: Gpu,
+    #[cfg(target_os = "android")] activity: winit::platform::android::activity::AndroidApp,
+) -> Result<u8, String> {
     #[cfg(not(target_arch = "wasm32"))]
     let (path, editing, inspect) = {
+        #[cfg(target_os = "android")]
+        let path = nori_sys::android::call("project", "")?.map(PathBuf::from);
+        #[cfg(not(target_os = "android"))]
         let path = launcher::project_path_argument()?;
         let inspect = std::env::var_os("SHRIMPLY_NORI_INSPECT").is_some();
-        let editing = path.is_some() && (launcher::is_editor_child() || inspect);
+        let editing = path.is_some()
+            && (cfg!(target_os = "android") || launcher::is_editor_child() || inspect);
         shrimply_process_reporting::diagnostics::init();
         shrimply_i18n::init_system_locale();
         std::thread::spawn(ika::fonts::portable::preload_system_fonts);
@@ -706,10 +715,19 @@ pub fn run(#[cfg(target_arch = "wasm32")] gpu: Gpu) -> Result<u8, String> {
         }
         (path, editing, inspect)
     };
-    let event_loop = EventLoop::<Event>::with_user_event()
-        .build()
-        .map_err(|error| error.to_string())?;
+    let mut builder = EventLoop::<Event>::with_user_event();
+    #[cfg(target_os = "android")]
+    {
+        use winit::platform::android::EventLoopBuilderExtAndroid;
+        builder.with_android_app(activity);
+    }
+    let event_loop = builder.build().map_err(|error| error.to_string())?;
     let proxy = event_loop.create_proxy();
+    #[cfg(target_os = "android")]
+    crate::EVENTS
+        .set(proxy.clone())
+        .ok()
+        .expect("one Android event loop");
     #[cfg(not(target_arch = "wasm32"))]
     if inspect {
         inspect::listen(proxy.clone());
@@ -888,6 +906,10 @@ impl App {
     }
 
     fn system_dark(&self) -> Option<bool> {
+        #[cfg(target_os = "android")]
+        if let Ok(Some(value)) = nori_sys::android::call("dark", "") {
+            return Some(value == "true");
+        }
         self.window_preferences
             .as_ref()
             .and_then(window::Preferences::prefer_dark)
@@ -1392,8 +1414,27 @@ impl ApplicationHandler<Event> for App {
         shrimply_preview_render_core::shutdown_visual_workers();
     }
 
+    #[cfg(target_os = "android")]
+    fn suspended(&mut self, _: &ActiveEventLoop) {
+        if let Some(gpu) = &mut self.gpu {
+            gpu.suspend();
+        }
+    }
+
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.ui.window.is_some() {
+            #[cfg(target_os = "android")]
+            {
+                let window = self.window_host().surface_handle();
+                if let Some(gpu) = &mut self.gpu
+                    && let Err(error) = gpu.resume(window)
+                {
+                    self.error = Some(error);
+                    event_loop.exit();
+                    return;
+                }
+                self.window().request_redraw();
+            }
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -1534,6 +1575,8 @@ impl ApplicationHandler<Event> for App {
                 }
                 self.accessibility(event, event_loop)
             }
+            #[cfg(target_os = "android")]
+            Event::Back => self.activate(Action::Window(window::Command::Close), event_loop),
             Event::Wake => {
                 self.reactive.flush();
                 // Web dispatches AboutToWait after the wake. Advance the clock
@@ -1787,7 +1830,26 @@ impl App {
             }
             WindowEvent::Moved(_)
                 if self.ui.dropdown.is_some() || matches!(self.screen, Screen::Launcher(_)) => {}
-            WindowEvent::Focused(true) => {}
+            WindowEvent::Focused(true) => {
+                #[cfg(target_os = "android")]
+                {
+                    if let Some(dark) = self.system_dark() {
+                        self.set_system_dark(dark);
+                    }
+                    if matches!(self.screen, Screen::Launcher(_)) {
+                        self.refresh_catalog();
+                        match nori_sys::android::call("dialog", "")
+                            .ok()
+                            .flatten()
+                            .as_deref()
+                        {
+                            Some("new") => self.activate(Action::NewProject, event_loop),
+                            Some("open") => self.activate(Action::OpenProject, event_loop),
+                            _ => {}
+                        }
+                    }
+                }
+            }
             WindowEvent::ThemeChanged(theme) => {
                 self.set_system_dark(self.system_dark().unwrap_or(theme == Theme::Dark));
                 return;

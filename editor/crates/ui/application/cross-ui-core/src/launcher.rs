@@ -1,6 +1,6 @@
 use panko_core::Fraction;
 use shrimply_editing_api::protocol::BuildVersion;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub use shrimply_editing_runtime::attached::restart_local_service;
 use shrimply_launcher_ffi::{LOCAL_SOURCE, ProjectFilter, project_filters};
 use shrimply_project_document::project;
@@ -298,6 +298,11 @@ mod files {
         if project.remote.is_none()
             && let Some(path) = &project.path
         {
+            #[cfg(target_os = "android")]
+            if project::project_lock_owner(path)?.is_some() {
+                return Err("Close the project before deleting it".into());
+            }
+            #[cfg(not(target_os = "android"))]
             shrimply_editing_runtime::attached::stop_local_service(path)?;
         }
         project.delete()

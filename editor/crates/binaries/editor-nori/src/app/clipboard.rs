@@ -94,7 +94,12 @@ impl Request {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(target_os = "android")]
+fn read() -> Result<timeline::external_content::ClipboardContent, String> {
+    timeline::external_content::ClipboardContent::text(nori_sys::clipboard::paste()?, false)
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 fn read() -> Result<timeline::external_content::ClipboardContent, String> {
     use nori_sys::clipboard::{self, Content};
     use timeline::external_content::{ClipboardContent, MAX_CLIPBOARD_IMAGE_BYTES};

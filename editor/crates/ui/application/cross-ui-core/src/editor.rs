@@ -130,6 +130,8 @@ pub struct EditorSession {
     history_supported: bool,
     #[cfg(not(target_arch = "wasm32"))]
     editing: RefCell<Option<attached::Editor>>,
+    #[cfg(target_os = "android")]
+    _owner: shrimply_editing_runtime::embedded::Lease,
     pub project: Rc<RefCell<Project>>,
     pub player_state: player_state::SharedPlayerState,
     #[cfg(not(target_arch = "wasm32"))]
@@ -314,6 +316,8 @@ impl EditorSession {
     }),
             #[cfg(not(target_arch = "wasm32"))]
             editing: RefCell::new(Some(editing)),
+            #[cfg(target_os = "android")]
+            _owner: shrimply_editing_runtime::embedded::Lease::open(&project::active_project_path())?,
             project,
             player_state,
             #[cfg(not(target_arch = "wasm32"))]
@@ -500,35 +504,41 @@ impl EditorSession {
         project::flush_history()?;
         let source = self.project.borrow().clone();
         attached::save_copy(&path, &source)?;
-        let mut candidate = load_project_session(&path, &[], None)
-            .map_err(|error| error.to_string())?
-            .expect("opening a new copy cannot relaunch the editor");
-        candidate.copy_view_state_from(&source);
-        let editing = attached::Editor::new(
-            &path,
-            self.project.clone(),
-            self.player_state.clone(),
-            self.selection_state.clone(),
-            &[],
-        )?;
-        project::shutdown_history()?;
-        activate_project_session(&path, &candidate);
-        *self.project.borrow_mut() = candidate;
-        self.editing.replace(Some(editing));
-        player_state::set_collaborators(&self.player_state, Vec::new());
-        let project = self.project.borrow();
-        if let Err(error) = shrimply_project_service::catalog::register(&path, &project) {
-            tracing::warn!(%error, "could not register project");
+        // Android's embedded owner serves one project until the editor closes.
+        #[cfg(target_os = "android")]
+        shrimply_project_service::catalog::register(&path, &source)?;
+        #[cfg(not(target_os = "android"))]
+        {
+            let mut candidate = load_project_session(&path, &[], None)
+                .map_err(|error| error.to_string())?
+                .expect("opening a new copy cannot relaunch the editor");
+            candidate.copy_view_state_from(&source);
+            let editing = attached::Editor::new(
+                &path,
+                self.project.clone(),
+                self.player_state.clone(),
+                self.selection_state.clone(),
+                &[],
+            )?;
+            project::shutdown_history()?;
+            activate_project_session(&path, &candidate);
+            *self.project.borrow_mut() = candidate;
+            self.editing.replace(Some(editing));
+            player_state::set_collaborators(&self.player_state, Vec::new());
+            let project = self.project.borrow();
+            if let Err(error) = shrimply_project_service::catalog::register(&path, &project) {
+                tracing::warn!(%error, "could not register project");
+            }
+            drop(project);
+            player_state::refresh_project(
+                &self.player_state,
+                player_state::ProjectChange {
+                    inspector: true,
+                    audio_waveforms: true,
+                    ..Default::default()
+                },
+            );
         }
-        drop(project);
-        player_state::refresh_project(
-            &self.player_state,
-            player_state::ProjectChange {
-                inspector: true,
-                audio_waveforms: true,
-                ..Default::default()
-            },
-        );
         Ok(path)
     }
 }
@@ -658,6 +668,8 @@ mod files {
     }
 
     pub struct ProjectLoader {
+        #[cfg(target_os = "android")]
+        owner: Arc<std::sync::OnceLock<shrimply_editing_runtime::embedded::Lease>>,
         path: PathBuf,
         state: State,
         cancellation: CancelToken,
@@ -674,6 +686,8 @@ mod files {
         pub fn new(path: PathBuf) -> Self {
             Self {
                 path,
+                #[cfg(target_os = "android")]
+                owner: Arc::default(),
                 state: State::Idle,
                 cancellation: CancelToken::default(),
                 forced_versions: Vec::new(),
@@ -911,8 +925,16 @@ mod files {
         fn start_native_load(&mut self, action: Option<MatchVersion>) {
             let path = self.path.clone();
             let forced = self.forced_versions.clone();
+            #[cfg(target_os = "android")]
+            let owner = self.owner.clone();
             self.start_worker(move || {
-                let result = match load_project_session(&path, &forced, action) {
+                let result = match load_project_session(
+                    &path,
+                    &forced,
+                    action,
+                    #[cfg(target_os = "android")]
+                    &owner,
+                ) {
                     Ok(project) => Ok(project.map(ProjectValidationOutcome::Valid)),
                     Err(error @ OpenError::Failed(_)) => {
                         match project::read_project_for_editor(&path) {

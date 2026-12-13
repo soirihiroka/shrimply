@@ -137,7 +137,9 @@ impl App {
         use project_menu::Action as Item;
         use shrimply_project_document::project;
         let sections = project_menu::sections(|item| {
-            item != Item::Import && (item != Item::Close || self.export.is_none())
+            item != Item::Import
+                && (!cfg!(target_os = "android") || item != Item::RestartService)
+                && (item != Item::Close || self.export.is_none())
         });
         let (undo, redo) = (project::can_undo(), project::can_redo());
         let mut state = nori_ui::DropdownState::default();

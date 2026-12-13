@@ -1,9 +1,19 @@
 //! Native file selection. Keep the parent alive until the platform releases
 //! the handle. Send results to the requesting window through its event loop.
+#[cfg(target_os = "android")]
+#[path = "../../../../packaging/android-nori/system.rs"]
+pub mod android;
+#[cfg(target_os = "android")]
+pub use android::{FileDialog, choose_file, clipboard};
+#[cfg(not(target_os = "android"))]
 pub mod clipboard;
+#[cfg(not(target_os = "android"))]
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
+#[cfg(not(target_os = "android"))]
 pub use rfd::AsyncFileDialog as FileDialog;
-use std::{path::PathBuf, sync::Arc};
+use std::path::PathBuf;
+#[cfg(not(target_os = "android"))]
+use std::sync::Arc;
 
 pub enum Selection {
     Open,
@@ -13,6 +23,7 @@ pub enum Selection {
     Save,
 }
 
+#[cfg(not(target_os = "android"))]
 pub async fn choose_file(
     dialog: FileDialog,
     parent: Arc<impl HasWindowHandle + HasDisplayHandle + 'static>,

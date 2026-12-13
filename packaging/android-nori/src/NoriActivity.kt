@@ -1,0 +1,175 @@
+package dev.shrimply.app
+
+import android.app.AlertDialog
+import android.app.NativeActivity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
+import android.net.Uri
+import android.os.Bundle
+import android.provider.OpenableColumns
+import android.webkit.MimeTypeMap
+import android.widget.EditText
+import android.widget.Toast
+import androidx.core.content.FileProvider
+import org.json.JSONObject
+import java.io.File
+import java.util.concurrent.CompletableFuture
+
+// Each winit event loop owns one activity and one process.
+open class NoriActivity : NativeActivity() {
+    private val projects by lazy { File(filesDir, "projects").apply { mkdirs() } }
+    private val clipboard by lazy { requireNotNull(getSystemService(ClipboardManager::class.java)) }
+    private var pending: CompletableFuture<String?>? = null
+    @Volatile private var nextDialog: String? = null
+
+    override fun onCreate(state: Bundle?) {
+        NativeTimeline.initialize(applicationContext, File(filesDir, "config").absolutePath,
+            cacheDir.absolutePath, NativeTimeline.fontResources, NativeTimeline.videoEncoderNames)
+        super.onCreate(state)
+        onBackInvokedDispatcher.registerOnBackInvokedCallback(
+            android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT
+        ) { requestClose() }
+    }
+
+    private external fun requestClose()
+
+    override fun onDestroy() {
+        pending?.complete(null)
+        super.onDestroy()
+        // A second NativeActivity cannot create another winit loop in this process.
+        if (isFinishing) kotlin.system.exitProcess(0)
+    }
+
+    // Called from Rust. Picker requests wait on a worker, never the event or UI thread.
+    fun nori(action: String, data: String): String? {
+        when (action) {
+            "dark" -> return resources.configuration.isNightModeActive.toString()
+            "external", "showFolder" -> {
+                val intent = Intent(Intent.ACTION_VIEW)
+                if (action == "showFolder") {
+                    val file = File(data)
+                    val uri = ProjectDocumentsProvider.directoryUri(this,
+                        if (file.isDirectory) file else requireNotNull(file.parentFile))
+                    intent.setDataAndType(uri, android.provider.DocumentsContract.Document.MIME_TYPE_DIR)
+                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                } else {
+                    val uri = Uri.parse(data)
+                    require(uri.scheme == "https" || uri.scheme == "http" || uri.scheme == "mailto")
+                    intent.data = uri
+                }
+                startActivity(intent)
+            }
+            "project" -> return if (this is EditorActivity) intent.getStringExtra("project") else null
+            "dialog" -> return nextDialog.also { nextDialog = null }
+            "openEditor" -> runOnUiThread {
+                startActivityForResult(Intent(this, EditorActivity::class.java).putExtra("project", data), EDITOR)
+            }
+            "launcher" -> runOnUiThread {
+                setResult(RESULT_OK, Intent().putExtra("dialog", data))
+            }
+            "copy" -> clipboard.setPrimaryClip(ClipData.newPlainText("Shrimply", data))
+            "paste" -> return clipboard.primaryClip?.getItemAt(0)?.text?.toString()
+            "imagePath" -> return File.createTempFile("preview-", ".png",
+                File(cacheDir, "exports/preview-images").apply { mkdirs() }).path
+            "copyImage" -> {
+                val uri = FileProvider.getUriForFile(this, "$packageName.preview-images", File(data))
+                clipboard.setPrimaryClip(ClipData.newUri(contentResolver, "Shrimply", uri))
+            }
+            "error" -> runOnUiThread { Toast.makeText(this, data, Toast.LENGTH_LONG).show() }
+            else -> {
+                val options = JSONObject(data)
+                val result = CompletableFuture<String?>()
+                runOnUiThread {
+                    if (isFinishing || isDestroyed || pending != null) {
+                        result.complete(null)
+                        return@runOnUiThread
+                    }
+                    pending = result
+                    runCatching { choose(action, options) }.onFailure { complete(null); nori("error", it.toString()) }
+                }
+                val selected = result.get() ?: return null
+                return if (action == "open") importDocument(Uri.parse(selected)) else selected
+            }
+        }
+        return null
+    }
+
+    private fun complete(path: String?) {
+        pending?.complete(path)
+        pending = null
+    }
+
+    private fun choose(action: String, options: JSONObject) {
+        val title = options.getString("title")
+        if (action == "open") {
+            val extensions = options.getJSONArray("extensions")
+            val mime = if (extensions.length() == 1) {
+                MimeTypeMap.getSingleton().getMimeTypeFromExtension(extensions.getString(0))
+            } else null
+            val intent = Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
+                .setType(mime ?: "*/*")
+            startActivityForResult(Intent.createChooser(intent, title), DOCUMENT)
+            return
+        }
+        val dialog = AlertDialog.Builder(this).setTitle(title)
+            .setOnCancelListener { complete(null) }
+            .setNegativeButton(android.R.string.cancel) { _, _ -> complete(null) }
+        if (action == "folder") {
+            val folders = listOf(projects) + projects.listFiles().orEmpty().filter { it.isDirectory }
+            dialog.setItems(folders.map { it.name }.toTypedArray()) { _, i -> complete(folders[i].path) }.show()
+            return
+        }
+        val directory = File(options.getString("directory")).canonicalFile
+            .takeIf { it.isDirectory && it.toPath().startsWith(projects.canonicalFile.toPath()) } ?: projects
+        val name = EditText(this).apply { setSingleLine(); setText(options.getString("name")) }
+        dialog.setMessage("Shrimply Nori / ${directory.relativeTo(projects)}")
+            .setView(name).setPositiveButton(android.R.string.ok) { _, _ ->
+                val leaf = name.text.toString().trim()
+                if (leaf.isBlank() || leaf == "." || leaf == ".." || File(leaf).name != leaf) {
+                    complete(null)
+                    nori("error", "Invalid file name")
+                } else {
+                    val file = File(directory, leaf)
+                    if (!file.exists()) complete(file.path)
+                    else AlertDialog.Builder(this).setMessage("Replace $leaf?")
+                        .setPositiveButton(android.R.string.ok) { _, _ -> complete(file.path) }
+                        .setNegativeButton(android.R.string.cancel) { _, _ -> complete(null) }
+                        .setOnCancelListener { complete(null) }.show()
+                }
+            }.show()
+    }
+
+    override fun onActivityResult(request: Int, result: Int, intent: Intent?) {
+        when (request) {
+            DOCUMENT -> complete(if (result == RESULT_OK) intent?.data?.toString() else null)
+            EDITOR -> nextDialog = intent?.getStringExtra("dialog")
+            else -> super.onActivityResult(request, result, intent)
+        }
+    }
+
+    private fun importDocument(uri: Uri): String {
+        ProjectDocumentsProvider.sourceFile(this, uri)?.let { return it.path }
+        val name = contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+            ?.use { if (it.moveToFirst()) it.getString(0) else null } ?: error("Missing file name")
+        require(name.isNotBlank() && File(name).name == name && name != "." && name != "..")
+        val target = File(java.nio.file.Files.createTempDirectory(projects.toPath(), "import-").toFile(), name)
+        try {
+            requireNotNull(contentResolver.openInputStream(uri)).use { input ->
+                target.outputStream().use { output -> input.copyTo(output) }
+            }
+        } catch (e: Exception) {
+            target.delete()
+            target.parentFile?.delete()
+            throw e
+        }
+        return target.path
+    }
+
+    companion object {
+        private const val DOCUMENT = 1
+        private const val EDITOR = 2
+    }
+}
+
+class EditorActivity : NoriActivity()

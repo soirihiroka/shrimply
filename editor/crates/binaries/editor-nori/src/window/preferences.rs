@@ -30,7 +30,7 @@ pub struct Preferences {
 
 impl Preferences {
     pub fn watch(proxy: &EventLoopProxy<Event>) -> Self {
-        let layout = if cfg!(target_arch = "wasm32") {
+        let layout = if cfg!(any(target_arch = "wasm32", target_os = "android")) {
             ":"
         } else if cfg!(target_os = "macos") {
             "close,minimize,maximize:"

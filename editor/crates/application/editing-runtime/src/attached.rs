@@ -66,29 +66,48 @@ impl From<BridgeError> for OpenError {
     }
 }
 
-#[cfg(not(target_os = "android"))]
 pub fn open(
     path: &Path,
     forced: &[VersionMismatch],
     action: Option<MatchVersion>,
+    #[cfg(target_os = "android")] owner: &std::sync::OnceLock<crate::embedded::Lease>,
 ) -> Result<Option<Project>, OpenError> {
-    if let Some(action) = action
-        && !action.apply(path)?
+    #[cfg(target_os = "android")]
     {
-        return Ok(None);
+        if let Some(action) = action {
+            action.apply_remote()?;
+        }
+        check_remote(path, forced)?;
+        let lease = crate::embedded::Lease::open(path)?;
+        let project = load(path)?;
+        let _ = owner.set(lease);
+        Ok(Some(project))
     }
-    Ok(Some(load_snapshot(path, connect_project(path, forced)?)?))
+    #[cfg(not(target_os = "android"))]
+    {
+        if let Some(action) = action
+            && !action.apply(path)?
+        {
+            return Ok(None);
+        }
+        Ok(Some(load_snapshot(path, connect_project(path, forced)?)?))
+    }
 }
 
 #[cfg(not(target_os = "android"))]
 pub fn connect_project(path: &Path, forced: &[VersionMismatch]) -> Result<Bridge, OpenError> {
+    check_remote(path, forced)?;
+    version::checked_bridge(path, forced)
+}
+
+fn check_remote(path: &Path, forced: &[VersionMismatch]) -> Result<(), OpenError> {
     if let Some(workspace) = SharedWorkspace::open(path)?
         && let Some(prompt) = VersionPrompt::remote(&workspace.link().server)
         && !forced.contains(&prompt.mismatch)
     {
         return Err(OpenError::Version(Box::new(prompt)));
     }
-    version::checked_bridge(path, forced)
+    Ok(())
 }
 
 pub fn load(path: &Path) -> Result<Project, String> {

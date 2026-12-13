@@ -31,31 +31,36 @@ pub use shrimply_preview_render_vulkan::worker::Frame as VideoFrame;
 
 #[cfg(target_os = "macos")]
 pub type VideoStream = Option<(VideoFrame, wgpu::TextureView)>;
-#[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+#[cfg(any(target_os = "linux", windows))]
 pub use ika_video_render::preview::VideoStream;
+
+#[cfg(target_os = "android")]
+pub type VideoStream = Option<(ika_video_render::Buffer, wgpu::TextureView)>;
 
 pub struct Gpu {
     instance: wgpu::Instance,
     surface_adapter: wgpu::Adapter,
     #[cfg(not(target_arch = "wasm32"))]
     popup: Option<Popup>,
-    presenter: SurfacePresenter,
+    presenter: Option<SurfacePresenter>,
     pub renderer: GpuRenderer,
     #[cfg(not(target_arch = "wasm32"))]
     pub adapter: wgpu::AdapterInfo,
     pub transparent_surface: bool,
     #[cfg(not(target_arch = "wasm32"))]
     pub backdrop: crate::window::wallpaper::Backdrop,
-    #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+    #[cfg(any(target_os = "linux", windows))]
     pub video: Option<ika_video_render::preview::Composition>,
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "android"))]
     video: VideoStream,
 }
 
 impl Gpu {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn new(window: Arc<Window>, editing: bool) -> Result<Self, String> {
-        #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+        #[cfg(target_os = "android")]
+        let _ = editing;
+        #[cfg(any(target_os = "linux", windows))]
         if editing {
             let video = ika_video_render::preview::Composition::new()?;
             let context = shrimply_gpu_vulkan::shared_context(video.device_uuid())?;
@@ -84,7 +89,7 @@ impl Gpu {
         } else {
             compatible_adapter(&instance, &surface)?
         };
-        #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+        #[cfg(not(target_os = "macos"))]
         let adapter = compatible_adapter(&instance, &surface)?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("Nori editor"),
@@ -125,7 +130,9 @@ impl Gpu {
         device: wgpu::Device,
         queue: wgpu::Queue,
     ) -> Result<Self, String> {
-        let alpha_mode = {
+        let alpha_mode = if cfg!(target_os = "android") {
+            None
+        } else {
             let alpha_modes = surface.get_capabilities(adapter).alpha_modes;
             [
                 wgpu::CompositeAlphaMode::PreMultiplied,
@@ -161,10 +168,23 @@ impl Gpu {
             transparent_surface: alpha_mode.is_some(),
             #[cfg(not(target_arch = "wasm32"))]
             backdrop: Default::default(),
-            presenter,
+            presenter: Some(presenter),
             #[cfg(not(target_arch = "wasm32"))]
             video: None,
         })
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn suspend(&mut self) {
+        self.presenter = None;
+    }
+
+    #[cfg(target_os = "android")]
+    pub fn resume(&mut self, window: Arc<Window>) -> Result<(), String> {
+        if self.presenter.is_none() {
+            self.presenter = Some(self.presenter_for(window)?);
+        }
+        Ok(())
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -174,7 +194,7 @@ impl Gpu {
         mipmaps: bool,
         stream: Option<&mut VideoStream>,
     ) -> Result<Option<wgpu::TextureView>, String> {
-        #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+        #[cfg(any(target_os = "linux", windows))]
         {
             let Some(video) = &mut self.video else {
                 return Ok(None);
@@ -199,6 +219,24 @@ impl Gpu {
                     mipmaps,
                 )
                 .map(|view| view.cloned())
+        }
+        #[cfg(target_os = "android")]
+        {
+            let _ = mipmaps;
+            let slot = stream.unwrap_or(&mut self.video);
+            let Some(frame) = frame else {
+                *slot = None;
+                return Ok(None);
+            };
+            if let Some((buffer, view)) = slot.as_ref()
+                && buffer.address() == frame.rendered.address()
+            {
+                return Ok(Some(view.clone()));
+            }
+            let view =
+                android_texture(&self.renderer, &frame.rendered, [frame.width, frame.height])?;
+            *slot = Some((frame.rendered.clone(), view.clone()));
+            Ok(Some(view))
         }
         #[cfg(target_os = "macos")]
         {
@@ -261,7 +299,7 @@ impl Gpu {
             let presenter = SurfacePresenter::with_alpha_mode(
                 surface,
                 &self.surface_adapter,
-                &[self.presenter.format()],
+                &[self.renderer.format()],
                 wgpu::PresentMode::Fifo,
                 alpha,
             )?;
@@ -314,12 +352,16 @@ impl Gpu {
             if (end - start).min_element() <= 0. {
                 return None;
             }
-            popup.backdrop = self.presenter.snapshot_region(
-                self.renderer.device(),
-                [start.x as u32, start.y as u32],
-                [(end.x - start.x) as u32, (end.y - start.y) as u32],
-                popup.backdrop.as_ref(),
-            );
+            popup.backdrop = self
+                .presenter
+                .as_mut()
+                .expect("active surface")
+                .snapshot_region(
+                    self.renderer.device(),
+                    [start.x as u32, start.y as u32],
+                    [(end.x - start.x) as u32, (end.y - start.y) as u32],
+                    popup.backdrop.as_ref(),
+                );
             let bounds =
                 Rect::from_min_size(start / scale - Vec2::splat(inset), (end - start) / scale);
             Some((popup.backdrop.as_ref()?, bounds))
@@ -342,7 +384,7 @@ impl Gpu {
         SurfacePresenter::with_alpha_mode(
             surface,
             &self.surface_adapter,
-            &[self.presenter.format()],
+            &[self.renderer.format()],
             wgpu::PresentMode::Mailbox,
             self.transparent_surface
                 .then_some(wgpu::CompositeAlphaMode::PreMultiplied),
@@ -355,9 +397,10 @@ impl Gpu {
         clear: Color,
         before_present: impl FnOnce(),
     ) -> Result<bool, String> {
-        let main =
-            self.presenter
-                .present_with(&mut self.renderer, canvas, clear, before_present)?;
+        let Some(presenter) = &mut self.presenter else {
+            return Ok(false);
+        };
+        let main = presenter.present_with(&mut self.renderer, canvas, clear, before_present)?;
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(popup) = &mut self.popup {
             if let Some(frame) = popup.frame.take() {
@@ -394,4 +437,35 @@ fn compatible_adapter(
     }))
     .map_err(|error| format!("No graphics adapter for the Nori window: {error}"))?;
     Ok(adapter)
+}
+
+#[cfg(target_os = "android")]
+pub fn android_texture(
+    renderer: &GpuRenderer,
+    buffer: &ika_video_render::Buffer,
+    [width, height]: [u32; 2],
+) -> Result<wgpu::TextureView, String> {
+    use wgpu::util::DeviceExt;
+    let pixels = buffer.readback()?;
+    let texture = renderer.device().create_texture_with_data(
+        renderer.queue(),
+        &wgpu::TextureDescriptor {
+            label: Some("Android preview"),
+            size: wgpu::Extent3d {
+                width,
+                height,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+            texture_binding_view_dimension: None,
+            view_formats: &[],
+        },
+        wgpu::util::TextureDataOrder::LayerMajor,
+        &pixels,
+    );
+    Ok(texture.create_view(&Default::default()))
 }

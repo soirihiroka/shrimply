@@ -730,7 +730,7 @@ impl App {
     }
 
     pub(super) fn poll_settings(&mut self) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
+        #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
         shrimply_settings_ffi::copilot::poll();
         #[cfg(not(target_arch = "wasm32"))]
         if self.poll_history() {

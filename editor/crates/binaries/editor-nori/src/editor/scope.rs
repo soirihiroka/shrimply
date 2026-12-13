@@ -44,7 +44,7 @@ impl Editor {
             use ika::gpu::waveform;
             #[cfg(not(target_arch = "wasm32"))]
             let target = self.media.scope_target();
-            #[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+            #[cfg(not(any(target_os = "macos", target_os = "android", target_arch = "wasm32")))]
             let plot = {
                 use ika_video_render::preview::WaveformInput;
                 let input = frame
@@ -61,7 +61,7 @@ impl Editor {
                     .expect("editor GPU")
                     .waveform_plot(input, mode)?
             };
-            #[cfg(any(target_os = "macos", target_arch = "wasm32"))]
+            #[cfg(any(target_os = "macos", target_os = "android", target_arch = "wasm32"))]
             let plot = {
                 #[cfg(target_os = "macos")]
                 let texture = frame.and_then(|f| match target.as_deref() {
@@ -76,7 +76,12 @@ impl Editor {
                 let plot = self
                     .waveform
                     .get_or_insert_with(|| waveform::Waveform::new(device));
-                #[cfg(target_os = "macos")]
+                #[cfg(target_os = "android")]
+                let view = frame
+                    .and_then(|f| f.scope_source(target.as_deref()))
+                    .map(|(buffer, size)| crate::gpu::android_texture(&gpu.renderer, buffer, size))
+                    .transpose()?;
+                #[cfg(not(target_arch = "wasm32"))]
                 plot.update(
                     device,
                     queue,

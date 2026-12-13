@@ -3,6 +3,9 @@ name = "shrimply-editor-android"
 version.workspace = true
 edition = "2024"
 
+[features]
+nori = ["dep:shrimply-editor-nori"]
+
 [lib]
 name = "shrimply_android"
 crate-type = ["cdylib", "rlib"]
@@ -65,6 +68,7 @@ shrimply-video-decoder.workspace = true
 shrimply-video-recording.workspace = true
 shrimply-visual-frame.workspace = true
 tracing.workspace = true
+shrimply-editor-nori = { path = "../editor-nori", optional = true }
 jni = "0.22.4"
 rustls-platform-verifier = "0.7.1"
 ndk = { version = "0.9.0", default-features = false }

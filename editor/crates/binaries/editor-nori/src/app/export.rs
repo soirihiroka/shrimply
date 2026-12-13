@@ -7,8 +7,9 @@ use super::{
     *,
 };
 use serde_json::{Value, json};
-#[cfg(not(target_arch = "wasm32"))]
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "android")]
+use shrimply_export_core::android as backend;
+#[cfg(any(target_os = "linux", windows))]
 use shrimply_export_core::vulkan as backend;
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_export_core::{
@@ -213,7 +214,19 @@ impl App {
                         progress,
                     )
                 }
-                #[cfg(not(target_os = "macos"))]
+                #[cfg(target_os = "android")]
+                {
+                    let path = configuration.common.path.clone();
+                    backend::export_project(
+                        project,
+                        configuration.common,
+                        preferences.temporal_decoder_pool_size as usize,
+                        &mut || std::fs::File::create(&path).map_err(|error| error.to_string()),
+                        cancelled,
+                        progress,
+                    )
+                }
+                #[cfg(any(target_os = "linux", windows))]
                 backend::export_project(
                     project,
                     backend::configure(

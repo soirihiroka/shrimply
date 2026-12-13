@@ -469,3 +469,23 @@
              4..=7 => WindowEvent::MouseWheel {
                  device_id,
                  delta: match event.detail {
+--- a/src/platform_impl/android/mod.rs
++++ b/src/platform_impl/android/mod.rs
+@@ -287,9 +287,14 @@
+                     warn!("TODO: forward onStop notification to application");
+                 },
+                 MainEvent::Destroy => {
+-                    // XXX: maybe exit mainloop to drop things before being
+-                    // killed by the OS?
+-                    warn!("TODO: forward onDestroy notification to application");
++                    callback(
++                        event::Event::WindowEvent {
++                            window_id: window::WindowId(WindowId),
++                            event: event::WindowEvent::CloseRequested,
++                        },
++                        self.window_target(),
++                    );
++                    self.window_target().exit();
+                 },
+                 MainEvent::InsetsChanged { .. } => {
+                     // XXX: how to forward this state to applications?

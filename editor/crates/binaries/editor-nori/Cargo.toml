@@ -3,11 +3,16 @@ name = "shrimply-editor-nori"
 version.workspace = true
 edition = "2024"
 
+[lib]
+path = "src/android.rs"
+test = false
+doctest = false
+
 [[bin]]
 name = "shrimply-nori"
 path = "src/main.rs"
 
-[target.'cfg(any(target_os = "linux", windows, target_os = "macos", target_arch = "wasm32"))'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "android", windows, target_os = "macos", target_arch = "wasm32"))'.dependencies]
 ika = { workspace = true, features = ["icon-draw", "svg"] }
 nori = { workspace = true, features = ["surface"] }
 nori-signals.workspace = true
@@ -42,8 +47,17 @@ shrimply-project-types.workspace = true
 
 [target.'cfg(any(target_os = "linux", windows))'.dependencies]
 ika-video-render = { workspace = true, features = ["preview"] }
+
+[target.'cfg(any(target_os = "linux", target_os = "android", windows))'.dependencies]
+ika-video-render.workspace = true
 shrimply-gpu-vulkan.workspace = true
 shrimply-preview-render-vulkan.workspace = true
+
+[target.'cfg(any(target_os = "linux", windows, target_os = "macos"))'.dependencies]
+shrimply-cli.workspace = true
+
+[target.'cfg(target_os = "android")'.dependencies]
+winit = { workspace = true, features = ["android-native-activity"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 shrimply-preview-render-metal.workspace = true
@@ -77,14 +91,13 @@ wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
 web-sys = { version = "0.3", features = ["DomException", "Blob", "File", "FilePropertyBag", "Url", "Storage", "Location", "AudioContext", "AnalyserNode", "ChannelSplitterNode", "HtmlAudioElement", "AudioBuffer","MediaStreamAudioDestinationNode","MediaElementAudioSourceNode", "AudioContextState", "AudioNode", "AudioDestinationNode", "AudioBufferSourceNode","AudioParam","GainNode","AudioScheduledSourceNode","ClipboardEvent","DataTransfer", "FileSystemFileHandle", "Clipboard", "HtmlCanvasElement", "HtmlVideoElement", "HtmlMediaElement", "ImageBitmap", "Window", "Document", "console"] }
 
-[target.'cfg(any(target_os = "linux", windows, target_os = "macos"))'.dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "android", windows, target_os = "macos"))'.dependencies]
 async-channel.workspace = true
 shrimply-project-document = { workspace = true, features = ["preview"] }
 chrono = "0.4"
 pollster = "1"
 ffmpeg-next.workspace = true
 nori-sys.workspace = true
-shrimply-cli.workspace = true
 shrimply-code-editor-ffi = { workspace = true, features = ["nori"] }
 shrimply-export-core.workspace = true
 shrimply-audio-engine.workspace = true

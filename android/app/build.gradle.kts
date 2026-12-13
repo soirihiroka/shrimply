@@ -2,6 +2,8 @@ plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.plugin.compose")
 }
+val nori = providers.gradleProperty("nori").orNull == "true"
+val noriHost = rootProject.file("../packaging/android-nori")
 val appVersion = providers.fileContents(rootProject.layout.projectDirectory.file("../Cargo.toml")).asText.map { manifest ->
     val workspacePackage = manifest.substringAfter("[workspace.package]", "").substringBefore("\n[")
     Regex("""(?m)^version\s*=\s*"([^"]+)"""").find(workspacePackage)?.groupValues?.get(1)
@@ -38,12 +40,16 @@ android {
     compileSdk = 37
     ndkVersion = "28.2.13676358"
     defaultConfig {
-        applicationId = "dev.shrimply.app"
+        applicationId = if (nori) "dev.shrimply.app.nori" else "dev.shrimply.app"
         minSdk = 33
         targetSdk = 37
         versionCode = 3
         versionName = appVersion.get()
         ndk { abiFilters += providers.gradleProperty("nativeAbi").orElse("arm64-v8a").get() }
+    }
+    if (nori) {
+        sourceSets["main"].manifest.srcFile(noriHost.resolve("AndroidManifest.xml"))
+        sourceSets["main"].kotlin.srcDir(noriHost.resolve("src"))
     }
     buildFeatures { compose = true }
     buildTypes {

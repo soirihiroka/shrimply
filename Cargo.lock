@@ -5340,11 +5340,15 @@ dependencies = [
 name = "nori-sys"
 version = "0.1.0"
 dependencies = [
+ "jni",
+ "nori-signals",
  "objc2-app-kit 0.3.2",
  "objc2-foundation 0.3.2",
  "raw-window-handle",
  "rfd",
  "rustix 1.1.6",
+ "serde_json",
+ "winit",
  "x11rb",
 ]
 
@@ -8862,6 +8866,7 @@ dependencies = [
  "shrimply-cross-ui-theme",
  "shrimply-editing-api",
  "shrimply-editing-runtime",
+ "shrimply-editor-nori",
  "shrimply-editor-state",
  "shrimply-export-core",
  "shrimply-framegraph-nori",

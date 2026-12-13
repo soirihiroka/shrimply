@@ -336,12 +336,13 @@ define_class!(
                 self.preview_pointer_event(PointerEvent::Samples { input, samples: &[input.sample] });
                 return;
             }
-            if event.buttonNumber() == MIDDLE_MOUSE_BUTTON && let Content::Timeline(scene) = &mut *self.ivars().content.borrow_mut() {
-                if self.ivars().relative_pan_active.get() {
-                    scene.event(shrimply_timeline_nori::scene::Event::RelativeMotion {
-                        delta: panko::Vec2::new(event.deltaX() as f32, -event.deltaY() as f32),
-                    });
-                }
+            if event.buttonNumber() == MIDDLE_MOUSE_BUTTON
+                && self.ivars().relative_pan_active.get()
+                && let Content::Timeline(scene) = &mut *self.ivars().content.borrow_mut()
+            {
+                scene.event(shrimply_timeline_nori::scene::Event::RelativeMotion {
+                    delta: panko::Vec2::new(event.deltaX() as f32, -event.deltaY() as f32),
+                });
             }
         }
 

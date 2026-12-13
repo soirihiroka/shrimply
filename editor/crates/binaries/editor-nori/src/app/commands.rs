@@ -69,7 +69,7 @@ use super::clipboard::{CopyText, Request};
 impl App {
     pub(super) fn activate(&mut self, action: Action, event_loop: &ActiveEventLoop) {
         let result = self.activate_checked(action, event_loop).and_then(|()| {
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
             if self.ui.presenter.is_none() && self.ui.is_picker() {
                 self.open_picker_window(event_loop)?;
             }
@@ -1005,7 +1005,22 @@ impl App {
             return Ok(());
         };
         match action {
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(target_os = "android")]
+            Project::NewProject | Project::OpenProject => {
+                self.close(event_loop)?;
+                if !event_loop.exiting() {
+                    return Ok(());
+                }
+                nori_sys::android::call(
+                    "launcher",
+                    if action == Project::NewProject {
+                        "new"
+                    } else {
+                        "open"
+                    },
+                )?;
+            }
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
             Project::NewProject | Project::OpenProject => launcher::launch_project_dialog(action)?,
             #[cfg(target_arch = "wasm32")]
             Project::NewProject => self.activate_checked(Action::NewProject, event_loop)?,
@@ -1015,7 +1030,7 @@ impl App {
             Project::Save => self.attach_generated_audio(true)?,
             Project::SaveAs => self.open_path(PathAction::SaveAs),
             Project::Preferences => self.activate_checked(Action::Settings, event_loop)?,
-            #[cfg(not(target_arch = "wasm32"))]
+            #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
             Project::RestartService => {
                 let path = shrimply_project_document::project::active_project_path();
                 let proxy = self.proxy.clone();
@@ -1630,7 +1645,17 @@ fn context_supported(action: ContextMenuAction) -> bool {
     !matches!(action, Transcribe | RemoveSilences)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(target_os = "android")]
+pub(super) fn open_external(target: impl AsRef<std::ffi::OsStr>) -> Result<(), String> {
+    nori_sys::android::call("external", &target.as_ref().to_string_lossy()).map(drop)
+}
+
+#[cfg(target_os = "android")]
+fn show_media_folder(path: &Path) -> Result<(), String> {
+    nori_sys::android::call("showFolder", &path.to_string_lossy()).map(drop)
+}
+
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub(super) fn open_external(target: impl AsRef<std::ffi::OsStr>) -> Result<(), String> {
     system_opener()
         .arg(target)
@@ -1639,7 +1664,7 @@ pub(super) fn open_external(target: impl AsRef<std::ffi::OsStr>) -> Result<(), S
         .map_err(|e| e.to_string())
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 fn system_opener() -> std::process::Command {
     std::process::Command::new(if cfg!(target_os = "macos") {
         "open"
@@ -1650,7 +1675,7 @@ fn system_opener() -> std::process::Command {
     })
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 fn show_media_folder(path: &Path) -> Result<(), String> {
     #[cfg(target_os = "macos")]
     let mut command = {

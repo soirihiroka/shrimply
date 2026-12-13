@@ -1458,6 +1458,15 @@ unsafe fn session<'a>(handle: jlong) -> &'a Session {
     unsafe { &*(handle as *const Session) }
 }
 
+#[cfg(feature = "nori")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_dev_shrimply_app_NoriActivity_requestClose(
+    _: EnvUnowned<'_>,
+    _: JObject<'_>,
+) {
+    shrimply_editor_nori::request_close();
+}
+
 #[unsafe(no_mangle)]
 pub extern "system" fn Java_dev_shrimply_app_NativeTimeline_initialize<'caller>(
     mut unowned: EnvUnowned<'caller>,
@@ -1473,7 +1482,7 @@ pub extern "system" fn Java_dev_shrimply_app_NativeTimeline_initialize<'caller>(
             let certificate_context = env.new_local_ref(&application)?;
             rustls_platform_verifier::android::init_with_env(env, certificate_context)?;
             let application = env.new_global_ref(application)?;
-            let application = APPLICATION.get_or_init(|| application);
+            let _application = APPLICATION.get_or_init(|| application);
             let vm = env.get_java_vm()?.get_raw().cast();
             crate::localization::initialize_vm(env.get_java_vm()?);
             export::initialize(env.get_java_vm()?, env.new_global_ref(this)?);
@@ -1484,9 +1493,11 @@ pub extern "system" fn Java_dev_shrimply_app_NativeTimeline_initialize<'caller>(
             // Native adapters retain and pass the process resources once. The
             // existing shared audio engine and MediaCodec decoder own their use.
             unsafe {
+                // NativeActivity initializes ndk-context for the Nori event loop.
+                #[cfg(not(feature = "nori"))]
                 shrimply_audio_engine::initialize_android_context(
                     vm,
-                    application.as_obj().as_raw().cast(),
+                    _application.as_obj().as_raw().cast(),
                 );
                 shrimply_video_decoder::initialize_java_vm(vm)
                     .expect("initialize Android media Java VM");

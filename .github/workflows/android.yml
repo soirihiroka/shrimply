@@ -12,6 +12,7 @@ on:
       - ".github/scripts/publish-prerelease.sh"
       - "android/**"
       - "packaging/android-*.py"
+      - "packaging/android-nori/**"
       - "packaging/native_sources.py"
       - "packaging/*.patch"
       - ".cargo/**"
@@ -75,12 +76,18 @@ jobs:
           key: ${{ env.TARGET_ABI }}-${{ github.sha }}
           restore-prefix: ${{ env.TARGET_ABI }}-
 
-      - name: Build the release APK
+      - name: Build Nori and Compose release APKs
         env:
           SHRIMPLY_DEV_BUILD: "1"
-        run: make android-build ANDROID_PROFILE=release ANDROID_SDK_ROOT="${ANDROID_HOME}"
+        run: |
+          for variant in shrimply-nori shrimply; do
+            nori=false
+            if [[ "$variant" == shrimply-nori ]]; then nori=true; fi
+            make android-build ANDROID_NORI="$nori" ANDROID_PROFILE=release ANDROID_SDK_ROOT="${ANDROID_HOME}"
+            cp android/app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/$variant.apk"
+          done
 
-      - name: Sign, verify, and package the release APK
+      - name: Sign, verify, and package both APKs
         env:
           ANDROID_RELEASE_KEYSTORE_BASE64: ${{ secrets.ANDROID_RELEASE_KEYSTORE_BASE64 }}
           ANDROID_RELEASE_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_RELEASE_KEYSTORE_PASSWORD }}
@@ -92,24 +99,35 @@ jobs:
           trap 'rm -f "${keystore}"' EXIT
           printf '%s' "${ANDROID_RELEASE_KEYSTORE_BASE64}" | base64 --decode > "${keystore}"
           mkdir -p dist
-          apk="dist/shrimply-android-arm64.apk"
-          "${ANDROID_HOME}/build-tools/37.0.0/apksigner" sign \
-            --ks "${keystore}" --ks-key-alias shrimply-release \
-            --ks-pass env:ANDROID_RELEASE_KEYSTORE_PASSWORD \
-            --key-pass env:ANDROID_RELEASE_KEYSTORE_PASSWORD \
-            --v4-signing-enabled false --out "${apk}" \
-            android/app/build/outputs/apk/release/app-release-unsigned.apk
-          "${ANDROID_HOME}/build-tools/37.0.0/apksigner" verify --verbose --print-certs "${apk}"
-          python3 packaging/android-check.py "${apk}" \
-            "${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" \
-            "${ANDROID_HOME}"
-          (cd dist && zip -9 -q shrimply-android-arm64.zip shrimply-android-arm64.apk)
+          tools="${ANDROID_HOME}/build-tools/37.0.0"
+          readelf="${ANDROID_HOME}/ndk/${ANDROID_NDK_VERSION}/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf"
+          for variant in shrimply-nori shrimply; do
+            name="$variant-android-arm64"
+            apk="dist/$name.apk"
+            "$tools/apksigner" sign \
+              --ks "${keystore}" --ks-key-alias shrimply-release \
+              --ks-pass env:ANDROID_RELEASE_KEYSTORE_PASSWORD \
+              --key-pass env:ANDROID_RELEASE_KEYSTORE_PASSWORD \
+              --v4-signing-enabled false --out "$apk" "$RUNNER_TEMP/$variant.apk"
+            "$tools/apksigner" verify --verbose --print-certs "$apk"
+            python3 packaging/android-check.py "$apk" "$readelf" "$ANDROID_HOME"
+            id=dev.shrimply.app
+            if [[ "$variant" == shrimply-nori ]]; then
+              id+=.nori
+              unzip -p "$apk" lib/arm64-v8a/libshrimply_android.so | "$readelf" --dyn-syms - |
+                grep -E ' GLOBAL .* ANativeActivity_onCreate$'
+            fi
+            "$tools/aapt2" dump badging "$apk" | grep -F "package: name='$id'"
+            (cd dist && zip -9 -q "$name.zip" "$name.apk")
+          done
 
-      - name: Upload signed release APK ZIP
+      - name: Upload signed release APK ZIPs
         uses: actions/upload-artifact@v7
         with:
           name: shrimply-android-arm64
-          path: dist/shrimply-android-arm64.zip
+          path: |
+            dist/shrimply-android-arm64.zip
+            dist/shrimply-nori-android-arm64.zip
           if-no-files-found: error
 
   publish:
@@ -119,3 +137,4 @@ jobs:
       contents: write
     with:
       artifact: shrimply-android-arm64
+      nori-artifact: shrimply-nori-android-arm64

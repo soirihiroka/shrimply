@@ -221,7 +221,14 @@ impl App {
         true
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
+    #[cfg(target_os = "android")]
+    pub(super) fn launch_editor(&self, path: std::path::PathBuf) {
+        if let Err(error) = nori_sys::android::call("openEditor", &path.to_string_lossy()) {
+            let _ = self.proxy.send_event(Event::ReportError(error));
+        }
+    }
+
+    #[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
     pub(super) fn launch_editor(&self, path: std::path::PathBuf) {
         let proxy = self.proxy.clone();
         std::thread::spawn(move || {

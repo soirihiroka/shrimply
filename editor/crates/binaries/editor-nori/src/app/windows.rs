@@ -77,6 +77,9 @@ impl App {
         workspace: shrimply_cross_ui_core::history::SharedWorkspace,
         id: u64,
     ) -> Result<(), String> {
+        if cfg!(target_os = "android") {
+            return Err("Revision previews require a second window".into());
+        }
         let title = shrimply_cross_ui_core::history::revision_title(id);
         let child = self.child_window(event_loop, &title, [800, 600], [320, 200])?;
         let proxy = self.proxy.clone();
