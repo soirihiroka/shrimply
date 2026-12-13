@@ -221,10 +221,10 @@ dev-mac: build
 release: appkit-release
 endif
 
-appkit-release: appkit-ffmpeg appkit-icon
+appkit-release macos-release: appkit-ffmpeg appkit-icon
 	@test "$$(uname -s)" = Darwin || { echo "AppKit release requires macOS" >&2; exit 1; }
 	MACOSX_DEPLOYMENT_TARGET=$(APPKIT_DEPLOYMENT_TARGET) $(MAKE) -C vendor/nonfree-codec worker
-	$(APPKIT_BUILD_ENV) RUSTFLAGS="" CARGO_TERM_COLOR=always MACOSX_DEPLOYMENT_TARGET=$(APPKIT_DEPLOYMENT_TARGET) $(CARGO) build --release -p $(APPKIT_LAUNCHER_PACKAGE) -p $(APPKIT_EDITOR_PACKAGE) --bins
+	$(APPKIT_BUILD_ENV) RUSTFLAGS="" CARGO_TERM_COLOR=always MACOSX_DEPLOYMENT_TARGET=$(APPKIT_DEPLOYMENT_TARGET) $(CARGO) build --release -p $(APPKIT_LAUNCHER_PACKAGE) -p $(APPKIT_EDITOR_PACKAGE) $(if $(filter macos-release,$@),-p $(NORI_PACKAGE)) --bins
 
 appkit-check: appkit-ffmpeg
 	@test "$$(uname -s)" = Darwin || { echo "AppKit lint requires macOS" >&2; exit 1; }
@@ -511,7 +511,7 @@ android-deps:
 	python3 packaging/android-native.py --ndk "$(ANDROID_NDK_HOME)" --cache "$(CARGO_TARGET_DIR)/android-native" --abi $(ANDROID_ABI) --profile $(ANDROID_PROFILE) --jobs $(or $(CARGO_BUILD_JOBS),4)
 	ln -sfn "$(ANDROID_MEDIA_PREFIX)/lib/pkgconfig" "$(ANDROID_MEDIA_PREFIX)/../pkgconfig-$$(cat '$(ANDROID_MEDIA_PREFIX)/../build.sha256')"
 
-android-native: android-deps
+android-native: android-deps | prepare-winit
 	$(ANDROID_ENV) $(ANDROID_MEDIA_ENV) PKG_CONFIG_ALL_STATIC=1 $(CARGO) build -p shrimply-editor-android --target $(ANDROID_TARGET) $(if $(filter release,$(ANDROID_PROFILE)),--release)
 	mkdir -p android/app/src/main/jniLibs/$(ANDROID_ABI)
 	cp $(CARGO_TARGET_DIR)/$(ANDROID_TARGET)/$(ANDROID_PROFILE)/libshrimply_android.so android/app/src/main/jniLibs/$(ANDROID_ABI)/
@@ -548,7 +548,7 @@ ANDROID_MEDIA_ENV = SYSTEM_DEPS_LINK=static PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_
 
 .PHONY: build release dev dev-mac install uninstall clean
 .PHONY: native-deps linux-ffmpeg deps-fedora crash-report
-.PHONY: appkit-ffmpeg appkit-icon appkit-release appkit-check appkit-components-showcase
+.PHONY: appkit-ffmpeg appkit-icon appkit-release macos-release appkit-check appkit-components-showcase
 .PHONY: windows-native-deps windows-build windows-dev windows-check windows-package
 .PHONY: android-deps android-native android-build android-check android-install android-device-check android-benchmark android-dependency-check
 .PHONY: check lint test fmt fmt-check docs docs-check dev-compute-server compute-server-check manim manim-python-check
@@ -561,4 +561,4 @@ ANDROID_MEDIA_ENV = SYSTEM_DEPS_LINK=static PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_
 prepare-winit:
 	@uv run --no-project --python 3.13 python packaging/winit.py
 
-build release fmt fmt-check lint test clean gtk-components-showcase appkit-check appkit-components-showcase appkit-release windows-package nori-check nori-build nori-release android-build android-check android-dependency-check: | prepare-winit
+build release fmt fmt-check lint test clean gtk-components-showcase appkit-check appkit-components-showcase appkit-release macos-release windows-package nori-check nori-build nori-release android-check android-dependency-check: | prepare-winit

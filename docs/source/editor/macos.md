@@ -8,6 +8,17 @@
 
 ## Install
 
+Both editions can be installed together. Nori defaults to Liquid Glass. Choose
+another window style in **Settings → Appearance**.
+
+### Nori
+
+```console
+$ brew install --cask soirihiroka/tap/shrimply-nori
+```
+
+### AppKit
+
 ```console
 $ brew install --cask soirihiroka/tap/shrimply
 ```

@@ -678,9 +678,11 @@ pub struct PlatformPalette {
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
 pub enum Style {
-    #[default]
+    #[cfg_attr(not(any(target_os = "macos", target_os = "android")), default)]
     Adwaita,
+    #[cfg_attr(target_os = "android", default)]
     MaterialExpressive,
+    #[cfg_attr(target_os = "macos", default)]
     LiquidGlass,
 }
 

@@ -10,6 +10,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     parser.add_argument("--build-number")
+    parser.add_argument("--executable", choices=("shrimply", "shrimply-nori"), default="shrimply")
     args = parser.parse_args()
 
     template = Path(__file__).resolve().with_name("Info.plist")
@@ -18,6 +19,10 @@ def main():
         info = plistlib.load(stream)
     with manifest.open("rb") as stream:
         info["CFBundleShortVersionString"] = tomllib.load(stream)["workspace"]["package"]["version"]
+    if args.executable == "shrimply-nori":
+        info["CFBundleName"] = info["CFBundleDisplayName"] = "Shrimply Nori"
+        info["CFBundleIdentifier"] += ".Nori"
+        info["CFBundleExecutable"] = args.executable
     if args.build_number is not None:
         info["CFBundleVersion"] = args.build_number
     with args.output.open("wb") as stream:

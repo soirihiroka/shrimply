@@ -192,7 +192,7 @@ pub fn validate_clipboard_image_length(length: usize) -> Result<(), String> {
     Ok(())
 }
 
-fn store_clipboard_visual_file(path: &Path) -> Result<Option<PathBuf>, String> {
+pub fn store_clipboard_visual_file(path: &Path) -> Result<Option<PathBuf>, String> {
     use crate::import::VisualMediaKind;
     let Some(kind) = crate::import::image_kind(path) else {
         return Ok(None);

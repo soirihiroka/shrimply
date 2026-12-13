@@ -325,6 +325,6 @@ environment values override the saved appearance at launch.
 
 | Variable | Example | Effect |
 | --- | --- | --- |
-| `SHRIMPLY_NORI_THEME` | `material-expressive` | Overrides the saved style with `adwaita` (default), `material-expressive`, or `liquid-glass`. The old `macos` value still works. |
+| `SHRIMPLY_NORI_THEME` | `material-expressive` | Overrides the saved style. Defaults to `liquid-glass` on macOS, `material-expressive` on Android, and `adwaita` elsewhere. The old `macos` value still works. |
 | `SHRIMPLY_NORI_PRIMARY` | `#005fb8` | Sets the primary accent and chooses a contrast-safe foreground. |
 | `SHRIMPLY_NORI_MATERIAL_SEED` | `#6750a4` | Overrides the system accent used for the light and dark Material palettes. Nori preserves the accent hue across HCT tones. |
