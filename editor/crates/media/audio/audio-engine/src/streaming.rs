@@ -57,21 +57,33 @@ struct GeneratedAudioSession {
 
 struct AudioDecoderSession {
     source: AssetSnapshot,
-    input: ffmpeg::format::context::Input,
-    stream_index: usize,
-    stream_time_base: ffmpeg::Rational,
-    stream_start_time: i64,
-    decoder: ffmpeg::decoder::Audio,
-    resampler: ffmpeg::software::resampling::Context,
+    backend: AudioDecoderBackend,
     sample_rate: u32,
     buffer_start_frame: u64,
-    next_resampled_frame: Option<u64>,
     samples: VecDeque<f32>,
     eof: bool,
     modifier_hash: u64,
     effects: super::effects::Processor,
     processed_until_frame: Option<u64>,
     effect_input_until_frame: Option<u64>,
+}
+
+struct FfmpegState {
+    input: ffmpeg::format::context::Input,
+    stream_index: usize,
+    stream_time_base: ffmpeg::Rational,
+    stream_start_time: i64,
+    decoder: ffmpeg::decoder::Audio,
+    resampler: ffmpeg::software::resampling::Context,
+    next_resampled_frame: Option<u64>,
+}
+
+enum AudioDecoderBackend {
+    Libcodec {
+        decoder: Box<shrimply_audio::AudioDecoder>,
+        scratch: Vec<f32>,
+    },
+    Ffmpeg(Box<FfmpegState>),
 }
 
 pub fn mix_project_range(
@@ -845,62 +857,97 @@ impl AudioDecoderSession {
         sample_rate: u32,
         mut cancelled: impl FnMut() -> bool + Send + 'static,
     ) -> Result<Self, String> {
-        ffmpeg::init().map_err(|error| error.to_string())?;
         let source = item.file.snapshot()?;
         let pneuma_source = super::pneuma::source(item, &source, &mut cancelled)?;
-        let input = match &pneuma_source {
-            Some(path) => shrimply_media_info::demux::open_with_interrupt(path, cancelled)
-                .map_err(|error| error.to_string())?,
-            None => shrimply_media_info::demux::open_asset_with_interrupt(&source, cancelled)?,
-        };
         let track_id = if pneuma_source.is_some() {
             0
         } else {
             item.track_id
         };
-        let (stream_index, stream_time_base, stream_start_time, parameters) = {
-            let stream = input
-                .streams()
-                .filter(|stream| stream.parameters().medium() == ffmpeg::media::Type::Audio)
-                .nth(track_id as usize)
-                .ok_or_else(|| format!("audio stream {track_id} not found"))?;
-            (
-                stream.index(),
-                stream.time_base(),
-                stream.start_time(),
-                stream.parameters(),
-            )
+
+        // Prefer pure-Rust `shrimply-audio` for fast sample-accurate random seek decoding;
+        // automatically fall back to FFmpeg for unsupported containers or codecs.
+        let libcodec_result = {
+            let builder = shrimply_audio::AudioDecoder::builder()
+                .track_index(track_id as usize)
+                .output_sample_rate(sample_rate);
+            match &pneuma_source {
+                Some(path) => builder.open_file(path),
+                None => match source.seekable_reader() {
+                    Ok(Some(reader)) => builder.open_reader(Box::new(reader)),
+                    Ok(None) => builder.open_file(source.path()),
+                    Err(error) => Err(shrimply_audio::Error::Io(error)),
+                },
+            }
         };
-        let context = ffmpeg::codec::context::Context::from_parameters(parameters)
-            .map_err(|error| error.to_string())?;
-        let mut decoder = context
-            .decoder()
-            .audio()
-            .map_err(|error| error.to_string())?;
-        if decoder.channel_layout().is_empty() {
-            decoder.set_channel_layout(ffmpeg::channel_layout::ChannelLayout::default(
-                decoder.channels() as i32,
-            ));
-        }
-        let resampler = decoder
-            .resampler(
-                ffmpeg::format::Sample::F32(ffmpeg::format::sample::Type::Planar),
-                ffmpeg::channel_layout::ChannelLayout::STEREO,
-                sample_rate,
-            )
-            .map_err(|error| error.to_string())?;
+
+        let backend = match libcodec_result {
+            Ok(decoder) => AudioDecoderBackend::Libcodec {
+                decoder: Box::new(decoder),
+                scratch: vec![0.0; 4096 * CHANNELS],
+            },
+            Err(error) => {
+                tracing::debug!(
+                    path = %source.path().display(),
+                    track_id,
+                    "shrimply-audio falling back to FFmpeg: {error}"
+                );
+                ffmpeg::init().map_err(|error| error.to_string())?;
+                let input = match &pneuma_source {
+                    Some(path) => shrimply_media_info::demux::open_with_interrupt(path, cancelled)
+                        .map_err(|error| error.to_string())?,
+                    None => {
+                        shrimply_media_info::demux::open_asset_with_interrupt(&source, cancelled)?
+                    }
+                };
+                let (stream_index, stream_time_base, stream_start_time, parameters) = {
+                    let stream = input
+                        .streams()
+                        .filter(|stream| stream.parameters().medium() == ffmpeg::media::Type::Audio)
+                        .nth(track_id as usize)
+                        .ok_or_else(|| format!("audio stream {track_id} not found"))?;
+                    (
+                        stream.index(),
+                        stream.time_base(),
+                        stream.start_time(),
+                        stream.parameters(),
+                    )
+                };
+                let context = ffmpeg::codec::context::Context::from_parameters(parameters)
+                    .map_err(|error| error.to_string())?;
+                let mut decoder = context
+                    .decoder()
+                    .audio()
+                    .map_err(|error| error.to_string())?;
+                if decoder.channel_layout().is_empty() {
+                    decoder.set_channel_layout(ffmpeg::channel_layout::ChannelLayout::default(
+                        decoder.channels() as i32,
+                    ));
+                }
+                let resampler = decoder
+                    .resampler(
+                        ffmpeg::format::Sample::F32(ffmpeg::format::sample::Type::Planar),
+                        ffmpeg::channel_layout::ChannelLayout::STEREO,
+                        sample_rate,
+                    )
+                    .map_err(|error| error.to_string())?;
+                AudioDecoderBackend::Ffmpeg(Box::new(FfmpegState {
+                    input,
+                    stream_index,
+                    stream_time_base,
+                    stream_start_time,
+                    decoder,
+                    resampler,
+                    next_resampled_frame: None,
+                }))
+            }
+        };
 
         Ok(Self {
             source,
-            input,
-            stream_index,
-            stream_time_base,
-            stream_start_time,
-            decoder,
-            resampler,
+            backend,
             sample_rate,
             buffer_start_frame: 0,
-            next_resampled_frame: None,
             samples: VecDeque::new(),
             eof: false,
             modifier_hash: modifier_hash(item),
@@ -1211,22 +1258,30 @@ impl AudioDecoderSession {
         shrimply_profiling::increment("Volume decoder / Seek");
         let _measurement = shrimply_profiling::measure("Volume sampling / Seek");
         assert!(self.sample_rate > 0, "decoder sample rate must be positive");
-        let target_timestamp = (u128::from(frame) * AV_TIME_BASE / u128::from(self.sample_rate))
-            .min(i64::MAX as u128) as i64;
-        self.input
-            .seek(target_timestamp, ..target_timestamp)
-            .map_err(|error| error.to_string())?;
-        self.decoder.flush();
-        self.resampler = self
-            .decoder
-            .resampler(
-                ffmpeg::format::Sample::F32(ffmpeg::format::sample::Type::Planar),
-                ffmpeg::channel_layout::ChannelLayout::STEREO,
-                self.sample_rate,
-            )
-            .map_err(|error| error.to_string())?;
+        match &mut self.backend {
+            AudioDecoderBackend::Libcodec { decoder, .. } => {
+                decoder.seek(frame).map_err(|error| error.to_string())?;
+            }
+            AudioDecoderBackend::Ffmpeg(ff) => {
+                let target_timestamp = (u128::from(frame) * AV_TIME_BASE
+                    / u128::from(self.sample_rate))
+                .min(i64::MAX as u128) as i64;
+                ff.input
+                    .seek(target_timestamp, ..target_timestamp)
+                    .map_err(|error| error.to_string())?;
+                ff.decoder.flush();
+                ff.resampler = ff
+                    .decoder
+                    .resampler(
+                        ffmpeg::format::Sample::F32(ffmpeg::format::sample::Type::Planar),
+                        ffmpeg::channel_layout::ChannelLayout::STEREO,
+                        self.sample_rate,
+                    )
+                    .map_err(|error| error.to_string())?;
+                ff.next_resampled_frame = None;
+            }
+        }
         self.buffer_start_frame = frame;
-        self.next_resampled_frame = None;
         self.samples.clear();
         self.eof = false;
         Ok(())
@@ -1234,29 +1289,58 @@ impl AudioDecoderSession {
 
     fn can_read_or_decode_forward(&self, frame: u64) -> bool {
         let buffer_end = self.buffer_end_frame();
-        !self.samples.is_empty() && frame >= self.buffer_start_frame && frame <= buffer_end
+        if matches!(self.backend, AudioDecoderBackend::Libcodec { .. }) {
+            frame >= self.buffer_start_frame && frame <= buffer_end
+        } else {
+            !self.samples.is_empty() && frame >= self.buffer_start_frame && frame <= buffer_end
+        }
     }
 
     fn decode_until(&mut self, end_frame: u64) -> Result<(), String> {
         let _measurement = shrimply_profiling::measure("Audio decode / Read packets");
+        if let AudioDecoderBackend::Libcodec { decoder, scratch } = &mut self.backend {
+            while !self.eof {
+                let buffer_end = self
+                    .buffer_start_frame
+                    .saturating_add((self.samples.len() / CHANNELS) as u64);
+                if buffer_end >= end_frame {
+                    break;
+                }
+                let needed = end_frame.saturating_sub(buffer_end) as usize;
+                let req_frames = needed.clamp(1024, scratch.len() / CHANNELS);
+                let got = decoder
+                    .read_stereo_into(&mut scratch[..req_frames * CHANNELS])
+                    .map_err(|error| error.to_string())?;
+                if got == 0 {
+                    self.eof = true;
+                    break;
+                }
+                self.samples.extend(&scratch[..got * CHANNELS]);
+            }
+            return Ok(());
+        }
+
         while self.buffer_end_frame() < end_frame && !self.eof {
             if self.receive_available()? > 0 {
                 continue;
             }
 
+            let AudioDecoderBackend::Ffmpeg(ff) = &mut self.backend else {
+                unreachable!()
+            };
             let packet = {
-                let mut packets = self.input.packets();
+                let mut packets = ff.input.packets();
                 packets.next()
             };
             let Some((stream, packet)) = packet else {
-                self.decoder.send_eof().map_err(|error| error.to_string())?;
+                ff.decoder.send_eof().map_err(|error| error.to_string())?;
                 self.receive_available()?;
                 self.flush_resampler()?;
                 self.eof = true;
                 break;
             };
-            if stream.index() == self.stream_index {
-                self.decoder
+            if stream.index() == ff.stream_index {
+                ff.decoder
                     .send_packet(&packet)
                     .map_err(|error| error.to_string())?;
             }
@@ -1266,27 +1350,42 @@ impl AudioDecoderSession {
 
     fn receive_available(&mut self) -> Result<usize, String> {
         let _measurement = shrimply_profiling::measure("Audio decode / Receive frames");
+        let sample_rate = self.sample_rate;
         let mut received_frames = 0;
         let mut decoded = ffmpeg::frame::Audio::empty();
-        while self.decoder.receive_frame(&mut decoded).is_ok() {
-            if decoded.channel_layout().is_empty() {
-                decoded.set_channel_layout(ffmpeg::channel_layout::ChannelLayout::default(
-                    decoded.channels() as i32,
-                ));
-            }
-            let timestamp_frame = self.decoded_start_frame(&decoded);
-            let mut resampled = ffmpeg::frame::Audio::empty();
-            self.resampler
-                .run(&decoded, &mut resampled)
-                .map_err(|error| error.to_string())?;
-            // Timestamps anchor a seek; continuous resampler output advances by sample count.
-            let start_frame = self
-                .next_resampled_frame
+        loop {
+            let (timestamp_frame, resampled, next_frame) = {
+                let AudioDecoderBackend::Ffmpeg(ff) = &mut self.backend else {
+                    return Ok(0);
+                };
+                if ff.decoder.receive_frame(&mut decoded).is_err() {
+                    break;
+                }
+                if decoded.channel_layout().is_empty() {
+                    decoded.set_channel_layout(ffmpeg::channel_layout::ChannelLayout::default(
+                        decoded.channels() as i32,
+                    ));
+                }
+                let timestamp_frame = decoded_start_frame(
+                    ff.stream_time_base,
+                    ff.stream_start_time,
+                    sample_rate,
+                    &decoded,
+                );
+                let mut resampled = ffmpeg::frame::Audio::empty();
+                ff.resampler
+                    .run(&decoded, &mut resampled)
+                    .map_err(|error| error.to_string())?;
+                (timestamp_frame, resampled, ff.next_resampled_frame)
+            };
+            let start_frame = next_frame
                 .or(timestamp_frame)
                 .unwrap_or_else(|| self.buffer_end_frame());
             let frame_count = self.append_samples(start_frame, &resampled);
             if frame_count > 0 {
-                self.next_resampled_frame = Some(start_frame.saturating_add(frame_count as u64));
+                if let AudioDecoderBackend::Ffmpeg(ff) = &mut self.backend {
+                    ff.next_resampled_frame = Some(start_frame.saturating_add(frame_count as u64));
+                }
                 received_frames += frame_count;
             }
         }
@@ -1294,26 +1393,34 @@ impl AudioDecoderSession {
     }
 
     fn flush_resampler(&mut self) -> Result<(), String> {
-        while let Some(delay_before) = self.resampler.delay() {
-            if delay_before.output <= 0 {
-                break;
-            }
-
-            let mut resampled = ffmpeg::frame::Audio::new(
-                ffmpeg::format::Sample::F32(ffmpeg::format::sample::Type::Planar),
-                delay_before.output as usize,
-                ffmpeg::channel_layout::ChannelLayout::STEREO,
-            );
-            let delay = self
-                .resampler
-                .flush(&mut resampled)
-                .map_err(|error| error.to_string())?;
-            let start_frame = self
-                .next_resampled_frame
-                .unwrap_or_else(|| self.buffer_end_frame());
+        loop {
+            let (delay_before, delay, resampled, next_frame) = {
+                let AudioDecoderBackend::Ffmpeg(ff) = &mut self.backend else {
+                    return Ok(());
+                };
+                let Some(delay_before) = ff.resampler.delay() else {
+                    break;
+                };
+                if delay_before.output <= 0 {
+                    break;
+                }
+                let mut resampled = ffmpeg::frame::Audio::new(
+                    ffmpeg::format::Sample::F32(ffmpeg::format::sample::Type::Planar),
+                    delay_before.output as usize,
+                    ffmpeg::channel_layout::ChannelLayout::STEREO,
+                );
+                let delay = ff
+                    .resampler
+                    .flush(&mut resampled)
+                    .map_err(|error| error.to_string())?;
+                (delay_before, delay, resampled, ff.next_resampled_frame)
+            };
+            let start_frame = next_frame.unwrap_or_else(|| self.buffer_end_frame());
             let frame_count = self.append_samples(start_frame, &resampled);
-            if frame_count > 0 {
-                self.next_resampled_frame = Some(start_frame.saturating_add(frame_count as u64));
+            if frame_count > 0
+                && let AudioDecoderBackend::Ffmpeg(ff) = &mut self.backend
+            {
+                ff.next_resampled_frame = Some(start_frame.saturating_add(frame_count as u64));
             }
             match delay {
                 Some(remaining) if remaining.output < delay_before.output => {}
@@ -1377,26 +1484,31 @@ impl AudioDecoderSession {
         self.samples.drain(..drain_frames * CHANNELS);
         self.buffer_start_frame = self.buffer_start_frame.saturating_add(drain_frames as u64);
     }
+}
 
-    fn decoded_start_frame(&self, frame: &ffmpeg::frame::Audio) -> Option<u64> {
-        let timestamp = frame.timestamp()?;
-        let start_time = self.stream_start_time.max(0);
-        let timestamp = timestamp.saturating_sub(start_time).max(0) as u128;
-        let time_numerator = u128::try_from(self.stream_time_base.numerator()).ok()?;
-        let time_denominator = u128::try_from(self.stream_time_base.denominator()).ok()?;
-        if time_denominator == 0 {
-            return None;
-        }
-        let numerator = timestamp
-            .checked_mul(time_numerator)?
-            .checked_mul(u128::from(self.sample_rate))?;
-        u64::try_from(
-            numerator
-                .saturating_add(time_denominator / 2)
-                .checked_div(time_denominator)?,
-        )
-        .ok()
+fn decoded_start_frame(
+    stream_time_base: ffmpeg::Rational,
+    stream_start_time: i64,
+    sample_rate: u32,
+    frame: &ffmpeg::frame::Audio,
+) -> Option<u64> {
+    let timestamp = frame.timestamp()?;
+    let start_time = stream_start_time.max(0);
+    let timestamp = timestamp.saturating_sub(start_time).max(0) as u128;
+    let time_numerator = u128::try_from(stream_time_base.numerator()).ok()?;
+    let time_denominator = u128::try_from(stream_time_base.denominator()).ok()?;
+    if time_denominator == 0 {
+        return None;
     }
+    let numerator = timestamp
+        .checked_mul(time_numerator)?
+        .checked_mul(u128::from(sample_rate))?;
+    u64::try_from(
+        numerator
+            .saturating_add(time_denominator / 2)
+            .checked_div(time_denominator)?,
+    )
+    .ok()
 }
 
 fn mix_samples(mixed: &mut [f32], destination_frame: usize, samples: &[f32]) {

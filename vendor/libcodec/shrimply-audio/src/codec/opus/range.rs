@@ -12,11 +12,6 @@ pub fn opus_ilog(v: u32) -> u32 {
     if v == 0 { 0 } else { 32 - v.leading_zeros() }
 }
 
-#[inline(always)]
-fn isqrt32(v: u32) -> u32 {
-    (v as f64).sqrt() as u32
-}
-
 pub struct RangeDecoder<'a> {
     data: &'a [u8],
     fwd_bit_pos: usize,
@@ -137,7 +132,12 @@ impl<'a> RangeDecoder<'a> {
     #[inline]
     pub fn dec_cdf(&mut self, cdf: &[u16]) -> usize {
         let total = cdf[0] as u32;
-        let scale = self.range / total;
+        // All Opus SILK CDF tables have `total == 256`; shift avoids an expensive division on WASM.
+        let scale = if total == 256 {
+            self.range >> 8
+        } else {
+            self.range / total
+        };
         let sym = total - (self.value / scale + 1).min(total);
         let mut k = 0usize;
         while (cdf[k + 1] as u32) <= sym {
@@ -195,7 +195,11 @@ impl<'a> RangeDecoder<'a> {
         } else {
             size
         };
-        let scale = self.range / total;
+        let scale = if total.is_power_of_two() {
+            self.range >> total.trailing_zeros()
+        } else {
+            self.range / total
+        };
         let k = total - (self.value / scale + 1).min(total);
         self.update(scale, k, k + 1, total);
         if bits > 8 {
@@ -232,10 +236,10 @@ impl<'a> RangeDecoder<'a> {
         let scale = self.range / total;
         let center = total - (self.value / scale + 1).min(total);
         let (k, low, sym) = if center < (total >> 1) {
-            let k = (isqrt32(8 * center + 1) - 1) >> 1;
+            let k = ((8 * center + 1).isqrt() - 1) >> 1;
             (k, (k * (k + 1)) >> 1, k + 1)
         } else {
-            let k = (2 * (qn + 1) - isqrt32(8 * (total - center - 1) + 1)) >> 1;
+            let k = (2 * (qn + 1) - (8 * (total - center - 1) + 1).isqrt()) >> 1;
             let low = total - (((qn + 1 - k) * (qn + 2 - k)) >> 1);
             (k, low, qn + 1 - k)
         };

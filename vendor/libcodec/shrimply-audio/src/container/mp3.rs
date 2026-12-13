@@ -212,7 +212,8 @@ pub fn parse(source: &mut MediaSource, start: u64) -> Result<TrackIndex> {
         pos += scan_len.saturating_sub(3).max(1) as u64;
     };
 
-    let mut entries = Vec::with_capacity(((end - pos) / first_hdr.frame_size.max(1) as u64) as usize + 4);
+    let mut entries =
+        Vec::with_capacity(((end - pos) / first_hdr.frame_size.max(1) as u64) as usize + 4);
     let mut sample_rate = first_hdr.sample_rate;
     let mut channels = first_hdr.channels;
     let mut encoder_delay = 0u32;
@@ -230,7 +231,8 @@ pub fn parse(source: &mut MediaSource, start: u64) -> Result<TrackIndex> {
             {
                 if !checked_xing {
                     checked_xing = true;
-                    if let Some((delay, pad)) = parse_xing_or_vbri(&bytes[p..p + h.frame_size], &h) {
+                    if let Some((delay, pad)) = parse_xing_or_vbri(&bytes[p..p + h.frame_size], &h)
+                    {
                         // Standard MP3 decoder delay (528 samples for Layer III synthesis filterbank + IMDCT)
                         // is added to LAME's reported encoder delay (matching FFmpeg's `av_packet_side_data` skip_samples).
                         if delay > 0 || pad > 0 {
@@ -295,7 +297,9 @@ pub fn parse(source: &mut MediaSource, start: u64) -> Result<TrackIndex> {
     }
 
     if entries.is_empty() {
-        return Err(Error::InvalidData("MP3 stream contains no audio frames".into()));
+        return Err(Error::InvalidData(
+            "MP3 stream contains no audio frames".into(),
+        ));
     }
     let total_samples = sample_pos
         .saturating_sub(encoder_delay as u64)

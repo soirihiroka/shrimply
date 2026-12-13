@@ -8,71 +8,264 @@ use crate::container::{Error, Result};
 use crate::math::{Imdct, vorbis_window};
 
 /// Exact Vorbis I Floor 1 inverse dB lookup table (Section 7.2.4, 256 entries).
+#[allow(clippy::excessive_precision)]
 const FLOOR1_INVERSE_DB_TABLE: [f32; 256] = [
-    1.0649863e-07, 1.1341951e-07, 1.2079015e-07, 1.2863978e-07,
-    1.3699951e-07, 1.4590251e-07, 1.5538408e-07, 1.6548181e-07,
-    1.7623575e-07, 1.8768855e-07, 1.9988561e-07, 2.1287530e-07,
-    2.2670913e-07, 2.4144197e-07, 2.5713223e-07, 2.7384213e-07,
-    2.9163793e-07, 3.1059021e-07, 3.3077411e-07, 3.5226968e-07,
-    3.7516214e-07, 3.9954229e-07, 4.2550680e-07, 4.5315863e-07,
-    4.8260743e-07, 5.1396998e-07, 5.4737065e-07, 5.8294187e-07,
-    6.2082472e-07, 6.6116941e-07, 7.0413592e-07, 7.4989464e-07,
-    7.9862701e-07, 8.5052630e-07, 9.0579828e-07, 9.6466216e-07,
-    1.0273513e-06, 1.0941144e-06, 1.1652161e-06, 1.2409384e-06,
-    1.3215816e-06, 1.4074654e-06, 1.4989305e-06, 1.5963394e-06,
-    1.7000785e-06, 1.8105592e-06, 1.9282195e-06, 2.0535261e-06,
-    2.1869758e-06, 2.3290978e-06, 2.4804557e-06, 2.6416497e-06,
-    2.8133190e-06, 2.9961443e-06, 3.1908506e-06, 3.3982101e-06,
-    3.6190449e-06, 3.8542308e-06, 4.1047004e-06, 4.3714470e-06,
-    4.6555282e-06, 4.9580707e-06, 5.2802740e-06, 5.6234160e-06,
-    5.9888572e-06, 6.3780469e-06, 6.7925283e-06, 7.2339451e-06,
-    7.7040476e-06, 8.2047000e-06, 8.7378876e-06, 9.3057248e-06,
-    9.9104632e-06, 1.0554501e-05, 1.1240392e-05, 1.1970856e-05,
-    1.2748789e-05, 1.3577278e-05, 1.4459606e-05, 1.5399272e-05,
-    1.6400004e-05, 1.7465768e-05, 1.8600792e-05, 1.9809576e-05,
-    2.1096914e-05, 2.2467911e-05, 2.3928002e-05, 2.5482978e-05,
-    2.7139006e-05, 2.8902651e-05, 3.0780908e-05, 3.2781225e-05,
-    3.4911534e-05, 3.7180282e-05, 3.9596466e-05, 4.2169667e-05,
-    4.4910090e-05, 4.7828601e-05, 5.0936773e-05, 5.4246931e-05,
-    5.7772202e-05, 6.1526565e-05, 6.5524908e-05, 6.9783085e-05,
-    7.4317983e-05, 7.9147585e-05, 8.4291040e-05, 8.9768747e-05,
-    9.5602426e-05, 1.0181521e-04, 1.0843174e-04, 1.1547824e-04,
-    1.2298267e-04, 1.3097477e-04, 1.3948625e-04, 1.4855085e-04,
-    1.5820453e-04, 1.6848555e-04, 1.7943469e-04, 1.9109536e-04,
-    2.0351382e-04, 2.1673929e-04, 2.3082423e-04, 2.4582449e-04,
-    2.6179955e-04, 2.7881276e-04, 2.9693158e-04, 3.1622787e-04,
-    3.3677814e-04, 3.5866388e-04, 3.8197188e-04, 4.0679456e-04,
-    4.3323036e-04, 4.6138411e-04, 4.9136745e-04, 5.2329927e-04,
-    5.5730621e-04, 5.9352311e-04, 6.3209358e-04, 6.7317058e-04,
-    7.1691700e-04, 7.6350630e-04, 8.1312324e-04, 8.6596457e-04,
-    9.2223983e-04, 9.8217216e-04, 1.0459992e-03, 1.1139742e-03,
-    1.1863665e-03, 1.2634633e-03, 1.3455702e-03, 1.4330129e-03,
-    1.5261382e-03, 1.6253153e-03, 1.7309374e-03, 1.8434235e-03,
-    1.9632195e-03, 2.0908006e-03, 2.2266726e-03, 2.3713743e-03,
-    2.5254795e-03, 2.6895994e-03, 2.8643847e-03, 3.0505286e-03,
-    3.2487691e-03, 3.4598925e-03, 3.6847358e-03, 3.9241906e-03,
-    4.1792066e-03, 4.4507950e-03, 4.7400328e-03, 5.0480668e-03,
-    5.3761186e-03, 5.7254891e-03, 6.0975636e-03, 6.4938176e-03,
-    6.9158225e-03, 7.3652516e-03, 7.8438871e-03, 8.3536271e-03,
-    8.8964928e-03, 9.4746370e-03, 1.0090352e-02, 1.0746080e-02,
-    1.1444421e-02, 1.2188144e-02, 1.2980198e-02, 1.3823725e-02,
-    1.4722068e-02, 1.5678791e-02, 1.6697687e-02, 1.7782797e-02,
-    1.8938423e-02, 2.0169149e-02, 2.1479854e-02, 2.2875735e-02,
-    2.4362330e-02, 2.5945531e-02, 2.7631618e-02, 2.9427276e-02,
-    3.1339626e-02, 3.3376252e-02, 3.5545228e-02, 3.7855157e-02,
-    4.0315199e-02, 4.2935108e-02, 4.5725273e-02, 4.8696758e-02,
-    5.1861348e-02, 5.5231591e-02, 5.8820850e-02, 6.2643361e-02,
-    6.6714279e-02, 7.1049749e-02, 7.5666962e-02, 8.0584227e-02,
-    8.5821044e-02, 9.1398179e-02, 9.7337747e-02, 1.0366330e-01,
-    1.1039993e-01, 1.1757434e-01, 1.2521498e-01, 1.3335215e-01,
-    1.4201813e-01, 1.5124727e-01, 1.6107617e-01, 1.7154380e-01,
-    1.8269168e-01, 1.9456402e-01, 2.0720788e-01, 2.2067342e-01,
-    2.3501402e-01, 2.5028656e-01, 2.6655159e-01, 2.8387361e-01,
-    3.0232132e-01, 3.2196786e-01, 3.4289114e-01, 3.6517414e-01,
-    3.8890521e-01, 4.1417847e-01, 4.4109412e-01, 4.6975890e-01,
-    5.0028648e-01, 5.3279791e-01, 5.6742212e-01, 6.0429640e-01,
-    6.4356699e-01, 6.8538959e-01, 7.2993007e-01, 7.7736504e-01,
-    8.2788260e-01, 8.8168307e-01, 9.3897980e-01, 1.0000000e+00,
+    1.0649863e-07,
+    1.1341951e-07,
+    1.2079015e-07,
+    1.2863978e-07,
+    1.3699951e-07,
+    1.4590251e-07,
+    1.5538408e-07,
+    1.6548181e-07,
+    1.7623575e-07,
+    1.8768855e-07,
+    1.9988561e-07,
+    2.1287530e-07,
+    2.2670913e-07,
+    2.4144197e-07,
+    2.5713223e-07,
+    2.7384213e-07,
+    2.9163793e-07,
+    3.1059021e-07,
+    3.3077411e-07,
+    3.5226968e-07,
+    3.7516214e-07,
+    3.9954229e-07,
+    4.2550680e-07,
+    4.5315863e-07,
+    4.8260743e-07,
+    5.1396998e-07,
+    5.4737065e-07,
+    5.8294187e-07,
+    6.2082472e-07,
+    6.6116941e-07,
+    7.0413592e-07,
+    7.4989464e-07,
+    7.9862701e-07,
+    8.5052630e-07,
+    9.0579828e-07,
+    9.6466216e-07,
+    1.0273513e-06,
+    1.0941144e-06,
+    1.1652161e-06,
+    1.2409384e-06,
+    1.3215816e-06,
+    1.4074654e-06,
+    1.4989305e-06,
+    1.5963394e-06,
+    1.7000785e-06,
+    1.8105592e-06,
+    1.9282195e-06,
+    2.0535261e-06,
+    2.1869758e-06,
+    2.3290978e-06,
+    2.4804557e-06,
+    2.6416497e-06,
+    2.8133190e-06,
+    2.9961443e-06,
+    3.1908506e-06,
+    3.3982101e-06,
+    3.6190449e-06,
+    3.8542308e-06,
+    4.1047004e-06,
+    4.3714470e-06,
+    4.6555282e-06,
+    4.9580707e-06,
+    5.2802740e-06,
+    5.6234160e-06,
+    5.9888572e-06,
+    6.3780469e-06,
+    6.7925283e-06,
+    7.2339451e-06,
+    7.7040476e-06,
+    8.2047000e-06,
+    8.7378876e-06,
+    9.3057248e-06,
+    9.9104632e-06,
+    1.0554501e-05,
+    1.1240392e-05,
+    1.1970856e-05,
+    1.2748789e-05,
+    1.3577278e-05,
+    1.4459606e-05,
+    1.5399272e-05,
+    1.6400004e-05,
+    1.7465768e-05,
+    1.8600792e-05,
+    1.9809576e-05,
+    2.1096914e-05,
+    2.2467911e-05,
+    2.3928002e-05,
+    2.5482978e-05,
+    2.7139006e-05,
+    2.8902651e-05,
+    3.0780908e-05,
+    3.2781225e-05,
+    3.4911534e-05,
+    3.7180282e-05,
+    3.9596466e-05,
+    4.2169667e-05,
+    4.4910090e-05,
+    4.7828601e-05,
+    5.0936773e-05,
+    5.4246931e-05,
+    5.7772202e-05,
+    6.1526565e-05,
+    6.5524908e-05,
+    6.9783085e-05,
+    7.4317983e-05,
+    7.9147585e-05,
+    8.4291040e-05,
+    8.9768747e-05,
+    9.5602426e-05,
+    1.0181521e-04,
+    1.0843174e-04,
+    1.1547824e-04,
+    1.2298267e-04,
+    1.3097477e-04,
+    1.3948625e-04,
+    1.4855085e-04,
+    1.5820453e-04,
+    1.6848555e-04,
+    1.7943469e-04,
+    1.9109536e-04,
+    2.0351382e-04,
+    2.1673929e-04,
+    2.3082423e-04,
+    2.4582449e-04,
+    2.6179955e-04,
+    2.7881276e-04,
+    2.9693158e-04,
+    3.1622787e-04,
+    3.3677814e-04,
+    3.5866388e-04,
+    3.8197188e-04,
+    4.0679456e-04,
+    4.3323036e-04,
+    4.6138411e-04,
+    4.9136745e-04,
+    5.2329927e-04,
+    5.5730621e-04,
+    5.9352311e-04,
+    6.3209358e-04,
+    6.7317058e-04,
+    7.1691700e-04,
+    7.6350630e-04,
+    8.1312324e-04,
+    8.6596457e-04,
+    9.2223983e-04,
+    9.8217216e-04,
+    1.0459992e-03,
+    1.1139742e-03,
+    1.1863665e-03,
+    1.2634633e-03,
+    1.3455702e-03,
+    1.4330129e-03,
+    1.5261382e-03,
+    1.6253153e-03,
+    1.7309374e-03,
+    1.8434235e-03,
+    1.9632195e-03,
+    2.0908006e-03,
+    2.2266726e-03,
+    2.3713743e-03,
+    2.5254795e-03,
+    2.6895994e-03,
+    2.8643847e-03,
+    3.0505286e-03,
+    3.2487691e-03,
+    3.4598925e-03,
+    3.6847358e-03,
+    3.9241906e-03,
+    4.1792066e-03,
+    4.4507950e-03,
+    4.7400328e-03,
+    5.0480668e-03,
+    5.3761186e-03,
+    5.7254891e-03,
+    6.0975636e-03,
+    6.4938176e-03,
+    6.9158225e-03,
+    7.3652516e-03,
+    7.8438871e-03,
+    8.3536271e-03,
+    8.8964928e-03,
+    9.4746370e-03,
+    1.0090352e-02,
+    1.0746080e-02,
+    1.1444421e-02,
+    1.2188144e-02,
+    1.2980198e-02,
+    1.3823725e-02,
+    1.4722068e-02,
+    1.5678791e-02,
+    1.6697687e-02,
+    1.7782797e-02,
+    1.8938423e-02,
+    2.0169149e-02,
+    2.1479854e-02,
+    2.2875735e-02,
+    2.4362330e-02,
+    2.5945531e-02,
+    2.7631618e-02,
+    2.9427276e-02,
+    3.1339626e-02,
+    3.3376252e-02,
+    3.5545228e-02,
+    3.7855157e-02,
+    4.0315199e-02,
+    4.2935108e-02,
+    4.5725273e-02,
+    4.8696758e-02,
+    5.1861348e-02,
+    5.5231591e-02,
+    5.8820850e-02,
+    6.2643361e-02,
+    6.6714279e-02,
+    7.1049749e-02,
+    7.5666962e-02,
+    8.0584227e-02,
+    8.5821044e-02,
+    9.1398179e-02,
+    9.7337747e-02,
+    1.0366330e-01,
+    1.1039993e-01,
+    1.1757434e-01,
+    1.2521498e-01,
+    1.3335215e-01,
+    1.4201813e-01,
+    1.5124727e-01,
+    1.6107617e-01,
+    1.7154380e-01,
+    1.8269168e-01,
+    1.9456402e-01,
+    2.0720788e-01,
+    2.2067342e-01,
+    2.3501402e-01,
+    2.5028656e-01,
+    2.6655159e-01,
+    2.8387361e-01,
+    3.0232132e-01,
+    3.2196786e-01,
+    3.4289114e-01,
+    3.6517414e-01,
+    3.8890521e-01,
+    4.1417847e-01,
+    4.4109412e-01,
+    4.6975890e-01,
+    5.0028648e-01,
+    5.3279791e-01,
+    5.6742212e-01,
+    6.0429640e-01,
+    6.4356699e-01,
+    6.8538959e-01,
+    7.2993007e-01,
+    7.7736504e-01,
+    8.2788260e-01,
+    8.8168307e-01,
+    9.3897980e-01,
+    1.0000000e+00,
 ];
 
 #[inline]
@@ -121,35 +314,68 @@ struct Codebook {
 
 impl Codebook {
     fn parse(r: &mut LsbBitReader<'_>) -> Result<Self> {
-        let sync = r.read(24).ok_or_else(|| Error::InvalidData("truncated codebook".into()))?;
+        let sync = r
+            .read(24)
+            .ok_or_else(|| Error::InvalidData("truncated codebook".into()))?;
         if sync != 0x56_43_42 {
             return Err(Error::InvalidData("invalid Vorbis codebook sync".into()));
         }
-        let dimensions = r.read(16).ok_or_else(|| Error::InvalidData("truncated cb dim".into()))? as usize;
-        let entries = r.read(24).ok_or_else(|| Error::InvalidData("truncated cb entries".into()))? as usize;
-        let ordered = r.read_bit().ok_or_else(|| Error::InvalidData("truncated cb ordered".into()))? != 0;
+        let dimensions =
+            r.read(16)
+                .ok_or_else(|| Error::InvalidData("truncated cb dim".into()))? as usize;
+        let entries = r
+            .read(24)
+            .ok_or_else(|| Error::InvalidData("truncated cb entries".into()))?
+            as usize;
+        let ordered = r
+            .read_bit()
+            .ok_or_else(|| Error::InvalidData("truncated cb ordered".into()))?
+            != 0;
 
         let mut lengths = vec![0u8; entries];
         if !ordered {
-            let sparse = r.read_bit().ok_or_else(|| Error::InvalidData("truncated cb sparse".into()))? != 0;
+            let sparse = r
+                .read_bit()
+                .ok_or_else(|| Error::InvalidData("truncated cb sparse".into()))?
+                != 0;
             for len in &mut lengths {
                 if sparse {
-                    let used = r.read_bit().ok_or_else(|| Error::InvalidData("truncated cb flag".into()))? != 0;
+                    let used = r
+                        .read_bit()
+                        .ok_or_else(|| Error::InvalidData("truncated cb flag".into()))?
+                        != 0;
                     if used {
-                        *len = r.read(5).ok_or_else(|| Error::InvalidData("truncated cb len".into()))? as u8 + 1;
+                        *len = r
+                            .read(5)
+                            .ok_or_else(|| Error::InvalidData("truncated cb len".into()))?
+                            as u8
+                            + 1;
                     }
                 } else {
-                    *len = r.read(5).ok_or_else(|| Error::InvalidData("truncated cb len".into()))? as u8 + 1;
+                    *len = r
+                        .read(5)
+                        .ok_or_else(|| Error::InvalidData("truncated cb len".into()))?
+                        as u8
+                        + 1;
                 }
             }
         } else {
-            let mut cur_len = r.read(5).ok_or_else(|| Error::InvalidData("truncated cb cur_len".into()))? as u8 + 1;
+            let mut cur_len = r
+                .read(5)
+                .ok_or_else(|| Error::InvalidData("truncated cb cur_len".into()))?
+                as u8
+                + 1;
             let mut cur_entry = 0usize;
             while cur_entry < entries {
                 let bits = ilog((entries - cur_entry) as u32);
-                let num = r.read(bits).ok_or_else(|| Error::InvalidData("truncated cb run".into()))? as usize;
+                let num = r
+                    .read(bits)
+                    .ok_or_else(|| Error::InvalidData("truncated cb run".into()))?
+                    as usize;
                 if cur_entry + num > entries {
-                    return Err(Error::InvalidData("Vorbis ordered codebook overflow".into()));
+                    return Err(Error::InvalidData(
+                        "Vorbis ordered codebook overflow".into(),
+                    ));
                 }
                 lengths[cur_entry..cur_entry + num].fill(cur_len);
                 cur_entry += num;
@@ -160,17 +386,27 @@ impl Codebook {
         // Build Vorbis canonical Huffman codes (MSB-first tree allocation, reversed for LSB-first reader).
         let (table, root_bits) = build_vorbis_huff(&lengths)?;
 
-        let lookup_type = r.read(4).ok_or_else(|| Error::InvalidData("truncated cb lookup".into()))?;
+        let lookup_type = r
+            .read(4)
+            .ok_or_else(|| Error::InvalidData("truncated cb lookup".into()))?;
         let mut vq = Vec::new();
         if lookup_type == 1 || lookup_type == 2 {
             let min_val = float32_unpack(
-                r.read(32).ok_or_else(|| Error::InvalidData("truncated cb min".into()))?,
+                r.read(32)
+                    .ok_or_else(|| Error::InvalidData("truncated cb min".into()))?,
             );
             let delta_val = float32_unpack(
-                r.read(32).ok_or_else(|| Error::InvalidData("truncated cb delta".into()))?,
+                r.read(32)
+                    .ok_or_else(|| Error::InvalidData("truncated cb delta".into()))?,
             );
-            let value_bits = r.read(4).ok_or_else(|| Error::InvalidData("truncated cb vbits".into()))? + 1;
-            let sequence_p = r.read_bit().ok_or_else(|| Error::InvalidData("truncated cb seqp".into()))? != 0;
+            let value_bits = r
+                .read(4)
+                .ok_or_else(|| Error::InvalidData("truncated cb vbits".into()))?
+                + 1;
+            let sequence_p = r
+                .read_bit()
+                .ok_or_else(|| Error::InvalidData("truncated cb seqp".into()))?
+                != 0;
             let lookup_values = if lookup_type == 1 {
                 lookup1_values(entries, dimensions)
             } else {
@@ -178,7 +414,10 @@ impl Codebook {
             };
             let mut mults = Vec::with_capacity(lookup_values);
             for _ in 0..lookup_values {
-                mults.push(r.read(value_bits).ok_or_else(|| Error::InvalidData("truncated cb mults".into()))?);
+                mults.push(
+                    r.read(value_bits)
+                        .ok_or_else(|| Error::InvalidData("truncated cb mults".into()))?,
+                );
             }
 
             vq.resize(entries * dimensions, 0.0);
@@ -211,7 +450,9 @@ impl Codebook {
                 }
             }
         } else if lookup_type != 0 {
-            return Err(Error::InvalidData("invalid Vorbis codebook lookup_type".into()));
+            return Err(Error::InvalidData(
+                "invalid Vorbis codebook lookup_type".into(),
+            ));
         }
 
         Ok(Self {
@@ -272,7 +513,9 @@ fn build_vorbis_huff(lengths: &[u8]) -> Result<(Vec<LsbHuffEntry>, u32)> {
         let l = len as usize;
         let entry = marker[l];
         if l < 32 && (entry >> l) != 0 {
-            return Err(Error::InvalidData("overspecified Vorbis Huffman tree".into()));
+            return Err(Error::InvalidData(
+                "overspecified Vorbis Huffman tree".into(),
+            ));
         }
         // Reverse bottom `l` bits so bit 0 of `rev` is the FIRST bit read from LSB stream.
         let rev = entry.reverse_bits() >> (32 - l as u32);
@@ -364,7 +607,10 @@ fn fill_lsb_level(
         }
         let sub_bits = ov.min(8);
         let sub_base = table.len();
-        table.resize(sub_base + (1usize << sub_bits), LsbHuffEntry { sym: 0, bits: 0 });
+        table.resize(
+            sub_base + (1usize << sub_bits),
+            LsbHuffEntry { sym: 0, bits: 0 },
+        );
         table[base + idx] = LsbHuffEntry {
             sym: sub_base as u32,
             bits: -(sub_bits as i8),
@@ -444,7 +690,14 @@ fn parse_setup(ident: &[u8], setup: &[u8]) -> Result<SetupData> {
     let bs0 = 1usize << (bs_byte & 0x0F);
     let bs1 = 1usize << (bs_byte >> 4);
     if channels == 0 || bs0 < 64 || bs1 > 8192 || bs0 > bs1 {
-        return Err(Error::InvalidData("invalid Vorbis blocksize/channels".into()));
+        return Err(Error::InvalidData(
+            "invalid Vorbis blocksize/channels".into(),
+        ));
+    }
+    if channels > 16 {
+        return Err(Error::Unsupported(format!(
+            "Vorbis channel count {channels} exceeds supported limit (16)"
+        )));
     }
     if setup.len() < 8 || &setup[0..7] != b"\x05vorbis" {
         return Err(Error::InvalidData("invalid Vorbis setup header".into()));
@@ -452,36 +705,60 @@ fn parse_setup(ident: &[u8], setup: &[u8]) -> Result<SetupData> {
     let mut r = LsbBitReader::new(&setup[7..]);
 
     // 1. Codebooks
-    let cb_count = r.read(8).ok_or_else(|| Error::InvalidData("truncated cb count".into()))? as usize + 1;
+    let cb_count =
+        r.read(8)
+            .ok_or_else(|| Error::InvalidData("truncated cb count".into()))? as usize
+            + 1;
     let mut codebooks = Vec::with_capacity(cb_count);
     for _ in 0..cb_count {
         codebooks.push(Codebook::parse(&mut r)?);
     }
 
     // 2. Time domain transforms (always zero in Vorbis I)
-    let time_count = r.read(6).ok_or_else(|| Error::InvalidData("truncated time count".into()))? as usize + 1;
+    let time_count =
+        r.read(6)
+            .ok_or_else(|| Error::InvalidData("truncated time count".into()))? as usize
+            + 1;
     for _ in 0..time_count {
         if r.read(16) != Some(0) {
-            return Err(Error::InvalidData("non-zero Vorbis time domain transform".into()));
+            return Err(Error::InvalidData(
+                "non-zero Vorbis time domain transform".into(),
+            ));
         }
     }
 
     // 3. Floors
-    let floor_count = r.read(6).ok_or_else(|| Error::InvalidData("truncated floor count".into()))? as usize + 1;
+    let floor_count =
+        r.read(6)
+            .ok_or_else(|| Error::InvalidData("truncated floor count".into()))? as usize
+            + 1;
     let mut floors = Vec::with_capacity(floor_count);
     for _ in 0..floor_count {
-        let ftype = r.read(16).ok_or_else(|| Error::InvalidData("truncated floor type".into()))?;
+        let ftype = r
+            .read(16)
+            .ok_or_else(|| Error::InvalidData("truncated floor type".into()))?;
         match ftype {
             0 => {
                 let order = r.read(8).ok_or_else(|| Error::InvalidData("f0".into()))? as usize;
                 let rate = r.read(16).ok_or_else(|| Error::InvalidData("f0".into()))?;
-                let bark_map_size = r.read(16).ok_or_else(|| Error::InvalidData("f0".into()))? as usize;
+                let bark_map_size =
+                    r.read(16).ok_or_else(|| Error::InvalidData("f0".into()))? as usize;
                 let amp_bits = r.read(6).ok_or_else(|| Error::InvalidData("f0".into()))?;
                 let amp_offset = r.read(8).ok_or_else(|| Error::InvalidData("f0".into()))?;
-                let num_books = r.read(4).ok_or_else(|| Error::InvalidData("f0".into()))? as usize + 1;
+                let num_books =
+                    r.read(4).ok_or_else(|| Error::InvalidData("f0".into()))? as usize + 1;
                 let mut books = Vec::with_capacity(num_books);
                 for _ in 0..num_books {
-                    books.push(r.read(8).ok_or_else(|| Error::InvalidData("f0".into()))? as usize);
+                    let b = r.read(8).ok_or_else(|| Error::InvalidData("f0".into()))? as usize;
+                    if b >= codebooks.len() {
+                        return Err(Error::InvalidData("Vorbis floor0 codebook OOB".into()));
+                    }
+                    books.push(b);
+                }
+                if bark_map_size == 0 {
+                    return Err(Error::InvalidData(
+                        "Vorbis floor0 bark_map_size == 0".into(),
+                    ));
                 }
                 floors.push(Floor::Floor0 {
                     order,
@@ -507,32 +784,51 @@ fn parse_setup(ident: &[u8], setup: &[u8]) -> Result<SetupData> {
                 let mut class_masterbooks = Vec::with_capacity(n_classes);
                 let mut subclass_books = Vec::with_capacity(n_classes);
                 for _ in 0..n_classes {
-                    let dim = r.read(3).ok_or_else(|| Error::InvalidData("f1".into()))? as usize + 1;
+                    let dim =
+                        r.read(3).ok_or_else(|| Error::InvalidData("f1".into()))? as usize + 1;
                     let sub = r.read(2).ok_or_else(|| Error::InvalidData("f1".into()))?;
                     let master = if sub != 0 {
-                        r.read(8).ok_or_else(|| Error::InvalidData("f1".into()))? as usize
+                        let m = r.read(8).ok_or_else(|| Error::InvalidData("f1".into()))? as usize;
+                        if m >= codebooks.len() {
+                            return Err(Error::InvalidData("Vorbis floor1 masterbook OOB".into()));
+                        }
+                        m
                     } else {
                         0
                     };
                     let nsub = 1usize << sub;
                     let mut sbooks = Vec::with_capacity(nsub);
                     for _ in 0..nsub {
-                        sbooks.push(r.read(8).ok_or_else(|| Error::InvalidData("f1".into()))? as i32 - 1);
+                        let sb =
+                            r.read(8).ok_or_else(|| Error::InvalidData("f1".into()))? as i32 - 1;
+                        if sb >= codebooks.len() as i32 {
+                            return Err(Error::InvalidData(
+                                "Vorbis floor1 subclass book OOB".into(),
+                            ));
+                        }
+                        sbooks.push(sb);
                     }
                     class_dim.push(dim);
                     class_subclass.push(sub);
                     class_masterbooks.push(master);
                     subclass_books.push(sbooks);
                 }
-                let multiplier = r.read(2).ok_or_else(|| Error::InvalidData("f1".into()))? as i32 + 1;
+                let multiplier =
+                    r.read(2).ok_or_else(|| Error::InvalidData("f1".into()))? as i32 + 1;
                 let rangebits = r.read(4).ok_or_else(|| Error::InvalidData("f1".into()))?;
                 let mut x_list = Vec::with_capacity(65);
                 x_list.push(0);
                 x_list.push(1u32 << rangebits);
                 for &cls in &partition_classes {
                     for _ in 0..class_dim[cls] {
-                        x_list.push(r.read(rangebits).ok_or_else(|| Error::InvalidData("f1".into()))?);
+                        x_list.push(
+                            r.read(rangebits)
+                                .ok_or_else(|| Error::InvalidData("f1".into()))?,
+                        );
                     }
+                }
+                if x_list.len() > 66 {
+                    return Err(Error::InvalidData("Vorbis floor1 too many posts".into()));
                 }
                 let mut sorted_order: Vec<usize> = (0..x_list.len()).collect();
                 sorted_order.sort_by_key(|&i| x_list[i]);
@@ -571,24 +867,47 @@ fn parse_setup(ident: &[u8], setup: &[u8]) -> Result<SetupData> {
     }
 
     // 4. Residues
-    let res_count = r.read(6).ok_or_else(|| Error::InvalidData("res count".into()))? as usize + 1;
+    let res_count = r
+        .read(6)
+        .ok_or_else(|| Error::InvalidData("res count".into()))? as usize
+        + 1;
     let mut residues = Vec::with_capacity(res_count);
     for _ in 0..res_count {
-        let res_type = r.read(16).ok_or_else(|| Error::InvalidData("res type".into()))? as u16;
+        let res_type = r
+            .read(16)
+            .ok_or_else(|| Error::InvalidData("res type".into()))? as u16;
         if res_type > 2 {
             return Err(Error::InvalidData("invalid Vorbis residue type".into()));
         }
-        let begin = r.read(24).ok_or_else(|| Error::InvalidData("res begin".into()))? as usize;
-        let end = r.read(24).ok_or_else(|| Error::InvalidData("res end".into()))? as usize;
-        let partition_size = r.read(24).ok_or_else(|| Error::InvalidData("res psize".into()))? as usize + 1;
-        let classifications = r.read(6).ok_or_else(|| Error::InvalidData("res cls".into()))? as usize + 1;
-        let classbook = r.read(8).ok_or_else(|| Error::InvalidData("res cbook".into()))? as usize;
+        let begin = r
+            .read(24)
+            .ok_or_else(|| Error::InvalidData("res begin".into()))? as usize;
+        let end = r
+            .read(24)
+            .ok_or_else(|| Error::InvalidData("res end".into()))? as usize;
+        let partition_size =
+            r.read(24)
+                .ok_or_else(|| Error::InvalidData("res psize".into()))? as usize
+                + 1;
+        let classifications =
+            r.read(6)
+                .ok_or_else(|| Error::InvalidData("res cls".into()))? as usize
+                + 1;
+        let classbook =
+            r.read(8)
+                .ok_or_else(|| Error::InvalidData("res cbook".into()))? as usize;
+        if classbook >= codebooks.len() {
+            return Err(Error::InvalidData("Vorbis residue classbook OOB".into()));
+        }
 
         let mut cascades = Vec::with_capacity(classifications);
         for _ in 0..classifications {
-            let lo = r.read(3).ok_or_else(|| Error::InvalidData("res lo".into()))?;
+            let lo = r
+                .read(3)
+                .ok_or_else(|| Error::InvalidData("res lo".into()))?;
             let hi = if r.read_bit() == Some(1) {
-                r.read(5).ok_or_else(|| Error::InvalidData("res hi".into()))?
+                r.read(5)
+                    .ok_or_else(|| Error::InvalidData("res hi".into()))?
             } else {
                 0
             };
@@ -596,9 +915,16 @@ fn parse_setup(ident: &[u8], setup: &[u8]) -> Result<SetupData> {
         }
         let mut books = vec![[-1i32; 8]; classifications];
         for (c, &casc) in cascades.iter().enumerate() {
-            for b in 0..8 {
+            for (b, slot) in books[c].iter_mut().enumerate() {
                 if (casc & (1 << b)) != 0 {
-                    books[c][b] = r.read(8).ok_or_else(|| Error::InvalidData("res book".into()))? as i32;
+                    let book = r
+                        .read(8)
+                        .ok_or_else(|| Error::InvalidData("res book".into()))?
+                        as i32;
+                    if book >= codebooks.len() as i32 {
+                        return Err(Error::InvalidData("Vorbis residue book OOB".into()));
+                    }
+                    *slot = book;
                 }
             }
         }
@@ -614,42 +940,74 @@ fn parse_setup(ident: &[u8], setup: &[u8]) -> Result<SetupData> {
     }
 
     // 5. Mappings
-    let map_count = r.read(6).ok_or_else(|| Error::InvalidData("map count".into()))? as usize + 1;
+    let map_count = r
+        .read(6)
+        .ok_or_else(|| Error::InvalidData("map count".into()))? as usize
+        + 1;
     let mut mappings = Vec::with_capacity(map_count);
     for _ in 0..map_count {
         if r.read(16) != Some(0) {
             return Err(Error::InvalidData("invalid Vorbis mapping type".into()));
         }
         let submaps = if r.read_bit() == Some(1) {
-            r.read(4).ok_or_else(|| Error::InvalidData("map sub".into()))? as usize + 1
+            r.read(4)
+                .ok_or_else(|| Error::InvalidData("map sub".into()))? as usize
+                + 1
         } else {
             1
         };
         let mut coupling_mag = Vec::new();
         let mut coupling_ang = Vec::new();
         if r.read_bit() == Some(1) {
-            let steps = r.read(8).ok_or_else(|| Error::InvalidData("map coup".into()))? as usize + 1;
+            let steps =
+                r.read(8)
+                    .ok_or_else(|| Error::InvalidData("map coup".into()))? as usize
+                    + 1;
             let ch_bits = ilog((channels - 1) as u32);
             for _ in 0..steps {
-                coupling_mag.push(r.read(ch_bits).ok_or_else(|| Error::InvalidData("mag".into()))? as usize);
-                coupling_ang.push(r.read(ch_bits).ok_or_else(|| Error::InvalidData("ang".into()))? as usize);
+                let mag = r
+                    .read(ch_bits)
+                    .ok_or_else(|| Error::InvalidData("mag".into()))?
+                    as usize;
+                let ang = r
+                    .read(ch_bits)
+                    .ok_or_else(|| Error::InvalidData("ang".into()))?
+                    as usize;
+                if mag >= channels || ang >= channels || mag == ang {
+                    return Err(Error::InvalidData("Vorbis coupling channel OOB".into()));
+                }
+                coupling_mag.push(mag);
+                coupling_ang.push(ang);
             }
         }
         if r.read(2) != Some(0) {
-            return Err(Error::InvalidData("non-zero Vorbis mapping reserved".into()));
+            return Err(Error::InvalidData(
+                "non-zero Vorbis mapping reserved".into(),
+            ));
         }
         let mut mux = vec![0usize; channels];
         if submaps > 1 {
             for slot in &mut mux {
-                *slot = r.read(4).ok_or_else(|| Error::InvalidData("mux".into()))? as usize;
+                let m = r.read(4).ok_or_else(|| Error::InvalidData("mux".into()))? as usize;
+                if m >= submaps {
+                    return Err(Error::InvalidData("Vorbis mapping mux OOB".into()));
+                }
+                *slot = m;
             }
         }
         let mut submap_floor = Vec::with_capacity(submaps);
         let mut submap_residue = Vec::with_capacity(submaps);
         for _ in 0..submaps {
             let _time = r.read(8);
-            submap_floor.push(r.read(8).ok_or_else(|| Error::InvalidData("sfloor".into()))? as usize);
-            submap_residue.push(r.read(8).ok_or_else(|| Error::InvalidData("sres".into()))? as usize);
+            let fl = r
+                .read(8)
+                .ok_or_else(|| Error::InvalidData("sfloor".into()))? as usize;
+            let rs = r.read(8).ok_or_else(|| Error::InvalidData("sres".into()))? as usize;
+            if fl >= floors.len() || rs >= residues.len() {
+                return Err(Error::InvalidData("Vorbis submap index OOB".into()));
+            }
+            submap_floor.push(fl);
+            submap_residue.push(rs);
         }
         mappings.push(Mapping {
             coupling_mag,
@@ -661,13 +1019,25 @@ fn parse_setup(ident: &[u8], setup: &[u8]) -> Result<SetupData> {
     }
 
     // 6. Modes
-    let mode_count = r.read(6).ok_or_else(|| Error::InvalidData("mode count".into()))? as usize + 1;
+    let mode_count = r
+        .read(6)
+        .ok_or_else(|| Error::InvalidData("mode count".into()))? as usize
+        + 1;
     let mut modes = Vec::with_capacity(mode_count);
     for _ in 0..mode_count {
-        let blockflag = r.read_bit().ok_or_else(|| Error::InvalidData("mode bf".into()))? != 0;
-        let windowtype = r.read(16).ok_or_else(|| Error::InvalidData("mode wt".into()))?;
-        let transformtype = r.read(16).ok_or_else(|| Error::InvalidData("mode tt".into()))?;
-        let mapping = r.read(8).ok_or_else(|| Error::InvalidData("mode map".into()))? as usize;
+        let blockflag = r
+            .read_bit()
+            .ok_or_else(|| Error::InvalidData("mode bf".into()))?
+            != 0;
+        let windowtype = r
+            .read(16)
+            .ok_or_else(|| Error::InvalidData("mode wt".into()))?;
+        let transformtype = r
+            .read(16)
+            .ok_or_else(|| Error::InvalidData("mode tt".into()))?;
+        let mapping = r
+            .read(8)
+            .ok_or_else(|| Error::InvalidData("mode map".into()))? as usize;
         if windowtype != 0 || transformtype != 0 || mapping >= mappings.len() {
             return Err(Error::InvalidData("invalid Vorbis mode".into()));
         }
@@ -718,9 +1088,6 @@ impl VorbisDecoder {
         } else {
             ilog((setup.modes.len() - 1) as u32)
         };
-        // Vorbis I spec Section 4.3.7 IMDCT scale: `2.0 / N * (N/2)` = `1.0`?
-        // Note: in Vorbis I spec, forward MDCT divides by `N/4`, so `sum X[k] cos(...)` has exact scale `2.0 / N * N/2` -> `2.0` vs `1.0`:
-        // Verify: Vorbis spec `y[i] = sum_{k=0..N/2-1} Y[k] * cos(pi/(2n)*(2i+1+n/2)*(2k+1))` -> literally `scale = 1.0` (Wait: `vorbisdec.c` uses `scale = -1.0` on `inv_mdct_half` which equals `sum X[k] cos(...)`!).
         let imdct = [Imdct::new(bs0, 1.0), Imdct::new(bs1, 1.0)];
         let win = [vorbis_window(bs0), vorbis_window(bs1)];
 
@@ -759,7 +1126,10 @@ impl PacketDecoder for VorbisDecoder {
         let n2 = bs / 2;
 
         let (prev_win_flag, next_win_flag) = if blockflag {
-            (r.read_bit().unwrap_or(0) != 0, r.read_bit().unwrap_or(0) != 0)
+            (
+                r.read_bit().unwrap_or(0) != 0,
+                r.read_bit().unwrap_or(0) != 0,
+            )
         } else {
             (false, false)
         };
@@ -793,8 +1163,8 @@ impl PacketDecoder for VorbisDecoder {
         }
 
         // 3. Decode Residues per submap
-        for ch in 0..ch_count {
-            self.res_buf[ch][..n2].fill(0.0);
+        for buf in self.res_buf.iter_mut().take(ch_count) {
+            buf[..n2].fill(0.0);
         }
         for s in 0..mapping.submap_residue.len() {
             let mut sub_chs = [0usize; 16];
@@ -935,6 +1305,18 @@ impl PacketDecoder for VorbisDecoder {
         }
 
         self.prev_bs = Some(bs);
+        // Remap Vorbis I Section 4.3.9 multichannel order to SMPTE/WAVE order in-place.
+        if out_samples > 0 {
+            if ch_count == 3 {
+                // Vorbis: FL, FC, FR -> FL, FR, FC
+                self.planes.swap(1, 2);
+            } else if ch_count == 6 {
+                // Vorbis: FL, FC, FR, BL, BR, LFE -> FL, FR, FC, LFE, BL, BR
+                self.planes.swap(1, 2);
+                self.planes.swap(3, 5);
+                self.planes.swap(4, 5);
+            }
+        }
         Ok(out_samples)
     }
 
@@ -1023,18 +1405,17 @@ fn decode_floor(
                     }
                 }
                 let val = if *order % 2 == 1 {
-                    let s2 = omega.sin();
                     q *= 2.0 * ((coefs[*order - 1] as f64).cos() - cos_w);
                     p = p * p * (1.0 - cos_w * cos_w);
                     q = q * q;
-                    let _ = s2;
                     p + q
                 } else {
                     p = p * p * (1.0 - cos_w) * 0.5;
                     q = q * q * (1.0 + cos_w) * 0.5;
                     p + q
                 };
-                let linear_floor = (amp_db / val.max(1e-30).sqrt() - *amp_offset as f64) * 0.115_129_25;
+                let linear_floor =
+                    (amp_db / val.max(1e-30).sqrt() - *amp_offset as f64) * 0.115_129_25;
                 *slot = linear_floor.exp() as f32;
             }
             true
@@ -1220,6 +1601,72 @@ fn decode_residue(
         // Interleaved multichannel residue (most common for stereo Vorbis!).
         classifications.clear();
         classifications.resize(partitions_to_read + classwords, 0);
+        if ch_count == 2 {
+            // Hoist stereo channel slice split once outside all passes & partitions!
+            let (lo, hi) = res_buf.split_at_mut(sub_chs[1].max(sub_chs[0]));
+            let (c0, c1): (&mut [f32], &mut [f32]) = if sub_chs[0] < sub_chs[1] {
+                (&mut lo[sub_chs[0]], &mut hi[0])
+            } else {
+                (&mut hi[0], &mut lo[sub_chs[1]])
+            };
+            for pass in 0..8 {
+                let mut p = 0usize;
+                while p < partitions_to_read {
+                    if pass == 0 {
+                        let Some(mut temp) = class_cb.decode_scalar(r) else {
+                            return;
+                        };
+                        for i in (0..classwords).rev() {
+                            classifications[p + i] = temp % res.classifications;
+                            temp /= res.classifications;
+                        }
+                    }
+                    for _ in 0..classwords {
+                        if p >= partitions_to_read {
+                            break;
+                        }
+                        let vqbook = res.books[classifications[p]][pass];
+                        if vqbook >= 0 {
+                            let cb = &codebooks[vqbook as usize];
+                            let offset = actual_begin + p * part_size;
+                            let dim = cb.dimensions;
+                            if dim == 0 || cb.vq.is_empty() {
+                                return;
+                            }
+                            let mut i = 0usize;
+                            while i < part_size {
+                                let Some(sym) = cb.decode_scalar(r) else {
+                                    return;
+                                };
+                                let Some(vq) = cb.vq.get(sym * dim..sym * dim + dim) else {
+                                    return;
+                                };
+                                let base = offset + i;
+                                if (base & 1) == 0 && (dim & 1) == 0 {
+                                    let half_base = base >> 1;
+                                    for d in 0..(dim >> 1) {
+                                        c0[half_base + d] += vq[d * 2];
+                                        c1[half_base + d] += vq[d * 2 + 1];
+                                    }
+                                } else {
+                                    for (d, &val) in vq.iter().enumerate() {
+                                        let idx = base + d;
+                                        if (idx & 1) == 0 {
+                                            c0[idx >> 1] += val;
+                                        } else {
+                                            c1[idx >> 1] += val;
+                                        }
+                                    }
+                                }
+                                i += dim;
+                            }
+                        }
+                        p += 1;
+                    }
+                }
+            }
+            return;
+        }
         for pass in 0..8 {
             let mut p = 0usize;
             while p < partitions_to_read {
@@ -1242,35 +1689,21 @@ fn decode_residue(
                         let cb = &codebooks[vqbook as usize];
                         let offset = actual_begin + p * part_size;
                         let dim = cb.dimensions;
+                        if dim == 0 || cb.vq.is_empty() {
+                            return;
+                        }
                         let mut i = 0usize;
                         while i < part_size {
                             let Some(sym) = cb.decode_scalar(r) else {
                                 return;
                             };
-                            let vec_base = sym * dim;
-                            if ch_count == 2 {
-                                // Fast stereo specialization (zero division/modulo!).
-                                let (lo, hi) = res_buf.split_at_mut(sub_chs[1].max(sub_chs[0]));
-                                let (c0, c1) = if sub_chs[0] < sub_chs[1] {
-                                    (&mut lo[sub_chs[0]], &mut hi[0])
-                                } else {
-                                    (&mut hi[0], &mut lo[sub_chs[1]])
-                                };
-                                for d in 0..dim {
-                                    let idx = offset + i + d;
-                                    let val = cb.vq[vec_base + d];
-                                    if (idx & 1) == 0 {
-                                        c0[idx >> 1] += val;
-                                    } else {
-                                        c1[idx >> 1] += val;
-                                    }
-                                }
-                            } else {
-                                for d in 0..dim {
-                                    let idx = offset + i + d;
-                                    let ch = sub_chs[idx % ch_count];
-                                    res_buf[ch][idx / ch_count] += cb.vq[vec_base + d];
-                                }
+                            let Some(vq) = cb.vq.get(sym * dim..sym * dim + dim) else {
+                                return;
+                            };
+                            for (d, &val) in vq.iter().enumerate() {
+                                let idx = offset + i + d;
+                                let ch = sub_chs[idx % ch_count];
+                                res_buf[ch][idx / ch_count] += val;
                             }
                             i += dim;
                         }
@@ -1317,6 +1750,9 @@ fn decode_residue(
                         let cb = &codebooks[vqbook as usize];
                         let offset = actual_begin + p * part_size;
                         let dim = cb.dimensions;
+                        if dim == 0 || cb.vq.is_empty() {
+                            return;
+                        }
                         let dst = &mut res_buf[ch];
                         if res.res_type == 0 {
                             let step = part_size / dim;
@@ -1324,9 +1760,11 @@ fn decode_residue(
                                 let Some(sym) = cb.decode_scalar(r) else {
                                     return;
                                 };
-                                let vbase = sym * dim;
-                                for d in 0..dim {
-                                    dst[offset + i + d * step] += cb.vq[vbase + d];
+                                let Some(vq) = cb.vq.get(sym * dim..sym * dim + dim) else {
+                                    return;
+                                };
+                                for (d, &val) in vq.iter().enumerate() {
+                                    dst[offset + i + d * step] += val;
                                 }
                             }
                         } else {
@@ -1335,9 +1773,11 @@ fn decode_residue(
                                 let Some(sym) = cb.decode_scalar(r) else {
                                     return;
                                 };
-                                let vbase = sym * dim;
-                                for d in 0..dim {
-                                    dst[offset + i + d] += cb.vq[vbase + d];
+                                let Some(vq) = cb.vq.get(sym * dim..sym * dim + dim) else {
+                                    return;
+                                };
+                                for (d, &val) in vq.iter().enumerate() {
+                                    dst[offset + i + d] += val;
                                 }
                                 i += dim;
                             }

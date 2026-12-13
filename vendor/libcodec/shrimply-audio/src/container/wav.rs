@@ -2,7 +2,9 @@
 
 //! RIFF WAVE / RF64 container parser (O(1) arithmetic random seek).
 
-use crate::container::{AudioStreamInfo, CodecConfig, CodecId, Error, PcmFormat, Result, TrackIndex};
+use crate::container::{
+    AudioStreamInfo, CodecConfig, CodecId, Error, PcmFormat, Result, TrackIndex,
+};
 use crate::index::PacketIndex;
 use crate::source::MediaSource;
 
@@ -82,6 +84,11 @@ pub fn parse(source: &mut MediaSource) -> Result<TrackIndex> {
                 return Err(Error::InvalidData("invalid WAV channel/rate".into()));
             }
             let expected_align = (channels as u32) * (pcm_fmt.bytes_per_sample() as u32);
+            if block_align != 0 && block_align < expected_align {
+                return Err(Error::InvalidData(
+                    "WAV block_align smaller than sample frame".into(),
+                ));
+            }
             let align = if block_align == 0 {
                 expected_align
             } else {

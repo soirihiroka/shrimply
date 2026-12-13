@@ -84,10 +84,6 @@ impl PacketIndex {
         }
         // `partition_point` returns the first entry with `sample_start > raw_sample`.
         let next = entries.partition_point(|e| e.sample_start <= raw_sample);
-        if next == 0 {
-            Some(0)
-        } else {
-            Some(next - 1)
-        }
+        if next == 0 { Some(0) } else { Some(next - 1) }
     }
 }

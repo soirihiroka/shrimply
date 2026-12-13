@@ -5,6 +5,7 @@
 use crate::bits::BitReader;
 use crate::codec::PacketDecoder;
 use crate::container::{Error, Result};
+use crate::math::unzigzag_i32;
 
 const RICE_THRESHOLD: u32 = 8;
 
@@ -35,7 +36,9 @@ pub struct AlacDecoder {
 impl AlacDecoder {
     pub fn new(cookie: &[u8]) -> Result<Self> {
         if cookie.len() < 24 {
-            return Err(Error::InvalidData("ALAC magic cookie must be >= 24 bytes".into()));
+            return Err(Error::InvalidData(
+                "ALAC magic cookie must be >= 24 bytes".into(),
+            ));
         }
         let max_samples_per_frame =
             u32::from_be_bytes([cookie[0], cookie[1], cookie[2], cookie[3]]) as usize;
@@ -82,7 +85,9 @@ impl AlacDecoder {
         nb_samples_out: &mut Option<usize>,
     ) -> Result<()> {
         if ch_index + elem_channels > self.channels {
-            return Err(Error::InvalidData("ALAC element exceeds channel count".into()));
+            return Err(Error::InvalidData(
+                "ALAC element exceeds channel count".into(),
+            ));
         }
         r.consume(4); // element instance tag
         r.consume(12); // unused header bits
@@ -110,7 +115,9 @@ impl AlacDecoder {
         match *nb_samples_out {
             None => *nb_samples_out = Some(output_samples),
             Some(prev) if prev != output_samples => {
-                return Err(Error::InvalidData("ALAC element sample count mismatch".into()));
+                return Err(Error::InvalidData(
+                    "ALAC element sample count mismatch".into(),
+                ));
             }
             _ => {}
         }
@@ -140,7 +147,9 @@ impl AlacDecoder {
                 lpc_quant[ch] = r.read(4);
                 hist_mult[ch] = r.read(3);
                 lpc_order[ch] = r.read(5) as usize;
-                if lpc_order[ch] >= self.max_samples_per_frame || lpc_quant[ch] == 0 {
+                if lpc_order[ch] >= self.max_samples_per_frame
+                    || (lpc_order[ch] > 0 && lpc_order[ch] != 31 && lpc_quant[ch] == 0)
+                {
                     return Err(Error::InvalidData("invalid ALAC LPC params".into()));
                 }
                 for i in (0..lpc_order[ch]).rev() {
@@ -150,8 +159,8 @@ impl AlacDecoder {
 
             if actual_extra_bits > 0 {
                 for i in 0..output_samples {
-                    for ch in 0..elem_channels {
-                        self.extra_buf[ch][i] = r.read(actual_extra_bits);
+                    for extra in self.extra_buf.iter_mut().take(elem_channels) {
+                        extra[i] = r.read(actual_extra_bits);
                     }
                 }
             }
@@ -168,10 +177,7 @@ impl AlacDecoder {
                 )?;
 
                 if pred_type[ch] == 15 {
-                    lpc_prediction_order31(
-                        &mut self.err_buf[ch][..output_samples],
-                        bps,
-                    );
+                    lpc_prediction_order31(&mut self.err_buf[ch][..output_samples], bps);
                 }
                 lpc_prediction(
                     &self.err_buf[ch][..output_samples],
@@ -184,8 +190,8 @@ impl AlacDecoder {
         } else {
             let ss = self.sample_size as u32;
             for i in 0..output_samples {
-                for ch in 0..elem_channels {
-                    self.out_buf[ch][i] = r.read_signed(ss);
+                for out_ch in self.out_buf.iter_mut().take(elem_channels) {
+                    out_ch[i] = r.read_signed(ss);
                 }
             }
             actual_extra_bits = 0;
@@ -254,6 +260,7 @@ impl PacketDecoder for AlacDecoder {
                     ch_index += 2;
                 }
                 ID_DSE => {
+                    let _tag = r.read(4);
                     let align = r.read_bool();
                     let mut count = r.read(8) as usize;
                     if count == 255 {
@@ -267,13 +274,15 @@ impl PacketDecoder for AlacDecoder {
                 ID_FIL => {
                     let mut count = r.read(4) as usize;
                     if count == 15 {
-                        count += r.read(8) as usize - 1;
+                        count = count + r.read(8) as usize - 1;
                     }
                     r.skip_bits(count * 8);
                 }
                 ID_END => break,
                 ID_CCE | ID_PCE => {
-                    return Err(Error::Unsupported(format!("unsupported ALAC element tag {tag}")));
+                    return Err(Error::Unsupported(format!(
+                        "unsupported ALAC element tag {tag}"
+                    )));
                 }
                 _ => break,
             }
@@ -286,14 +295,11 @@ impl PacketDecoder for AlacDecoder {
                 self.planes.swap(0, 1);
                 self.planes.swap(1, 2);
             } else if self.channels == 6 {
-                // ALAC: C, L, R, Ls, Rs, LFE -> FL, FR, FC, LFE, BL, BR
-                let order = [1, 2, 0, 5, 3, 4];
-                let mut reordered = Vec::with_capacity(6);
-                let mut old: Vec<Option<Vec<f32>>> = self.planes.drain(..).map(Some).collect();
-                for &idx in &order {
-                    reordered.push(old[idx].take().unwrap());
-                }
-                self.planes = reordered;
+                // ALAC: C, L, R, Ls, Rs, LFE -> FL, FR, FC, LFE, BL, BR ([1, 2, 0, 5, 3, 4]) in-place.
+                self.planes.swap(0, 1);
+                self.planes.swap(1, 2);
+                self.planes.swap(3, 5);
+                self.planes.swap(4, 5);
             }
             Ok(samples)
         } else {
@@ -306,11 +312,6 @@ impl PacketDecoder for AlacDecoder {
     }
 
     fn reset(&mut self) {}
-}
-
-#[inline(always)]
-fn log2_u32(v: u32) -> u32 {
-    if v == 0 { 0 } else { 31 - v.leading_zeros() }
 }
 
 #[inline(always)]
@@ -356,10 +357,10 @@ fn rice_decompress(
         if r.bits_left() == 0 {
             return Err(Error::InvalidData("truncated ALAC rice stream".into()));
         }
-        let k = log2_u32((history >> 9) + 3).min(rice_limit);
+        let k = ((history >> 9) + 3).ilog2().min(rice_limit);
         let x = decode_scalar(r, k, bps).wrapping_add(sign_modifier);
         sign_modifier = 0;
-        out[i] = ((x >> 1) as i32) ^ -((x & 1) as i32);
+        out[i] = unzigzag_i32(x);
 
         if x > 0xFFFF {
             history = 0xFFFF;
@@ -371,7 +372,7 @@ fn rice_decompress(
 
         if history < 128 && i + 1 < nb_samples {
             let k_zero = (7u32
-                .saturating_sub(log2_u32(history))
+                .saturating_sub(history.checked_ilog2().unwrap_or(0))
                 .wrapping_add((history + 16) >> 6))
             .min(rice_limit);
             let block_size = decode_scalar(r, k_zero, 16) as usize;
@@ -396,13 +397,68 @@ fn lpc_prediction_order31(buf: &mut [i32], bps: u32) {
     }
 }
 
-fn lpc_prediction(
+#[inline(always)]
+fn lpc_predict_fixed<const ORDER: usize>(
     err: &[i32],
     out: &mut [i32],
     bps: u32,
     coefs: &mut [i16],
     lpc_quant: u32,
 ) {
+    let n = err.len();
+    let mut c = [0i32; ORDER];
+    for j in 0..ORDER {
+        c[j] = coefs[j] as i32;
+    }
+    let round = 1i64 << (lpc_quant - 1);
+    for i in (ORDER + 1)..n {
+        let base = i - ORDER - 1;
+        let window = &out[base..=base + ORDER];
+        let d = window[0];
+        let mut acc = 0i32;
+        for j in 0..ORDER {
+            acc = acc.wrapping_add(window[1 + j].wrapping_sub(d).wrapping_mul(c[j]));
+        }
+        let pred = ((acc as i64 + round) >> lpc_quant) as i32;
+        let mut error_val = err[i];
+        out[i] = sign_extend(pred.wrapping_add(d).wrapping_add(error_val), bps);
+
+        if error_val > 0 {
+            for j in 0..ORDER {
+                let diff = d.wrapping_sub(out[base + 1 + j]);
+                if diff != 0 {
+                    let sign = if diff > 0 { 1 } else { -1 };
+                    c[j] = (c[j] as i16).wrapping_sub(sign as i16) as i32;
+                    let val = if diff > 0 { diff } else { diff.wrapping_neg() };
+                    error_val =
+                        error_val.wrapping_sub((val >> lpc_quant).wrapping_mul(j as i32 + 1));
+                    if error_val <= 0 {
+                        break;
+                    }
+                }
+            }
+        } else if error_val < 0 {
+            for j in 0..ORDER {
+                let diff = d.wrapping_sub(out[base + 1 + j]);
+                if diff != 0 {
+                    let sign = if diff > 0 { -1 } else { 1 };
+                    c[j] = (c[j] as i16).wrapping_sub(sign as i16) as i32;
+                    let val = if diff > 0 { diff.wrapping_neg() } else { diff };
+                    error_val =
+                        error_val.wrapping_sub((val >> lpc_quant).wrapping_mul(j as i32 + 1));
+                    if error_val >= 0 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    for j in 0..ORDER {
+        coefs[j] = c[j] as i16;
+    }
+}
+
+fn lpc_prediction(err: &[i32], out: &mut [i32], bps: u32, coefs: &mut [i16], lpc_quant: u32) {
     let n = err.len();
     if n == 0 {
         return;
@@ -428,29 +484,54 @@ fn lpc_prediction(
         out[i] = sign_extend(out[i - 1].wrapping_add(err[i]), bps);
     }
 
-    let round = 1i64 << (lpc_quant - 1);
-    for i in (order + 1)..n {
-        let base = i - order - 1;
-        let d = out[base];
-        let mut acc = 0i32;
-        for (j, &c) in coefs.iter().enumerate() {
-            acc = acc.wrapping_add(out[base + 1 + j].wrapping_sub(d).wrapping_mul(c as i32));
-        }
-        let pred = ((acc as i64 + round) >> lpc_quant) as i32;
-        let mut error_val = err[i];
-        out[i] = sign_extend(pred.wrapping_add(d).wrapping_add(error_val), bps);
-
-        let error_sign = error_val.signum();
-        if error_sign != 0 {
-            for (j, c) in coefs.iter_mut().enumerate() {
-                if error_val.wrapping_mul(error_sign) <= 0 {
-                    break;
+    match order {
+        4 => lpc_predict_fixed::<4>(err, out, bps, coefs, lpc_quant),
+        6 => lpc_predict_fixed::<6>(err, out, bps, coefs, lpc_quant),
+        8 => lpc_predict_fixed::<8>(err, out, bps, coefs, lpc_quant),
+        12 => lpc_predict_fixed::<12>(err, out, bps, coefs, lpc_quant),
+        _ => {
+            let round = 1i64 << (lpc_quant - 1);
+            for i in (order + 1)..n {
+                let base = i - order - 1;
+                let d = out[base];
+                let mut acc = 0i32;
+                for (j, &c) in coefs.iter().enumerate() {
+                    acc =
+                        acc.wrapping_add(out[base + 1 + j].wrapping_sub(d).wrapping_mul(c as i32));
                 }
-                let diff = d.wrapping_sub(out[base + 1 + j]);
-                let sign = diff.signum() * error_sign;
-                *c = c.wrapping_sub(sign as i16);
-                let val = diff.wrapping_mul(sign);
-                error_val = error_val.wrapping_sub((val >> lpc_quant).wrapping_mul(j as i32 + 1));
+                let pred = ((acc as i64 + round) >> lpc_quant) as i32;
+                let mut error_val = err[i];
+                out[i] = sign_extend(pred.wrapping_add(d).wrapping_add(error_val), bps);
+
+                if error_val > 0 {
+                    for (j, c) in coefs.iter_mut().enumerate() {
+                        let diff = d.wrapping_sub(out[base + 1 + j]);
+                        if diff != 0 {
+                            let sign = if diff > 0 { 1i16 } else { -1i16 };
+                            *c = c.wrapping_sub(sign);
+                            let val = if diff > 0 { diff } else { diff.wrapping_neg() };
+                            error_val = error_val
+                                .wrapping_sub((val >> lpc_quant).wrapping_mul(j as i32 + 1));
+                            if error_val <= 0 {
+                                break;
+                            }
+                        }
+                    }
+                } else if error_val < 0 {
+                    for (j, c) in coefs.iter_mut().enumerate() {
+                        let diff = d.wrapping_sub(out[base + 1 + j]);
+                        if diff != 0 {
+                            let sign = if diff > 0 { -1i16 } else { 1i16 };
+                            *c = c.wrapping_sub(sign);
+                            let val = if diff > 0 { diff.wrapping_neg() } else { diff };
+                            error_val = error_val
+                                .wrapping_sub((val >> lpc_quant).wrapping_mul(j as i32 + 1));
+                            if error_val >= 0 {
+                                break;
+                            }
+                        }
+                    }
+                }
             }
         }
     }

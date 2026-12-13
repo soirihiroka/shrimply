@@ -2,7 +2,9 @@
 
 //! AIFF / AIFC container parser (O(1) arithmetic random seek).
 
-use crate::container::{AudioStreamInfo, CodecConfig, CodecId, Error, PcmFormat, Result, TrackIndex};
+use crate::container::{
+    AudioStreamInfo, CodecConfig, CodecId, Error, PcmFormat, Result, TrackIndex,
+};
 use crate::index::PacketIndex;
 use crate::source::MediaSource;
 
@@ -53,7 +55,11 @@ pub fn parse(source: &mut MediaSource) -> Result<TrackIndex> {
             let num_frames = u32::from_be_bytes([buf[2], buf[3], buf[4], buf[5]]) as u64;
             let bits = u16::from_be_bytes([buf[6], buf[7]]);
             let rate_bytes: [u8; 10] = buf[8..18].try_into().unwrap();
-            let sample_rate = parse_extended_f80(&rate_bytes).round() as u32;
+            let rate = parse_extended_f80(&rate_bytes);
+            if !rate.is_finite() || rate <= 0.0 || rate > 768_000.0 {
+                return Err(Error::InvalidData("invalid AIFF sample rate".into()));
+            }
+            let sample_rate = rate.round() as u32;
 
             let comp = if is_aifc && read_len >= 22 {
                 [buf[18], buf[19], buf[20], buf[21]]
@@ -80,7 +86,9 @@ pub fn parse(source: &mut MediaSource) -> Result<TrackIndex> {
                 }
             };
             if channels == 0 || sample_rate == 0 {
-                return Err(Error::InvalidData("invalid AIFF channels/sample_rate".into()));
+                return Err(Error::InvalidData(
+                    "invalid AIFF channels/sample_rate".into(),
+                ));
             }
             comm = Some((pcm_fmt, channels, sample_rate, num_frames));
         } else if id == b"SSND" {
@@ -91,7 +99,9 @@ pub fn parse(source: &mut MediaSource) -> Result<TrackIndex> {
             source.read_exact_at(pos, &mut sbuf)?;
             let block_offset = u32::from_be_bytes([sbuf[0], sbuf[1], sbuf[2], sbuf[3]]) as u64;
             let data_start = pos + 8 + block_offset;
-            let data_len = size.saturating_sub(8 + block_offset).min(total_len.saturating_sub(data_start));
+            let data_len = size
+                .saturating_sub(8 + block_offset)
+                .min(total_len.saturating_sub(data_start));
             ssnd = Some((data_start, data_len));
             if comm.is_some() {
                 break;

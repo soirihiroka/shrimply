@@ -6,7 +6,9 @@
 
 use crate::container::adts::AAC_SAMPLE_RATES;
 use crate::container::flac::parse_streaminfo_bytes;
-use crate::container::{AudioStreamInfo, CodecConfig, CodecId, Error, PcmFormat, Result, TrackIndex};
+use crate::container::{
+    AudioStreamInfo, CodecConfig, CodecId, Error, PcmFormat, Result, TrackIndex,
+};
 use crate::index::{PacketEntry, PacketIndex};
 use crate::source::MediaSource;
 
@@ -53,11 +55,12 @@ impl<'a> Iterator for BoxIter<'a> {
         } else {
             (8, size32)
         };
-        if total_size < hdr_len || self.pos + total_size > self.data.len() {
+        let end = self.pos.checked_add(total_size)?;
+        if total_size < hdr_len || end > self.data.len() {
             return None;
         }
-        let body = &self.data[self.pos + hdr_len..self.pos + total_size];
-        self.pos += total_size;
+        let body = &self.data[self.pos + hdr_len..end];
+        self.pos = end;
         Some((kind, body))
     }
 }
@@ -83,7 +86,10 @@ pub fn parse(source: &mut MediaSource, track_index: usize) -> Result<TrackIndex>
         } else {
             (8u64, size32)
         };
-        if box_size < hdr_len || pos + box_size > total_len {
+        let Some(box_end) = pos.checked_add(box_size) else {
+            break;
+        };
+        if box_size < hdr_len || box_end > total_len {
             break;
         }
         if kind == b"moov" {
@@ -206,9 +212,7 @@ fn parse_audio_trak(trak: &[u8], movie_timescale: u32) -> Result<Option<TrackInd
     let Some(minf) = minf else {
         return Ok(None);
     };
-    let stbl = BoxIter::new(minf)
-        .find(|(k, _)| k == b"stbl")
-        .map(|(_, b)| b)
+    let stbl = find_child_box(minf, b"stbl")
         .ok_or_else(|| Error::InvalidData("MP4 audio track missing stbl".into()))?;
 
     let mut stsd = None;
@@ -236,7 +240,9 @@ fn parse_audio_trak(trak: &[u8], movie_timescale: u32) -> Result<Option<TrackInd
         sample_rate = timescale;
     }
     if sample_rate == 0 {
-        return Err(Error::InvalidData("MP4 audio track has zero sample rate".into()));
+        return Err(Error::InvalidData(
+            "MP4 audio track has zero sample rate".into(),
+        ));
     }
     let stts = stts.ok_or_else(|| Error::InvalidData("MP4 missing stts".into()))?;
     let stsc = stsc.ok_or_else(|| Error::InvalidData("MP4 missing stsc".into()))?;
@@ -416,15 +422,16 @@ fn parse_audio_trak(trak: &[u8], movie_timescale: u32) -> Result<Option<TrackInd
         } else {
             ((ed.media_time.max(0) as u128 * sample_rate as u128) / ts_den as u128) as u32
         };
+        let eff_delay = delay.max(extra_delay);
         let dur = if ed.segment_duration > 0 && movie_timescale > 0 {
             let scaled = (ed.segment_duration as u128 * sample_rate as u128
                 + (movie_timescale as u128 / 2))
                 / movie_timescale as u128;
-            (scaled as u64).min(raw_total.saturating_sub(delay as u64))
+            (scaled as u64).min(raw_total.saturating_sub(eff_delay as u64))
         } else {
-            raw_total.saturating_sub(delay as u64)
+            raw_total.saturating_sub(eff_delay as u64)
         };
-        (delay.max(extra_delay), dur)
+        (eff_delay, dur)
     } else {
         (extra_delay, raw_total.saturating_sub(extra_delay as u64))
     };
@@ -469,7 +476,7 @@ fn parse_stsd(stsd: &[u8]) -> Result<(CodecId, u32, u16, CodecConfig, u32)> {
     let version = be_u16(&entry[8..10]);
     let mut channels = be_u16(&entry[16..18]);
     let sample_size = be_u16(&entry[18..20]);
-    let mut sample_rate = (be_u32(&entry[24..28]) >> 16) as u32;
+    let mut sample_rate = be_u32(&entry[24..28]) >> 16;
 
     let children_off = match version {
         0 => 28,
@@ -478,7 +485,10 @@ fn parse_stsd(stsd: &[u8]) -> Result<(CodecId, u32, u16, CodecConfig, u32)> {
             if entry.len() < 64 {
                 return Err(Error::InvalidData("truncated AudioSampleEntry v2".into()));
             }
-            sample_rate = f64::from_bits(be_u64(&entry[48..56])).round() as u32;
+            let sr = f64::from_bits(be_u64(&entry[48..56]));
+            if sr.is_finite() && sr > 0.0 && sr <= 768_000.0 {
+                sample_rate = sr.round() as u32;
+            }
             channels = be_u32(&entry[56..60]) as u16;
             64
         }
@@ -491,8 +501,7 @@ fn parse_stsd(stsd: &[u8]) -> Result<(CodecId, u32, u16, CodecConfig, u32)> {
             // Find `esds` (directly or nested inside QuickTime `wave` atom).
             let esds = find_child_box(children, b"esds")
                 .or_else(|| {
-                    find_child_box(children, b"wave")
-                        .and_then(|w| find_child_box(w, b"esds"))
+                    find_child_box(children, b"wave").and_then(|w| find_child_box(w, b"esds"))
                 })
                 .ok_or_else(|| Error::InvalidData("mp4a missing esds".into()))?;
             let (obj_type, asc) = parse_esds(esds)?;
@@ -524,8 +533,7 @@ fn parse_stsd(stsd: &[u8]) -> Result<(CodecId, u32, u16, CodecConfig, u32)> {
         b"alac" => {
             let alac_box = find_child_box(children, b"alac")
                 .or_else(|| {
-                    find_child_box(children, b"wave")
-                        .and_then(|w| find_child_box(w, b"alac"))
+                    find_child_box(children, b"wave").and_then(|w| find_child_box(w, b"alac"))
                 })
                 .ok_or_else(|| Error::InvalidData("alac entry missing alac cookie box".into()))?;
             // Strip 4-byte FullBox version/flags if present (28 bytes total -> last 24 bytes),
@@ -541,8 +549,16 @@ fn parse_stsd(stsd: &[u8]) -> Result<(CodecId, u32, u16, CodecConfig, u32)> {
             let cookie_rate = be_u32(&cookie[20..24]);
             Ok((
                 CodecId::Alac,
-                if cookie_rate > 0 { cookie_rate } else { sample_rate },
-                if cookie_channels > 0 { cookie_channels } else { channels },
+                if cookie_rate > 0 {
+                    cookie_rate
+                } else {
+                    sample_rate
+                },
+                if cookie_channels > 0 {
+                    cookie_channels
+                } else {
+                    channels
+                },
                 CodecConfig::AlacCookie(cookie),
                 0,
             ))
@@ -559,7 +575,11 @@ fn parse_stsd(stsd: &[u8]) -> Result<(CodecId, u32, u16, CodecConfig, u32)> {
             let gain = i16::from_be_bytes([dops[8], dops[9]]);
             let family = dops[10];
             let (sc, cc, map) = if family == 0 {
-                (1u8, if ch == 2 { 1 } else { 0 }, if ch == 2 { vec![0, 1] } else { vec![0] })
+                (
+                    1u8,
+                    if ch == 2 { 1 } else { 0 },
+                    if ch == 2 { vec![0, 1] } else { vec![0] },
+                )
             } else {
                 if dops.len() < 13 + ch as usize {
                     return Err(Error::InvalidData("truncated dOps mapping".into()));
@@ -613,7 +633,13 @@ fn parse_stsd(stsd: &[u8]) -> Result<(CodecId, u32, u16, CodecConfig, u32)> {
                 32 => PcmFormat::I32Le,
                 _ => return Err(Error::Unsupported(format!("sowt {sample_size}-bit"))),
             };
-            Ok((CodecId::Pcm(fmt), sample_rate, channels, CodecConfig::None, 0))
+            Ok((
+                CodecId::Pcm(fmt),
+                sample_rate,
+                channels,
+                CodecConfig::None,
+                0,
+            ))
         }
         b"twos" => {
             let fmt = match sample_size {
@@ -623,13 +649,46 @@ fn parse_stsd(stsd: &[u8]) -> Result<(CodecId, u32, u16, CodecConfig, u32)> {
                 32 => PcmFormat::I32Be,
                 _ => return Err(Error::Unsupported(format!("twos {sample_size}-bit"))),
             };
-            Ok((CodecId::Pcm(fmt), sample_rate, channels, CodecConfig::None, 0))
+            Ok((
+                CodecId::Pcm(fmt),
+                sample_rate,
+                channels,
+                CodecConfig::None,
+                0,
+            ))
         }
-        b"in24" => Ok((CodecId::Pcm(PcmFormat::I24Be), sample_rate, channels, CodecConfig::None, 0)),
-        b"in32" => Ok((CodecId::Pcm(PcmFormat::I32Be), sample_rate, channels, CodecConfig::None, 0)),
-        b"fl32" => Ok((CodecId::Pcm(PcmFormat::F32Be), sample_rate, channels, CodecConfig::None, 0)),
-        b"fl64" => Ok((CodecId::Pcm(PcmFormat::F64Be), sample_rate, channels, CodecConfig::None, 0)),
-        b"raw " => Ok((CodecId::Pcm(PcmFormat::U8), sample_rate, channels, CodecConfig::None, 0)),
+        b"in24" | b"in32" | b"fl32" | b"fl64" => {
+            let is_le = find_child_box(children, b"enda")
+                .or_else(|| {
+                    find_child_box(children, b"wave").and_then(|w| find_child_box(w, b"enda"))
+                })
+                .is_some_and(|e| e.len() >= 2 && be_u16(&e[0..2]) == 1);
+            let fmt = match (&fourcc, is_le) {
+                (b"in24", true) => PcmFormat::I24Le,
+                (b"in24", false) => PcmFormat::I24Be,
+                (b"in32", true) => PcmFormat::I32Le,
+                (b"in32", false) => PcmFormat::I32Be,
+                (b"fl32", true) => PcmFormat::F32Le,
+                (b"fl32", false) => PcmFormat::F32Be,
+                (b"fl64", true) => PcmFormat::F64Le,
+                (b"fl64", false) => PcmFormat::F64Be,
+                _ => unreachable!(),
+            };
+            Ok((
+                CodecId::Pcm(fmt),
+                sample_rate,
+                channels,
+                CodecConfig::None,
+                0,
+            ))
+        }
+        b"raw " => Ok((
+            CodecId::Pcm(PcmFormat::U8),
+            sample_rate,
+            channels,
+            CodecConfig::None,
+            0,
+        )),
         _ => Err(Error::Unsupported(format!(
             "unsupported MP4 audio sample entry {:?}",
             String::from_utf8_lossy(&fourcc)

@@ -18,7 +18,7 @@ FFMPEG_ENV = PATH="$(FFMPEG_PREFIX)/bin:$(PATH)" \
 	RUSTFLAGS="-Zpre-link-arg=-L$(FFMPEG_PREFIX)/lib -C link-arg=-fuse-ld=lld"
 endif
 
-.PHONY: build check test bench bench-build fmt
+.PHONY: build check test bench bench-build fmt wasm-check wasm-build
 
 build:
 	$(CARGO) build --release -p shrimply-audio
@@ -29,6 +29,12 @@ check:
 
 test:
 	$(CARGO) test --release -p shrimply-audio
+
+wasm-check:
+	RUSTFLAGS="-C target-feature=+simd128" $(CARGO) check --target wasm32-unknown-unknown -p shrimply-audio
+
+wasm-build:
+	RUSTFLAGS="-C target-feature=+simd128" $(CARGO) build --release --target wasm32-unknown-unknown -p shrimply-audio
 
 bench-build:
 	$(FFMPEG_ENV) $(CARGO) build --release -p shrimply-audio --features ffmpeg-bench --example bench_ffmpeg

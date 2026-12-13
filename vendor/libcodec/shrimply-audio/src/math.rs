@@ -79,51 +79,147 @@ impl Imdct {
         self.n == 0
     }
 
-    /// Run IMDCT from `spec` (length `N/2`) into `out` (length `N`).
-    pub fn process(&mut self, spec: &[f32], out: &mut [f32]) {
+    /// Pre-twiddle + N/4 complex FFT into `self.buf[..n4]`.
+    #[inline(always)]
+    fn run_fft(&mut self, spec: &[f32]) {
         let n2 = self.n / 2;
         let n4 = self.n4;
         debug_assert_eq!(spec.len(), n2);
-        debug_assert_eq!(out.len(), self.n);
-
-        // Pre-twiddle: pack (X[2k], X[N/2 - 1 - 2k]) into N/4 complex values.
+        let pre_cos = &self.pre_cos[..n4];
+        let pre_sin = &self.pre_sin[..n4];
+        let buf = &mut self.buf[..n4];
         for k in 0..n4 {
             let xr = spec[2 * k];
             let xi = spec[n2 - 1 - 2 * k];
-            let c = self.pre_cos[k];
-            let s = self.pre_sin[k];
-            // (xr + i * xi) * (c - i * s)
-            self.buf[k] = Complex::new(xr * c + xi * s, xi * c - xr * s);
+            let c = pre_cos[k];
+            let s = pre_sin[k];
+            buf[k] = Complex::new(xr * c + xi * s, xi * c - xr * s);
         }
+        self.fft.process_with_scratch(buf, &mut self.scratch);
+    }
 
-        // Forward N/4-point complex FFT (AVX2/FMA/NEON accelerated via rustfft).
-        self.fft
-            .process_with_scratch(&mut self.buf, &mut self.scratch);
+    /// Core N/4 FFT + post-twiddle writing middle half `out[N/4..3N/4)`.
+    #[inline(always)]
+    fn process_middle(&mut self, spec: &[f32], out: &mut [f32]) {
+        let n2 = self.n / 2;
+        let n4 = self.n4;
+        debug_assert_eq!(out.len(), self.n);
+        self.run_fft(spec);
 
-        // Post-twiddle and unfold into 4 quadrants exploiting odd/even symmetry:
-        // Let z_m = buf[m] * scale * exp(-i * 2*pi/N * (m + 1/8)):
-        //   out[N/4 + 2m]       =  z_m.re
-        //   out[N/4 - 1 - 2m]   = -z_m.re
-        //   out[3N/4 - 1 - 2m]  =  z_m.im
-        //   out[3N/4 + 2m]      =  z_m.im
-        // Wait: let's verify signs with the unit test directly against naive cosine sum!
         let n34 = 3 * n4;
+        let buf = &self.buf[..n4];
+        let post_cos = &self.post_cos[..n4];
+        let post_sin = &self.post_sin[..n4];
+        let mid = &mut out[n4..n34];
         for m in 0..n4 {
-            let br = self.buf[m].re;
-            let bi = self.buf[m].im;
-            let c = self.post_cos[m];
-            let s = self.post_sin[m];
-            // z = (br + i*bi) * (c - i*s)
+            let br = buf[m].re;
+            let bi = buf[m].im;
+            let c = post_cos[m];
+            let s = post_sin[m];
             let zr = br * c + bi * s;
             let zi = bi * c - br * s;
 
-            out[n4 + 2 * m] = zi;
-            out[n34 - 1 - 2 * m] = -zr;
+            mid[2 * m] = zi;
+            mid[n2 - 1 - 2 * m] = -zr;
         }
-        // Mirror middle half [N/4 .. 3N/4) into outer quarters [0 .. N/4) and [3N/4 .. N).
+    }
+
+    /// Run IMDCT from `spec` (length `N/2`) into `out` (length `N`).
+    pub fn process(&mut self, spec: &[f32], out: &mut [f32]) {
+        self.process_middle(spec, out);
+        let n4 = self.n4;
+        let n34 = 3 * n4;
         for j in 0..n4 {
             out[n4 - 1 - j] = -out[n4 + j];
             out[n34 + j] = out[n34 - 1 - j];
+        }
+    }
+
+    /// Run IMDCT producing only the right half `out[N/2..N)` (used for seek warmup packets).
+    pub fn process_right_half(&mut self, spec: &[f32], out: &mut [f32]) {
+        self.process_middle(spec, out);
+        let n4 = self.n4;
+        let n34 = 3 * n4;
+        for j in 0..n4 {
+            out[n34 + j] = out[n34 - 1 - j];
+        }
+    }
+
+    /// Fused IMDCT + windowing + overlap-add for symmetric long blocks (AAC `ONLY_LONG_SEQ`),
+    /// eliminating the intermediate `N`-sample buffer write/read and outer-quarter mirror pass!
+    /// `w_prev` is `[0..N/2)` rising window; `w_cur_rev` is `[0..N/2)` falling window (`w_cur[N/2 - 1 - i]`).
+    pub fn process_windowed_overlap(
+        &mut self,
+        spec: &[f32],
+        ov: &mut [f32],
+        out: Option<&mut [f32]>,
+        w_prev: &[f32],
+        w_cur_rev: &[f32],
+    ) {
+        let n2 = self.n / 2;
+        let n4 = self.n4;
+        let n8 = n4 / 2;
+        debug_assert!(self.n.is_multiple_of(8));
+        debug_assert_eq!(ov.len(), n2);
+        self.run_fft(spec);
+        let buf = &self.buf[..n4];
+
+        let post_cos = &self.post_cos[..n4];
+        let post_sin = &self.post_sin[..n4];
+        if let Some(dst) = out {
+            for m in 0..n8 {
+                let br = buf[m].re;
+                let bi = buf[m].im;
+                let c = post_cos[m];
+                let s = post_sin[m];
+                let zr = br * c + bi * s;
+                let zi = bi * c - br * s;
+
+                let i0 = n4 - 1 - 2 * m;
+                let i1 = n4 + 2 * m;
+                dst[i0] = ov[i0] - zi * w_prev[i0];
+                dst[i1] = ov[i1] + zi * w_prev[i1];
+                let nr = -zr;
+                ov[i0] = nr * w_cur_rev[i0];
+                ov[i1] = nr * w_cur_rev[i1];
+            }
+            for q in 0..n8 {
+                let m = n8 + q;
+                let br = buf[m].re;
+                let bi = buf[m].im;
+                let c = post_cos[m];
+                let s = post_sin[m];
+                let zr = br * c + bi * s;
+                let zi = bi * c - br * s;
+
+                let i0 = 2 * q;
+                let i1 = n2 - 1 - 2 * q;
+                dst[i0] = ov[i0] + zr * w_prev[i0];
+                dst[i1] = ov[i1] - zr * w_prev[i1];
+                ov[i0] = zi * w_cur_rev[i0];
+                ov[i1] = zi * w_cur_rev[i1];
+            }
+        } else {
+            // Warmup-only: compute ONLY the right-half overlap `ov[0..N/2)` (half the post-twiddle!).
+            for m in 0..n8 {
+                let br = buf[m].re;
+                let bi = buf[m].im;
+                let nr = -(br * post_cos[m] + bi * post_sin[m]);
+                let i0 = n4 - 1 - 2 * m;
+                let i1 = n4 + 2 * m;
+                ov[i0] = nr * w_cur_rev[i0];
+                ov[i1] = nr * w_cur_rev[i1];
+            }
+            for q in 0..n8 {
+                let m = n8 + q;
+                let br = buf[m].re;
+                let bi = buf[m].im;
+                let zi = bi * post_cos[m] - br * post_sin[m];
+                let i0 = 2 * q;
+                let i1 = n2 - 1 - 2 * q;
+                ov[i0] = zi * w_cur_rev[i0];
+                ov[i1] = zi * w_cur_rev[i1];
+            }
         }
     }
 }
@@ -178,10 +274,50 @@ pub fn kbd_half_window(half_n: usize, alpha: f64) -> Vec<f32> {
         .collect()
 }
 
-/// Clamp a float into `[-1.0, 1.0]` and sanitize non-finite values to `0.0`.
+/// Replace non-finite float samples (NaN / Inf) with `0.0`.
 #[inline(always)]
 pub fn sanitize_sample<T: Float>(x: T) -> T {
     if x.is_finite() { x } else { T::zero() }
+}
+
+/// Greatest common divisor of two `u32` values (always >= 1).
+#[inline]
+pub fn gcd_u32(mut a: u32, mut b: u32) -> u32 {
+    while b != 0 {
+        let t = a % b;
+        a = b;
+        b = t;
+    }
+    a.max(1)
+}
+
+/// Fill one phase row of a normalized Kaiser-windowed sinc interpolation kernel.
+pub fn fill_kaiser_sinc_row(row: &mut [f32], frac: f64, cutoff: f64, beta: f64, denom: f64) {
+    let half = (row.len() / 2) as f64;
+    let mut sum = 0.0f64;
+    for (t, slot) in row.iter_mut().enumerate() {
+        let x = (t as f64 - half + 1.0) - frac;
+        let w_arg = x / half;
+        let win = if w_arg.abs() >= 1.0 {
+            0.0
+        } else {
+            bessel_i0(beta * (1.0 - w_arg * w_arg).sqrt()) / denom
+        };
+        let sinc = if x.abs() < 1e-12 {
+            cutoff
+        } else {
+            (PI * cutoff * x).sin() / (PI * x)
+        };
+        let v = sinc * win;
+        *slot = v as f32;
+        sum += v;
+    }
+    if sum.abs() > 1e-12 {
+        let inv = (1.0 / sum) as f32;
+        for slot in row.iter_mut() {
+            *slot *= inv;
+        }
+    }
 }
 
 /// Signed zigzag decode used by FLAC Rice residuals: `0->0, 1->-1, 2->1, 3->-2, ...`
@@ -195,12 +331,25 @@ pub fn unzigzag_i32(v: u32) -> i32 {
 ///
 /// Uses only 80 multiplications (12.8x fewer than direct 32x32 matrixing for MP3 polyphase synthesis).
 #[inline]
+#[allow(clippy::excessive_precision)]
 pub fn fast_dct32(x: &[f32; 32], out: &mut [f32; 32]) {
     const INV2COS32: [f32; 16] = [
-        0.500_602_998_2, 0.505_470_959_9, 0.515_447_309_9, 0.531_042_591_1,
-        0.553_103_896_0, 0.582_934_968_2, 0.622_504_123_0, 0.674_808_341_5,
-        0.744_536_271_0, 0.839_349_645_4, 0.972_568_237_9, 1.169_439_933_4,
-        1.484_164_616_3, 2.057_781_010_0, 3.407_608_418_5, 10.190_008_123_5,
+        0.500_602_998_2,
+        0.505_470_959_9,
+        0.515_447_309_9,
+        0.531_042_591_1,
+        0.553_103_896_0,
+        0.582_934_968_2,
+        0.622_504_123_0,
+        0.674_808_341_5,
+        0.744_536_271_0,
+        0.839_349_645_4,
+        0.972_568_237_9,
+        1.169_439_933_4,
+        1.484_164_616_3,
+        2.057_781_010_0,
+        3.407_608_418_5,
+        10.190_008_123_5,
     ];
     let mut a = [0.0f32; 16];
     let mut b = [0.0f32; 16];
@@ -223,10 +372,17 @@ pub fn fast_dct32(x: &[f32; 32], out: &mut [f32; 32]) {
 }
 
 #[inline(always)]
+#[allow(clippy::excessive_precision)]
 fn fast_dct16(x: &[f32; 16], out: &mut [f32; 16]) {
     const INV2COS16: [f32; 8] = [
-        0.502_419_286_2, 0.522_498_614_9, 0.566_944_034_8, 0.646_821_783_4,
-        0.788_154_623_5, 1.060_677_686_0, 1.722_447_098_2, 5.101_148_618_7,
+        0.502_419_286_2,
+        0.522_498_614_9,
+        0.566_944_034_8,
+        0.646_821_783_4,
+        0.788_154_623_5,
+        1.060_677_686_0,
+        1.722_447_098_2,
+        5.101_148_618_7,
     ];
     let mut a = [0.0f32; 8];
     let mut b = [0.0f32; 8];
@@ -249,9 +405,13 @@ fn fast_dct16(x: &[f32; 16], out: &mut [f32; 16]) {
 }
 
 #[inline(always)]
+#[allow(clippy::excessive_precision)]
 fn fast_dct8(x: &[f32; 8], out: &mut [f32; 8]) {
     const INV2COS8: [f32; 4] = [
-        0.509_795_579_1, 0.601_344_886_9, 0.899_976_223_1, 2.562_915_447_7,
+        0.509_795_579_1,
+        0.601_344_886_9,
+        0.899_976_223_1,
+        2.562_915_447_7,
     ];
     let a = [x[0] + x[7], x[1] + x[6], x[2] + x[5], x[3] + x[4]];
     let b = [
@@ -273,6 +433,7 @@ fn fast_dct8(x: &[f32; 8], out: &mut [f32; 8]) {
 }
 
 #[inline(always)]
+#[allow(clippy::excessive_precision)]
 fn fast_dct4(x: [f32; 4]) -> [f32; 4] {
     const C0: f32 = 0.541_196_100_1; // 1 / (2 * cos(pi / 8))
     const C1: f32 = 1.306_562_964_9; // 1 / (2 * cos(3 * pi / 8))
@@ -295,12 +456,8 @@ fn fast_dct4(x: [f32; 4]) -> [f32; 4] {
 /// `raw[17 - i] = -raw[i]` and `raw[35 - i] = raw[18 + i]`), then directly applies windowing
 /// and overlap-add into `out18` and `ov`.
 #[inline]
-pub fn fast_imdct36_windowed(
-    x: &[f32],
-    ov: &mut [f32],
-    out18: &mut [f32; 18],
-    win: &[f32; 36],
-) {
+#[allow(clippy::excessive_precision)]
+pub fn fast_imdct36_windowed(x: &[f32], ov: &mut [f32], out18: &mut [f32; 18], win: &[f32; 36]) {
     // Recurrence step: 2*cos(phi)*A(phi) = s[0] + sum_{k=1..17} s[k]*cos(2*k*phi)
     // where s[0] = x[0], s[k] = x[k] + x[k-1], because cos(36*phi) == 0.
     // Splitting even/odd k yields two 9-point cosine transforms with angles m*(2*i+19)*pi/18.
@@ -330,18 +487,36 @@ pub fn fast_imdct36_windowed(
     // inv_2cos_phi2[i]  = 1 / (2 * cos(pi/72 * (2*i + 55)))  [for 18 + i]
     // inv_2cos_2phi[i]  = 1 / (2 * cos(pi/36 * (2*i + 19)))  [dividing out 2*cos(2*phi) from o_out]
     const INV_2COS_PHI_LO: [f32; 9] = [
-        0.740_093_616_5, 0.821_339_815_9, 0.930_579_498_4, 1.082_840_285_1,
-        1.306_562_964_9, 1.662_754_761_7, 2.310_113_157_7, 3.830_648_787_8,
+        0.740_093_616_5,
+        0.821_339_815_9,
+        0.930_579_498_4,
+        1.082_840_285_1,
+        1.306_562_964_9,
+        1.662_754_761_7,
+        2.310_113_157_7,
+        3.830_648_787_8,
         11.462_792_813_0,
     ];
     const INV_2COS_PHI_HI: [f32; 9] = [
-        -0.678_170_852_5, -0.630_236_207_0, -0.592_844_523_7, -0.563_690_973_4,
-        -0.541_196_100_1, -0.524_264_562_6, -0.512_139_757_2, -0.504_314_480_3,
+        -0.678_170_852_5,
+        -0.630_236_207_0,
+        -0.592_844_523_7,
+        -0.563_690_973_4,
+        -0.541_196_100_1,
+        -0.524_264_562_6,
+        -0.512_139_757_2,
+        -0.504_314_480_3,
         -0.500_476_342_6,
     ];
     const INV_2COS_2PHI: [f32; 9] = [
-        -5.736_856_622_8, -1.931_851_652_6, -1.183_100_791_6, -0.871_723_397_8,
-        -0.707_106_781_2, -0.610_387_294_4, -0.551_688_959_5, -0.517_638_090_2,
+        -5.736_856_622_8,
+        -1.931_851_652_6,
+        -1.183_100_791_6,
+        -0.871_723_397_8,
+        -std::f32::consts::FRAC_1_SQRT_2,
+        -0.610_387_294_4,
+        -0.551_688_959_5,
+        -0.517_638_090_2,
         -0.501_909_918_8,
     ];
 
@@ -364,6 +539,7 @@ pub fn fast_imdct36_windowed(
 ///
 /// Exploits symmetric folding around `i = 4` (only 13 multiplications total!).
 #[inline(always)]
+#[allow(clippy::excessive_precision)]
 fn fast_dct3_9(a: &[f32; 9]) -> [f32; 9] {
     // Notice for i vs 8 - i:
     //   cos(m * (2*(8-i) + 1) * pi / 18) = cos(m * pi - m * (2*i + 1) * pi / 18) = (-1)^m * cos(...)
@@ -407,6 +583,279 @@ fn fast_dct3_9(a: &[f32; 9]) -> [f32; 9] {
     ]
 }
 
+/// Dual 32-tap FIR dot product `(dot(hl, w), dot(hr, w))` with sound WASM SIMD128 acceleration.
+#[inline(always)]
+pub fn dual_dot_f32_32(hl: &[f32; 32], hr: &[f32; 32], w: &[f32; 32]) -> (f32, f32) {
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    // SAFETY: Fixed-size `[f32; 32]` array references guarantee 32 elements for all `t = 0, 4, ..., 28`.
+    unsafe {
+        use core::arch::wasm32::*;
+        let mut acc_l = f32x4_splat(0.0);
+        let mut acc_r = f32x4_splat(0.0);
+        let lp = hl.as_ptr();
+        let rp = hr.as_ptr();
+        let wp = w.as_ptr();
+        let mut t = 0usize;
+        while t < 32 {
+            let wv = v128_load(wp.add(t) as *const v128);
+            let lv = v128_load(lp.add(t) as *const v128);
+            let rv = v128_load(rp.add(t) as *const v128);
+            acc_l = f32x4_add(acc_l, f32x4_mul(lv, wv));
+            acc_r = f32x4_add(acc_r, f32x4_mul(rv, wv));
+            t += 4;
+        }
+        let sl = (f32x4_extract_lane::<0>(acc_l) + f32x4_extract_lane::<1>(acc_l))
+            + (f32x4_extract_lane::<2>(acc_l) + f32x4_extract_lane::<3>(acc_l));
+        let sr = (f32x4_extract_lane::<0>(acc_r) + f32x4_extract_lane::<1>(acc_r))
+            + (f32x4_extract_lane::<2>(acc_r) + f32x4_extract_lane::<3>(acc_r));
+        return (sl, sr);
+    }
+
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    {
+        let (mut l0, mut l1, mut l2, mut l3) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        let (mut r0, mut r1, mut r2, mut r3) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        let mut t = 0usize;
+        while t < 32 {
+            let (w0, w1, w2, w3) = (w[t], w[t + 1], w[t + 2], w[t + 3]);
+            l0 += hl[t] * w0;
+            l1 += hl[t + 1] * w1;
+            l2 += hl[t + 2] * w2;
+            l3 += hl[t + 3] * w3;
+            r0 += hr[t] * w0;
+            r1 += hr[t + 1] * w1;
+            r2 += hr[t + 2] * w2;
+            r3 += hr[t + 3] * w3;
+            t += 4;
+        }
+        ((l0 + l1) + (l2 + l3), (r0 + r1) + (r2 + r3))
+    }
+}
+
+/// 16-tap FIR dot product (Opus SILK 12k/16k -> 48kHz upsampling) with sound WASM SIMD128 acceleration.
+#[inline(always)]
+pub fn dot_f32_16(h: &[f32; 16], w: &[f32; 16]) -> f32 {
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    // SAFETY: Fixed-size `[f32; 16]` array references guarantee 16 elements.
+    unsafe {
+        use core::arch::wasm32::*;
+        let hp = h.as_ptr();
+        let wp = w.as_ptr();
+        let p0 = f32x4_mul(v128_load(hp as *const v128), v128_load(wp as *const v128));
+        let p1 = f32x4_mul(
+            v128_load(hp.add(4) as *const v128),
+            v128_load(wp.add(4) as *const v128),
+        );
+        let p2 = f32x4_mul(
+            v128_load(hp.add(8) as *const v128),
+            v128_load(wp.add(8) as *const v128),
+        );
+        let p3 = f32x4_mul(
+            v128_load(hp.add(12) as *const v128),
+            v128_load(wp.add(12) as *const v128),
+        );
+        let sum = f32x4_add(f32x4_add(p0, p1), f32x4_add(p2, p3));
+        return (f32x4_extract_lane::<0>(sum) + f32x4_extract_lane::<1>(sum))
+            + (f32x4_extract_lane::<2>(sum) + f32x4_extract_lane::<3>(sum));
+    }
+
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    {
+        let (mut s0, mut s1, mut s2, mut s3) = (0.0f32, 0.0f32, 0.0f32, 0.0f32);
+        let mut t = 0usize;
+        while t < 16 {
+            s0 += h[t] * w[t];
+            s1 += h[t + 1] * w[t + 1];
+            s2 += h[t + 2] * w[t + 2];
+            s3 += h[t + 3] * w[t + 3];
+            t += 4;
+        }
+        (s0 + s1) + (s2 + s3)
+    }
+}
+
+/// 512-tap MP3 synthesis window applied across 32 output PCM samples with sound WASM SIMD128 acceleration.
+#[inline]
+pub fn mp3_synth_window_32(v: &[f32; 1024], off: usize, w: &[f32; 512], out: &mut [f32; 32]) {
+    assert!(off & 63 == 0 && off < 1024);
+    let b0 = off;
+    let b1 = (off + 128) & 1023;
+    let b2 = (off + 256) & 1023;
+    let b3 = (off + 384) & 1023;
+    let b4 = (off + 512) & 1023;
+    let b5 = (off + 640) & 1023;
+    let b6 = (off + 768) & 1023;
+    let b7 = (off + 896) & 1023;
+
+    let bases_a = [b0, b1, b2, b3, b4, b5, b6, b7];
+    let bases_b = [
+        (b0 + 96) & 1023,
+        (b1 + 96) & 1023,
+        (b2 + 96) & 1023,
+        (b3 + 96) & 1023,
+        (b4 + 96) & 1023,
+        (b5 + 96) & 1023,
+        (b6 + 96) & 1023,
+        (b7 + 96) & 1023,
+    ];
+
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    // SAFETY: `off` is asserted to be a multiple of 64 `< 1024`, so every `base` in `bases_a` and
+    // `bases_b` is `<= 992` (`base + 32 <= 1024`), `w` is `[f32; 512]`, and `out` is `[f32; 32]`.
+    unsafe {
+        use core::arch::wasm32::*;
+        let vp = v.as_ptr();
+        let wp = w.as_ptr();
+        let op = out.as_mut_ptr();
+        let mut j = 0usize;
+        while j < 32 {
+            let mut acc = f32x4_splat(0.0);
+            for i in 0..8 {
+                let wi = i << 6;
+                let ua = v128_load(vp.add(bases_a[i] + j) as *const v128);
+                let wa = v128_load(wp.add(wi + j) as *const v128);
+                let ub = v128_load(vp.add(bases_b[i] + j) as *const v128);
+                let wb = v128_load(wp.add(wi + 32 + j) as *const v128);
+                acc = f32x4_add(acc, f32x4_add(f32x4_mul(ua, wa), f32x4_mul(ub, wb)));
+            }
+            v128_store(op.add(j) as *mut v128, acc);
+            j += 4;
+        }
+        return;
+    }
+
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    {
+        let (u0a, u0b) = (
+            &v[bases_a[0]..bases_a[0] + 32],
+            &v[bases_b[0]..bases_b[0] + 32],
+        );
+        let (u1a, u1b) = (
+            &v[bases_a[1]..bases_a[1] + 32],
+            &v[bases_b[1]..bases_b[1] + 32],
+        );
+        let (u2a, u2b) = (
+            &v[bases_a[2]..bases_a[2] + 32],
+            &v[bases_b[2]..bases_b[2] + 32],
+        );
+        let (u3a, u3b) = (
+            &v[bases_a[3]..bases_a[3] + 32],
+            &v[bases_b[3]..bases_b[3] + 32],
+        );
+        let (u4a, u4b) = (
+            &v[bases_a[4]..bases_a[4] + 32],
+            &v[bases_b[4]..bases_b[4] + 32],
+        );
+        let (u5a, u5b) = (
+            &v[bases_a[5]..bases_a[5] + 32],
+            &v[bases_b[5]..bases_b[5] + 32],
+        );
+        let (u6a, u6b) = (
+            &v[bases_a[6]..bases_a[6] + 32],
+            &v[bases_b[6]..bases_b[6] + 32],
+        );
+        let (u7a, u7b) = (
+            &v[bases_a[7]..bases_a[7] + 32],
+            &v[bases_b[7]..bases_b[7] + 32],
+        );
+        for j in 0..32 {
+            out[j] = u0a[j] * w[j]
+                + u0b[j] * w[32 + j]
+                + u1a[j] * w[64 + j]
+                + u1b[j] * w[96 + j]
+                + u2a[j] * w[128 + j]
+                + u2b[j] * w[160 + j]
+                + u3a[j] * w[192 + j]
+                + u3b[j] * w[224 + j]
+                + u4a[j] * w[256 + j]
+                + u4b[j] * w[288 + j]
+                + u5a[j] * w[320 + j]
+                + u5b[j] * w[352 + j]
+                + u6a[j] * w[384 + j]
+                + u6b[j] * w[416 + j]
+                + u7a[j] * w[448 + j]
+                + u7b[j] * w[480 + j];
+        }
+    }
+}
+
+/// Stereo M/S butterfly `(L, R) = ((M + S) * scale, (M - S) * scale)` with WASM SIMD128 acceleration.
+#[inline]
+pub fn stereo_ms_butterfly(left: &mut [f32], right: &mut [f32], scale: f32) {
+    let n = left.len().min(right.len());
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    // SAFETY: `i + 4 <= n <= left.len().min(right.len())`.
+    unsafe {
+        use core::arch::wasm32::*;
+        let sc = f32x4_splat(scale);
+        let lp = left.as_mut_ptr();
+        let rp = right.as_mut_ptr();
+        let mut i = 0usize;
+        while i + 4 <= n {
+            let m = v128_load(lp.add(i) as *const v128);
+            let s = v128_load(rp.add(i) as *const v128);
+            v128_store(lp.add(i) as *mut v128, f32x4_mul(f32x4_add(m, s), sc));
+            v128_store(rp.add(i) as *mut v128, f32x4_mul(f32x4_sub(m, s), sc));
+            i += 4;
+        }
+        while i < n {
+            let m = left[i];
+            let s = right[i];
+            left[i] = (m + s) * scale;
+            right[i] = (m - s) * scale;
+            i += 1;
+        }
+        return;
+    }
+
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    for (l, r) in left[..n].iter_mut().zip(right[..n].iter_mut()) {
+        let m = *l;
+        let s = *r;
+        *l = (m + s) * scale;
+        *r = (m - s) * scale;
+    }
+}
+
+/// Convert packed little-endian `i16` samples to normalized `f32` (`[-1.0, 1.0)`) with WASM SIMD128.
+#[inline]
+pub fn pcm_i16le_to_f32(raw: &[u8], out: &mut [f32]) {
+    const INV_I16: f32 = 1.0 / 32768.0;
+    let count = (raw.len() / 2).min(out.len());
+    #[cfg(all(target_arch = "wasm32", target_feature = "simd128"))]
+    // SAFETY: `i + 8 <= count` guarantees `raw` has `16` bytes and `out` has `8` f32s.
+    unsafe {
+        use core::arch::wasm32::*;
+        let scale = f32x4_splat(INV_I16);
+        let rp = raw.as_ptr();
+        let op = out.as_mut_ptr();
+        let mut i = 0usize;
+        while i + 8 <= count {
+            let v = v128_load(rp.add(i * 2) as *const v128);
+            let lo = f32x4_mul(f32x4_convert_i32x4(i32x4_extend_low_i16x8(v)), scale);
+            let hi = f32x4_mul(f32x4_convert_i32x4(i32x4_extend_high_i16x8(v)), scale);
+            v128_store(op.add(i) as *mut v128, lo);
+            v128_store(op.add(i + 4) as *mut v128, hi);
+            i += 8;
+        }
+        while i < count {
+            out[i] = i16::from_le_bytes([raw[i * 2], raw[i * 2 + 1]]) as f32 * INV_I16;
+            i += 1;
+        }
+        return;
+    }
+
+    #[cfg(not(all(target_arch = "wasm32", target_feature = "simd128")))]
+    for (chunk, slot) in raw[..count * 2]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .zip(&mut out[..count])
+    {
+        *slot = i16::from_le_bytes(*chunk) as f32 * INV_I16;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -420,12 +869,12 @@ mod tests {
         let mut fast = [0.0f32; 32];
         fast_dct32(&x, &mut fast);
         let mut max_err = 0.0f32;
-        for m in 0..32 {
+        for (m, &fm) in fast.iter().enumerate() {
             let mut sum = 0.0f64;
             for (k, &xk) in x.iter().enumerate() {
                 sum += xk as f64 * (PI / 32.0 * m as f64 * (k as f64 + 0.5)).cos();
             }
-            max_err = max_err.max((fast[m] - sum as f32).abs());
+            max_err = max_err.max((fm - sum as f32).abs());
         }
         assert!(max_err < 1e-4, "fast_dct32 max_err={max_err}");
     }
@@ -447,13 +896,12 @@ mod tests {
         let mut ov_ref = [0.1f32; 18];
         let mut out_ref = [0.0f32; 18];
         let mut raw = [0.0f32; 36];
-        for i in 0..36 {
+        for (i, slot) in raw.iter_mut().enumerate() {
             let mut sum = 0.0f64;
             for (k, &xk) in x.iter().enumerate() {
-                sum += xk as f64
-                    * (PI / 72.0 * (2 * i + 1 + 18) as f64 * (2 * k + 1) as f64).cos();
+                sum += xk as f64 * (PI / 72.0 * (2 * i + 1 + 18) as f64 * (2 * k + 1) as f64).cos();
             }
-            raw[i] = sum as f32;
+            *slot = sum as f32;
         }
         for i in 0..18 {
             out_ref[i] = raw[i] * win[i] + ov_ref[i];

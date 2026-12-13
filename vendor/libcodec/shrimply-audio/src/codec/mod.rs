@@ -54,14 +54,20 @@ pub fn create_decoder(
                     channels,
                     bits_per_sample,
                     ..
-                } => (*max_block_size as usize, *channels as usize, *bits_per_sample),
+                } => (
+                    *max_block_size as usize,
+                    *channels as usize,
+                    *bits_per_sample,
+                ),
                 _ => (4096, channels as usize, 16),
             };
             Ok(Box::new(flac::FlacDecoder::new(max_block, ch, bps)))
         }
         CodecId::Alac => {
             let CodecConfig::AlacCookie(cookie) = config else {
-                return Err(Error::InvalidData("ALAC decoder requires magic cookie".into()));
+                return Err(Error::InvalidData(
+                    "ALAC decoder requires magic cookie".into(),
+                ));
             };
             Ok(Box::new(alac::AlacDecoder::new(cookie)?))
         }
@@ -72,7 +78,9 @@ pub fn create_decoder(
                 is_adts,
             } = config
             else {
-                return Err(Error::InvalidData("AAC-LC requires AudioSpecificConfig".into()));
+                return Err(Error::InvalidData(
+                    "AAC-LC requires AudioSpecificConfig".into(),
+                ));
             };
             Ok(Box::new(aac::AacDecoder::new(
                 audio_specific_config,
@@ -81,7 +89,9 @@ pub fn create_decoder(
         }
         CodecId::Vorbis => {
             let CodecConfig::VorbisHeaders { ident, setup } = config else {
-                return Err(Error::InvalidData("Vorbis requires ident and setup headers".into()));
+                return Err(Error::InvalidData(
+                    "Vorbis requires ident and setup headers".into(),
+                ));
             };
             Ok(Box::new(vorbis::VorbisDecoder::new(ident, setup)?))
         }

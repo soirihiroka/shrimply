@@ -76,6 +76,11 @@ pub fn parse(source: &mut MediaSource, start: u64) -> Result<TrackIndex> {
             if let Some(h) = parse_adts_header(&bytes[p..limit])
                 && p + h.frame_len <= limit
             {
+                if h.num_raw_blocks != 1 {
+                    return Err(Error::Unsupported(
+                        "ADTS multi-block frames not supported".into(),
+                    ));
+                }
                 if first_hdr.is_none() {
                     if h.profile != 1 {
                         return Err(Error::Unsupported(format!(
@@ -85,14 +90,13 @@ pub fn parse(source: &mut MediaSource, start: u64) -> Result<TrackIndex> {
                     }
                     first_hdr = Some(h);
                 }
-                let samples = 1024u32 * u32::from(h.num_raw_blocks);
                 entries.push(PacketEntry {
                     offset: p as u64,
                     len: h.frame_len as u32,
                     sample_start: sample_pos,
-                    sample_count: samples,
+                    sample_count: 1024,
                 });
-                sample_pos += samples as u64;
+                sample_pos += 1024;
                 p += h.frame_len;
             } else {
                 p += 1;
@@ -106,6 +110,11 @@ pub fn parse(source: &mut MediaSource, start: u64) -> Result<TrackIndex> {
             if let Some(h) = parse_adts_header(&hbuf)
                 && pos + h.frame_len as u64 <= end
             {
+                if h.num_raw_blocks != 1 {
+                    return Err(Error::Unsupported(
+                        "ADTS multi-block frames not supported".into(),
+                    ));
+                }
                 if first_hdr.is_none() {
                     if h.profile != 1 {
                         return Err(Error::Unsupported(format!(
@@ -115,14 +124,13 @@ pub fn parse(source: &mut MediaSource, start: u64) -> Result<TrackIndex> {
                     }
                     first_hdr = Some(h);
                 }
-                let samples = 1024u32 * u32::from(h.num_raw_blocks);
                 entries.push(PacketEntry {
                     offset: pos,
                     len: h.frame_len as u32,
                     sample_start: sample_pos,
-                    sample_count: samples,
+                    sample_count: 1024,
                 });
-                sample_pos += samples as u64;
+                sample_pos += 1024;
                 pos += h.frame_len as u64;
             } else {
                 pos += 1;

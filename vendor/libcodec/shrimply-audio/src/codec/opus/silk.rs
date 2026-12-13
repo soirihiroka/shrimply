@@ -132,19 +132,19 @@ impl SilkDecoder {
         let mut redundancy = [0u32; 2];
 
         for i in 0..coded_channels {
-            for j in 0..nb_frames {
-                active[i][j] = rc.dec_log(1);
+            for slot in active[i].iter_mut().take(nb_frames) {
+                *slot = rc.dec_log(1);
             }
             redundancy[i] = rc.dec_log(1);
         }
-        for i in 0..coded_channels {
-            if redundancy[i] != 0 && duration_ms > 20 {
+        for red in redundancy.iter_mut().take(coded_channels) {
+            if *red != 0 && duration_ms > 20 {
                 let model = if duration_ms == 40 {
                     SILK_MODEL_LBRR_FLAGS_40
                 } else {
                     SILK_MODEL_LBRR_FLAGS_60
                 };
-                redundancy[i] = rc.dec_cdf(model) as u32;
+                *red = rc.dec_cdf(model) as u32;
             }
         }
 
@@ -174,8 +174,7 @@ impl SilkDecoder {
 
             let off = i * self.flength;
             if coded_channels == 1 || self.output_channels == 1 {
-                let src = &self.frame[0].output
-                    [SILK_HISTORY - self.flength - 2..SILK_HISTORY - 2];
+                let src = &self.frame[0].output[SILK_HISTORY - self.flength - 2..SILK_HISTORY - 2];
                 out_l[off..off + self.flength].copy_from_slice(src);
                 if let Some(r) = out_r.as_deref_mut() {
                     r[off..off + self.flength].copy_from_slice(src);
@@ -233,9 +232,10 @@ impl SilkDecoder {
         let mut sf_pitchlag = [0usize; 4];
         let mut sf_ltptaps = [[0.0f32; 5]; 4];
 
-        for i in 0..self.subframes {
+        for (i, gain_slot) in sf_gain.iter_mut().enumerate().take(self.subframes) {
             let mut log_gain = if i == 0 && (frame_num == 0 || !self.frame[channel].coded) {
-                let x = rc.dec_cdf(&SILK_MODEL_GAIN_HIGHBITS[usize::from(active) + usize::from(voiced)])
+                let x = rc
+                    .dec_cdf(&SILK_MODEL_GAIN_HIGHBITS[usize::from(active) + usize::from(voiced)])
                     as i32;
                 let mut lg = (x << 3) | (rc.dec_cdf(SILK_MODEL_GAIN_LOWBITS) as i32);
                 if self.frame[channel].coded {
@@ -255,7 +255,7 @@ impl SilkDecoder {
             let fpart = log_gain & 127;
             let lingain = (1i32 << ipart)
                 + (((-174 * fpart * (128 - fpart)) >> 16) + fpart) * ((1i32 << ipart) >> 7);
-            sf_gain[i] = lingain as f32 / 65536.0;
+            *gain_slot = lingain as f32 / 65536.0;
         }
 
         let mut lpc_leadin = [0.0f32; 16];
@@ -307,24 +307,14 @@ impl SilkDecoder {
             }
 
             let ltpfilter = rc.dec_cdf(SILK_MODEL_LTP_FILTER);
-            for i in 0..self.subframes {
-                let (sel, taps): (&[u16], &[i8; 5]) = match ltpfilter {
-                    0 => {
-                        let idx = rc.dec_cdf(SILK_MODEL_LTP_FILTER0_SEL);
-                        (SILK_MODEL_LTP_FILTER0_SEL, &SILK_LTP_FILTER0_TAPS[idx])
-                    }
-                    1 => {
-                        let idx = rc.dec_cdf(SILK_MODEL_LTP_FILTER1_SEL);
-                        (SILK_MODEL_LTP_FILTER1_SEL, &SILK_LTP_FILTER1_TAPS[idx])
-                    }
-                    _ => {
-                        let idx = rc.dec_cdf(SILK_MODEL_LTP_FILTER2_SEL);
-                        (SILK_MODEL_LTP_FILTER2_SEL, &SILK_LTP_FILTER2_TAPS[idx])
-                    }
+            for taps_out in sf_ltptaps.iter_mut().take(self.subframes) {
+                let taps: &[i8; 5] = match ltpfilter {
+                    0 => &SILK_LTP_FILTER0_TAPS[rc.dec_cdf(SILK_MODEL_LTP_FILTER0_SEL)],
+                    1 => &SILK_LTP_FILTER1_TAPS[rc.dec_cdf(SILK_MODEL_LTP_FILTER1_SEL)],
+                    _ => &SILK_LTP_FILTER2_TAPS[rc.dec_cdf(SILK_MODEL_LTP_FILTER2_SEL)],
                 };
-                let _ = sel;
-                for j in 0..5 {
-                    sf_ltptaps[i][j] = taps[j] as f32 / 128.0;
+                for (dst, &t) in taps_out.iter_mut().zip(taps.iter()) {
+                    *dst = t as f32 / 128.0;
                 }
             }
         }
@@ -497,7 +487,8 @@ impl SilkDecoder {
                     let mut nlsf_leadin = [0i16; 16];
                     for i in 0..order {
                         let prev = self.frame[channel].nlsf[i] as i32;
-                        nlsf_leadin[i] = (prev + (((nlsf[i] as i32 - prev) * offset as i32) >> 2)) as i16;
+                        nlsf_leadin[i] =
+                            (prev + (((nlsf[i] as i32 - prev) * offset as i32) >> 2)) as i16;
                     }
                     silk_lsf2lpc(&nlsf_leadin, lpc_leadin, order);
                 } else {
@@ -550,13 +541,13 @@ impl SilkDecoder {
             }
         }
 
-        for i in 0..shellblocks {
-            if pulsecount[i] != 0 {
+        for (i, &pc) in pulsecount.iter().enumerate().take(shellblocks) {
+            if pc != 0 {
                 let mut pos = 16 * i;
                 let mut b1 = [0i32; 2];
                 let mut b2 = [0i32; 2];
                 let mut b3 = [0i32; 2];
-                silk_count_children(rc, 0, pulsecount[i] as i32, &mut b1);
+                silk_count_children(rc, 0, pc as i32, &mut b1);
                 for &v1 in &b1 {
                     silk_count_children(rc, 1, v1, &mut b2);
                     for &v2 in &b2 {
@@ -705,8 +696,8 @@ fn silk_stabilize_lsf(nlsf: &mut [i16; 16], order: usize, min_delta: &[u16]) {
         nlsf[0] = min_delta[0] as i16;
     }
     for i in 1..order {
-        nlsf[i] = (nlsf[i] as i32)
-            .max((nlsf[i - 1] as i32 + min_delta[i] as i32).min(32767)) as i16;
+        nlsf[i] =
+            (nlsf[i] as i32).max((nlsf[i - 1] as i32 + min_delta[i] as i32).min(32767)) as i16;
     }
     if (nlsf[order - 1] as i32) > 32768 - min_delta[order] as i32 {
         nlsf[order - 1] = (32768 - min_delta[order] as i32) as i16;
@@ -741,15 +732,20 @@ fn silk_is_lpc_stable(lpc: &[i16; 16], order: usize) -> bool {
         if k == 0 {
             return totalinvgain >= 107_374;
         }
+        if gaindiv <= 0 {
+            return false;
+        }
         let fbits = opus_ilog(gaindiv as u32);
+        if fbits < 15 {
+            return false;
+        }
         let gain_init = ((1i32 << 29) - 1) / (gaindiv >> (fbits + 1 - 16));
         let error = (1i32 << 29) - mull(gaindiv << (15 + 16 - fbits), gain_init, 16);
         let gain = (gain_init << 16) + (((error as i64 * gain_init as i64) >> 13) as i32);
 
         let next_idx = k & 1;
         for j in 0..k {
-            let x = lpc32[row_idx][j]
-                .saturating_sub(round_mull(lpc32[row_idx][k - j - 1], rc, 31));
+            let x = lpc32[row_idx][j].saturating_sub(round_mull(lpc32[row_idx][k - j - 1], rc, 31));
             let tmp = (((x as i64 * gain as i64) >> (fbits - 1)) + 1) >> 1;
             if tmp < i32::MIN as i64 || tmp > i32::MAX as i64 {
                 return false;
@@ -807,8 +803,8 @@ fn silk_lsf2lpc(nlsf: &[i16; 16], lpcf: &mut [f32; 16], order: usize) {
     while iter < 10 {
         let mut maxabs = 0u32;
         let mut max_k = 0usize;
-        for j in 0..order {
-            let x = lpc32[j].unsigned_abs();
+        for (j, &v) in lpc32.iter().enumerate().take(order) {
+            let x = v.unsigned_abs();
             if x > maxabs {
                 maxabs = x;
                 max_k = j;

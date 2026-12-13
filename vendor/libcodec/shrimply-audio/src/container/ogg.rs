@@ -2,6 +2,7 @@
 
 //! Ogg container demuxer and exact packet/granule indexer (Vorbis, Opus, OggFLAC).
 
+use crate::codec::opus::tables::OPUS_FRAME_DURATION;
 use crate::container::flac::parse_streaminfo_bytes;
 use crate::container::{AudioStreamInfo, CodecConfig, CodecId, Error, Result, TrackIndex};
 use crate::index::{PacketEntry, PacketIndex, SIDE_DATA_FLAG};
@@ -14,18 +15,7 @@ pub fn opus_packet_samples(packet: &[u8]) -> u32 {
         return 0;
     }
     let toc = packet[0];
-    let config = toc >> 3;
-    let frame_samples: u32 = match config {
-        0 | 4 | 8 | 12 | 14 => 480, // 10 ms
-        1 | 5 | 9 | 13 | 15 => 960, // 20 ms
-        2 | 6 | 10 => 1920,         // 40 ms
-        3 | 7 | 11 => 2880,         // 60 ms
-        16 | 20 | 24 | 28 => 120,   // 2.5 ms
-        17 | 21 | 25 | 29 => 240,   // 5 ms
-        18 | 22 | 26 | 30 => 480,   // 10 ms
-        19 | 23 | 27 | 31 => 960,   // 20 ms
-        _ => 960,
-    };
+    let frame_samples = OPUS_FRAME_DURATION[(toc >> 3) as usize] as u32;
     let count: u32 = match toc & 0x03 {
         0 => 1,
         1 | 2 => 2,
@@ -245,7 +235,10 @@ pub fn parse(source: &mut MediaSource, track_index: usize) -> Result<TrackIndex>
             }
 
             // Attach page granule position to the last completed packet on this page.
-            if completed_in_page > 0 && granule >= 0 && let Some(last) = raw_packets.last_mut() {
+            if completed_in_page > 0
+                && granule >= 0
+                && let Some(last) = raw_packets.last_mut()
+            {
                 last.granule = granule;
             }
         }
@@ -254,8 +247,20 @@ pub fn parse(source: &mut MediaSource, track_index: usize) -> Result<TrackIndex>
     }
 
     match kind {
-        OggKind::Opus => build_opus_index(source, &header_packets, &raw_packets, &side_data, last_granule),
-        OggKind::Vorbis => build_vorbis_index(source, &header_packets, &raw_packets, &side_data, last_granule),
+        OggKind::Opus => build_opus_index(
+            source,
+            &header_packets,
+            &raw_packets,
+            &side_data,
+            last_granule,
+        ),
+        OggKind::Vorbis => build_vorbis_index(
+            source,
+            &header_packets,
+            &raw_packets,
+            &side_data,
+            last_granule,
+        ),
         OggKind::Flac => build_ogg_flac_index(source, &header_packets, &raw_packets, &side_data),
     }
 }
@@ -367,12 +372,16 @@ fn build_vorbis_index(
     last_granule: i64,
 ) -> Result<TrackIndex> {
     if headers.len() < 3 {
-        return Err(Error::InvalidData("Ogg Vorbis missing 3 header packets".into()));
+        return Err(Error::InvalidData(
+            "Ogg Vorbis missing 3 header packets".into(),
+        ));
     }
     let ident = &headers[0];
     let setup = &headers[2];
     if ident.len() < 30 || &ident[0..7] != b"\x01vorbis" {
-        return Err(Error::InvalidData("invalid Vorbis identification header".into()));
+        return Err(Error::InvalidData(
+            "invalid Vorbis identification header".into(),
+        ));
     }
     let channels = ident[11] as u16;
     let sample_rate = u32::from_le_bytes(ident[12..16].try_into().unwrap());
@@ -380,7 +389,9 @@ fn build_vorbis_index(
     let blocksize_0 = 1u32 << (bs_byte & 0x0F);
     let blocksize_1 = 1u32 << (bs_byte >> 4);
     if channels == 0 || sample_rate == 0 || blocksize_0 < 64 || blocksize_1 > 8192 {
-        return Err(Error::InvalidData("invalid Vorbis stream parameters".into()));
+        return Err(Error::InvalidData(
+            "invalid Vorbis stream parameters".into(),
+        ));
     }
 
     // Extract mode blockflags from setup header so we compute exact per-packet sample durations.
@@ -439,7 +450,9 @@ fn build_vorbis_index(
     }
 
     let raw_end = if last_granule > 0 {
-        (last_granule as u64).saturating_add(encoder_delay as u64).min(sample_pos)
+        (last_granule as u64)
+            .saturating_add(encoder_delay as u64)
+            .min(sample_pos)
     } else {
         sample_pos
     };
@@ -525,8 +538,7 @@ fn flac_frame_blocksize(hdr: &[u8], fallback: u32) -> u32 {
         return fallback;
     }
     let bs_code = hdr[2] >> 4;
-    let utf8_len = crate::container::flac::read_utf8_u64(&hdr[4..])
-        .map_or(1, |(_, l)| l);
+    let utf8_len = crate::container::flac::read_utf8_u64(&hdr[4..]).map_or(1, |(_, l)| l);
     let idx = 4 + utf8_len;
     match bs_code {
         1 => 192,

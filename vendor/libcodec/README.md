@@ -13,6 +13,15 @@ target/libcodec/release/shrimply-aac stereo.f32 clip.aac 48000 192000
 
 The command takes stereo little-endian 32-bit float PCM, a sample rate in Hz, and a bitrate in bits per second. It writes ADTS AAC-LC.
 
+## Shrimply Audio
+
+`shrimply-audio` provides pure-Rust container indexing and sample-accurate random-seek audio decoders for PCM (WAV/RF64, AIFF/AIFC), FLAC (native & OggFLAC), ALAC (MP4/M4A/MOV), MP3 (MPEG-1/2/2.5 Layer III with ID3/Xing/Info/VBRI), AAC-LC (MP4/M4A/MOV & ADTS), Vorbis (Ogg), and Opus (CELT, SILK, and Hybrid in Ogg). `shrimply-audio-engine` uses it directly with automatic FFmpeg fallback for unsupported formats.
+
+```sh
+make -C vendor/libcodec/shrimply-audio test
+make -C vendor/libcodec/shrimply-audio bench
+```
+
 ## Video codec sessions
 
 Ika calls `shrimply-video-codec` directly for native FFmpeg decoder and encoder sessions. Ika manages timing, hardware surfaces, and export settings. The browser worker builds the FFmpeg WebAssembly bridge from the same package for demuxing and software fallback.

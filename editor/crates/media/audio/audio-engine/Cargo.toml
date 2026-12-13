@@ -45,6 +45,7 @@ cpal = { workspace = true, optional = true }
 deep_filter.workspace = true
 ffmpeg-next.workspace = true
 shrimply-lip-sync = { workspace = true }
+shrimply-audio = { workspace = true }
 shrimply-rpc.workspace = true
 shrimply-rubberband.workspace = true
 shrimply-compute-client = { workspace = true }

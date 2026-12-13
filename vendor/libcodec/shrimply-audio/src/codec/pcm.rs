@@ -4,6 +4,7 @@
 
 use crate::codec::PacketDecoder;
 use crate::container::{PcmFormat, Result};
+use crate::math::{pcm_i16le_to_f32, sanitize_sample};
 
 const INV_I8: f32 = 1.0 / 128.0;
 const INV_I16: f32 = 1.0 / 32768.0;
@@ -45,57 +46,68 @@ impl PcmDecoder {
         if channels == 2 {
             match format {
                 PcmFormat::I16Le => {
-                    for (chunk, pair) in data.chunks_exact(4).zip(dst.chunks_exact_mut(2)) {
-                        pair[0] = i16::from_le_bytes([chunk[0], chunk[1]]) as f32 * INV_I16;
-                        pair[1] = i16::from_le_bytes([chunk[2], chunk[3]]) as f32 * INV_I16;
-                    }
+                    pcm_i16le_to_f32(data, dst);
                     return frames;
                 }
                 PcmFormat::I16Be => {
-                    for (chunk, pair) in data.chunks_exact(4).zip(dst.chunks_exact_mut(2)) {
+                    for (chunk, pair) in data
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(dst.as_chunks_mut::<2>().0.iter_mut())
+                    {
                         pair[0] = i16::from_be_bytes([chunk[0], chunk[1]]) as f32 * INV_I16;
                         pair[1] = i16::from_be_bytes([chunk[2], chunk[3]]) as f32 * INV_I16;
                     }
                     return frames;
                 }
                 PcmFormat::F32Le => {
-                    for (chunk, slot) in data.chunks_exact(4).zip(dst.iter_mut()) {
-                        *slot = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                    for (chunk, slot) in data.as_chunks::<4>().0.iter().zip(dst.iter_mut()) {
+                        *slot = sanitize_sample(f32::from_le_bytes(*chunk));
                     }
                     return frames;
                 }
                 PcmFormat::F32Be => {
-                    for (chunk, slot) in data.chunks_exact(4).zip(dst.iter_mut()) {
-                        *slot = f32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                    for (chunk, slot) in data.as_chunks::<4>().0.iter().zip(dst.iter_mut()) {
+                        *slot = sanitize_sample(f32::from_be_bytes(*chunk));
                     }
                     return frames;
                 }
                 PcmFormat::I24Le => {
-                    for (chunk, pair) in data.chunks_exact(6).zip(dst.chunks_exact_mut(2)) {
-                        pair[0] =
-                            (i32::from_le_bytes([0, chunk[0], chunk[1], chunk[2]]) >> 8) as f32
-                                * INV_I24;
-                        pair[1] =
-                            (i32::from_le_bytes([0, chunk[3], chunk[4], chunk[5]]) >> 8) as f32
-                                * INV_I24;
+                    for (chunk, pair) in data
+                        .as_chunks::<6>()
+                        .0
+                        .iter()
+                        .zip(dst.as_chunks_mut::<2>().0.iter_mut())
+                    {
+                        pair[0] = (i32::from_le_bytes([0, chunk[0], chunk[1], chunk[2]]) >> 8)
+                            as f32
+                            * INV_I24;
+                        pair[1] = (i32::from_le_bytes([0, chunk[3], chunk[4], chunk[5]]) >> 8)
+                            as f32
+                            * INV_I24;
                     }
                     return frames;
                 }
                 PcmFormat::I24Be => {
-                    for (chunk, pair) in data.chunks_exact(6).zip(dst.chunks_exact_mut(2)) {
-                        pair[0] =
-                            (i32::from_be_bytes([chunk[0], chunk[1], chunk[2], 0]) >> 8) as f32
-                                * INV_I24;
-                        pair[1] =
-                            (i32::from_be_bytes([chunk[3], chunk[4], chunk[5], 0]) >> 8) as f32
-                                * INV_I24;
+                    for (chunk, pair) in data
+                        .as_chunks::<6>()
+                        .0
+                        .iter()
+                        .zip(dst.as_chunks_mut::<2>().0.iter_mut())
+                    {
+                        pair[0] = (i32::from_be_bytes([chunk[0], chunk[1], chunk[2], 0]) >> 8)
+                            as f32
+                            * INV_I24;
+                        pair[1] = (i32::from_be_bytes([chunk[3], chunk[4], chunk[5], 0]) >> 8)
+                            as f32
+                            * INV_I24;
                     }
                     return frames;
                 }
                 PcmFormat::I32Le => {
-                    for (chunk, slot) in data.chunks_exact(4).zip(dst.iter_mut()) {
-                        *slot = i32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]) as f32
-                            * INV_I32;
+                    for (chunk, slot) in data.as_chunks::<4>().0.iter().zip(dst.iter_mut()) {
+                        *slot = i32::from_le_bytes(*chunk) as f32 * INV_I32;
                     }
                     return frames;
                 }
@@ -104,23 +116,38 @@ impl PcmDecoder {
         } else if channels == 1 {
             match format {
                 PcmFormat::I16Le => {
-                    for (chunk, pair) in data.chunks_exact(2).zip(dst.chunks_exact_mut(2)) {
-                        let s = i16::from_le_bytes([chunk[0], chunk[1]]) as f32 * INV_I16;
+                    for (chunk, pair) in data
+                        .as_chunks::<2>()
+                        .0
+                        .iter()
+                        .zip(dst.as_chunks_mut::<2>().0.iter_mut())
+                    {
+                        let s = i16::from_le_bytes(*chunk) as f32 * INV_I16;
                         pair[0] = s;
                         pair[1] = s;
                     }
                     return frames;
                 }
                 PcmFormat::F32Le => {
-                    for (chunk, pair) in data.chunks_exact(4).zip(dst.chunks_exact_mut(2)) {
-                        let s = f32::from_le_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+                    for (chunk, pair) in data
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .zip(dst.as_chunks_mut::<2>().0.iter_mut())
+                    {
+                        let s = sanitize_sample(f32::from_le_bytes(*chunk));
                         pair[0] = s;
                         pair[1] = s;
                     }
                     return frames;
                 }
                 PcmFormat::I24Be => {
-                    for (chunk, pair) in data.chunks_exact(3).zip(dst.chunks_exact_mut(2)) {
+                    for (chunk, pair) in data
+                        .as_chunks::<3>()
+                        .0
+                        .iter()
+                        .zip(dst.as_chunks_mut::<2>().0.iter_mut())
+                    {
                         let s = (i32::from_be_bytes([chunk[0], chunk[1], chunk[2], 0]) >> 8) as f32
                             * INV_I24;
                         pair[0] = s;
@@ -135,7 +162,10 @@ impl PcmDecoder {
         // General path for all sample formats and channel counts.
         let mut frame_buf = [0.0f32; 16];
         let active_ch = channels.min(frame_buf.len());
-        for (frame, pair) in data.chunks_exact(stride).zip(dst.chunks_exact_mut(2)) {
+        for (frame, pair) in data
+            .chunks_exact(stride)
+            .zip(dst.as_chunks_mut::<2>().0.iter_mut())
+        {
             for (ch, slot) in frame_buf[..active_ch].iter_mut().enumerate() {
                 *slot = read_sample(format, &frame[ch * bps..(ch + 1) * bps]);
             }
@@ -185,21 +215,17 @@ fn read_sample(format: PcmFormat, b: &[u8]) -> f32 {
         PcmFormat::I24Be => (i32::from_be_bytes([b[0], b[1], b[2], 0]) >> 8) as f32 * INV_I24,
         PcmFormat::I32Le => i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f32 * INV_I32,
         PcmFormat::I32Be => i32::from_be_bytes([b[0], b[1], b[2], b[3]]) as f32 * INV_I32,
-        PcmFormat::F32Le => {
-            let v = f32::from_le_bytes([b[0], b[1], b[2], b[3]]);
-            if v.is_finite() { v } else { 0.0 }
-        }
-        PcmFormat::F32Be => {
-            let v = f32::from_be_bytes([b[0], b[1], b[2], b[3]]);
-            if v.is_finite() { v } else { 0.0 }
-        }
+        PcmFormat::F32Le => sanitize_sample(f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
+        PcmFormat::F32Be => sanitize_sample(f32::from_be_bytes([b[0], b[1], b[2], b[3]])),
         PcmFormat::F64Le => {
-            let v = f64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]) as f32;
-            if v.is_finite() { v } else { 0.0 }
+            sanitize_sample(
+                f64::from_le_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]) as f32,
+            )
         }
         PcmFormat::F64Be => {
-            let v = f64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]) as f32;
-            if v.is_finite() { v } else { 0.0 }
+            sanitize_sample(
+                f64::from_be_bytes([b[0], b[1], b[2], b[3], b[4], b[5], b[6], b[7]]) as f32,
+            )
         }
     }
 }

@@ -145,10 +145,7 @@ pub fn parse_container(source: &mut MediaSource, track_index: usize) -> Result<T
     let head = &probe[..n];
 
     // RIFF WAVE / RF64
-    if n >= 12
-        && (&head[0..4] == b"RIFF" || &head[0..4] == b"RF64")
-        && &head[8..12] == b"WAVE"
-    {
+    if n >= 12 && (&head[0..4] == b"RIFF" || &head[0..4] == b"RF64") && &head[8..12] == b"WAVE" {
         if track_index > 0 {
             return Err(Error::Unsupported("WAV only has audio track 0".into()));
         }
@@ -156,10 +153,7 @@ pub fn parse_container(source: &mut MediaSource, track_index: usize) -> Result<T
     }
 
     // AIFF / AIFC
-    if n >= 12
-        && &head[0..4] == b"FORM"
-        && (&head[8..12] == b"AIFF" || &head[8..12] == b"AIFC")
-    {
+    if n >= 12 && &head[0..4] == b"FORM" && (&head[8..12] == b"AIFF" || &head[8..12] == b"AIFC") {
         if track_index > 0 {
             return Err(Error::Unsupported("AIFF only has audio track 0".into()));
         }
@@ -214,7 +208,9 @@ pub fn parse_container(source: &mut MediaSource, track_index: usize) -> Result<T
         }
     }
 
-    Err(Error::Unsupported("unrecognized audio container format".into()))
+    Err(Error::Unsupported(
+        "unrecognized audio container format".into(),
+    ))
 }
 
 /// Skip zero or more leading ID3v2 tags, returning the byte offset of the audio stream.

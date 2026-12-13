@@ -20,7 +20,10 @@ use std::sync::Arc;
 use crate::codec::{PacketDecoder, create_decoder};
 use crate::container::parse_container;
 use crate::index::{PacketEntry, PacketIndex};
-use crate::resample::{StereoResampler, downmix_planar_to_stereo, downmix_planar_to_stereo_slice};
+use crate::resample::{
+    RESAMPLE_LOOKBEHIND_FRAMES, StereoResampler, downmix_planar_to_stereo,
+    downmix_planar_to_stereo_slice,
+};
 use crate::source::{MediaSource, ReadSeek};
 
 pub use crate::container::{AudioStreamInfo, CodecConfig, CodecId, Error, PcmFormat, Result};
@@ -40,11 +43,12 @@ pub struct AudioDecoder {
     /// Decoded source-rate interleaved stereo ring/window for current packet remainder.
     pending_stereo: Vec<f32>,
     pending_read: usize,
-    /// Reusable packet scratch buffer for zero-alloc reads.
-    pkt_scratch: Vec<u8>,
     /// Reusable buffer for stereo resampler output.
     resample_buf: Vec<f32>,
     resample_read: usize,
+    resampler_flushed: bool,
+    /// Reusable source staging buffer when resampling (avoids 16 KB stack allocation on WASM).
+    resample_src_tmp: Vec<f32>,
     /// Current position in output-rate samples (when resampling).
     output_pos: u64,
 }
@@ -119,6 +123,9 @@ impl AudioDecoder {
     ) -> Result<Self> {
         let track = parse_container(&mut source, track_index)?;
         let output_rate = output_sample_rate.unwrap_or(track.info.sample_rate);
+        if output_rate == 0 {
+            return Err(Error::InvalidData("output_sample_rate must be > 0".into()));
+        }
         let decoder = match track.index {
             PacketIndex::UniformPcm { .. } => None,
             PacketIndex::Packets { .. } => Some(create_decoder(
@@ -129,6 +136,11 @@ impl AudioDecoder {
             )?),
         };
         let resampler = StereoResampler::new(track.info.sample_rate, output_rate);
+        let resample_src_tmp = if resampler.is_passthrough() {
+            Vec::new()
+        } else {
+            vec![0.0f32; 2048 * 2]
+        };
         let mut dec = Self {
             source,
             info: track.info,
@@ -140,9 +152,10 @@ impl AudioDecoder {
             next_packet: 0,
             pending_stereo: Vec::with_capacity(8192 * 2),
             pending_read: 0,
-            pkt_scratch: Vec::with_capacity(8192),
             resample_buf: Vec::with_capacity(8192 * 2),
             resample_read: 0,
+            resampler_flushed: false,
+            resample_src_tmp,
             output_pos: 0,
         };
         // Position cleanly at playable sample 0 (skipping any encoder delay / priming).
@@ -173,17 +186,38 @@ impl AudioDecoder {
 
     /// Seek to an exact frame in `output_sample_rate()` coordinates.
     pub fn seek(&mut self, output_frame: u64) -> Result<()> {
-        let target_src = if self.output_rate == self.info.sample_rate {
-            output_frame
-        } else {
-            ((output_frame as u128 * self.info.sample_rate as u128)
-                / self.output_rate.max(1) as u128) as u64
-        };
         self.output_pos = output_frame;
-        self.resampler.reset();
         self.resample_buf.clear();
         self.resample_read = 0;
-        self.seek_source_sample(target_src)
+        self.resampler_flushed = false;
+
+        if self.resampler.is_passthrough() {
+            return self.seek_source_sample(output_frame);
+        }
+
+        // Exact fractional source position + real lookbehind priming for click-free resampled seeks.
+        let src_rate = self.info.sample_rate as u128;
+        let dst_rate = self.output_rate.max(1) as u128;
+        let num = output_frame as u128 * src_rate;
+        let src_floor = (num / dst_rate) as u64;
+        let frac = (num % dst_rate) as f64 / dst_rate as f64;
+
+        let lookbehind = src_floor.min(RESAMPLE_LOOKBEHIND_FRAMES as u64) as usize;
+        let prime_start = src_floor - lookbehind as u64;
+        self.seek_source_sample(prime_start)?;
+
+        let mut prime_buf = [0.0f32; RESAMPLE_LOOKBEHIND_FRAMES * 2];
+        let mut got = 0usize;
+        while got < lookbehind {
+            let n = self.read_source_stereo_into(&mut prime_buf[got * 2..lookbehind * 2])?;
+            if n == 0 {
+                break;
+            }
+            got += n;
+        }
+        self.resampler
+            .prime_seek(&prime_buf[..got * 2], output_frame, frac);
+        Ok(())
     }
 
     /// Seek directly to an exact playable sample in source-rate coordinates.
@@ -198,6 +232,10 @@ impl AudioDecoder {
         if matches!(self.index, PacketIndex::UniformPcm { .. }) {
             return Ok(());
         }
+        if clamped >= total {
+            self.next_packet = self.index.packet_count();
+            return Ok(());
+        }
 
         let delay = self.index.encoder_delay() as u64;
         let raw_target = clamped.saturating_add(delay);
@@ -206,13 +244,15 @@ impl AudioDecoder {
             return Ok(());
         };
 
-        // Determine minimal codec preroll for `pkt_idx`.
         let (entry, preroll) = {
-            let PacketIndex::Packets { entries, side_data, .. } = &self.index else {
+            let PacketIndex::Packets {
+                entries, side_data, ..
+            } = &self.index
+            else {
                 unreachable!()
             };
             let entry = entries[pkt_idx];
-            let pkt_head = read_entry_bytes(&mut self.source, side_data, entry, &mut self.pkt_scratch, 16)?;
+            let pkt_head = read_entry_bytes(&mut self.source, side_data, entry, 16)?;
             let pr = self.decoder.as_ref().unwrap().preroll_packets(pkt_head);
             (entry, pr)
         };
@@ -221,32 +261,21 @@ impl AudioDecoder {
         let dec = self.decoder.as_mut().unwrap();
         dec.reset();
 
-        // Warm up predecessor packets (for MP3, only the final preroll packet runs full IMDCT/synth!).
-        for p in start_pkt..pkt_idx {
-            let p_entry = match &self.index {
-                PacketIndex::Packets { entries, .. } => entries[p],
-                _ => unreachable!(),
-            };
-            let PacketIndex::Packets { side_data, .. } = &self.index else {
-                unreachable!()
-            };
-            let bytes = read_entry_bytes(
-                &mut self.source,
-                side_data,
-                p_entry,
-                &mut self.pkt_scratch,
-                p_entry.len as usize,
-            )?;
-            let remaining_preroll = pkt_idx - 1 - p;
-            let _ = dec.warmup_packet(bytes, remaining_preroll);
+        if let PacketIndex::Packets {
+            entries, side_data, ..
+        } = &self.index
+        {
+            for (p, &p_entry) in entries.iter().enumerate().take(pkt_idx).skip(start_pkt) {
+                let bytes =
+                    read_entry_bytes(&mut self.source, side_data, p_entry, p_entry.len as usize)?;
+                let _ = dec.warmup_packet(bytes, pkt_idx - 1 - p);
+            }
         }
 
-        // Decode target packet `pkt_idx` and trim leading samples up to `raw_target`.
+        // Decode target packet `pkt_idx` and downmix ONLY the unskipped tail `[skip..frames]`.
         self.next_packet = pkt_idx;
         let skip = raw_target.saturating_sub(entry.sample_start) as usize;
-        self.decode_next_packet_into_pending()?;
-        let avail = self.pending_stereo.len() / 2;
-        self.pending_read = skip.min(avail) * 2;
+        let _ = self.decode_next_packet_direct(&mut [], 0, skip)?;
         Ok(())
     }
 
@@ -267,40 +296,43 @@ impl AudioDecoder {
 
         // Resampling path: pull chunks of source stereo frames into `resampler` until we fill `out`.
         let mut written = 0usize;
-        let mut tmp_src = [0.0f32; 2048 * 2];
-        while written < requested_frames {
-            let avail = (self.resample_buf.len() - self.resample_read) / 2;
-            if avail > 0 {
-                let take = avail.min(requested_frames - written);
-                out[written * 2..(written + take) * 2].copy_from_slice(
-                    &self.resample_buf[self.resample_read..self.resample_read + take * 2],
-                );
-                self.resample_read += take * 2;
-                written += take;
-                if self.resample_read >= self.resample_buf.len() {
-                    self.resample_buf.clear();
-                    self.resample_read = 0;
+        let mut tmp_src = std::mem::take(&mut self.resample_src_tmp);
+        if tmp_src.len() < 2048 * 2 {
+            tmp_src.resize(2048 * 2, 0.0);
+        }
+        let res = (|| -> Result<usize> {
+            while written < requested_frames {
+                let taken =
+                    self.drain_resample_buf(&mut out[written * 2..], requested_frames - written);
+                if taken > 0 {
+                    written += taken;
+                    continue;
                 }
-                continue;
-            }
-            let got = self.read_source_stereo_into(&mut tmp_src)?;
-            if got == 0 {
-                self.resampler.flush(&mut self.resample_buf);
-                let avail_end = (self.resample_buf.len() - self.resample_read) / 2;
-                if avail_end == 0 {
+                // Pull only the source frames needed to cover the remaining output frames (+ filter lookahead).
+                let rem_out = requested_frames - written;
+                let need_src = (((rem_out as u128 * self.info.sample_rate as u128)
+                    .div_ceil(self.output_rate.max(1) as u128))
+                    as usize
+                    + RESAMPLE_LOOKBEHIND_FRAMES
+                    + 4)
+                .clamp(32, 2048);
+                let got = self.read_source_stereo_into(&mut tmp_src[..need_src * 2])?;
+                if got == 0 {
+                    if !self.resampler_flushed {
+                        self.resampler.flush(&mut self.resample_buf);
+                        self.resampler_flushed = true;
+                    }
+                    written += self
+                        .drain_resample_buf(&mut out[written * 2..], requested_frames - written);
                     break;
                 }
-                let take = avail_end.min(requested_frames - written);
-                out[written * 2..(written + take) * 2].copy_from_slice(
-                    &self.resample_buf[self.resample_read..self.resample_read + take * 2],
-                );
-                self.resample_read += take * 2;
-                written += take;
-                break;
+                self.resampler
+                    .process(&tmp_src[..got * 2], &mut self.resample_buf);
             }
-            self.resampler
-                .process(&tmp_src[..got * 2], &mut self.resample_buf);
-        }
+            Ok(written)
+        })();
+        self.resample_src_tmp = tmp_src;
+        let written = res?;
         self.output_pos += written as u64;
         Ok(written)
     }
@@ -360,7 +392,8 @@ impl AudioDecoder {
             }
             // Fast zero-double-copy path: decode directly into `out` when enough room remains.
             let remaining = max_frames - written;
-            let decoded_direct = self.decode_next_packet_direct(&mut out[written * 2..], remaining)?;
+            let decoded_direct =
+                self.decode_next_packet_direct(&mut out[written * 2..], remaining, 0)?;
             match decoded_direct {
                 DirectDecode::Eof => break,
                 DirectDecode::Direct(frames) => {
@@ -373,11 +406,19 @@ impl AudioDecoder {
         Ok(written)
     }
 
-    fn decode_next_packet_direct(&mut self, out: &mut [f32], max_frames: usize) -> Result<DirectDecode> {
+    fn decode_next_packet_direct(
+        &mut self,
+        out: &mut [f32],
+        max_frames: usize,
+        skip_frames: usize,
+    ) -> Result<DirectDecode> {
         self.pending_stereo.clear();
         self.pending_read = 0;
 
-        let PacketIndex::Packets { entries, side_data, .. } = &self.index else {
+        let PacketIndex::Packets {
+            entries, side_data, ..
+        } = &self.index
+        else {
             return Ok(DirectDecode::Eof);
         };
         if self.next_packet >= entries.len() {
@@ -386,38 +427,44 @@ impl AudioDecoder {
         let entry = entries[self.next_packet];
         self.next_packet += 1;
 
-        let bytes = read_entry_bytes(
-            &mut self.source,
-            side_data,
-            entry,
-            &mut self.pkt_scratch,
-            entry.len as usize,
-        )?;
+        let bytes = read_entry_bytes(&mut self.source, side_data, entry, entry.len as usize)?;
         let dec = self.decoder.as_mut().unwrap();
         let frames = dec.decode_packet(bytes)?;
-        if frames == 0 {
+        let start = skip_frames.min(frames);
+        let avail = frames - start;
+        if avail == 0 {
             return Ok(DirectDecode::Buffered);
         }
         let planes = dec.channels();
         let mut refs: [&[f32]; 8] = [&[]; 8];
         let n_ch = planes.len().min(8);
         for (i, p) in planes.iter().take(n_ch).enumerate() {
-            refs[i] = &p[..frames];
+            refs[i] = &p[start..frames];
         }
-        if frames <= max_frames {
-            downmix_planar_to_stereo_slice(&refs[..n_ch], frames, out);
-            Ok(DirectDecode::Direct(frames))
+        if avail <= max_frames {
+            downmix_planar_to_stereo_slice(&refs[..n_ch], avail, out);
+            Ok(DirectDecode::Direct(avail))
         } else {
-            downmix_planar_to_stereo(&refs[..n_ch], frames, &mut self.pending_stereo);
+            downmix_planar_to_stereo(&refs[..n_ch], avail, &mut self.pending_stereo);
             Ok(DirectDecode::Buffered)
         }
     }
 
-    fn decode_next_packet_into_pending(&mut self) -> Result<bool> {
-        Ok(!matches!(
-            self.decode_next_packet_direct(&mut [], 0)?,
-            DirectDecode::Eof
-        ))
+    #[inline]
+    fn drain_resample_buf(&mut self, out: &mut [f32], max_frames: usize) -> usize {
+        let avail = (self.resample_buf.len() - self.resample_read) / 2;
+        if avail == 0 {
+            return 0;
+        }
+        let take = avail.min(max_frames);
+        out[..take * 2]
+            .copy_from_slice(&self.resample_buf[self.resample_read..self.resample_read + take * 2]);
+        self.resample_read += take * 2;
+        if self.resample_read >= self.resample_buf.len() {
+            self.resample_buf.clear();
+            self.resample_read = 0;
+        }
+        take
     }
 }
 
@@ -432,7 +479,6 @@ fn read_entry_bytes<'a>(
     source: &'a mut MediaSource,
     side_data: &'a [u8],
     entry: PacketEntry,
-    scratch: &'a mut Vec<u8>,
     max_len: usize,
 ) -> Result<&'a [u8]> {
     let len = (entry.len as usize).min(max_len);
@@ -443,16 +489,7 @@ fn read_entry_bytes<'a>(
             return Err(Error::InvalidData("side_data packet out of bounds".into()));
         }
         Ok(&side_data[start..end])
-    } else if let Some(mem) = source.as_slice() {
-        let start = entry.offset as usize;
-        let end = start + len;
-        if end > mem.len() {
-            return Err(Error::InvalidData("packet offset out of bounds".into()));
-        }
-        Ok(&mem[start..end])
     } else {
-        scratch.resize(len, 0);
-        source.read_exact_at(entry.offset, &mut scratch[..len])?;
-        Ok(&scratch[..len])
+        source.slice_at(entry.offset, len).map_err(Error::Io)
     }
 }

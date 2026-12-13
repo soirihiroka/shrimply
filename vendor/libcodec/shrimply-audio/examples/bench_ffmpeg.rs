@@ -41,8 +41,8 @@ impl FfmpegSession {
                 stream.parameters(),
             )
         };
-        let ctx = ffmpeg::codec::context::Context::from_parameters(params)
-            .map_err(|e| e.to_string())?;
+        let ctx =
+            ffmpeg::codec::context::Context::from_parameters(params).map_err(|e| e.to_string())?;
         let mut decoder = ctx.decoder().audio().map_err(|e| e.to_string())?;
         if decoder.channel_layout().is_empty() {
             decoder.set_channel_layout(ffmpeg::channel_layout::ChannelLayout::default(
@@ -106,7 +106,8 @@ impl FfmpegSession {
         Ok(out)
     }
 
-    /// Seek to `target_frame` and decode `window_frames` stereo samples (reusing resampler for fair speed!).
+    /// Seek to `target_frame` and decode `window_frames` stereo samples.
+    /// Applies standard codec preroll (1 frame for AAC) so FFmpeg also achieves glitch-free seeks.
     fn seek_and_decode(
         &mut self,
         target_frame: u64,
@@ -114,7 +115,12 @@ impl FfmpegSession {
         out: &mut Vec<f32>,
     ) -> Result<usize, String> {
         out.clear();
-        let ts = (target_frame as u128 * AV_TIME_BASE / self.sample_rate as u128) as i64;
+        let preroll_frames: u64 = match self.decoder.id() {
+            ffmpeg::codec::Id::AAC => 1024,
+            _ => 0,
+        };
+        let seek_frame = target_frame.saturating_sub(preroll_frames);
+        let ts = (seek_frame as u128 * AV_TIME_BASE / self.sample_rate as u128) as i64;
         self.input.seek(ts, ..ts).map_err(|e| e.to_string())?;
         self.decoder.flush();
 
@@ -167,7 +173,6 @@ impl FfmpegSession {
         }
         Ok(out.len() / 2)
     }
-
 }
 
 fn decoded_start_frame(
@@ -220,12 +225,16 @@ fn generate_fixtures(dir: &Path) -> Vec<(&'static str, PathBuf)> {
             let l = env
                 * (0.22 * (2.0 * std::f64::consts::PI * 220.0 * t).sin()
                     + 0.16 * (2.0 * std::f64::consts::PI * 659.25 * t).sin()
-                    + 0.10 * (2.0 * std::f64::consts::PI * (1200.0 + 400.0 * (0.5 * t).sin()) * t).sin())
+                    + 0.10
+                        * (2.0 * std::f64::consts::PI * (1200.0 + 400.0 * (0.5 * t).sin()) * t)
+                            .sin())
                 + transient;
             let r = env
                 * (0.20 * (2.0 * std::f64::consts::PI * 329.63 * t).sin()
                     + 0.15 * (2.0 * std::f64::consts::PI * 880.0 * t).sin()
-                    + 0.10 * (2.0 * std::f64::consts::PI * (1500.0 - 300.0 * (0.4 * t).cos()) * t).sin())
+                    + 0.10
+                        * (2.0 * std::f64::consts::PI * (1500.0 - 300.0 * (0.4 * t).cos()) * t)
+                            .sin())
                 + transient * 0.8;
             raw.extend_from_slice(&(l as f32).to_le_bytes());
             raw.extend_from_slice(&(r as f32).to_le_bytes());
@@ -239,13 +248,42 @@ fn generate_fixtures(dir: &Path) -> Vec<(&'static str, PathBuf)> {
         ("AIFF-s24", "test.aiff", &["-c:a", "pcm_s24be"]),
         ("FLAC", "test.flac", &["-c:a", "flac"]),
         ("ALAC-m4a", "test_alac.m4a", &["-c:a", "alac"]),
-        ("MP3-192k", "test.mp3", &["-c:a", "libmp3lame", "-b:a", "192k"]),
+        (
+            "MP3-192k",
+            "test.mp3",
+            &["-c:a", "libmp3lame", "-b:a", "192k"],
+        ),
         ("AAC-m4a", "test_aac.m4a", &["-c:a", "aac", "-b:a", "192k"]),
-        ("AAC-adts", "test_aac.aac", &["-c:a", "aac", "-b:a", "192k", "-f", "adts"]),
-        ("Vorbis-ogg", "test.ogg", &["-c:a", "libvorbis", "-q:a", "6"]),
-        ("Opus-CELT", "test_celt.opus", &["-c:a", "libopus", "-b:a", "192k"]),
-        ("Opus-SILK", "test_silk.opus", &["-c:a", "libopus", "-b:a", "20k", "-application", "voip"]),
-        ("Opus-Hybrid", "test_hybrid.opus", &["-c:a", "libopus", "-b:a", "48k", "-application", "voip"]),
+        (
+            "AAC-adts",
+            "test_aac.aac",
+            &["-c:a", "aac", "-b:a", "192k", "-f", "adts"],
+        ),
+        (
+            "Vorbis-ogg",
+            "test.ogg",
+            &["-c:a", "libvorbis", "-q:a", "6"],
+        ),
+        (
+            "Opus-CELT",
+            "test_celt.opus",
+            &["-c:a", "libopus", "-b:a", "192k"],
+        ),
+        (
+            "Opus-SILK",
+            "test_silk.opus",
+            &["-c:a", "libopus", "-b:a", "20k", "-application", "voip"],
+        ),
+        (
+            "Opus-Hybrid",
+            "test_hybrid.opus",
+            &["-c:a", "libopus", "-b:a", "48k", "-application", "voip"],
+        ),
+        (
+            "WAV-44k>48k",
+            "test_44k.wav",
+            &["-ar", "44100", "-c:a", "pcm_s16le"],
+        ),
     ];
 
     let mut out = Vec::new();
@@ -332,12 +370,13 @@ fn main() {
     let fixtures = generate_fixtures(&fixture_dir);
 
     println!(
-        "{:<12} | {:>5} | {:>7} | {:>8} | {:>8} | {:>9} | {:>9} | {:>7} | {:>9} | {:>9} | {:>7}",
+        "{:<12} | {:>5} | {:>7} | {:>8} | {:>8} | {:>8} | {:>9} | {:>9} | {:>7} | {:>9} | {:>9} | {:>7}",
         "Codec",
         "Lag",
         "SNR dB",
         "MaxErr",
-        "SeekSNR",
+        "ShrSkSNR",
+        "FFSkSNR",
         "Shr Seq",
         "FF Seq",
         "Seq x",
@@ -345,7 +384,7 @@ fn main() {
         "FF Seek",
         "Seek x"
     );
-    println!("{}", "-".repeat(120));
+    println!("{}", "-".repeat(131));
 
     // Deterministic cold random seek targets across [1.0s .. 28.5s].
     let mut targets = Vec::with_capacity(SEEK_COUNT);
@@ -380,7 +419,7 @@ fn main() {
 
         let (lag, max_err, snr) = compare_signals(&ff_ref, &shr_all);
 
-        // 2. Random seek accuracy check: compare random seek output against sequential `shr_all`!
+        // 2. Random seek accuracy check: compare random seek output against sequential reference for BOTH!
         let mut seek_err_p = 0.0f64;
         let mut seek_sig_p = 0.0f64;
         let mut win_buf = vec![0.0f32; SEEK_WINDOW_FRAMES * 2];
@@ -400,6 +439,28 @@ fn main() {
             f64::INFINITY
         } else {
             10.0 * (seek_sig_p / seek_err_p).log10()
+        };
+
+        let mut ff_seek_check = FfmpegSession::open(path, RATE).unwrap();
+        let mut ff_chk_win = Vec::with_capacity(SEEK_WINDOW_FRAMES * 2);
+        let mut ff_seek_err_p = 0.0f64;
+        let mut ff_seek_sig_p = 0.0f64;
+        for &pos in targets.iter().take(25) {
+            let n = ff_seek_check
+                .seek_and_decode(pos, SEEK_WINDOW_FRAMES, &mut ff_chk_win)
+                .unwrap_or(0);
+            let avail = n.min((ff_ref.len() / 2).saturating_sub(pos as usize));
+            for i in 0..avail * 2 {
+                let r = ff_ref[pos as usize * 2 + i] as f64;
+                let a = ff_chk_win[i] as f64;
+                ff_seek_sig_p += r * r;
+                ff_seek_err_p += (r - a) * (r - a);
+            }
+        }
+        let ff_seek_snr = if ff_seek_err_p < 1e-24 {
+            f64::INFINITY
+        } else {
+            10.0 * (ff_seek_sig_p / ff_seek_err_p).log10()
         };
 
         // 3. Timed sequential decode (including open + index!)
@@ -464,13 +525,20 @@ fn main() {
             format!("{seek_snr:.1}")
         };
 
+        let ff_seek_snr_str = if ff_seek_snr.is_infinite() {
+            "INF".to_string()
+        } else {
+            format!("{ff_seek_snr:.1}")
+        };
+
         println!(
-            "{:<12} | {:>5} | {:>7} | {:>8.5} | {:>8} | {:>7.2}ms | {:>7.2}ms | {:>6.2}x | {:>7.2}ms | {:>7.2}ms | {:>6.2}x",
+            "{:<12} | {:>5} | {:>7} | {:>8.5} | {:>8} | {:>8} | {:>7.2}ms | {:>7.2}ms | {:>6.2}x | {:>7.2}ms | {:>7.2}ms | {:>6.2}x",
             label,
             lag,
             snr_str,
             max_err,
             seek_snr_str,
+            ff_seek_snr_str,
             shr_seq_ms,
             ff_seq_ms,
             ff_seq_ms / shr_seq_ms.max(1e-6),

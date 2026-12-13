@@ -202,9 +202,15 @@ const BANDS_8_LONG: &[usize] = &[
 
 const BANDS_96_SHORT: &[usize] = &[0, 4, 8, 12, 16, 20, 24, 32, 40, 48, 64, 92, 128];
 const BANDS_48_SHORT: &[usize] = &[0, 4, 8, 12, 16, 20, 28, 36, 44, 56, 68, 80, 96, 112, 128];
-const BANDS_24_SHORT: &[usize] = &[0, 4, 8, 12, 16, 20, 24, 28, 36, 44, 52, 64, 76, 92, 108, 128];
-const BANDS_16_SHORT: &[usize] = &[0, 4, 8, 12, 16, 20, 24, 28, 32, 40, 48, 60, 72, 88, 108, 128];
-const BANDS_8_SHORT: &[usize] = &[0, 4, 8, 12, 16, 20, 24, 28, 36, 44, 52, 60, 72, 88, 108, 128];
+const BANDS_24_SHORT: &[usize] = &[
+    0, 4, 8, 12, 16, 20, 24, 28, 36, 44, 52, 64, 76, 92, 108, 128,
+];
+const BANDS_16_SHORT: &[usize] = &[
+    0, 4, 8, 12, 16, 20, 24, 28, 32, 40, 48, 60, 72, 88, 108, 128,
+];
+const BANDS_8_SHORT: &[usize] = &[
+    0, 4, 8, 12, 16, 20, 24, 28, 36, 44, 52, 60, 72, 88, 108, 128,
+];
 
 pub fn sfb_tables(sr_idx: usize) -> (&'static [usize], &'static [usize]) {
     match sr_idx {
@@ -230,9 +236,18 @@ pub struct AacTables {
     pub sf_gain: [f32; 256],
     /// Rising half-windows: `[0] = sine`, `[1] = kbd` for long (1024) and short (128).
     pub long_win: [Vec<f32>; 2],
+    /// Falling half-windows (`long_win[shape][1023 - i]`) for contiguous vectorizable overlap.
+    pub long_win_rev: [Vec<f32>; 2],
     pub short_win: [Vec<f32>; 2],
     /// TNS inverse quantization tables `[coef_res][coef_compress][idx]`.
     pub tns_tmp2_map: [[[f32; 16]; 2]; 2],
+    /// Pre-unpacked + pre-dequantized `sign(v) * |v|^(4/3)` LUTs for zero-division spectral decode.
+    pub cb12_val: [[f32; 4]; 81],
+    pub cb34_mag: [[f32; 4]; 81],
+    pub cb56_val: [[f32; 2]; 81],
+    pub cb78_mag: [[f32; 2]; 64],
+    pub cb910_mag: [[f32; 2]; 169],
+    pub cb11_pair: [[u8; 2]; 289],
 }
 
 static AAC_TABLES: OnceLock<AacTables> = OnceLock::new();
@@ -257,8 +272,9 @@ fn build_tables() -> AacTables {
     ];
     let mut spec_huff = Vec::with_capacity(12);
     spec_huff.push(HuffTable::empty());
-    for book in raw_books {
-        spec_huff.push(packed_to_huff(book, 9));
+    for (i, book) in raw_books.iter().enumerate() {
+        let root_bits = if i >= 4 { 10 } else { 9 };
+        spec_huff.push(packed_to_huff(book, root_bits));
     }
 
     let pow43: Vec<f32> = (0..8192)
@@ -273,21 +289,23 @@ fn build_tables() -> AacTables {
     let long_sine_full = sine_window(2048);
     let short_sine_full = sine_window(256);
     let long_win = [long_sine_full[..1024].to_vec(), kbd_half_window(1024, 4.0)];
+    let long_win_rev = [
+        long_win[0].iter().rev().copied().collect(),
+        long_win[1].iter().rev().copied().collect(),
+    ];
     let short_win = [short_sine_full[..128].to_vec(), kbd_half_window(128, 6.0)];
 
     // ISO 14496-3 Section 4.6.9.3 TNS dequantization tables.
     let pi = std::f64::consts::PI;
     let mut tns_tmp2_map = [[[0.0f32; 16]; 2]; 2];
-    for res in 0..2 {
+    for (res, res_tbl) in tns_tmp2_map.iter_mut().enumerate() {
         let bits = 3 + res; // 3 or 4 bits
-        let s_mask = 1usize << (bits - 1);
-        let n_mask = (1usize << bits) - 1;
         let iqfac = ((1 << (bits - 1)) as f64 - 0.5) / (pi / 2.0);
         let iqfac_m = ((1 << (bits - 1)) as f64 + 0.5) / (pi / 2.0);
-        for compress in 0..2 {
+        for (compress, comp_tbl) in res_tbl.iter_mut().enumerate() {
             let coef_len = bits - compress;
             let count = 1usize << coef_len;
-            for i in 0..count {
+            for (i, slot) in comp_tbl.iter_mut().enumerate().take(count) {
                 // Sign-extend `coef_len`-bit value to `bits`-bit signed integer.
                 let sign_bit = 1usize << (coef_len - 1);
                 let signed = if (i & sign_bit) != 0 {
@@ -295,15 +313,59 @@ fn build_tables() -> AacTables {
                 } else {
                     i as isize
                 };
-                let _ = (s_mask, n_mask);
                 let val = if signed >= 0 {
                     (signed as f64 / iqfac).sin()
                 } else {
                     (signed as f64 / iqfac_m).sin()
                 };
-                tns_tmp2_map[res][compress][i] = val as f32;
+                *slot = val as f32;
             }
         }
+    }
+
+    let mut cb12_val = [[0.0f32; 4]; 81];
+    let mut cb34_mag = [[0.0f32; 4]; 81];
+    for sym in 0..81 {
+        let d0 = sym / 27;
+        let d1 = (sym / 9) % 3;
+        let d2 = (sym / 3) % 3;
+        let d3 = sym % 3;
+        cb12_val[sym] = [
+            d0 as f32 - 1.0,
+            d1 as f32 - 1.0,
+            d2 as f32 - 1.0,
+            d3 as f32 - 1.0,
+        ];
+        cb34_mag[sym] = [pow43[d0], pow43[d1], pow43[d2], pow43[d3]];
+    }
+    let mut cb56_val = [[0.0f32; 2]; 81];
+    for (sym, slot) in cb56_val.iter_mut().enumerate() {
+        let a = (sym / 9) as i32 - 4;
+        let b = (sym % 9) as i32 - 4;
+        *slot = [
+            if a < 0 {
+                -pow43[(-a) as usize]
+            } else {
+                pow43[a as usize]
+            },
+            if b < 0 {
+                -pow43[(-b) as usize]
+            } else {
+                pow43[b as usize]
+            },
+        ];
+    }
+    let mut cb78_mag = [[0.0f32; 2]; 64];
+    for (sym, slot) in cb78_mag.iter_mut().enumerate() {
+        *slot = [pow43[sym >> 3], pow43[sym & 7]];
+    }
+    let mut cb910_mag = [[0.0f32; 2]; 169];
+    for (sym, slot) in cb910_mag.iter_mut().enumerate() {
+        *slot = [pow43[sym / 13], pow43[sym % 13]];
+    }
+    let mut cb11_pair = [[0u8; 2]; 289];
+    for (sym, slot) in cb11_pair.iter_mut().enumerate() {
+        *slot = [(sym / 17) as u8, (sym % 17) as u8];
     }
 
     AacTables {
@@ -312,7 +374,14 @@ fn build_tables() -> AacTables {
         pow43,
         sf_gain,
         long_win,
+        long_win_rev,
         short_win,
         tns_tmp2_map,
+        cb12_val,
+        cb34_mag,
+        cb56_val,
+        cb78_mag,
+        cb910_mag,
+        cb11_pair,
     }
 }

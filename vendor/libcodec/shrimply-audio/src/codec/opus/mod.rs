@@ -7,15 +7,13 @@ pub mod range;
 pub mod silk;
 pub mod tables;
 
-use std::f64::consts::PI;
-
 use crate::codec::PacketDecoder;
 use crate::codec::opus::celt::{CELT_MAX_FRAME_SIZE, CeltDecoder};
 use crate::codec::opus::range::RangeDecoder;
 use crate::codec::opus::silk::SilkDecoder;
 use crate::codec::opus::tables::{CELT_BAND_END, CELT_WINDOW2, OPUS_FRAME_DURATION};
 use crate::container::{Error, Result};
-use crate::math::bessel_i0;
+use crate::math::{bessel_i0, dot_f32_16, fill_kaiser_sinc_row};
 
 const SILK_FRAME_DURATION_MS: [usize; 16] = [
     10, 20, 40, 60, 10, 20, 40, 60, 10, 20, 40, 60, 10, 20, 10, 20,
@@ -160,7 +158,9 @@ fn parse_opus_packet(buf: &[u8], self_delimiting: bool) -> Result<ParsedPacket> 
             frame_size[1] = end - pos - len0;
         }
         3 => {
-            let hdr = *buf.get(pos).ok_or_else(|| Error::InvalidData("Opus code 3".into()))?;
+            let hdr = *buf
+                .get(pos)
+                .ok_or_else(|| Error::InvalidData("Opus code 3".into()))?;
             pos += 1;
             frame_count = (hdr & 0x3F) as usize;
             let has_pad = ((hdr >> 6) & 1) != 0;
@@ -228,6 +228,12 @@ fn parse_opus_packet(buf: &[u8], self_delimiting: bool) -> Result<ParsedPacket> 
         _ => unreachable!(),
     }
 
+    if frame_count * frame_duration > 5760 {
+        return Err(Error::InvalidData(
+            "Opus packet duration exceeds 120ms".into(),
+        ));
+    }
+
     Ok(ParsedPacket {
         stereo,
         config,
@@ -278,38 +284,12 @@ impl SilkUpsampler {
         self.taps = taps;
         self.buf_len = half + delay;
         self.coeffs.resize(ratio * taps, 0.0);
-        let half_f = half as f64;
-        let beta = 6.5;
+        let beta = 9.0;
         let denom = bessel_i0(beta);
-        let cutoff = 0.92;
-
         for p in 0..ratio {
             let frac = p as f64 / ratio as f64;
             let row = &mut self.coeffs[p * taps..(p + 1) * taps];
-            let mut sum = 0.0f64;
-            for (t, slot) in row.iter_mut().enumerate() {
-                let x = (t as f64 - (half - 1) as f64) - frac;
-                let arg = x / half_f;
-                let win = if arg.abs() >= 1.0 {
-                    0.0
-                } else {
-                    bessel_i0(beta * (1.0 - arg * arg).sqrt()) / denom
-                };
-                let sinc = if x.abs() < 1e-12 {
-                    cutoff
-                } else {
-                    (PI * cutoff * x).sin() / (PI * x)
-                };
-                let v = sinc * win;
-                *slot = v as f32;
-                sum += v;
-            }
-            if sum.abs() > 1e-12 {
-                let inv = (1.0 / sum) as f32;
-                for slot in row.iter_mut() {
-                    *slot *= inv;
-                }
-            }
+            fill_kaiser_sinc_row(row, frac, 1.0, beta, denom);
         }
         self.hist = [[0.0; 32]; 2];
     }
@@ -329,10 +309,15 @@ impl SilkUpsampler {
                 h[buf_len - 1] = s;
                 for p in 0..ratio {
                     let row = &self.coeffs[p * taps..(p + 1) * taps];
-                    let mut acc = 0.0f32;
-                    for t in 0..taps {
-                        acc += h[t] * row[t];
-                    }
+                    let acc = if taps == 16 {
+                        dot_f32_16(h[..16].try_into().unwrap(), row.try_into().unwrap())
+                    } else {
+                        let mut sum = 0.0f32;
+                        for t in 0..taps {
+                            sum += h[t] * row[t];
+                        }
+                        sum
+                    };
                     if o < dst.len() {
                         dst[o] = acc;
                         o += 1;
@@ -427,11 +412,13 @@ impl OpusStream {
                         &mut o0[0][out_pos..out_pos + dur],
                         &mut o1[0][out_pos..out_pos + dur],
                     ];
-                    self.upsampler.process(&in_refs, &mut out_refs, silk_samples);
+                    self.upsampler
+                        .process(&in_refs, &mut out_refs, silk_samples);
                 } else {
                     let in_refs: [&[f32]; 1] = [&self.silk_buf[0][..]];
                     let mut out_refs: [&mut [f32]; 1] = [&mut o0[0][out_pos..out_pos + dur]];
-                    self.upsampler.process(&in_refs, &mut out_refs, silk_samples);
+                    self.upsampler
+                        .process(&in_refs, &mut out_refs, silk_samples);
                 }
             } else {
                 self.silk.flush();
@@ -482,8 +469,7 @@ impl OpusStream {
                     self.celt.decode_frame(
                         &mut rc,
                         &mut o0[0][out_pos..out_pos + dur],
-                        (self.output_channels == 2)
-                            .then_some(&mut o1[0][out_pos..out_pos + dur]),
+                        (self.output_channels == 2).then_some(&mut o1[0][out_pos..out_pos + dur]),
                         coded_ch,
                         dur,
                         start_band,
@@ -544,10 +530,9 @@ impl OpusStream {
                         if dur >= 240 {
                             for i in 0..120 {
                                 let w = CELT_WINDOW2[i];
-                                self.stream_out[ch][out_pos + 120 + i] = self.stream_out[ch]
-                                    [out_pos + 120 + i]
-                                    * w
-                                    + self.red_buf[ch][120 + i] * (1.0 - w);
+                                self.stream_out[ch][out_pos + 120 + i] =
+                                    self.stream_out[ch][out_pos + 120 + i] * w
+                                        + self.red_buf[ch][120 + i] * (1.0 - w);
                             }
                         }
                     }
@@ -581,7 +566,17 @@ impl OpusDecoder {
         let sc = stream_count.max(1) as usize;
         let cc = coupled_count as usize;
         if ch == 0 || cc > sc {
-            return Err(Error::InvalidData("invalid Opus multistream configuration".into()));
+            return Err(Error::InvalidData(
+                "invalid Opus multistream configuration".into(),
+            ));
+        }
+        let max_mapped = sc + cc;
+        for &idx in channel_mapping.iter().take(ch) {
+            if idx != 255 && (idx as usize) >= max_mapped {
+                return Err(Error::InvalidData(
+                    "Opus channel mapping index out of range".into(),
+                ));
+            }
         }
         let gain = 10.0f64.powf(output_gain_db_q8 as f64 / (256.0 * 20.0)) as f32;
         let streams = (0..sc)
@@ -606,13 +601,13 @@ impl PacketDecoder for OpusDecoder {
         let mut total_samples = 0usize;
         let sc = self.streams.len();
 
-        for s_idx in 0..sc {
+        for (s_idx, stream) in self.streams.iter_mut().enumerate() {
             let self_delim = s_idx + 1 < sc;
             let slice = packet
                 .get(cursor..)
                 .ok_or_else(|| Error::InvalidData("truncated Opus multistream packet".into()))?;
             let parsed = parse_opus_packet(slice, self_delim)?;
-            let decoded = self.streams[s_idx].decode_subpacket(slice, &parsed)?;
+            let decoded = stream.decode_subpacket(slice, &parsed)?;
             if s_idx == 0 {
                 total_samples = decoded;
             }
@@ -643,6 +638,18 @@ impl PacketDecoder for OpusDecoder {
                 dst.copy_from_slice(src);
             }
         }
+        // Remap RFC 7845 Channel Mapping Family 1 (Vorbis order) to SMPTE/WAVE order in-place.
+        if total_samples > 0 {
+            if self.channels == 3 {
+                // Vorbis: FL, FC, FR -> FL, FR, FC
+                self.planes.swap(1, 2);
+            } else if self.channels == 6 {
+                // Vorbis: FL, FC, FR, BL, BR, LFE -> FL, FR, FC, LFE, BL, BR
+                self.planes.swap(1, 2);
+                self.planes.swap(3, 5);
+                self.planes.swap(4, 5);
+            }
+        }
         Ok(total_samples)
     }
 
@@ -656,8 +663,10 @@ impl PacketDecoder for OpusDecoder {
         }
     }
 
-    fn preroll_packets(&self, _packet_bytes: &[u8]) -> usize {
-        // RFC 7845 Section 4.6 mandates 80ms (~4 packets of 20ms) pre-roll for Opus seek convergence.
-        4
+    fn preroll_packets(&self, packet_bytes: &[u8]) -> usize {
+        // CELT-only (config >= 16): 5 packets (100ms) for >30 dB seek convergence;
+        // SILK / Hybrid (config < 16): 4 packets (80ms per RFC 7845 Section 4.6).
+        let config = packet_bytes.first().map_or(0, |&toc| (toc >> 3) & 31);
+        if config >= 16 { 5 } else { 4 }
     }
 }

@@ -26,23 +26,17 @@ impl<'a> BitReader<'a> {
 
     #[inline(always)]
     pub fn refill(&mut self) {
-        // Fast 8-byte unaligned load when at least 8 bytes remain.
-        if self.bits <= 32 && self.byte_pos + 8 <= self.data.len() {
-            let bytes: [u8; 8] = self.data[self.byte_pos..self.byte_pos + 8]
-                .try_into()
-                .unwrap();
-            let word = u64::from_be_bytes(bytes);
-            let free = 64 - self.bits;
-            let take_bytes = (free >> 3) as usize;
-            let shift = 64 - (take_bytes as u32) * 8;
-            let shifted = if take_bytes == 8 {
-                word
-            } else {
-                (word >> shift) << (64 - self.bits - (take_bytes as u32) * 8)
-            };
-            self.buf |= shifted;
-            self.bits += (take_bytes as u32) * 8;
-            self.byte_pos += take_bytes;
+        // Branchless 32-bit load: single `movbe` on x86_64, guarantees >= 33 bits in `buf`.
+        if self.bits <= 32 && self.byte_pos + 4 <= self.data.len() {
+            let word = u32::from_be_bytes([
+                self.data[self.byte_pos],
+                self.data[self.byte_pos + 1],
+                self.data[self.byte_pos + 2],
+                self.data[self.byte_pos + 3],
+            ]) as u64;
+            self.buf |= word << (32 - self.bits);
+            self.bits += 32;
+            self.byte_pos += 4;
             return;
         }
         while self.bits <= 56 && self.byte_pos < self.data.len() {
@@ -51,6 +45,23 @@ impl<'a> BitReader<'a> {
             self.bits += 8;
             self.buf |= b << (64 - self.bits);
         }
+    }
+
+    /// Ensure at least `n` bits (up to 32) are buffered in `self.buf`.
+    #[inline(always)]
+    pub fn ensure(&mut self, n: u32) {
+        if self.bits < n {
+            self.refill();
+        }
+    }
+
+    /// Read 1 bit assuming `ensure` was recently called (still safe on EOF).
+    #[inline(always)]
+    pub fn read_bit_fast(&mut self) -> u32 {
+        let v = (self.buf >> 63) as u32;
+        self.buf <<= 1;
+        self.bits = self.bits.saturating_sub(1);
+        v
     }
 
     #[inline(always)]
@@ -84,13 +95,8 @@ impl<'a> BitReader<'a> {
         if self.bits < n {
             self.refill();
         }
-        if n == 64 {
-            self.buf = 0;
-            self.bits = 0;
-        } else {
-            self.buf <<= n;
-            self.bits = self.bits.saturating_sub(n);
-        }
+        self.buf <<= n;
+        self.bits = self.bits.saturating_sub(n);
     }
 
     #[inline(always)]
@@ -106,18 +112,6 @@ impl<'a> BitReader<'a> {
         self.buf <<= n;
         self.bits = self.bits.saturating_sub(n);
         v
-    }
-
-    #[inline(always)]
-    pub fn read_u64(&mut self, n: u32) -> u64 {
-        debug_assert!(n <= 64);
-        if n <= 32 {
-            self.read(n) as u64
-        } else {
-            let hi = self.read(n - 32) as u64;
-            let lo = self.read(32) as u64;
-            (hi << 32) | lo
-        }
     }
 
     #[inline(always)]
@@ -252,21 +246,6 @@ impl<'a> BitReader<'a> {
             self.bits -= rem;
         }
     }
-
-    #[inline(always)]
-    pub fn read_aligned_slice(&mut self, len: usize) -> Option<&'a [u8]> {
-        self.align_to_byte();
-        let buffered_bytes = (self.bits >> 3) as usize;
-        let start = self.byte_pos - buffered_bytes;
-        let end = start.checked_add(len)?;
-        if end > self.data.len() {
-            return None;
-        }
-        self.byte_pos = end;
-        self.buf = 0;
-        self.bits = 0;
-        Some(&self.data[start..end])
-    }
 }
 
 /// Fast LSB-first bit reader (Ogg Vorbis I).
@@ -293,20 +272,16 @@ impl<'a> LsbBitReader<'a> {
 
     #[inline(always)]
     pub fn refill(&mut self) {
-        if self.bits <= 32 && self.byte_pos + 8 <= self.data.len() {
-            let bytes: [u8; 8] = self.data[self.byte_pos..self.byte_pos + 8]
-                .try_into()
-                .unwrap();
-            let word = u64::from_le_bytes(bytes);
-            let take_bytes = ((64 - self.bits) >> 3) as usize;
-            let mask = if take_bytes == 8 {
-                u64::MAX
-            } else {
-                (1u64 << (take_bytes * 8)) - 1
-            };
-            self.buf |= (word & mask) << self.bits;
-            self.bits += (take_bytes as u32) * 8;
-            self.byte_pos += take_bytes;
+        if self.bits <= 32 && self.byte_pos + 4 <= self.data.len() {
+            let word = u32::from_le_bytes([
+                self.data[self.byte_pos],
+                self.data[self.byte_pos + 1],
+                self.data[self.byte_pos + 2],
+                self.data[self.byte_pos + 3],
+            ]) as u64;
+            self.buf |= word << self.bits;
+            self.bits += 32;
+            self.byte_pos += 4;
             return;
         }
         while self.bits <= 56 && self.byte_pos < self.data.len() {
@@ -370,17 +345,6 @@ impl<'a> LsbBitReader<'a> {
     pub fn read_bit(&mut self) -> Option<u32> {
         self.read(1)
     }
-
-    #[inline(always)]
-    pub fn read_bytes(&mut self, out: &mut [u8]) -> bool {
-        for slot in out.iter_mut() {
-            let Some(b) = self.read(8) else {
-                return false;
-            };
-            *slot = b as u8;
-        }
-        true
-    }
 }
 
 /// Fast 2-level MSB-first Huffman lookup table shared by MP3 and AAC-LC.
@@ -399,8 +363,8 @@ pub struct HuffTable {
 impl HuffTable {
     pub fn empty() -> Self {
         Self {
-            entries: vec![HuffEntry { sym: 0, bits: 1 }],
-            root_bits: 0,
+            entries: vec![HuffEntry { sym: 0, bits: 1 }; 2],
+            root_bits: 1,
         }
     }
 
@@ -453,7 +417,10 @@ impl HuffTable {
             }
             let sub_bits = ov.min(8);
             let sub_base = entries.len();
-            entries.resize(sub_base + (1usize << sub_bits), HuffEntry { sym: 0, bits: 0 });
+            entries.resize(
+                sub_base + (1usize << sub_bits),
+                HuffEntry { sym: 0, bits: 0 },
+            );
             entries[base + idx] = HuffEntry {
                 sym: sub_base as u16,
                 bits: -(sub_bits as i8),
@@ -472,22 +439,44 @@ impl HuffTable {
 
     #[inline(always)]
     pub fn decode(&self, r: &mut BitReader<'_>) -> u16 {
-        let mut base = 0usize;
-        let mut bits = self.root_bits;
+        let root_bits = self.root_bits;
+        if r.bits < root_bits {
+            r.refill();
+        }
+        let idx = (r.buf >> (64 - root_bits)) as usize;
+        let e = self.entries[idx];
+        if e.bits > 0 {
+            let n = e.bits as u32;
+            r.buf <<= n;
+            r.bits = r.bits.saturating_sub(n);
+            return e.sym;
+        }
+        self.decode_slow(r, e, root_bits)
+    }
+
+    #[cold]
+    fn decode_slow(&self, r: &mut BitReader<'_>, mut e: HuffEntry, mut bits: u32) -> u16 {
         loop {
-            let idx = r.peek(bits) as usize;
-            let e = self.entries[base + idx];
             if e.bits > 0 {
-                r.consume(e.bits as u32);
+                let n = e.bits as u32;
+                r.buf <<= n;
+                r.bits = r.bits.saturating_sub(n);
                 return e.sym;
             }
             if e.bits == 0 {
-                r.consume(1);
+                r.buf <<= 1;
+                r.bits = r.bits.saturating_sub(1);
                 return 0;
             }
-            r.consume(bits);
-            base = e.sym as usize;
+            r.buf <<= bits;
+            r.bits = r.bits.saturating_sub(bits);
+            let base = e.sym as usize;
             bits = (-e.bits) as u32;
+            if r.bits < bits {
+                r.refill();
+            }
+            let idx = (r.buf >> (64 - bits)) as usize;
+            e = self.entries[base + idx];
         }
     }
 }

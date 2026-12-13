@@ -83,7 +83,11 @@ impl PacketDecoder for FlacDecoder {
         let channels = match ch_assign {
             0..=7 => (ch_assign + 1) as usize,
             8..=10 => 2,
-            _ => return Err(Error::InvalidData("reserved FLAC channel assignment".into())),
+            _ => {
+                return Err(Error::InvalidData(
+                    "reserved FLAC channel assignment".into(),
+                ));
+            }
         };
         let frame_bps = match ss_code {
             0 => self.stream_bps,
@@ -96,7 +100,8 @@ impl PacketDecoder for FlacDecoder {
         };
         if channels > self.raw.len() {
             self.raw.resize_with(channels, || vec![0i32; block_size]);
-            self.planes.resize_with(channels, || vec![0.0f32; block_size]);
+            self.planes
+                .resize_with(channels, || vec![0.0f32; block_size]);
             self.channels = channels;
         }
         for ch in 0..channels {
@@ -107,11 +112,11 @@ impl PacketDecoder for FlacDecoder {
         }
 
         let mut reader = BitReader::new(&packet[idx..]);
-        for ch in 0..channels {
+        for (ch, raw_ch) in self.raw.iter_mut().enumerate().take(channels) {
             // Side/difference channel in left-side (8), right-side (9), mid-side (10) has +1 bit.
             let extra_bit = matches!((ch_assign, ch), (8, 1) | (9, 0) | (10, 1));
             let sub_bps = frame_bps as u32 + u32::from(extra_bit);
-            decode_subframe(&mut reader, &mut self.raw[ch][..block_size], sub_bps)?;
+            decode_subframe(&mut reader, &mut raw_ch[..block_size], sub_bps)?;
         }
 
         // Stereo decorrelation & float normalization into planar output.
@@ -280,7 +285,9 @@ fn decode_residual(r: &mut BitReader<'_>, out: &mut [i32], order: usize) -> Resu
     }
     let base_samples = block_size >> partition_order;
     if base_samples < order {
-        return Err(Error::InvalidData("FLAC partition smaller than LPC order".into()));
+        return Err(Error::InvalidData(
+            "FLAC partition smaller than LPC order".into(),
+        ));
     }
 
     let mut pos = order;
@@ -373,49 +380,29 @@ fn restore_fixed(out: &mut [i32], order: usize) {
     }
 }
 
+#[inline(always)]
+fn restore_lpc_i32_fixed<const ORDER: usize>(out: &mut [i32], coeffs: &[i32], shift: u32) {
+    let mut c = [0i32; ORDER];
+    c.copy_from_slice(&coeffs[..ORDER]);
+    for i in ORDER..out.len() {
+        let hist = &out[i - ORDER..i];
+        let mut sum = 0i32;
+        for j in 0..ORDER {
+            sum = sum.wrapping_add(hist[ORDER - 1 - j].wrapping_mul(c[j]));
+        }
+        out[i] = out[i].wrapping_add(sum >> shift);
+    }
+}
+
 #[inline]
 fn restore_lpc_i32(out: &mut [i32], coeffs: &[i32], shift: u32) {
-    let order = coeffs.len();
-    // Specialize common orders (4, 6, 8, 10, 12) for LLVM auto-vectorization / register unrolling.
-    match order {
-        4 => {
-            let [c0, c1, c2, c3] = [coeffs[0], coeffs[1], coeffs[2], coeffs[3]];
-            for i in 4..out.len() {
-                let sum = out[i - 1].wrapping_mul(c0)
-                    .wrapping_add(out[i - 2].wrapping_mul(c1))
-                    .wrapping_add(out[i - 3].wrapping_mul(c2))
-                    .wrapping_add(out[i - 4].wrapping_mul(c3));
-                out[i] = out[i].wrapping_add(sum >> shift);
-            }
-        }
-        8 => {
-            let [c0, c1, c2, c3, c4, c5, c6, c7] = [
-                coeffs[0], coeffs[1], coeffs[2], coeffs[3],
-                coeffs[4], coeffs[5], coeffs[6], coeffs[7],
-            ];
-            for i in 8..out.len() {
-                let sum = out[i - 1].wrapping_mul(c0)
-                    .wrapping_add(out[i - 2].wrapping_mul(c1))
-                    .wrapping_add(out[i - 3].wrapping_mul(c2))
-                    .wrapping_add(out[i - 4].wrapping_mul(c3))
-                    .wrapping_add(out[i - 5].wrapping_mul(c4))
-                    .wrapping_add(out[i - 6].wrapping_mul(c5))
-                    .wrapping_add(out[i - 7].wrapping_mul(c6))
-                    .wrapping_add(out[i - 8].wrapping_mul(c7));
-                out[i] = out[i].wrapping_add(sum >> shift);
-            }
-        }
-        12 => {
-            let c: [i32; 12] = coeffs.try_into().unwrap();
-            for i in 12..out.len() {
-                let mut sum = 0i32;
-                for (j, &cj) in c.iter().enumerate() {
-                    sum = sum.wrapping_add(out[i - 1 - j].wrapping_mul(cj));
-                }
-                out[i] = out[i].wrapping_add(sum >> shift);
-            }
-        }
-        _ => {
+    match coeffs.len() {
+        4 => restore_lpc_i32_fixed::<4>(out, coeffs, shift),
+        6 => restore_lpc_i32_fixed::<6>(out, coeffs, shift),
+        8 => restore_lpc_i32_fixed::<8>(out, coeffs, shift),
+        10 => restore_lpc_i32_fixed::<10>(out, coeffs, shift),
+        12 => restore_lpc_i32_fixed::<12>(out, coeffs, shift),
+        order => {
             for i in order..out.len() {
                 let mut sum = 0i32;
                 for (j, &cj) in coeffs.iter().enumerate() {

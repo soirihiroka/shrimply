@@ -77,7 +77,11 @@ pub fn read_utf8_u64(data: &[u8]) -> Option<(u64, usize)> {
     if !(2..=7).contains(&ones) || data.len() < ones {
         return None;
     }
-    let mask = if ones == 7 { 0 } else { (1u8 << (7 - ones)) - 1 };
+    let mask = if ones == 7 {
+        0
+    } else {
+        (1u8 << (7 - ones)) - 1
+    };
     let mut val = (first & mask) as u64;
     for &b in &data[1..ones] {
         if (b & 0xC0) != 0x80 {
@@ -350,13 +354,11 @@ fn index_flac_frames(
         return index_flac_frames_streamed(source, start, end, si);
     };
     let data = &bytes[start as usize..end as usize];
-    let mut entries = Vec::with_capacity(
-        if si.total_samples > 0 && si.min_block_size > 0 {
-            (si.total_samples / si.min_block_size as u64) as usize + 2
-        } else {
-            1024
-        },
-    );
+    let mut entries = Vec::with_capacity(if si.total_samples > 0 && si.min_block_size > 0 {
+        (si.total_samples / si.min_block_size as u64) as usize + 2
+    } else {
+        1024
+    });
 
     let first = probe_flac_header(data, si)
         .ok_or_else(|| Error::InvalidData("FLAC missing initial frame sync".into()))?;
@@ -468,9 +470,13 @@ fn index_flac_frames_streamed(
     while pos + 6 <= end {
         let to_read = (end - pos).min(buf.len() as u64) as usize;
         source.read_exact_at(pos, &mut buf[..to_read])?;
-        let scan_end = to_read.saturating_sub(16).max(1);
+        let at_eof = to_read < buf.len();
+        let scan_end = if at_eof {
+            to_read.saturating_sub(5)
+        } else {
+            to_read.saturating_sub(16).max(1)
+        };
         let mut local = 0usize;
-        let mut advanced = false;
         while local < scan_end {
             let Some(rel) = buf[local..scan_end].iter().position(|&b| b == 0xFF) else {
                 break;
@@ -489,12 +495,25 @@ fn index_flac_frames_streamed(
                 if matches_seq {
                     let cand_offset = pos + local as u64;
                     let frame_len = (cand_offset - prev_offset) as usize;
-                    let frame_bytes = source.slice_at(prev_offset, frame_len)?;
-                    let stored_crc = u16::from_be_bytes([
-                        frame_bytes[frame_len - 2],
-                        frame_bytes[frame_len - 1],
-                    ]);
-                    if crc16(&frame_bytes[..frame_len - 2]) == stored_crc {
+                    let crc_ok = if frame_len < 8 {
+                        false
+                    } else if prev_offset >= pos {
+                        let p_local = (prev_offset - pos) as usize;
+                        let frame_bytes = &buf[p_local..local];
+                        let stored_crc = u16::from_be_bytes([
+                            frame_bytes[frame_len - 2],
+                            frame_bytes[frame_len - 1],
+                        ]);
+                        crc16(&frame_bytes[..frame_len - 2]) == stored_crc
+                    } else {
+                        let frame_bytes = source.slice_at(prev_offset, frame_len)?;
+                        let stored_crc = u16::from_be_bytes([
+                            frame_bytes[frame_len - 2],
+                            frame_bytes[frame_len - 1],
+                        ]);
+                        crc16(&frame_bytes[..frame_len - 2]) == stored_crc
+                    };
+                    if crc_ok {
                         entries.last_mut().unwrap().len = frame_len as u32;
                         entries.push(PacketEntry {
                             offset: cand_offset,
@@ -505,20 +524,17 @@ fn index_flac_frames_streamed(
                         prev_offset = cand_offset;
                         expected_frame_idx += 1;
                         expected_sample += hdr.block_size as u64;
-                        pos = (cand_offset + min_step).min(end);
-                        advanced = true;
-                        break;
+                        local += min_step as usize;
+                        continue;
                     }
                 }
             }
             local += 1;
         }
-        if !advanced {
-            if to_read < buf.len() {
-                break;
-            }
-            pos += scan_end as u64;
+        if at_eof {
+            break;
         }
+        pos += local.max(scan_end) as u64;
     }
 
     if let Some(last) = entries.last_mut() {
