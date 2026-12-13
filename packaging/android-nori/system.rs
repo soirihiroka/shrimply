@@ -31,7 +31,7 @@ pub fn call(action: &str, data: &str) -> Result<Option<String>, String> {
         let data = env.new_string(data)?;
         let result = env
             .call_method(
-                host.as_obj(),
+                host,
                 jni_str!("nori"),
                 jni_sig!("(Ljava/lang/String;Ljava/lang/String;)Ljava/lang/String;"),
                 &[(&action).into(), (&data).into()],
