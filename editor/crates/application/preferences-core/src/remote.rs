@@ -669,9 +669,10 @@ impl PreferencesUi {
                         ),
                         SettingsAction::command(
                             text("Delete Server"),
-                            SettingsCommand::ServerRemove { url: endpoint.clone() },
-                        )
-                        .enabled(settings.compute_server_urls.len() > 1),
+                            SettingsCommand::ServerRemove {
+                                url: endpoint.clone(),
+                            },
+                        ),
                     ],
                     ..Default::default()
                 }
@@ -836,7 +837,6 @@ impl PreferencesUi {
                 self.device_errors.remove(url);
             }
             SettingsCommand::ServerSelect { url } => {
-                require_server(store, url)?;
                 if !select_compute_server(store, url) {
                     return Err("Server selection is no longer available".into());
                 }

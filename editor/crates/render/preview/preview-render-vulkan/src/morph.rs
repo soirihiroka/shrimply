@@ -1,11 +1,11 @@
-use super::{Compositor, ExternalMasks};
-use ika_video_render::{Buffer, OpticalFlow, Submission};
-use shrimply_preview_render_core::{Layer, RasterMorph};
-use shrimply_render_core::Nv12LayerParams;
+use super::Compositor;
+use crate::gpu_compositor::{ExternalMasks, RasterLayer, materialize_morph_endpoint};
+use ika_video_render::{OpticalFlow, Submission};
+use shrimply_preview_render_core::RasterMorph;
 
 pub(super) struct Cached {
-    source: (Nv12LayerParams, Buffer),
-    target: (Nv12LayerParams, Buffer),
+    source: RasterLayer,
+    target: RasterLayer,
     flow: OpticalFlow,
 }
 
@@ -16,12 +16,14 @@ impl Compositor {
         size: (u32, u32),
         masks: &ExternalMasks,
         submissions: &mut Vec<Submission>,
-    ) -> Result<Vec<(Nv12LayerParams, Buffer)>, String> {
+    ) -> Result<Vec<RasterLayer>, String> {
         let cached = match self.morphs.remove(&morph.key) {
             Some(cached) => cached,
             None => {
-                let source = self.morph_endpoint(&morph.outgoing, size, masks, submissions)?;
-                let target = self.morph_endpoint(&morph.incoming, size, masks, submissions)?;
+                let source =
+                    materialize_morph_endpoint(self, &morph.outgoing, size, masks, submissions)?;
+                let target =
+                    materialize_morph_endpoint(self, &morph.incoming, size, masks, submissions)?;
                 let flow = self.renderer.optical_flow(
                     source.1.clone(),
                     target.1.clone(),
@@ -63,34 +65,5 @@ impl Compositor {
             (source_parameters, source),
             (target_parameters, target),
         ])
-    }
-
-    fn morph_endpoint(
-        &mut self,
-        layer: &Layer,
-        size: (u32, u32),
-        masks: &ExternalMasks,
-        submissions: &mut Vec<Submission>,
-    ) -> Result<(Nv12LayerParams, Buffer), String> {
-        let rendered = self.layers(
-            std::slice::from_ref(layer),
-            size,
-            masks,
-            submissions,
-            None,
-            None,
-        )?;
-        if rendered.len() != 1 {
-            return Err("Morph endpoint did not produce one raster layer".into());
-        }
-        let (parameters, buffer) = rendered.into_iter().next().expect("one morph endpoint");
-        let (source, baked) =
-            shrimply_render_core::effects::materialization(parameters, size.0, size.1);
-        let (buffer, submission) = self
-            .renderer
-            .composite_buffers(&[(source, buffer)], size.0, size.1, 0)?
-            .into_parts();
-        submissions.push(submission);
-        Ok((baked, buffer))
     }
 }

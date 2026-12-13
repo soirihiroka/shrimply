@@ -30,7 +30,6 @@ const KEY_PROJECT_SERVER_URLS: &str = "project_server_urls";
 const KEY_PREVIEW_IMAGE_FOLDER: &str = "preview_image_folder";
 const KEY_ACCELERATION_DEVICE: &str = "acceleration_device";
 
-const DEFAULT_COMPUTE_SERVER_URL: &str = "http://127.0.0.1:8787";
 const MIN_CAPTION_FONT_SIZE: f32 = 8.0;
 const MAX_CAPTION_FONT_SIZE: f32 = 240.0;
 const MIN_TIMELINE_SNAP_RADIUS_PX: u32 = 1;
@@ -113,17 +112,8 @@ macro_rules! define_preferences {
                 snapshot.compute_server_urls =
                     read_urls(conn, KEY_COMPUTE_SERVER_URLS, &snapshot.compute_server_url);
                 snapshot.project_server_urls = read_urls(conn, KEY_PROJECT_SERVER_URLS, "");
-                if snapshot.compute_server_urls.is_empty() {
-                    snapshot.compute_server_urls.push(
-                        if snapshot.compute_server_url.is_empty() {
-                            DEFAULT_COMPUTE_SERVER_URL.to_string()
-                        } else {
-                            snapshot.compute_server_url.clone()
-                        },
-                    );
-                }
                 if !snapshot.compute_server_urls.contains(&snapshot.compute_server_url) {
-                    snapshot.compute_server_url.clone_from(&snapshot.compute_server_urls[0]);
+                    snapshot.compute_server_url = snapshot.compute_server_urls.first().cloned().unwrap_or_default();
                 }
                 snapshot
             }
@@ -190,6 +180,7 @@ define_preferences! {
         timeline_beat_grid => "timeline_beat_grid" = "true", set_timeline_beat_grid;
     }
     strings {
+        compute_server_url => "compute_server_url" = "", set_compute_server_url;
         last_stt_model => "last_stt_model" = "", set_last_stt_model;
         last_tts_model => "last_tts_model" = "", set_last_tts_model;
     }
@@ -219,10 +210,6 @@ define_preferences! {
             |conn| read_parsed(conn, KEY_DEFAULT_TEXT_FONT_FAMILY, default_text_font_family(), encode_font_family, decode_font_family)
             => KEY_DEFAULT_TEXT_FONT_FAMILY, |v| encode_font_family(v),
             set_default_text_font_family(family: FontFamily) => (!family.name().trim().is_empty()).then_some(family);
-        compute_server_url: String,
-            |conn| read_str(conn, "compute_server_url", DEFAULT_COMPUTE_SERVER_URL, |_| true)
-            => "compute_server_url", |v| v.clone(),
-            set_compute_server_url(url: &str) => Some(url.trim().to_owned());
         preview_upsample_method: PreviewUpsampleMethod,
             |conn| read_parsed(conn, "preview_upsample_method", PreviewUpsampleMethod::Bilinear, |v| v.key().into(), PreviewUpsampleMethod::from_key)
             => "preview_upsample_method", |v| v.key().to_owned(),
@@ -472,18 +459,13 @@ fn read_urls(conn: Option<&Connection>, key: &str, default: &str) -> Vec<String>
 }
 
 pub fn set_compute_server_urls(store: &SharedPreferences, urls: &[String]) {
-    let mut normalized = unique_server_urls(urls.iter().map(String::as_str));
-    let state = store.borrow_mut();
-    if normalized.is_empty() {
-        normalized.push(if state.snapshot.compute_server_url.is_empty() {
-            DEFAULT_COMPUTE_SERVER_URL.to_string()
-        } else {
-            state.snapshot.compute_server_url.clone()
-        });
-    }
-    if let Err(error) = persist_server_urls(state, KEY_COMPUTE_SERVER_URLS, normalized, |s| {
-        &mut s.compute_server_urls
-    }) {
+    let normalized = unique_server_urls(urls.iter().map(String::as_str));
+    if let Err(error) = persist_server_urls(
+        store.borrow_mut(),
+        KEY_COMPUTE_SERVER_URLS,
+        normalized,
+        |s| &mut s.compute_server_urls,
+    ) {
         tracing::warn!("Could not write compute server list preference: {error}");
     }
 }

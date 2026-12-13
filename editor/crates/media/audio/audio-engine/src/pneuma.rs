@@ -1,7 +1,7 @@
 use std::fs;
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::{LazyLock, RwLock};
+use std::sync::RwLock;
 
 use shrimply_asset::AssetSnapshot;
 use shrimply_audio_modifiers::{
@@ -14,10 +14,8 @@ use shrimply_project_document::project::AudioItem;
 const CACHE_VERSION: u32 = 1;
 const PNEUMA_OPUS_RATE: u32 = 48_000;
 const PNEUMA_OPUS_BIT_RATE: usize = 192_000;
-const DEFAULT_SERVER_URL: &str = "http://127.0.0.1:8787";
 
-static SERVER_URL: LazyLock<RwLock<String>> =
-    LazyLock::new(|| RwLock::new(DEFAULT_SERVER_URL.to_string()));
+static SERVER_URL: RwLock<String> = RwLock::new(String::new());
 
 pub fn set_server_url(url: &str) {
     let url = url.trim();

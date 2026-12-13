@@ -1,13 +1,23 @@
 use super::PreviewTexture;
+use crate::gpu::{Buffer, Renderer, Submission};
+use crate::gpu_compositor::{
+    Backend, ExternalMasks, GeneratedOutput, RasterLayer, Shared, materialize_morph_endpoint,
+    render_external_masks, render_layers,
+};
 use panko_core::Time;
 use shrimply_preview_render_core::{
-    CompositeAccuracy, FramePlan, Scene, ScopeSource, Source, capture::RgbaFrame,
-    worker::PreviewSubmission,
+    CaptureTarget, CompositeAccuracy, FrameAudioAnalysis, FrameContent, FramePlan, ManimFrame,
+    MorphCacheKey, RasterMorph, Scene, Source, capture::RgbaFrame, worker::PreviewSubmission,
 };
 use shrimply_project_document::project::{CanvasSize, ItemAddress, Project};
 use shrimply_visual_core::{
     ebi::gpu::MetalOutput,
+    gaussian::Prepared as GaussianPlan,
     generated::{CanvasExtent, GeneratedFrame, Region},
+    layered_image::Prepared as LayeredImagePlan,
+    obj::Prepared as ObjPlan,
+    raster_morph::OpticalFlowField,
+    sam2::analysis::{AnalysisTarget, ProxyFrameRequest, ProxyFrameSource, ProxyFrameStatus},
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::mpsc::{self, TryRecvError};
@@ -19,22 +29,12 @@ use std::time::Duration;
 
 const FRAME_POLL_INTERVAL: Duration = Duration::from_millis(1);
 
-type ExternalMaskBuffers = Vec<(
-    shrimply_visual_core::raster_modifiers::ExternalDependency,
-    shrimply_render_metal::Buffer,
-)>;
-type RasterLayer = (
-    shrimply_render_core::Nv12LayerParams,
-    shrimply_render_metal::Buffer,
-);
-type ScopeTexture = (Arc<ItemAddress>, PreviewTexture);
-
-fn render_generated(
-    renderer: &mut crate::gpu::Renderer,
+fn render_generated_metal(
+    renderer: &mut Renderer,
     output: &mut Option<MetalOutput>,
     frame: &GeneratedFrame,
     extent: CanvasExtent,
-) -> Result<((crate::gpu::Buffer, usize), Region), String> {
+) -> Result<((Buffer, usize), Region), String> {
     if output.is_none() {
         *output = Some(MetalOutput::new(renderer)?);
     }
@@ -48,7 +48,7 @@ fn render_generated(
 pub fn render_target_rgba(
     project: &Project,
     time: Time,
-    target: Option<shrimply_preview_render_core::CaptureTarget>,
+    target: Option<CaptureTarget>,
     maximum_decoders: usize,
     cancelled: &AtomicBool,
 ) -> Result<RgbaFrame, String> {
@@ -63,18 +63,18 @@ pub fn render_target_rgba(
 pub(super) struct Pending {
     request_id: u64,
     time: Time,
-    accuracy: shrimply_preview_render_core::CompositeAccuracy,
+    accuracy: CompositeAccuracy,
     loading: bool,
-    content: shrimply_preview_render_core::FrameContent,
-    audio_analysis: shrimply_preview_render_core::FrameAudioAnalysis,
-    buffer: shrimply_render_metal::Buffer,
+    content: FrameContent,
+    audio_analysis: FrameAudioAnalysis,
+    buffer: Buffer,
     texture: Option<PreviewTexture>,
-    scope: Option<ScopeTexture>,
+    scope: Option<(Arc<ItemAddress>, PreviewTexture)>,
     ebi_sources: Arc<shrimply_visual_core::ebi::inspection::FrameSources>,
     width: u32,
     height: u32,
     revision: u64,
-    effect_submissions: Vec<shrimply_render_metal::Submission>,
+    effect_submissions: Vec<Submission>,
 }
 
 impl Pending {
@@ -82,26 +82,16 @@ impl Pending {
         objc2::rc::autoreleasepool(|_| {
             self.effect_submissions
                 .iter()
-                .try_fold(true, |ready, submission| {
-                    submission.completed().map(|complete| ready && complete)
-                })
+                .try_fold(true, |ready, s| s.completed().map(|done| ready && done))
         })
     }
-
     pub(super) fn loading(&self) -> bool {
         self.loading
     }
-
     pub(super) fn settled(&self) -> bool {
         self.accuracy.settled(self.loading)
     }
-
-    pub(super) fn into_frame(
-        self,
-    ) -> (
-        super::Frame,
-        shrimply_preview_render_core::FrameAudioAnalysis,
-    ) {
+    pub(super) fn into_frame(self) -> (super::Frame, FrameAudioAnalysis) {
         (
             super::Frame {
                 buffer: self.buffer,
@@ -116,36 +106,30 @@ impl Pending {
     }
 }
 
-struct MaterializedMorphEndpoint {
-    buffer: shrimply_render_metal::Buffer,
-    parameters: shrimply_render_core::Nv12LayerParams,
-}
-
 enum RasterMorphState {
     Materializing {
-        source: MaterializedMorphEndpoint,
-        target: MaterializedMorphEndpoint,
-        submissions: Vec<shrimply_render_metal::Submission>,
+        source: RasterLayer,
+        target: RasterLayer,
+        submissions: Vec<Submission>,
     },
     Estimating {
-        source: MaterializedMorphEndpoint,
-        target: MaterializedMorphEndpoint,
-        receiver:
-            mpsc::Receiver<Result<shrimply_visual_core::raster_morph::OpticalFlowField, String>>,
+        source: RasterLayer,
+        target: RasterLayer,
+        receiver: mpsc::Receiver<Result<OpticalFlowField, String>>,
     },
     Ready {
-        source: MaterializedMorphEndpoint,
-        target: MaterializedMorphEndpoint,
-        flow: shrimply_visual_core::raster_morph::OpticalFlowField,
+        source: RasterLayer,
+        target: RasterLayer,
+        flow: OpticalFlowField,
     },
 }
 
 pub(super) struct Presented {
     pub request_id: u64,
-    pub buffer: shrimply_render_metal::Buffer,
+    pub buffer: Buffer,
     pub size: (u32, u32),
     pub time: Time,
-    pub accuracy: shrimply_preview_render_core::CompositeAccuracy,
+    pub accuracy: CompositeAccuracy,
     pub loading: bool,
 }
 
@@ -153,8 +137,8 @@ pub(super) struct Presented {
 pub(super) struct Compositor {
     pub(super) scene: Scene,
     manim_updates: Vec<shrimply_manim_state::Update>,
-    compute: Option<shrimply_render_metal::Renderer>,
-    ebi_gpu: Option<shrimply_visual_core::ebi::gpu::MetalOutput>,
+    compute: Option<Renderer>,
+    ebi_gpu: Option<MetalOutput>,
     pending: Option<Pending>,
     queued: Option<(u64, FramePlan)>,
     presented: Option<Presented>,
@@ -166,13 +150,293 @@ pub(super) struct Compositor {
     gaussian: Option<shrimply_3dgs_metal::Renderer>,
     obj: Option<shrimply_render_3d_metal::Renderer>,
     manim_slots: HashMap<uuid::Uuid, usize>,
+    used_manim: HashSet<uuid::Uuid>,
     next_manim_slot: usize,
-    raster_morphs: HashMap<shrimply_preview_render_core::MorphCacheKey, RasterMorphState>,
-    deferred_submissions: Vec<shrimply_render_metal::Submission>,
-    sam2_analysis_target: Option<shrimply_visual_core::sam2::analysis::AnalysisTarget>,
-    sam2_proxy_buffer: Option<shrimply_render_metal::Buffer>,
+    raster_morphs: HashMap<MorphCacheKey, RasterMorphState>,
+    deferred_submissions: Vec<Submission>,
+    sam2_analysis_target: Option<AnalysisTarget>,
+    sam2_proxy_buffer: Option<Buffer>,
     sam2_proxy_ready: Option<Vec<u8>>,
     background_alpha: u8,
+}
+
+impl Backend for Compositor {
+    fn shared(&mut self) -> Shared<'_> {
+        Shared {
+            renderer: self.compute.as_mut().expect("initialized Metal compositor"),
+            sources: &mut self.sources,
+            sam2_target: self.sam2_analysis_target.as_ref(),
+            sam2_proxy: &mut self.sam2_proxy_buffer,
+        }
+    }
+
+    fn render_generated(
+        &mut self,
+        frame: &GeneratedFrame,
+        extent: CanvasExtent,
+        _submissions: &mut Vec<Submission>,
+    ) -> Result<GeneratedOutput, String> {
+        let renderer = self.compute.as_mut().expect("initialized Metal compositor");
+        let ((buffer, pitch), region) =
+            render_generated_metal(renderer, &mut self.ebi_gpu, frame, extent)?;
+        Ok(GeneratedOutput {
+            buffer,
+            pitch: Some(pitch),
+            region,
+            sampling: None,
+        })
+    }
+
+    fn render_layered_image(
+        &mut self,
+        plan: &LayeredImagePlan,
+        submissions: &mut Vec<Submission>,
+    ) -> Result<Buffer, String> {
+        let renderer = self
+            .compute
+            .as_mut()
+            .ok_or("Metal renderer is unavailable for LayeredImage")?;
+        crate::layered_image::composite(
+            renderer,
+            plan,
+            &mut self.layered_sources,
+            &mut self.used_layered_sources,
+            submissions,
+            |renderer, frame, _| {
+                render_generated_metal(renderer, &mut self.ebi_gpu, frame, CanvasExtent::Full)
+                    .map(|(output, _)| output)
+            },
+        )
+    }
+
+    fn render_live_native(
+        &mut self,
+        _frame: &shrimply_preview_render_core::LivePreviewFrame,
+        _submissions: &mut Vec<Submission>,
+    ) -> Result<(Buffer, bool), String> {
+        Err("Unsupported native live preview frame on Metal".into())
+    }
+
+    fn render_gaussian(
+        &mut self,
+        plan: &GaussianPlan,
+        submissions: &mut Vec<Submission>,
+    ) -> Result<(Buffer, Option<usize>), String> {
+        let renderer = self.compute.as_ref().expect("initialized Metal compositor");
+        if self.gaussian.is_none() {
+            self.gaussian = Some(shrimply_3dgs_metal::Renderer::new(renderer)?);
+        }
+        let rendered = self.gaussian.as_mut().expect("Gaussian Metal renderer").render(
+            renderer,
+            &plan.session,
+            plan.width,
+            plan.height,
+            &plan.params,
+        )?;
+        submissions.push(rendered.submission);
+        Ok((rendered.buffer, Some(rendered.row_bytes)))
+    }
+
+    fn render_obj(
+        &mut self,
+        plan: &ObjPlan,
+        background: Option<&Buffer>,
+        size: (u32, u32),
+        submissions: &mut Vec<Submission>,
+    ) -> Result<(Buffer, Option<usize>), String> {
+        let renderer = self.compute.as_ref().expect("initialized Metal compositor");
+        if self.obj.is_none() {
+            self.obj = Some(shrimply_render_3d_metal::Renderer::new(renderer)?);
+        }
+        let rendered = self.obj.as_mut().expect("OBJ Metal renderer").render(
+            renderer,
+            plan,
+            background.map(|buffer| shrimply_render_3d_metal::CompositeBackground {
+                buffer,
+                width: size.0,
+                height: size.1,
+            }),
+        )?;
+        submissions.push(rendered.submission);
+        Ok((rendered.buffer, Some(rendered.row_bytes)))
+    }
+
+    fn render_manim(&mut self, frame: &ManimFrame) -> Result<(Buffer, Option<usize>), String> {
+        self.used_manim.insert(frame.item_id);
+        let slot = *self.manim_slots.entry(frame.item_id).or_insert_with(|| {
+            let slot = self.next_manim_slot;
+            self.next_manim_slot = slot.checked_add(1).expect("Manim render slot overflow");
+            slot
+        });
+        let renderer = self.compute.as_ref().expect("initialized Metal compositor");
+        let rendered = (|| {
+            if self.manim.is_none() {
+                self.manim = Some(shrimply_manim_metal::Renderer::new(renderer)?);
+            }
+            self.manim
+                .as_mut()
+                .expect("Manim Metal renderer")
+                .render(renderer, slot, &frame.prepared, frame.frame_index)
+        })();
+        self.manim_updates
+            .push(frame.source.error(rendered.as_ref().err().cloned()));
+        let rendered = rendered?;
+        Ok((rendered.buffer, Some(rendered.row_bytes)))
+    }
+
+    fn render_raster_morph(
+        &mut self,
+        morph: &RasterMorph,
+        size: (u32, u32),
+        external_masks: &ExternalMasks,
+        final_submissions: &mut Vec<Submission>,
+    ) -> Result<Option<Vec<RasterLayer>>, String> {
+        let state = match self.raster_morphs.remove(&morph.key) {
+            Some(state) => state,
+            None => {
+                let mut submissions = Vec::new();
+                let source = materialize_morph_endpoint(
+                    self,
+                    &morph.outgoing,
+                    size,
+                    external_masks,
+                    &mut submissions,
+                )?;
+                let target = materialize_morph_endpoint(
+                    self,
+                    &morph.incoming,
+                    size,
+                    external_masks,
+                    &mut submissions,
+                )?;
+                RasterMorphState::Materializing {
+                    source,
+                    target,
+                    submissions,
+                }
+            }
+        };
+        let state = match state {
+            RasterMorphState::Materializing {
+                source,
+                target,
+                submissions,
+            } => {
+                if !submissions
+                    .iter()
+                    .try_fold(true, |done, s| s.completed().map(|r| done && r))?
+                {
+                    self.raster_morphs.insert(
+                        morph.key.clone(),
+                        RasterMorphState::Materializing {
+                            source,
+                            target,
+                            submissions,
+                        },
+                    );
+                    return Ok(None);
+                }
+                let source_bytes = source.1.copy_bytes();
+                let target_bytes = target.1.copy_bytes();
+                let (sender, receiver) = mpsc::channel();
+                let (width, height) = size;
+                std::thread::Builder::new()
+                    .name("preview-morph-flow".into())
+                    .spawn(move || {
+                        let _ = sender.send(
+                            shrimply_affine_l1_stabilization::flow_metal::estimate_rgba(
+                                &source_bytes,
+                                &target_bytes,
+                                width,
+                                height,
+                            ),
+                        );
+                    })
+                    .map_err(|e| format!("Could not start Morph optical-flow worker: {e}"))?;
+                RasterMorphState::Estimating {
+                    source,
+                    target,
+                    receiver,
+                }
+            }
+            state => state,
+        };
+        let RasterMorphState::Ready {
+            source,
+            target,
+            flow,
+        } = (match state {
+            RasterMorphState::Estimating {
+                source,
+                target,
+                receiver,
+            } => match receiver.try_recv() {
+                Ok(Ok(flow)) => RasterMorphState::Ready {
+                    source,
+                    target,
+                    flow,
+                },
+                Ok(Err(error)) => return Err(error),
+                Err(TryRecvError::Empty) => {
+                    self.raster_morphs.insert(
+                        morph.key.clone(),
+                        RasterMorphState::Estimating {
+                            source,
+                            target,
+                            receiver,
+                        },
+                    );
+                    return Ok(None);
+                }
+                Err(TryRecvError::Disconnected) => {
+                    return Err("Morph optical-flow worker disconnected".into());
+                }
+            },
+            state => state,
+        })
+        else {
+            unreachable!("pending Morph states returned before rendering")
+        };
+        let presentation = flow.presentation(morph.progress);
+        let source_offsets: Vec<_> = presentation.source_offsets.iter().map(|o| o.to_array()).collect();
+        let target_offsets: Vec<_> = presentation.target_offsets.iter().map(|o| o.to_array()).collect();
+        let renderer = self.compute.as_mut().expect("initialized Metal compositor");
+        let (source_output, source_submission) = renderer.mesh_flow(
+            source.1.clone(),
+            size.0,
+            size.1,
+            presentation.grid_size.x,
+            presentation.grid_size.y,
+            &source_offsets,
+        )?;
+        let (target_output, target_submission) = renderer.mesh_flow(
+            target.1.clone(),
+            size.0,
+            size.1,
+            presentation.grid_size.x,
+            presentation.grid_size.y,
+            &target_offsets,
+        )?;
+        final_submissions.push(source_submission);
+        final_submissions.push(target_submission);
+        let source_parameters = source.0;
+        let mut target_parameters = target.0;
+        target_parameters.opacity *= presentation.target_opacity;
+        if morph.cacheable {
+            self.raster_morphs.insert(
+                morph.key.clone(),
+                RasterMorphState::Ready {
+                    source,
+                    target,
+                    flow,
+                },
+            );
+        }
+        Ok(Some(vec![
+            (source_parameters, source_output),
+            (target_parameters, target_output),
+        ]))
+    }
 }
 
 impl Compositor {
@@ -181,19 +445,18 @@ impl Compositor {
     }
 
     pub fn warmup(&mut self) -> Result<(), String> {
-        let mut compute = shrimply_render_metal::Renderer::new()?;
+        let mut compute = Renderer::new()?;
         compute.warmup()?;
         self.compute = Some(compute);
         Ok(())
     }
 
-    pub fn set_capture_target(&mut self, target: shrimply_preview_render_core::CaptureTarget) {
+    pub fn set_capture_target(&mut self, target: CaptureTarget) {
         if self.scene.set_capture_target(Some(target)) {
             self.invalidate();
         }
     }
 
-    /// Polls a completed, accurate RGBA frame without blocking media or GPU work.
     pub(super) fn poll_accurate_rgba(
         &mut self,
         project: &Project,
@@ -214,10 +477,9 @@ impl Compositor {
         self.scene.set_strict_sources(true);
         self.update(project, time, 0)?;
         shrimply_manim_state::validate_render_updates(self.take_manim_updates())?;
-        self.take_presented()
-            .filter(|frame| {
-                frame.time == time && !frame.loading && frame.accuracy.content_accurate()
-            })
+        self.presented
+            .take()
+            .filter(|f| f.time == time && !f.loading && f.accuracy.content_accurate())
             .map(|frame| {
                 if frame.size != (expected_size.width, expected_size.height) {
                     return Err("Captured image does not match the requested canvas size".into());
@@ -279,23 +541,14 @@ impl Compositor {
         }
     }
 
-    pub fn set_sam2_analysis_target(
-        &mut self,
-        target: shrimply_visual_core::sam2::analysis::AnalysisTarget,
-    ) {
+    pub fn set_sam2_analysis_target(&mut self, target: AnalysisTarget) {
         if self.sam2_analysis_target.as_ref() == Some(&target) {
             return;
         }
         self.invalidate();
         self.scene
-            .set_capture_target(Some(shrimply_preview_render_core::CaptureTarget::Item(
-                target.address.clone(),
-            )));
+            .set_capture_target(Some(CaptureTarget::Item(target.address.clone())));
         self.sam2_analysis_target = Some(target);
-    }
-
-    pub fn take_sam2_proxy(&mut self) -> Option<Vec<u8>> {
-        self.sam2_proxy_ready.take()
     }
 
     pub fn request_project_frame(&mut self, audio_changed: bool) {
@@ -314,12 +567,6 @@ impl Compositor {
         self.used_layered_sources.clear();
         self.sam2_proxy_buffer = None;
         self.sam2_proxy_ready = None;
-        // In-flight resources remain alive. The old complete frame stays visible
-        // until a frame for the new project revision has actually completed.
-    }
-
-    pub fn take_presented(&mut self) -> Option<Presented> {
-        self.presented.take()
     }
 
     pub fn take_manim_updates(&mut self) -> Vec<shrimply_manim_state::Update> {
@@ -334,15 +581,16 @@ impl Compositor {
             || !self.deferred_submissions.is_empty()
             || self.scene.needs_update()
     }
+
     pub fn poll_deferred(&mut self) -> Result<(), String> {
         objc2::rc::autoreleasepool(|_| {
-            let mut deferred_submissions = Vec::with_capacity(self.deferred_submissions.len());
+            let mut remaining = Vec::with_capacity(self.deferred_submissions.len());
             for submission in std::mem::take(&mut self.deferred_submissions) {
                 if !submission.completed()? {
-                    deferred_submissions.push(submission);
+                    remaining.push(submission);
                 }
             }
-            self.deferred_submissions = deferred_submissions;
+            self.deferred_submissions = remaining;
             Ok(())
         })
     }
@@ -351,7 +599,7 @@ impl Compositor {
         &mut self,
         project: &Project,
         time: Time,
-        accuracy: shrimply_preview_render_core::CompositeAccuracy,
+        accuracy: CompositeAccuracy,
     ) -> Result<Option<PreviewSubmission<Pending>>, String> {
         objc2::rc::autoreleasepool(|_| {
             if let Some(plan) = self.scene.prepare(project, time, accuracy)? {
@@ -363,12 +611,11 @@ impl Compositor {
             if self.background_alpha == 0 && plan.can_clear_preview() {
                 self.sources.begin_frame();
                 self.layered_sources.clear();
-                self.retain_used_sources(&HashSet::new());
+                self.used_manim.clear();
+                self.retain_used_sources();
                 return Ok(Some(PreviewSubmission::Clear(plan.audio_analysis)));
             }
-            Ok(self
-                .render_plan(0, plan, true)?
-                .map(PreviewSubmission::Frame))
+            Ok(self.render_plan(0, plan, true)?.map(PreviewSubmission::Frame))
         })
     }
 
@@ -395,19 +642,15 @@ impl Compositor {
                 self.pending = Some(pending);
             }
         }
-        if let Some(plan) = self
-            .scene
-            .prepare(project, time, CompositeAccuracy::FULLY_ACCURATE)?
-        {
+        if let Some(plan) = self.scene.prepare(project, time, CompositeAccuracy::FULLY_ACCURATE)? {
             self.queued = Some((request_id, plan));
         }
         if self.pending.is_some() {
             return Ok(());
         }
-        let Some((request_id, plan)) = self.queued.take() else {
-            return Ok(());
-        };
-        if let Some(pending) = self.render_plan(request_id, plan, false)? {
+        if let Some((request_id, plan)) = self.queued.take()
+            && let Some(pending) = self.render_plan(request_id, plan, false)?
+        {
             self.pending = Some(pending);
         }
         Ok(())
@@ -420,54 +663,39 @@ impl Compositor {
         display: bool,
     ) -> Result<Option<Pending>, String> {
         if self.compute.is_none() {
-            self.compute = Some(shrimply_render_metal::Renderer::new()?);
+            self.compute = Some(Renderer::new()?);
         }
         let mut effect_submissions = Vec::new();
         self.sources.begin_frame();
-        let mut used_manim = HashSet::new();
+        self.used_manim.clear();
         self.used_layered_sources.clear();
-        let mut external_masks = ExternalMaskBuffers::new();
-        for external in &plan.external_layers {
-            let Some(layers) = self.render_layers(
-                &external.layers,
-                (plan.width, plan.height),
-                &external_masks,
-                &mut effect_submissions,
-                &mut used_manim,
-                None,
-            )?
-            else {
-                self.deferred_submissions.append(&mut effect_submissions);
-                self.queued = Some((request_id, plan));
-                return Ok(None);
-            };
-            let (buffer, submission) = self
-                .compute
-                .as_mut()
-                .expect("initialized Metal compositor")
-                .composite_buffers(&layers, plan.width, plan.height, 0)?
-                .into_parts();
-            effect_submissions.push(submission);
-            external_masks.push((external.dependency.clone(), buffer));
-        }
+        let size = (plan.width, plan.height);
+        let Some(external_masks) =
+            render_external_masks(self, &plan.external_layers, size, &mut effect_submissions)?
+        else {
+            self.deferred_submissions.append(&mut effect_submissions);
+            self.queued = Some((request_id, plan));
+            return Ok(None);
+        };
         let mut scope = None;
-        let rendered = self.render_layers(
+        let rendered = render_layers(
+            self,
             &plan.layers,
-            (plan.width, plan.height),
+            size,
             &external_masks,
             &mut effect_submissions,
-            &mut used_manim,
             display.then_some(&mut scope),
+            None,
         )?;
         self.layered_sources
-            .retain(|(source, _), _| self.used_layered_sources.contains(source));
+            .retain(|source, _| self.used_layered_sources.contains(source));
         let Some(mut layers) = rendered else {
             self.deferred_submissions.append(&mut effect_submissions);
             self.queued = Some((request_id, plan));
             return Ok(None);
         };
         effect_submissions.append(&mut self.deferred_submissions);
-        self.retain_used_sources(&used_manim);
+        self.retain_used_sources();
         let compute = self.compute.as_mut().expect("initialized Metal compositor");
         let background = u32::from(self.background_alpha) << 24;
         let buffer = if shrimply_preview_render_core::math::can_use_layer_buffer(&plan, background)
@@ -492,7 +720,7 @@ impl Compositor {
         };
         let texture = if display {
             let (texture, presentation) =
-                compute.presentation_texture(&buffer, (plan.width, plan.height), true)?;
+                compute.presentation_texture(&buffer, size, true)?;
             effect_submissions.push(presentation);
             Some(texture)
         } else {
@@ -501,13 +729,11 @@ impl Compositor {
         let scope = if let Some((parameters, source)) = scope
             && let Some(target) = self.scene.scope_target.clone()
         {
-            let size = (parameters.source_width, parameters.source_height);
-            let view = if size == (plan.width, plan.height)
-                && std::ptr::eq(&**source.metal(), &**buffer.metal())
-            {
+            let scope_size = (parameters.source_width, parameters.source_height);
+            let view = if scope_size == size && std::ptr::eq(&**source.metal(), &**buffer.metal()) {
                 texture.clone().expect("display texture for selected clip")
             } else {
-                let (view, submission) = compute.presentation_texture(&source, size, false)?;
+                let (view, submission) = compute.presentation_texture(&source, scope_size, false)?;
                 effect_submissions.push(submission);
                 view
             };
@@ -533,516 +759,14 @@ impl Compositor {
         }))
     }
 
-    fn retain_used_sources(&mut self, used_manim: &HashSet<uuid::Uuid>) {
+    fn retain_used_sources(&mut self) {
         self.sources.retain_used();
         self.manim_slots
-            .retain(|item_id, _| used_manim.contains(item_id));
+            .retain(|item_id, _| self.used_manim.contains(item_id));
         if let Some(manim) = &mut self.manim {
-            let active = self.manim_slots.values().copied().collect::<Vec<_>>();
+            let active: Vec<_> = self.manim_slots.values().copied().collect();
             manim.retain_slots(&active);
         }
-    }
-
-    fn render_layers(
-        &mut self,
-        source_layers: &[shrimply_preview_render_core::Layer],
-        size: (u32, u32),
-        external_masks: &ExternalMaskBuffers,
-        effect_submissions: &mut Vec<shrimply_render_metal::Submission>,
-        used_manim: &mut HashSet<uuid::Uuid>,
-        mut scope: Option<&mut Option<RasterLayer>>,
-    ) -> Result<Option<Vec<RasterLayer>>, String> {
-        let mut layers = Vec::with_capacity(source_layers.len());
-        for layer in source_layers {
-            if let Source::RasterMorph(morph) = &layer.source {
-                let Some(mut rendered) = self.render_raster_morph(
-                    morph,
-                    size,
-                    external_masks,
-                    used_manim,
-                    effect_submissions,
-                )?
-                else {
-                    return Ok(None);
-                };
-                if let Some(scope) = scope.as_deref_mut()
-                    && let Some(index) = morph.scope_endpoint_index()
-                {
-                    *scope = Some(rendered[index].clone());
-                }
-                layers.append(&mut rendered);
-                continue;
-            }
-            let mut generated_region = None;
-            let (mut buffer, rgba_pitch) = match &layer.source {
-                Source::Generated(frame) => {
-                    let extent = layer.canvas_extent(frame.canvas_bounds_supported());
-                    let ((buffer, pitch), region) = render_generated(
-                        self.compute.as_mut().expect("initialized Metal compositor"),
-                        &mut self.ebi_gpu,
-                        frame,
-                        extent,
-                    )?;
-                    generated_region = (extent != CanvasExtent::Full).then_some(region);
-                    (buffer, Some(pitch))
-                }
-                Source::Group(children) => {
-                    let Some(children) = self.render_layers(
-                        children,
-                        size,
-                        external_masks,
-                        effect_submissions,
-                        used_manim,
-                        scope.as_deref_mut(),
-                    )?
-                    else {
-                        return Ok(None);
-                    };
-                    let (buffer, submission) = self
-                        .compute
-                        .as_mut()
-                        .expect("initialized Metal compositor")
-                        .composite_buffers(&children, size.0, size.1, 0)?
-                        .into_parts();
-                    effect_submissions.push(submission);
-                    (buffer, None)
-                }
-
-                Source::Background(uniforms) => {
-                    let (buffer, submission) = self
-                        .compute
-                        .as_mut()
-                        .expect("initialized Metal compositor")
-                        .background(uniforms)?;
-                    effect_submissions.push(submission);
-                    (buffer, None)
-                }
-                Source::Image(image) => (
-                    self.sources.image(
-                        self.compute.as_ref().expect("initialized Metal compositor"),
-                        image,
-                    )?,
-                    None,
-                ),
-                Source::LivePreview(frame) => match &frame.pixels {
-                    shrimply_preview_render_core::LivePreviewPixels::Rgba(rgba) => (
-                        self.sources.live_rgba(
-                            self.compute.as_ref().expect("initialized Metal compositor"),
-                            frame.serial,
-                            rgba,
-                        )?,
-                        None,
-                    ),
-                    shrimply_preview_render_core::LivePreviewPixels::Native(_) => {
-                        return Err("Unsupported native live preview frame on Metal".into());
-                    }
-                },
-                Source::Video(video) => (
-                    self.sources.video(
-                        self.compute.as_mut().expect("initialized Metal compositor"),
-                        video,
-                    )?,
-                    None,
-                ),
-                Source::LayeredImage(plan) => (
-                    crate::layered_image::composite(
-                        self.compute
-                            .as_mut()
-                            .ok_or("Metal renderer is unavailable for LayeredImage")?,
-                        plan,
-                        &mut self.layered_sources,
-                        &mut self.used_layered_sources,
-                        effect_submissions,
-                        |renderer, frame, _| {
-                            render_generated(renderer, &mut self.ebi_gpu, frame, CanvasExtent::Full)
-                                .map(|(output, _)| output)
-                        },
-                    )?,
-                    None,
-                ),
-                Source::Gaussian(plan) => {
-                    if self.gaussian.is_none() {
-                        self.gaussian = Some(shrimply_3dgs_metal::Renderer::new(
-                            self.compute.as_ref().expect("initialized Metal compositor"),
-                        )?);
-                    }
-                    let rendered = self
-                        .gaussian
-                        .as_mut()
-                        .expect("initialized Gaussian Metal renderer")
-                        .render(
-                            self.compute.as_ref().expect("initialized Metal compositor"),
-                            &plan.session,
-                            plan.width,
-                            plan.height,
-                            &plan.params,
-                        )?;
-                    effect_submissions.push(rendered.submission);
-                    (rendered.buffer, Some(rendered.row_bytes))
-                }
-                Source::Obj(plan) => {
-                    let composite_background = if layers.is_empty() {
-                        None
-                    } else {
-                        let (buffer, submission) = self
-                            .compute
-                            .as_mut()
-                            .expect("initialized Metal compositor")
-                            .composite_buffers(&layers, size.0, size.1, 0)?
-                            .into_parts();
-                        effect_submissions.push(submission);
-                        Some(buffer)
-                    };
-                    if self.obj.is_none() {
-                        self.obj = Some(shrimply_render_3d_metal::Renderer::new(
-                            self.compute.as_ref().expect("initialized Metal compositor"),
-                        )?);
-                    }
-                    let rendered = self
-                        .obj
-                        .as_mut()
-                        .expect("initialized OBJ Metal renderer")
-                        .render(
-                            self.compute.as_ref().expect("initialized Metal compositor"),
-                            plan,
-                            composite_background.as_ref().map(|buffer| {
-                                shrimply_render_3d_metal::CompositeBackground {
-                                    buffer,
-                                    width: size.0,
-                                    height: size.1,
-                                }
-                            }),
-                        )?;
-                    effect_submissions.push(rendered.submission);
-                    (rendered.buffer, Some(rendered.row_bytes))
-                }
-                Source::Manim(frame) => {
-                    used_manim.insert(frame.item_id);
-                    let slot = if let Some(slot) = self.manim_slots.get(&frame.item_id) {
-                        *slot
-                    } else {
-                        let slot = self.next_manim_slot;
-                        self.next_manim_slot = self
-                            .next_manim_slot
-                            .checked_add(1)
-                            .expect("Manim render slot overflow");
-                        self.manim_slots.insert(frame.item_id, slot);
-                        slot
-                    };
-                    let rendered = (|| {
-                        if self.manim.is_none() {
-                            self.manim = Some(shrimply_manim_metal::Renderer::new(
-                                self.compute.as_ref().expect("initialized Metal compositor"),
-                            )?);
-                        }
-                        self.manim
-                            .as_mut()
-                            .expect("initialized Manim Metal renderer")
-                            .render(
-                                self.compute.as_ref().expect("initialized Metal compositor"),
-                                slot,
-                                &frame.prepared,
-                                frame.frame_index,
-                            )
-                    })();
-                    let rendered = match rendered {
-                        Ok(rendered) => {
-                            self.manim_updates.push(frame.source.error(None));
-                            rendered
-                        }
-                        Err(error) => {
-                            self.manim_updates
-                                .push(frame.source.error(Some(error.clone())));
-                            return Err(error);
-                        }
-                    };
-                    (rendered.buffer, Some(rendered.row_bytes))
-                }
-                Source::RasterMorph(_) => unreachable!("handled before source rendering"),
-            };
-            let mut parameters = layer.parameters;
-            if let Some(region) = generated_region {
-                shrimply_render_core::place_canvas_region(&mut parameters, region);
-            }
-            if let Some(rgba_pitch) = rgba_pitch {
-                parameters.rgba_pitch = rgba_pitch;
-                let packed_pitch = parameters.source_width as usize * size_of::<u32>();
-                if rgba_pitch != packed_pitch {
-                    let mut source = parameters;
-                    source.inverse = shrimply_render_core::math::Mat3::IDENTITY;
-                    source.opacity = 1.0;
-                    source.blend_mode = shrimply_render_core::LayerBlendMode::Normal;
-                    source.sample_method = shrimply_render_core::VideoSampleMethod::Nearest;
-                    let (packed, submission) = self
-                        .compute
-                        .as_mut()
-                        .expect("initialized Metal compositor")
-                        .composite_buffers(
-                            &[(source, buffer)],
-                            parameters.source_width,
-                            parameters.source_height,
-                            0,
-                        )?
-                        .into_parts();
-                    effect_submissions.push(submission);
-                    buffer = packed;
-                    parameters.rgba_pitch = packed_pitch;
-                }
-            }
-            let rendered = if generated_region.is_some() {
-                (parameters, buffer)
-            } else {
-                let renderer = self.compute.as_mut().expect("initialized Metal compositor");
-                super::effects::apply_layer(
-                    renderer,
-                    layer,
-                    (parameters, buffer),
-                    super::effects::LayerResources {
-                        sources: &mut self.sources,
-                        external_masks,
-                        canvas_size: size,
-                        sam2_target: self.sam2_analysis_target.as_ref(),
-                        sam2_proxy: &mut self.sam2_proxy_buffer,
-                    },
-                    effect_submissions,
-                )?
-            };
-            if let Some(scope) = scope.as_deref_mut() {
-                match &layer.scope_source {
-                    Some(ScopeSource::Current) => *scope = Some(rendered.clone()),
-                    Some(ScopeSource::VectorMorphEndpoint(endpoint)) => {
-                        if self
-                            .render_layers(
-                                std::slice::from_ref(endpoint.as_ref()),
-                                size,
-                                external_masks,
-                                effect_submissions,
-                                used_manim,
-                                Some(scope),
-                            )?
-                            .is_none()
-                        {
-                            return Ok(None);
-                        }
-                    }
-                    None => {}
-                }
-            }
-            layers.push(rendered);
-        }
-        Ok(Some(layers))
-    }
-
-    fn render_raster_morph(
-        &mut self,
-        morph: &shrimply_preview_render_core::RasterMorph,
-        size: (u32, u32),
-        external_masks: &ExternalMaskBuffers,
-        used_manim: &mut HashSet<uuid::Uuid>,
-        final_submissions: &mut Vec<shrimply_render_metal::Submission>,
-    ) -> Result<
-        Option<
-            Vec<(
-                shrimply_render_core::Nv12LayerParams,
-                shrimply_render_metal::Buffer,
-            )>,
-        >,
-        String,
-    > {
-        let state = self.raster_morphs.remove(&morph.key);
-        let state = match state {
-            None => {
-                let mut submissions = Vec::new();
-                let source = self.materialize_morph_endpoint(
-                    &morph.outgoing,
-                    size,
-                    external_masks,
-                    &mut submissions,
-                    used_manim,
-                )?;
-                let target = self.materialize_morph_endpoint(
-                    &morph.incoming,
-                    size,
-                    external_masks,
-                    &mut submissions,
-                    used_manim,
-                )?;
-                RasterMorphState::Materializing {
-                    source,
-                    target,
-                    submissions,
-                }
-            }
-            Some(state) => state,
-        };
-        let state = match state {
-            RasterMorphState::Materializing {
-                source,
-                target,
-                submissions,
-            } => {
-                let complete = submissions.iter().try_fold(true, |complete, submission| {
-                    submission.completed().map(|ready| complete && ready)
-                })?;
-                if !complete {
-                    self.raster_morphs.insert(
-                        morph.key.clone(),
-                        RasterMorphState::Materializing {
-                            source,
-                            target,
-                            submissions,
-                        },
-                    );
-                    return Ok(None);
-                }
-                let source_bytes = source.buffer.copy_bytes();
-                let target_bytes = target.buffer.copy_bytes();
-                let (sender, receiver) = mpsc::channel();
-                let (width, height) = size;
-                std::thread::Builder::new()
-                    .name("preview-morph-flow".into())
-                    .spawn(move || {
-                        let result = shrimply_affine_l1_stabilization::flow_metal::estimate_rgba(
-                            &source_bytes,
-                            &target_bytes,
-                            width,
-                            height,
-                        );
-                        let _ = sender.send(result);
-                    })
-                    .map_err(|error| {
-                        format!("Could not start Morph optical-flow worker: {error}")
-                    })?;
-                RasterMorphState::Estimating {
-                    source,
-                    target,
-                    receiver,
-                }
-            }
-            state => state,
-        };
-        let state = match state {
-            RasterMorphState::Estimating {
-                source,
-                target,
-                receiver,
-            } => match receiver.try_recv() {
-                Ok(Ok(flow)) => RasterMorphState::Ready {
-                    source,
-                    target,
-                    flow,
-                },
-                Ok(Err(error)) => return Err(error),
-                Err(TryRecvError::Empty) => {
-                    self.raster_morphs.insert(
-                        morph.key.clone(),
-                        RasterMorphState::Estimating {
-                            source,
-                            target,
-                            receiver,
-                        },
-                    );
-                    return Ok(None);
-                }
-                Err(TryRecvError::Disconnected) => {
-                    return Err("Morph optical-flow worker disconnected".into());
-                }
-            },
-            state => state,
-        };
-        let RasterMorphState::Ready {
-            source,
-            target,
-            flow,
-        } = state
-        else {
-            unreachable!("pending Morph states returned before rendering")
-        };
-        let presentation = flow.presentation(morph.progress);
-        let source_offsets = presentation
-            .source_offsets
-            .iter()
-            .map(|offset| offset.to_array())
-            .collect::<Vec<_>>();
-        let target_offsets = presentation
-            .target_offsets
-            .iter()
-            .map(|offset| offset.to_array())
-            .collect::<Vec<_>>();
-        let renderer = self.compute.as_mut().expect("initialized Metal compositor");
-        let (source_output, source_submission) = renderer.mesh_flow(
-            source.buffer.clone(),
-            size.0,
-            size.1,
-            presentation.grid_size.x,
-            presentation.grid_size.y,
-            &source_offsets,
-        )?;
-        let (target_output, target_submission) = renderer.mesh_flow(
-            target.buffer.clone(),
-            size.0,
-            size.1,
-            presentation.grid_size.x,
-            presentation.grid_size.y,
-            &target_offsets,
-        )?;
-        final_submissions.push(source_submission);
-        final_submissions.push(target_submission);
-        let source_parameters = source.parameters;
-        let mut target_parameters = target.parameters;
-        target_parameters.opacity *= presentation.target_opacity;
-        if morph.cacheable {
-            self.raster_morphs.insert(
-                morph.key.clone(),
-                RasterMorphState::Ready {
-                    source,
-                    target,
-                    flow,
-                },
-            );
-        }
-        Ok(Some(vec![
-            (source_parameters, source_output),
-            (target_parameters, target_output),
-        ]))
-    }
-
-    fn materialize_morph_endpoint(
-        &mut self,
-        layer: &shrimply_preview_render_core::Layer,
-        size: (u32, u32),
-        external_masks: &ExternalMaskBuffers,
-        submissions: &mut Vec<shrimply_render_metal::Submission>,
-        used_manim: &mut HashSet<uuid::Uuid>,
-    ) -> Result<MaterializedMorphEndpoint, String> {
-        let Some(mut rendered) = self.render_layers(
-            std::slice::from_ref(layer),
-            size,
-            external_masks,
-            submissions,
-            used_manim,
-            None,
-        )?
-        else {
-            return Err("Nested raster Morph endpoints are unsupported".into());
-        };
-        if rendered.len() != 1 {
-            return Err("Morph endpoint did not produce one composited layer".into());
-        }
-        let (parameters, buffer) = rendered.pop().expect("one Morph endpoint layer");
-        let (source, baked) =
-            shrimply_render_core::effects::materialization(parameters, size.0, size.1);
-        let (buffer, submission) = self
-            .compute
-            .as_mut()
-            .expect("initialized Metal compositor")
-            .composite_buffers(&[(source, buffer)], size.0, size.1, 0)?
-            .into_parts();
-        submissions.push(submission);
-        Ok(MaterializedMorphEndpoint {
-            buffer,
-            parameters: baked,
-        })
     }
 }
 
@@ -1062,11 +786,8 @@ impl Sam2ProxyFrameSource {
     }
 }
 
-impl shrimply_visual_core::sam2::analysis::ProxyFrameSource for Sam2ProxyFrameSource {
-    fn frame(
-        &mut self,
-        request: shrimply_visual_core::sam2::analysis::ProxyFrameRequest<'_>,
-    ) -> Result<shrimply_visual_core::sam2::analysis::ProxyFrameStatus, String> {
+impl ProxyFrameSource for Sam2ProxyFrameSource {
+    fn frame(&mut self, request: ProxyFrameRequest<'_>) -> Result<ProxyFrameStatus, String> {
         self.compositor
             .set_sam2_analysis_target(request.target.clone());
         if self.position != Some(request.timeline_position) {
@@ -1077,16 +798,19 @@ impl shrimply_visual_core::sam2::analysis::ProxyFrameSource for Sam2ProxyFrameSo
             self.compositor
                 .update(request.project, request.timeline_position, self.request_id)?;
             shrimply_manim_state::validate_render_updates(self.compositor.take_manim_updates())?;
-            if let Some(rgba) = self.compositor.take_sam2_proxy() {
-                let _ = self.compositor.take_presented();
-                return Ok(shrimply_visual_core::sam2::analysis::ProxyFrameStatus::Ready(rgba));
+            if let Some(rgba) = self.compositor.sam2_proxy_ready.take() {
+                let _ = self.compositor.presented.take();
+                return Ok(ProxyFrameStatus::Ready(rgba));
             }
-            if self.compositor.take_presented().is_some_and(|presented| {
-                presented.request_id == self.request_id && !presented.loading
-            }) {
-                return Err("SAM2 modifier did not capture a Metal proxy frame".to_string());
+            if self
+                .compositor
+                .presented
+                .take()
+                .is_some_and(|p| p.request_id == self.request_id && !p.loading)
+            {
+                return Err("SAM2 modifier did not capture a Metal proxy frame".into());
             }
-            Ok(shrimply_visual_core::sam2::analysis::ProxyFrameStatus::Pending)
+            Ok(ProxyFrameStatus::Pending)
         })
     }
 }

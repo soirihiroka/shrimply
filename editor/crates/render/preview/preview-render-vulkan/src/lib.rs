@@ -8,6 +8,8 @@ pub mod analysis;
 mod ebi;
 #[path = "../../preview-render-core/src/gpu_effects.rs"]
 mod effects;
+#[path = "../../preview-render-core/src/gpu_compositor.rs"]
+mod gpu_compositor;
 #[path = "../../preview-render-core/src/gpu_layered_image.rs"]
 mod layered_image;
 #[cfg(any(target_os = "linux", windows))]
@@ -21,21 +23,31 @@ pub mod worker;
 pub use sam2::Sam2ProxyFrameSource;
 
 use gpu::{Buffer, ImportedFrame, Renderer, Submission};
+use gpu_compositor::{
+    Backend, ExternalMasks, GeneratedOutput, RasterLayer, Shared, render_external_masks,
+    render_layers,
+};
 use panko_core::Time;
-use shrimply_preview_render_core::{FramePlan, Layer, Scene, ScopeSource, Source};
+use shrimply_preview_render_core::{
+    CaptureTarget, CompositeAccuracy, FrameAudioAnalysis, FrameContent, FramePlan, ManimFrame,
+    MorphCacheKey, RasterMorph, Scene, Source, capture::RgbaFrame,
+};
 use shrimply_project_document::project::Project;
-use shrimply_render_core::Nv12LayerParams;
-use shrimply_visual_core::generated::CanvasExtent;
+use shrimply_visual_core::{
+    gaussian::Prepared as GaussianPlan,
+    generated::{CanvasExtent, GeneratedFrame},
+    layered_image::Prepared as LayeredImagePlan,
+    obj::Prepared as ObjPlan,
+    sam2::analysis::AnalysisTarget,
+};
 use std::{
     collections::{HashMap, HashSet},
     rc::Rc,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
-
-type ExternalMasks = Vec<(
-    shrimply_visual_core::raster_modifiers::ExternalDependency,
-    Buffer,
-)>;
 
 pub struct Rendered {
     pub ebi_sources: Arc<shrimply_visual_core::ebi::inspection::FrameSources>,
@@ -44,10 +56,10 @@ pub struct Rendered {
     pub width: u32,
     pub height: u32,
     pub scaled_preview: bool,
-    pub audio_analysis: shrimply_preview_render_core::FrameAudioAnalysis,
+    pub audio_analysis: FrameAudioAnalysis,
     pub loading: bool,
-    content: shrimply_preview_render_core::FrameContent,
-    pub accuracy: shrimply_preview_render_core::CompositeAccuracy,
+    content: FrameContent,
+    pub accuracy: CompositeAccuracy,
     _submissions: Vec<Submission>,
     video_producer: Option<Rc<ImportedFrame>>,
 }
@@ -58,11 +70,9 @@ impl Rendered {
     }
 
     fn end_submission(&self) -> Option<&Submission> {
-        self._submissions.last().or_else(|| {
-            self.video_producer
-                .as_ref()
-                .map(|source| &source.submission)
-        })
+        self._submissions
+            .last()
+            .or_else(|| self.video_producer.as_ref().map(|s| &s.submission))
     }
 }
 
@@ -80,8 +90,8 @@ impl PreviewFrame {
 
 pub struct Compositor {
     scene: Scene,
-    morphs: HashMap<shrimply_preview_render_core::MorphCacheKey, morph::Cached>,
-    used_morphs: HashSet<shrimply_preview_render_core::MorphCacheKey>,
+    morphs: HashMap<MorphCacheKey, morph::Cached>,
+    used_morphs: HashSet<MorphCacheKey>,
     pub renderer: Renderer,
     sources: sources::Sources,
     #[cfg(target_os = "android")]
@@ -91,7 +101,7 @@ pub struct Compositor {
     layered_sources: layered_image::SourceCache,
     used_layered_sources: HashSet<String>,
     sam2_proxy: Option<Buffer>,
-    sam2_target: Option<shrimply_visual_core::sam2::analysis::AnalysisTarget>,
+    sam2_target: Option<AnalysisTarget>,
     ebi_gpu: Option<ebi::Output>,
     #[cfg(any(target_os = "linux", windows))]
     manim: Option<shrimply_manim_wgpu::vulkan::Renderer>,
@@ -104,14 +114,142 @@ pub struct Compositor {
     manim_updates: Vec<shrimply_manim_state::Update>,
 }
 
+impl Backend for Compositor {
+    fn shared(&mut self) -> Shared<'_> {
+        Shared {
+            renderer: &mut self.renderer,
+            sources: &mut self.sources,
+            sam2_target: self.sam2_target.as_ref(),
+            sam2_proxy: &mut self.sam2_proxy,
+        }
+    }
+
+    fn mark_opaque_native(&self) -> bool {
+        true
+    }
+
+    fn render_generated(
+        &mut self,
+        frame: &GeneratedFrame,
+        extent: CanvasExtent,
+        submissions: &mut Vec<Submission>,
+    ) -> Result<GeneratedOutput, String> {
+        let (buffer, region, sampling) =
+            ebi::render_generated(&mut self.renderer, &mut self.ebi_gpu, frame, extent, submissions)?;
+        Ok(GeneratedOutput {
+            buffer,
+            pitch: None,
+            region,
+            sampling,
+        })
+    }
+
+    fn render_layered_image(
+        &mut self,
+        plan: &LayeredImagePlan,
+        submissions: &mut Vec<Submission>,
+    ) -> Result<Buffer, String> {
+        layered_image::composite(
+            &mut self.renderer,
+            plan,
+            &mut self.layered_sources,
+            &mut self.used_layered_sources,
+            submissions,
+            |renderer, frame, submissions| {
+                let (buffer, region, _) = ebi::render_generated(
+                    renderer,
+                    &mut self.ebi_gpu,
+                    frame,
+                    CanvasExtent::Full,
+                    submissions,
+                )?;
+                Ok((buffer, region.size[0] as usize * size_of::<u32>()))
+            },
+        )
+    }
+
+    #[cfg(target_os = "android")]
+    fn render_live_native(
+        &mut self,
+        frame: &shrimply_preview_render_core::LivePreviewFrame,
+        submissions: &mut Vec<Submission>,
+    ) -> Result<(Buffer, bool), String> {
+        let shrimply_preview_render_core::LivePreviewPixels::Native(native) = &frame.pixels else {
+            unreachable!("render_live_native called for non-native frame");
+        };
+        self.used_live_native = true;
+        if self.live_native.as_ref().is_none_or(|(serial, _, _)| *serial != frame.serial) {
+            let image = native
+                .clone()
+                .downcast::<shrimply_visual_frame::android::AndroidImage>()
+                .map_err(|_| "Live preview frame is not an Android hardware image")?;
+            let (buffer, submission) = self
+                .renderer
+                .import_android_image(&image, (frame.width, frame.height))?;
+            submissions.push(submission);
+            self.live_native = Some((frame.serial, buffer, image.has_alpha()));
+        }
+        let (_, buffer, has_alpha) = self.live_native.as_ref().expect("imported live preview frame");
+        Ok((buffer.clone(), !has_alpha))
+    }
+
+    fn render_gaussian(
+        &mut self,
+        plan: &GaussianPlan,
+        _submissions: &mut Vec<Submission>,
+    ) -> Result<(Buffer, Option<usize>), String> {
+        Ok((
+            self.renderer
+                .gaussian(&plan.session, (plan.width, plan.height), &plan.params)?,
+            None,
+        ))
+    }
+
+    fn render_obj(
+        &mut self,
+        plan: &ObjPlan,
+        background: Option<&Buffer>,
+        size: (u32, u32),
+        submissions: &mut Vec<Submission>,
+    ) -> Result<(Buffer, Option<usize>), String> {
+        Ok((
+            self.renderer
+                .object(plan, background.map(|b| (b, size)), submissions)?,
+            None,
+        ))
+    }
+
+    fn render_manim(&mut self, frame: &ManimFrame) -> Result<(Buffer, Option<usize>), String> {
+        #[cfg(any(target_os = "linux", windows))]
+        {
+            Ok((self.manim_frame(frame)?, None))
+        }
+        #[cfg(target_os = "android")]
+        {
+            let _ = frame;
+            Err("Manim rendering is not available on Android".into())
+        }
+    }
+
+    fn render_raster_morph(
+        &mut self,
+        morph: &RasterMorph,
+        size: (u32, u32),
+        external_masks: &ExternalMasks,
+        submissions: &mut Vec<Submission>,
+    ) -> Result<Option<Vec<RasterLayer>>, String> {
+        self.raster_morph(morph, size, external_masks, submissions)
+            .map(Some)
+    }
+}
+
 impl Compositor {
     pub fn new() -> Result<Self, String> {
-        let renderer = Renderer::new()?;
         Ok(Self {
             scene: ebi::scene(),
             morphs: HashMap::new(),
             used_morphs: HashSet::new(),
-            renderer,
+            renderer: Renderer::new()?,
             sources: sources::Sources::default(),
             #[cfg(target_os = "android")]
             live_native: None,
@@ -133,25 +271,23 @@ impl Compositor {
             manim_updates: Vec::new(),
         })
     }
+
     pub fn set_decoder_limit(&mut self, maximum: usize) {
         self.scene.set_decoder_limit(maximum);
         #[cfg(any(target_os = "linux", windows))]
-        self.renderer.set_video_context_limit(
-            maximum
-                .checked_add(1)
-                .expect("video context limit overflow"),
-        );
+        self.renderer
+            .set_video_context_limit(maximum.checked_add(1).expect("video context limit overflow"));
     }
-    pub fn set_capture_target(
-        &mut self,
-        target: Option<shrimply_preview_render_core::CaptureTarget>,
-    ) {
+
+    pub fn set_capture_target(&mut self, target: Option<CaptureTarget>) {
         self.scene.set_capture_target(target);
     }
+
     pub fn request_project_frame(&mut self, audio_changed: bool) {
         self.scene.request_project_frame(audio_changed);
         self.morphs.clear();
     }
+
     pub fn invalidate(&mut self) {
         self.scene.invalidate();
         self.morphs.clear();
@@ -172,19 +308,22 @@ impl Compositor {
             }
         }
     }
+
     pub fn take_manim_updates(&mut self) -> Vec<shrimply_manim_state::Update> {
         let mut updates = self.scene.take_manim_updates();
         updates.append(&mut self.manim_updates);
         updates
     }
+
     pub fn prepare(
         &mut self,
         project: &Project,
         time: Time,
-        accuracy: shrimply_preview_render_core::CompositeAccuracy,
+        accuracy: CompositeAccuracy,
     ) -> Result<Option<FramePlan>, String> {
         self.scene.prepare(project, time, accuracy)
     }
+
     pub fn render(&mut self, plan: FramePlan) -> Result<PreviewFrame, String> {
         let rendered = {
             let _measurement = shrimply_profiling::measure("Vulkan rendering / Compose layers");
@@ -197,13 +336,13 @@ impl Compositor {
         &mut self,
         project: &Project,
         position: Time,
-        target: Option<shrimply_preview_render_core::CaptureTarget>,
-        cancelled: &std::sync::atomic::AtomicBool,
-    ) -> Result<shrimply_preview_render_core::capture::RgbaFrame, String> {
+        target: Option<CaptureTarget>,
+        cancelled: &AtomicBool,
+    ) -> Result<RgbaFrame, String> {
         self.set_capture_target(target);
         let rendered = self.render_accurate(project, position, 0, cancelled)?;
         rendered.wait()?;
-        shrimply_preview_render_core::capture::RgbaFrame::from_dimensions(
+        RgbaFrame::from_dimensions(
             rendered.width,
             rendered.height,
             self.renderer.readback(&rendered.buffer)?,
@@ -214,24 +353,17 @@ impl Compositor {
         &mut self,
         project: &Project,
         position: Time,
-        target: shrimply_preview_render_core::CaptureTarget,
+        target: CaptureTarget,
     ) -> Result<Option<Vec<u8>>, String> {
         self.scene.set_strict_sources(true);
         let result = (|| {
             self.scene.set_capture_target(Some(target));
             self.scene.request_frame();
-            let plan = self.prepare(
-                project,
-                position,
-                shrimply_preview_render_core::CompositeAccuracy::FULLY_ACCURATE,
-            )?;
+            let plan = self.prepare(project, position, CompositeAccuracy::FULLY_ACCURATE)?;
             shrimply_manim_state::validate_render_updates(self.take_manim_updates())?;
-            let Some(plan) = plan else {
+            let Some(plan) = plan.filter(|p| !p.loading && p.accuracy.content_accurate()) else {
                 return Ok(None);
             };
-            if plan.loading || !plan.accuracy.content_accurate() {
-                return Ok(None);
-            }
             let rendered = self.render_gpu(plan, 0)?;
             rendered.wait()?;
             self.renderer.readback(&rendered.buffer).map(Some)
@@ -245,7 +377,7 @@ impl Compositor {
         project: &Project,
         position: Time,
         background: u32,
-        cancelled: &std::sync::atomic::AtomicBool,
+        cancelled: &AtomicBool,
     ) -> Result<Rendered, String> {
         let plan = self.prepare_accurate(project, position, cancelled)?;
         self.render_gpu(plan, background)
@@ -255,19 +387,15 @@ impl Compositor {
         &mut self,
         project: &Project,
         position: Time,
-        cancelled: &std::sync::atomic::AtomicBool,
+        cancelled: &AtomicBool,
     ) -> Result<FramePlan, String> {
         self.scene.set_strict_sources(true);
         self.scene.request_frame();
         let result = (|| loop {
-            if cancelled.load(std::sync::atomic::Ordering::Acquire) {
+            if cancelled.load(Ordering::Acquire) {
                 return Err("Export cancelled".into());
             }
-            let plan = self.prepare(
-                project,
-                position,
-                shrimply_preview_render_core::CompositeAccuracy::FULLY_ACCURATE,
-            )?;
+            let plan = self.prepare(project, position, CompositeAccuracy::FULLY_ACCURATE)?;
             shrimply_manim_state::validate_render_updates(self.take_manim_updates())?;
             if let Some(plan) = plan
                 && !plan.loading
@@ -290,23 +418,9 @@ impl Compositor {
             && shrimply_preview_render_core::math::can_use_layer_buffer(&plan, background);
         let mut submissions = Vec::new();
         self.begin_frame();
-        let mut external_masks = Vec::new();
-        for external in &plan.external_layers {
-            let layers = self.layers(
-                &external.layers,
-                size,
-                &external_masks,
-                &mut submissions,
-                None,
-                None,
-            )?;
-            let (buffer, submission) = self
-                .renderer
-                .composite_buffers(&layers, size.0, size.1, 0)?
-                .into_parts();
-            submissions.push(submission);
-            external_masks.push((external.dependency.clone(), buffer));
-        }
+        let external_masks =
+            render_external_masks(self, &plan.external_layers, size, &mut submissions)?
+                .expect("Vulkan external masks always complete");
         let viewport_canvases: Option<Vec<bool>> = scaled_preview.then(|| {
             plan.layers
                 .iter_mut()
@@ -316,14 +430,16 @@ impl Compositor {
                 .collect()
         });
         let mut scope = None;
-        let mut layers = self.layers(
+        let mut layers = render_layers(
+            self,
             &plan.layers,
             size,
             &external_masks,
             &mut submissions,
             Some(&mut scope),
             viewport_canvases.as_deref(),
-        )?;
+        )?
+        .expect("Vulkan layers always complete");
         if let Some(viewport_canvases) = viewport_canvases {
             shrimply_profiling::increment("Vulkan rendering / Viewport-sized compositions");
             let scale = shrimply_render_core::math::Mat3::from_scale(
@@ -340,7 +456,7 @@ impl Compositor {
         }
         let buffer = if direct {
             shrimply_profiling::increment("Vulkan rendering / Direct layer frames");
-            layers[0].1.clone()
+            layers.swap_remove(0).1
         } else {
             let _measurement = shrimply_profiling::measure("Vulkan rendering / Final composition");
             if plan.accuracy.realtime_playback() {
@@ -367,14 +483,14 @@ impl Compositor {
         Ok(Rendered {
             ebi_sources: plan.ebi_sources,
             buffer,
-            scope: scope.map(|(buffer, size)| worker::ScopeFrame {
+            scope: scope.map(|(parameters, buffer)| worker::ScopeFrame {
                 target: self
                     .scene
                     .scope_target
                     .clone()
                     .expect("scope raster has a selected clip"),
                 buffer,
-                size,
+                size: [parameters.source_width, parameters.source_height],
             }),
             width: output.0,
             height: output.1,
@@ -408,7 +524,7 @@ impl Compositor {
             self.live_native = None;
         }
         self.layered_sources
-            .retain(|(source, _), _| self.used_layered_sources.contains(source));
+            .retain(|source, _| self.used_layered_sources.contains(source));
         #[cfg(any(target_os = "linux", windows))]
         self.manim_slots.retain(|key, slot| {
             if self.used_manim.contains(key) {
@@ -420,215 +536,4 @@ impl Compositor {
             false
         });
     }
-
-    fn layers(
-        &mut self,
-        layers: &[Layer],
-        size: (u32, u32),
-        external_masks: &ExternalMasks,
-        submissions: &mut Vec<Submission>,
-        mut scope: Option<&mut Option<(Buffer, [u32; 2])>>,
-        viewport_canvases: Option<&[bool]>,
-    ) -> Result<Vec<(Nv12LayerParams, Buffer)>, String> {
-        let _measurement = shrimply_profiling::measure("Vulkan rendering / Prepare layers");
-        let mut result = Vec::with_capacity(layers.len());
-        for (index, layer) in layers.iter().enumerate() {
-            if let Source::RasterMorph(morph) = &layer.source {
-                let layers = self.raster_morph(morph, size, external_masks, submissions)?;
-                if let Some(scope) = scope.as_deref_mut()
-                    && let Some(index) = morph.scope_endpoint_index()
-                {
-                    *scope = Some(scope_image(&layers[index]));
-                }
-                result.extend(layers);
-                continue;
-            }
-            let mut generated_region = None;
-            let mut generated_sampling = None;
-            #[cfg(target_os = "android")]
-            let mut opaque_live = false;
-            let buffer = match &layer.source {
-                Source::Image(image) => self.sources.image(&self.renderer, image)?,
-                Source::LivePreview(frame) => match &frame.pixels {
-                    shrimply_preview_render_core::LivePreviewPixels::Rgba(rgba) => {
-                        self.sources.live_rgba(&self.renderer, frame.serial, rgba)?
-                    }
-                    #[cfg(target_os = "android")]
-                    shrimply_preview_render_core::LivePreviewPixels::Native(native) => {
-                        self.used_live_native = true;
-                        if self
-                            .live_native
-                            .as_ref()
-                            .is_none_or(|(serial, _, _)| *serial != frame.serial)
-                        {
-                            let image = native
-                                .clone()
-                                .downcast::<shrimply_visual_frame::android::AndroidImage>()
-                                .map_err(
-                                    |_| "Live preview frame is not an Android hardware image",
-                                )?;
-                            let (buffer, submission) = self
-                                .renderer
-                                .import_android_image(&image, (frame.width, frame.height))?;
-                            submissions.push(submission);
-                            self.live_native = Some((frame.serial, buffer, image.has_alpha()));
-                        }
-                        let (_, buffer, has_alpha) = self
-                            .live_native
-                            .as_ref()
-                            .expect("imported live preview frame");
-                        opaque_live = !has_alpha;
-                        buffer.clone()
-                    }
-                    #[cfg(not(target_os = "android"))]
-                    shrimply_preview_render_core::LivePreviewPixels::Native(_) => {
-                        return Err("Unsupported native live preview frame on this platform".into());
-                    }
-                },
-                Source::Video(video) => self.sources.video(&mut self.renderer, video)?,
-                Source::Generated(frame) => {
-                    // Viewport filtering can sample outside the recorded content region.
-                    let extent = layer.canvas_extent(
-                        viewport_canvases.is_none_or(|canvases| canvases[index])
-                            && frame.canvas_bounds_supported(),
-                    );
-                    let (buffer, region, sampling) = ebi::render_generated(
-                        &mut self.renderer,
-                        &mut self.ebi_gpu,
-                        frame,
-                        extent,
-                        submissions,
-                    )?;
-                    generated_region = (extent != CanvasExtent::Full).then_some(region);
-                    generated_sampling = sampling;
-                    buffer
-                }
-                Source::Background(uniforms) => {
-                    let (buffer, submission) = self.renderer.background(uniforms)?;
-                    submissions.push(submission);
-                    buffer
-                }
-                Source::Group(children) => {
-                    let children = self.layers(
-                        children,
-                        size,
-                        external_masks,
-                        submissions,
-                        scope.as_deref_mut(),
-                        None,
-                    )?;
-                    let (buffer, submission) = self
-                        .renderer
-                        .composite_buffers(&children, size.0, size.1, 0)?
-                        .into_parts();
-                    submissions.push(submission);
-                    buffer
-                }
-                Source::LayeredImage(plan) => layered_image::composite(
-                    &mut self.renderer,
-                    plan,
-                    &mut self.layered_sources,
-                    &mut self.used_layered_sources,
-                    submissions,
-                    |renderer, frame, submissions| {
-                        let (buffer, region, _) = ebi::render_generated(
-                            renderer,
-                            &mut self.ebi_gpu,
-                            frame,
-                            CanvasExtent::Full,
-                            submissions,
-                        )?;
-                        Ok((buffer, region.size[0] as usize * size_of::<u32>()))
-                    },
-                )?,
-                Source::Gaussian(plan) => self.renderer.gaussian(
-                    &plan.session,
-                    (plan.width, plan.height),
-                    &plan.params,
-                )?,
-                Source::Obj(plan) => {
-                    let background = if result.is_empty() {
-                        None
-                    } else {
-                        let (buffer, submission) = self
-                            .renderer
-                            .composite_buffers(&result, size.0, size.1, 0)?
-                            .into_parts();
-                        submissions.push(submission);
-                        Some(buffer)
-                    };
-                    self.renderer.object(
-                        plan,
-                        background.as_ref().map(|buffer| (buffer, size)),
-                        submissions,
-                    )?
-                }
-                #[cfg(any(target_os = "linux", windows))]
-                Source::Manim(frame) => self.manim_frame(frame)?,
-                #[cfg(target_os = "android")]
-                Source::Manim(_) => {
-                    return Err("Manim rendering is not available on Android".into());
-                }
-                Source::RasterMorph(_) => unreachable!("handled before source rendering"),
-            };
-            let rendered = if let Some(region) = generated_region {
-                let mut parameters = layer.parameters;
-                shrimply_render_core::place_canvas_region(&mut parameters, region);
-                if let Some(inverse) = generated_sampling {
-                    parameters.inverse *= inverse;
-                    parameters.sample_method = shrimply_render_core::VideoSampleMethod::Bilinear;
-                }
-                parameters.rgba_pitch = parameters.source_width as usize * size_of::<u32>();
-                (parameters, buffer)
-            } else {
-                let (mut parameters, buffer) = effects::apply_layer(
-                    &mut self.renderer,
-                    layer,
-                    (layer.parameters, buffer),
-                    effects::LayerResources {
-                        sources: &mut self.sources,
-                        external_masks,
-                        canvas_size: size,
-                        sam2_target: self.sam2_target.as_ref(),
-                        sam2_proxy: &mut self.sam2_proxy,
-                    },
-                    submissions,
-                )?;
-                // Native YCbCr decoder and live-camera imports have no alpha channel.
-                // Effects may introduce transparency, so only untouched sources retain this fact.
-                let opaque_native = matches!(layer.source, Source::Video(_));
-                #[cfg(target_os = "android")]
-                let opaque_native = opaque_native || opaque_live;
-                if opaque_native && !layer.has_effects() {
-                    parameters.kind = shrimply_render_core::LayerKind::RgbaOpaque;
-                }
-                (parameters, buffer)
-            };
-            if let Some(scope) = scope.as_deref_mut() {
-                match &layer.scope_source {
-                    Some(ScopeSource::Current) => *scope = Some(scope_image(&rendered)),
-                    Some(ScopeSource::VectorMorphEndpoint(endpoint)) => {
-                        self.layers(
-                            std::slice::from_ref(endpoint.as_ref()),
-                            size,
-                            external_masks,
-                            submissions,
-                            Some(scope),
-                            None,
-                        )?;
-                    }
-                    None => {}
-                }
-            }
-            result.push(rendered);
-        }
-        Ok(result)
-    }
-}
-
-fn scope_image((parameters, buffer): &(Nv12LayerParams, Buffer)) -> (Buffer, [u32; 2]) {
-    (
-        buffer.clone(),
-        [parameters.source_width, parameters.source_height],
-    )
 }

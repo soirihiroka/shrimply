@@ -159,6 +159,31 @@ modules:
         url: https://poppler.freedesktop.org/poppler-26.08.0.tar.xz
         sha256: dc906e68cea698109706ac6aa3d2c9d4512fcfcac42d90b8afcda486d1b9abd0
 
+  - name: wl-clipboard
+    buildsystem: meson
+    config-opts:
+      - -Dfishcompletiondir=no
+      - -Dzshcompletiondir=no
+    cleanup:
+      - /share/bash-completion
+    post-install:
+      - install -Dm644 "$FLATPAK_BUILDER_BUILDDIR/COPYING" /app/share/licenses/wl-clipboard/COPYING
+    sources:
+      - type: archive
+        url: https://codeload.github.com/bugaevc/wl-clipboard/tar.gz/refs/tags/v2.3.0
+        archive-type: tar-gzip
+        sha256: b4dc560973f0cd74e02f817ffa2fd44ba645a4f1ea94b7b9614dacc9f895f402
+
+  - name: xsel
+    buildsystem: autotools
+    post-install:
+      - install -Dm644 COPYING /app/share/licenses/xsel/COPYING
+    sources:
+      - type: archive
+        url: https://codeload.github.com/kfish/xsel/tar.gz/refs/tags/1.2.1
+        archive-type: tar-gzip
+        sha256: 18487761f5ca626a036d65ef2db8ad9923bf61685e06e7533676c56d7d60eb14
+
   - name: shrimply-nori
     buildsystem: simple
     build-options:

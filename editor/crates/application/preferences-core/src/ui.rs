@@ -539,16 +539,11 @@ pub fn edit_compute_server(
 
 pub fn remove_compute_server(store: &SharedPreferences, url: &str) {
     let snapshot = snapshot(store);
-    if snapshot.compute_server_urls.len() <= 1
-        || !snapshot.compute_server_urls.iter().any(|item| item == url)
-    {
-        return;
-    }
     let mut urls = snapshot.compute_server_urls;
     urls.retain(|item| item != url);
     set_compute_server_urls(store, &urls);
     if snapshot.compute_server_url == url {
-        set_compute_server_url(store, &urls[0]);
+        set_compute_server_url(store, urls.first().map_or("", String::as_str));
     }
 }
 

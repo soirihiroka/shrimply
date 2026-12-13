@@ -1,6 +1,6 @@
 use crate::gpu::{Buffer, Renderer, Submission};
 use shrimply_preview_render_core::{
-    ExternalLayerPlan, Layer, LivePreviewFrame, LivePreviewPixels, ManimFrame, RasterMorph,
+    ExternalLayers, Layer, LivePreviewFrame, LivePreviewPixels, ManimFrame, RasterMorph,
     ScopeSource, Source,
 };
 use shrimply_render_core::{LayerBlendMode, LayerKind, Nv12LayerParams, VideoSampleMethod, math::Mat3};
@@ -85,7 +85,7 @@ pub(super) trait Backend {
 
 pub(super) fn render_external_masks<B: Backend>(
     backend: &mut B,
-    external_layers: &[ExternalLayerPlan],
+    external_layers: &[ExternalLayers],
     size: (u32, u32),
     submissions: &mut Vec<Submission>,
 ) -> Result<Option<ExternalMasks>, String> {

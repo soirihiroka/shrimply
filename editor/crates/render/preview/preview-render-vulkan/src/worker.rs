@@ -43,8 +43,6 @@ impl Frame {
                 .as_ref()
                 .filter(|frame| frame.target.as_ref() == target)
                 .map(|frame| (&frame.buffer, frame.size)),
-            // Continuous playback may composite at viewport resolution. The
-            // buffer and its physical extent still describe the displayed pixels.
             None => Some((&self.rendered, [self.width, self.height])),
         }
     }
@@ -65,28 +63,25 @@ impl PendingGpuFrame for PreviewFrame {
     fn completed(&self) -> Result<bool, String> {
         PreviewFrame::completed(self)
     }
-
     fn loading(&self) -> bool {
         self.rendered.loading
     }
-
     fn settled(&self) -> bool {
         self.rendered.accuracy.settled(self.rendered.loading)
     }
-
     fn into_frame(self) -> (Frame, FrameAudioAnalysis) {
-        let rendered = self.rendered;
+        let r = self.rendered;
         (
             Frame {
-                rendered: rendered.buffer,
-                scope: rendered.scope,
-                width: rendered.width,
-                height: rendered.height,
-                scaled_preview: rendered.scaled_preview,
-                ebi_sources: rendered.ebi_sources,
-                content: rendered.content,
+                rendered: r.buffer,
+                scope: r.scope,
+                width: r.width,
+                height: r.height,
+                scaled_preview: r.scaled_preview,
+                ebi_sources: r.ebi_sources,
+                content: r.content,
             },
-            rendered.audio_analysis,
+            r.audio_analysis,
         )
     }
 }
@@ -97,27 +92,21 @@ impl GpuCompositor for Compositor {
     fn scene(&mut self) -> &mut Scene {
         &mut self.scene
     }
-
     fn set_decoder_limit(&mut self, maximum: usize) {
         Compositor::set_decoder_limit(self, maximum);
     }
-
     fn invalidate(&mut self) {
         Compositor::invalidate(self);
     }
-
     fn request_project_frame(&mut self, audio_changed: bool) {
         Compositor::request_project_frame(self, audio_changed);
     }
-
     fn take_manim_updates(&mut self) -> Vec<shrimply_manim_state::Update> {
         Compositor::take_manim_updates(self)
     }
-
     fn poll_deferred(&mut self) -> Result<(), String> {
         self.renderer.retire_native_transfers()
     }
-
     fn schedule_analysis<F: Send + 'static>(
         &self,
         project: &Project,
@@ -125,7 +114,6 @@ impl GpuCompositor for Compositor {
     ) {
         schedule_sam2_analysis(project, channels, crate::Sam2ProxyFrameSource::new);
     }
-
     fn render(
         &mut self,
         project: &Project,
@@ -186,32 +174,17 @@ fn spawn(
 ) -> (VideoCommandSender, EventReceiver<VideoEvent<Frame>>) {
     let (sender, events, mut channels) = channels(observer, wake);
     channels.editable = editable;
-    std::thread::spawn(move || run(project, config, channels, target));
+    std::thread::spawn(move || {
+        let mut compositor = match Compositor::new() {
+            Ok(compositor) => compositor,
+            Err(error) => {
+                let _ = channels.event_tx.send(VideoEvent::Error(error));
+                return;
+            }
+        };
+        compositor.set_capture_target(target);
+        let _ = compositor.renderer.warmup();
+        run_gpu_worker(compositor, project, config, channels);
+    });
     (sender, events)
-}
-
-pub fn worker<F: From<Frame> + Send + 'static>(
-    project: Project,
-    config: RenderResourceConfig,
-    channels: VideoWorkerChannels<F>,
-) {
-    run(project, config, channels, None);
-}
-
-fn run<F: From<Frame> + Send + 'static>(
-    project: Project,
-    config: RenderResourceConfig,
-    channels: VideoWorkerChannels<F>,
-    target: Option<CaptureTarget>,
-) {
-    let mut compositor = match Compositor::new() {
-        Ok(compositor) => compositor,
-        Err(error) => {
-            let _ = channels.event_tx.send(VideoEvent::Error(error));
-            return;
-        }
-    };
-    compositor.set_capture_target(target);
-    let _ = compositor.renderer.warmup();
-    run_gpu_worker(compositor, project, config, channels);
 }
