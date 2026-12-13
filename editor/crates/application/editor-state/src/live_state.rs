@@ -1,4 +1,5 @@
-use shrimply_project_document::project::ItemAddress;
+use panko_core::Time;
+use shrimply_project_document::project::{ItemAddress, LiveClipPlacement};
 use shrimply_project_types::LiveTelemetryMap;
 use std::collections::{HashMap, HashSet};
 use std::sync::{Mutex, OnceLock};
@@ -31,6 +32,16 @@ struct LiveRuntimeState {
 fn state() -> &'static Mutex<LiveRuntimeState> {
     static STATE: OnceLock<Mutex<LiveRuntimeState>> = OnceLock::new();
     STATE.get_or_init(|| Mutex::new(LiveRuntimeState::default()))
+}
+
+/// The first sample of a new take corresponds to the first visible frame,
+/// including trims in enclosing sequences.
+pub fn recording_source_offset(clip: &LiveClipPlacement<'_>) -> Time {
+    let skipped = clip
+        .visible_start
+        .saturating_sub(clip.start)
+        .scaled(clip.speed);
+    Time::ZERO.signed_sub(skipped)
 }
 
 pub fn is_recording() -> bool {

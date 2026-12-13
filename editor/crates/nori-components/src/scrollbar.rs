@@ -1,124 +1,65 @@
 use crate::{Component, Frame, Theme, canvas::Rect};
 pub use nori::scrollbar::{Axis, Scrollbar, ScrollbarState};
 
-/// Persistent vertical scrollbar. Draw after the scrollable layer so fading,
-/// edge feedback and thumb hover can reuse the layer's recorded contents.
-#[derive(Default)]
-pub struct ScrollOverlay {
-    bar: Option<Scrollbar>,
-    transform: panko::Affine2,
-    slider: nori::slider::Lifecycle,
-    origin: Option<f32>,
-}
-
-impl ScrollOverlay {
-    pub fn bounds(&self) -> Option<Rect> {
-        self.bar.map(|bar| bar.bounds)
-    }
-    pub fn max_offset(&self) -> f32 {
-        self.bar
-            .map_or(0., |bar| (bar.content_length - bar.viewport_length) as f32)
-    }
-    pub fn dragging(&self) -> bool {
-        self.origin.is_some()
-    }
-    fn local(&self, point: panko::Vec2) -> panko::Vec2 {
-        self.transform.inverse().transform_point2(point)
-    }
-    pub fn contains(&self, point: panko::Vec2) -> bool {
-        self.bar
-            .is_some_and(|bar| bar.bounds.contains(self.local(point)))
-    }
-    pub fn hit(&self, point: panko::Vec2) -> bool {
-        self.bar
-            .is_some_and(|bar| nori::slider::hit_test(bar, self.local(point)))
-    }
-    pub fn begin(
-        &mut self,
-        point: panko::Vec2,
-        scroll: &mut nori::virtual_list::VirtualList,
-    ) -> bool {
-        let Some(bar) = self.bar else { return false };
-        let local = self.local(point);
-        if self.slider.begin(bar, local, |v| scroll.offset = v as f32) != nori::slider::Begin::Drag
-        {
-            return false;
-        }
-        scroll.scroll(0., self.max_offset(), false);
-        self.origin = Some(local.y);
-        true
-    }
-    pub fn drag(
-        &mut self,
-        point: panko::Vec2,
-        scroll: &mut nori::virtual_list::VirtualList,
-    ) -> bool {
-        let Some(origin) = self.origin else {
-            return false;
-        };
-        let delta = self.local(point).y - origin;
-        self.slider
-            .drag_by(f64::from(delta), |v| scroll.offset = v as f32);
-        true
-    }
-    pub fn end(&mut self) -> bool {
-        self.slider.end_drag();
-        self.origin.take().is_some()
-    }
-
+impl crate::ScrollView {
+    /// Lay out a vertical viewport with automatic overflow, keyboard reveal
+    /// and a draggable theme scrollbar. Height excludes the view's padding.
     pub fn show<A: Copy + Eq + std::hash::Hash, T: Theme>(
-        &mut self,
+        self,
         ui: &mut Frame<'_, A, T>,
-        bounds: Rect,
+        list: &mut crate::VirtualList,
         height: f32,
-        scroll: &mut nori::virtual_list::VirtualList,
+        draw: impl FnOnce(&mut Frame<'_, A, T>, Rect, f32),
     ) {
-        ui.controls.animating |= scroll.advance_overscroll();
-        if scroll.overscroll() != 0. {
+        list.set_extent(height, self.content.height());
+        self.clip(ui, |ui, content| draw(ui, content, list.offset()));
+        self.overlay(ui, list);
+    }
+
+    /// Retained content records with clip(), then draws this part every frame
+    /// so hover and rebound do not invalidate the mounted rows.
+    pub fn overlay<A: Copy + Eq + std::hash::Hash, T: Theme>(
+        self,
+        ui: &mut Frame<'_, A, T>,
+        list: &mut crate::VirtualList,
+    ) {
+        ui.controls.animating |= list.advance_overscroll();
+        if list.overscroll() != 0. {
             ui.draw(
                 crate::ScrollViewEffects::new(nori_theme::ScrollEffect {
-                    overscroll: scroll.overscroll(),
+                    overscroll: list.overscroll(),
                     pull_progress: 0.,
                     refreshing: false,
                 }),
-                bounds,
+                self.viewport,
             );
         }
-        self.show_bar(ui, bounds, height, scroll);
+        self.indicator(ui, list);
     }
 
-    /// Lists with pull-to-refresh draw their own overscroll effects.
-    pub fn show_bar<A: Copy + Eq + std::hash::Hash, T: Theme>(
-        &mut self,
+    /// Pull-to-refresh views render their own effects over the scrolling rows.
+    pub fn indicator<A: Copy + Eq + std::hash::Hash, T: Theme>(
+        self,
         ui: &mut Frame<'_, A, T>,
-        bounds: Rect,
-        height: f32,
-        scroll: &nori::virtual_list::VirtualList,
+        list: &mut crate::VirtualList,
     ) {
-        self.transform = ui.surface_transform();
-        if height <= bounds.height() || bounds.height() <= 0. {
-            *self = Self::default();
+        let Some((frame, deadline)) = list.scrollbar(
+            &ui.theme,
+            self.viewport,
+            ui.surface_transform(),
+            ui.pointer.position,
+        ) else {
             return;
-        }
-        let style = ui.theme.scrollbar_style(0., false);
-        self.bar = Some(Scrollbar {
-            axis: Axis::Vertical,
-            layout: ui.theme.scrollbar_layout(),
-            bounds,
-            content_length: height.into(),
-            viewport_length: bounds.height().into(),
-            value: scroll.offset().into(),
-            color: style.thumb,
-            outline_color: style.outline,
-            state: nori::slider::idle_state(),
-        });
-        let frame = self.slider.frame(self.bar, ui.pointer.position);
+        };
         ui.controls.animating |= frame.animating;
-        if let Some(at) = self.slider.fade_deadline() {
+        if let Some(at) = deadline {
             ui.controls.redraw_at(at);
         }
         if let Some(bar) = frame.scrollbar {
-            ui.draw(ScrollViewBar::new(bar).opacity(frame.opacity), bounds);
+            ui.draw(
+                ScrollViewBar::new(bar).opacity(frame.opacity),
+                self.viewport,
+            );
         }
     }
 }

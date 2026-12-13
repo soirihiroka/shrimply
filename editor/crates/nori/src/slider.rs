@@ -349,43 +349,35 @@ pub fn action(scrollbar: Scrollbar, pointer: Vec2) -> Action {
     let Some(metrics) = scrollbar::metrics(scrollbar) else {
         return Action::None;
     };
-    let pointer_on_thumb = match scrollbar.axis {
-        Axis::Horizontal => (metrics.thumb.left()..=metrics.thumb.right()).contains(&pointer.x),
-        Axis::Vertical => (metrics.thumb.top()..=metrics.thumb.bottom()).contains(&pointer.y),
+    let (position, start, length, thumb, size) = match scrollbar.axis {
+        Axis::Horizontal => (
+            pointer.x,
+            metrics.track.left(),
+            metrics.track.width(),
+            metrics.thumb.left(),
+            metrics.thumb.width(),
+        ),
+        Axis::Vertical => (
+            pointer.y,
+            metrics.track.top(),
+            metrics.track.height(),
+            metrics.thumb.top(),
+            metrics.thumb.height(),
+        ),
     };
-    if metrics.thumb.contains(pointer) || (scrollbar.layout.fade.is_some() && pointer_on_thumb) {
+    // The idle and expanded thumb have different insets. Use the whole
+    // interactive strip, including the end caps for jumps to either end.
+    if (thumb..=thumb + size).contains(&position) {
         return Action::Drag { target: None };
     }
-
-    let target = match scrollbar.axis {
-        Axis::Horizontal
-            if pointer.x >= metrics.track.left() && pointer.x <= metrics.track.right() =>
-        {
-            let max_travel = f64::from(metrics.track.width() - metrics.thumb.width()).max(0.0);
-            (max_travel > f64::EPSILON).then(|| {
-                let track_offset = f64::from(pointer.x - metrics.track.left())
-                    - f64::from(metrics.thumb.width()) / 2.0;
-                track_offset / max_travel * metrics.max_value
-            })
-        }
-        Axis::Vertical
-            if pointer.y >= metrics.track.top() && pointer.y <= metrics.track.bottom() =>
-        {
-            let max_travel = f64::from(metrics.track.height() - metrics.thumb.height()).max(0.0);
-            (max_travel > f64::EPSILON).then(|| {
-                let track_offset = f64::from(pointer.y - metrics.track.top())
-                    - f64::from(metrics.thumb.height()) / 2.0;
-                track_offset / max_travel * metrics.max_value
-            })
-        }
-        _ => None,
-    };
-
-    target
-        .map(|target| Action::Drag {
-            target: Some(target.clamp(0.0, metrics.max_value)),
-        })
-        .unwrap_or(Action::None)
+    let travel = f64::from(length - size);
+    if travel <= f64::EPSILON {
+        return Action::None;
+    }
+    let fraction = (f64::from(position - start - size / 2.) / travel).clamp(0., 1.);
+    Action::Drag {
+        target: Some(fraction * metrics.max_value),
+    }
 }
 
 fn scroll_by_units(scrollbar: Scrollbar, units: f64) -> Option<f64> {
@@ -452,9 +444,12 @@ fn animation_value(state: &mut ScrollState) -> Option<(f64, bool)> {
     Some((value, active))
 }
 
+pub fn hit_size(layout: scrollbar::ScrollbarLayout) -> f32 {
+    scrollbar::HOVER_HIT_SIZE.max(layout.thickness[1] + layout.edge_inset[1])
+}
+
 fn hit_rect(scrollbar: Scrollbar) -> Rect {
-    let hit_size = scrollbar::HOVER_HIT_SIZE
-        .max(scrollbar.layout.thickness[1] + scrollbar.layout.edge_inset[1]);
+    let hit_size = hit_size(scrollbar.layout);
     match scrollbar.axis {
         Axis::Horizontal => Rect::from_xywh(
             scrollbar.bounds.left(),

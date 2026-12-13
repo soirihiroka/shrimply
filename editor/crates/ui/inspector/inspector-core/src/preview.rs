@@ -192,7 +192,7 @@ pub fn playback_range(
     (start < end).then_some([start, end])
 }
 
-fn preview_address(
+pub fn preview_address(
     project: &Project,
     target: &InspectorTarget,
     position: Time,
@@ -208,6 +208,15 @@ fn preview_address(
             .map(|(_, address)| address),
         _ => None,
     }
+}
+
+pub fn text(item: ItemRef<'_>) -> Option<&str> {
+    let text = match item {
+        ItemRef::Caption(item) => &item.text,
+        ItemRef::Comment(item) => &item.text,
+        _ => return None,
+    };
+    (!text.is_empty()).then_some(text)
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -249,11 +258,8 @@ impl Source {
                     [start, end],
                 )
             }
-            Some(ItemRef::Caption(item)) if !item.text.is_empty() => {
-                Self::Ready(Preview::Text(item.text.clone()))
-            }
-            Some(ItemRef::Comment(item)) if !item.text.is_empty() => {
-                Self::Ready(Preview::Text(item.text.clone()))
+            Some(item) => {
+                Self::Ready(text(item).map_or(Preview::Empty, |s| Preview::Text(s.to_owned())))
             }
             _ => Self::Ready(Preview::Empty),
         }

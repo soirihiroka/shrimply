@@ -60,8 +60,6 @@ pub(super) struct Context<'a> {
     pub expression_expanded: bool,
     pub inspector_tab: &'a mut usize,
     pub inspector_scroll: &'a mut nori::virtual_list::VirtualList,
-    pub inspector_bar: &'a mut nori_ui::ScrollOverlay,
-    pub inspector_limit: &'a mut f32,
 }
 
 pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, mut ctx: Context<'_>) {
@@ -100,6 +98,7 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, mut ctx: Context<'_>) {
                 ui.theme.colors.window_fg,
             );
     }
+    let covered = layout.overlay && layout.inspector.is_some();
     if let Some(split) = &layout.scopes {
         if let Err(error) = editor.draw_scope(
             ctx.gpu,
@@ -112,9 +111,20 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, mut ctx: Context<'_>) {
         }
         ctx.nodes.push(("scopes", "canvas", split.trailing));
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(split) = &layout.scopes
+        && !covered
+    {
+        if let Some(list) = editor.scope.measure_elements(split.trailing.height()) {
+            nori_ui::ScrollView::new(split.trailing).overlay(ui, list);
+        }
+    } else if let Some(list) = editor.scope.element_list() {
+        list.detach();
+    }
     let mut transport = |ui: &mut Ui<'_>| transport::draw(editor, ui, &layout);
-    if layout.overlay && layout.inspector.is_some() {
+    if covered {
         ui.without_input(transport);
+        editor.layers.playback.scroll.detach();
     } else {
         transport(ui);
     }
@@ -126,7 +136,7 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, mut ctx: Context<'_>) {
 
         ctx.nodes.push(("inspector", "panel", panes.split.leading));
     } else {
-        *ctx.inspector_bar = Default::default();
+        ctx.inspector_scroll.detach();
     }
     if layout.timeline.is_some() {
         if let Some(bounds) = layout.track_toolbar {

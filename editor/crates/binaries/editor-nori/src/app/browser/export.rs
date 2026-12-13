@@ -2,7 +2,7 @@ use super::*;
 use ika::gpu::{canvas::Canvas, scene::SurfacePresenter, wgpu};
 use panko_core::Time;
 use serde_json::{Value, json};
-use web_sys::HtmlCanvasElement;
+use web_sys::OffscreenCanvas;
 
 #[wasm_bindgen(module = "/web/media.js")]
 extern "C" {
@@ -20,10 +20,14 @@ extern "C" {
     #[wasm_bindgen(catch)]
     fn submit(
         job: &JsValue,
-        canvas: Option<&HtmlCanvasElement>,
+        canvas: Option<&OffscreenCanvas>,
         timestamp: f64,
         end: f64,
     ) -> Result<(), JsValue>;
+    #[wasm_bindgen(catch)]
+    fn png_output(handle: Option<Handle>) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch)]
+    async fn save_png(output: JsValue, canvas: Option<&OffscreenCanvas>) -> Result<(), JsValue>;
     #[wasm_bindgen(catch)]
     async fn finish(job: JsValue, save: bool) -> Result<(), JsValue>;
 }
@@ -43,14 +47,19 @@ impl crate::app::export::Page {
     }
 }
 
+enum Output {
+    WebM(JsValue),
+    Png(JsValue),
+}
+
 pub(in crate::app) struct Export {
     project: project::Project,
-    video: Option<(HtmlCanvasElement, SurfacePresenter)>,
-    decoder: Option<ika::video::BrowserDecoder>,
+    video: Option<(OffscreenCanvas, SurfacePresenter)>,
+    render: crate::editor::browser::Video,
     next: Time,
     duration: Time,
     last_update: Instant,
-    job: JsValue,
+    output: Output,
 }
 
 impl App {
@@ -77,16 +86,8 @@ impl App {
         let bitrate =
             page.values["bitrate"].as_u64().expect("normalized bitrate") as u32 * 1_000_000;
         let video = page.selected_audio.is_none();
-        let inputs = page
-            .project
-            .asset_files
-            .keys()
-            .map(|name| media_key(&self.browser.key, &page.project, name))
-            .collect::<Vec<_>>();
+        let inputs = self.export_inputs(&page.project);
         let media = &self.active_editor()?.media;
-        if video {
-            media.validate_video_export(&project)?;
-        }
         let audio = media.export_audio(&project)?;
         if !video && audio.length() == 0 {
             return Err("No enabled audio selected".into());
@@ -98,71 +99,109 @@ impl App {
             )
         });
         let fps = panko_core::fraction_as_f64(project.fps);
-        let video = if video {
-            let element: HtmlCanvasElement = web_sys::window()
-                .unwrap()
-                .document()
-                .unwrap()
-                .create_element("canvas")
-                .map_err(error)?
-                .unchecked_into();
-            element.set_width(project.canvas_size.width);
-            element.set_height(project.canvas_size.height);
-            let surface = self
-                .gpu
-                .as_ref()
-                .unwrap()
-                .presenter_for(wgpu::SurfaceTarget::Canvas(element.clone()))?;
-            Some((element, surface))
-        } else {
-            None
-        };
+        let video = video.then(|| self.output_surface(&project)).transpose()?;
         self.file_task(
             async move {
-                let handle = pick(&filename, false, false)
-                    .await
-                    .map_err(picker_error)?
-                    .dyn_into::<Handle>()
-                    .map_err(error)?;
-                if !handle.name().to_ascii_lowercase().ends_with(".webm") {
-                    return Err("Choose a .webm output file".into());
-                }
-                for key in inputs {
-                    if let Ok(input) = lookup(&key).await.map_err(error)?.dyn_into::<Handle>()
-                        && JsFuture::from(handle.is_same_entry(&input))
-                            .await
-                            .map_err(error)?
-                            .is_truthy()
-                    {
-                        return Err("Export cannot replace a project source".into());
-                    }
-                }
+                let handle = output_file(&filename, "webm", inputs).await?;
                 encode(handle, size, fps, bitrate, audio, duration.as_secs_f64())
                     .await
                     .map_err(error)
             },
             move |app, job| {
-                if let Screen::Editor(editor) = &mut app.screen {
-                    player_state::set_playing(&editor.session.player_state, false);
-                    editor.media.stop_audio();
-                }
-                app.export = Some(Export {
+                app.start_export(Export {
                     project,
                     video,
-                    decoder: None,
+                    render: Default::default(),
                     next: Time::ZERO,
                     duration,
                     last_update: Instant::now(),
-                    job,
+                    output: Output::WebM(job),
                 });
-                app.ui.dialog = Some(Dialog::new(
-                    commands::EXPORT_PROGRESS_TITLE,
-                    vec![Choice::new("Cancel export", Command::CancelExport)],
-                ));
                 Ok(())
             },
         );
         Ok(())
+    }
+
+    fn export_inputs(&self, project: &project::Project) -> Vec<String> {
+        project
+            .asset_files
+            .keys()
+            .map(|name| media_key(&self.browser.key, project, name))
+            .collect()
+    }
+
+    fn output_surface(
+        &self,
+        project: &project::Project,
+    ) -> Result<(OffscreenCanvas, SurfacePresenter), String> {
+        let element = OffscreenCanvas::new(project.canvas_size.width, project.canvas_size.height)
+            .map_err(error)?;
+        let surface = self
+            .gpu
+            .as_ref()
+            .unwrap()
+            .presenter_for(wgpu::SurfaceTarget::OffscreenCanvas(element.clone()))?;
+        Ok((element, surface))
+    }
+
+    pub(in crate::app) fn capture_frame(
+        &mut self,
+        selection: Option<shrimply_timeline_nori::VideoFrameSelection>,
+        request: shrimply_preview_render_core::playback::toolbar::ContextRequest,
+    ) -> Result<(), String> {
+        use shrimply_preview_render_core::playback::toolbar::ContextRequest;
+        use shrimply_timeline_nori::video_selection::selected_video_project;
+        if !self.can_capture() {
+            return Err("Finish the current operation first".into());
+        }
+        let editor = self.active_editor()?;
+        let (project, next, filename) = if let Some(selection) = selection {
+            let (doc, position, ids) = editor.timeline.selected_video_frame(selection);
+            (selected_video_project(&doc, &ids)?, position, "frame.png")
+        } else {
+            (
+                editor.session.project.borrow().clone(),
+                player_state::snapshot(&editor.session.player_state).position,
+                "preview.png",
+            )
+        };
+        let inputs = self.export_inputs(&project);
+        let video = Some(self.output_surface(&project)?);
+        self.file_task(
+            async move {
+                let handle = match request {
+                    ContextRequest::SaveImage => Some(output_file(filename, "png", inputs).await?),
+                    ContextRequest::CopyImage => None,
+                };
+                png_output(handle).map_err(error)
+            },
+            move |app, destination| {
+                app.start_export(Export {
+                    duration: next.saturating_add(project.frame_step()),
+                    project,
+                    video,
+                    render: Default::default(),
+                    next,
+                    last_update: Instant::now(),
+                    output: Output::Png(destination),
+                });
+                Ok(())
+            },
+        );
+        Ok(())
+    }
+
+    fn start_export(&mut self, export: Export) {
+        if let Screen::Editor(editor) = &mut self.screen {
+            player_state::set_playing(&editor.session.player_state, false);
+            editor.media.stop_audio();
+        }
+        self.export = Some(export);
+        self.ui.dialog = Some(Dialog::new(
+            commands::EXPORT_PROGRESS_TITLE,
+            vec![Choice::new("Cancel export", Command::CancelExport)],
+        ));
     }
 
     pub(in crate::app) fn cancel_export(&mut self) {
@@ -178,7 +217,17 @@ impl App {
         }
         self.ui.dialog = None;
         self.file_task(
-            async move { finish(export.job, save).await.map_err(error) },
+            async move {
+                match export.output {
+                    Output::WebM(job) => finish(job, save).await.map_err(error),
+                    Output::Png(destination) => {
+                        let (element, _surface) = export.video.expect("image output surface");
+                        save_png(destination, save.then_some(&element))
+                            .await
+                            .map_err(error)
+                    }
+                }
+            },
             |_, _| Ok(()),
         );
     }
@@ -220,7 +269,9 @@ impl App {
             return Err("Editor closed during export".into());
         };
         let mut state = player_state::snapshot(&editor.session.player_state);
-        if !ready(&export.job).map_err(error)? {
+        if let Output::WebM(job) = &export.output
+            && !ready(job).map_err(error)?
+        {
             return Ok(false);
         }
         state.position = export.next;
@@ -233,15 +284,20 @@ impl App {
             let gpu = self.gpu.as_mut().unwrap();
             let canvas = Canvas::new([element.width(), element.height()]);
             let bounds = Rect::from_xywh(0., 0., element.width() as f32, element.height() as f32);
-            editor.media.video.draw(
+            export.render.draw(
                 &mut editor.media.sources,
                 project,
                 state,
                 &canvas,
                 &gpu.renderer,
-                Some(&mut export.decoder),
+                crate::editor::browser::Pass::Export,
             )?;
-            if export.decoder.as_ref().is_some_and(|d| d.missing_frame()) {
+            if export
+                .render
+                .decoder
+                .as_ref()
+                .is_some_and(|d| d.missing_frame())
+            {
                 return Ok(false);
             }
             if project
@@ -264,16 +320,23 @@ impl App {
                     None,
                 );
             }
-            if !surface.present_with(&mut gpu.renderer, &canvas, Color::BLACK, || {})? {
+            let clear = match export.output {
+                Output::Png(_) => Color::TRANSPARENT,
+                Output::WebM(_) => Color::BLACK,
+            };
+            if !surface.present_with(&mut gpu.renderer, &canvas, clear, || {})? {
                 return Ok(false);
             }
         }
+        let Output::WebM(job) = &export.output else {
+            return Ok(true);
+        };
         export.next = state
             .position
             .saturating_add(project.frame_step())
             .min(export.duration);
         submit(
-            &export.job,
+            job,
             export.video.as_ref().map(|v| &v.0),
             (state.position.as_nanos_i128() / 1000) as f64,
             (export.next.as_nanos_i128() / 1000) as f64,
@@ -281,4 +344,34 @@ impl App {
         .map_err(error)?;
         Ok(false)
     }
+}
+
+async fn output_file(
+    filename: &str,
+    extension: &str,
+    inputs: Vec<String>,
+) -> Result<Handle, String> {
+    let handle = pick(&filename, false, false)
+        .await
+        .map_err(picker_error)?
+        .dyn_into::<Handle>()
+        .map_err(error)?;
+    if !handle
+        .name()
+        .to_ascii_lowercase()
+        .ends_with(&format!(".{extension}"))
+    {
+        return Err(format!("Choose a .{extension} output file"));
+    }
+    for key in inputs {
+        if let Ok(input) = lookup(&key).await.map_err(error)?.dyn_into::<Handle>()
+            && JsFuture::from(handle.is_same_entry(&input))
+                .await
+                .map_err(error)?
+                .is_truthy()
+        {
+            return Err("Export cannot replace a project source".into());
+        }
+    }
+    Ok(handle)
 }

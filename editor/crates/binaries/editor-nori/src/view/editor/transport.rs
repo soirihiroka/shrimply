@@ -1,14 +1,12 @@
 use super::*;
 use crate::editor::{Layout, Player, layout::GAP};
-use shrimply_components_core::layout::transport_stacked;
+use shrimply_components_core::layout::{TRANSPORT_TIME_COLUMNS, transport_stacked};
 use shrimply_preview_interaction_nori::surface::{paint_toolbar, selected_paint};
 use toolbar::{RailSlot, SideRail};
 
 pub(crate) struct PlaybackControls {
     rail: View<Action, Theme, Rail>,
-    viewport: Option<Rect>,
-    scroll: nori::virtual_list::VirtualList,
-    limit: f32,
+    pub(crate) scroll: nori_ui::VirtualList,
     transport: View<Action, Theme, Transport>,
 }
 
@@ -16,31 +14,21 @@ impl PlaybackControls {
     pub(crate) fn new(mount: &Mount, prefs: SharedPreferences, guides: ReadSignal<bool>) -> Self {
         Self {
             rail: rail(mount, prefs, guides),
-            viewport: None,
             scroll: Default::default(),
-            limit: 0.,
             transport: mount.component(|_| playback),
         }
     }
 
     fn draw_rail(&mut self, ui: &mut Ui<'_>, bounds: Rect, mut props: Rail) {
-        self.viewport = Some(bounds);
-        self.limit = (props.height() - bounds.height()).max(0.);
-        self.scroll.scroll(0., self.limit, false);
-        props.offset = self.scroll.offset();
-        ui.with_vertical_scroll(bounds, |ui| self.rail.draw(ui, bounds, &props));
-    }
-
-    pub(crate) fn scrollable_at(&self, position: Vec2) -> bool {
-        self.limit > 0. && self.viewport.is_some_and(|rect| rect.contains(position))
-    }
-
-    pub(crate) fn scroll_at(&mut self, position: Vec2, delta: f32) -> bool {
-        if !self.viewport.is_some_and(|rect| rect.contains(position)) {
-            return false;
-        }
-        self.scroll.scroll(delta, self.limit, false);
-        true
+        nori_ui::ScrollView::new(bounds).show(
+            ui,
+            &mut self.scroll,
+            props.height(),
+            |ui, bounds, offset| {
+                props.offset = offset;
+                self.rail.draw(ui, bounds, &props);
+            },
+        );
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -62,7 +50,7 @@ impl PlaybackControls {
             self.draw_rail(ui, rail, props);
             preview.min.x = rail.right();
         } else {
-            self.viewport = None;
+            self.scroll.detach();
         }
         preview
     }
@@ -98,7 +86,7 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, layout: &Layout) {
         };
         editor.layers.playback.draw_rail(ui, bounds, props);
     } else {
-        editor.layers.playback.viewport = None;
+        editor.layers.playback.scroll.detach();
         editor.paint = None;
     }
     if editor.fullscreen && editor.fullscreen_until.is_none() {
@@ -392,12 +380,20 @@ pub(super) fn controls(
     } else {
         row.right()
     };
-    let font = FontId::monospace();
-    let columns = 34.0 * font.width("0");
+    let (position, duration) = shrimply_preview_render_core::playback::visible_times(player, range);
+    let mut readout = time_format::playback_readout(position, duration, stacked);
     let width = if stacked {
         row.right() - start
     } else {
-        columns.min(end - start - 40.0)
+        // Keep one button of travel on each side of the midpoint, even
+        // when text scaling consumes the time label's spare columns.
+        let min_seek = 2. * (BUTTON + ui.theme.scale_style(0., 0.).inset);
+        let cell = FontId::monospace().width("0");
+        let width = (TRANSPORT_TIME_COLUMNS as f32 * cell).min(end - start - GAP - min_seek);
+        if readout.len() as f32 * cell > width {
+            readout = time_format::playback_readout(position, duration, true);
+        }
+        width
     };
     let time = Rect::from_xywh(if stacked { start } else { end - width }, y, width, BUTTON);
     let seek_start = if stacked { row.left() } else { start };
@@ -408,7 +404,6 @@ pub(super) fn controls(
         (seek_end - seek_start).max(0.0),
         BUTTON,
     );
-    let (position, duration) = shrimply_preview_render_core::playback::visible_times(player, range);
     let fraction = position.as_nonnegative_nanos() as f32
         / duration.max(position).as_nonnegative_nanos().max(1) as f32;
     ui.draw(
@@ -420,22 +415,12 @@ pub(super) fn controls(
         },
         seek,
     );
-    let readout = time_format::playback_readout(position, duration, stacked);
-    let tw = font.width(&readout).min(time.width());
-    ui.painter.system_text_ellipsized(
-        Rect::from_xywh(
-            if stacked {
-                time.right() - tw
-            } else {
-                time.center().x - tw / 2.0
-            },
-            y,
-            tw.ceil() + 1.0,
-            BUTTON,
-        ),
-        &readout,
-        font,
-        ui.theme.colors.window_fg,
+    ui.draw(
+        nori_ui::Readout {
+            text: &readout,
+            trailing: stacked,
+        },
+        time,
     );
     let Some(fullscreen) = fullscreen else {
         return;

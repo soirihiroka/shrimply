@@ -30,7 +30,7 @@ use std::{
 /// all the way to the viewport edge.
 #[derive(Clone, Copy)]
 pub struct ScrollView {
-    viewport: Rect,
+    pub(crate) viewport: Rect,
     pub content: Rect,
 }
 
@@ -49,7 +49,7 @@ impl ScrollView {
         self
     }
 
-    pub fn show<A: Copy + Eq + Hash, T: Theme>(
+    pub fn clip<A: Copy + Eq + Hash, T: Theme>(
         self,
         ui: &mut Frame<'_, A, T>,
         draw: impl FnOnce(&mut Frame<'_, A, T>, Rect),

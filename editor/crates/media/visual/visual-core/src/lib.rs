@@ -5,6 +5,7 @@ pub mod alpha_mask;
 pub mod background;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod blender;
+pub mod blur;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod camera_reconstruction;
 pub mod clip_transition;

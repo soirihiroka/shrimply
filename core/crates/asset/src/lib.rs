@@ -186,7 +186,6 @@ impl Asset {
 
     /// Keep a portable asset reference while binding it to a local/remote resolver.
     /// The resolver must reopen the same immutable content for every reader.
-    #[cfg(target_arch = "wasm32")]
     pub fn from_bytes(path: impl Into<PathBuf>, bytes: Vec<u8>) -> Self {
         let mut asset = Self::new(path);
         let data: Arc<[u8]> = bytes.into();
@@ -264,6 +263,13 @@ impl Asset {
     }
     pub fn has_bound_reader(&self) -> bool {
         self.reader.is_some()
+    }
+
+    /// Identity of the bound reader for caches that must distinguish immutable sources at one path.
+    pub fn bound_reader_identity(&self) -> Option<usize> {
+        self.reader
+            .as_ref()
+            .map(|reader| Arc::as_ptr(reader) as usize)
     }
 
     pub fn resolve_against(&self, directory: &Path) -> Self {
@@ -387,12 +393,8 @@ impl AssetSnapshot {
         &self.asset
     }
 
-    /// Identity of the bound reader for caches that must distinguish immutable sources at one path.
     pub fn bound_reader_identity(&self) -> Option<usize> {
-        self.asset
-            .reader
-            .as_ref()
-            .map(|reader| Arc::as_ptr(reader) as usize)
+        self.asset.bound_reader_identity()
     }
 
     pub fn revision(&self) -> u64 {

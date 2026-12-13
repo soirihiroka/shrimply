@@ -2,7 +2,10 @@ use std::{cell::Cell, rc::Rc};
 
 use adw::prelude::*;
 use gtk::{gdk, glib};
-use shrimply_components_gtk::{layout::TRANSPORT_ROW_MIN_WIDTH, ui::I18nWidgetExt};
+use shrimply_components_gtk::{
+    layout::{TRANSPORT_ROW_MIN_WIDTH, TRANSPORT_TIME_COLUMNS},
+    ui::I18nWidgetExt,
+};
 
 use crate::preview_toolbar;
 
@@ -281,7 +284,6 @@ fn controls(
     trailing: &gtk::Button,
 ) -> gtk::Box {
     const GAP: i32 = 8;
-    const TIME_COLUMNS: i32 = 34;
     let transport = gtk::Box::new(gtk::Orientation::Horizontal, GAP);
     for button in buttons {
         transport.append(*button);
@@ -338,8 +340,8 @@ fn controls(
         let time = widgets[2]
             .downcast_ref::<gtk::Label>()
             .expect("transport time label");
-        time.set_width_chars(if stacked { 0 } else { TIME_COLUMNS });
-        time.set_max_width_chars(TIME_COLUMNS);
+        time.set_width_chars(if stacked { 0 } else { TRANSPORT_TIME_COLUMNS });
+        time.set_max_width_chars(TRANSPORT_TIME_COLUMNS);
         time.set_ellipsize(if stacked {
             gtk::pango::EllipsizeMode::End
         } else {

@@ -9,6 +9,7 @@ use shrimply_inspector_ffi::{HeaderCommand, InspectorDocument, InspectorItem, me
 
 pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, bounds: Rect) {
     if bounds.width() < 1.0 {
+        ctx.inspector_scroll.detach();
         return;
     }
     let doc = &editor.document;
@@ -55,7 +56,7 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, 
     }
     let rows = Rect::from_min_max(vec2(bounds.left(), top), bounds.max);
     if ctx.expression_expanded {
-        *ctx.inspector_bar = Default::default();
+        ctx.inspector_scroll.detach();
         editor.layers.inspector.paint_last(ui, rows.min);
         return;
     }
@@ -92,7 +93,6 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, 
         state: &mut editor.inspector_state,
         edit: editor.property_edit.as_mut(),
         inspector_scroll: ctx.inspector_scroll,
-        inspector_limit: ctx.inspector_limit,
     };
     editor.layers.inspector.draw(
         ui,
@@ -115,9 +115,12 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, 
                     .iter()
                     .enumerate()
                     .filter(|(_, file)| media_bin_matches(&file.path, query));
-                let (range, rows) = viewport(ctx, visible.clone().count(), content, 38.0);
-                let offset = range.start;
-                for (rect, (index, file)) in rows.zip(visible.skip(offset)) {
+                let mut rows = ctx
+                    .inspector_scroll
+                    .cells(content, visible.clone().count(), 38., 2., 0.)
+                    .peekable();
+                let offset = rows.peek().map_or(0, |row| row.0);
+                for ((_, rect), (index, file)) in rows.zip(visible.skip(offset)) {
                     if file.path.is_empty() {
                         ui.label(rect.outset(vec2(-8.0, 0.0)), &file.label, 13.0);
                         continue;
@@ -191,7 +194,7 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, 
                     .get(category)
                     .is_some_and(|tab| tab.icon == shrimply_inspector_ffi::CategoryIcon::Code)
                 {
-                    *ctx.inspector_limit = 0.;
+                    ctx.inspector_scroll.set_extent(0., 0.);
                     let page = Rect::from_min_max(vec2(bounds.left(), content.top()), bounds.max);
                     ui.with_clip(page, |ui| editor.code.draw(ui, page));
                 } else {
@@ -205,6 +208,8 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, 
                             prefs: &editor.render_prefs.borrow(),
                             #[cfg(target_arch = "wasm32")]
                             media: &mut editor.media,
+                            #[cfg(target_arch = "wasm32")]
+                            waves: &editor.timeline.waveforms,
                             model: doc.preview.as_ref(),
                             scale,
                             gpu,
@@ -224,7 +229,7 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, 
                     let padding = vec2(inset, if editor.inspection.is_none() { 4. } else { 0. });
                     nori_ui::ScrollView::new(viewport)
                         .padding(padding)
-                        .show(ui, |ui, content| {
+                        .clip(ui, |ui, content| {
                             document(
                                 ui,
                                 ctx,
@@ -240,48 +245,14 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, 
     );
     let mut viewport = rows;
     viewport.min.y += editor.inspector_state.scroll_top;
-    ctx.inspector_bar.show(
-        ui,
-        viewport,
-        viewport.height() + *ctx.inspector_limit,
-        ctx.inspector_scroll,
-    );
+    nori_ui::ScrollView::new(viewport).overlay(ui, ctx.inspector_scroll);
 }
 
 struct List<'a> {
     state: &'a mut property::State,
     edit: Option<&'a mut property::Edit>,
     inspector_scroll: &'a mut nori::virtual_list::VirtualList,
-    inspector_limit: &'a mut f32,
 }
-fn set_extent(
-    scroll: &mut nori::virtual_list::VirtualList,
-    limit: &mut f32,
-    total: f32,
-    bounds: Rect,
-) {
-    *limit = (total - bounds.height()).max(0.);
-    if scroll.offset() > *limit {
-        scroll.scroll(0., *limit, false);
-    }
-}
-
-fn viewport(
-    ctx: &mut List<'_>,
-    len: usize,
-    bounds: Rect,
-    height: f32,
-) -> (std::ops::Range<usize>, impl Iterator<Item = Rect> + use<>) {
-    *ctx.inspector_limit =
-        nori::virtual_list::VirtualList::max_offset(len, height, bounds.height());
-    let rows = ctx.inspector_scroll.visible(len, height, bounds.height());
-    let cells = ctx
-        .inspector_scroll
-        .cells(bounds, len, height, 2., 0.)
-        .map(|(_, rect)| rect);
-    (rows, cells)
-}
-
 fn inspect(
     ui: &mut Ui<'_>,
     ctx: &mut List<'_>,
@@ -305,7 +276,7 @@ fn inspect(
         bounds.min.y += ROW_HEIGHT;
     }
     let Some(tree) = &data.tree else {
-        *ctx.inspector_limit = 0.;
+        ctx.inspector_scroll.set_extent(0., 0.);
         return;
     };
     if ctx
@@ -316,9 +287,11 @@ fn inspect(
     {
         Entry::rebuild(&mut ctx.state.tree, tree, &ctx.state.list, target);
     }
-    let (range, cells) = viewport(ctx, ctx.state.tree.len(), bounds, ROW_HEIGHT);
+    let cells = ctx
+        .inspector_scroll
+        .cells(bounds, ctx.state.tree.len(), ROW_HEIGHT, 2., 0.);
     ui.with_clip(bounds, |ui| {
-        for (index, rect) in range.zip(cells) {
+        for (index, rect) in cells {
             let entry = &ctx.state.tree[index];
             let label = entry.label();
             let expanded = (!entry.node.children.is_empty()).then_some(entry.expanded);
@@ -357,12 +330,8 @@ fn performance(ui: &mut Ui<'_>, ctx: &mut List<'_>, bounds: Rect) {
         .last()
         .map_or(0., |(_, range)| range.end);
     let header = BUTTON + 8.;
-    set_extent(
-        ctx.inspector_scroll,
-        ctx.inspector_limit,
-        header + extent,
-        bounds,
-    );
+    ctx.inspector_scroll
+        .set_extent(header + extent, bounds.height());
     let top = bounds.top() - ctx.inspector_scroll.offset();
     let mut x = bounds.left();
     for (label, icon, action) in [
@@ -474,7 +443,7 @@ fn document(
         total += height + ROW_GAP;
         index += section.controls.len();
     }
-    set_extent(ctx.inspector_scroll, ctx.inspector_limit, total, bounds);
+    ctx.inspector_scroll.set_extent(total, bounds.height());
     // Keep one more row mounted in either direction for focus traversal.
     let mounted = bounds.outset(vec2(0., BUTTON + ROW_GAP));
     for &(id, base, section, card, expanded, top, height, body, first) in &sections {

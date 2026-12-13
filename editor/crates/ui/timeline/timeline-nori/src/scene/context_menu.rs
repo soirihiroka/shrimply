@@ -121,6 +121,33 @@ impl Scene {
         touch: bool,
         cameras: impl FnOnce() -> Vec<(String, String)>,
     ) -> ContextMenu {
+        self.prepare_context_menu_with_sources(point, touch, |kind| match kind {
+            TrackKind::Video => cameras(),
+            #[cfg(not(target_arch = "wasm32"))]
+            TrackKind::Audio => {
+                shrimply_audio_engine::recording::input_devices().unwrap_or_else(|error| {
+                    tracing::warn!(%error, "Could not list audio inputs");
+                    Vec::new()
+                })
+            }
+            _ => Vec::new(),
+        })
+    }
+
+    pub fn recording_source(&self, kind: TrackKind) -> Option<&str> {
+        match kind {
+            TrackKind::Audio => self.audio_source.as_deref(),
+            TrackKind::Video => self.video_source.as_deref(),
+            _ => None,
+        }
+    }
+
+    pub fn prepare_context_menu_with_sources(
+        &mut self,
+        point: Vec2,
+        touch: bool,
+        sources: impl FnOnce(TrackKind) -> Vec<(String, String)>,
+    ) -> ContextMenu {
         self.pointer_cancelled();
         self.view.selection = None;
         self.context = Context {
@@ -138,21 +165,21 @@ impl Scene {
             )
         };
         let recording = match button {
-            #[cfg(not(target_arch = "wasm32"))]
             Some((_, TrackLabelAction::AudioRecord)) if self.recording_available.0 => Some((
                 TrackKind::Audio,
                 "Default Audio Input",
                 &self.audio_source,
-                shrimply_audio_engine::recording::input_devices().unwrap_or_else(|error| {
-                    tracing::warn!(%error, "Could not list audio inputs");
-                    Vec::new()
-                }),
+                sources(TrackKind::Audio),
             )),
             Some((_, TrackLabelAction::VideoRecord)) if self.recording_available.1 => Some((
                 TrackKind::Video,
-                "Screen Recording",
+                if cfg!(target_arch = "wasm32") {
+                    "Default Camera"
+                } else {
+                    "Screen Recording"
+                },
                 &self.video_source,
-                cameras(),
+                sources(TrackKind::Video),
             )),
             _ => None,
         };

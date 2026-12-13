@@ -26,17 +26,11 @@ impl Dialog {
             || matches!(action, Action::Choice(i) if self.panel.as_ref().is_some_and(|p| i < p.pages.len()))
     }
 
-    fn scroll_target(
-        &mut self,
-        sidebar: bool,
-    ) -> (
-        &mut nori_ui::ScrollOverlay,
-        &mut nori::virtual_list::VirtualList,
-    ) {
+    fn scroll_target(&mut self, sidebar: bool) -> &mut nori_ui::VirtualList {
         if sidebar {
-            (&mut self.search_bar, &mut self.search_scroll)
+            &mut self.search_scroll
         } else {
-            (&mut self.scrollbar, &mut self.scroll)
+            &mut self.scroll
         }
     }
 
@@ -51,14 +45,8 @@ impl Dialog {
         let Some(range) = target.range.clone() else {
             return;
         };
-        let (bar, scroll) = self.scroll_target(self.sidebar_action(target.action));
-        if let Some(bounds) = bar.bounds() {
-            let first = (range.end - bounds.height()).min(range.start);
-            scroll.offset = scroll
-                .offset
-                .clamp(first, range.start)
-                .clamp(0., bar.max_offset());
-        }
+        self.scroll_target(self.sidebar_action(target.action))
+            .reveal(range);
     }
 }
 
@@ -190,6 +178,15 @@ impl App {
 
     pub(super) fn motion(&mut self, position: Vec2) {
         let previous = self.ui.pointer.position.replace(position);
+        let pressed = self.ui.pointer.pressed;
+        if let Some(list) = self.scroll_target(None) {
+            if pressed {
+                list.drag(position);
+                return;
+            }
+            // A modal may have received the release while this pane was covered.
+            list.end_drag();
+        }
         let layout = self.layout();
         if self.ui.preview_capture.is_none()
             && self.ui.dialog.is_none()
@@ -248,10 +245,6 @@ impl App {
                 CursorIcon::Default
             };
             self.window().set_cursor(cursor);
-            return;
-        }
-        let (bar, scroll) = self.scroll_overlay(None);
-        if bar.drag(position, scroll) {
             return;
         }
         if self.ui.divider.is_none()
@@ -460,7 +453,9 @@ impl App {
         self.text_release();
         self.ui.pointer.pressed = false;
         self.ui.pointer.position = None;
-        self.scroll_overlay(None).0.end();
+        if let Some(list) = self.scroll_target(None) {
+            list.end_drag();
+        }
         self.end_transport();
         if self.ui.presenter.is_some() {
             return;
@@ -541,6 +536,19 @@ impl App {
         }
         if press && self.ui.auto_scroll.take().is_some() {
             self.motion(position);
+            return;
+        }
+        if primary
+            && self
+                .scroll_target(press.then_some(position))
+                .is_some_and(|list| {
+                    if press {
+                        list.begin_drag(position)
+                    } else {
+                        list.end_drag()
+                    }
+                })
+        {
             return;
         }
         if press
@@ -671,16 +679,6 @@ impl App {
         {
             return;
         }
-        if primary {
-            let (bar, scroll) = self.scroll_overlay(press.then_some(position));
-            if if press {
-                bar.begin(position, scroll)
-            } else {
-                bar.end()
-            } {
-                return;
-            }
-        }
         if press
             && button == MouseButton::Right
             && self.ui.dialog.is_none()
@@ -736,19 +734,16 @@ impl App {
                 #[cfg(not(target_arch = "wasm32"))]
                 let can_capture = editor.frame.is_some() && self.can_capture();
                 #[cfg(target_arch = "wasm32")]
-                let can_capture = false;
-                let choices = toolbar::context_menu(
-                    &editor.session.preferences,
-                    cfg!(not(target_arch = "wasm32")),
-                )
-                .into_iter()
-                .map(|item| Choice {
-                    selected: item.checked.unwrap_or(false),
-                    enabled: item.checked.is_some() || can_capture,
-                    ..Choice::new(item.label, super::Command::Preview(item.action))
-                        .selector(item.action.id())
-                })
-                .collect();
+                let can_capture = self.can_capture();
+                let choices = toolbar::context_menu(&editor.session.preferences, true)
+                    .into_iter()
+                    .map(|item| Choice {
+                        selected: item.checked.unwrap_or(false),
+                        enabled: item.checked.is_some() || can_capture,
+                        ..Choice::new(item.label, super::Command::Preview(item.action))
+                            .selector(item.action.id())
+                    })
+                    .collect();
                 self.command_menu(
                     MenuAnchor::Context(position, None),
                     choices,
@@ -1012,36 +1007,7 @@ impl App {
         self.scroll_at(position, delta, input);
     }
 
-    fn scroll_axes(&self, position: Vec2) -> Option<ScrollAxes> {
-        let vertical = |available: bool| available.then_some(ScrollAxes::Vertical);
-        if let Some(popup) = self
-            .ui
-            .dropdown
-            .as_ref()
-            .filter(|popup| popup.closed.is_none())
-        {
-            return vertical(
-                popup.state.bounds?.contains(position)
-                    && popup.state.can_scroll(popup.choices.len()),
-            );
-        }
-        if let Some(dialog) = &self.ui.dialog {
-            return vertical(
-                dialog.scrollbar.contains(position) || dialog.search_bar.contains(position),
-            );
-        }
-        if let Screen::Launcher(launcher) = &self.screen {
-            let layout = self.launcher_layout(self.logical_size());
-            return vertical(
-                layout.project_viewport.contains(position)
-                    && launcher.model.project_count() as f32 * layout.project_stride
-                        > layout.projects.height()
-                    || !layout.compact
-                        && layout.sources.contains(position)
-                        && launcher.model.sources().count() as f32 * layout.source_stride
-                            > layout.sources.height(),
-            );
-        }
+    fn scroll_axes(&mut self, position: Vec2) -> Option<ScrollAxes> {
         if self
             .text_hit(position)
             .and_then(|a| self.named_field(a))
@@ -1052,31 +1018,8 @@ impl App {
         if let Some(Action::Code(id)) = self.ui.controls.hit(position) {
             return self.code_field(id)?.axes;
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Screen::Revision(revision) = &self.screen {
-            return vertical(revision.controls.scrollable_at(position));
-        }
-        let layout = self.layout()?;
-        if layout
-            .inspector
-            .is_some_and(|split| split.split.leading.contains(position))
-        {
-            return vertical(self.inspector_limit > 0.);
-        }
-        if layout.rail.is_some_and(|rail| rail.contains(position))
-            && let Screen::Editor(editor) = &self.screen
-        {
-            return vertical(editor.layers.playback.scrollable_at(position));
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if !layout.overlay
-            && let Some(split) = layout.scopes
-            && split.trailing.contains(position)
-            && let Screen::Editor(editor) = &self.screen
-        {
-            return vertical(editor.scope.can_scroll(split.trailing.height()));
-        }
-        None
+        self.scroll_target(Some(position))
+            .map(|_| ScrollAxes::Vertical)
     }
 
     pub(super) fn advance_scroll(&mut self) -> bool {
@@ -1167,34 +1110,14 @@ impl App {
             }
             return;
         }
-        if let Some(popup) = self
+        if self
             .ui
             .dropdown
-            .as_mut()
-            .filter(|popup| popup.closed.is_none())
+            .as_ref()
+            .is_some_and(|p| p.closed.is_none())
+            || self.ui.dialog.is_some()
         {
-            if popup
-                .state
-                .bounds
-                .is_some_and(|bounds| bounds.contains(position))
-            {
-                popup.state.scroll(-delta.y, popup.choices.len());
-            }
-            return;
-        }
-        let style = self.appearance().style;
-        if let Some(dialog) = &mut self.ui.dialog {
-            let pulling = self.ui.touch_scroll.owner().is_some() || self.ui.trackpad.is_some();
-            let (bar, scroll) = dialog.scroll_target(dialog.search_bar.contains(position));
-            if bar.contains(position) {
-                scroll.scroll_view(
-                    -delta.y,
-                    bar.max_offset(),
-                    style.scroll_behavior(),
-                    pulling,
-                    self.ui.auto_scroll.is_some(),
-                );
-            }
+            self.scroll_panel(position, -delta.y, false);
             return;
         }
         if let Some(Action::InspectorText(i)) = self.ui.controls.hit(position)
@@ -1205,24 +1128,9 @@ impl App {
             editor.layers.inspector.invalidate();
             return;
         }
-        if matches!(self.screen, Screen::Launcher(_)) {
-            let layout = self.launcher_layout(self.logical_size());
-            if layout.project_viewport.contains(position) {
-                self.scroll_projects(-delta.y, false);
-            } else if !layout.compact
-                && layout.sources.contains(position)
-                && let Screen::Launcher(launcher) = &mut self.screen
-            {
-                let max = nori::virtual_list::VirtualList::max_offset(
-                    launcher.model.sources().count(),
-                    layout.source_stride,
-                    layout.sources.height(),
-                );
-                launcher.sources.scroll(-delta.y, max, false);
-            }
-            return;
-        }
-        if self.scroll_panel(position, -delta.y, false) {
+        if self.scroll_panel(position, -delta.y, false)
+            || matches!(self.screen, Screen::Launcher(_))
+        {
             return;
         }
         let Some(layout) = self.layout() else {
@@ -1238,7 +1146,6 @@ impl App {
             && let Some(split) = &layout.scopes
             && split.trailing.contains(position)
         {
-            editor.scope.scroll(-delta.y, split.trailing.height());
             return;
         }
         if let Some(tracks) = layout.tracks.filter(|tracks| tracks.contains(position)) {
@@ -1275,8 +1182,10 @@ impl App {
     }
 
     fn pan(&mut self, origin: Vec2, delta: Vec2) {
-        if self.projects_at(origin) {
-            self.scroll_projects(-delta.y, true);
+        if self.projects_at(origin)
+            && let Screen::Launcher(launcher) = &mut self.screen
+        {
+            launcher.projects.scroll(-delta.y, !launcher.refreshing());
         } else {
             self.scroll_at(origin, delta, TimelineScrollInput::Surface);
         }
@@ -1421,10 +1330,14 @@ impl App {
                     )
                 )
                 && self.text_hit(point).is_none_or(|action| {
-                    self.named_field(action)
-                        .is_some_and(|field| field.is_read_only() || field.is_multiline())
+                    self.named_field(action).is_some_and(|field| {
+                        (field.is_read_only() || field.is_multiline())
+                            && !field.scrollbar_hit(point)
+                    })
                 })
-                && !self.scroll_overlay(Some(point)).0.hit(point)
+                && !self
+                    .scroll_target(Some(point))
+                    .is_some_and(|list| list.hit(point))
             {
                 self.ui.touch_scroll.begin(touch.id, point, now);
                 return;
@@ -1493,36 +1406,19 @@ impl App {
         }
     }
 
-    fn scroll_projects(&mut self, delta: f32, gesture: bool) {
-        let layout = self.launcher_layout(self.logical_size());
-        let behavior = self.appearance().style.scroll_behavior();
-        if let Screen::Launcher(launcher) = &mut self.screen {
-            let max = nori::virtual_list::VirtualList::max_offset(
-                launcher.model.project_count(),
-                layout.project_stride,
-                layout.projects.height(),
-            );
-            launcher.projects.set_scroll_behavior(behavior);
-            if !gesture && self.ui.auto_scroll.is_none() {
-                launcher.projects.wheel(delta, max);
-            } else {
-                launcher
-                    .projects
-                    .scroll(delta, max, gesture && !launcher.refreshing());
-            }
-        }
-    }
-
     fn end_pull(&mut self, cancelled: bool) {
-        self.inspector_scroll.end_gesture(true);
-        if let Some(dialog) = self.ui.dialog.as_mut() {
-            dialog.scroll.end_gesture(true);
-            dialog.search_scroll.end_gesture(true);
-        }
-        if let Screen::Launcher(launcher) = &mut self.screen
-            && launcher.projects.end_gesture(cancelled)
+        if self.ui.dialog.is_none()
+            && self.ui.dropdown.is_none()
+            && let Screen::Launcher(launcher) = &mut self.screen
         {
-            self.refresh_catalog();
+            launcher.sources.end_gesture(true);
+            if launcher.projects.end_gesture(cancelled) {
+                self.refresh_catalog();
+            }
+            return;
+        }
+        for list in self.scroll_lists() {
+            list.end_gesture(true);
         }
     }
 
@@ -1974,21 +1870,21 @@ impl App {
         if let Some(dialog) = &mut self.ui.dialog
             && matches!(key, Key::Named(NamedKey::PageDown | NamedKey::PageUp))
         {
-            let sidebar = dialog.search_bar.bounds().is_some()
+            let sidebar = dialog.search_scroll.bounds().is_some()
                 && (dialog.navigation == nori_ui::NavigationPage::Sidebar
                     || self
                         .ui
                         .controls
                         .focused()
                         .is_some_and(|a| a == Action::Entry || dialog.sidebar_action(a)));
-            let (bar, scroll) = dialog.scroll_target(sidebar);
-            if let Some(bounds) = bar.bounds() {
+            let scroll = dialog.scroll_target(sidebar);
+            if let Some(bounds) = scroll.bounds() {
                 let direction = if key == Key::Named(NamedKey::PageDown) {
                     1.
                 } else {
                     -1.
                 };
-                scroll.scroll(direction * bounds.height() * 0.9, bar.max_offset(), false);
+                scroll.scroll(direction * bounds.height() * 0.9, false);
                 return;
             }
         }
@@ -2266,54 +2162,54 @@ impl App {
         }
     }
 
-    fn scroll_overlay(
-        &mut self,
-        point: Option<Vec2>,
-    ) -> (
-        &mut nori_ui::ScrollOverlay,
-        &mut nori::virtual_list::VirtualList,
-    ) {
-        if let Some(dialog) = &mut self.ui.dialog {
-            dialog.scroll_target(
-                dialog.search_bar.dragging() || point.is_some_and(|p| dialog.search_bar.hit(p)),
-            )
-        } else if let Screen::Launcher(launcher) = &mut self.screen {
-            if launcher.source_bar.dragging() || point.is_some_and(|p| launcher.source_bar.hit(p)) {
-                (&mut launcher.source_bar, &mut launcher.sources)
-            } else {
-                (&mut launcher.project_bar, &mut launcher.projects)
-            }
+    fn scroll_lists(&mut self) -> impl Iterator<Item = &mut nori_ui::VirtualList> {
+        let lists = if let Some(popup) = self.ui.dropdown.as_mut().filter(|p| p.closed.is_none()) {
+            [Some(&mut popup.state.list), None, None]
+        } else if let Some(dialog) = &mut self.ui.dialog {
+            [
+                Some(&mut dialog.search_scroll),
+                Some(&mut dialog.scroll),
+                None,
+            ]
         } else {
-            (&mut self.ui.inspector_bar, &mut self.inspector_scroll)
-        }
+            match &mut self.screen {
+                Screen::Launcher(launcher) => [
+                    Some(&mut launcher.sources),
+                    Some(&mut launcher.projects),
+                    None,
+                ],
+                Screen::Editor(editor) => [
+                    Some(&mut self.inspector_scroll),
+                    Some(&mut editor.layers.playback.scroll),
+                    #[cfg(not(target_arch = "wasm32"))]
+                    editor.scope.element_list(),
+                    #[cfg(target_arch = "wasm32")]
+                    None,
+                ],
+                #[cfg(not(target_arch = "wasm32"))]
+                Screen::Revision(revision) => [Some(&mut revision.controls.scroll), None, None],
+                #[cfg(not(target_arch = "wasm32"))]
+                Screen::Loading(_) => [None, None, None],
+            }
+        };
+        lists.into_iter().flatten()
+    }
+
+    /// A captured thumb continues to receive motion outside its viewport.
+    fn scroll_target(&mut self, point: Option<Vec2>) -> Option<&mut nori_ui::VirtualList> {
+        self.scroll_lists()
+            .find(|list| point.map_or_else(|| list.dragging(), |p| list.contains(p)))
     }
 
     fn scroll_panel(&mut self, position: Vec2, delta: f32, reveal: bool) -> bool {
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Screen::Revision(revision) = &mut self.screen {
-            return revision.controls.scroll_at(position, delta);
-        }
-        let Some(layout) = self.layout() else {
+        let behavior = self.appearance().style.scroll_behavior();
+        let gesture = self.ui.touch_scroll.owner().is_some() || self.ui.trackpad.is_some();
+        let programmatic = reveal || self.ui.auto_scroll.is_some();
+        let Some(list) = self.scroll_target(Some(position)) else {
             return false;
         };
-        if layout
-            .inspector
-            .as_ref()
-            .is_some_and(|split| split.split.leading.contains(position))
-        {
-            self.inspector_scroll.scroll_view(
-                delta,
-                self.inspector_limit,
-                self.appearance().style.scroll_behavior(),
-                self.ui.touch_scroll.owner().is_some() || self.ui.trackpad.is_some(),
-                reveal || self.ui.auto_scroll.is_some(),
-            );
-            return true;
-        }
-        if let Screen::Editor(editor) = &mut self.screen {
-            return editor.layers.playback.scroll_at(position, delta);
-        }
-        false
+        list.scroll_view(delta, behavior, gesture, programmatic);
+        true
     }
 
     fn drag_paint_size(&mut self, position: Vec2) {

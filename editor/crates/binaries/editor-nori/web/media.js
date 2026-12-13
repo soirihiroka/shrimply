@@ -20,7 +20,7 @@ function features(track) {
 }
 
 async function enumerate() {
-    const devices = [{id:"screen",name:"Screen",media:"video"}]
+    const devices = navigator.mediaDevices.getDisplayMedia ? [{id:"screen",name:"Screen",media:"video"}] : []
     for (const d of await navigator.mediaDevices.enumerateDevices()) {
         if (!d.kind.endsWith("input")) continue
         const media = d.kind.slice(0,-5)
@@ -85,6 +85,7 @@ export async function capture(video,id,settings,duration,started) {
         clearTimeout(timer)
         for (const track of stream.getTracks()) track.stop()
         active=undefined
+        enumerate().catch(console.error)
     }
 }
 export function stopCapture(){
@@ -178,9 +179,14 @@ export function ready(job) {
 
 export function submit(job, canvas, timestamp, end) {
     if (canvas) {
-        const frame=new VideoFrame(canvas,{alpha:"discard",timestamp,duration:end-timestamp})
-        try { job.video.encode(frame,{keyFrame:job.frames++ % 120===0}) }
-        finally { frame.close() }
+        // A WebGPU canvas can hand WebCodecs an empty back buffer. Transfer
+        // ownership of the finished texture before taking the next frame.
+        const image = canvas.transferToImageBitmap()
+        try {
+            const frame = new VideoFrame(image, {alpha:"discard",timestamp,duration:end-timestamp})
+            try { job.video.encode(frame,{keyFrame:job.frames++ % 120===0}) }
+            finally { frame.close() }
+        } finally { image.close() }
     }
     const {buffer}=job
     // One Opus packet covers 20 ms at 48 kHz.
@@ -212,5 +218,35 @@ export async function finish(job,save) {
         for (const encoder of [job.video,job.audio]) if (encoder && encoder.state!=="closed") encoder.close()
         if (job.mux) job.codec._ika_mux_close(job.mux)
         if (job.writer) await job.writer.abort().catch(()=>{})
+    }
+}
+
+// Reserve clipboard access during the user gesture. Decoding may outlive it.
+export function png_output(handle) {
+    if (handle) return {handle}
+    const image = Promise.withResolvers()
+    const write = navigator.clipboard.write([new ClipboardItem({"image/png": image.promise})])
+    write.catch(() => {}) // observed by save_png after the render completes
+    return {image, write}
+}
+
+export async function save_png({handle, image, write}, canvas) {
+    if (!canvas) {
+        image?.reject(new DOMException("Capture cancelled", "AbortError"))
+        return
+    }
+    const png = canvas.convertToBlob({type:"image/png"})
+    if (image) {
+        image.resolve(png)
+        return write
+    }
+    const data = await png
+    const stream = await handle.createWritable()
+    try {
+        await stream.write(data)
+        await stream.close()
+    } catch (error) {
+        await stream.abort().catch(() => {})
+        throw error
     }
 }

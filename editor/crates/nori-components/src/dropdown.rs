@@ -140,7 +140,7 @@ pub struct DropdownState {
     // Preserve the initial anchor even if filtering removes the selected choice.
     anchor_index: Option<usize>,
     checks: bool,
-    offset: f32,
+    pub list: crate::VirtualList,
     row_height: f32,
     rows: usize,
     visible: std::ops::Range<usize>,
@@ -203,7 +203,7 @@ impl DropdownState {
     }
 
     pub fn reset_results(&mut self) {
-        self.offset = 0.;
+        self.list.reset();
         self.highlighted = None;
     }
 
@@ -217,19 +217,7 @@ impl DropdownState {
             return;
         }
         let top = self.top(index);
-        self.offset = self.offset.clamp(
-            (top + self.row_height - self.viewport).max(0.).min(top),
-            top,
-        );
-    }
-
-    pub fn can_scroll(&self, count: usize) -> bool {
-        self.viewport > 0. && self.extent(count) > self.viewport
-    }
-
-    pub fn scroll(&mut self, pixels: f32, count: usize) {
-        self.offset =
-            (self.offset + pixels).clamp(0., (self.extent(count) - self.viewport).max(0.));
+        self.list.reveal(top..top + self.row_height);
     }
 }
 
@@ -401,6 +389,7 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
             || (self.count == 0 && self.search.is_none())
         {
             state.bounds = None;
+            state.list.detach();
             return Ok(());
         }
         let overlay = matches!(style.placement, DropdownPlacement::OverSelected);
@@ -456,7 +445,7 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
             .min(self.count);
         state.viewport =
             list_extent.min((room - header - style.padding * 2.).max(style.row_height));
-        state.scroll(0., self.count);
+        state.list.set_extent(list_extent, state.viewport);
         if self.count > 0
             && previous_viewport != state.viewport
             && let Some(index) = state
@@ -472,12 +461,12 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
                 state.highlight(index);
             }
         }
-        let mut first = (state.offset / style.row_height).floor() as usize;
-        while first > 0 && state.top(first) > state.offset {
+        let mut first = (state.list.offset / style.row_height).floor() as usize;
+        while first > 0 && state.top(first) > state.list.offset {
             first -= 1
         }
         let mut end = first;
-        while end < self.count && state.top(end) < state.offset + state.viewport {
+        while end < self.count && state.top(end) < state.list.offset + state.viewport {
             end += 1
         }
         let visible = first..end;
@@ -663,7 +652,7 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
                                 let item = get(options, row_index);
                                 let slot = Rect::from_xywh(
                                     viewport.left() + x,
-                                    viewport.top() + state.top(row_index) - state.offset,
+                                    viewport.top() + state.top(row_index) - state.list.offset,
                                     viewport.width(),
                                     style.row_height,
                                 );
@@ -689,6 +678,8 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
                     }
                     draw_page(frame, state, self.options, x);
                 });
+                viewport.max.x = panel.right();
+                crate::ScrollView::new(viewport).overlay(frame, &mut state.list);
             });
             if progress < 1.0 {
                 canvas.restore();

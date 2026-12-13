@@ -512,18 +512,21 @@ impl BrowserDecoder {
         decoder
     }
 
-    pub fn cached_bytes(decoder: Option<&Self>) -> usize {
+    pub fn cached_bytes<'a>(decoders: impl IntoIterator<Item = &'a Self>) -> usize {
         WORKERS.with_borrow(|workers| {
             workers
                 .iter()
                 .flatten()
                 .map(|worker| worker.cached_bytes.get() as usize)
                 .sum::<usize>()
-        }) + decoder.map_or(0, |decoder| decoder.scrub_cache.bytes)
+        }) + decoders
+            .into_iter()
+            .map(|decoder| decoder.scrub_cache.bytes)
+            .sum::<usize>()
     }
 
-    pub fn clear_cache(decoder: Option<&mut Self>) -> Result<(), String> {
-        if let Some(decoder) = decoder {
+    pub fn clear_cache<'a>(decoders: impl IntoIterator<Item = &'a mut Self>) -> Result<(), String> {
+        for decoder in decoders {
             decoder.scrub_cache = ScrubCache::default();
         }
         WORKERS.with_borrow(|workers| {

@@ -84,9 +84,8 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
             let families = fonts.browser.visible();
             fonts.columns = font_grid::columns(area.width());
             let height = font_grid::content_height(area.width(), families.len());
-            dialog.settings_scroll_limit = (height - area.height()).max(0.);
-            let scroll = dialog.scroll.offset.clamp(0., dialog.settings_scroll_limit);
-            dialog.scroll.offset = scroll;
+            dialog.scroll.set_extent(height, area.height());
+            let scroll = dialog.scroll.offset();
             let dark = ui.theme.colors.dark;
             let key = |i: usize| {
                 let font = &families[i];
@@ -136,6 +135,6 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
                 }
             });
             ui.controls.animating |= fonts.loader.is_loading();
-            dialog.scrollbar.show(ui, area, height, &mut dialog.scroll);
+            nori_ui::ScrollView::new(area).overlay(ui, &mut dialog.scroll);
         });
 }

@@ -180,8 +180,7 @@ pub fn gaussian_blur(
     evaluation: &VisualEvaluation,
     expressions: &mut TransformExpressionCache,
 ) -> PixelEffect {
-    let radius = resolve_vec2(&modifier.radius, evaluation, expressions)
-        .clamp(panko::Vec2::ZERO, panko::Vec2::splat(100.0));
+    let radius = crate::blur::radius(modifier, evaluation, expressions);
     let (blur_rgb, blur_alpha) = match modifier.channels {
         GaussianBlurChannels::Rgba => (true, true),
         GaussianBlurChannels::Rgb => (true, false),

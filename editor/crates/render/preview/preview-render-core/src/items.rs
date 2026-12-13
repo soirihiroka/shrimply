@@ -82,38 +82,17 @@ impl Scene {
         if target.is_none() {
             active_items.retain(|active| Some(active.item.id) != self.excluded_item_id);
         }
-        if let Some(Target::Item {
-            address: target, ..
-        }) = target
-        {
-            let depth = scope.path.len();
-            if depth <= target.sequence_path().len() {
-                let target_item_id = target
-                    .sequence_path()
-                    .get(depth)
-                    .copied()
-                    .unwrap_or_else(|| target.item_id());
-                let final_item = depth == target.sequence_path().len();
-                active_items.retain(|active| {
-                    active.item.id == target_item_id
-                        && (!final_item || active.track_id == target.track_id())
-                });
+        use shrimply_visual_core::sequence::Selection;
+        let selection = match target {
+            Some(Target::Item { address, .. }) => Some(Selection::Item(address)),
+            Some(Target::Track(track @ TrackAddress::Video { .. })) => {
+                Some(Selection::Track(track))
             }
-        }
-        if let Some(Target::Track(track)) = target {
-            let TrackAddress::Video {
-                sequence_path,
-                track_id,
-            } = track
-            else {
-                return Err("Frame capture requires a visual track".into());
-            };
-            let depth = scope.path.len();
-            if let Some(host) = sequence_path.get(depth) {
-                active_items.retain(|active| active.item.id == *host);
-            } else if depth == sequence_path.len() {
-                active_items.retain(|active| active.track_id == *track_id);
-            }
+            Some(Target::Track(_)) => return Err("Frame capture requires a visual track".into()),
+            _ => None,
+        };
+        if let Some(selection) = selection {
+            active_items.retain(|active| selection.includes(active, scope.path.len()));
         }
         let mut items = Vec::new();
         for (active_index, active) in active_items.iter().enumerate() {

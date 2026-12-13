@@ -178,7 +178,7 @@ impl<'a> TextField<'a> {
         } else if focus > 0. {
             frame.row_focus(bounds, entry, focus);
         }
-        let mut title = self.slots(area, entry)[1];
+        let mut title = self.text_bounds(area, &frame.theme);
         let center = title.center().y;
         let caption = FontId::supporting().line_height();
         let y = center + (title.top() + 6. + caption * 0.5 - center) * raised;
@@ -254,21 +254,28 @@ impl<'a> TextField<'a> {
     }
 
     pub fn text_bounds(&self, bounds: Rect, theme: &impl Theme) -> Rect {
-        if self.entry.is_read_only() {
-            bounds
-        } else {
-            self.slots(bounds, theme.entry_style(self.search))[1]
-        }
+        self.slots(bounds, theme)[1]
     }
 
-    fn slots(&self, bounds: Rect, style: nori_theme::EntryStyle) -> [Rect; 2] {
+    fn slots(&self, bounds: Rect, theme: &impl Theme) -> [Rect; 2] {
+        let style = theme.entry_style(self.search);
         let gap = style.icon_gap;
-        let mut content = bounds.outset(vec2(
-            -style.horizontal_padding.min(bounds.width() * 0.5),
-            0.,
-        ));
+        let mut content = if self.entry.is_read_only() {
+            bounds
+        } else {
+            let mut area = bounds.outset(vec2(
+                -style.horizontal_padding.min(bounds.width() * 0.5),
+                0.,
+            ));
+            if self.entry.is_multiline() {
+                area = area.outset(vec2(0., -8_f32.min(bounds.height() * 0.5)));
+            }
+            area
+        };
         if self.entry.is_multiline() {
-            content = content.outset(vec2(0., -8_f32.min(bounds.height() * 0.5)));
+            // Keep wrapping stable when the last line starts to overflow.
+            let gutter = nori::slider::hit_size(theme.scrollbar_layout());
+            content.max.x = content.right().min(bounds.right() - gutter);
         }
         content.min.x += self.leading;
         content.max.x = (content.max.x - self.trailing).max(content.min.x);
@@ -290,8 +297,9 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for TextField<'_>
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
         let palette = frame.theme.palette();
         let style = frame.theme.entry_style(self.search);
-        let (text, cursor_alpha) = if self.entry.is_read_only() {
-            (bounds, 0.)
+        let [symbol, text] = self.slots(bounds, &frame.theme);
+        let cursor_alpha = if self.entry.is_read_only() {
+            0.
         } else {
             if !self.inline {
                 paint_entry(
@@ -303,7 +311,6 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for TextField<'_>
                     1.,
                 );
             }
-            let [symbol, text] = self.slots(bounds, style);
             if let Some(icon) = self.start_icon {
                 crate::icon(&frame.painter, icon, symbol, style.icon);
             }
@@ -314,7 +321,7 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for TextField<'_>
             if let Some(at) = next {
                 frame.controls.redraw_at(at);
             }
-            (text, cursor_alpha)
+            cursor_alpha
         };
         self.entry.draw(
             &frame.painter,
@@ -331,6 +338,11 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for TextField<'_>
                 selection_fg: palette.on_primary,
             },
         );
+        if let Some(list) = &mut self.entry.multiline {
+            let viewport =
+                Rect::from_xywh(bounds.left(), text.top(), bounds.width(), text.height());
+            crate::ScrollView::new(viewport).indicator(frame, list);
+        }
     }
 }
 

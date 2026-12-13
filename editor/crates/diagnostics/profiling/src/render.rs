@@ -1,8 +1,6 @@
 use panko_core::{Fraction, Time};
-use std::{
-    sync::Arc,
-    time::{Duration, Instant},
-};
+use std::sync::Arc;
+use web_time::{Duration, Instant};
 
 #[derive(Clone, Copy, Debug)]
 pub enum RenderEvent {

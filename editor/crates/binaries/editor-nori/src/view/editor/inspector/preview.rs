@@ -14,6 +14,8 @@ pub(super) struct Clip<'a> {
     pub session: &'a EditorSession,
     #[cfg(target_arch = "wasm32")]
     pub media: &'a mut crate::editor::browser::Media,
+    #[cfg(target_arch = "wasm32")]
+    pub waves: &'a shrimply_timeline_nori::audio::waveform::WaveformMap,
     #[cfg(not(target_arch = "wasm32"))]
     pub prefs: &'a preferences::PreferencesSnapshot,
     pub gpu: &'a mut Gpu,
@@ -51,6 +53,12 @@ impl Clip<'_> {
             let body = Rect::from_xywh(bounds.center().x - w / 2., bounds.top(), w, height);
             ui.with_clip(body, |ui| self.body(ui, body));
         }
+        #[cfg(target_arch = "wasm32")]
+        if (height <= 0. || width <= 0.)
+            && let Some(video) = &mut self.inspection.video
+        {
+            video.release_decoder();
+        }
         let bar = Rect::from_xywh(bounds.left(), bounds.top() + height, width, bar_height);
         if transport {
             transport::controls(
@@ -83,14 +91,23 @@ impl Clip<'_> {
                     state.position = start;
                 }
                 let project = self.session.project.borrow();
-                let view = video.preview(
-                    &mut self.media.sources,
-                    &project,
-                    state,
-                    &mut self.gpu.renderer,
-                    bounds,
-                    self.scale,
-                );
+                let shared =
+                    self.media
+                        .video
+                        .inspection_view(&self.inspection.target, &project, state);
+                let view = if let Some(view) = shared {
+                    video.release_decoder();
+                    Ok(view)
+                } else {
+                    video.preview(
+                        &mut self.media.sources,
+                        &project,
+                        state,
+                        &mut self.gpu.renderer,
+                        bounds.size() * self.scale,
+                        Some(&self.media.video),
+                    )
+                };
                 match view {
                     Ok(view) => ui.painter.canvas().image_view_premultiplied(
                         ika_rect(bounds),
@@ -122,6 +139,25 @@ impl Clip<'_> {
                 }
             }
         } else {
+            #[cfg(target_arch = "wasm32")]
+            {
+                use shrimply_inspector_core::preview;
+                let project = self.session.project.borrow();
+                if let Some(address) = preview::preview_address(
+                    &project,
+                    &self.inspection.target,
+                    self.player.position,
+                ) {
+                    if let Some(text) = project.item(&address).and_then(preview::text) {
+                        return ui.label(bounds, text, 13.);
+                    }
+                    if let (Some(Some(wave)), Some(range)) =
+                        (self.waves.get(&address.item_id()), self.range)
+                    {
+                        return waveform(ui, bounds, self.player, &wave.peaks, range);
+                    }
+                }
+            }
             match self.model {
                 Some(Preview::Text(text) | Preview::Failed(text)) => {
                     return ui.label(bounds, text, 13.);

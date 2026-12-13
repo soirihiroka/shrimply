@@ -1052,12 +1052,8 @@ impl App {
         }
         match command {
             Command::Preview(action) => {
-                if let Some(_request) = action.activate(&self.active_editor()?.session.preferences)
-                {
-                    #[cfg(not(target_arch = "wasm32"))]
-                    self.capture_frame(None, _request)?;
-                    #[cfg(target_arch = "wasm32")]
-                    unreachable!("native preview action");
+                if let Some(request) = action.activate(&self.active_editor()?.session.preferences) {
+                    self.capture_frame(None, request)?;
                 }
             }
             Command::Scope(mode) => self.active_editor()?.scope.select(mode),
@@ -1402,7 +1398,6 @@ impl App {
                     .message(format!("{clip_count} clips will be removed.")),
                 );
             }
-            #[cfg(not(target_arch = "wasm32"))]
             ContextMenuRequest::CopyFrame(selection) | ContextMenuRequest::SaveFrame(selection) => {
                 use shrimply_preview_render_core::playback::toolbar::ContextRequest;
                 let action = if matches!(request, ContextMenuRequest::SaveFrame(_)) {
@@ -1464,7 +1459,7 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         return self.capture.is_none() && self.ui.file_picker.is_none();
         #[cfg(target_arch = "wasm32")]
-        false
+        return !self.browser.busy && !self.browser.recording() && self.export.is_none();
     }
 
     pub(super) fn take_timeline_requests(&mut self) -> bool {
@@ -1478,7 +1473,7 @@ impl App {
         }
         #[cfg(target_arch = "wasm32")]
         if let Some(request) = requests.audio_record.or(requests.video_record) {
-            self.record(request, requests.video_record.is_some());
+            self.record(request);
             return true;
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -1495,7 +1490,14 @@ impl App {
         let mut choices = Vec::new();
         let mut state = nori_ui::DropdownState::default();
         let (point, button) = if let Some((point, touch)) = requests.context_menu {
+            #[cfg(not(target_arch = "wasm32"))]
             let menu = editor.timeline.prepare_context_menu_for_input(point, touch);
+            #[cfg(target_arch = "wasm32")]
+            let menu = editor.timeline.prepare_context_menu_with_sources(
+                point,
+                touch,
+                browser::recording_sources,
+            );
             for section in &menu.sections {
                 state.section_before(choices.len());
                 for entry in section {
@@ -1608,20 +1610,12 @@ impl App {
 }
 
 fn context_supported(action: ContextMenuAction) -> bool {
-    #[cfg(target_arch = "wasm32")]
-    if matches!(
-        action,
-        ContextMenuAction::CopyFrame | ContextMenuAction::SaveFrame
-    ) {
+    use ContextMenuAction::*;
+    #[cfg(not(target_arch = "wasm32"))]
+    if matches!(action, RecordVideo | SelectRecordingSource(_)) {
         return false;
     }
-    !matches!(
-        action,
-        ContextMenuAction::Transcribe
-            | ContextMenuAction::RemoveSilences
-            | ContextMenuAction::RecordVideo
-            | ContextMenuAction::SelectRecordingSource(_)
-    )
+    !matches!(action, Transcribe | RemoveSilences)
 }
 
 #[cfg(not(target_arch = "wasm32"))]

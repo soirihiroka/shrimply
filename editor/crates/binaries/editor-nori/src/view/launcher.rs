@@ -29,8 +29,6 @@ pub(super) fn draw(
         project_rows,
         source_rows,
         projects,
-        project_bar,
-        source_bar,
         sources,
         search,
         toolbar_layer,
@@ -46,16 +44,11 @@ pub(super) fn draw(
     );
     let mut source_viewport = layout.sources;
     source_viewport.max.x = layout.sidebar.right();
-    source_bar.show(
-        ui,
-        source_viewport,
-        if layout.compact {
-            0.
-        } else {
-            source_rows.with(|rows| rows.len()) as f32 * layout.source_stride
-        },
-        sources,
-    );
+    if layout.compact {
+        sources.detach();
+    } else {
+        nori_ui::ScrollView::new(source_viewport).overlay(ui, sources);
+    }
     let area = Rect::from_min_max(
         title.min.min(layout.search.min),
         title.max.max(layout.open.max),
@@ -74,12 +67,7 @@ pub(super) fn draw(
             project_rows.with(|rows| project_list(ui, layout, projects, rows, empty, refreshing))
         },
     );
-    project_bar.show_bar(
-        ui,
-        layout.project_viewport,
-        project_rows.with(|rows| rows.len()) as f32 * layout.project_stride,
-        projects,
-    );
+    nori_ui::ScrollView::new(layout.project_viewport).indicator(ui, projects);
 }
 
 pub(super) fn logo(ui: &Ui<'_>, bounds: Rect) {
@@ -221,9 +209,6 @@ fn project_list(
 ) {
     let list = layout.projects;
     let count = projects.len();
-    if count == 0 {
-        scroll.scroll(0., 0., false);
-    }
     let behavior = ui.theme.scroll_behavior();
     let pull = scroll.pull_progress();
     let overscroll = scroll.overscroll();

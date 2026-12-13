@@ -264,9 +264,7 @@ pub fn draw(
                         .as_ref()
                         .is_some_and(|d| d.expression.is_some()),
                     inspector_tab: &mut app.inspector_tab,
-                    inspector_bar: &mut app.ui.inspector_bar,
                     inspector_scroll: &mut app.inspector_scroll,
-                    inspector_limit: &mut app.inspector_limit,
                 },
             ),
         }

@@ -38,10 +38,9 @@ pub use ika::image::Raster;
 use panko_core::Time;
 #[cfg(not(target_arch = "wasm32"))]
 pub use shrimply_preview_provider_nori::accuracy::CompositeAccuracy;
+use shrimply_project_document::project::{ItemAddress, Project};
 #[cfg(not(target_arch = "wasm32"))]
-use shrimply_project_document::project::{
-    ItemAddress, Project, TrackAddress, VideoItemContent, video_source_time_at,
-};
+use shrimply_project_document::project::{TrackAddress, VideoItemContent, video_source_time_at};
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_project_evaluation::{
     TransformExpressionCache, VisualEvaluation, resolve_bool, resolve_scalar,
@@ -50,8 +49,7 @@ use shrimply_project_evaluation::{
 use shrimply_render_core::{LayerKind, Nv12LayerParams, TextureAddressMode};
 
 /// Match the focused visual clip, falling back to the first selected visual clip.
-#[cfg(not(target_arch = "wasm32"))]
-fn scope_clip(
+pub fn scope_clip(
     project: &Project,
     selection: &shrimply_timeline_edit::selection_state::SharedSelectionState,
 ) -> Option<ItemAddress> {

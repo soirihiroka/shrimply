@@ -113,9 +113,7 @@ pub struct TextEntry {
     future: Vec<Edit>,
     gesture: Option<SelectionGesture>,
     offset: f32,
-    multiline: bool,
-    scroll_y: f32,
-    scroll_limit: f32,
+    pub(crate) multiline: Option<Box<crate::VirtualList>>,
     manual_scroll: Option<u64>,
     vertical: Option<(u64, Selection)>,
     font: ika_fonts::typography::TextStyle,
@@ -153,9 +151,7 @@ impl TextEntry {
             future: Vec::new(),
             gesture: None,
             offset: 0.0,
-            multiline: false,
-            scroll_y: 0.,
-            scroll_limit: 0.,
+            multiline: None,
             manual_scroll: None,
             vertical: None,
             font: FontId::body().resolve(),
@@ -185,37 +181,56 @@ impl TextEntry {
     }
 
     pub fn multiline(mut self) -> Self {
-        self.multiline = true;
+        self.multiline.get_or_insert_with(Box::default);
         self.revision = next_revision();
         self
     }
 
     pub fn is_multiline(&self) -> bool {
-        self.multiline
+        self.multiline.is_some()
     }
 
     pub fn can_scroll(&self) -> bool {
-        self.scroll_limit > 0.
+        self.multiline
+            .as_ref()
+            .is_some_and(|list| list.limit() > 0.)
+    }
+
+    pub fn scrollbar_hit(&self, position: Vec2) -> bool {
+        self.multiline
+            .as_ref()
+            .is_some_and(|list| list.hit(position))
+    }
+
+    fn scrolled(&mut self) {
+        self.revision = next_revision();
+        self.manual_scroll = Some(self.revision);
     }
 
     /// Return false at an edge so the parent scroll view can take over.
     pub fn scroll_by(&mut self, pixels: f32) -> bool {
-        let next = (self.scroll_y + pixels).clamp(0., self.scroll_limit);
-        if next == self.scroll_y {
+        if !self
+            .multiline
+            .as_mut()
+            .is_some_and(|list| list.scroll(pixels, false))
+        {
             return false;
         }
-        self.scroll_y = next;
-        self.revision = next_revision();
-        self.manual_scroll = Some(self.revision);
+        self.scrolled();
         true
     }
 
     fn layout(&self, text: &str) -> std::rc::Rc<crate::canvas::CachedText> {
         let width = self
             .geometry
-            .filter(|_| self.read_only || self.multiline)
+            .filter(|_| self.read_only || self.is_multiline())
             .map(|g| g.content.width().max(1.));
-        text_layout_with_style(text, &self.font, width, self.read_only || self.multiline)
+        text_layout_with_style(
+            text,
+            &self.font,
+            width,
+            self.read_only || self.is_multiline(),
+        )
     }
 
     pub fn password(mut self, password: bool) -> Self {
@@ -371,7 +386,7 @@ impl TextEntry {
 
     pub fn insert(&mut self, text: &str) {
         let range = self.selection();
-        if self.multiline {
+        if self.is_multiline() {
             if text.contains('\r') {
                 self.replace(range, &text.replace("\r\n", "\n").replace('\r', "\n"));
             } else {
@@ -501,7 +516,7 @@ impl TextEntry {
     }
 
     fn span_at(&self, point: Vec2, paragraph: bool) -> Range<usize> {
-        if self.password || (paragraph && !self.multiline) {
+        if self.password || (paragraph && !self.is_multiline()) {
             return 0..self.text().len();
         }
         let layout = self.layout(self.text());
@@ -635,8 +650,8 @@ impl TextEntry {
     fn origin(&self, bounds: Rect, height: f32) -> Vec2 {
         vec2(
             bounds.left() - self.offset,
-            if self.multiline {
-                bounds.top() - self.scroll_y
+            if let Some(list) = &self.multiline {
+                bounds.top() - list.offset()
             } else {
                 bounds.center().y - height * 0.5
             },
@@ -657,6 +672,14 @@ impl TextEntry {
     }
 
     pub fn press(&mut self, entry: Rect, position: Vec2, clicks: u8, shift: bool) {
+        if self
+            .multiline
+            .as_mut()
+            .is_some_and(|list| list.begin_local_drag(position))
+        {
+            self.scrolled();
+            return;
+        }
         if self.preedit.take().is_some() {
             self.revision = next_revision();
         }
@@ -693,10 +716,18 @@ impl TextEntry {
     }
 
     pub fn dragging(&self) -> bool {
-        self.gesture.is_some()
+        self.gesture.is_some() || self.multiline.as_ref().is_some_and(|list| list.dragging())
     }
 
     pub fn drag(&mut self, entry: Rect, position: Vec2) {
+        if self
+            .multiline
+            .as_mut()
+            .is_some_and(|list| list.drag_local(position))
+        {
+            self.scrolled();
+            return;
+        }
         let (index, affinity, point) = self.cursor_at(entry, position);
         match self.gesture.clone() {
             Some(SelectionGesture::Characters) => {
@@ -727,6 +758,10 @@ impl TextEntry {
     }
 
     pub fn release(&mut self) {
+        if self.multiline.as_mut().is_some_and(|list| list.end_drag()) {
+            self.scrolled();
+            return;
+        }
         if let Some(SelectionGesture::Existing(index)) = self.gesture.take() {
             self.set_selection(index, index);
         }
@@ -792,15 +827,11 @@ impl TextEntry {
         };
         let line = at(cursor, affinity).geometry(&layout.paragraph, 0.);
         let caret = line.x0 as f32;
-        if self.multiline {
-            self.scroll_limit = (layout.size.y - bounds.height()).max(0.);
+        if let Some(list) = &mut self.multiline {
+            list.set_extent(layout.size.y, bounds.height());
             if style.focused && self.manual_scroll != Some(self.revision) {
-                self.scroll_y = self
-                    .scroll_y
-                    .max(line.y1 as f32 - bounds.height())
-                    .min(line.y0 as f32);
+                list.reveal(line.y0 as f32..line.y1 as f32);
             }
-            self.scroll_y = self.scroll_y.clamp(0., self.scroll_limit);
         }
         // Keep the caret visible without jumping back to the start of an overlong line.
         self.offset = self
@@ -809,7 +840,7 @@ impl TextEntry {
         self.offset = self
             .offset
             .min((layout.size.x - bounds.width() + 1.0).max(0.0));
-        if self.read_only || self.multiline {
+        if self.read_only || self.is_multiline() {
             self.offset = 0.;
         } else if style.alignment > 0. && layout.size.x + 1. <= bounds.width() {
             self.offset = (layout.size.x + 1. - bounds.width()) * style.alignment;

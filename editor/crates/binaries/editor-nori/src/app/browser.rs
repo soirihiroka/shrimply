@@ -1,6 +1,7 @@
 //! File System Access adapters for the launcher's and editor's path actions.
 use super::*;
 mod capture;
+pub(super) use capture::recording_sources;
 mod export;
 use crate::editor::browser::{Source, error};
 pub(super) use export::Export;
@@ -42,6 +43,10 @@ pub(super) struct Files {
 }
 
 impl Files {
+    pub(super) fn recording(&self) -> bool {
+        self.recording.is_some()
+    }
+
     pub(super) fn catalog(&self) -> launcher::ProjectCatalog {
         launcher::ProjectCatalog {
             projects: self.recent.iter().map(|(p, _)| p.clone()).collect(),
@@ -542,6 +547,9 @@ impl Editor {
             self.media.sources.insert(path.clone(), source);
             self.timeline.media_info.insert(path, info);
         }
+        if let Err(error) = self.sync_browser_waveforms(true) {
+            tracing::warn!(%error, "Could not read browser audio waveform");
+        }
     }
 }
 
@@ -738,16 +746,24 @@ impl App {
                 Ok((candidate, entries))
             },
             move |app, (candidate, entries)| {
-                let targets = if let Some(rec) = &recording {
-                    Some((vec![rec.request.key], rec.request.position))
-                } else if point.is_none() && matches!(action, PathAction::ImportTrack) {
-                    let req = app.pending_add.take().ok_or("Import target expired")?;
-                    Some((req.import_targets, req.position))
+                use capture::Destination;
+                let destination = recording.map(|rec| rec.destination(&candidate));
+                let targets = match &destination {
+                    Some(Destination::Track(req)) => Some((vec![req.key], req.position)),
+                    None if point.is_none() && matches!(action, PathAction::ImportTrack) => {
+                        let req = app.pending_add.take().ok_or("Import target expired")?;
+                        Some((req.import_targets, req.position))
+                    }
+                    _ => None,
+                };
+                let lost_target = matches!(destination, Some(Destination::Bin));
+                let action = if lost_target {
+                    PathAction::ImportBin
                 } else {
-                    None
+                    action
                 };
                 let editor = app.active_editor()?;
-                if let Some(address) = recording.and_then(|r| r.address) {
+                if let Some(Destination::Live(address, offset)) = destination {
                     let (_, _, info) = &entries[0];
                     let mut candidate = candidate;
                     let source = info.source.clone();
@@ -760,11 +776,13 @@ impl App {
                             item.source_width = info.video_sizes[0].x;
                             item.source_height = info.video_sizes[0].y;
                             item.source_duration = info.duration;
+                            item.time_offset = offset;
                             item.mark_live_recorded(Default::default(), &[]);
                         }
                         project::ItemMut::Audio(item) => {
                             item.file = source;
                             item.source_duration = info.duration;
+                            item.time_offset = offset;
                             item.mark_live_recorded(Default::default(), &[]);
                         }
                         _ => return Err("Unsupported recording target".into()),
@@ -784,27 +802,39 @@ impl App {
                     editor.reload_document();
                     return Ok(());
                 }
-                let refresh = matches!(action, PathAction::ImportBin | PathAction::Relink(_));
-                match action {
-                    PathAction::ImportBin | PathAction::Relink(_) => {
-                        project::commit_edit_checked(&candidate, "Import media")?;
-                        *editor.session.project.borrow_mut() = candidate;
-                        editor.add_sources(entries);
-                    }
+                let mut notice =
+                    lost_target.then(|| "Recording target or device changed".to_owned());
+                let bin = match action {
+                    PathAction::ImportBin | PathAction::Relink(_) => Some(candidate),
                     PathAction::ImportTrack => {
                         let infos = entries.iter().map(|(_, _, info)| info.clone()).collect();
-                        editor.timeline.import_media(
+                        // A new take can overlap an existing clip. Retain its
+                        // media even if the timeline rejects the placement.
+                        let fallback = recorded.then(|| candidate.clone());
+                        match editor.timeline.import_media(
                             candidate,
                             infos,
                             point,
                             targets
                                 .as_ref()
                                 .map(|(keys, time)| (keys.as_slice(), *time)),
-                        )?;
-                        editor.add_sources(entries);
+                        ) {
+                            Ok(()) => None,
+                            Err(e) if recorded => {
+                                notice = Some(e);
+                                fallback
+                            }
+                            Err(e) => return Err(e),
+                        }
                     }
                     _ => return Err("This setting needs a native file path".into()),
+                };
+                let refresh = bin.is_some();
+                if let Some(candidate) = bin {
+                    project::commit_edit_checked(&candidate, "Import media")?;
+                    *editor.session.project.borrow_mut() = candidate;
                 }
+                editor.add_sources(entries);
                 if refresh {
                     player_state::refresh_project(
                         &editor.session.player_state,
@@ -816,6 +846,11 @@ impl App {
                 }
                 editor.reload_document();
                 app.refresh_offline_media();
+                if let Some(reason) = notice {
+                    app.report(format!(
+                        "{reason}. The recording was saved in the media bin."
+                    ));
+                }
                 Ok(())
             },
         );

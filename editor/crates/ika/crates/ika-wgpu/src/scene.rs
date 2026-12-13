@@ -283,7 +283,6 @@ impl FrameData {
 struct VideoUpload {
     texture: wgpu::Texture,
     binding: Arc<wgpu::BindGroup>,
-    frame_id: std::cell::Cell<u32>,
 }
 
 struct CachedImage {
@@ -347,7 +346,7 @@ pub struct GpuRenderer {
     retained_layers: Cache<TileKey, RetainedLayer>,
     input_textures: HashMap<u64, Arc<wgpu::BindGroup>>,
     #[cfg(target_arch = "wasm32")]
-    video_uploads: Cache<([u32; 2], usize, ImageSampling), VideoUpload, std::rc::Rc<VideoUpload>>,
+    video_uploads: Cache<(u32, ImageSampling), VideoUpload, std::rc::Rc<VideoUpload>>,
     strokes: Cache<usize, CachedStroke>,
     shaders: Cache<String, wgpu::ComputePipeline>,
     shader_targets: Cache<shader::TargetKey, shader::Target>,
@@ -1506,37 +1505,42 @@ impl GpuRenderer {
         sampling: ImageSampling,
         images: &mut HashMap<(u32, ImageSampling), Arc<wgpu::BindGroup>>,
     ) -> Result<Arc<wgpu::BindGroup>, String> {
-        if let Some(binding) = images.get(&(id, sampling)) {
+        let key = (id, sampling);
+        if let Some(binding) = images.get(&key) {
             return Ok(binding.clone());
         }
-        let size = [frame.width(), frame.height()];
-        // Each draw source gets a slot for the whole submission. The queue orders
-        // its next upload after the preceding submission that sampled the slot.
-        let key = (size, images.len(), sampling);
+        // The same decoded frame can occur at different draw indices in
+        // preview, Inspect and scopes. Recycle only after submission, when
+        // queue ordering protects every earlier read of the texture.
         let upload = if let Some(upload) = self.video_uploads.get(&key) {
-            if upload.frame_id.get() != id {
-                crate::update_external_rgba(&self.queue, &upload.texture, frame);
-                upload.frame_id.set(id);
-            }
             upload
         } else {
-            let texture = crate::copy_external_rgba(&self.device, &self.queue, frame)?;
-            let binding = Arc::new(bind_image(
-                &self.device,
-                &self.image_layout,
-                self.image_sampler(sampling),
-                &texture.create_view(&Default::default()),
-            ));
-            let upload = std::rc::Rc::new(VideoUpload {
-                texture,
-                binding,
-                frame_id: std::cell::Cell::new(id),
-            });
+            let size = [frame.width(), frame.height()];
+            let reusable = self
+                .video_uploads
+                .take_oldest_matching(|candidate, upload| {
+                    candidate.1 == sampling
+                        && !images.contains_key(candidate)
+                        && [upload.texture.width(), upload.texture.height()] == size
+                });
+            let upload = if let Some(upload) = reusable {
+                crate::update_external_rgba(&self.queue, &upload.texture, frame);
+                upload
+            } else {
+                let texture = crate::copy_external_rgba(&self.device, &self.queue, frame)?;
+                let binding = Arc::new(bind_image(
+                    &self.device,
+                    &self.image_layout,
+                    self.image_sampler(sampling),
+                    &texture.create_view(&Default::default()),
+                ));
+                std::rc::Rc::new(VideoUpload { texture, binding })
+            };
             self.video_uploads
                 .insert(key, upload.clone(), size[0] as usize * size[1] as usize * 4);
             upload
         };
-        images.insert((id, sampling), upload.binding.clone());
+        images.insert(key, upload.binding.clone());
         Ok(upload.binding.clone())
     }
 

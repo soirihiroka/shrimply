@@ -12,3 +12,4 @@ ika = { workspace = true, features = ["overlay"] }
 shrimply-cross-ui-theme = { workspace = true }
 shrimply-timeline-value = { workspace = true, features = ["expressions"] }
 uuid.workspace = true
+web-time = "1"

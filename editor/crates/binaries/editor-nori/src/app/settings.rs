@@ -263,10 +263,18 @@ impl Dialog {
 impl App {
     #[cfg(target_arch = "wasm32")]
     fn video_cache_bytes(&self) -> usize {
-        ika::video::BrowserDecoder::cached_bytes(match &self.screen {
-            Screen::Editor(editor) => editor.media.video.decoder.as_ref(),
-            _ => None,
-        })
+        let decoders = match &self.screen {
+            Screen::Editor(editor) => [
+                editor.media.video.decoder.as_ref(),
+                editor
+                    .inspection
+                    .as_ref()
+                    .and_then(|i| i.video.as_ref())
+                    .and_then(|v| v.decoder.as_ref()),
+            ],
+            _ => [None, None],
+        };
+        ika::video::BrowserDecoder::cached_bytes(decoders.into_iter().flatten())
     }
 
     pub(super) fn show_settings(&mut self, page: Page) {
@@ -616,10 +624,18 @@ impl App {
         }
         #[cfg(target_arch = "wasm32")]
         if request["action"] == "http_cache_clear" {
-            ika::video::BrowserDecoder::clear_cache(match &mut self.screen {
-                Screen::Editor(editor) => editor.media.video.decoder.as_mut(),
-                _ => None,
-            })?;
+            let decoders = match &mut self.screen {
+                Screen::Editor(editor) => [
+                    editor.media.video.decoder.as_mut(),
+                    editor
+                        .inspection
+                        .as_mut()
+                        .and_then(|i| i.video.as_mut())
+                        .and_then(|v| v.decoder.as_mut()),
+                ],
+                _ => [None, None],
+            };
+            ika::video::BrowserDecoder::clear_cache(decoders.into_iter().flatten())?;
             self.show_settings(Page::Category(PreferencePage::Cache));
             return Ok(());
         }
@@ -654,37 +670,33 @@ impl App {
             self.ui.push_modal(model::dialog(category, &document));
             return Ok(());
         }
-        let picker = &document["source_picker"];
-        if picker.is_object() {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                // The XDG portal needs the directory mode before opening.
-                let mixed = picker["mixed"] == true;
-                let mode = if picker["folder"] == true || (mixed && cfg!(target_os = "linux")) {
-                    nori_sys::Selection::Folder
-                } else if mixed {
-                    #[cfg(target_os = "macos")]
-                    {
-                        nori_sys::Selection::FileOrFolder
-                    }
-                    #[cfg(not(target_os = "macos"))]
-                    {
-                        return self.browse_location(picker.clone(), category);
-                    }
-                } else {
-                    nori_sys::Selection::Open
-                };
-                self.choose_file(
-                    PathAction::Settings(picker.clone()),
-                    nori_sys::FileDialog::new().set_title(model::text(picker, "title")),
-                    mode,
-                    None,
-                );
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                self.open_path(PathAction::Settings(picker.clone()));
-            }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(picker) = document
+            .get("source_picker")
+            .filter(|picker| picker.is_object())
+        {
+            // The XDG portal needs the directory mode before opening.
+            let mixed = picker["mixed"] == true;
+            let mode = if picker["folder"] == true || (mixed && cfg!(target_os = "linux")) {
+                nori_sys::Selection::Folder
+            } else if mixed {
+                #[cfg(target_os = "macos")]
+                {
+                    nori_sys::Selection::FileOrFolder
+                }
+                #[cfg(not(target_os = "macos"))]
+                {
+                    return self.browse_location(picker.clone(), category);
+                }
+            } else {
+                nori_sys::Selection::Open
+            };
+            self.choose_file(
+                PathAction::Settings(picker.clone()),
+                nori_sys::FileDialog::new().set_title(model::text(picker, "title")),
+                mode,
+                None,
+            );
             return Ok(());
         }
         let mut dialog = model::dialog(category, &document);

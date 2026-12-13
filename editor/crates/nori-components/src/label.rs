@@ -118,6 +118,82 @@ impl<A, T: Theme> Component<A, T> for Label<'_> {
     }
 }
 
+/// A fixed-column counter or timecode with an optional space-separated
+/// suffix. Cache fields independently so ticking the counter can reuse the
+/// GPU masks for the higher digits, units or total duration.
+pub struct Readout<'a> {
+    pub text: &'a str,
+    pub trailing: bool,
+}
+
+impl<A, T: Theme> Component<A, T> for Readout<'_> {
+    fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
+        if self.text.is_empty() || bounds.width() <= 0. {
+            return;
+        }
+        let style = FontId::monospace().resolve();
+        let start = |width| {
+            if self.trailing {
+                bounds.right() - width
+            } else {
+                bounds.center().x - width * 0.5
+            }
+        };
+        let color = frame.foreground();
+        let paint = |x, glyph: &crate::canvas::CachedText| {
+            frame.painter.draw_text(
+                vec2(x, bounds.center().y - glyph.size.y * 0.5),
+                glyph,
+                color,
+            );
+        };
+        if !self.text.is_ascii() {
+            // Preserve clusters, direction and fallback shaping.
+            let run = crate::canvas::text_layout_with_style(
+                self.text,
+                &style,
+                Some(bounds.width()),
+                false,
+            );
+            if run.size.x <= bounds.width() {
+                paint(start(run.size.x), &run);
+            }
+            return;
+        }
+        let cell = |text| crate::canvas::text_layout_with_style(text, &style, None, false);
+        let advance = cell("0").size.x;
+        let count = self.text.len();
+        let ellipsis = (advance * count as f32 > bounds.width()).then(|| cell("…"));
+        let tail = ellipsis.as_ref().map_or(0., |glyph| glyph.size.x);
+        if tail > bounds.width() {
+            return;
+        }
+        let visible = if ellipsis.is_some() {
+            ((bounds.width() - tail) / advance) as usize
+        } else {
+            count
+        };
+        let mut x = start(visible as f32 * advance + tail);
+        let text = &self.text[..visible];
+        let (value, suffix) = text.split_at(text.find(' ').unwrap_or(visible));
+        // Higher fields change infrequently. Only the least significant
+        // field needs individual digits, even at high refresh rates.
+        let separator = |c: char| !c.is_ascii_digit();
+        let (prefix, digits) = value.split_at(value.rfind(separator).map_or(0, |i| i + 1));
+        for field in prefix
+            .split_inclusive(separator)
+            .chain((0..digits.len()).map(|i| &digits[i..=i]))
+            .chain((!suffix.is_empty()).then_some(suffix))
+        {
+            paint(x, &cell(field));
+            x += field.len() as f32 * advance;
+        }
+        if let Some(glyph) = ellipsis {
+            paint(x, &glyph);
+        }
+    }
+}
+
 pub struct WrappedLabel {
     title: std::rc::Rc<crate::canvas::CachedText>,
     subtitle: Option<std::rc::Rc<crate::canvas::CachedText>>,

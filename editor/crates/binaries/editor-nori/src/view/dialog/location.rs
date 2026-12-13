@@ -49,8 +49,6 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
             );
             viewport.min.y = (top + 44.).min(viewport.bottom());
             let height = ui.theme.sheet_style().row_height.min(40.);
-            let total = height * browser.entries.len() as f32;
-            dialog.settings_scroll_limit = (total - viewport.height()).max(0.);
             let visible = dialog
                 .scroll
                 .visible(browser.entries.len(), height, viewport.height());
@@ -133,8 +131,6 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
                         });
                 }
             });
-            dialog
-                .scrollbar
-                .show(ui, viewport, total, &mut dialog.scroll);
+            nori_ui::ScrollView::new(viewport).overlay(ui, &mut dialog.scroll);
         });
 }

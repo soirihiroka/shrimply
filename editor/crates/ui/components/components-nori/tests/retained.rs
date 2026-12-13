@@ -833,6 +833,20 @@ fn editable_paragraph_keeps_the_visual_column_and_scroll_origin() {
     let mut field = entry.borrow_mut();
     assert!(field.caret_bounds().is_none());
     let content = field.geometry().unwrap().content;
+    let thumb = Vec2::new(bounds.right() - 5., content.top() + 5.);
+    assert!(field.scrollbar_hit(thumb));
+    assert!(!field.scrollbar_hit(content.center()));
+    field.set_preedit("東京", Some((6, 6)));
+    let selection = field.selection();
+    field.press(content, thumb, 1, false);
+    field.drag(content, thumb + Vec2::new(-40., 100.));
+    field.release();
+    assert!(!field.dragging());
+    assert_eq!(selection, field.selection());
+    assert!(field.composing());
+    field.set_preedit("", None);
+    assert!(!field.scroll_by(1000.));
+    assert!(field.scroll_by(-1000.));
     field.press(content, content.min + Vec2::splat(5.), 3, false);
     field.release();
     assert_eq!(field.selected_text().trim_end(), "abcdef");
@@ -1442,5 +1456,33 @@ fn narrow_forms_stack_the_label_without_shrinking_the_numeric_field() {
                 });
             }
         });
+    }
+}
+
+#[test]
+fn retained_scrollbar_survives_position_reset_and_releases_when_content_fits() {
+    use nori_ui::VirtualList;
+    use panko::Affine2;
+    let theme = activate(Style::Adwaita, false);
+    let mut list = VirtualList::default();
+    let viewport = Rect::from_xywh(0., 0., 220., 112.);
+    let transform = Affine2::from_translation(Vec2::new(30., 20.));
+    let thumb = transform.transform_point2(Vec2::new(215., 10.));
+    for count in [9, 3] {
+        let _ = list.cells(viewport, count, 38., 2., 0.);
+        // A retained layer may replay after a search that leaves the same rows.
+        if count == 9 {
+            list.reset();
+        }
+        list.scrollbar(&theme, viewport, transform, None);
+        if count == 9 {
+            assert!(list.begin_drag(thumb));
+            assert!(list.drag(thumb + Vec2::new(-300., 200.)));
+            assert_eq!(list.offset(), 9. * 38. - 2. - viewport.height());
+        } else {
+            assert_eq!(list.offset(), 0.);
+            assert!(!list.dragging());
+            assert!(!list.hit(thumb));
+        }
     }
 }

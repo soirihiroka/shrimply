@@ -1,8 +1,6 @@
 //! Playback display and control timing shared by native preview adapters.
-use std::{
-    cell::Cell,
-    time::{Duration, Instant},
-};
+use std::cell::Cell;
+use web_time::{Duration, Instant};
 
 pub const STEP_REPEAT_TICK: Duration = Duration::from_millis(200);
 const NANOSECONDS_PER_SECOND: u64 = 1_000_000_000;

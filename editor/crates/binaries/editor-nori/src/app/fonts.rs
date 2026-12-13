@@ -254,13 +254,9 @@ impl App {
         }
         .min(count - 1);
         self.ui.controls.focus(Some(Action::Font(next)));
-        if let Some(bar) = dialog.scrollbar.bounds() {
+        if let Some(bar) = dialog.scroll.bounds() {
             let cell = font_grid::cell_bounds(bar.width(), 0., next);
-            dialog.scroll.offset = dialog
-                .scroll
-                .offset
-                .clamp((cell.bottom() - bar.height()).min(cell.top()), cell.top())
-                .clamp(0., dialog.settings_scroll_limit);
+            dialog.scroll.reveal(cell.top()..cell.bottom());
         }
         true
     }

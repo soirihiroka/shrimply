@@ -305,10 +305,10 @@ pub(crate) fn draw(
                 dialog.navigation = page;
                 match page {
                     nori_ui::NavigationPage::Sidebar => {
-                        dialog.scrollbar = Default::default();
+                        dialog.scroll.detach();
                     }
                     nori_ui::NavigationPage::Detail => {
-                        dialog.search_bar = Default::default();
+                        dialog.search_scroll.detach();
                         // Unmount persistent search when the sidebar leaves the tree.
                         dialog.input = None;
                         dialog.search_expanded = false;
@@ -517,8 +517,7 @@ fn draw_sidebar(
     };
     let stride = height + gap;
     let extent = (count as f32 * stride - gap).max(0.);
-    let maximum = (extent - nav.height()).max(0.);
-    search_scroll.offset = search_scroll.offset.min(maximum);
+    let cells = search_scroll.cells(nav, count, stride, gap, 0.);
     if ui.is_interactive() {
         header_focus(&mut dialog.focus_order, ui);
         dialog.focus_order.extend((0..count).map(|index| {
@@ -545,7 +544,7 @@ fn draw_sidebar(
             if results.is_empty() {
                 ui.draw(Label::new("No results found"), rest);
             }
-            for (index, slot) in search_scroll.cells(nav, count, stride, gap, 0.) {
+            for (index, slot) in cells {
                 let item = &results[index];
                 Button::new(&item.label, Action::SettingsSearchResult(index)).draw_with(
                     ui,
@@ -638,7 +637,7 @@ fn draw_sidebar(
                 |ui, &index, slot| draw(ui, index, slot),
             );
         } else {
-            for (i, slot) in search_scroll.cells(nav, count, stride, gap, 0.) {
+            for (i, slot) in cells {
                 draw(ui, i, slot);
             }
         }
@@ -649,7 +648,7 @@ fn draw_sidebar(
         navigation.width(),
         nav.height(),
     );
-    dialog.search_bar.show(ui, viewport, extent, search_scroll);
+    nori_ui::ScrollView::new(viewport).overlay(ui, search_scroll);
 }
 
 fn header_focus(focus_order: &mut Vec<FocusTarget>, ui: &Ui<'_>) {
@@ -696,9 +695,8 @@ fn draw_page(
     let choices = &dialog.choices;
     let elapsed = dialog.opened_at.elapsed();
     let number_edit = &mut dialog.number_edit;
-    let scroll = &mut dialog.scroll.offset;
+    let scroll = &mut dialog.scroll;
     let focus_order = &mut dialog.focus_order;
-    let scroll_limit = &mut dialog.settings_scroll_limit;
     let reveal = dialog.settings_section.take();
     let liquid_glass = ui.theme.style == Style::LiquidGlass;
     let form = dialog.creation.is_some();
@@ -838,7 +836,7 @@ fn draw_page(
             height += group_gap;
         }
         if reveal.is_some_and(|(section, _)| section == index) {
-            *scroll = height - page_padding;
+            scroll.offset = height - page_padding;
         }
         let (title, gap) = group_heading(control_height, group, properties || adwaita);
         let heading_height = title + gap;
@@ -863,7 +861,7 @@ fn draw_page(
         for (row_index, (entry, range)) in group.rows.iter().zip(&ranges[index]).enumerate() {
             let start = height - page_padding + heading_height;
             if reveal == Some((index, Some(row_index))) {
-                *scroll = start + range.start;
+                scroll.offset = start + range.start;
             }
             let mut add = |choice: usize| {
                 if choices[choice].enabled {
@@ -966,13 +964,12 @@ fn draw_page(
         groups.push(Item::fixed(vec2(viewport.width(), group_height)));
         height += group_height;
     }
-    *scroll_limit = (height - viewport.height()).max(0.0);
-    *scroll = scroll.clamp(0.0, *scroll_limit);
+    scroll.set_extent(height, viewport.height());
     let list = Rect::from_min_size(
-        viewport.min + vec2(0.0, page_padding - *scroll),
+        viewport.min + vec2(0.0, page_padding - scroll.offset),
         vec2(viewport.width(), height - page_padding - bottom_padding),
     );
-    view.show(ui, |ui, _| {
+    view.clip(ui, |ui, _| {
         // Keep only visible tiles. During entrance/exit the surface is
         // transformed each frame, so record directly into the modal.
         let stable = ui.surface_transform() == panko::Affine2::IDENTITY;
@@ -1139,7 +1136,7 @@ fn draw_page(
             }
         }
     });
-    if theme.sheet_style().undershoot && *scroll > 0. {
+    if theme.sheet_style().undershoot && scroll.offset > 0. {
         ui.draw(
             nori_ui::scroll_effect::Undershoot(theme.colors.shade),
             content,
@@ -1148,9 +1145,7 @@ fn draw_page(
     if !ui.is_interactive() {
         focus_order.truncate(retained);
     }
-    dialog
-        .scrollbar
-        .show(ui, content, height, &mut dialog.scroll);
+    view.overlay(ui, scroll);
 }
 
 fn draw_form_field(

@@ -265,11 +265,13 @@ enum PathAction {
     New(Box<creation::Request>),
     Open,
     SaveAs,
+    #[cfg(not(target_arch = "wasm32"))]
     ImportProject,
     #[cfg(target_arch = "wasm32")]
     Relink(String),
     ImportBin,
     ImportTrack,
+    #[cfg(not(target_arch = "wasm32"))]
     Export(&'static str),
     #[cfg(not(target_arch = "wasm32"))]
     SaveFrame(Rc<frame::Snapshot>),
@@ -277,6 +279,7 @@ enum PathAction {
     MediaSync(Rc<shrimply_inspector_core::MediaFileSync>),
     SpeechAudio(Rc<Property>),
     CaptionAudio(usize),
+    #[cfg(not(target_arch = "wasm32"))]
     Settings(serde_json::Value),
 }
 
@@ -424,9 +427,7 @@ pub struct Dialog {
     pub(crate) panel: Option<settings::Panel>,
     pub(crate) scroll: nori::virtual_list::VirtualList,
     pub(crate) focus_order: Vec<FocusTarget>,
-    pub(crate) settings_scroll_limit: f32,
     pub(crate) settings_section: Option<(usize, Option<usize>)>,
-    pub(crate) scrollbar: nori_ui::ScrollOverlay,
     pub(crate) modal_bounds: Option<nori_ui::canvas::Rect>,
     pub(crate) opened_at: Instant,
     pub(crate) closed_at: Option<Instant>,
@@ -439,7 +440,6 @@ pub struct Dialog {
     pub(crate) search_results: Vec<settings::SettingsSearchResult>,
     pub(crate) search_query: String,
     pub(crate) search_scroll: nori::virtual_list::VirtualList,
-    pub(crate) search_bar: nori_ui::ScrollOverlay,
     settings_return: Option<settings::Page>,
     cancel: bool,
 }
@@ -480,9 +480,7 @@ impl Dialog {
             panel: None,
             scroll: Default::default(),
             focus_order: Vec::new(),
-            settings_scroll_limit: 0.0,
             settings_section: None,
-            scrollbar: Default::default(),
             modal_bounds: None,
             opened_at: Instant::now(),
             closed_at: None,
@@ -495,7 +493,6 @@ impl Dialog {
             search_results: Vec::new(),
             search_query: String::new(),
             search_scroll: Default::default(),
-            search_bar: Default::default(),
             settings_return: None,
             cancel: false,
         }
@@ -628,7 +625,6 @@ pub(crate) struct WindowState {
     modifiers: ModifiersState,
     divider: Option<Divider>,
     timeline_capture: Option<shrimply_timeline_nori::scene::PointerButton>,
-    pub(crate) inspector_bar: nori_ui::ScrollOverlay,
     preview_capture: Option<shrimply_preview_interaction_nori::surface::PointerButton>,
     last_press: Option<(Instant, Vec2)>,
     entry_press: Option<(Instant, Vec2, u8)>,
@@ -679,7 +675,6 @@ pub struct App {
     trust_requests: Option<std::sync::mpsc::Receiver<shrimply_trust_core::Request>>,
     #[cfg(not(target_arch = "wasm32"))]
     pending_trust: Option<shrimply_trust_core::Request>,
-    pub inspector_limit: f32,
     pending_add: Option<TrackAddMenuRequest>,
     pending_delete: Option<shrimply_timeline_nori::scene::TrackDeletion>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -825,7 +820,6 @@ pub fn run(#[cfg(target_arch = "wasm32")] gpu: Gpu) -> Result<u8, String> {
         trust_requests: editing.then(shrimply_trust_core::interactive_requests),
         #[cfg(not(target_arch = "wasm32"))]
         pending_trust: None,
-        inspector_limit: 0.,
         pending_add: None,
         pending_delete: None,
         #[cfg(not(target_arch = "wasm32"))]
@@ -1353,11 +1347,23 @@ impl App {
             event_loop.set_control_flow(ControlFlow::Poll);
             return;
         }
-        let playing = matches!(&self.screen, Screen::Editor(editor) if player_state::snapshot(&editor.session.player_state).playing);
+        #[cfg(not(target_arch = "wasm32"))]
+        let playback = matches!(&self.screen, Screen::Editor(editor) if player_state::snapshot(&editor.session.player_state).playing).then_some(now + FRAME);
+        // Browser timer callbacks also run after input and redraw. Preserve the
+        // project's frame deadline across those wakeups instead of drifting by
+        // another display interval every time the event queue goes idle.
+        #[cfg(target_arch = "wasm32")]
+        let playback = match &self.screen {
+            Screen::Editor(editor) => {
+                player_state::next_update(&editor.session.player_state, FRAME)
+                    .map(|delay| Instant::now() + delay)
+            }
+            _ => None,
+        };
+
         let interval = if child_active
             || self.ui.controls.animating
             || self.ui.step_repeat.is_some()
-            || playing
             || self.ui.auto_scroll.is_some()
             || self.ui.touch_scroll.animating()
         {
@@ -1370,6 +1376,7 @@ impl App {
             .flatten()
             .filter(|deadline| *deadline > now)
             .fold(now + interval, Instant::min);
+        let next = playback.map_or(next, |deadline| next.min(deadline));
         event_loop.set_control_flow(ControlFlow::WaitUntil(next));
     }
 }
@@ -1529,6 +1536,9 @@ impl ApplicationHandler<Event> for App {
             }
             Event::Wake => {
                 self.reactive.flush();
+                // Web dispatches AboutToWait after the wake. Advance the clock
+                // there, but still request the reactive layer's redraw below.
+                #[cfg(not(target_arch = "wasm32"))]
                 self.tick(event_loop)
             }
             Event::ReportError(error) => self.report(error),
@@ -1728,10 +1738,10 @@ impl App {
                         .dialog
                         .as_ref()
                         .is_none_or(|dialog| dialog.creation.is_some())
-                    && !launcher.project_bar.dragging()
-                    && !launcher.source_bar.dragging()
-                    && launcher.project_bar.hit(old) == launcher.project_bar.hit(point)
-                    && launcher.source_bar.hit(old) == launcher.source_bar.hit(point)
+                    && !launcher.projects.dragging()
+                    && !launcher.sources.dragging()
+                    && launcher.projects.hit(old) == launcher.projects.hit(point)
+                    && launcher.sources.hit(old) == launcher.sources.hit(point)
                     && self.ui.controls.targets().iter().all(|target| {
                         target.hover_bounds.contains(old) == target.hover_bounds.contains(point)
                             && target.bounds.contains(old) == target.bounds.contains(point)

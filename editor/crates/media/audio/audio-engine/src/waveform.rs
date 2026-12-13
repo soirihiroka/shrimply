@@ -76,7 +76,10 @@ pub fn is_portable(item: &AudioItem) -> bool {
     })
 }
 
-#[cfg(not(target_arch = "wasm32"))]
+// Keep browser memory bounded by the same per-clip limit as the waveform service.
+#[cfg(target_arch = "wasm32")]
+const MAX_BINS: usize = 4 * 1024 * 1024;
+
 pub fn bin_count(item: &AudioItem, density: u32) -> Result<usize, String> {
     let bins = item
         .end
@@ -142,7 +145,13 @@ pub fn load(
             time_from_sample_frame(start, SAMPLE_RATE),
             time_from_sample_frame(length, SAMPLE_RATE),
         )?;
-        math::accumulate_peaks(&mut peaks, &samples, start, SAMPLE_RATE, density);
+        accumulate_peaks(
+            &mut peaks,
+            stereo_peaks(&samples),
+            start,
+            SAMPLE_RATE,
+            density,
+        );
     }
     if cancelled() {
         return Err("Waveform generation canceled".into());
@@ -170,15 +179,16 @@ fn store_peaks(path: PathBuf, peaks: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
+use math::stereo_peaks;
+pub use math::{accumulate_peaks, peak_count};
+
 pub fn from_stereo_samples(samples: &[f32], sample_rate: u32, density: u32) -> Waveform {
     let rate = sample_rate.max(1);
     let density = density.min(rate);
     let frames = samples.len() / CHANNELS;
-    let bins = (frames as u64 * u64::from(density))
-        .div_ceil(u64::from(rate))
-        .max(1) as usize;
+    let bins = peak_count(frames as u64, rate, density);
     let mut peaks = vec![0; bins];
-    math::accumulate_peaks(&mut peaks, samples, 0, rate, density);
+    accumulate_peaks(&mut peaks, stereo_peaks(samples), 0, rate, density);
     Waveform::new(peaks)
 }
 
@@ -189,6 +199,19 @@ impl Waveform {
             peak_pyramid: math::peak_pyramid(&peaks),
             peaks,
         }
+    }
+
+    /// A whole source with no time remapping uses its existing bins directly.
+    pub fn unmodified(&self, item: &AudioItem, track_gain_db: f32, length: usize) -> bool {
+        use shrimply_property_model::timeline_value::TimelineBase;
+        item.time_offset == panko_core::Time::ZERO
+            && item.playback_speed == shrimply_project_document::project::default_playback_speed()
+            && self.peaks.len() == length
+            && item.transitions.intro.is_none()
+            && item.transitions.outro.is_none()
+            && item.transitions.to_next.is_none()
+            && item.gain.decibels.expression_source().is_none()
+            && matches!(item.gain.decibels.base, TimelineBase::Const(gain) if gain + track_gain_db == 0.)
     }
 
     pub fn range(&self, left: f64, right: f64) -> f64 {
@@ -203,19 +226,32 @@ impl Waveform {
 
 mod math {
     use super::CHANNELS;
+    pub fn peak_count(frames: u64, rate: u32, density: u32) -> usize {
+        (frames * u64::from(density))
+            .div_ceil(u64::from(rate))
+            .max(1) as usize
+    }
 
-    pub(super) fn accumulate_peaks(
+    pub fn accumulate_peaks(
         peaks: &mut [u8],
-        samples: &[f32],
+        samples: impl Iterator<Item = f32>,
         start: u64,
         rate: u32,
         density: u32,
     ) {
-        for (index, stereo) in samples.as_chunks::<CHANNELS>().0.iter().enumerate() {
+        for (index, amplitude) in samples.enumerate() {
             let bin = ((start + index as u64) * u64::from(density) / u64::from(rate)) as usize;
-            let peak = stereo[0].abs().max(stereo[1].abs()).clamp(0.0, 1.0);
+            let peak = amplitude.clamp(0.0, 1.0);
             peaks[bin] = peaks[bin].max((peak * f32::from(u8::MAX)).round() as u8);
         }
+    }
+
+    pub(super) fn stereo_peaks(samples: &[f32]) -> impl Iterator<Item = f32> {
+        samples
+            .as_chunks::<CHANNELS>()
+            .0
+            .iter()
+            .map(|[l, r]| l.abs().max(r.abs()))
     }
 
     pub(super) fn peak_in_range(peaks: &[u8], pyramid: &[Vec<u8>], left: f64, right: f64) -> u8 {

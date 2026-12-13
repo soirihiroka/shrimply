@@ -18,3 +18,4 @@ shrimply-scene-3d = { workspace = true }
 shrimply-visual-modifiers = { workspace = true, features = ["preview", "text-mesh"] }
 tracing.workspace = true
 uuid = { workspace = true, features = ["v4", "serde"] }
+web-time = "1"

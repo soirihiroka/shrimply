@@ -3,13 +3,19 @@
 use crate::{
     Rect, Vec2,
     animation::{Instant, Transition},
+    scrollbar::{Axis, Scrollbar},
+    slider,
 };
-use nori_theme::ScrollBehavior;
+use nori_theme::{ScrollBehavior, Theme};
+use panko::Affine2;
 use std::ops::Range;
 
 #[derive(Default)]
 pub struct VirtualList {
     pub offset: f32,
+    limit: f32,
+    viewport: f32,
+    overlay: Overlay,
     pull: f32,
     behavior: ScrollBehavior,
     rebound: Transition,
@@ -17,9 +23,142 @@ pub struct VirtualList {
     wheel_pull: bool,
 }
 
+#[derive(Default)]
+struct Overlay {
+    bar: Option<Scrollbar>,
+    transform: Affine2,
+    slider: slider::Lifecycle,
+    origin: Option<f32>,
+}
+
 impl VirtualList {
+    /// Measure before laying out rows. The overlay and input use this same range,
+    /// including when a retained page reuses its previous layout.
+    pub fn set_extent(&mut self, height: f32, viewport: f32) {
+        self.viewport = viewport.max(0.);
+        self.limit = (height - self.viewport).max(0.);
+        self.offset = self.offset.clamp(0., self.limit);
+    }
+
+    pub fn limit(&self) -> f32 {
+        self.limit
+    }
+
+    /// Keep the content position when a pane is hidden, but release its input.
+    pub fn detach(&mut self) {
+        self.overlay = Overlay::default();
+    }
+
+    pub fn bounds(&self) -> Option<Rect> {
+        self.overlay.bar.map(|bar| bar.bounds)
+    }
+
+    pub fn dragging(&self) -> bool {
+        self.overlay.origin.is_some()
+    }
+
+    fn local(&self, point: Vec2) -> Vec2 {
+        self.overlay.transform.inverse().transform_point2(point)
+    }
+
+    pub fn contains(&self, point: Vec2) -> bool {
+        self.bounds()
+            .is_some_and(|rect| rect.contains(self.local(point)))
+    }
+
+    pub fn hit(&self, point: Vec2) -> bool {
+        self.overlay
+            .bar
+            .is_some_and(|bar| slider::hit_test(bar, self.local(point)))
+    }
+
+    pub fn begin_drag(&mut self, point: Vec2) -> bool {
+        self.begin_local_drag(self.local(point))
+    }
+
+    pub fn begin_local_drag(&mut self, local: Vec2) -> bool {
+        let Some(bar) = self.overlay.bar else {
+            return false;
+        };
+        if self
+            .overlay
+            .slider
+            .begin(bar, local, |v| self.offset = v as f32)
+            != slider::Begin::Drag
+        {
+            return false;
+        }
+        self.pull = 0.;
+        self.scroll(0., false);
+        self.overlay.origin = Some(local.y);
+        true
+    }
+
+    pub fn drag(&mut self, point: Vec2) -> bool {
+        self.drag_local(self.local(point))
+    }
+
+    pub fn drag_local(&mut self, point: Vec2) -> bool {
+        let Some(origin) = self.overlay.origin else {
+            return false;
+        };
+        let delta = point.y - origin;
+        self.overlay.slider.drag_by(f64::from(delta), |v| {
+            self.offset = (v as f32).min(self.limit)
+        })
+    }
+
+    pub fn end_drag(&mut self) -> bool {
+        self.overlay.slider.end_drag();
+        self.overlay.origin.take().is_some()
+    }
+
+    pub fn scrollbar(
+        &mut self,
+        theme: &impl Theme,
+        bounds: Rect,
+        transform: Affine2,
+        pointer: Option<Vec2>,
+    ) -> Option<(slider::Frame, Option<Instant>)> {
+        if self.limit <= 0. || bounds.size().min_element() <= 0. {
+            self.detach();
+            return None;
+        }
+        let style = theme.scrollbar_style(0., false);
+        let overlay = &mut self.overlay;
+        overlay.transform = transform;
+        overlay.bar = Some(Scrollbar {
+            axis: Axis::Vertical,
+            layout: theme.scrollbar_layout(),
+            bounds,
+            content_length: (bounds.height() + self.limit).into(),
+            viewport_length: bounds.height().into(),
+            value: self.offset.into(),
+            color: style.thumb,
+            outline_color: style.outline,
+            state: slider::idle_state(),
+        });
+        Some((
+            overlay.slider.frame(overlay.bar, pointer),
+            overlay.slider.fade_deadline(),
+        ))
+    }
+
+    pub fn reveal(&mut self, range: Range<f32>) {
+        if self.viewport > 0. {
+            let first = (range.end - self.viewport).min(range.start);
+            self.offset = self.offset.clamp(first, range.start).clamp(0., self.limit);
+        }
+    }
+
+    /// Return to the top without losing a retained layer's measured extent.
     pub fn reset(&mut self) {
-        *self = Self::default();
+        *self = Self {
+            limit: self.limit,
+            viewport: self.viewport,
+            behavior: self.behavior,
+            ..Self::default()
+        };
     }
 
     pub fn offset(&self) -> f32 {
@@ -60,39 +199,41 @@ impl VirtualList {
     pub fn scroll_view(
         &mut self,
         delta: f32,
-        limit: f32,
         behavior: ScrollBehavior,
         gesture: bool,
         programmatic: bool,
     ) {
         self.set_scroll_behavior(behavior);
-        if programmatic || limit <= 0. {
-            self.scroll(delta, limit, false);
+        if programmatic || self.limit <= 0. {
+            self.scroll(delta, false);
         } else if gesture {
-            self.scroll(delta, limit, behavior.overshoot_limit.is_some());
+            self.scroll(delta, behavior.overshoot_limit.is_some());
         } else {
-            self.wheel(delta, limit);
+            self.wheel(delta);
         }
     }
 
     /// GTK waits 50ms after the last detent before releasing the edge.
-    pub fn wheel(&mut self, delta: f32, max_offset: f32) {
-        let edge = self.behavior.overshoot_limit.is_some() && max_offset > 0.;
-        self.scroll(delta, max_offset, edge);
+    fn wheel(&mut self, delta: f32) {
+        let edge = self.behavior.overshoot_limit.is_some() && self.limit > 0.;
+        self.scroll(delta, edge);
         if self.pull != 0. {
             self.wheel_pull = true;
             self.release = Some(Instant::now() + std::time::Duration::from_millis(50));
         }
     }
 
-    pub fn scroll(&mut self, delta: f32, max_offset: f32, gesture: bool) {
-        if !delta.is_finite() || !max_offset.is_finite() {
-            return;
+    /// Return whether the content moved so a nested viewport can pass
+    /// unused wheel input up to its parent.
+    pub fn scroll(&mut self, delta: f32, gesture: bool) -> bool {
+        if !delta.is_finite() || !self.limit.is_finite() {
+            return false;
         }
+        let old = self.offset;
         self.release = None;
         self.wheel_pull = false;
-        let remaining = self.offset.clamp(0.0, max_offset.max(0.0)) + delta + self.pull;
-        self.offset = remaining.clamp(0.0, max_offset.max(0.0));
+        let remaining = self.offset.clamp(0.0, self.limit) + delta + self.pull;
+        self.offset = remaining.clamp(0.0, self.limit);
         self.rebound = Transition::default();
         self.pull = if gesture {
             let limit = self
@@ -105,6 +246,7 @@ impl VirtualList {
         } else {
             0.0
         };
+        self.offset != old
     }
 
     pub fn end_gesture(&mut self, cancelled: bool) -> bool {
@@ -122,21 +264,13 @@ impl VirtualList {
     /// Compute the visible rows, including the partially visible first and last rows.
     /// Callers can append more records at any time without resetting the scroll position.
     pub fn visible(&mut self, rows: usize, row_height: f32, viewport: f32) -> Range<usize> {
-        self.visible_shifted(rows, row_height, viewport, 0.0)
+        self.set_extent(rows as f32 * row_height, viewport);
+        Self::visible_range(rows, row_height, viewport, self.offset)
     }
 
-    fn visible_shifted(
-        &mut self,
-        rows: usize,
-        row_height: f32,
-        viewport: f32,
-        shift: f32,
-    ) -> Range<usize> {
-        self.offset = self
-            .offset
-            .clamp(0.0, Self::max_offset(rows, row_height, viewport));
-        let start = ((self.offset - shift) / row_height).floor() as usize;
-        let end = ((self.offset - shift + viewport) / row_height).ceil() as usize;
+    fn visible_range(rows: usize, row_height: f32, viewport: f32, offset: f32) -> Range<usize> {
+        let start = (offset / row_height).floor() as usize;
+        let end = ((offset + viewport) / row_height).ceil() as usize;
         start.min(rows)..end.min(rows)
     }
 
@@ -152,10 +286,27 @@ impl VirtualList {
         gap: f32,
         leading_space: f32,
     ) -> impl Iterator<Item = (usize, Rect)> + use<> {
-        let rows = self.visible_shifted(count, row_height, viewport.height(), leading_space);
-        let offset = self.offset;
+        self.set_extent(count as f32 * row_height - gap, viewport.height());
+        Self::cells_at(
+            viewport,
+            count,
+            row_height,
+            gap,
+            self.offset - leading_space,
+        )
+    }
+
+    /// Project an already measured list into an immutable drawing pass.
+    pub fn cells_at(
+        viewport: Rect,
+        count: usize,
+        row_height: f32,
+        gap: f32,
+        offset: f32,
+    ) -> impl Iterator<Item = (usize, Rect)> {
+        let rows = Self::visible_range(count, row_height, viewport.height(), offset);
         rows.map(move |row| {
-            let top = row as f32 * row_height - offset + leading_space;
+            let top = row as f32 * row_height - offset;
             (
                 row,
                 Rect::from_min_size(

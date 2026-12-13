@@ -3,8 +3,8 @@ use std::{
     cell::{Cell, RefCell},
     fmt::Write,
     rc::Rc,
-    time::{Duration, Instant},
 };
+use web_time::{Duration, Instant};
 
 use ebi_lang::{
     Limits,

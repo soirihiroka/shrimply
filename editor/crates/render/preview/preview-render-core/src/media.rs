@@ -30,6 +30,12 @@ struct Source {
 }
 
 impl Source {
+    fn matches(&self, other: &Self) -> bool {
+        // Asset equality identifies the path. A project can replace the
+        // in-memory reader at that path without changing the byte length.
+        self == other && self.file.bound_reader_identity() == other.file.bound_reader_identity()
+    }
+
     fn is_still(&self) -> bool {
         !matches!(self.kind, Kind::Video | Kind::Animation)
     }
@@ -81,7 +87,7 @@ fn decode_equivalent(a: CompositeAccuracy, b: CompositeAccuracy) -> bool {
 
 impl Request {
     fn matches_source(&self, other: &Self) -> bool {
-        self.id == other.id && self.source == other.source
+        self.id == other.id && self.source.matches(&other.source)
     }
 
     fn matches_decode(&self, other: &Self) -> bool {
@@ -385,11 +391,10 @@ impl Media {
             self.requested.clone_from(&requests);
         }
         let generation = self.shared.generation.load(Ordering::Relaxed);
-        self.frames.retain(|id, (completed, _)| {
-            requests
-                .iter()
-                .any(|r| r.id == *id && r.source == completed.source)
-        });
+        if sources_changed {
+            self.frames
+                .retain(|_, (completed, _)| requests.iter().any(|r| r.matches_source(completed)));
+        }
         let ready = requests.iter().all(|request| {
             self.frames.get(&request.id).is_some_and(|(completed, _)| {
                 // Playback can show the last completed frame. A precise seek,
@@ -527,31 +532,33 @@ mod playback_tests {
 
     #[test]
     fn a_cut_reuses_the_same_artwork_but_never_another_reader_at_the_same_path() {
-        let shared = Shared::default();
+        let shared = Arc::new(Shared::default());
+        let mut media = media_without_worker(shared.clone());
         let mut cache = HashMap::new();
         let mut clip = request("still.svg");
         let artwork = |color: &str| {
-            Asset::from_bytes("still.svg", format!(
-            r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="{color}"/></svg>"#
-        ).into_bytes())
+            let svg = format!(
+                r#"<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><rect width="8" height="8" fill="{color}"/></svg>"#
+            );
+            Asset::from_bytes("still.svg", svg.into_bytes())
         };
         clip.source.file = artwork("red");
         clip.source.kind = Kind::Svg;
         let mut render = |clip: &Request| {
-            let batch = Batch {
-                requests: vec![clip.clone()],
-                decode: DecodeTarget {
-                    epoch: 0,
-                    generation: 0,
-                    reduced_raw: false,
-                },
-            };
-            let frames = decode_batch(&batch, &mut cache, &shared, 1).unwrap();
+            assert!(!media.request(vec![clip.clone()], None).unwrap());
+            let batch = shared.slots.lock().unwrap().pending.take().unwrap();
+            let frames = decode_batch(&batch, &mut cache, &shared, 1);
+            shared.slots.lock().unwrap().completed = Some(Completed {
+                epoch: batch.decode.epoch,
+                generation: batch.decode.generation,
+                frames,
+            });
+            assert!(media.request(vec![clip.clone()], None).unwrap());
             assert_eq!(cache.len(), 1);
-            let Frame::Svg(svg) = &frames[&clip.id].1 else {
+            let Frame::Svg(svg) = &media.frames[&clip.id].1 else {
                 panic!("expected SVG")
             };
-            svg.prepared.clone()
+            (svg.prepared.clone(), cache[&clip.id].source_key())
         };
         let first = render(&clip);
         let ItemAddress::Video { item_id, .. } = &mut clip.id.address else {
@@ -559,9 +566,11 @@ mod playback_tests {
         };
         *item_id = uuid::Uuid::from_u128(2);
         clip.accuracy = CompositeAccuracy::FULLY_ACCURATE;
-        assert!(Arc::ptr_eq(&first, &render(&clip)));
+        assert!(Arc::ptr_eq(&first.0, &render(&clip).0));
         clip.source.file = artwork("tan");
-        assert!(!Arc::ptr_eq(&first, &render(&clip)));
+        let replacement = render(&clip);
+        assert!(!Arc::ptr_eq(&first.0, &replacement.0));
+        assert_ne!(first.1, replacement.1);
     }
 
     #[test]
@@ -722,9 +731,15 @@ struct Cached {
 
 impl Cached {
     fn matches(&self, source: &Source, snapshot: &AssetSnapshot) -> bool {
-        self.source == *source
-            && self.snapshot == *snapshot
-            && self.snapshot.bound_reader_identity() == snapshot.bound_reader_identity()
+        self.snapshot == *snapshot && self.source.matches(source)
+    }
+
+    fn source_key(&self) -> String {
+        let key = self.snapshot.cache_key();
+        match self.snapshot.bound_reader_identity() {
+            Some(reader) => format!("{key}:{reader:x}"),
+            None => key,
+        }
     }
 }
 
@@ -1122,7 +1137,7 @@ fn load(
                     let pixels = image.rgba8()?.to_vec();
                     let plan = shrimply_visual_core::vectorize::Plan::new(
                         modifier.clone(),
-                        &entry.snapshot.cache_key(),
+                        &entry.source_key(),
                     )?;
                     let output = plan.vectorize_rgba(pixels, width, height)?;
                     Frame::Svg(SvgFrame {
@@ -1174,7 +1189,7 @@ fn load(
             }
             Kind::LayeredImage => Frame::LayeredImage(LayeredImageFrame {
                 document: shrimply_layered_image_loader::load(source.file.clone())?,
-                source_key: entry.snapshot.cache_key(),
+                source_key: entry.source_key(),
             }),
         };
         entry.snapshot.ensure_current()?;

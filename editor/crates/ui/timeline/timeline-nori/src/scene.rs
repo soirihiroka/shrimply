@@ -599,6 +599,16 @@ impl Scene {
         self.default_visual_duration = preferences.default_visual_duration;
         self.default_text_font_family = preferences.default_text_font_family.clone();
     }
+    #[cfg(target_arch = "wasm32")]
+    pub fn refresh_waveforms(&mut self, attached: bool) -> Option<&mut WaveformMap> {
+        if self.media_refresh.waveforms.replace(false) || attached {
+            self.media_refresh.redraw.set(true);
+            Some(&mut self.waveforms)
+        } else {
+            None
+        }
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     fn sync_waveforms(&mut self) -> bool {
         if self.media_refresh.waveforms.replace(false) {

@@ -106,8 +106,7 @@ pub(super) fn draw(
         .exit_elapsed(dialog.closed_at.map(|closed| closed.elapsed()))
         .show(ui, body, pointer, |ui, viewport| {
             dialog.modal_bounds = Some(ui.surface_bounds(viewport));
-            dialog.settings_scroll_limit = (alert.size.y - viewport.height()).max(0.);
-            dialog.scroll.offset = dialog.scroll.offset.min(dialog.settings_scroll_limit);
+            dialog.scroll.set_extent(alert.size.y, viewport.height());
             let panel =
                 Rect::from_min_size(viewport.min - vec2(0., dialog.scroll.offset), alert.size);
             dialog.focus_order.clear();
@@ -202,9 +201,7 @@ pub(super) fn draw(
                     close,
                 );
             });
-            dialog
-                .scrollbar
-                .show(ui, viewport, alert.size.y, &mut dialog.scroll);
+            nori_ui::ScrollView::new(viewport).overlay(ui, &mut dialog.scroll);
         });
 }
 
@@ -268,8 +265,7 @@ pub(super) fn draw_picker(dialog: &mut Dialog, ui: &mut Ui<'_>, panel: Rect) {
     } else {
         left
     };
-    dialog.settings_scroll_limit = (height - viewport.height()).max(0.);
-    dialog.scroll.offset = dialog.scroll.offset.clamp(0., dialog.settings_scroll_limit);
+    dialog.scroll.set_extent(height, viewport.height());
     let area = Rect::from_min_size(
         viewport.min - vec2(0., dialog.scroll.offset),
         vec2(viewport.width(), height),
@@ -285,15 +281,11 @@ pub(super) fn draw_picker(dialog: &mut Dialog, ui: &mut Ui<'_>, panel: Rect) {
             );
         });
     });
-    dialog.scrollbar.show(
-        ui,
-        Rect::from_min_max(
-            vec2(panel.left(), viewport.top()),
-            vec2(panel.right(), viewport.bottom()),
-        ),
-        height,
-        &mut dialog.scroll,
-    );
+    nori_ui::ScrollView::new(Rect::from_min_max(
+        vec2(panel.left(), viewport.top()),
+        vec2(panel.right(), viewport.bottom()),
+    ))
+    .overlay(ui, &mut dialog.scroll);
     let bottom = panel.bottom() - if inline { 35. } else { 28. };
     if session.reset {
         ui.draw(

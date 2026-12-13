@@ -61,6 +61,7 @@ pub struct Editor {
     pub meter: AudioMeter,
     pub meter_revision: u64,
     pub scope: scopes::Pane,
+    #[cfg(not(target_arch = "wasm32"))]
     scope_surface: nori_ui::Surface,
     #[cfg(not(target_arch = "wasm32"))]
     scope_audio: Option<ika::gpu::audio_scope::AudioScope>,
@@ -226,6 +227,7 @@ impl Editor {
             paint: None,
             meter: AudioMeter::default(),
             meter_revision: 0,
+            #[cfg(not(target_arch = "wasm32"))]
             scope_surface: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             scope_audio: None,
@@ -279,14 +281,18 @@ impl Editor {
         }
         let now = Instant::now();
         #[cfg(not(target_arch = "wasm32"))]
+        let levels = Some(self.session.audio_levels.take_peaks());
+        #[cfg(target_arch = "wasm32")]
+        let levels = bounds
+            .meter
+            .as_ref()
+            .filter(|_| !state.playing || self.media.video.needs_frame(state))
+            .map(|_| self.media.audio_peaks());
+        if let Some(peaks) = levels
+            && self.meter.update(peaks, now)
         {
-            if self
-                .meter
-                .update(self.session.audio_levels.take_peaks(), now)
-            {
-                self.meter_revision += 1;
-                redraw |= bounds.meter.is_some();
-            }
+            self.meter_revision += 1;
+            redraw |= bounds.meter.is_some();
         }
         #[cfg(not(target_arch = "wasm32"))]
         let inspection_changed = self
@@ -295,11 +301,16 @@ impl Editor {
             .and_then(|i| i.video.as_mut())
             .is_some_and(|video| video.poll());
         #[cfg(target_arch = "wasm32")]
-        let inspection_changed = self
-            .inspection
-            .as_ref()
-            .and_then(|i| i.video.as_ref())
-            .is_some_and(browser::Video::pending);
+        let preview_visible = bounds.preview.size().min_element() > 0.;
+        #[cfg(target_arch = "wasm32")]
+        let inspection_changed = bounds.inspector.is_some()
+            && self
+                .inspection
+                .as_ref()
+                .and_then(|i| i.video.as_ref())
+                .is_some_and(|video| {
+                    video.pending() || (preview_visible && self.media.video.pending())
+                });
         if inspection_changed
             || self
                 .inspector_state
@@ -339,14 +350,13 @@ impl Editor {
         let imported: Option<Result<(), String>> = None;
         redraw |= imported.is_some();
         #[cfg(target_arch = "wasm32")]
-        {
-            redraw |= self.media.video.needs_frame(state);
+        if preview_visible {
+            redraw |= self.media.video.needs_frame(state) || self.surface.frame_pending();
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            redraw |= state.playing;
+            redraw |= state.playing || self.surface.frame_pending();
         }
-        redraw |= self.surface.frame_pending();
         #[cfg(not(target_arch = "wasm32"))]
         {
             redraw |= self.timeline.poll_external_content();
@@ -366,7 +376,13 @@ impl Editor {
         #[cfg(not(target_arch = "wasm32"))]
         let media_error = media.errors.into_iter().next();
         #[cfg(target_arch = "wasm32")]
-        let media_error = None;
+        let media_error = match self.sync_browser_waveforms(false) {
+            Ok(changed) => {
+                redraw |= changed;
+                None
+            }
+            Err(error) => Some(error),
+        };
         (
             redraw,
             update
@@ -723,8 +739,8 @@ impl ProjectPreview<'_> {
                 &project,
                 state,
                 &mut gpu.renderer,
-                content_rect,
-                scale,
+                content_rect.size() * scale,
+                None,
             );
             if let Ok(view) = &result {
                 canvas.image_view_premultiplied(
@@ -736,6 +752,7 @@ impl ProjectPreview<'_> {
             }
             canvas.restore();
             if let Err(e) = result {
+                self.surface.take_frame_pending();
                 canvas.restore();
                 return Err(e);
             }

@@ -189,7 +189,11 @@ pub fn metrics(scrollbar: Scrollbar) -> Option<ScrollbarMetrics> {
         } else {
             0.0
         },
-        scrollbar.layout.min_thumb,
+        // Inline editors can be shorter than the theme minimum. Reserve
+        // one expanded thumb width of travel before applying that minimum.
+        scrollbar.layout.min_thumb.min(f64::from(
+            (track_length - scrollbar.layout.thickness[1]).max(0.),
+        )),
         scrollbar.layout.max_thumb_fraction,
     );
     let thickness = scrollbar_thickness(scrollbar);
@@ -273,7 +277,11 @@ fn scrollbar_track(scrollbar: Scrollbar) -> Rect {
     let thickness = scrollbar_thickness(scrollbar);
     let [idle, expanded] = scrollbar.layout.edge_inset;
     let edge_margin = idle + (expanded - idle) * scrollbar.state.expansion.clamp(0.0, 1.0);
-    let end = scrollbar.layout.end_inset;
+    let extent = match scrollbar.axis {
+        Axis::Horizontal => scrollbar.bounds.width(),
+        Axis::Vertical => scrollbar.bounds.height(),
+    };
+    let end = scrollbar.layout.end_inset.min(extent / 4.);
     match scrollbar.axis {
         Axis::Horizontal => Rect::from_xywh(
             scrollbar.bounds.left() + end,

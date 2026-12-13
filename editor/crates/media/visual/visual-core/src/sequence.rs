@@ -5,6 +5,27 @@ use shrimply_project_document::project::{
 };
 use uuid::Uuid;
 
+/// Follow the selected instance's hosts, then include its whole subtree.
+#[derive(Clone, Copy)]
+pub enum Selection<'a> {
+    Item(&'a ItemAddress),
+    Track(&'a shrimply_project_document::project::TrackAddress),
+}
+
+impl Selection<'_> {
+    pub fn includes(self, active: &ActiveVideoItem<'_>, depth: usize) -> bool {
+        let (path, track, item) = match self {
+            Self::Item(a) => (a.sequence_path(), a.track_id(), Some(a.item_id())),
+            Self::Track(t) => (t.sequence_path(), t.track_id(), None),
+        };
+        if let Some(host) = path.get(depth) {
+            return active.item.id == *host;
+        }
+        depth > path.len()
+            || (active.track_id == track && item.is_none_or(|id| active.item.id == id))
+    }
+}
+
 pub struct ActiveVideoItem<'a> {
     pub track_index: usize,
     pub track_id: Uuid,

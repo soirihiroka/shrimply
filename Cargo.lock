@@ -9431,6 +9431,7 @@ dependencies = [
  "shrimply-discrete-keyframe-graph-nori",
  "shrimply-i18n",
  "uuid",
+ "web-time",
 ]
 
 [[package]]
@@ -9963,6 +9964,7 @@ dependencies = [
  "shrimply-profiling",
  "shrimply-timeline-value",
  "uuid",
+ "web-time",
 ]
 
 [[package]]
@@ -10166,6 +10168,7 @@ dependencies = [
  "shrimply-visual-modifiers",
  "tracing",
  "uuid",
+ "web-time",
 ]
 
 [[package]]

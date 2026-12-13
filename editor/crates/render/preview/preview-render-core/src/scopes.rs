@@ -24,6 +24,7 @@ use panko_core::{Time, time_from_frame, time_ratio_f64};
 use shrimply_audio_engine::spectrogram::{self, Window};
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_components_nori::{
+    VirtualList,
     canvas::{FontId, Rect, Stroke, TimelinePainter, ika_rect, vec2},
     tree::{ROW_HEIGHT, Row},
 };
@@ -307,15 +308,20 @@ impl Pane {
             && self.menu().1.rgb().is_none()
     }
 
-    pub fn can_scroll(&self, height: f32) -> bool {
-        self.menu() == (Some(Context::Ebi), Mode::Selection) && self.tree.limit(height) > 0.
+    pub fn element_list(&mut self) -> Option<&mut VirtualList> {
+        (self.menu() == (Some(Context::Ebi), Mode::Selection)).then_some(&mut self.tree.list)
+    }
+
+    pub fn measure_elements(&mut self, height: f32) -> Option<&mut VirtualList> {
+        let extent = self.tree.visible.len() as f32 * ROW_HEIGHT;
+        let list = self.element_list()?;
+        list.set_extent(extent, height);
+        Some(list)
     }
 
     pub fn scroll(&mut self, delta: f32, height: f32) -> bool {
-        if !self.can_scroll(height) {
-            return false;
-        }
-        self.tree.scroll(delta, height)
+        self.measure_elements(height)
+            .is_some_and(|list| list.scroll(delta, false))
     }
 
     pub fn toggle(&mut self, y: f32, height: f32) -> bool {
@@ -334,7 +340,7 @@ impl Pane {
             self.tree.collapsed.insert(id);
         }
         self.tree.rebuild();
-        self.tree.scroll(0.0, height);
+        self.measure_elements(height);
         true
     }
 
@@ -410,7 +416,7 @@ struct Tree {
     hover: Option<f32>,
     visible: Vec<usize>,
     collapsed: HashSet<String>,
-    offset: f32,
+    list: VirtualList,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -448,11 +454,19 @@ impl Tree {
         ))
     }
 
+    fn offset(&self, height: f32) -> f32 {
+        self.list.offset().min(VirtualList::max_offset(
+            self.visible.len(),
+            ROW_HEIGHT,
+            height,
+        ))
+    }
+
     fn row_at(&self, y: f32, height: f32) -> Option<usize> {
         if !(0.0..height).contains(&y) {
             return None;
         }
-        let index = ((y + self.offset.min(self.limit(height))) / ROW_HEIGHT) as usize;
+        let index = ((y + self.offset(height)) / ROW_HEIGHT) as usize;
         (index < self.visible.len()).then_some(index)
     }
 
@@ -460,21 +474,14 @@ impl Tree {
         self.row_at(self.hover?, height)
     }
 
-    fn limit(&self, height: f32) -> f32 {
-        (self.visible.len() as f32 * ROW_HEIGHT - height).max(0.0)
-    }
-
-    fn scroll(&mut self, delta: f32, height: f32) -> bool {
-        let limit = self.limit(height);
-        let offset = (self.offset.min(limit) + delta).clamp(0.0, limit);
-        if self.offset == offset {
-            return false;
-        }
-        self.offset = offset;
-        true
-    }
-
     fn draw(&self, painter: &TimelinePainter<'_>, bounds: Rect, color: Color) {
+        let rows = VirtualList::cells_at(
+            bounds,
+            self.visible.len(),
+            ROW_HEIGHT,
+            0.,
+            self.offset(bounds.height()),
+        );
         if self.visible.is_empty() {
             painter.system_text_ellipsized(
                 bounds,
@@ -484,10 +491,7 @@ impl Tree {
             );
             return;
         }
-        let offset = self.offset.min(self.limit(bounds.height()));
-        let first = (offset / ROW_HEIGHT) as usize;
-        let stop = (first + (bounds.height() / ROW_HEIGHT) as usize + 2).min(self.visible.len());
-        for index in first..stop {
+        for (index, rect) in rows {
             let (element, expandable) = self.row(index).expect("visible tree row");
             let kind = element.kind.unwrap_or("Group");
             let utilities = self
@@ -506,12 +510,7 @@ impl Tree {
             }
             .draw(
                 painter,
-                Rect::from_xywh(
-                    0.0,
-                    index as f32 * ROW_HEIGHT - offset,
-                    bounds.width(),
-                    ROW_HEIGHT,
-                ),
+                rect,
                 color,
                 self.hovered_row(bounds.height()) == Some(index),
             );

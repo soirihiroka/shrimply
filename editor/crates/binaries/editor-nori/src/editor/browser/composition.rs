@@ -1,0 +1,813 @@
+//! Shared WebGPU rendering for the project, Inspect and exports.
+use super::*;
+use ika::gpu::{
+    canvas::Bitmap,
+    scene::{GpuRenderer, LayerEffect},
+};
+use ika::video::{BrowserSample, BrowserVideo};
+use shrimply_inspector_core::InspectorTarget;
+use shrimply_visual_core::sequence::{self, Selection};
+use shrimply_visual_modifiers::{ModifierEffect, RasterModifierEffect};
+
+enum Raster {
+    Pixel(ika::compositing::PixelEffect),
+    Transform(panko::Mat3),
+    Opacity(f32),
+    Sampling(shrimply_project_types::VideoSampleMethod),
+    Blur(Vec2),
+}
+
+fn raster(
+    effect: &RasterModifierEffect,
+    evaluation: &shrimply_project_evaluation::VisualEvaluation,
+    expressions: &mut shrimply_project_evaluation::TransformExpressionCache,
+) -> Option<Raster> {
+    use ika::compositing::PixelEffect;
+    use shrimply_visual_core::color_effects as color;
+    use shrimply_visual_core::vector_modifiers;
+    use shrimply_visual_modifiers::gaussian_blur::GaussianBlurChannels;
+    Some(Raster::Pixel(match effect {
+        RasterModifierEffect::Transform(m) => {
+            return Some(Raster::Transform(
+                vector_modifiers::transform(m, evaluation, expressions).matrix(),
+            ));
+        }
+        RasterModifierEffect::Opacity(m) => {
+            return Some(Raster::Opacity(vector_modifiers::opacity(
+                m,
+                evaluation,
+                expressions,
+            )));
+        }
+        RasterModifierEffect::Sampling(m) => {
+            return Some(Raster::Sampling(shrimply_project_evaluation::resolve(
+                &m.method,
+                evaluation,
+                expressions,
+            )));
+        }
+        RasterModifierEffect::GaussianBlur(m) if m.channels == GaussianBlurChannels::Rgba => {
+            let radius = shrimply_visual_core::blur::radius(m, evaluation, expressions);
+            return Some(Raster::Blur(radius));
+        }
+        RasterModifierEffect::ColorCorrection(m) => {
+            PixelEffect::ColorCorrection(color::color_correction(m, evaluation, expressions))
+        }
+        RasterModifierEffect::Invert(m) => PixelEffect::Invert {
+            amount: color::invert(m, evaluation, expressions),
+        },
+        RasterModifierEffect::Posterize(m) => PixelEffect::Posterize {
+            levels: color::posterize(m, evaluation, expressions).round() as u32,
+        },
+        RasterModifierEffect::ChannelMixer(m) => {
+            let matrix = color::channel_mixer(m, evaluation, expressions).transpose();
+            PixelEffect::ChannelMixer {
+                red: matrix.x_axis.to_array(),
+                green: matrix.y_axis.to_array(),
+                blue: matrix.z_axis.to_array(),
+            }
+        }
+        RasterModifierEffect::ColorizeDuotone(m) => {
+            let (shadow, highlight) = color::colorize_duotone(m, evaluation, expressions);
+            PixelEffect::Duotone { shadow, highlight }
+        }
+        RasterModifierEffect::Threshold(m) => {
+            let (low, high, amount) = color::threshold(m, evaluation, expressions);
+            PixelEffect::Threshold { low, high, amount }
+        }
+        _ => return None,
+    }))
+}
+
+struct Layers<'a> {
+    canvas: &'a Canvas,
+    count: usize,
+}
+impl Layers<'_> {
+    fn push(&mut self, opacity: f32, effect: LayerEffect) {
+        self.canvas.save_layer_with(opacity, effect);
+        self.count += 1;
+    }
+}
+impl Drop for Layers<'_> {
+    fn drop(&mut self) {
+        for _ in 0..self.count {
+            self.canvas.restore();
+        }
+    }
+}
+
+pub enum Pass<'a> {
+    Preview,
+    Inspect(&'a Video),
+    Export,
+    Scope(&'a project::ItemAddress),
+}
+
+#[derive(Default)]
+pub struct Video {
+    composite: nori_ui::Surface,
+    pub toolbar: shrimply_preview_render_core::playback::toolbar::Toolbar,
+    rendered: Option<(player_state::Snapshot, [u32; 2])>,
+    render_error: Option<String>,
+    isolated: nori_ui::Surface,
+    plotted: Option<(ika::gpu::waveform::Mode, Option<project::ItemAddress>)>,
+    last_playback_frame: Option<Instant>,
+    target: Option<InspectorTarget>,
+    pub(crate) decoder: Option<video::BrowserDecoder>,
+    expressions: shrimply_project_evaluation::TransformExpressionCache,
+    bitmaps: HashMap<u32, Bitmap>,
+    frames: HashMap<String, BrowserSample>,
+}
+impl Video {
+    pub fn inspection(target: InspectorTarget) -> Self {
+        Self {
+            target: Some(target),
+            ..Self::default()
+        }
+    }
+
+    pub fn release_decoder(&mut self) {
+        if self.decoder.take().is_some() {
+            self.rendered = None;
+            self.frames.clear();
+            self.bitmaps.clear();
+        }
+    }
+
+    // The parent draws before Inspect. A matching root selection can reuse
+    // its finished texture without a second decoder, external upload or pass.
+    pub fn inspection_view(
+        &self,
+        target: &InspectorTarget,
+        project: &Project,
+        state: player_state::Snapshot,
+    ) -> Option<&wgpu::TextureView> {
+        if self.rendered.is_none_or(|(last, _)| last != state) {
+            return None;
+        }
+        let selection = match target {
+            InspectorTarget::Item(address) if address.sequence_path().is_empty() => {
+                Selection::Item(address)
+            }
+            InspectorTarget::Track(track) if track.sequence_path().is_empty() => {
+                Selection::Track(track)
+            }
+            _ => return None,
+        };
+        let active = sequence::active_tracks(&project.video_tracks, state.position, None);
+        if active.iter().all(|item| selection.includes(item, 0)) {
+            self.view()
+        } else {
+            None
+        }
+    }
+
+    // An isolated scope replays only the selected layers from this exact
+    // frame. It must never seek or advance the playback decoder.
+    pub(in crate::editor) fn plot(
+        &mut self,
+        sources: &mut HashMap<PathBuf, Source>,
+        project: &Project,
+        selection: &shrimply_timeline_edit::selection_state::SharedSelectionState,
+        gpu: &mut GpuRenderer,
+        plot: &ika::gpu::waveform::Waveform,
+        mode: ika::gpu::waveform::Mode,
+    ) -> Result<(), String> {
+        let Some((state, _)) = self.rendered else {
+            return Ok(());
+        };
+        let target = shrimply_preview_render_core::scope_clip(project, selection);
+        if self
+            .plotted
+            .as_ref()
+            .is_some_and(|(last, clip)| *last == mode && *clip == target)
+        {
+            return Ok(());
+        }
+        let view = if let Some(address) = &target {
+            let item = project.video_item(address).expect("resolved scope clip");
+            // Generated visuals bake their transform into a canvas-sized source.
+            let size = if item.is_generated() || item.source_width == 0 || item.source_height == 0 {
+                [project.canvas_size.width, project.canvas_size.height]
+            } else {
+                [item.source_width, item.source_height]
+            };
+            if size[0].max(size[1]) > gpu.device().limits().max_texture_dimension_2d {
+                return Err("Scope source exceeds the GPU texture limit".into());
+            }
+            let canvas = Canvas::new(size);
+            self.draw(sources, project, state, &canvas, gpu, Pass::Scope(address))?;
+            self.isolated.render(gpu, &canvas, Color::TRANSPARENT)?;
+            self.isolated.view()
+        } else {
+            self.view()
+        };
+        plot.update(
+            gpu.device(),
+            gpu.queue(),
+            view,
+            ika::gpu::waveform::Options {
+                mode,
+                premultiplied: true,
+                ..Default::default()
+            },
+        )?;
+        self.plotted = Some((mode, target));
+        Ok(())
+    }
+
+    fn view(&self) -> Option<&wgpu::TextureView> {
+        if self.render_error.is_some() {
+            return None;
+        }
+        self.composite.view()
+    }
+
+    pub fn pending(&self) -> bool {
+        self.render_error.is_none()
+            && self.decoder.as_ref().is_some_and(|d| {
+                d.missing_frame() || d.pending() && !self.rendered.is_some_and(|(s, _)| s.playing)
+            })
+    }
+
+    pub fn needs_frame(&self, state: player_state::Snapshot) -> bool {
+        self.rendered.is_none_or(|(last, _)| last != state) || self.pending()
+    }
+
+    pub fn preview(
+        &mut self,
+        sources: &mut HashMap<PathBuf, Source>,
+        project: &Project,
+        state: player_state::Snapshot,
+        renderer: &mut GpuRenderer,
+        pixels: Vec2,
+        parent: Option<&Video>,
+    ) -> Result<&wgpu::TextureView, String> {
+        // Use project coordinates, independent of panel size, zoom and pan.
+        let canvas = project.canvas_size;
+        let size = pixels.ceil().max(Vec2::ONE).as_uvec2().to_array();
+        let size = [size[0].min(canvas.width), size[1].min(canvas.height)];
+        let shared = parent.filter(|video| {
+            video.rendered.is_some_and(|(last, _)| last == state) && video.view().is_some()
+        });
+        if shared.is_some() {
+            self.release_decoder();
+        }
+        // A failed frame also consumes its request. Retrying unchanged input
+        // on every event loop tick would leave even a paused editor rendering.
+        if self.rendered != Some((state, size)) || self.pending() {
+            self.rendered = Some((state, size));
+            self.plotted = None;
+            let image = Canvas::new(size);
+            self.render_error = self
+                .draw(
+                    sources,
+                    project,
+                    state,
+                    &image,
+                    renderer,
+                    shared.map_or(Pass::Preview, Pass::Inspect),
+                )
+                .and_then(|()| self.composite.render(renderer, &image, Color::TRANSPARENT))
+                .err();
+            let loading = self.render_error.is_none()
+                && self.decoder.as_ref().is_some_and(|d| d.missing_frame());
+            let elapsed = if state.playing && !loading && self.render_error.is_none() {
+                let now = Instant::now();
+                self.last_playback_frame
+                    .replace(now)
+                    .map(|previous| now.duration_since(previous))
+            } else {
+                self.last_playback_frame = None;
+                None
+            };
+            self.toolbar.update(Some(loading), elapsed, false);
+            if shared.is_some_and(Video::pending) {
+                // Replay the completed sample when the parent finishes seeking.
+                self.rendered = None;
+            }
+        }
+        if let Some(error) = &self.render_error {
+            return Err(error.clone());
+        }
+        Ok(self.composite.view().expect("rendered project texture"))
+    }
+
+    pub fn draw(
+        &mut self,
+        sources: &mut HashMap<PathBuf, Source>,
+        project: &Project,
+        state: player_state::Snapshot,
+        canvas: &Canvas,
+        gpu: &GpuRenderer,
+        pass: Pass<'_>,
+    ) -> Result<(), String> {
+        let now = state.position;
+        let exporting = matches!(pass, Pass::Export);
+        let mode = if exporting {
+            video::Mode::Export
+        } else if state.playing {
+            video::Mode::Playback
+        } else {
+            video::Mode::Scrub
+        };
+        let mut used = Vec::new();
+        let samples = match pass {
+            Pass::Scope(_) => Samples::Replay(&self.frames, &self.bitmaps),
+            Pass::Inspect(parent) => Samples::Replay(&parent.frames, &parent.bitmaps),
+            Pass::Preview | Pass::Export => {
+                self.frames.clear();
+                if let Some(decoder) = self.decoder.as_mut() {
+                    decoder.begin_frame();
+                }
+                Samples::Decode {
+                    decoder: &mut self.decoder,
+                    frames: &mut self.frames,
+                    bitmaps: &mut self.bitmaps,
+                    used: &mut used,
+                }
+            }
+        };
+        canvas.save();
+        let scope_depth = if let Pass::Scope(address) = pass {
+            Some(address.sequence_path().len())
+        } else {
+            let size = project.canvas_size;
+            let [width, height] = canvas.size();
+            canvas.transform(Affine2::from_scale(vec2(
+                width as f32 / size.width as f32,
+                height as f32 / size.height as f32,
+            )));
+            None
+        };
+        let mut frame = Composition {
+            canvas,
+            gpu,
+            project,
+            sources,
+            mode,
+            target: if let Pass::Scope(address) = pass {
+                Some(Selection::Item(address))
+            } else {
+                match &self.target {
+                    Some(InspectorTarget::Item(address)) => Some(Selection::Item(address)),
+                    Some(InspectorTarget::Track(track)) => Some(Selection::Track(track)),
+                    _ => None,
+                }
+            },
+            samples,
+            scope_depth,
+            audio: shrimply_project_evaluation::FrameAudioAnalysis::silent(
+                project.audio_tracks.len(),
+            ),
+            expressions: &mut self.expressions,
+            ancestors: Vec::new(),
+            path: String::new(),
+        };
+        let result = frame.tracks(&project.video_tracks, now);
+        canvas.restore();
+        if matches!(pass, Pass::Preview | Pass::Export) {
+            self.bitmaps.retain(|id, _| used.contains(id));
+            if let Some(decoder) = self.decoder.as_mut() {
+                decoder.end_frame();
+            }
+        }
+        result
+    }
+}
+
+enum Samples<'a> {
+    Decode {
+        decoder: &'a mut Option<video::BrowserDecoder>,
+        frames: &'a mut HashMap<String, BrowserSample>,
+        bitmaps: &'a mut HashMap<u32, Bitmap>,
+        used: &'a mut Vec<u32>,
+    },
+    // Reuse the upload identity as well as the pixels on software decoders.
+    Replay(&'a HashMap<String, BrowserSample>, &'a HashMap<u32, Bitmap>),
+}
+
+struct Composition<'a> {
+    canvas: &'a Canvas,
+    gpu: &'a GpuRenderer,
+    project: &'a Project,
+    audio: shrimply_project_evaluation::FrameAudioAnalysis,
+    sources: &'a mut HashMap<PathBuf, Source>,
+    mode: video::Mode,
+    target: Option<Selection<'a>>,
+    samples: Samples<'a>,
+    scope_depth: Option<usize>,
+    expressions: &'a mut shrimply_project_evaluation::TransformExpressionCache,
+    ancestors: Vec<uuid::Uuid>,
+    path: String,
+}
+
+impl Composition<'_> {
+    fn folded(
+        &mut self,
+        item: &project::VideoItem,
+        reference: project::SequenceReference,
+        sample_time: Time,
+    ) -> Result<(), String> {
+        let Some((sequence, time)) =
+            sequence::resolve(self.project, item, reference, sample_time, &self.ancestors)?
+        else {
+            return Ok(());
+        };
+        // Two instances can be at different source times in the same frame.
+        let prefix = self.path.len();
+        use std::fmt::Write;
+        write!(&mut self.path, "{}/", item.id).unwrap();
+        self.ancestors.push(reference.sequence_id);
+        self.tracks(&sequence.video_tracks, time)?;
+        self.ancestors.pop();
+        self.path.truncate(prefix);
+        Ok(())
+    }
+
+    fn tracks(&mut self, tracks: &[project::VisualTrack], now: Time) -> Result<(), String> {
+        use shrimply_visual_core::clip_transition;
+        let canvas = self.canvas;
+        let project = self.project;
+        let size = project.canvas_size;
+        for active in sequence::active_tracks(tracks, now, None) {
+            if self
+                .target
+                .is_some_and(|target| !target.includes(&active, self.ancestors.len()))
+            {
+                continue;
+            }
+            let held =
+                clip_transition::held_item(active.item, now, active.clip_transition.is_some());
+            let item = held.as_ref();
+            let sample_time = item.playback_sample_time(now);
+            let local = sample_time.saturating_sub(item.start);
+            if !item.visibility.value_at(local).get() {
+                continue;
+            }
+            use project::VideoItemContent;
+            use shrimply_project_evaluation::{
+                VisualEvaluation, resolve_scalar, resolve_transform,
+            };
+            use shrimply_visual_core::{generated, transition, vector_modifiers};
+            // Native scopes sample the selected layer before placement. A
+            // folded host only supplies the nested time and instance path.
+            let depth = self.ancestors.len();
+            if self.scope_depth.is_some_and(|target| depth < target) {
+                if let VideoItemContent::FoldedSequence(reference) = &item.content {
+                    self.folded(item, *reference, sample_time)?;
+                }
+                continue;
+            }
+            let isolated = self.scope_depth == Some(depth);
+            let exporting = self.mode == video::Mode::Export;
+            if exporting {
+                if item.alpha_mask_video.is_some()
+                    || item.compositing.alpha_mask.is_some()
+                    || item.motion_blur.enabled
+                    || item.stabilization_method() != project::VideoStabilizationMethod::Off
+                {
+                    return Err(
+                        "Alpha masks, motion blur and stabilization require native rendering"
+                            .into(),
+                    );
+                }
+            }
+            let evaluation =
+                VisualEvaluation::for_item_with_audio(project, item, sample_time, &self.audio);
+            let transform = resolve_transform(&item.transform, &evaluation, self.expressions);
+            let (matrix, mut opacity) = if isolated {
+                let matrix = if item.is_generated() {
+                    transform.matrix()
+                } else {
+                    panko::Mat3::IDENTITY
+                };
+                (matrix, 1.)
+            } else {
+                let mut matrix = transform.matrix();
+                let mut opacity =
+                    resolve_scalar(&item.compositing.opacity, &evaluation, self.expressions)
+                        .clamp(0., 1.);
+                if let Some((_, effect, visible, _)) =
+                    transition::active_visual_transition(item, now)
+                {
+                    use project::VisualTransitionKind as Kind;
+                    if exporting
+                        && matches!(
+                            effect.kind,
+                            Kind::Wipe
+                                | Kind::Iris
+                                | Kind::ClockWipe
+                                | Kind::Blur
+                                | Kind::Pixelate
+                                | Kind::Dissolve
+                                | Kind::TriangularFold
+                                | Kind::StreakWipe
+                                | Kind::Circles
+                                | Kind::Origami
+                        )
+                    {
+                        return Err(format!("Unsupported visual transition: {:?}", effect.kind));
+                    }
+                    let spatial = transition::spatial(effect, visible, transform.position);
+                    matrix = spatial.transform * matrix;
+                    opacity *= spatial.opacity;
+                }
+                if let Some(clip) = active.clip_transition {
+                    use project::VisualClipTransitionKind as Clip;
+                    if exporting
+                        && !matches!(
+                            clip.definition.kind,
+                            Clip::CrossFade
+                                | Clip::FadeThroughColor
+                                | Clip::Slide
+                                | Clip::Push
+                                | Clip::Zoom
+                        )
+                    {
+                        return Err(format!(
+                            "Unsupported clip transition: {:?}",
+                            clip.definition.kind
+                        ));
+                    }
+                    let spatial = clip_transition::spatial(clip, size);
+                    matrix = spatial.transform * matrix;
+                    opacity *= spatial.opacity;
+                    if let Some((color, alpha)) =
+                        clip_transition::color_layer(clip_transition::ActiveClipTransition {
+                            role: clip_transition::ClipTransitionRole::Outgoing,
+                            ..clip
+                        })
+                        .filter(|_| clip.role == clip_transition::ClipTransitionRole::Incoming)
+                    {
+                        canvas.rect(
+                            ika_rect(Rect::from_xywh(
+                                0.,
+                                0.,
+                                size.width as f32,
+                                size.height as f32,
+                            )),
+                            Corners::Round(0.),
+                            color.alpha_multiply(alpha).into(),
+                        );
+                    }
+                }
+                (matrix, opacity)
+            };
+            use shrimply_project_types::VideoSampleMethod;
+            let mut method = item.sample_method.value_at(local);
+            let rect = ika_rect(Rect::from_xywh(
+                0.,
+                0.,
+                item.source_width as f32,
+                item.source_height as f32,
+            ));
+            // Restore in stack order, including on early return from a missing source.
+            let mut layers = Layers { canvas, count: 0 };
+            let blend = item.compositing.blend_mode.value_at(local);
+            if !isolated
+                && !matches!(
+                    blend,
+                    project::LayerBlendMode::Normal | project::LayerBlendMode::PassThrough
+                )
+            {
+                layers.push(opacity, LayerEffect::Blend(blend));
+                opacity = 1.;
+            }
+            for modifier in item.modifiers.iter().rev().filter(|m| m.enabled) {
+                if modifier.alpha_mask.is_some() {
+                    if exporting {
+                        return Err("Modifier alpha masks are unavailable".into());
+                    }
+                    continue;
+                }
+                let ModifierEffect::Raster(effect) = &modifier.effect else {
+                    if exporting
+                        && !(matches!(modifier.effect, ModifierEffect::Vector(_))
+                            && matches!(
+                                item.content,
+                                VideoItemContent::Text(_) | VideoItemContent::Shape(_)
+                            ))
+                    {
+                        return Err("Unsupported visual modifier".into());
+                    }
+                    continue;
+                };
+                match raster(effect, &evaluation, self.expressions) {
+                    Some(Raster::Pixel(effect)) => layers.push(1., LayerEffect::Pixel(effect)),
+                    Some(Raster::Transform(transform)) => {
+                        canvas.save();
+                        layers.count += 1;
+                        canvas.concat(transform);
+                    }
+                    Some(Raster::Opacity(alpha)) => opacity *= alpha,
+                    Some(Raster::Sampling(sampling)) => method = sampling,
+                    Some(Raster::Blur(radius)) => {
+                        // Match gaussian_weight in Ika's shared Slang kernels.
+                        let sigma = radius * 0.5 * canvas.pixel_scale();
+                        for (sigma, horizontal) in [(sigma.y, false), (sigma.x, true)] {
+                            if sigma > 0. {
+                                layers.push(1., LayerEffect::Blur { sigma, horizontal });
+                            }
+                        }
+                    }
+                    None if exporting => return Err("Unsupported raster modifier".into()),
+                    None => {}
+                }
+            }
+            let sampling = match method {
+                VideoSampleMethod::Nearest => ImageSampling::Nearest,
+                VideoSampleMethod::Bilinear => ImageSampling::Linear,
+                _ if exporting && method != VideoSampleMethod::Bicubic => {
+                    return Err(format!("{method:?} sampling is unavailable for export"));
+                }
+                _ if self.mode != video::Mode::Playback => ImageSampling::Bicubic,
+                _ => ImageSampling::Linear,
+            };
+            match &item.content {
+                VideoItemContent::Shape(_) | VideoItemContent::Text(_) => {
+                    use ika::gpu::canvas::Operation;
+                    let mut operations = Vec::new();
+                    for modifier in item
+                        .modifiers
+                        .iter()
+                        .filter(|v| v.enabled && v.alpha_mask.is_none())
+                    {
+                        if let ModifierEffect::Vector(effect) = &modifier.effect {
+                            operations.extend(vector_modifiers::operation(
+                                effect,
+                                &evaluation,
+                                self.expressions,
+                            ));
+                        }
+                    }
+                    let masks = shrimply_visual_core::text::take_masks(&mut operations);
+                    let prepared = generated::prepare_vector(
+                        size,
+                        item,
+                        evaluation,
+                        generated::transition(item, now, false),
+                        self.expressions,
+                        masks,
+                        false,
+                    )?;
+                    operations.insert(
+                        0,
+                        Operation::Transform(matrix * prepared.offset.matrix).into(),
+                    );
+                    if opacity < 1. {
+                        operations.insert(0, Operation::Opacity(opacity).into());
+                    }
+                    prepared.visual.draw_on(canvas, &operations)?;
+                    continue;
+                }
+                VideoItemContent::FoldedSequence(reference) => {
+                    if blend == project::LayerBlendMode::PassThrough && opacity == 1. {
+                        canvas.save();
+                    } else {
+                        canvas.save_layer(opacity);
+                    }
+                    layers.count += 1;
+                    canvas.concat(matrix);
+                    canvas.clip_rect(rect, Corners::Round(0.));
+                    self.folded(item, *reference, sample_time)?;
+                    continue;
+                }
+                VideoItemContent::Background(background) => {
+                    let resolved = shrimply_visual_core::background::resolve(
+                        background,
+                        &evaluation,
+                        self.expressions,
+                    );
+                    if let shrimply_background::BackgroundGenerator::SolidColor(solid) =
+                        &resolved.generator
+                    {
+                        canvas.save();
+                        canvas.concat(matrix);
+                        canvas.rect(
+                            rect,
+                            Corners::Round(0.),
+                            solid.color.value_at(local).alpha_multiply(opacity).into(),
+                        );
+                        canvas.restore();
+                    } else if exporting {
+                        return Err("Unsupported background generator".into());
+                    }
+                    continue;
+                }
+                _ => {}
+            }
+            let source = self.sources.get_mut(item.file.path()).filter(|source| {
+                source.video.is_some() || source.image.is_some() || source.texture.is_some()
+            });
+            let Some(source) = source else {
+                if exporting {
+                    return Err(format!(
+                        "Offline or unsupported visual source: {}",
+                        item.file.display()
+                    ));
+                }
+                continue;
+            };
+            let mut frame = None;
+            if let Some(video) = &source.video {
+                let key = format!("{}{}", self.path, item.id);
+                match &mut self.samples {
+                    Samples::Decode {
+                        decoder: slot,
+                        frames,
+                        ..
+                    } => {
+                        let decoder = slot.get_or_insert_with(|| {
+                            let mut decoder = video::BrowserDecoder::for_preview();
+                            decoder.set_webgpu(
+                                self.gpu.device().clone(),
+                                self.gpu.queue().clone(),
+                                true,
+                            );
+                            decoder.begin_frame();
+                            decoder
+                        });
+                        let Some(target) = project::video_source_time_at(item, now) else {
+                            continue;
+                        };
+                        let next = project::video_source_time_at(
+                            item,
+                            now.saturating_add(project.frame_step()),
+                        );
+                        frame = decoder.sample(video, &key, target, next, self.mode)?;
+                        if let Some(sample) = &frame {
+                            frames.insert(key, sample.clone());
+                        }
+                    }
+                    Samples::Replay(frames, _) => frame = frames.get(&key).cloned(),
+                }
+            } else if let Some(bitmap) = &source.image {
+                let texture = ika::gpu::copy_external_rgba(
+                    self.gpu.device(),
+                    self.gpu.queue(),
+                    &wgpu::ExternalImageSource::ImageBitmap(bitmap.clone()),
+                )?;
+                source.texture = Some(texture.create_view(&Default::default()));
+                bitmap.close();
+                source.image = None;
+            }
+            let orientation = if let Some(BrowserSample::Hardware(frame)) = &frame
+                && frame.rotation() != 0
+            {
+                let size = vec2(item.source_width as f32, item.source_height as f32);
+                let (rotation, encoded) =
+                    ebi_core::math::media::orient_video(frame.rotation(), size)?;
+                Some((Affine2::from_translation(size * 0.5) * rotation, encoded))
+            } else {
+                None
+            };
+            canvas.save();
+            canvas.concat(matrix);
+            let rect = if let Some((placement, size)) = orientation {
+                canvas.transform(placement);
+                ika_rect(Rect::from_center_size(Vec2::ZERO, size))
+            } else {
+                rect
+            };
+            match frame {
+                Some(BrowserSample::Hardware(frame)) => match frame.data() {
+                    BrowserVideo::Texture {
+                        view,
+                        premultiplied: true,
+                    } => canvas.image_view_premultiplied(rect, view, opacity, sampling),
+                    BrowserVideo::Texture { view, .. } => {
+                        canvas.image_view(rect, view, opacity, sampling)
+                    }
+                    BrowserVideo::External(image) => {
+                        canvas.web_video(rect, image, frame.id(), opacity, sampling)
+                    }
+                },
+                Some(BrowserSample::Software { id, rgba }) => {
+                    let bitmap = match &mut self.samples {
+                        Samples::Replay(_, bitmaps) => &bitmaps[&id],
+                        Samples::Decode { bitmaps, used, .. } => {
+                            used.push(id);
+                            bitmaps.entry(id).or_insert_with(|| {
+                                Bitmap::new(
+                                    source.video.as_ref().unwrap().metadata().display_size(),
+                                    rgba,
+                                )
+                                .expect("decoded RGBA frame")
+                            })
+                        }
+                    };
+                    canvas.image_sampled(rect, bitmap, opacity, sampling);
+                }
+                None => {
+                    if let Some(view) = &source.texture {
+                        canvas.image_view(rect, view, opacity, sampling);
+                    }
+                }
+            }
+            canvas.restore();
+        }
+        Ok(())
+    }
+}

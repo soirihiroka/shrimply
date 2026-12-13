@@ -162,14 +162,11 @@ struct RecordingPass {
 
 impl RecordingPass {
     fn new(clip: LiveClipPlacement<'_>, shared_id: Option<Uuid>, manual: bool) -> Self {
-        let skipped = clip
-            .visible_start
-            .saturating_sub(clip.start)
-            .scaled(clip.speed);
+        let source_offset = live_state::recording_source_offset(&clip);
         Self {
             address: clip.address,
             range: clip.visible_start..clip.visible_end,
-            source_offset: Time::ZERO.signed_sub(skipped),
+            source_offset,
             speed: clip.speed,
             playhead: clip.visible_start,
             shared_id,

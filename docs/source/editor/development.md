@@ -28,8 +28,20 @@ with WebGPU and File System Access enabled. Grant local font and capture access
 when prompted. File permissions and media links belong to the browser profile
 and site origin. Reopen projects there or relink missing media in File Properties.
 
-Browser export uses WebCodecs and FFmpeg to write WebM with VP8 and Opus.
-Advanced effects that require the native renderer must be exported on desktop.
+For playback profiling, check both WebGPU and browser compositing in
+`chrome://gpu`. A hardware WebGPU adapter can still present through a software
+compositor. Measure the first play separately from subsequent runs. Shader
+compilation and decoder startup can affect the first few frames.
+
+The preview, Inspect and video scopes use Ika’s GPU textures. Copy or save a
+preview as a PNG at project resolution. WebM export transfers the finished
+frames to WebCodecs and uses FFmpeg to mux VP8 video and Opus audio. Check
+the rendered output when testing a browser or driver change. A valid frame
+count alone can miss an empty canvas handoff.
+
+Some native effects are unavailable in the browser. For example, export rejects
+motion blur, stabilization and alpha masks. Use desktop rendering for projects
+that depend on these effects or on audio-driven expressions.
 
 Speech generation uses the configured compute server. The browser keeps generated
 audio in IndexedDB alongside the project’s media links. Keep that site data when

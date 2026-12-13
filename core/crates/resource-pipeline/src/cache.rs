@@ -99,6 +99,16 @@ impl<K: Eq + Hash + Clone, V, R: Clone> Cache<K, V, R> {
         self.ages.remove(&entry.used);
         Some(entry.value)
     }
+    /// Reuse the least recently used compatible allocation without evicting
+    /// more recent resources or touching the ages of non-matching entries.
+    pub fn take_oldest_matching(&mut self, mut matches: impl FnMut(&K, &R) -> bool) -> Option<R> {
+        let key = self
+            .ages
+            .values()
+            .find(|key| matches(key, &self.entries[*key].value))?
+            .clone();
+        self.remove(&key)
+    }
     pub fn rekey(&mut self, mut update: impl FnMut(K) -> Option<K>) {
         let entries = std::mem::take(&mut self.entries);
         self.bytes = 0;

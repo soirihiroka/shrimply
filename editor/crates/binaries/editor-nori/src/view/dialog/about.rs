@@ -234,12 +234,8 @@ fn draw_page(dialog: &mut Dialog, page: About, ui: &mut Ui<'_>, panel: Rect) {
         }
     });
     let height = y - origin;
-    dialog.settings_scroll_limit = (height - viewport.height()).max(0.);
-    if dialog.scroll.offset > dialog.settings_scroll_limit {
-        dialog.scroll.offset = dialog.settings_scroll_limit;
-        ui.controls.animating = true;
-    }
-    dialog
-        .scrollbar
-        .show(ui, viewport, height, &mut dialog.scroll);
+    let previous = dialog.scroll.offset();
+    dialog.scroll.set_extent(height, viewport.height());
+    ui.controls.animating |= dialog.scroll.offset() != previous;
+    nori_ui::ScrollView::new(viewport).overlay(ui, &mut dialog.scroll);
 }

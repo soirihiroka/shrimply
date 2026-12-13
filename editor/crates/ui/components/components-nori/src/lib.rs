@@ -1,5 +1,5 @@
 use ika::gpu::canvas::Canvas;
-pub use nori::input;
+pub use nori::{input, virtual_list::VirtualList};
 pub use nori_ui::scroll_effect::{
     Edge, OVERSHOOT_MAX_DISTANCE, OVERSHOOT_VISIBLE_DISTANCE, draw_overshoot, overshoot_distance,
 };
