@@ -2,7 +2,7 @@
 use crate::{Button, ButtonStyle, Component, Frame, Icon, Role, Theme, canvas::Rect};
 use crate::{
     button::Radius,
-    canvas::{Color, FontId, vec2},
+    canvas::{Color, FontId},
 };
 use std::hash::Hash;
 
@@ -43,7 +43,7 @@ where
         let padding = 3_f32.min(bounds.size().min_element() * 0.5);
         let bounds = if let Some((bg, _)) = colors {
             ui.painter.rect_filled(bounds, radius, bg);
-            bounds.outset(vec2(-padding, -padding))
+            crate::math::inset_xy(bounds, padding, padding)
         } else {
             bounds
         };

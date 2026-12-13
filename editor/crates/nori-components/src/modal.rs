@@ -71,7 +71,6 @@ pub struct Modal {
     margin: f32,
     sheet_pull: Option<f64>,
     alert_radius: Option<f32>,
-    dim: Option<f32>,
     background: Option<Color>,
     elapsed: Option<Duration>,
     exit_elapsed: Option<Duration>,
@@ -84,7 +83,6 @@ impl Modal {
             margin: 0.0,
             sheet_pull: None,
             alert_radius: None,
-            dim: None,
             background: None,
             elapsed: None,
             exit_elapsed: None,
@@ -106,11 +104,6 @@ impl Modal {
 
     pub fn margin(mut self, margin: f32) -> Self {
         self.margin = margin.max(0.0);
-        self
-    }
-
-    pub fn dim(mut self, opacity: f32) -> Self {
-        self.dim = Some(opacity.clamp(0.0, 1.0));
         self
     }
 
@@ -163,7 +156,6 @@ impl Modal {
             let available = (parent_size - padding * 2.0).max(Vec2::ZERO);
             Rect::from_center_size(parent.center(), self.size.min(available))
         };
-        // Freeze the entrance at dismissal so an interrupted transition never jumps.
         let (opened, progress, animating) = crate::math::open_exit_progress(
             style.motion,
             style.exit,
@@ -174,16 +166,14 @@ impl Modal {
         let progress = progress as f32;
         let opacity = progress.clamp(0.0, 1.0);
         frame.controls.animating |= animating;
-        frame.controls.modal();
         frame.pointer = pointer;
         frame.painter.rect_filled(
             parent,
             0.0,
-            Color::<f32>::BLACK.alpha_multiply(self.dim.unwrap_or(style.scrim_opacity) * opacity),
+            Color::<f32>::BLACK.alpha_multiply(style.scrim_opacity * opacity),
         );
         let palette = frame.theme.palette();
         let radius = self.alert_radius.unwrap_or(palette.dialog_radius);
-        let center = surface.center();
         let (scale, slide) = if compact {
             (1., (1. - opacity) * surface.height())
         } else {
@@ -195,43 +185,58 @@ impl Modal {
                 ModalTransition::ZoomIn(from) => (from + (1. - from) * opened as f32, 0.),
             }
         };
+        frame.show_overlay_shell(Some(parent), opacity, scale, surface.center(), slide, |frame| {
+            let shell = if compact {
+                Rect::from_min_max(surface.min, surface.max + Vec2::new(0.0, radius))
+            } else {
+                surface
+            };
+            let canvas = frame.painter.canvas();
+            if !compact && style.shadow > 0.0 {
+                let shadow = Color::<f32>::from(Color::from_rgb_u32(0x000006));
+                let s = style.shadow_strength;
+                frame.painter.offset_shadows(
+                    shell,
+                    radius,
+                    shadow,
+                    &[
+                        (0., 2., style.shadow * 2., 0.03 * s),
+                        (0., 2., style.shadow * (10. / 14.), 0.10 * s),
+                        (0., 1., 0., 0.05 * s),
+                    ],
+                );
+            }
+            frame.overlay_surface(shell, radius, self.background.unwrap_or(palette.dialog));
+            canvas.clip_rect(ika_rect(shell), frame.painter.corners(shell, radius));
+            draw(frame, surface);
+            frame.painter.rect_stroke(
+                shell.outset(Vec2::splat(-0.5)),
+                radius,
+                crate::canvas::Stroke::new(1.0, Color::<f32>::WHITE.alpha_multiply(0.07)),
+                crate::canvas::StrokeKind::Inside,
+            );
+        });
+    }
+}
+
+impl<A: Copy + Eq + std::hash::Hash, T: Theme> Frame<'_, A, T> {
+    pub(crate) fn show_overlay_shell(
+        &mut self,
+        clip: Option<Rect>,
+        opacity: f32,
+        scale: f32,
+        pivot: Vec2,
+        slide: f32,
+        draw: impl FnOnce(&mut Self),
+    ) {
         let transform = Affine2::from_scale_angle_translation(
             Vec2::splat(scale),
             0.0,
-            center * (1.0 - scale) + Vec2::new(0.0, slide),
+            pivot * (1.0 - scale) + Vec2::new(0.0, slide),
         );
-        frame.with_opacity_layer(Some(parent), opacity, |frame| {
-            frame.with_modal_transform(transform, |frame| {
-                let shell = if compact {
-                    Rect::from_min_max(surface.min, surface.max + Vec2::new(0.0, radius))
-                } else {
-                    surface
-                };
-                let canvas = frame.painter.canvas();
-                if !compact && style.shadow > 0.0 {
-                    let shadow = Color::<f32>::from(Color::from_rgb_u32(0x000006));
-                    let s = style.shadow_strength;
-                    frame.painter.offset_shadows(
-                        shell,
-                        radius,
-                        shadow,
-                        &[
-                            (0., 2., style.shadow * 2., 0.03 * s),
-                            (0., 2., style.shadow * (10. / 14.), 0.10 * s),
-                            (0., 1., 0., 0.05 * s),
-                        ],
-                    );
-                }
-                frame.overlay_surface(shell, radius, self.background.unwrap_or(palette.dialog));
-                canvas.clip_rect(ika_rect(shell), frame.painter.corners(shell, radius));
-                draw(frame, surface);
-                frame.painter.rect_stroke(
-                    shell.outset(Vec2::splat(-0.5)),
-                    radius,
-                    crate::canvas::Stroke::new(1.0, Color::<f32>::WHITE.alpha_multiply(0.07)),
-                    crate::canvas::StrokeKind::Inside,
-                );
-            });
+        self.controls.modal();
+        self.with_opacity_layer(clip, opacity, |frame| {
+            frame.with_modal_transform(transform, draw);
         });
     }
 }

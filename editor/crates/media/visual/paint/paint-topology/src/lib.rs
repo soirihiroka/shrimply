@@ -369,7 +369,12 @@ fn split_segments(segments: &[Segment], epsilon: f64) -> (Vec<DVec2>, Vec<(usize
     (vertices, edges.into_iter().collect())
 }
 
-fn intersections(left: SegMeta, right: SegMeta, epsilon: f64, eps_sq: f64) -> ([(f64, f64); 4], usize) {
+fn intersections(
+    left: SegMeta,
+    right: SegMeta,
+    epsilon: f64,
+    eps_sq: f64,
+) -> ([(f64, f64); 4], usize) {
     let mut out = [(0.0, 0.0); 4];
     let mut count = 0;
     let offset = right.start - left.start;
@@ -583,7 +588,11 @@ fn cmp_vec2(left: &Vec2, right: &Vec2) -> Ordering {
 }
 
 fn canonicalize_loop(points: &mut [Vec2]) {
-    if let Some((index, _)) = points.iter().enumerate().min_by(|(_, l), (_, r)| cmp_vec2(l, r)) {
+    if let Some((index, _)) = points
+        .iter()
+        .enumerate()
+        .min_by(|(_, l), (_, r)| cmp_vec2(l, r))
+    {
         points.rotate_left(index);
     }
 }

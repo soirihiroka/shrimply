@@ -119,11 +119,15 @@ pub struct TextEntry {
     font: ika_fonts::typography::TextStyle,
 }
 
-#[derive(Clone)]
+const BULLET: &str = "•";
+const MASK_64: &str = "••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••••";
+
+#[derive(Clone, Copy)]
 enum SelectionGesture {
     Characters,
     Span {
-        range: Range<usize>,
+        start: usize,
+        end: usize,
         paragraph: bool,
     },
     Existing(usize),
@@ -206,15 +210,20 @@ impl TextEntry {
         (area.size().min_element() > 0.).then_some((node, area))
     }
 
-    pub fn adjust_scrollbar(&mut self, request: &nori_input::accesskit::ActionRequest) -> bool {
-        if let Some(list) = &mut self.multiline
-            && crate::scrollbar::adjust_list(list, request)
-        {
+    fn with_multiline_scroll(
+        &mut self,
+        action: impl FnOnce(&mut crate::VirtualList) -> bool,
+    ) -> bool {
+        if self.multiline.as_mut().is_some_and(action) {
             self.scrolled();
             true
         } else {
             false
         }
+    }
+
+    pub fn adjust_scrollbar(&mut self, request: &nori_input::accesskit::ActionRequest) -> bool {
+        self.with_multiline_scroll(|list| crate::scrollbar::adjust_list(list, request))
     }
 
     pub fn scrollbar_hit(&self, position: Vec2) -> bool {
@@ -230,28 +239,36 @@ impl TextEntry {
 
     /// Return false at an edge so the parent scroll view can take over.
     pub fn scroll_by(&mut self, pixels: f32) -> bool {
-        if !self
-            .multiline
-            .as_mut()
-            .is_some_and(|list| list.scroll(pixels, false))
-        {
-            return false;
-        }
-        self.scrolled();
-        true
+        self.with_multiline_scroll(|list| list.scroll(pixels, false))
     }
 
     fn layout(&self, text: &str) -> std::rc::Rc<crate::canvas::CachedText> {
+        let wrap = self.read_only || self.is_multiline();
         let width = self
             .geometry
-            .filter(|_| self.read_only || self.is_multiline())
+            .filter(|_| wrap)
             .map(|g| g.content.width().max(1.));
-        text_layout_with_style(
-            text,
-            &self.font,
-            width,
-            self.read_only || self.is_multiline(),
-        )
+        text_layout_with_style(text, &self.font, width, wrap)
+    }
+
+    fn plain_layout(&self) -> Option<std::rc::Rc<crate::canvas::CachedText>> {
+        (!self.password).then(|| self.layout(self.text()))
+    }
+
+    fn to_display_offset(text: &str, offset: usize, password: bool) -> usize {
+        if password {
+            text[..offset].chars().count() * BULLET.len()
+        } else {
+            offset
+        }
+    }
+
+    fn from_display_offset(&self, offset: usize) -> usize {
+        if self.password {
+            self.byte_index(offset / BULLET.len())
+        } else {
+            offset
+        }
     }
 
     pub fn password(mut self, password: bool) -> Self {
@@ -266,10 +283,15 @@ impl TextEntry {
         Self::display(self.text(), self.password)
     }
     fn display(text: &str, password: bool) -> std::borrow::Cow<'_, str> {
-        if password {
-            "•".repeat(text.chars().count()).into()
+        if !password {
+            return text.into();
+        }
+        let count = text.chars().count();
+        let bytes = count * BULLET.len();
+        if bytes <= MASK_64.len() {
+            MASK_64[..bytes].into()
         } else {
-            text.into()
+            BULLET.repeat(count).into()
         }
     }
     fn byte_index(&self, character: usize) -> usize {
@@ -340,11 +362,8 @@ impl TextEntry {
     /// UTF-8 offsets into display_text, which may have different byte lengths.
     pub fn display_selection(&self) -> Range<usize> {
         let range = self.selection();
-        if !self.password {
-            return range;
-        }
-        let masked = |byte| self.text()[..byte].chars().count() * '•'.len_utf8();
-        masked(range.start)..masked(range.end)
+        Self::to_display_offset(self.text(), range.start, self.password)
+            ..Self::to_display_offset(self.text(), range.end, self.password)
     }
 
     pub fn selection(&self) -> Range<usize> {
@@ -359,10 +378,7 @@ impl TextEntry {
     }
 
     pub fn select_chars(&mut self, anchor: usize, focus: usize) {
-        // Assistive clients count scalar values. A requested endpoint may
-        // fall inside a shaped cluster. Expand ranges outwards and place a
-        // collapsed caret after the cluster, as for a trailing-edge click.
-        let layout = (!self.password).then(|| self.layout(self.text()));
+        let layout = self.plain_layout();
         let endpoint = |index, other| {
             let byte = self.byte_index(index);
             let Some(layout) = &layout else { return byte };
@@ -395,10 +411,17 @@ impl TextEntry {
         self.current.anchor_affinity = self.current.affinity;
     }
 
-    fn set_selection(&mut self, cursor: usize, anchor: usize) {
+    fn reset_edit_state(&mut self, clear_gesture: bool) {
         self.revision = next_revision();
         self.blink.restart();
         self.preedit = None;
+        if clear_gesture {
+            self.gesture = None;
+        }
+    }
+
+    fn set_selection(&mut self, cursor: usize, anchor: usize) {
+        self.reset_edit_state(false);
         self.current.cursor = cursor;
         self.current.anchor = anchor;
         self.current.affinity = Affinity::Downstream;
@@ -474,10 +497,7 @@ impl TextEntry {
         if self.read_only {
             return;
         }
-        self.revision = next_revision();
-        self.gesture = None;
-        self.blink.restart();
-        self.preedit = None;
+        self.reset_edit_state(true);
         let (from, to) = if redo {
             (&mut self.future, &mut self.past)
         } else {
@@ -490,7 +510,7 @@ impl TextEntry {
 
     fn boundary(&self, index: usize, direction: i32, word: bool) -> usize {
         let text = self.text();
-        if self.password {
+        let Some(layout) = self.plain_layout() else {
             if word {
                 return if direction < 0 { 0 } else { text.len() };
             }
@@ -502,10 +522,7 @@ impl TextEntry {
             } else {
                 index + text[index..].chars().next().map_or(0, char::len_utf8)
             };
-        }
-        let layout = self.layout(text);
-        // Deletion is logical even in a visual RTL run. Follow only the
-        // clusters being crossed, without collecting or sorting the paragraph.
+        };
         let cursor = Cursor::from_byte_index(&layout.paragraph, index, Affinity::Downstream);
         let backwards = direction < 0;
         let mut cluster = if backwards {
@@ -537,22 +554,21 @@ impl TextEntry {
     }
 
     fn span_at(&self, point: Vec2, paragraph: bool) -> Range<usize> {
-        if self.password || (paragraph && !self.is_multiline()) {
+        let Some(layout) = self
+            .plain_layout()
+            .filter(|_| !paragraph || self.is_multiline())
+        else {
             return 0..self.text().len();
-        }
-        let layout = self.layout(self.text());
+        };
         if paragraph {
-            return Selection::hard_line_from_point(&layout.paragraph, point.x, point.y)
-                .text_range();
+            Selection::hard_line_from_point(&layout.paragraph, point.x, point.y).text_range()
+        } else {
+            Selection::word_from_point(&layout.paragraph, point.x, point.y).text_range()
         }
-        Selection::word_from_point(&layout.paragraph, point.x, point.y).text_range()
     }
 
     fn word_direction(&self, direction: i32) -> i32 {
-        if self.password {
-            return direction;
-        }
-        if self.layout(self.text()).paragraph.is_rtl() {
+        if self.plain_layout().is_some_and(|l| l.paragraph.is_rtl()) {
             -direction
         } else {
             direction
@@ -560,13 +576,11 @@ impl TextEntry {
     }
 
     fn visual_position(&self, index: usize) -> (f32, f32) {
-        if self.password {
-            return (0., index as f32);
-        }
-        let layout = self.layout(self.text());
-        let rect = Cursor::from_byte_index(&layout.paragraph, index, Affinity::Downstream)
-            .geometry(&layout.paragraph, 0.);
-        (rect.y0 as f32, rect.x0 as f32)
+        self.plain_layout().map_or((0., index as f32), |layout| {
+            let rect = Cursor::from_byte_index(&layout.paragraph, index, Affinity::Downstream)
+                .geometry(&layout.paragraph, 0.);
+            (rect.y0 as f32, rect.x0 as f32)
+        })
     }
 
     pub fn move_cursor(&mut self, movement: Movement, extend: bool) {
@@ -684,21 +698,15 @@ impl TextEntry {
         let layout = self.layout(&text);
         let local = position - self.origin(entry, layout.size.y);
         let cursor = Cursor::from_point(&layout.paragraph, local.x, local.y);
-        let index = if self.password {
-            self.byte_index(cursor.index() / '•'.len_utf8())
-        } else {
-            cursor.index()
-        };
-        (index, cursor.affinity(), local)
+        (
+            self.from_display_offset(cursor.index()),
+            cursor.affinity(),
+            local,
+        )
     }
 
     pub fn press(&mut self, entry: Rect, position: Vec2, clicks: u8, shift: bool) {
-        if self
-            .multiline
-            .as_mut()
-            .is_some_and(|list| list.begin_local_drag(position))
-        {
-            self.scrolled();
+        if self.with_multiline_scroll(|list| list.begin_local_drag(position)) {
             return;
         }
         if self.preedit.take().is_some() {
@@ -711,7 +719,11 @@ impl TextEntry {
                 let paragraph = clicks == 3;
                 let range = self.span_at(point, paragraph);
                 self.set_selection(range.end, range.start);
-                SelectionGesture::Span { range, paragraph }
+                SelectionGesture::Span {
+                    start: range.start,
+                    end: range.end,
+                    paragraph,
+                }
             }
             _ if shift => {
                 let anchor = if index > old.end
@@ -741,16 +753,11 @@ impl TextEntry {
     }
 
     pub fn drag(&mut self, entry: Rect, position: Vec2) {
-        if self
-            .multiline
-            .as_mut()
-            .is_some_and(|list| list.drag_local(position))
-        {
-            self.scrolled();
+        if self.with_multiline_scroll(|list| list.drag_local(position)) {
             return;
         }
         let (index, affinity, point) = self.cursor_at(entry, position);
-        match self.gesture.clone() {
+        match self.gesture {
             Some(SelectionGesture::Characters) => {
                 if self.current.cursor == index && self.current.affinity == affinity {
                     return;
@@ -760,14 +767,15 @@ impl TextEntry {
                 self.current.affinity = affinity;
             }
             Some(SelectionGesture::Span {
-                range: start,
+                start,
+                end,
                 paragraph,
             }) => {
                 let word = self.span_at(point, paragraph);
-                if index < start.start {
-                    self.set_selection(word.start, start.end);
+                if index < start {
+                    self.set_selection(word.start, end);
                 } else {
-                    self.set_selection(word.end, start.start);
+                    self.set_selection(word.end, start);
                 }
             }
             Some(SelectionGesture::Existing(anchor)) if index != anchor => {
@@ -779,8 +787,7 @@ impl TextEntry {
     }
 
     pub fn release(&mut self) {
-        if self.multiline.as_mut().is_some_and(|list| list.end_drag()) {
-            self.scrolled();
+        if self.with_multiline_scroll(|list| list.end_drag()) {
             return;
         }
         if let Some(SelectionGesture::Existing(index)) = self.gesture.take() {
@@ -844,12 +851,11 @@ impl TextEntry {
         let masked = Self::display(text, self.password);
         let layout = self.layout(&masked);
         let at = |offset, affinity| {
-            let index = if self.password {
-                text[..offset].chars().count() * '•'.len_utf8()
-            } else {
-                offset
-            };
-            Cursor::from_byte_index(&layout.paragraph, index, affinity)
+            Cursor::from_byte_index(
+                &layout.paragraph,
+                Self::to_display_offset(text, offset, self.password),
+                affinity,
+            )
         };
         let line = at(cursor, affinity).geometry(&layout.paragraph, 0.);
         let caret = line.x0 as f32;
@@ -859,12 +865,9 @@ impl TextEntry {
                 list.reveal(line.y0 as f32..line.y1 as f32);
             }
         }
-        // Keep the caret visible without jumping back to the start of an overlong line.
         self.offset = self
             .offset
-            .clamp((caret - bounds.width() + 1.0).max(0.0), caret.max(0.0));
-        self.offset = self
-            .offset
+            .clamp((caret - bounds.width() + 1.0).max(0.0), caret.max(0.0))
             .min((layout.size.x - bounds.width() + 1.0).max(0.0));
         if self.read_only || self.is_multiline() {
             self.offset = 0.;
@@ -891,15 +894,21 @@ impl TextEntry {
         self.caret =
             (!self.read_only && area.bottom() > bounds.top() && area.top() < bounds.bottom())
                 .then_some(area);
+        let range_rects = |start, end| {
+            Selection::new(start, end)
+                .geometry(&layout.paragraph)
+                .into_iter()
+                .map(move |(r, _)| {
+                    Rect::from_xywh(
+                        origin.x + r.x0 as f32,
+                        origin.y + r.y0 as f32,
+                        (r.x1 - r.x0) as f32,
+                        (r.y1 - r.y0) as f32,
+                    )
+                })
+        };
         if anchor != cursor {
-            let selection = Selection::new(at(anchor, anchor_affinity), at(cursor, affinity));
-            for (region, _) in selection.geometry(&layout.paragraph) {
-                let selected = Rect::from_xywh(
-                    origin.x + region.x0 as f32,
-                    origin.y + region.y0 as f32,
-                    (region.x1 - region.x0) as f32,
-                    (region.y1 - region.y0) as f32,
-                );
+            for selected in range_rects(at(anchor, anchor_affinity), at(cursor, affinity)) {
                 painter.rect_filled(selected, 0.0, style.selection_bg);
                 painter
                     .with_clip_rect(selected)
@@ -913,18 +922,12 @@ impl TextEntry {
             );
         }
         if let Some(mark) = &self.preedit {
-            let selection = Selection::new(
+            for r in range_rects(
                 at(mark.marked.start, Affinity::Downstream),
                 at(mark.marked.end, Affinity::Upstream),
-            );
-            for (region, _) in selection.geometry(&layout.paragraph) {
+            ) {
                 painter.rect_filled(
-                    Rect::from_xywh(
-                        origin.x + region.x0 as f32,
-                        origin.y + region.y1 as f32 - 1.0,
-                        (region.x1 - region.x0) as f32,
-                        1.0,
-                    ),
+                    Rect::from_xywh(r.left(), r.bottom() - 1.0, r.width(), 1.0),
                     0.0,
                     style.foreground,
                 );

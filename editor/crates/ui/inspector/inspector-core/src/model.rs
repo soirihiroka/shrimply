@@ -175,12 +175,6 @@ pub struct InspectorAnalysisBackend {
 impl InspectorAnalysisBackend {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn native() -> Self {
-        #[cfg(target_os = "macos")]
-        return Self::default()
-            .camera(shrimply_preview_render_metal::camera_reconstruction::analyze)
-            .transparent_fill(shrimply_preview_render_metal::transparent_fill_analysis::analyze)
-            .visual_cache(shrimply_preview_render_metal::modifier_cache::bake);
-        #[cfg(not(target_os = "macos"))]
         Self::default()
             .camera(shrimply_preview_render_vulkan::analysis::camera)
             .transparent_fill(shrimply_preview_render_vulkan::analysis::transparent_fill)

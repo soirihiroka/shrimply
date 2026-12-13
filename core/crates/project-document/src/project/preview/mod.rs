@@ -264,7 +264,9 @@ impl<P: DragPreview> PreviewProvider for DragProvider<P> {
     ) -> PreviewResponse {
         match event {
             PointerEvent::Hover(input) => {
-                let (cursor, redraw) = self.0.hover(input.sample.position, input.modifiers, context);
+                let (cursor, redraw) =
+                    self.0
+                        .hover(input.sample.position, input.modifiers, context);
                 PreviewResponse {
                     handled: cursor.is_some(),
                     redraw,
@@ -469,83 +471,73 @@ fn resolved_paint_modifiers(
     Vec<ResolvedShakyPath>,
     Vec<CanvasOperation>,
 ) {
-    let mut path_offsets = Vec::new();
-    let mut shaky_paths = Vec::new();
-    let mut canvas_operations = Vec::new();
-    for modifier in item.modifiers.iter().filter(|modifier| modifier.enabled) {
-        let shrimply_visual_modifiers::ModifierEffect::Vector(effect) = &modifier.effect else {
+    use shrimply_visual_modifiers::{
+        ModifierEffect, VectorModifierEffect as V, repeat::RepeatOffsetAxis,
+    };
+    let (mut path_offsets, mut shaky_paths, mut canvas_operations) =
+        (Vec::new(), Vec::new(), Vec::new());
+    for modifier in item.modifiers.iter().filter(|m| m.enabled) {
+        let ModifierEffect::Vector(effect) = &modifier.effect else {
             continue;
         };
         match &**effect {
-            shrimply_visual_modifiers::VectorModifierEffect::Transform(effect) => {
+            V::Transform(e) => {
                 canvas_operations.push(CanvasOperation::Transform(
                     panko_geometry::ResolvedTransform2D {
-                        position: builder.resolve(effect.position()),
-                        anchor: builder.resolve(effect.anchor()),
-                        scale: builder.resolve(effect.scale()),
-                        shear: builder.resolve(effect.shear()),
-                        rotation_degrees: builder.resolve(effect.rotation_degrees()),
+                        position: builder.resolve(e.position()),
+                        anchor: builder.resolve(e.anchor()),
+                        scale: builder.resolve(e.scale()),
+                        shear: builder.resolve(e.shear()),
+                        rotation_degrees: builder.resolve(e.rotation_degrees()),
                     }
                     .matrix(),
                 ));
             }
-            shrimply_visual_modifiers::VectorModifierEffect::Repeat(effect) => {
-                let row_offset = builder.resolve(&effect.row_offset);
-                let row_offset = match builder.resolve(&effect.row_offset_axis) {
-                    shrimply_visual_modifiers::repeat::RepeatOffsetAxis::X => {
-                        Vec2::new(row_offset, 0.0)
-                    }
-                    shrimply_visual_modifiers::repeat::RepeatOffsetAxis::Y => {
-                        Vec2::new(0.0, row_offset)
-                    }
+            V::Repeat(e) => {
+                let offset = builder.resolve(&e.row_offset);
+                let row_offset = match builder.resolve(&e.row_offset_axis) {
+                    RepeatOffsetAxis::X => Vec2::new(offset, 0.0),
+                    RepeatOffsetAxis::Y => Vec2::new(0.0, offset),
                 };
                 canvas_operations.push(CanvasOperation::Repeat {
-                    copies_x: builder.resolve(&effect.copies_x).round().max(1.0) as u32,
-                    copies_y: builder.resolve(&effect.copies_y).round().max(1.0) as u32,
-                    step: builder.resolve(&effect.step),
+                    copies_x: builder.resolve(&e.copies_x).round().max(1.0) as u32,
+                    copies_y: builder.resolve(&e.copies_y).round().max(1.0) as u32,
+                    step: builder.resolve(&e.step),
                     row_offset,
                 });
             }
-            shrimply_visual_modifiers::VectorModifierEffect::PathOffset(effect) => {
+            V::PathOffset(e) => {
                 path_offsets.push(ResolvedPathOffset {
-                    amplitude: builder.resolve(&effect.amplitude),
-                    spacing: builder.resolve(&effect.spacing),
-                    seed: builder.resolve(&effect.seed),
-                    evolution: builder.resolve(&effect.evolution),
+                    amplitude: builder.resolve(&e.amplitude),
+                    spacing: builder.resolve(&e.spacing),
+                    seed: builder.resolve(&e.seed),
+                    evolution: builder.resolve(&e.evolution),
                 });
             }
-            shrimply_visual_modifiers::VectorModifierEffect::ShakyPath(effect) => {
-                let amplitude = builder.resolve(&effect.amplitude).max(0.0);
+            V::ShakyPath(e) => {
+                let amplitude = builder.resolve(&e.amplitude).max(0.0);
                 if amplitude > f32::EPSILON {
-                    let seed = builder
-                        .resolve(&effect.seed)
-                        .round()
-                        .clamp(0.0, u32::MAX as f32) as u32;
+                    let seed = builder.resolve(&e.seed).round().clamp(0.0, u32::MAX as f32) as u32;
                     shaky_paths.push(ResolvedShakyPath {
                         amplitude,
-                        step_size: builder.resolve(&effect.step_size).max(0.1),
-                        seed: panko_media::shaky_path_seed(
-                            seed,
-                            builder.resolve(&effect.evolution),
-                        ),
+                        step_size: builder.resolve(&e.step_size).max(0.1),
+                        seed: panko_media::shaky_path_seed(seed, builder.resolve(&e.evolution)),
                     });
                 }
             }
-            shrimply_visual_modifiers::VectorModifierEffect::Opacity(effect) => {
+            V::Opacity(e) => {
                 canvas_operations.push(CanvasOperation::Opacity(
-                    builder.resolve(&effect.opacity).clamp(0.0, 1.0),
+                    builder.resolve(&e.opacity).clamp(0.0, 1.0),
                 ));
             }
-            shrimply_visual_modifiers::VectorModifierEffect::Hsv(effect) => {
+            V::Hsv(e) => {
                 canvas_operations.push(CanvasOperation::Hsv {
-                    hue_turns: builder.resolve(&effect.hue_degrees) / 360.0,
-                    saturation: builder.resolve(&effect.saturation).clamp(0.0, 2.0),
-                    value: builder.resolve(&effect.value).clamp(0.0, 2.0),
+                    hue_turns: builder.resolve(&e.hue_degrees) / 360.0,
+                    saturation: builder.resolve(&e.saturation).clamp(0.0, 2.0),
+                    value: builder.resolve(&e.value).clamp(0.0, 2.0),
                 });
             }
-            shrimply_visual_modifiers::VectorModifierEffect::TextMask(_) => {
-                panic!("text mask modifier cannot be applied to paint")
-            }
+            V::TextMask(_) => panic!("text mask modifier cannot be applied to paint"),
         }
     }
     (path_offsets, shaky_paths, canvas_operations)
@@ -716,27 +708,15 @@ impl VisualItem {
 
     pub fn preview_target_mut(&mut self, target: PreviewTarget) -> Option<&mut dyn Any> {
         if target.owner_id() == self.id {
-            return match target.facet() {
-                ITEM_PREVIEW_FACET => Some(self),
-                SHAPE_CONTENT_PREVIEW_FACET | SHAPE_APPEARANCE_PREVIEW_FACET => {
-                    let VisualSource::Shape(shape) = &mut self.content else {
-                        return None;
-                    };
-                    Some(&mut **shape)
-                }
-                TEXT_APPEARANCE_PREVIEW_FACET => {
-                    let VisualSource::Text(text) = &mut self.content else {
-                        return None;
-                    };
-                    Some(&mut **text)
-                }
-                PAINT_PREVIEW_FACET => {
-                    let VisualSource::Paint(paint) = &mut self.content else {
-                        return None;
-                    };
-                    Some(&mut **paint)
-                }
-                COMPOSITING_ALPHA_MASK_PREVIEW_FACET => self
+            return match (target.facet(), &mut self.content) {
+                (ITEM_PREVIEW_FACET, _) => Some(self),
+                (
+                    SHAPE_CONTENT_PREVIEW_FACET | SHAPE_APPEARANCE_PREVIEW_FACET,
+                    VisualSource::Shape(s),
+                ) => Some(&mut **s),
+                (TEXT_APPEARANCE_PREVIEW_FACET, VisualSource::Text(t)) => Some(&mut **t),
+                (PAINT_PREVIEW_FACET, VisualSource::Paint(p)) => Some(&mut **p),
+                (COMPOSITING_ALPHA_MASK_PREVIEW_FACET, _) => self
                     .compositing
                     .alpha_mask
                     .as_mut()
@@ -747,7 +727,7 @@ impl VisualItem {
         let modifier = self
             .modifiers
             .iter_mut()
-            .find(|modifier| modifier.id == target.owner_id())?;
+            .find(|m| m.id == target.owner_id())?;
         if target.facet() == MODIFIER_ALPHA_MASK_PREVIEW_FACET {
             return modifier
                 .alpha_mask

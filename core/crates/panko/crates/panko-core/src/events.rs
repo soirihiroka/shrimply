@@ -35,6 +35,7 @@ pub struct Builder {
     bytes: usize,
     max_bytes: usize,
 }
+
 impl Builder {
     pub fn new(max_bytes: usize) -> Self {
         Self {
@@ -44,6 +45,7 @@ impl Builder {
             max_bytes,
         }
     }
+
     pub fn boundaries(&mut self, values: impl IntoIterator<Item = Fraction>) -> Result<(), String> {
         for value in values {
             if !valid(value) {
@@ -59,6 +61,7 @@ impl Builder {
         }
         Ok(())
     }
+
     pub fn clock(
         &mut self,
         start: Fraction,
@@ -96,6 +99,7 @@ impl Builder {
         }
         Ok(())
     }
+
     pub fn finish(mut self) -> Result<Index, String> {
         admit(&mut self.bytes, self.max_bytes, 0)?;
         Ok(Index {
@@ -115,6 +119,7 @@ impl Builder {
         })
     }
 }
+
 fn admit(bytes: &mut usize, max_bytes: usize, additional: usize) -> Result<(), String> {
     *bytes = bytes
         .checked_add(additional)
@@ -126,8 +131,18 @@ fn admit(bytes: &mut usize, max_bytes: usize, additional: usize) -> Result<(), S
     }
     Ok(())
 }
+
 fn valid(value: Fraction) -> bool {
     matches!(value, Fraction::Rational(..)) && value >= Fraction::from(0)
+}
+
+fn record_neighbor(result: &mut [Option<Fraction>; 2], time: Fraction, candidate: Fraction) {
+    if candidate <= time {
+        result[0] = Some(result[0].map_or(candidate, |before| before.max(candidate)));
+    }
+    if candidate >= time {
+        result[1] = Some(result[1].map_or(candidate, |after| after.min(candidate)));
+    }
 }
 
 fn serialize_slice<S: serde::Serializer, T: Serialize>(
@@ -136,12 +151,15 @@ fn serialize_slice<S: serde::Serializer, T: Serialize>(
 ) -> Result<S::Ok, S::Error> {
     values.as_ref().serialize(serializer)
 }
+
 struct FractionValue<'a>(&'a Fraction);
+
 impl Serialize for FractionValue<'_> {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         crate::serialize_fraction(self.0, serializer)
     }
 }
+
 fn serialize_fractions<S: serde::Serializer>(
     values: &Arc<[Fraction]>,
     serializer: S,
@@ -153,6 +171,7 @@ fn serialize_fractions<S: serde::Serializer>(
     }
     sequence.end()
 }
+
 fn serialize_optional_fraction<S: serde::Serializer>(
     value: &Option<Fraction>,
     serializer: S,
@@ -164,6 +183,7 @@ impl Index {
     pub fn is_empty(&self) -> bool {
         self.finite.is_empty() && self.groups.is_empty()
     }
+
     /// Canonical clock groups are merged before admission; equal times have one result.
     pub fn new(
         finite: Vec<Fraction>,
@@ -182,12 +202,15 @@ impl Index {
         }
         builder.finish()
     }
+
     pub fn finite(&self) -> Arc<[Fraction]> {
         self.finite.clone()
     }
+
     pub fn groups(&self) -> &[Group] {
         &self.groups
     }
+
     pub fn estimated_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
             + std::mem::size_of_val(self.finite.as_ref())
@@ -198,6 +221,7 @@ impl Index {
                 .map(|group| std::mem::size_of_val(group.boundaries.as_ref()))
                 .sum::<usize>()
     }
+
     /// O(log finite boundaries + clock groups × log period boundaries), never O(playback cycles).
     pub fn neighbors(&self, time: Fraction) -> [Option<Fraction>; 2] {
         if !matches!(time, Fraction::Rational(..)) {
@@ -206,16 +230,12 @@ impl Index {
         let mut result = adjacent(&self.finite, time);
         for group in self.groups.iter() {
             for candidate in group.neighbors(time).into_iter().flatten() {
-                if candidate <= time {
-                    result[0] = Some(result[0].map_or(candidate, |before| before.max(candidate)));
-                }
-                if candidate >= time {
-                    result[1] = Some(result[1].map_or(candidate, |after| after.min(candidate)));
-                }
+                record_neighbor(&mut result, time, candidate);
             }
         }
         result
     }
+
     /// A source crop is a query constraint, not an expanded or rebuilt event list.
     pub fn neighbors_in(
         &self,
@@ -226,21 +246,14 @@ impl Index {
         if end < start {
             return [None, None];
         }
-        let mut result = [None::<Fraction>; 2];
+        let mut result = [None; 2];
         for candidate in self
             .neighbors(time.max(start).min(end))
             .into_iter()
             .flatten()
+            .filter(|&candidate| candidate >= start && candidate <= end)
         {
-            if candidate < start || candidate > end {
-                continue;
-            }
-            if candidate <= time {
-                result[0] = Some(result[0].map_or(candidate, |before| before.max(candidate)));
-            }
-            if candidate >= time {
-                result[1] = Some(result[1].map_or(candidate, |after| after.min(candidate)));
-            }
+            record_neighbor(&mut result, time, candidate);
         }
         result
     }
@@ -261,38 +274,34 @@ fn adjacent(boundaries: &[Fraction], time: Fraction) -> [Option<Fraction>; 2] {
 
 impl Group {
     fn neighbors(&self, time: Fraction) -> [Option<Fraction>; 2] {
+        self.neighbors_checked(time).unwrap_or([None, None])
+    }
+
+    fn neighbors_checked(&self, time: Fraction) -> Option<[Option<Fraction>; 2]> {
         let query = self
             .until
             .map_or(time, |until| time.min(until))
             .max(self.start);
-        let Some(period) = self.end.checked_sub(&self.start) else {
-            return [None, None];
-        };
-        let Some(offset) = query.checked_sub(&self.start) else {
-            return [None, None];
-        };
-        let Some(cycle) = offset.checked_div(&period).and_then(fraction_floor_i64) else {
-            return [None, None];
-        };
-        let Some(base) = period.checked_mul(&Fraction::from(cycle)) else {
-            return [None, None];
-        };
-        let Some(phase) = query.checked_sub(&base) else {
-            return [None, None];
-        };
-        let local = adjacent(&self.boundaries, phase);
-        let mut result = [None::<Fraction>; 2];
+        let period = self.end.checked_sub(&self.start)?;
+        let cycle = query
+            .checked_sub(&self.start)?
+            .checked_div(&period)
+            .and_then(fraction_floor_i64)?;
+        let base = period.checked_mul(&Fraction::from(cycle))?;
+        let local = adjacent(&self.boundaries, query.checked_sub(&base)?);
+        let mut result = [None; 2];
         for candidate in [
             local[0]
                 .and_then(|value| value.checked_add(&base))
                 .or_else(|| {
-                    if cycle == 0 {
-                        return None;
-                    }
-                    self.boundaries
-                        .last()?
-                        .checked_add(&base)?
-                        .checked_sub(&period)
+                    (cycle != 0)
+                        .then(|| {
+                            self.boundaries
+                                .last()?
+                                .checked_add(&base)?
+                                .checked_sub(&period)
+                        })
+                        .flatten()
                 }),
             local[1]
                 .and_then(|value| value.checked_add(&base))
@@ -305,18 +314,12 @@ impl Group {
         ]
         .into_iter()
         .flatten()
-        {
-            if candidate < self.start || self.until.is_some_and(|until| candidate > until) {
-                continue;
-            }
-            if candidate <= time {
-                result[0] = Some(result[0].map_or(candidate, |before| before.max(candidate)));
-            }
-            if candidate >= time {
-                result[1] = Some(result[1].map_or(candidate, |after| after.min(candidate)));
-            }
+        .filter(|&candidate| {
+            candidate >= self.start && !self.until.is_some_and(|until| candidate > until)
+        }) {
+            record_neighbor(&mut result, time, candidate);
         }
-        result
+        Some(result)
     }
 }
 

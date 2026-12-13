@@ -33,8 +33,8 @@ struct SortConstants
 {
     uint count;
     uint shift;
-    uint read_scratch;
     uint group_count;
+    uint _padding;
 };
 
 static const float MINIMUM_DEPTH = 0.001;
@@ -59,45 +59,17 @@ static const float SH_C3[7] = {
     -0.4570458, 1.4453057, -0.5900436
 };
 
-[[vk::binding(0, 0)]] StructuredBuffer<GaussianSource> gaussians;
-[[vk::binding(1, 0)]] StructuredBuffer<float> higher_order_sh;
-[[vk::binding(2, 0)]] Texture2D<float4> accumulation_texture;
-[[vk::binding(4, 0)]] ConstantBuffer<GaussianUniforms> uniforms;
-[[vk::binding(5, 0)]] RWStructuredBuffer<uint> sort_keys;
-[[vk::binding(6, 0)]] RWStructuredBuffer<uint> sorted_indices;
-[[vk::binding(7, 0)]] RWStructuredBuffer<uint> scratch_keys;
-[[vk::binding(8, 0)]] RWStructuredBuffer<uint> scratch_indices;
-[[vk::binding(9, 0)]] RWStructuredBuffer<uint> sort_group_offsets;
-[[vk::binding(10, 0)]] RWStructuredBuffer<uint> draw_indirect;
-[[vk::binding(11, 0)]] ConstantBuffer<SortConstants> sort_constants;
-
-uint read_sort_key(uint index)
-{
-    return sort_constants.read_scratch != 0
-        ? scratch_keys[index]
-        : sort_keys[index];
-}
-
-uint read_sort_index(uint index)
-{
-    return sort_constants.read_scratch != 0
-        ? scratch_indices[index]
-        : sorted_indices[index];
-}
-
-void write_sort_value(uint offset, uint key, uint index)
-{
-    if (sort_constants.read_scratch != 0)
-    {
-        sort_keys[offset] = key;
-        sorted_indices[offset] = index;
-    }
-    else
-    {
-        scratch_keys[offset] = key;
-        scratch_indices[offset] = index;
-    }
-}
+StructuredBuffer<GaussianSource> gaussians;
+StructuredBuffer<float> higher_order_sh;
+Texture2D<float4> accumulation_texture;
+ConstantBuffer<GaussianUniforms> uniforms;
+StructuredBuffer<uint> sort_keys_in;
+StructuredBuffer<uint> sort_indices_in;
+RWStructuredBuffer<uint> sort_keys_out;
+RWStructuredBuffer<uint> sort_indices_out;
+RWStructuredBuffer<uint> sort_group_offsets;
+RWStructuredBuffer<Atomic<uint>> draw_indirect;
+ConstantBuffer<SortConstants> sort_constants;
 
 [shader("compute")]
 [numthreads(SORT_THREADS, 1, 1)]
@@ -132,18 +104,17 @@ void prepare_depth_sort(uint3 dispatch_thread_id : SV_DispatchThreadID)
     float opacity = 1.0 / (
         1.0 + exp(-clamp(gaussian.position_opacity.w, -80.0, 80.0)));
     visible = visible && opacity >= MINIMUM_ALPHA;
-    sort_keys[index] = visible
+    sort_keys_out[index] = visible
         ? ~asuint(depth)
         : 0xffffffff;
-    sorted_indices[index] = index;
+    sort_indices_out[index] = index;
     if (visible)
     {
         uint lens_sample_count = max(uint(uniforms.camera_lens.w), 1u);
         uint instance_copies = projection == 2.0 || projection == 3.0
             ? 3u
             : lens_sample_count;
-        uint ignored;
-        InterlockedAdd(draw_indirect[1], instance_copies, ignored);
+        draw_indirect[1].add(instance_copies);
     }
 }
 
@@ -200,7 +171,7 @@ float2 aperture_sample(uint index, uint count)
     return float2(cos(angle), sin(angle)) * radius;
 }
 
-groupshared uint radix_histogram[RADIX_SIZE];
+groupshared Atomic<uint> radix_histogram[RADIX_SIZE];
 
 [shader("compute")]
 [numthreads(SORT_THREADS, 1, 1)]
@@ -210,20 +181,19 @@ void radix_histogram_pass(
     uint3 dispatch_thread_id : SV_DispatchThreadID)
 {
     if (group_thread_id < RADIX_SIZE)
-        radix_histogram[group_thread_id] = 0;
+        radix_histogram[group_thread_id].store(0);
     GroupMemoryBarrierWithGroupSync();
     uint index = dispatch_thread_id.x;
     if (index < sort_constants.count)
     {
-        uint digit = (read_sort_key(index) >> sort_constants.shift) & (RADIX_SIZE - 1);
-        uint ignored;
-        InterlockedAdd(radix_histogram[digit], 1, ignored);
+        uint digit = (sort_keys_in[index] >> sort_constants.shift) & (RADIX_SIZE - 1);
+        radix_histogram[digit].add(1);
     }
     GroupMemoryBarrierWithGroupSync();
     if (group_thread_id < RADIX_SIZE)
     {
         sort_group_offsets[group_id.x * RADIX_SIZE + group_thread_id] =
-            radix_histogram[group_thread_id];
+            radix_histogram[group_thread_id].load();
     }
 }
 
@@ -263,7 +233,7 @@ void radix_scatter_pass(
 {
     uint index = dispatch_thread_id.x;
     bool active = index < sort_constants.count;
-    uint key = active ? read_sort_key(index) : 0;
+    uint key = active ? sort_keys_in[index] : 0;
     uint digit = (key >> sort_constants.shift) & (RADIX_SIZE - 1);
     group_digits[group_thread_id] = active ? digit : RADIX_SIZE;
     GroupMemoryBarrierWithGroupSync();
@@ -282,7 +252,8 @@ void radix_scatter_pass(
     uint output_offset =
         sort_group_offsets[group_id.x * RADIX_SIZE + digit]
         + group_ranks[group_thread_id];
-    write_sort_value(output_offset, key, read_sort_index(index));
+    sort_keys_out[output_offset] = key;
+    sort_indices_out[output_offset] = sort_indices_in[index];
 }
 
 float3 quaternion_axis_x(float4 quaternion)
@@ -385,7 +356,7 @@ GaussianVertexOutput gaussian_vertex_output(uint vertex_id, uint instance_id)
     uint lens_sample_count = max(uint(uniforms.camera_lens.w), 1u);
     uint instance_copies = wrapped ? 3u : lens_sample_count;
     uint sorted_instance = instance_id / instance_copies;
-    uint gaussian_index = sorted_indices[sorted_instance];
+    uint gaussian_index = sort_indices_in[sorted_instance];
     GaussianSource gaussian = gaussians[gaussian_index];
     float source_radius = uniforms.orthographic_source.z;
     float3 object_position =

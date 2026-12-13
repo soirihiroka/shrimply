@@ -1,4 +1,5 @@
 //! Device-scale glyph geometry and embedded bitmaps for shaped text.
+
 use crate::{
     draw::{self, FillRule, Rect},
     fonts::{
@@ -41,16 +42,18 @@ fn charge(remaining: &mut usize, bytes: usize) -> Result<(), String> {
     Ok(())
 }
 
-impl CachedGlyph {
-    fn new(path: &[TextSegment], scale: f32, remaining: &mut usize) -> Result<Self, String> {
-        let outline_bytes = size_of_val(path);
-        charge(remaining, outline_bytes)?;
-        let fill = PreparedFill::for_coverage(&draw::outline(path), FillRule::NonZero, scale)?;
-        Ok(Self {
-            fill,
-            outline_bytes,
-        })
-    }
+fn push_glyph(
+    batch: &mut CoverageBatch,
+    path: &[TextSegment],
+    scale: f32,
+    position: Vec2,
+    remaining: &mut usize,
+) -> Result<CachedGlyph, String> {
+    let outline_bytes = size_of_val(path);
+    charge(remaining, outline_bytes)?;
+    let fill = PreparedFill::for_coverage(&draw::outline(path), FillRule::NonZero, scale)?;
+    batch.push(&fill, position)?;
+    Ok(CachedGlyph { fill, outline_bytes })
 }
 
 impl PreparedParagraph {
@@ -75,35 +78,29 @@ impl PreparedParagraph {
             for group in portable::glyph_runs(paragraph, None) {
                 portable::visit_glyphs(&group, |glyph| {
                     match glyph {
-                        PositionedGlyph::Outline(glyph) => {
-                            let key = (glyph.key.clone(), scale.to_bits());
-                            let position = Vec2::from_array(glyph.position);
+                        PositionedGlyph::Outline(g) => {
+                            let key = (g.key.clone(), scale.to_bits());
+                            let pos = Vec2::from_array(g.position);
                             if let Some(saved) = cache.get(&key) {
                                 charge(&mut remaining, saved.outline_bytes)?;
-                                batch.push(&saved.fill, position)?;
+                                batch.push(&saved.fill, pos)?;
                             } else {
                                 let saved =
-                                    CachedGlyph::new(&glyph.outline()?, scale, &mut remaining)?;
-                                batch.push(&saved.fill, position)?;
+                                    push_glyph(&mut batch, &g.outline()?, scale, pos, &mut remaining)?;
                                 let bytes = saved.fill.retained_bytes();
                                 cache.insert(key, Arc::new(saved), bytes);
                             }
                         }
-                        PositionedGlyph::Raster(glyph) => {
-                            if let Some((bitmap, units_scale)) = glyph.bitmap()
+                        PositionedGlyph::Raster(g) => {
+                            if let Some((bitmap, units_scale)) = g.bitmap()
                                 && !matches!(bitmap.data, BitmapData::Mask(_))
                             {
                                 flush(&mut runs, &mut batch);
-                                let ratio = Vec2::new(
-                                    glyph.size / bitmap.ppem_x,
-                                    glyph.size / bitmap.ppem_y,
-                                );
-                                let size =
-                                    Vec2::new(bitmap.width as f32, bitmap.height as f32) * ratio;
-                                let mut origin = Vec2::from_array(glyph.position)
+                                let ratio = Vec2::new(g.size / bitmap.ppem_x, g.size / bitmap.ppem_y);
+                                let size = Vec2::new(bitmap.width as f32, bitmap.height as f32) * ratio;
+                                let mut origin = Vec2::from_array(g.position)
                                     + Vec2::new(bitmap.bearing_x, -bitmap.bearing_y) * units_scale
-                                    + Vec2::new(bitmap.inner_bearing_x, -bitmap.inner_bearing_y)
-                                        * ratio;
+                                    + Vec2::new(bitmap.inner_bearing_x, -bitmap.inner_bearing_y) * ratio;
                                 if bitmap.placement_origin == portable::BitmapOrigin::BottomLeft {
                                     origin.y -= size.y;
                                 }
@@ -115,12 +112,13 @@ impl PreparedParagraph {
                                     ),
                                 ));
                             } else {
-                                let fallback = CachedGlyph::new(
-                                    &glyph.fallback_outline()?,
+                                push_glyph(
+                                    &mut batch,
+                                    &g.fallback_outline()?,
                                     scale,
+                                    Vec2::ZERO,
                                     &mut remaining,
                                 )?;
-                                batch.push(&fallback.fill, Vec2::ZERO)?;
                             }
                         }
                     }
@@ -143,22 +141,18 @@ pub fn glyph_bitmap(glyph: BitmapGlyph<'_>, color: Color) -> Result<Bitmap, Stri
         }
         BitmapData::Bgra(bytes) => {
             let mut rgba = bytes.to_vec();
-            for pixel in rgba.as_chunks_mut::<4>().0 {
-                pixel.swap(0, 2);
+            for px in rgba.as_chunks_mut::<4>().0 {
+                px.swap(0, 2);
             }
             Bitmap::from_premultiplied(size, rgba)
         }
         BitmapData::Mask(mask) => {
-            let [r, g, b] = color
-                .to_rgb_array()
-                .map(|value| (value * 255.0).round() as u8);
+            let [r, g, b] = color.to_rgb_array().map(|v| (v * 255.0).round() as u8);
             let alpha = mask
                 .decode(size[0], size[1])
                 .map_err(|error| format!("font bitmap: {error:?}"))?;
             let mut rgba = Vec::with_capacity(alpha.len() * 4);
-            for a in alpha {
-                rgba.extend_from_slice(&[r, g, b, a]);
-            }
+            rgba.extend(alpha.into_iter().flat_map(|a| [r, g, b, a]));
             Bitmap::new(size, rgba)
         }
     }

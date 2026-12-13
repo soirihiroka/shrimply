@@ -254,13 +254,28 @@ pub fn get_stroke_outline_points(points: &[StrokePoint], options: &StrokeOptions
         } else {
             stroke_point.vector.dot(next_vector)
         };
-        let point_is_sharp = stroke_point.vector.dot(previous_vector) < 0.0 && !previous_point_was_sharp;
+        let point_is_sharp =
+            stroke_point.vector.dot(previous_vector) < 0.0 && !previous_point_was_sharp;
         let next_point_is_sharp = next_dot < 0.0;
 
         if point_is_sharp || next_point_is_sharp {
             let offset = -previous_vector.perp() * radius;
-            push_arc(&mut left_points, stroke_point.point, -offset, FIXED_PI, 13, true);
-            push_arc(&mut right_points, stroke_point.point, offset, -FIXED_PI, 13, true);
+            push_arc(
+                &mut left_points,
+                stroke_point.point,
+                -offset,
+                FIXED_PI,
+                13,
+                true,
+            );
+            push_arc(
+                &mut right_points,
+                stroke_point.point,
+                offset,
+                -FIXED_PI,
+                13,
+                true,
+            );
             previous_left_point = *left_points.last().unwrap();
             previous_right_point = *right_points.last().unwrap();
             if next_point_is_sharp {
@@ -314,7 +329,14 @@ pub fn get_stroke_outline_points(points: &[StrokePoint], options: &StrokeOptions
         if js_truthy(taper_end) {
             left_points.push(last_point);
         } else if options.end.cap {
-            push_arc(&mut left_points, last_point, direction * radius, FIXED_PI * 3.0, 29, false);
+            push_arc(
+                &mut left_points,
+                last_point,
+                direction * radius,
+                FIXED_PI * 3.0,
+                29,
+                false,
+            );
         } else {
             left_points.extend([
                 last_point + direction * radius,
@@ -416,20 +438,26 @@ fn taper_distance(taper: Taper, size: f32, total_length: f32) -> f32 {
 }
 
 fn initial_pressure(points: &[StrokePoint], simulate: bool, size: f32) -> f32 {
-    points.iter().take(10).fold(points[0].pressure, |acc, point| {
-        let pressure = if simulate {
-            simulate_pressure(acc, point.distance, size)
-        } else {
-            point.pressure
-        };
-        (acc + pressure) / 2.0
-    })
+    points
+        .iter()
+        .take(10)
+        .fold(points[0].pressure, |acc, point| {
+            let pressure = if simulate {
+                simulate_pressure(acc, point.distance, size)
+            } else {
+                point.pressure
+            };
+            (acc + pressure) / 2.0
+        })
 }
 
 fn simulate_pressure(previous_pressure: f32, distance: f32, size: f32) -> f32 {
     let speed = js_min(1.0, distance / size);
     let rate = js_min(1.0, 1.0 - speed);
-    js_min(1.0, previous_pressure + (rate - previous_pressure) * (speed * 0.275))
+    js_min(
+        1.0,
+        previous_pressure + (rate - previous_pressure) * (speed * 0.275),
+    )
 }
 
 fn stroke_radius(size: f32, thinning: f32, pressure: f32, easing: Easing) -> f32 {

@@ -27,19 +27,15 @@ pub fn settings_backend() -> &'static settings::Encoders {
     static ENCODERS: OnceLock<settings::Encoders> = OnceLock::new();
     ENCODERS.get_or_init(|| {
         settings::Encoders::probe(|encoder| {
-            #[cfg(target_os = "linux")]
-            let vaapi = matches!(
-                encoder,
-                settings::VideoEncoder::H264Vaapi | settings::VideoEncoder::H265Vaapi
-            );
-            #[cfg(windows)]
-            let vaapi = false;
-            let format = if vaapi {
-                Pixel::VAAPI
-            } else if encoder.is_nvenc() {
-                Pixel::CUDA
-            } else {
-                return false;
+            let format = match encoder {
+                #[cfg(target_os = "linux")]
+                settings::VideoEncoder::H264Vaapi | settings::VideoEncoder::H265Vaapi => {
+                    Pixel::VAAPI
+                }
+                #[cfg(target_os = "macos")]
+                _ if encoder.format().hardware => Pixel::VIDEOTOOLBOX,
+                _ if encoder.is_nvenc() => Pixel::CUDA,
+                _ => return false,
             };
             video::hardware_encoder_opens(encoder.format().ffmpeg, format, |context, _| {
                 HardwareFrames::new(format, Pixel::NV12, context.width(), context.height())?
@@ -138,8 +134,12 @@ impl VideoBackend for Backend {
         settings: &video::ExportSettings,
         global_header: bool,
     ) -> Result<video::OpenVideoEncoder, String> {
-        let format = if settings.video_encoder.is_nvenc() {
+        let format = if cfg!(target_os = "macos") {
+            Pixel::VIDEOTOOLBOX
+        } else if settings.video_encoder.is_nvenc() {
             Pixel::CUDA
+        } else if cfg!(windows) {
+            Pixel::D3D11
         } else {
             Pixel::VAAPI
         };
@@ -234,11 +234,26 @@ impl HardwareFrames {
     fn new(format: Pixel, layout: Pixel, width: u32, height: u32) -> Result<Self, String> {
         let coded_width = i32::try_from(width).map_err(|_| "Encoder width is too large")?;
         let coded_height = i32::try_from(height).map_err(|_| "Encoder height is too large")?;
-        let (available, mut device) = ika_video_render::device::Device::get()?.encoder_device()?;
-        if available != format {
-            unsafe { sys::av_buffer_unref(&mut device) };
-            return Err("The selected encoder is unavailable on the render device".into());
-        }
+        let hw_type = match format {
+            Pixel::VAAPI => sys::AVHWDeviceType::AV_HWDEVICE_TYPE_VAAPI,
+            Pixel::CUDA => sys::AVHWDeviceType::AV_HWDEVICE_TYPE_CUDA,
+            Pixel::VIDEOTOOLBOX => sys::AVHWDeviceType::AV_HWDEVICE_TYPE_VIDEOTOOLBOX,
+            Pixel::D3D11 => sys::AVHWDeviceType::AV_HWDEVICE_TYPE_D3D11VA,
+            _ => return Err("Unsupported hardware encoder pixel format".into()),
+        };
+        let mut device = std::ptr::null_mut();
+        video::ffmpeg_check(
+            unsafe {
+                sys::av_hwdevice_ctx_create(
+                    &mut device,
+                    hw_type,
+                    std::ptr::null(),
+                    std::ptr::null_mut(),
+                    0,
+                )
+            },
+            "Create hardware encoder device",
+        )?;
         let frames = unsafe { sys::av_hwframe_ctx_alloc(device) };
         unsafe { sys::av_buffer_unref(&mut device) };
         if frames.is_null() {

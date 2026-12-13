@@ -27,37 +27,27 @@ impl CompositeAccuracy {
     };
     pub const TIME_ACCURATE: Self = Self {
         time: Accuracy::Accurate,
-        content: Accuracy::BestEffort,
-        local_scrub: false,
-        continuous_playback: false,
+        ..Self::BEST_EFFORT
     };
     pub const CONTINUOUS_TIME_ACCURATE: Self = Self {
-        time: Accuracy::Accurate,
-        content: Accuracy::BestEffort,
-        local_scrub: false,
         continuous_playback: true,
+        ..Self::TIME_ACCURATE
     };
     pub const CONTINUOUS_FULLY_ACCURATE: Self = Self {
         content: Accuracy::Accurate,
         ..Self::CONTINUOUS_TIME_ACCURATE
     };
     pub const LOCAL_TIME_ACCURATE: Self = Self {
-        time: Accuracy::Accurate,
-        content: Accuracy::BestEffort,
         local_scrub: true,
-        continuous_playback: false,
+        ..Self::TIME_ACCURATE
     };
     pub const FULLY_ACCURATE: Self = Self {
-        time: Accuracy::Accurate,
         content: Accuracy::Accurate,
-        local_scrub: false,
-        continuous_playback: false,
+        ..Self::TIME_ACCURATE
     };
     pub const LOCAL_FULLY_ACCURATE: Self = Self {
-        time: Accuracy::Accurate,
-        content: Accuracy::Accurate,
         local_scrub: true,
-        continuous_playback: false,
+        ..Self::FULLY_ACCURATE
     };
 
     pub const fn content_accurate(self) -> bool {

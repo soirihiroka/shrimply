@@ -1,8 +1,10 @@
+use std::borrow::Cow;
+
 use crate::generated::{
     self, CanvasContentKey, GeneratedTransition, GeneratedVisual, VectorOperation,
 };
 use crate::vector_effects as effects;
-use ika::draw::{self, FillRule, Path, StrokeOptions};
+use ika::draw::{self, FillRule, Path, Rect, StrokeOptions};
 use ika::gpu::canvas::Canvas;
 use shrimply_project_document::project::{
     CanvasSize, Color, ShapeItem, TransitionSide, VisualTransitionKind,
@@ -27,9 +29,14 @@ pub fn prepare(
     };
     let rotation_degrees =
         resolve_scalar(&item.transform.rotation_degrees, &evaluation, expressions);
-    let mut decoration = decoration_outset(shape, &evaluation, expressions, rotation_degrees);
-    generated::apply_transition_outset(&mut decoration, canvas_size, transition, false);
     let shape = resolve_shape_draw(shape, rotation_degrees, &evaluation, expressions);
+    let mut decoration = panko_media::decoration_outset(
+        shape.outline_width,
+        shape.shadow_offset,
+        shape.shadow_width,
+        shape.shadow_blur,
+    );
+    generated::apply_transition_outset(&mut decoration, canvas_size, transition, false);
     PreparedShape {
         canvas_size,
         content_offset: panko::Vec2::new(decoration[3], decoration[0]),
@@ -37,26 +44,6 @@ pub fn prepare(
         evaluation,
         transition,
     }
-}
-
-pub fn decoration_outset(
-    shape: &ShapeItem,
-    evaluation: &TransformEvaluation,
-    expressions: &mut TransformExpressionCache,
-    rotation_degrees: f32,
-) -> [f32; 4] {
-    let mut s = |v| resolve_scalar(v, evaluation, expressions);
-    let shadow_offset = generated::shadow_offset(
-        s(&shape.shadow_distance),
-        s(&shape.shadow_direction_degrees),
-        rotation_degrees,
-    );
-    panko_media::decoration_outset(
-        s(&shape.outline_width).max(0.0),
-        shadow_offset,
-        s(&shape.shadow_width).max(0.0),
-        s(&shape.shadow_blur).max(0.0),
-    )
 }
 
 pub struct PreparedShape {
@@ -136,12 +123,34 @@ impl generated::VectorDrawing for PreparedShape {
             canvas.save();
             canvas.translate(self.content_offset);
             let result = if let Some(transition) = self.transition {
-                draw_transition(
+                let s = &self.shape;
+                let trace_color = if s.outline_width > 0. {
+                    s.outline_color
+                } else {
+                    s.fill
+                };
+                draw_vector_transition(
                     canvas,
-                    &self.shape,
-                    &path,
+                    &[Cow::Borrowed(&path)],
+                    Some(draw::rect([0., 0., s.size.x, s.size.y])),
                     transition,
+                    trace_color,
                     self.canvas_size.height.max(1) as f32 * (2. / 1080.),
+                    s.outline_width,
+                    |path, opacity| draw_shape(canvas, s, path, opacity),
+                    |path, style, stroke_width| {
+                        draw_shadow(canvas, s, path, style);
+                        canvas.fill(
+                            path,
+                            Color::<f32>::from(s.fill).alpha_multiply(style),
+                            FillRule::NonZero,
+                        );
+                        canvas.stroke(
+                            path,
+                            trace_color.into(),
+                            StrokeOptions::default().with_line_width(stroke_width),
+                        );
+                    },
                     &mut work,
                 )
             } else {
@@ -255,27 +264,40 @@ fn draw_shape(canvas: &Canvas, shape: &ShapeDraw, path: &Path, opacity: f32) {
     );
 }
 
-fn draw_transition(
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_vector_transition(
     canvas: &Canvas,
-    shape: &ShapeDraw,
-    path: &Path,
+    paths: &[Cow<'_, Path>],
+    fixed_bounds: Option<Rect>,
     transition: GeneratedTransition,
-    fallback_width: f32,
+    trace_color: Color<u8>,
+    trace_width: f32,
+    outline_width: f32,
+    paint: impl Fn(&Path, f32),
+    write_fade: impl Fn(&Path, f32, f32),
     work: &mut usize,
 ) -> Result<(), String> {
     use VisualTransitionKind::*;
-    let progress = effects::submobject_progress(transition, 0, 1);
-    let bounds = draw::rect([0., 0., shape.size.x, shape.size.y]);
+    let progress = |index| effects::submobject_progress(transition, index, paths.len());
     let tolerance = 0.2 / canvas.pixel_scale().max_element().max(1.);
-    let line = |width| StrokeOptions::default().with_line_width(width);
-    match transition.kind {
-        Write => {
-            let trace = if shape.outline_width > 0. {
-                shape.outline_color
-            } else {
-                shape.fill
-            };
-            let width = fallback_width.max(1.);
+    if transition.kind == Create {
+        if let [only] = paths {
+            paint(&draw::trim(only, 0. ..progress(0), tolerance)?, 1.);
+        } else {
+            let mut partial = Path::builder();
+            for (index, path) in paths.iter().enumerate() {
+                partial.extend_from_paths(&[
+                    draw::trim(path, 0. ..progress(index), tolerance)?.as_slice()
+                ]);
+            }
+            paint(&partial.build(), 1.);
+        }
+        return Ok(());
+    }
+    for (index, path) in paths.iter().enumerate() {
+        let progress = progress(index);
+        if transition.kind == Write {
+            let width = trace_width.max(1.);
             if progress < 0.5 {
                 let visible = progress * 2.;
                 let range = if transition.side == TransitionSide::Outro {
@@ -285,49 +307,26 @@ fn draw_transition(
                 };
                 canvas.stroke(
                     &draw::trim(path, range, tolerance)?,
-                    trace.into(),
-                    line(width),
+                    trace_color.into(),
+                    StrokeOptions::default().with_line_width(width),
                 );
             } else {
                 let style = (progress * 2. - 1.).clamp(0., 1.);
-                draw_shadow(canvas, shape, path, style);
-                canvas.fill(
-                    path,
-                    Color::<f32>::from(shape.fill).alpha_multiply(style),
-                    FillRule::NonZero,
-                );
-                canvas.stroke(
-                    path,
-                    trace.into(),
-                    line(panko_media::lerp(width, shape.outline_width, style)),
-                );
+                write_fade(path, style, panko_media::lerp(width, outline_width, style));
             }
+            continue;
         }
-        Create => {
-            draw_shape(
-                canvas,
-                shape,
-                &draw::trim(path, 0. ..progress, tolerance)?,
-                1.,
-            );
+        let applied = effects::EffectPath {
+            path,
+            bounds: fixed_bounds.unwrap_or_else(|| draw::bounds(path)),
+            transition,
+            progress,
+            trace_width,
+            draw_finished_facet: true,
         }
-        _ => {
-            let applied = effects::EffectPath {
-                path,
-                bounds,
-                transition,
-                progress,
-                trace_width: fallback_width,
-                draw_finished_facet: true,
-            }
-            .draw(
-                canvas,
-                |path, opacity| draw_shape(canvas, shape, path, opacity),
-                work,
-            )?;
-            if !applied {
-                draw_shape(canvas, shape, path, 1.);
-            }
+        .draw(canvas, &paint, work)?;
+        if !applied {
+            paint(path, 1.);
         }
     }
     Ok(())

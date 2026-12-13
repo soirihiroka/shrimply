@@ -5,8 +5,7 @@ use std::sync::{
 };
 
 use lyon_path::{Path, math::point};
-use panko::Color;
-use panko::Vec2;
+use panko::{Color, Vec2};
 use panko_geometry::ResolvedTransform2D;
 use shrimply_asset::{Asset, AssetSnapshot};
 pub use shrimply_paint_geometry::ResolvedPathOffset;
@@ -20,7 +19,6 @@ pub use gpu::draw;
 pub use ika::draw::ResolvedShakyPath;
 
 const MAX_CACHED_TEXTURES: usize = 2;
-
 const MAX_TEXTURE_EDGE: u32 = 8192;
 
 #[derive(Debug)]
@@ -82,14 +80,17 @@ pub struct PaintCache {
     textures: Vec<(AssetSnapshot, Arc<Mask>)>,
 }
 
-impl PaintCache {
-    pub fn clear(&mut self) {
-        self.geometry = None;
-        self.outlines = None;
-        self.fill_paths = None;
-        self.stroke_paths = None;
-        self.textures.clear();
+fn cached<K: PartialEq + Clone, V: Clone>(
+    slot: &mut Option<(K, V)>,
+    key: &K,
+    build: impl FnOnce() -> V,
+) -> (V, bool) {
+    if let Some((_, value)) = slot.as_ref().filter(|(cached, _)| cached == key) {
+        return (value.clone(), false);
     }
+    let value = build();
+    *slot = Some((key.clone(), value.clone()));
+    (value, true)
 }
 
 pub fn prepare_frame(
@@ -119,7 +120,7 @@ pub fn prepare_frame(
     }
 }
 
-pub fn prepare_geometry(
+fn prepare_geometry(
     cache: &mut PaintCache,
     content: (&PaintDrawing, u64),
     stroke: &ResolvedPaintStrokeOptions,
@@ -138,48 +139,46 @@ pub fn prepare_geometry(
         canvas_size,
         path_offsets,
     );
-    if let Some((_, geometry)) = cache.geometry.as_ref().filter(|(cached, _)| cached == &key) {
-        return Arc::clone(geometry);
-    }
-    let geometry = Arc::new(
-        shrimply_paint_geometry::prepare_render_geometry_with_path_offsets(
+    let (geometry, missed) = cached(&mut cache.geometry, &key, || {
+        Arc::new(shrimply_paint_geometry::prepare_render_geometry_with_key(
+            key.clone(),
             drawing,
-            revision,
             stroke,
             fill,
             transform,
             canvas_size,
             path_offsets,
-        ),
-    );
-    cache.geometry = Some((key, Arc::clone(&geometry)));
-    cache.outlines = None;
-    cache.fill_paths = None;
-    cache.stroke_paths = None;
+        ))
+    });
+    if missed {
+        cache.outlines = None;
+        cache.fill_paths = None;
+        cache.stroke_paths = None;
+    }
     geometry
 }
 
-pub fn prepare_outlines(
+fn prepare_outlines(
     cache: &mut PaintCache,
     stroke: &ResolvedPaintStrokeOptions,
     geometry: &PreparedGeometry,
 ) -> Arc<PreparedOutlines> {
-    let key = shrimply_paint_geometry::OutlineKey {
+    let key = OutlineKey {
         centerlines: geometry.key.centerlines.clone(),
         shape: shrimply_paint_geometry::StrokeShapeKey::from(stroke),
     };
-    if let Some((_, outlines)) = cache.outlines.as_ref().filter(|(cached, _)| cached == &key) {
-        return Arc::clone(outlines);
+    let (outlines, missed) = cached(&mut cache.outlines, &key, || {
+        Arc::new(shrimply_paint_geometry::prepare_outlines(
+            &geometry.centerlines,
+            geometry.key.centerlines.clone(),
+            stroke,
+        ))
+    });
+    if missed {
+        static NEXT_FRAME_REVISION: AtomicU64 = AtomicU64::new(1);
+        cache.frame_revision = NEXT_FRAME_REVISION.fetch_add(1, Ordering::Relaxed);
+        cache.stroke_paths = None;
     }
-    let outlines = Arc::new(shrimply_paint_geometry::prepare_outlines(
-        &geometry.centerlines,
-        geometry.key.centerlines.clone(),
-        stroke,
-    ));
-    static NEXT_FRAME_REVISION: AtomicU64 = AtomicU64::new(1);
-    cache.frame_revision = NEXT_FRAME_REVISION.fetch_add(1, Ordering::Relaxed);
-    cache.outlines = Some((key, Arc::clone(&outlines)));
-    cache.stroke_paths = None;
     outlines
 }
 
@@ -251,57 +250,45 @@ impl PreparedTexture {
 }
 
 pub fn prepare_fill_paths(cache: &mut PaintCache, geometry: &PreparedGeometry) -> Rc<Vec<Path>> {
-    if let Some((_, paths)) = cache
-        .fill_paths
-        .as_ref()
-        .filter(|(cached, _)| cached == &geometry.key)
-    {
-        return paths.clone();
-    }
-    let paths = Rc::new(
-        geometry
-            .fills
-            .iter()
-            .map(|fill| {
-                let mut path = Path::builder();
-                for boundary in &fill.loops {
-                    if let Some((first, rest)) = boundary.split_first() {
-                        path.begin(point(first.x, first.y));
-                        for vertex in rest {
-                            path.line_to(point(vertex.x, vertex.y));
+    cached(&mut cache.fill_paths, &geometry.key, || {
+        Rc::new(
+            geometry
+                .fills
+                .iter()
+                .map(|fill| {
+                    let mut path = Path::builder();
+                    for boundary in &fill.loops {
+                        if let Some((first, rest)) = boundary.split_first() {
+                            path.begin(point(first.x, first.y));
+                            for vertex in rest {
+                                path.line_to(point(vertex.x, vertex.y));
+                            }
+                            path.close();
                         }
-                        path.close();
                     }
-                }
-                path.build()
-            })
-            .collect::<Vec<_>>(),
-    );
-    cache.fill_paths = Some((geometry.key.clone(), paths.clone()));
-    paths
+                    path.build()
+                })
+                .collect(),
+        )
+    })
+    .0
 }
 
 pub fn prepare_stroke_paths(cache: &mut PaintCache, outlines: &PreparedOutlines) -> Rc<Vec<Path>> {
-    if let Some((_, paths)) = cache
-        .stroke_paths
-        .as_ref()
-        .filter(|(cached, _)| cached == &outlines.key)
-    {
-        return paths.clone();
-    }
-    let paths = Rc::new(
-        outlines
-            .outlines
-            .iter()
-            .map(|outline| outline_path(&outline.points))
-            .collect::<Vec<_>>(),
-    );
-    cache.stroke_paths = Some((outlines.key.clone(), paths.clone()));
-    paths
+    cached(&mut cache.stroke_paths, &outlines.key, || {
+        Rc::new(
+            outlines
+                .outlines
+                .iter()
+                .map(|outline| outline_path(&outline.points))
+                .collect(),
+        )
+    })
+    .0
 }
 
 /// Converts a perfect-freehand outline into a midpoint quadratic path.
-pub fn outline_path(points: &[Vec2]) -> Path {
+fn outline_path(points: &[Vec2]) -> Path {
     let mut path = Path::builder();
     if let Some((first, rest)) = points.split_first() {
         path.begin(point(first.x, first.y));

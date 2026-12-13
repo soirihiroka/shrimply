@@ -43,9 +43,7 @@ impl ScrollView {
     }
 
     pub fn padding(mut self, inset: Vec2) -> Self {
-        self.content = self
-            .viewport
-            .outset(-inset.clamp(Vec2::ZERO, self.viewport.size().max(Vec2::ZERO) * 0.5));
+        self.content = crate::math::inset_xy(self.viewport, inset.x, inset.y);
         self
     }
 
@@ -64,23 +62,45 @@ pub struct LayerStats {
     pub reused: usize,
 }
 
-struct Recording<A> {
+struct Recording {
     owner: Rc<view::Dirty>,
-    targets: Vec<Target<A>>,
+    start: usize,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct FrameScope<A> {
+    pub(crate) clip: Option<Rect>,
+    pub(crate) scroll_viewport: Option<Rect>,
+    pub(crate) modal_transform: Affine2,
+    pub(crate) row_radii: [f32; 2],
+    pub(crate) activation_area: Option<(A, Rect)>,
+    pub(crate) foreground: Option<Color>,
+    pub(crate) passive: bool,
+}
+
+impl<A> Default for FrameScope<A> {
+    fn default() -> Self {
+        Self {
+            clip: None,
+            scroll_viewport: None,
+            modal_transform: Affine2::IDENTITY,
+            row_radii: [0.; 2],
+            activation_area: None,
+            foreground: None,
+            passive: false,
+        }
+    }
 }
 
 #[derive(Default)]
 struct ButtonRecord {
     operation: Option<Rc<nori_signals::AsyncAction>>,
-    label: String,
     animation: Animation,
     owner: Weak<view::Dirty>,
 }
 
 impl Drop for ButtonRecord {
     fn drop(&mut self) {
-        // A clipped layer can return at the same bounds. Rebind its
-        // weak callback instead of replaying a cancelled operation.
         if self.operation.is_some()
             && let Some(owner) = self.owner.upgrade()
         {
@@ -90,8 +110,6 @@ impl Drop for ButtonRecord {
 }
 
 impl ButtonRecord {
-    // A complete click can arrive between two frames. The final pointer
-    // state is then unchanged even though a new ripple needs to run.
     fn ripple(&mut self, start: Option<Vec2>) {
         if let Some(point) = start {
             self.animation.begin_ripple(point);
@@ -104,25 +122,44 @@ impl ButtonRecord {
     }
 }
 
+#[derive(Default)]
+struct ControlEntry<A> {
+    label: Option<Rc<str>>,
+    button: Option<ButtonRecord>,
+    motion: Option<[Transition; 3]>,
+    edit: Option<(A, Transition)>,
+}
+
+impl<A> ControlEntry<A> {
+    fn sync_label(&mut self, label: &str) {
+        if self.label.as_deref() != Some(label) {
+            self.label = Some(Rc::from(label));
+            if let Some(button) = &mut self.button {
+                button.animation = Animation::default();
+            }
+            self.motion = None;
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.button.is_none() && self.motion.is_none() && self.edit.is_none()
+    }
+}
+
 pub struct Controls<A> {
     mount: Option<Mount>,
-    buttons: HashMap<(usize, A), ButtonRecord>,
-    edits: HashMap<(usize, A), (A, Transition)>,
-    motions: HashMap<(usize, A), (String, [Transition; 3])>,
+    entries: HashMap<(usize, A), ControlEntry<A>>,
     hit_targets: Targets<A>,
     window_handle: Option<Rect>,
-    activation_area: Option<(A, Rect)>,
-    recording: Option<Recording<A>>,
+    recording: Option<Recording>,
+    recording_targets: Vec<Target<A>>,
     layers: LayerStats,
     active: HashSet<A>,
     focus_stack: Vec<Option<A>>,
     input: Dispatcher<A>,
     pub(crate) slider: Option<nori_input::SliderDrag>,
     switch: Option<crate::math::SwitchDrag>,
-    clip: Option<Rect>,
-    pub(crate) row_radii: [f32; 2],
-    scroll_viewport: Option<Rect>,
-    modal_transform: Affine2,
+    pub(crate) scope: FrameScope<A>,
     depth: usize,
     previous_depth: usize,
     initial_focus: Option<A>,
@@ -131,8 +168,6 @@ pub struct Controls<A> {
     pub window_active: bool,
     tooltip: tooltip::Tooltip<A>,
     deadline: Option<Instant>,
-    passive: bool,
-    foreground: Option<Color>,
     pub animating: bool,
 }
 
@@ -140,23 +175,18 @@ impl<A> Default for Controls<A> {
     fn default() -> Self {
         Self {
             mount: None,
-            buttons: HashMap::new(),
-            edits: HashMap::new(),
-            motions: HashMap::new(),
+            entries: HashMap::new(),
             hit_targets: Targets::default(),
             window_handle: None,
-            activation_area: None,
             recording: None,
+            recording_targets: Vec::new(),
             layers: LayerStats::default(),
             active: HashSet::new(),
             focus_stack: Vec::new(),
             input: Dispatcher::default(),
             slider: None,
             switch: None,
-            clip: None,
-            row_radii: [0.; 2],
-            scroll_viewport: None,
-            modal_transform: Affine2::IDENTITY,
+            scope: FrameScope::default(),
             depth: 0,
             previous_depth: 0,
             initial_focus: None,
@@ -165,8 +195,6 @@ impl<A> Default for Controls<A> {
             window_active: true,
             tooltip: tooltip::Tooltip::Idle,
             deadline: None,
-            passive: false,
-            foreground: None,
             animating: false,
         }
     }
@@ -175,20 +203,22 @@ impl<A> Default for Controls<A> {
 impl<A: Copy + Eq + Hash> Controls<A> {
     fn button_record(&mut self, button: &Button<'_, A>) -> &mut ButtonRecord {
         let owner = self.owner();
-        let label = button.label;
-        let stateful = self.buttons.entry((self.depth, button.action)).or_default();
+        let entry = self.entries.entry((self.depth, button.action)).or_default();
+        entry.sync_label(button.label);
+        let stateful = entry.button.get_or_insert_with(ButtonRecord::default);
         if !stateful.owner.ptr_eq(&owner) {
             *stateful = ButtonRecord::default();
         } else if !matches!(button.on_click, Some(Click::Async(_))) {
             stateful.operation = None;
         }
         stateful.owner = owner;
-        if stateful.label != label {
-            stateful.label.clear();
-            stateful.label.push_str(label);
-            stateful.animation = Animation::default();
-        }
         stateful
+    }
+
+    fn button_mut(&mut self, depth: usize, action: A) -> Option<&mut ButtonRecord> {
+        self.entries
+            .get_mut(&(depth, action))
+            .and_then(|entry| entry.button.as_mut())
     }
 
     fn owner(&self) -> Weak<view::Dirty> {
@@ -235,7 +265,7 @@ impl<A: Copy + Eq + Hash> Controls<A> {
     }
 
     pub fn modal(&mut self) {
-        if self.passive {
+        if self.scope.passive {
             return;
         }
         self.depth += 1;
@@ -244,8 +274,8 @@ impl<A: Copy + Eq + Hash> Controls<A> {
     }
 
     fn clear_targets(&mut self) {
-        if let Some(recording) = &mut self.recording {
-            recording.targets.clear();
+        if let Some(recording) = &self.recording {
+            self.recording_targets.truncate(recording.start);
         } else {
             self.hit_targets.begin();
         }
@@ -279,7 +309,7 @@ impl<A: Copy + Eq + Hash> Controls<A> {
     }
 
     pub(crate) fn request_focus(&mut self, action: A) {
-        if !self.passive {
+        if !self.scope.passive {
             self.initial_focus.get_or_insert(action);
         }
     }
@@ -319,10 +349,18 @@ impl<A: Copy + Eq + Hash> Controls<A> {
         let mounted = |(depth, action): &(usize, A)| {
             *depth < self.depth || (*depth == self.depth && self.active.contains(action))
         };
-        self.buttons.retain(|key, _| mounted(key));
-        self.motions.retain(|key, _| mounted(key));
-        self.edits
-            .retain(|&(depth, _), (owner, _)| mounted(&(depth, *owner)));
+        self.entries.retain(|&(depth, action), entry| {
+            if !mounted(&(depth, action)) {
+                entry.button = None;
+                entry.motion = None;
+            }
+            if let Some((owner, _)) = entry.edit
+                && !mounted(&(depth, owner))
+            {
+                entry.edit = None;
+            }
+            !entry.is_empty()
+        });
     }
 
     pub fn hit(&self, position: Vec2) -> Option<A> {
@@ -360,7 +398,7 @@ impl<A: Copy + Eq + Hash> Controls<A> {
     fn release_capture(&mut self, previous: Option<A>, depth: usize) {
         self.slider = None;
         self.switch = None;
-        if let Some(button) = previous.and_then(|action| self.buttons.get_mut(&(depth, action))) {
+        if let Some(button) = previous.and_then(|action| self.button_mut(depth, action)) {
             button.ripple(None);
         }
     }
@@ -406,7 +444,7 @@ impl<A: Copy + Eq + Hash> Controls<A> {
         if let ControlEvent::Press(position) = event
             && let Some(button) = self
                 .captured()
-                .and_then(|action| self.buttons.get_mut(&(self.depth, action)))
+                .and_then(|action| self.button_mut(self.depth, action))
         {
             button.ripple(Some(position));
         }
@@ -416,15 +454,17 @@ impl<A: Copy + Eq + Hash> Controls<A> {
             if target.role == crate::Role::RadioButton && target.selected {
                 return Dispatch::Handled;
             }
+            let center = target.bounds.center();
+            let handler = target.on_activate.clone();
             if matches!(
                 event,
                 ControlEvent::Activate(_) | ControlEvent::GroupNext { .. }
-            ) && let Some(button) = self.buttons.get_mut(&(self.depth, action))
+            ) && let Some(button) = self.button_mut(self.depth, action)
             {
-                button.ripple(Some(target.bounds.center()));
+                button.ripple(Some(center));
                 button.ripple(None);
             }
-            if let Some(handler) = &target.on_activate {
+            if let Some(handler) = handler {
                 handler();
                 return Dispatch::Handled;
             }
@@ -457,13 +497,44 @@ pub struct Frame<'a, A, T> {
     pub controls: &'a mut Controls<A>,
 }
 
-impl<A, T: Theme> Frame<'_, A, T> {
+impl<'a, A, T: Theme> Frame<'a, A, T> {
+    pub fn new(
+        canvas: &'a ika::gpu::canvas::Canvas,
+        scratch: FrameScratch<'a>,
+        theme: T,
+        pointer: Pointer,
+        controls: &'a mut Controls<A>,
+    ) -> Self {
+        Self {
+            painter: Painter::themed(canvas, &theme),
+            scratch,
+            theme,
+            pointer,
+            controls,
+        }
+    }
+
+    pub(crate) fn subframe<'b, U: Theme>(
+        &'b mut self,
+        painter: Painter<'b>,
+        theme: U,
+    ) -> Frame<'b, A, U> {
+        Frame {
+            painter,
+            scratch: self.scratch,
+            theme,
+            pointer: self.pointer,
+            controls: self.controls,
+        }
+    }
+
     pub fn colors(&self) -> Palette {
         self.theme.palette()
     }
 
     pub fn foreground(&self) -> Color {
         self.controls
+            .scope
             .foreground
             .unwrap_or_else(|| self.theme.palette().foreground)
     }
@@ -483,20 +554,16 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
                 (size * scale).ceil().max(Vec2::ONE).as_uvec2().to_array(),
             );
             canvas.transform(Affine2::from_scale(Vec2::splat(scale)));
-            // Text preflight has no host or input targets.
             let mut controls = Controls {
-                passive: true,
+                scope: FrameScope {
+                    passive: true,
+                    ..FrameScope::default()
+                },
                 ..Default::default()
             };
             crate::frame::FrameArena::default().frame(|scratch| {
-                let mut frame = Frame {
-                    painter: Painter::themed(&canvas, &theme),
-                    scratch,
-                    theme,
-                    pointer: Default::default(),
-                    controls: &mut controls,
-                };
-                frame.compose(|frame| build(frame, Rect::from_min_size(Vec2::ZERO, size)));
+                Frame::new(&canvas, scratch, theme, Default::default(), &mut controls)
+                    .compose(|frame| build(frame, Rect::from_min_size(Vec2::ZERO, size)));
             });
         })
     }
@@ -508,14 +575,20 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         theme: U,
         draw: impl FnOnce(&mut Frame<'_, A, U>) -> R,
     ) -> R {
-        Frame {
-            painter: self.painter.clone().with_theme(&theme),
-            scratch: self.scratch,
-            theme,
-            pointer: self.pointer,
-            controls: self.controls,
-        }
-        .compose(draw)
+        let painter = self.painter.clone().with_theme(&theme);
+        self.subframe(painter, theme).compose(draw)
+    }
+
+    pub(crate) fn with_scope<R>(
+        &mut self,
+        update: impl FnOnce(&mut FrameScope<A>),
+        draw: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        let previous = self.controls.scope;
+        update(&mut self.controls.scope);
+        let result = draw(self);
+        self.controls.scope = previous;
+        result
     }
 
     /// Run composition and layout with the active theme's typography.
@@ -534,7 +607,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
 
     /// Passive pages participate in transitions without mounting input state.
     pub fn is_interactive(&self) -> bool {
-        !self.controls.passive
+        !self.controls.scope.passive
     }
 
     pub fn without_input(&mut self, draw: impl FnOnce(&mut Self)) {
@@ -542,10 +615,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
     }
 
     pub(crate) fn with_input(&mut self, interactive: bool, draw: impl FnOnce(&mut Self)) {
-        let passive = self.controls.passive;
-        self.controls.passive |= !interactive;
-        draw(self);
-        self.controls.passive = passive;
+        self.with_scope(|s| s.passive |= !interactive, draw);
     }
 
     pub(crate) fn is_visible(&self, bounds: Rect) -> bool {
@@ -557,6 +627,36 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
             .size()
             .min_element()
             > 0.0
+    }
+
+    pub fn with_disabled_layer(&mut self, disabled: bool, draw: impl FnOnce(&mut Self)) {
+        if disabled {
+            let canvas = self.painter.canvas();
+            canvas.save_layer(0.5);
+            draw(self);
+            canvas.restore();
+        } else {
+            draw(self);
+        }
+    }
+
+    pub fn interactive_control<R>(
+        &mut self,
+        action: A,
+        label: &str,
+        bounds: Rect,
+        role: crate::Role,
+        selected: bool,
+        disabled: bool,
+        cull_pad: f32,
+        paint: impl FnOnce(&mut Self, ButtonState) -> R,
+    ) -> Option<R> {
+        if bounds.size().min_element() <= 0.0 {
+            return None;
+        }
+        let state = self.control_state(action, bounds, selected, disabled);
+        self.register_control(action, label, bounds, state, role);
+        (self.is_visible_padded(bounds, cull_pad) || state.focused).then(|| paint(self, state))
     }
 
     pub(crate) fn with_opacity_layer(
@@ -589,12 +689,13 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
     pub fn with_vertical_scroll(&mut self, bounds: Rect, draw: impl FnOnce(&mut Self)) {
         let viewport = self.hit_bounds(bounds);
         self.with_clip(bounds, |ui| {
-            // Distinguish clipping by a fixed viewport from clipping within the
-            // moving content (e.g. the body of an expanding card).
-            let previous = ui.controls.scroll_viewport.replace(viewport);
-            ui.controls.clip = None;
-            draw(ui);
-            ui.controls.scroll_viewport = previous;
+            ui.with_scope(
+                |s| {
+                    s.scroll_viewport = Some(viewport);
+                    s.clip = None;
+                },
+                draw,
+            );
         });
     }
 
@@ -603,34 +704,35 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         self.with_rounded_clip(bounds, 0., draw);
     }
     pub fn with_rounded_clip(&mut self, bounds: Rect, radius: f32, draw: impl FnOnce(&mut Self)) {
+        let content = self.content_bounds(bounds);
         let canvas = self.painter.canvas();
-        let previous = self.controls.clip;
-        self.controls.clip = Some(self.content_bounds(bounds));
         canvas.save();
         canvas.clip_rect(ika_rect(bounds), self.painter.corners(bounds, radius));
-        draw(self);
+        self.with_scope(|s| s.clip = Some(content), draw);
         canvas.restore();
-        self.controls.clip = previous;
     }
 
     /// Local intersection with the current input clip, before surface transforms.
     pub fn hit_bounds(&self, bounds: Rect) -> Rect {
-        crate::math::clipped(self.content_bounds(bounds), self.controls.scroll_viewport)
+        crate::math::clipped(
+            self.content_bounds(bounds),
+            self.controls.scope.scroll_viewport,
+        )
     }
 
     pub(crate) fn content_bounds(&self, bounds: Rect) -> Rect {
-        crate::math::clipped(bounds, self.controls.clip)
+        crate::math::clipped(bounds, self.controls.scope.clip)
     }
 
     /// Register the title bar for the current window or topmost modal.
     pub fn window_handle(&mut self, bounds: Rect) {
-        if !self.controls.passive {
+        if !self.controls.scope.passive {
             self.controls.window_handle = Some(self.surface_bounds(self.hit_bounds(bounds)));
         }
     }
 
     pub fn surface_bounds(&self, bounds: Rect) -> Rect {
-        let transform = self.controls.modal_transform;
+        let transform = self.controls.scope.modal_transform;
         Rect::from_min_max(
             transform.transform_point2(bounds.min),
             transform.transform_point2(bounds.max),
@@ -638,7 +740,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
     }
 
     pub fn surface_transform(&self) -> Affine2 {
-        self.controls.modal_transform
+        self.controls.scope.modal_transform
     }
 
     pub(crate) fn set_dropdown_anchor(
@@ -648,7 +750,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         arrow: Rect,
         value: &str,
     ) {
-        if !self.controls.passive {
+        if !self.controls.scope.passive {
             let anchor = (self.surface_bounds(trigger), self.surface_bounds(arrow));
             if let Some(target) = self.last_target(action) {
                 target.dropdown = Some(anchor);
@@ -666,31 +768,27 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
             draw(self);
             return;
         }
-        let previous_transform = self.controls.modal_transform;
         let previous_pointer = self.pointer.position;
-        self.controls.modal_transform *= transform;
         self.pointer.position =
             previous_pointer.map(|point| transform.inverse().transform_point2(point));
         let canvas = self.painter.canvas();
         canvas.save();
         canvas.transform(transform);
-        draw(self);
+        self.with_scope(|s| s.modal_transform *= transform, draw);
         canvas.restore();
         self.pointer.position = previous_pointer;
-        self.controls.modal_transform = previous_transform;
     }
 
     /// Give a control a larger interactive area without adding a second
     /// tab stop or changing its painted size or popup anchor.
     pub fn with_activation_area(&mut self, action: A, area: Rect, draw: impl FnOnce(&mut Self)) {
-        let previous = self.controls.activation_area.replace((action, area));
-        draw(self);
-        self.controls.activation_area = previous;
+        self.with_scope(|s| s.activation_area = Some((action, area)), draw);
     }
 
     fn activation_bounds(&self, action: A, bounds: Rect) -> Rect {
         self.hit_bounds(
             self.controls
+                .scope
                 .activation_area
                 .filter(|(id, _)| *id == action)
                 .map_or(bounds, |(_, area)| area),
@@ -704,7 +802,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         selected: bool,
         disabled: bool,
     ) -> ButtonState {
-        if self.controls.passive {
+        if self.controls.scope.passive {
             return ButtonState {
                 selected,
                 disabled,
@@ -728,11 +826,11 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
     }
 
     pub(crate) fn last_target(&mut self, action: A) -> Option<&mut Target<A>> {
-        if self.controls.passive {
+        if self.controls.scope.passive {
             return None;
         }
-        match &mut self.controls.recording {
-            Some(recording) => recording.targets.last_mut(),
+        match &self.controls.recording {
+            Some(recording) => self.controls.recording_targets[recording.start..].last_mut(),
             None => self.controls.hit_targets.last_mut(),
         }
         .filter(|t| t.action == action)
@@ -755,10 +853,13 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         state: ButtonState,
         role: crate::Role,
     ) {
+        if self.controls.scope.passive {
+            return;
+        }
         let hover_bounds = self.surface_bounds(self.hit_bounds(bounds));
         let mut hit = self.activation_bounds(action, bounds);
         let mut reveal_y = 0.;
-        if let Some(viewport) = self.controls.scroll_viewport
+        if let Some(viewport) = self.controls.scope.scroll_viewport
             && viewport.height() > 0.
         {
             let bounds = self.content_bounds(bounds);
@@ -773,17 +874,23 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
                 hit.max.y = edge;
             }
         }
-        if !self.controls.passive && hit.width() > 0.0 && (hit.height() > 0.0 || reveal_y != 0.) {
-            let bounds = hit;
+        if hit.width() > 0.0 && (hit.height() > 0.0 || reveal_y != 0.) {
+            let label = self
+                .controls
+                .entries
+                .get(&(self.controls.depth, action))
+                .and_then(|entry| entry.label.as_ref())
+                .filter(|cached| cached.as_ref() == label)
+                .map_or_else(|| Rc::from(label), Rc::clone);
             let target = Target {
                 menu: None,
                 progress: None,
                 tooltip: None,
                 hover_bounds,
                 reveal_y,
-                bounds: self.surface_bounds(bounds),
+                bounds: self.surface_bounds(hit),
                 action,
-                label: label.into(),
+                label,
                 selected: state.selected,
                 disabled: state.disabled,
                 role,
@@ -795,9 +902,10 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
                 group: None,
                 value: None,
             };
-            match &mut self.controls.recording {
-                Some(recording) => recording.targets.push(target),
-                None => self.controls.hit_targets.push(target),
+            if self.controls.recording.is_some() {
+                self.controls.recording_targets.push(target);
+            } else {
+                self.controls.hit_targets.push(target);
             }
         }
     }
@@ -806,10 +914,19 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
     /// transition under the stable identity of the display component.
     pub(crate) fn edit_transition(&mut self, action: A, field: Option<A>) -> f32 {
         let key = (self.controls.depth, action);
-        let edits = &mut self.controls.edits;
         let (owner, transition) = if let Some(field) = field {
-            edits.entry(key).or_insert((field, Transition::default()))
-        } else if let Some(edit) = edits.get_mut(&key) {
+            self.controls
+                .entries
+                .entry(key)
+                .or_default()
+                .edit
+                .get_or_insert((field, Transition::default()))
+        } else if let Some(edit) = self
+            .controls
+            .entries
+            .get_mut(&key)
+            .and_then(|e| e.edit.as_mut())
+        {
             edit
         } else {
             return 0.;
@@ -822,8 +939,14 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         );
         self.controls.animating |= running;
         let amount = transition.value().clamp(0., 1.) as f32;
-        if !running && field.is_none() {
-            edits.remove(&key);
+        if !running
+            && field.is_none()
+            && let Some(entry) = self.controls.entries.get_mut(&key)
+        {
+            entry.edit = None;
+            if entry.is_empty() {
+                self.controls.entries.remove(&key);
+            }
         }
         amount
     }
@@ -847,24 +970,20 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         [motion, press_motion, hover_motion]: [Timing; 3],
     ) -> (f32, f32, f32) {
         let value = f64::from(u8::from(state.selected));
-        let initial = || {
+        let entry = self
+            .controls
+            .entries
+            .entry((self.controls.depth, action))
+            .or_default();
+        entry.sync_label(label);
+        let [position, press, hover] = entry.motion.get_or_insert_with(|| {
             [
                 Transition::new(value),
                 Transition::new(0.),
                 Transition::new(0.),
             ]
-        };
-        let (name, transitions) = self
-            .controls
-            .motions
-            .entry((self.controls.depth, action))
-            .or_insert_with(|| (label.into(), initial()));
-        if name != label {
-            *name = label.into();
-            *transitions = initial();
-        }
+        });
         let now = Instant::now();
-        let [position, press, hover] = transitions;
         if state.pressed
             && let Some(point) = self.pointer.position
             && let Some(fraction) = self
@@ -933,7 +1052,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
             continuous: self.theme.continuous_corners(),
             canvas: self.painter.canvas(),
             animation: &mut stateful.animation,
-            bounds: bounds.outset(-button.inset.clamp(Vec2::ZERO, bounds.size() * 0.5)),
+            bounds: crate::math::inset_xy(bounds, button.inset.x, button.inset.y),
             state,
             visual: None,
         };
@@ -1037,9 +1156,13 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         bounds: Rect,
         foreground: Color,
     ) {
-        let previous = self.controls.foreground.replace(foreground);
-        self.without_input(|ui| ui.with_clip(bounds, |ui| ui.draw(child, bounds)));
-        self.controls.foreground = previous;
+        self.with_scope(
+            |s| {
+                s.foreground = Some(foreground);
+                s.passive = true;
+            },
+            |ui| ui.with_clip(bounds, |ui| ui.draw(child, bounds)),
+        );
     }
 
     pub fn label(&self, bounds: Rect, label: &str, font_size: f32) {
@@ -1049,17 +1172,6 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
             FontId::proportional(font_size),
             self.theme.palette().foreground,
         );
-    }
-
-    pub fn panel(&self, bounds: Rect) {
-        let colors = self.theme.palette();
-        if colors.bordered_surfaces {
-            self.painter
-                .rect_bordered(bounds, colors.corner_radius, colors.panel, colors.border);
-        } else {
-            self.painter
-                .rect_filled(bounds, colors.corner_radius, colors.panel);
-        }
     }
 
     pub fn overlay_surface(&self, bounds: Rect, radius: f32, fill: Color) {
@@ -1144,14 +1256,11 @@ struct IkaButtonPainter<'a> {
 impl IkaButtonPainter<'_> {
     fn corners(&self) -> ika::draw::Corners {
         let shape = self.draw().background;
-        if self.continuous {
-            ika::draw::Corners::smooth(
-                shape.radius,
-                shape.bounds.width().min(shape.bounds.height()),
-            )
-        } else {
-            ika::draw::Corners::Round(shape.radius)
-        }
+        crate::canvas::corners(
+            shape.radius,
+            shape.bounds.width().min(shape.bounds.height()),
+            self.continuous,
+        )
     }
 
     fn draw(&self) -> Draw {

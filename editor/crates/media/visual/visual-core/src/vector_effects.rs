@@ -1,4 +1,4 @@
-use ika::draw::{self, FillRule, Path, Rect, ResolvedShakyPath};
+use ika::draw::{self, FillRule, Path, Rect, ResolvedShakyPath, StrokeOptions};
 use ika::gpu::{
     canvas::Canvas,
     scene::{Brush, LayerEffect, Spread},
@@ -8,10 +8,18 @@ use shrimply_project_document::project::{TransitionSide, VisualTransitionKind, W
 
 use crate::generated::{GeneratedTransition, VectorOperation};
 
+fn pt(p: ika::draw::Point) -> Vec2 {
+    Vec2::from_array(p.to_array())
+}
+
+fn stroke_opts(width: f32) -> StrokeOptions {
+    StrokeOptions::default().with_line_width(width)
+}
+
 pub fn shaky_paths(operations: &[VectorOperation]) -> Vec<ResolvedShakyPath> {
     operations
         .iter()
-        .filter_map(|operation| match *operation {
+        .filter_map(|op| match *op {
             VectorOperation::ShakyPath {
                 amplitude,
                 step_size,
@@ -26,40 +34,28 @@ pub fn shaky_paths(operations: &[VectorOperation]) -> Vec<ResolvedShakyPath> {
         .collect()
 }
 
-pub fn silhouette(canvas: &Canvas, path: &Path, fill: Color, stroke: f32) {
-    let draw = |color| {
-        canvas.fill(path, color, FillRule::NonZero);
-        canvas.stroke(
-            path,
-            color,
-            draw::StrokeOptions::default().with_line_width(stroke),
-        );
+pub fn silhouette(
+    canvas: &Canvas,
+    path: &Path,
+    color: Color,
+    fill_rule: Option<FillRule>,
+    stroke_width: f32,
+) {
+    let draw = |c: Color| {
+        if let Some(rule) = fill_rule {
+            canvas.fill(path, c, rule);
+        }
+        if stroke_width > 0. {
+            canvas.stroke(path, c, stroke_opts(stroke_width));
+        }
     };
-    if stroke > 0. && fill.a < 1. {
-        canvas.save_layer(fill.a);
-        draw(Color { a: 1., ..fill });
+    if fill_rule.is_some() && stroke_width > 0. && color.a < 1. {
+        canvas.save_layer(color.a);
+        draw(Color { a: 1., ..color });
         canvas.restore();
     } else {
-        draw(fill);
+        draw(color);
     }
-}
-
-pub fn facet_clip(bounds: Rect, index: usize, count: usize) -> Path {
-    let width = bounds.width() / count.max(1) as f32;
-    let slant = bounds.height() * 0.16;
-    trapezoid(bounds, bounds.min.x + index as f32 * width, width, slant)
-}
-
-pub fn facet_glint(bounds: Rect, progress: f32) -> Option<(Path, f32)> {
-    let progress = ((progress - 0.62) / 0.28).clamp(0., 1.);
-    (progress > 0. && progress < 1.).then(|| {
-        let width = bounds.width() * 0.1;
-        let center = panko_media::lerp(bounds.min.x - width, bounds.max.x + width, progress);
-        (
-            trapezoid(bounds, center - width, width * 2., bounds.height() * 0.18),
-            (std::f32::consts::PI * progress).sin() * 0.42,
-        )
-    })
 }
 
 fn trapezoid(bounds: Rect, x: f32, width: f32, slant: f32) -> Path {
@@ -80,10 +76,9 @@ pub fn coalesce(
     draw: impl FnOnce(),
 ) {
     let extent = bounds.width().max(bounds.height());
-    let softness = transition.effect_amount;
-    let sigma = (extent * 0.018 * softness.clamp(0.25, 2.5)).clamp(0.5, 28.);
+    let sigma = (extent * 0.018 * transition.effect_amount.clamp(0.25, 2.5)).clamp(0.5, 28.);
     let size = Vec2::new(bounds.width(), bounds.height());
-    let origin = Vec2::from_array(bounds.min.to_array());
+    let origin = pt(bounds.min);
     canvas.mask(draw, || {
         canvas.save_layer_with(
             1.,
@@ -96,10 +91,8 @@ pub fn coalesce(
             for index in 0..(transition.effect_detail.round() as usize).clamp(2, 5) {
                 let (center, radius) = panko_media::coalesce_pool(progress, index);
                 if radius > 0. {
-                    let center = origin + center * size;
-                    let radii = size * radius;
                     canvas.fill(
-                        &draw::ellipse(center, radii),
+                        &draw::ellipse(origin + center * size, size * radius),
                         Color::WHITE,
                         FillRule::NonZero,
                     );
@@ -110,56 +103,13 @@ pub fn coalesce(
     });
 }
 
-pub fn refraction(
-    canvas: &Canvas,
-    extent: f32,
-    progress: f32,
-    transition: GeneratedTransition,
-    draw: impl FnOnce(),
-) {
-    let scale = canvas.pixel_scale();
-    let strength = transition.effect_amount.clamp(0., 3.);
-    let frequency = 0.015 / transition.effect_detail.clamp(0.25, 3.);
-    let amplitude = extent * 0.035 * strength * (1. - progress.clamp(0., 1.)).powi(2);
-    canvas.save_layer_with(
-        panko_media::vector_reveal_opacity(progress),
-        LayerEffect::Displace {
-            amplitude: scale * amplitude,
-            frequency: Vec2::new(frequency, frequency * 1.2) / scale.max(Vec2::splat(f32::EPSILON)),
-        },
-    );
-    draw();
-    canvas.restore();
-}
-
-pub fn resolve(
-    canvas: &Canvas,
-    extent: f32,
-    progress: f32,
-    transition: GeneratedTransition,
-    draw: impl FnOnce(),
-) {
-    let remaining = 1. - progress.clamp(0., 1.);
-    let radius =
-        (extent * 0.035 * transition.effect_amount.clamp(0., 3.) * remaining).clamp(0.01, 42.);
-    let sigma =
-        (extent * 0.006 * transition.effect_detail.clamp(0., 2.) * remaining).clamp(0., 12.);
-    let scale = canvas.pixel_scale();
-    canvas.save_layer(panko_media::vector_reveal_opacity(progress));
-    canvas.blur(sigma, || {
-        let spread = (scale * radius).min(Vec2::splat(64.));
-        canvas.morphology([Vec2::X * spread.x, Vec2::Y * spread.y], false, draw);
-    });
-    canvas.restore();
-}
-
 pub fn living_fill(bounds: Rect, progress: f32, transition: GeneratedTransition) -> Brush {
     let size = Vec2::new(bounds.width(), bounds.height());
     let band = size.max_element() * transition.effect_amount.clamp(0.03, 0.6);
     let direction = panko_media::polar_degrees(1., transition.effect_angle_degrees);
     let span = direction.abs().dot(size) * 0.5 + band;
-    let center = Vec2::from_array(bounds.center().to_array())
-        + direction * panko_media::lerp(-span, span, progress.clamp(0., 1.));
+    let center =
+        pt(bounds.center()) + direction * panko_media::lerp(-span, span, progress.clamp(0., 1.));
     let offset = direction * band;
     Brush::linear(
         vec![
@@ -175,27 +125,6 @@ pub fn living_fill(bounds: Rect, progress: f32, transition: GeneratedTransition)
         ],
         Brush::linear_axis(center - offset, center + offset, Affine2::IDENTITY),
         Spread::Pad,
-    )
-}
-
-pub fn diffuse<'a>(
-    path: &'a Path,
-    extent: f32,
-    progress: f32,
-    transition: GeneratedTransition,
-    work: &mut usize,
-) -> Result<std::borrow::Cow<'a, Path>, String> {
-    let reverse = (transition.kind == VisualTransitionKind::ReverseDiffusion)
-        != (transition.side == TransitionSide::Outro);
-    let roughness = if reverse { 1. - progress } else { progress }.clamp(0., 1.);
-    draw::shake(
-        path,
-        &[ResolvedShakyPath {
-            amplitude: extent * 0.032 * transition.effect_amount.clamp(0., 3.) * roughness,
-            step_size: (extent * 0.035 / transition.effect_detail.clamp(0.25, 3.)).max(1.),
-            seed: transition.effect_seed,
-        }],
-        work,
     )
 }
 
@@ -229,11 +158,18 @@ impl EffectPath<'_> {
         match transition.kind {
             FacetAssembly => {
                 const COUNT: usize = 7;
-                let center = Vec2::from_array(bounds.center().to_array());
+                let center = pt(bounds.center());
+                let slice_w = bounds.width() / COUNT as f32;
+                let slant = bounds.height() * 0.16;
                 for index in 0..COUNT {
                     let (offset, angle, scale, opacity) =
                         panko_media::facet_transform(progress, index, COUNT, extent);
-                    let clip = facet_clip(bounds, index, COUNT);
+                    let clip = trapezoid(
+                        bounds,
+                        bounds.min.x + index as f32 * slice_w,
+                        slice_w,
+                        slant,
+                    );
                     canvas.save();
                     canvas.translate(center + offset);
                     canvas.transform(Affine2::from_scale_angle_translation(
@@ -251,12 +187,17 @@ impl EffectPath<'_> {
                 if draw_finished_facet {
                     draw(((progress - 0.82) / 0.18).clamp(0., 1.));
                 }
-                if let Some((glint, opacity)) = facet_glint(bounds, progress) {
+                let gp = ((progress - 0.62) / 0.28).clamp(0., 1.);
+                if gp > 0. && gp < 1. {
+                    let w = bounds.width() * 0.1;
+                    let cx = panko_media::lerp(bounds.min.x - w, bounds.max.x + w, gp);
+                    let glint = trapezoid(bounds, cx - w, w * 2., bounds.height() * 0.18);
+                    let alpha = (std::f32::consts::PI * gp).sin() * 0.42;
                     canvas.mask(
                         || {
                             canvas.fill(
                                 path,
-                                Color::<f32>::WHITE.with_alpha(opacity),
+                                Color::<f32>::WHITE.with_alpha(alpha),
                                 FillRule::NonZero,
                             )
                         },
@@ -268,18 +209,47 @@ impl EffectPath<'_> {
             ContourCurrent => {
                 draw(panko_media::vector_reveal_opacity(progress));
                 let trail = transition.effect_detail.clamp(0.04, 0.7);
-                let tolerance = 0.2 / canvas.pixel_scale().max_element().max(1.);
-                let partial = draw::trim(path, (progress - trail).max(0.)..progress, tolerance)?;
-                let opacity = panko_media::transition_accent(progress) * 0.72;
+                let tol = 0.2 / canvas.pixel_scale().max_element().max(1.);
+                let partial = draw::trim(path, (progress - trail).max(0.)..progress, tol)?;
+                let alpha = panko_media::transition_accent(progress) * 0.72;
                 let width = (trace_width * 1.6 * transition.effect_amount).max(1.);
                 canvas.stroke(
                     &partial,
-                    Color::<f32>::WHITE.with_alpha(opacity),
-                    draw::StrokeOptions::default().with_line_width(width),
+                    Color::<f32>::WHITE.with_alpha(alpha),
+                    stroke_opts(width),
                 );
             }
-            SoftRefraction => refraction(canvas, extent, progress, transition, || draw(1.)),
-            MorphologicalResolve => resolve(canvas, extent, progress, transition, || draw(1.)),
+            SoftRefraction => {
+                let scale = canvas.pixel_scale();
+                let amp = extent
+                    * 0.035
+                    * transition.effect_amount.clamp(0., 3.)
+                    * (1. - progress.clamp(0., 1.)).powi(2);
+                let freq = 0.015 / transition.effect_detail.clamp(0.25, 3.);
+                canvas.save_layer_with(
+                    panko_media::vector_reveal_opacity(progress),
+                    LayerEffect::Displace {
+                        amplitude: scale * amp,
+                        frequency: Vec2::new(freq, freq * 1.2)
+                            / scale.max(Vec2::splat(f32::EPSILON)),
+                    },
+                );
+                draw(1.);
+                canvas.restore();
+            }
+            MorphologicalResolve => {
+                let rem = 1. - progress.clamp(0., 1.);
+                let radius = (extent * 0.035 * transition.effect_amount.clamp(0., 3.) * rem)
+                    .clamp(0.01, 42.);
+                let sigma =
+                    (extent * 0.006 * transition.effect_detail.clamp(0., 2.) * rem).clamp(0., 12.);
+                let spread = (canvas.pixel_scale() * radius).min(Vec2::splat(64.));
+                canvas.save_layer(panko_media::vector_reveal_opacity(progress));
+                canvas.blur(sigma, || {
+                    canvas.morphology([Vec2::X * spread.x, Vec2::Y * spread.y], false, || draw(1.));
+                });
+                canvas.restore();
+            }
             LivingFill => canvas.mask(
                 || draw(1.),
                 || {
@@ -292,7 +262,23 @@ impl EffectPath<'_> {
                 },
             ),
             Diffusion | ReverseDiffusion => {
-                let diffused = diffuse(path, extent * 3., progress, transition, work)?;
+                let reverse = (transition.kind == ReverseDiffusion)
+                    != (transition.side == TransitionSide::Outro);
+                let roughness = if reverse { 1. - progress } else { progress }.clamp(0., 1.);
+                let diffused = draw::shake(
+                    path,
+                    &[ResolvedShakyPath {
+                        amplitude: extent
+                            * 3.
+                            * 0.032
+                            * transition.effect_amount.clamp(0., 3.)
+                            * roughness,
+                        step_size: (extent * 3. * 0.035 / transition.effect_detail.clamp(0.25, 3.))
+                            .max(1.),
+                        seed: transition.effect_seed,
+                    }],
+                    work,
+                )?;
                 let opacity = if transition.effect_fade {
                     panko_media::vector_reveal_opacity(progress)
                 } else {
@@ -314,22 +300,22 @@ pub fn morph_path(from: &Path, to: &Path, progress: f32) -> Result<Path, String>
     if progress >= 1. - f32::EPSILON {
         return Ok(to.clone());
     }
-    let from_center = Vec2::from_array(draw::bounds(from).center().to_array());
-    let to_center = Vec2::from_array(draw::bounds(to).center().to_array());
-    let from = draw::contours(from);
-    let to = draw::contours(to);
+    let from_center = pt(draw::bounds(from).center());
+    let to_center = pt(draw::bounds(to).center());
+    let (from, to) = (draw::contours(from), draw::contours(to));
     let mut result = Path::builder();
-    let size = |path: &Path| path.iter().count();
     for index in 0..from.len().max(to.len()) {
-        let a = from.get(index);
-        let b = to.get(index);
-        let count = a.map_or(0, size).max(b.map_or(0, size)).max(4);
-        let points = |path: Option<&Path>, center| match path {
-            Some(path) => draw::sample_closed(path, count, 0.2),
+        let (a, b) = (from.get(index), to.get(index));
+        let count = a
+            .map_or(0, |p| p.iter().count())
+            .max(b.map_or(0, |p| p.iter().count()))
+            .max(4);
+        let sample = |path: Option<&Path>, center| match path {
+            Some(p) => draw::sample_closed(p, count, 0.2),
             None => Ok(vec![center; count]),
         };
-        let source = points(a, from_center)?;
-        let mut target = points(b, to_center)?;
+        let source = sample(a, from_center)?;
+        let mut target = sample(b, to_center)?;
         let shift = panko_media::closest_cyclic_shift(&source, &target);
         target.rotate_left(shift);
         let mut curve = source
@@ -346,36 +332,30 @@ pub fn morph_path(from: &Path, to: &Path, progress: f32) -> Result<Path, String>
 }
 
 pub fn submobject_progress(transition: GeneratedTransition, index: usize, count: usize) -> f32 {
+    use VisualTransitionKind::*;
+    let n = count.max(1) as f32;
     let lag_ratio = match transition.ordering {
         WriteOrdering::Simultaneous => 0.0,
         WriteOrdering::Sequential => match transition.kind {
-            VisualTransitionKind::Write => (4.0 / count.max(1) as f32).min(0.2),
-            VisualTransitionKind::Create => 1.0,
-            VisualTransitionKind::FacetAssembly => (2.0 / count.max(1) as f32).min(0.12),
-            VisualTransitionKind::Coalesce => (1.5 / count.max(1) as f32).min(0.08),
-            VisualTransitionKind::ContourCurrent
-            | VisualTransitionKind::SoftRefraction
-            | VisualTransitionKind::MorphologicalResolve
-            | VisualTransitionKind::LivingFill => (1.0 / count.max(1) as f32).min(0.06),
-            VisualTransitionKind::Diffusion | VisualTransitionKind::ReverseDiffusion => {
-                (1.0 / count.max(1) as f32).min(0.06)
-            }
+            Create => 1.0,
+            Write => (4.0 / n).min(0.2),
+            FacetAssembly => (2.0 / n).min(0.12),
+            Coalesce => (1.5 / n).min(0.08),
+            ContourCurrent | SoftRefraction | MorphologicalResolve | LivingFill | Diffusion
+            | ReverseDiffusion => (1.0 / n).min(0.06),
             _ => 0.0,
         },
     };
-    let index = if transition.side == TransitionSide::Outro
-        && transition.kind == VisualTransitionKind::Write
-    {
+    let index = if transition.side == TransitionSide::Outro && transition.kind == Write {
         count.saturating_sub(index + 1)
     } else {
         index
     };
     let progress =
         panko_media::lagged_transition_progress(transition.progress, index, count, lag_ratio);
-    transition
-        .interpolation
-        .value(f64::from(match transition.side {
-            TransitionSide::Intro => progress,
-            TransitionSide::Outro => 1.0 - progress,
-        })) as f32
+    let directed = match transition.side {
+        TransitionSide::Intro => progress,
+        TransitionSide::Outro => 1.0 - progress,
+    };
+    transition.interpolation.value(f64::from(directed)) as f32
 }

@@ -2,12 +2,16 @@ mod alpha;
 mod camera;
 mod screen;
 
-pub use camera::{LiveCameraSession, devices as camera_devices};
+pub use camera::LiveCameraSession;
 pub use screen::LiveScreenSession;
 
 use std::{
     path::{Path, PathBuf},
-    sync::{Mutex, mpsc},
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
 };
 
 use objc2::rc::Retained;
@@ -21,9 +25,9 @@ use objc2_core_foundation::{CFDictionary, CFNumber, CFRetained, CFString, CFType
 use objc2_core_graphics::CGRectMakeWithDictionaryRepresentation;
 use objc2_core_media::CMSampleBuffer;
 use objc2_core_video::{
-    CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow, CVPixelBufferGetHeight,
-    CVPixelBufferGetPixelFormatType, CVPixelBufferGetWidth, CVPixelBufferLockBaseAddress,
-    CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
+    CVPixelBuffer, CVPixelBufferGetBaseAddress, CVPixelBufferGetBytesPerRow,
+    CVPixelBufferGetHeight, CVPixelBufferGetPixelFormatType, CVPixelBufferGetWidth,
+    CVPixelBufferLockBaseAddress, CVPixelBufferLockFlags, CVPixelBufferUnlockBaseAddress,
     kCVImageBufferAlphaChannelMode_StraightAlpha, kCVImageBufferAlphaChannelModeKey,
     kCVPixelFormatType_32BGRA, kCVReturnSuccess,
 };
@@ -37,7 +41,12 @@ use shrimply_project_types::LiveDeviceDescriptor;
 use crate::{
     FinishedVideoRecording, LiveSessionEvent, LiveVideoConfig,
     live_preview::{ItemCapture, PixelFormat},
+    new_recording_path, remove_incomplete_recording,
 };
+
+pub(super) fn ns_err(error: &NSError) -> String {
+    error.localizedDescription().to_string()
+}
 
 pub fn local_video_devices(_: &[LiveDeviceDescriptor]) -> Vec<LiveDeviceDescriptor> {
     let mut devices = objc2::rc::autoreleasepool(|_| camera::descriptors());
@@ -45,11 +54,27 @@ pub fn local_video_devices(_: &[LiveDeviceDescriptor]) -> Vec<LiveDeviceDescript
     devices
 }
 
+struct LockedBuffer<'a>(&'a CVPixelBuffer);
+
+impl<'a> LockedBuffer<'a> {
+    fn lock(buffer: &'a CVPixelBuffer) -> Option<Self> {
+        (unsafe { CVPixelBufferLockBaseAddress(buffer, CVPixelBufferLockFlags::ReadOnly) }
+            == kCVReturnSuccess)
+            .then_some(Self(buffer))
+    }
+}
+
+impl Drop for LockedBuffer<'_> {
+    fn drop(&mut self) {
+        unsafe { CVPixelBufferUnlockBaseAddress(self.0, CVPixelBufferLockFlags::ReadOnly) };
+    }
+}
+
 struct OutputState {
     preview: ItemCapture,
     alpha: Option<Mutex<alpha::Capture>>,
     events: mpsc::Sender<LiveSessionEvent>,
-    size: Mutex<Option<[u32; 2]>>,
+    size: AtomicU64,
     path: Mutex<Option<PathBuf>>,
 }
 
@@ -57,7 +82,7 @@ impl Drop for OutputState {
     fn drop(&mut self) {
         self.preview.finish();
         if let Some(path) = self.path.get_mut().expect("capture file").take() {
-            let _ = std::fs::remove_file(path);
+            remove_incomplete_recording(&path);
         }
     }
 }
@@ -92,9 +117,7 @@ define_class!(
     unsafe impl SCStreamDelegate for CaptureOutput {
         #[unsafe(method(stream:didStopWithError:))]
         unsafe fn screen_stopped(&self, _: &SCStream, error: &NSError) {
-            self.event(LiveSessionEvent::Error(
-                error.localizedDescription().to_string(),
-            ));
+            self.event(LiveSessionEvent::Error(ns_err(error)));
         }
     }
 
@@ -106,7 +129,7 @@ define_class!(
 
         #[unsafe(method(recordingOutput:didFailWithError:))]
         unsafe fn screen_record_failed(&self, _: &SCRecordingOutput, error: &NSError) {
-            self.finished(Err(error.localizedDescription().to_string()));
+            self.finished(Err(ns_err(error)));
         }
 
         #[unsafe(method(recordingOutputDidFinishRecording:))]
@@ -152,9 +175,7 @@ define_class!(
                     .and_then(|value| value.downcast::<NSNumber>().ok())
                     .is_some_and(|value| value.boolValue())
             });
-            self.finished(error.map_or(Ok(()), |error| {
-                Err(error.localizedDescription().to_string())
-            }));
+            self.finished(error.map_or(Ok(()), |error| Err(ns_err(error))));
         }
     }
 );
@@ -163,12 +184,12 @@ impl CaptureOutput {
     fn new(config: LiveVideoConfig) -> (Retained<Self>, mpsc::Receiver<LiveSessionEvent>) {
         let (events, receiver) = mpsc::channel();
         let output = Self::alloc().set_ivars(OutputState {
-            preview: config.preview(),
+            preview: ItemCapture::start(config.item_id),
             alpha: config
                 .capture_alpha
                 .then(|| Mutex::new(alpha::Capture::default())),
             events,
-            size: Mutex::new(None),
+            size: AtomicU64::new(0),
             path: Mutex::new(None),
         });
         (unsafe { msg_send![super(output), init] }, receiver)
@@ -183,8 +204,7 @@ impl CaptureOutput {
         if current.is_some() {
             return Err("The capture is already recording".into());
         }
-        let path = shrimply_path_core::recording_directory()?
-            .join(format!("{}.{extension}", uuid::Uuid::new_v4()));
+        let path = new_recording_path(extension)?;
         let url = NSURL::from_file_path(&path).ok_or("Could not open the recording file")?;
         *current = Some(path);
         Ok(url)
@@ -199,7 +219,7 @@ impl CaptureOutput {
         };
         let finished = result.and_then(|()| completed(&path));
         if finished.is_err() {
-            let _ = std::fs::remove_file(&path);
+            remove_incomplete_recording(&path);
         }
         self.event(LiveSessionEvent::Recorded(finished));
     }
@@ -211,6 +231,37 @@ impl CaptureOutput {
         if CVPixelBufferGetPixelFormatType(&buffer) != kCVPixelFormatType_32BGRA {
             return;
         }
+        let width = CVPixelBufferGetWidth(&buffer);
+        let height = CVPixelBufferGetHeight(&buffer);
+        let stride = CVPixelBufferGetBytesPerRow(&buffer);
+        let (Ok(width), Ok(height), Ok(stride_i32), Some(len)) = (
+            u32::try_from(width),
+            u32::try_from(height),
+            i32::try_from(stride),
+            stride.checked_mul(height),
+        ) else {
+            return;
+        };
+        if width == 0 || height == 0 {
+            return;
+        }
+        let full_buffer = ScreenRegion {
+            origin: (0, 0),
+            size: (width, height),
+            display_size: (width, height),
+        };
+        let region = if screen && let Some(attachments) = screen_attachments(sample) {
+            if attachments
+                .get(unsafe { SCStreamFrameInfoStatus }.as_ref())
+                .and_then(|value| value.downcast_ref::<CFNumber>()?.as_isize())
+                .is_some_and(|status| status != SCFrameStatus::Complete.0)
+            {
+                return;
+            }
+            screen_region(&attachments, (width, height)).unwrap_or(full_buffer)
+        } else {
+            full_buffer
+        };
         if pixel.has_alpha()
             && let Some(alpha) = &self.ivars().alpha
         {
@@ -232,41 +283,9 @@ impl CaptureOutput {
                 self.finished(Err(error));
             }
         }
-        let width = CVPixelBufferGetWidth(&buffer);
-        let height = CVPixelBufferGetHeight(&buffer);
-        let stride = CVPixelBufferGetBytesPerRow(&buffer);
-        let (Ok(width), Ok(height), Ok(stride_i32), Some(len)) = (
-            u32::try_from(width),
-            u32::try_from(height),
-            i32::try_from(stride),
-            stride.checked_mul(height),
-        ) else {
+        let Some(_locked) = LockedBuffer::lock(&buffer) else {
             return;
         };
-        let full_buffer = ScreenRegion {
-            origin: (0, 0),
-            size: (width, height),
-            display_size: (width, height),
-        };
-        let region = if screen && let Some(attachments) = screen_attachments(sample) {
-            if attachments
-                .get(unsafe { SCStreamFrameInfoStatus }.as_ref())
-                .and_then(|value| value.downcast_ref::<CFNumber>()?.as_isize())
-                .is_some_and(|status| status != SCFrameStatus::Complete.0)
-            {
-                return;
-            }
-            screen_region(&attachments, (width, height)).unwrap_or(full_buffer)
-        } else {
-            full_buffer
-        };
-        if width == 0
-            || height == 0
-            || unsafe { CVPixelBufferLockBaseAddress(&buffer, CVPixelBufferLockFlags::ReadOnly) }
-                != kCVReturnSuccess
-        {
-            return;
-        }
         let base = CVPixelBufferGetBaseAddress(&buffer);
         if !base.is_null() {
             let bytes = unsafe { std::slice::from_raw_parts(base.cast::<u8>(), len) };
@@ -279,15 +298,11 @@ impl CaptureOutput {
                 pixel,
                 &bytes[offset..],
             );
-            let mut size = self.ivars().size.lock().expect("capture size");
             let (width, height) = region.display_size;
-            if *size != Some([width, height]) {
-                *size = Some([width, height]);
+            let packed = (u64::from(width) << 32) | u64::from(height);
+            if self.ivars().size.swap(packed, Ordering::AcqRel) != packed {
                 self.event(LiveSessionEvent::Ready { width, height });
             }
-        }
-        unsafe {
-            CVPixelBufferUnlockBaseAddress(&buffer, CVPixelBufferLockFlags::ReadOnly);
         }
     }
 }

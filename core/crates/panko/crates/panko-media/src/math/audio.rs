@@ -38,30 +38,24 @@ impl FilterCoefficients {
     fn new(response: FilterResponse, sample_rate: f32, cutoff: f32, q: f32, gain: f32) -> Self {
         let frequency = libm::tanf(PI * cutoff / sample_rate);
         let damping = 1.0 / q;
+        let a = libm::sqrtf(gain);
         let (g, k, mix) = match response {
             FilterResponse::LowPass => (frequency, damping, [0., 0., 1.]),
             FilterResponse::HighPass => (frequency, damping, [1., -damping, -1.]),
             FilterResponse::Bell => {
-                let a = libm::sqrtf(gain);
                 let k = 1.0 / (q * a);
                 (frequency, k, [1., k * (a * a - 1.), 0.])
             }
-            FilterResponse::LowShelf => {
-                let a = libm::sqrtf(gain);
-                (
-                    frequency / libm::sqrtf(a),
-                    damping,
-                    [1., damping * (a - 1.), a * a - 1.],
-                )
-            }
-            FilterResponse::HighShelf => {
-                let a = libm::sqrtf(gain);
-                (
-                    frequency * libm::sqrtf(a),
-                    damping,
-                    [a * a, damping * (1. - a) * a, 1. - a * a],
-                )
-            }
+            FilterResponse::LowShelf => (
+                frequency / libm::sqrtf(a),
+                damping,
+                [1., damping * (a - 1.), a * a - 1.],
+            ),
+            FilterResponse::HighShelf => (
+                frequency * libm::sqrtf(a),
+                damping,
+                [a * a, damping * (1. - a) * a, 1. - a * a],
+            ),
         };
         let a1 = 1.0 / (1.0 + g * (g + k));
         let a2 = g * a1;
@@ -88,8 +82,7 @@ impl StateVariableFilter {
 
     pub fn set_cutoff_q(&mut self, cutoff: f32, q: f32) {
         if self.cutoff != cutoff || self.q != q {
-            self.cutoff = cutoff;
-            self.q = q;
+            (self.cutoff, self.q) = (cutoff, q);
             self.coefficients =
                 FilterCoefficients::new(self.response, self.sample_rate, cutoff, q, self.gain);
         }
@@ -156,10 +149,7 @@ impl StereoLimiter {
         }
         let peak = self.peak_tree[1];
         let output = std::mem::replace(&mut self.delay[self.cursor], input);
-        self.cursor += 1;
-        if self.cursor == self.delay.len() {
-            self.cursor = 0;
-        }
+        self.cursor = (self.cursor + 1) % self.delay.len();
 
         if self.remaining != 0 {
             self.remaining -= 1;
@@ -185,7 +175,7 @@ impl StereoLimiter {
 /// Three cascaded one-pole filters reach half amplitude after this response time.
 fn halfway_coefficient(samples: f32) -> f32 {
     let response = libm::log(1.0_f64.max(f64::from(samples))) - 0.861624594696583;
-    let sigmoid = 1.0 / (1.0 + libm::exp(0.0 - response));
+    let sigmoid = 1.0 / (1.0 + libm::exp(-response));
     let fitted = sigmoid * 1.13228543863477 - 0.1322853859;
     (1.0 - 0.9999999_f64.min(fitted)) as f32
 }

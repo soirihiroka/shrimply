@@ -1,5 +1,5 @@
 //! Shared clip-pair selection and transition state, preserving CUDA ordering.
-use super::transition::Spatial;
+use super::transition::{Spatial, scale_around_center};
 use shrimply_project_document::{
     project::{CanvasSize, Time, VideoItem, VisualClipTransition, VisualClipTransitionKind},
     timeline_search,
@@ -31,8 +31,7 @@ pub fn active_items<'a>(
     item_ids: Option<&[Uuid]>,
 ) -> Vec<ActiveItem<'a>> {
     for pair in items.windows(2) {
-        let outgoing = &pair[0];
-        let incoming = &pair[1];
+        let (outgoing, incoming) = (&pair[0], &pair[1]);
         let Some(transition) = outgoing.transitions.to_next.as_ref() else {
             continue;
         };
@@ -50,7 +49,7 @@ pub fn active_items<'a>(
             (incoming, ClipTransitionRole::Incoming),
         ]
         .into_iter()
-        .filter(|(item, _)| item_ids.is_none_or(|item_ids| item_ids.contains(&item.id)))
+        .filter(|(item, _)| item_ids.is_none_or(|ids| ids.contains(&item.id)))
         .map(|(item, role)| ActiveItem {
             item,
             previous: None,
@@ -66,89 +65,53 @@ pub fn active_items<'a>(
         .filter(|(_, item)| {
             position >= item.start
                 && position < item.end
-                && item_ids.is_none_or(|item_ids| item_ids.contains(&item.id))
+                && item_ids.is_none_or(|ids| ids.contains(&item.id))
         })
-        .map(|(_, item)| ActiveItem {
+        .map(|(index, item)| ActiveItem {
             item,
             clip_transition: None,
-            previous: items
-                .iter()
-                .position(|candidate| candidate.id == item.id)
-                .and_then(|index| index.checked_sub(1))
-                .map(|index| &items[index]),
+            previous: index.checked_sub(1).map(|i| &items[i]),
         })
         .collect()
 }
 
 pub fn spatial(transition: ActiveClipTransition, render_canvas: CanvasSize) -> Spatial {
-    let mut spatial = Spatial {
-        opacity: 1.0,
-        transform: panko::Mat3::IDENTITY,
-    };
+    use VisualClipTransitionKind::*;
+    let mut spatial = Spatial::default();
     let definition = &transition.definition;
     let incoming = transition.role == ClipTransitionRole::Incoming;
     match definition.kind {
-        VisualClipTransitionKind::CrossFade if incoming => {
-            spatial.opacity *= transition.progress;
+        CrossFade if incoming => spatial.opacity *= transition.progress,
+        FadeThroughColor if incoming => {
+            spatial.opacity *= (transition.progress * 2.0 - 1.0).max(0.0)
         }
-        VisualClipTransitionKind::FadeThroughColor if incoming => {
-            spatial.opacity *= (transition.progress * 2.0 - 1.0).max(0.0);
-        }
-        VisualClipTransitionKind::Slide if incoming => {
+        Push | Slide if incoming || definition.kind == Push => {
             let distance = panko_media::clip_transition_travel_distance(
                 render_canvas,
                 definition.direction_degrees,
             );
-            let offset = panko_media::polar_degrees(
-                distance * (1.0 - transition.progress),
+            let travel = if incoming {
+                distance * (1.0 - transition.progress)
+            } else {
+                -distance * transition.progress
+            };
+            spatial.transform = panko::Mat3::from_translation(panko_media::polar_degrees(
+                travel,
                 definition.direction_degrees,
-            );
-            spatial.transform = panko::Mat3::from_translation(offset);
+            ));
         }
-        VisualClipTransitionKind::Push => {
-            let distance = panko_media::clip_transition_travel_distance(
-                render_canvas,
-                definition.direction_degrees,
-            );
-            let offset = panko_media::polar_degrees(
-                match transition.role {
-                    ClipTransitionRole::Outgoing => -distance * transition.progress,
-                    ClipTransitionRole::Incoming => distance * (1.0 - transition.progress),
-                },
-                definition.direction_degrees,
-            );
-            spatial.transform = panko::Mat3::from_translation(offset);
-        }
-        VisualClipTransitionKind::Zoom if incoming => {
+        Zoom if incoming => {
             let center = definition.center
                 * panko::Vec2::new(
                     render_canvas.width.max(1) as f32,
                     render_canvas.height.max(1) as f32,
                 );
             let scale = panko_media::lerp(definition.zoom_start_scale, 1.0, transition.progress);
-            spatial.transform =
-                panko::Mat3::from_scale_angle_translation(panko::Vec2::splat(scale), 0.0, center)
-                    * panko::Mat3::from_translation(-center);
+            spatial.transform = scale_around_center(scale, 0.0, center);
         }
-        VisualClipTransitionKind::Morph
-        | VisualClipTransitionKind::CrossFade
-        | VisualClipTransitionKind::FadeThroughColor
-        | VisualClipTransitionKind::Wipe
-        | VisualClipTransitionKind::Iris
-        | VisualClipTransitionKind::ClockWipe
-        | VisualClipTransitionKind::Dissolve
-        | VisualClipTransitionKind::Slide
-        | VisualClipTransitionKind::Zoom => {}
+        _ => {}
     }
-    if incoming
-        && definition.fade_opacity
-        && matches!(
-            definition.kind,
-            VisualClipTransitionKind::Slide
-                | VisualClipTransitionKind::Push
-                | VisualClipTransitionKind::Zoom
-        )
-    {
+    if incoming && definition.fade_opacity && matches!(definition.kind, Slide | Push | Zoom) {
         spatial.opacity *= transition.progress;
     }
     spatial

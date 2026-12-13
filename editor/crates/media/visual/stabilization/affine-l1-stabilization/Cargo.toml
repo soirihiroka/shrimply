@@ -13,17 +13,7 @@ ffmpeg-next.workspace = true
 panko-core = { workspace = true }
 panko-geometry.workspace = true
 tracing.workspace = true
-
-[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
 ika-video-render = { workspace = true, features = ["renderer"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 highs-sys = { version = "1.15.0", default-features = false, features = ["discover"] }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-shrimply-render-metal.workspace = true
-objc2.workspace = true
-objc2-core-video.workspace = true
-objc2-core-ml.workspace = true
-objc2-vision.workspace = true
-objc2-foundation.workspace = true

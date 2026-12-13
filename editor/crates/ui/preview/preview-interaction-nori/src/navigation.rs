@@ -5,7 +5,7 @@ use shrimply_preview_provider_nori::{
 };
 
 #[derive(Clone, Copy)]
-pub struct Navigation {
+pub(crate) struct Navigation {
     zoom: f32,
     center: Vec2,
     drag: Option<Drag>,
@@ -44,7 +44,7 @@ impl Navigation {
 
     pub fn pointer(
         &mut self,
-        fit: PreviewViewport,
+        fit: Rect,
         bounds: Rect,
         event: PointerEvent<'_>,
         enabled: bool,
@@ -77,8 +77,10 @@ impl Navigation {
             PointerEvent::Samples { input, samples }
                 if self.active() && input.button == PointerButton::Middle =>
             {
-                for sample in samples {
-                    self.pan(fit, bounds, sample.position);
+                if let Some(drag) = &mut self.drag {
+                    drag.moved |= samples
+                        .iter()
+                        .any(|sample| math::preview_dragged(drag.origin, sample.position));
                 }
                 self.pan(fit, bounds, input.sample.position);
             }
@@ -105,11 +107,8 @@ impl Navigation {
     }
 
     pub fn viewport(&self, fit: PreviewViewport, bounds: Rect) -> PreviewViewport {
-        PreviewViewport::new(
-            fit.canvas_size,
-            math::zoomed_preview_rect(fit.content_rect, bounds, self.zoom, self.center),
-        )
-        .with_surface_rect(self.clip_rect(bounds, fit.surface_rect.size()))
+        PreviewViewport::new(fit.canvas_size, self.content_rect(fit.content_rect, bounds))
+            .with_surface_rect(self.clip_rect(bounds, fit.surface_rect.size()))
     }
 
     pub fn clip_rect(&self, bounds: Rect, surface: Vec2) -> Rect {
@@ -122,7 +121,7 @@ impl Navigation {
 
     pub fn transform(
         &mut self,
-        fit: PreviewViewport,
+        fit: Rect,
         bounds: Rect,
         previous: Vec2,
         center: Vec2,
@@ -131,20 +130,20 @@ impl Navigation {
         if !scale.is_finite() || scale <= 0.0 || !previous.is_finite() || !center.is_finite() {
             return false;
         }
-        let before = self.viewport(fit, bounds).content_rect;
+        let before = self.content_rect(fit, bounds);
         let zoom = math::preview_pinch_zoom(self.zoom, scale);
         let rect =
             math::cursor_zoom_rect(before, self.zoom, zoom, previous).translated(center - previous);
         self.zoom = zoom;
         self.set_center(fit, bounds, rect);
-        self.viewport(fit, bounds).content_rect != before
+        self.content_rect(fit, bounds) != before
     }
 
     pub fn reset(&mut self) {
         *self = Self::default();
     }
 
-    pub fn active(&self) -> bool {
+    pub const fn active(&self) -> bool {
         self.drag.is_some()
     }
 
@@ -152,21 +151,26 @@ impl Navigation {
         self.drag = None;
     }
 
-    fn set_center(&mut self, fit: PreviewViewport, bounds: Rect, rect: Rect) {
-        self.center = math::preview_center(rect, bounds);
-        self.center = math::preview_center(self.viewport(fit, bounds).content_rect, bounds);
+    fn content_rect(&self, fit: Rect, bounds: Rect) -> Rect {
+        math::zoomed_preview_rect(fit, bounds, self.zoom, self.center)
     }
 
-    fn scroll(&mut self, fit: PreviewViewport, bounds: Rect, position: Vec2, steps: f32) {
+    fn set_center(&mut self, fit: Rect, bounds: Rect, rect: Rect) {
+        let clamped =
+            math::zoomed_preview_rect(fit, bounds, self.zoom, math::preview_center(rect, bounds));
+        self.center = math::preview_center(clamped, bounds);
+    }
+
+    fn scroll(&mut self, fit: Rect, bounds: Rect, position: Vec2, steps: f32) {
         if self.active() || !steps.is_finite() || steps == 0.0 {
             return;
         }
-        let before = self.viewport(fit, bounds).content_rect;
         let zoom = math::preview_zoom(self.zoom, steps);
         if zoom == self.zoom {
             return;
         }
-        let rect = math::cursor_zoom_rect(before, self.zoom, zoom, position);
+        let rect =
+            math::cursor_zoom_rect(self.content_rect(fit, bounds), self.zoom, zoom, position);
         self.zoom = zoom;
         if zoom == math::MIN_PREVIEW_ZOOM {
             self.reset();
@@ -175,14 +179,14 @@ impl Navigation {
         }
     }
 
-    fn pan(&mut self, fit: PreviewViewport, bounds: Rect, position: Vec2) {
+    fn pan(&mut self, fit: Rect, bounds: Rect, position: Vec2) {
         let Some(mut drag) = self.drag else {
             return;
         };
         drag.moved |= math::preview_dragged(drag.origin, position);
         if drag.moved {
             if self.zoom > math::MIN_PREVIEW_ZOOM {
-                let rect = self.viewport(fit, bounds).content_rect;
+                let rect = self.content_rect(fit, bounds);
                 self.set_center(fit, bounds, rect.translated(position - drag.previous));
             }
             drag.previous = position;

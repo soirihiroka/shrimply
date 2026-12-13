@@ -205,7 +205,8 @@ pub(super) fn provider(
             };
             let mut entry_control = control(model, camera, canvas)?;
             if kind == TargetKind::SunLight {
-                let margin = (SCALE_RADIUS + 20.0) / viewport_scale(builder.viewport()).max(f32::EPSILON);
+                let margin =
+                    (SCALE_RADIUS + 20.0) / viewport_scale(builder.viewport()).max(f32::EPSILON);
                 entry_control =
                     entry_control.with_canvas_anchor(Vec2::new(canvas.x - margin, margin));
             }
@@ -637,7 +638,13 @@ fn draw_entry(
         .control
         .gizmo(scale, ARROW_LENGTH, ROTATION_RADIUS, SCALE_RADIUS);
     let show = |h: Handle| visible.is_none_or(|v| v == h);
-    let tint = |c: Color, h: Handle| if highlighted == Some(h) { Color::YELLOW3 } else { c };
+    let tint = |c: Color, h: Handle| {
+        if highlighted == Some(h) {
+            Color::YELLOW3
+        } else {
+            c
+        }
+    };
     if matches!(entry.kind, TargetKind::Gaussian | TargetKind::Model) && show(Handle::Scale) {
         drawing::circle(
             painter,
@@ -660,7 +667,10 @@ fn draw_entry(
                 painter,
                 &points,
                 false,
-                Paint::stroke(Stroke::new(tint(axis_color(axis.axis, 0.55), handle), LINE_WIDTH)),
+                Paint::stroke(Stroke::new(
+                    tint(axis_color(axis.axis, 0.55), handle),
+                    LINE_WIDTH,
+                )),
             );
         }
     }
@@ -695,7 +705,12 @@ fn draw_entry(
             let direction = axis.arrow.normalize();
             let side = Vec2::new(-direction.y, direction.x) * 5.0;
             let base = end - direction * 9.0;
-            drawing::polyline(painter, &[end, base + side, base - side], true, Paint::fill(color));
+            drawing::polyline(
+                painter,
+                &[end, base + side, base - side],
+                true,
+                Paint::fill(color),
+            );
         }
     }
     if show(Handle::Position) {

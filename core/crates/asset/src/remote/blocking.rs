@@ -58,6 +58,16 @@ impl<K: Clone + Eq + Hash, T> SlotCache<K, T> {
         slot
     }
 
+    fn update_size(&self, key: K, slot: &Arc<Slot<T>>, size: usize) {
+        let mut cache = self.lock();
+        if cache
+            .get(&key)
+            .is_some_and(|current| Arc::ptr_eq(&current, slot))
+        {
+            cache.insert(key, slot.clone(), size);
+        }
+    }
+
     fn bytes(&self) -> usize {
         self.lock().usage().0
     }
@@ -110,11 +120,10 @@ pub fn copy_once(url: &str, mut destination: impl io::Write) -> Result<u64, Stri
     io::copy(&mut response, &mut destination).map_err(|e| e.to_string())
 }
 
-/// Expire an observed URL without network I/O. The next preparation performs a
-/// conditional request using the existing validators.
+/// Expire an observed URL without network I/O.
 pub fn invalidate(url: &str) -> Result<(), String> {
     let url = canonical_url(url)?;
-    RANGES.lock().remove(&RangeKey::probe(url.as_str().into()));
+    RANGES.lock().remove(&probe_key(url.as_str().into()));
     let slot = DOWNLOADS.lock().get(&url);
     if let Some(slot) = slot
         && let Some(previous) = slot.lock().expect("HTTP asset response poisoned").as_mut()
@@ -193,51 +202,42 @@ fn google_font_disk_cache_path(url: &str) -> Option<PathBuf> {
     }
     let root = DISK_CACHE_DIRECTORY.get().cloned().or_else(|| {
         #[cfg(target_os = "linux")]
-        return std::env::var_os("XDG_CACHE_HOME")
-            .map(PathBuf::from)
-            .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
-            .map(|dir| dir.join("shrimply/google-fonts-ebi"));
+        {
+            std::env::var_os("XDG_CACHE_HOME")
+                .map(PathBuf::from)
+                .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".cache")))
+                .map(|dir| dir.join("shrimply/google-fonts-ebi"))
+        }
         #[cfg(target_os = "macos")]
-        return std::env::var_os("HOME")
-            .map(|h| PathBuf::from(h).join("Library/Caches/Shrimply/google-fonts-ebi"));
+        {
+            std::env::var_os("HOME")
+                .map(|h| PathBuf::from(h).join("Library/Caches/Shrimply/google-fonts-ebi"))
+        }
         #[cfg(windows)]
-        return std::env::var_os("LOCALAPPDATA")
-            .map(|dir| PathBuf::from(dir).join("Shrimply").join("google-fonts-ebi"));
+        {
+            std::env::var_os("LOCALAPPDATA")
+                .map(|dir| PathBuf::from(dir).join("Shrimply").join("google-fonts-ebi"))
+        }
         #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-        None
+        {
+            None
+        }
     })?;
     Some(root.join(fingerprint::digest(url.as_bytes())))
 }
 
-fn store_in_cache(
-    url: String,
-    slot: &Arc<Slot<Download>>,
-    retained: &mut Option<Arc<Download>>,
-    downloaded: &Arc<Download>,
-) {
-    *retained = Some(downloaded.clone());
-    let opt_bytes: usize = [
-        &downloaded.content_type,
-        &downloaded.etag,
-        &downloaded.last_modified,
-    ]
-    .into_iter()
-    .flatten()
-    .map(String::len)
-    .sum();
-    let size = downloaded.bytes.len()
+fn download_bytes(url: &str, d: &Download) -> usize {
+    let headers: usize = [&d.content_type, &d.etag, &d.last_modified]
+        .into_iter()
+        .flatten()
+        .map(String::len)
+        .sum();
+    d.bytes.len()
         + 2 * url.len()
-        + downloaded.fingerprint.len()
-        + opt_bytes
+        + d.fingerprint.len()
+        + headers
         + size_of::<Download>()
-        + size_of::<Slot<Download>>();
-    let mut cache = DOWNLOADS.lock();
-    if cache
-        .get(&url)
-        .is_some_and(|current| Arc::ptr_eq(&current, slot))
-    {
-        cache.insert(url, slot.clone(), size);
-    }
+        + size_of::<Slot<Download>>()
 }
 
 fn request(url: &str, max_bytes: usize, refresh: bool) -> Result<Arc<Download>, String> {
@@ -249,17 +249,22 @@ fn request(url: &str, max_bytes: usize, refresh: bool) -> Result<Arc<Download>, 
     if refresh && let Some(previous) = retained.as_mut() {
         Arc::make_mut(previous).expires = Instant::now();
     }
+    let check_budget = |len: usize| {
+        (len <= max_bytes)
+            .then_some(())
+            .ok_or_else(|| BUDGET_ERR.to_string())
+    };
     if let Some(previous) = retained.as_ref()
         && !refresh
         && Instant::now() < previous.expires
     {
-        return (previous.bytes.len() <= max_bytes)
-            .then(|| previous.clone())
-            .ok_or_else(|| BUDGET_ERR.into());
+        check_budget(previous.bytes.len())?;
+        return Ok(previous.clone());
     }
+    let disk_path = google_font_disk_cache_path(&url);
     if !refresh
-        && let Some(path) = google_font_disk_cache_path(&url)
-        && let Ok(bytes) = std::fs::read(&path)
+        && let Some(path) = &disk_path
+        && let Ok(bytes) = std::fs::read(path)
         && !bytes.is_empty()
         && bytes.len() <= max_bytes
     {
@@ -272,7 +277,9 @@ fn request(url: &str, max_bytes: usize, refresh: bool) -> Result<Arc<Download>, 
             expires: Instant::now() + MAX_MAX_AGE,
             max_age: Some(MAX_MAX_AGE),
         });
-        store_in_cache(url, &slot, &mut retained, &cached);
+        *retained = Some(cached.clone());
+        let size = download_bytes(&url, &cached);
+        DOWNLOADS.update_size(url, &slot, size);
         return Ok(cached);
     }
     let mut req = client.get(&url);
@@ -300,9 +307,7 @@ fn request(url: &str, max_bytes: usize, refresh: bool) -> Result<Arc<Download>, 
         let previous = retained
             .as_ref()
             .ok_or("server returned HTTP304 without a cached asset")?;
-        if previous.bytes.len() > max_bytes {
-            return Err(BUDGET_ERR.into());
-        }
+        check_budget(previous.bytes.len())?;
         content_type = content_type.or_else(|| previous.content_type.clone());
         etag = etag.or_else(|| previous.etag.clone());
         last_modified = last_modified.or_else(|| previous.last_modified.clone());
@@ -336,13 +341,15 @@ fn request(url: &str, max_bytes: usize, refresh: bool) -> Result<Arc<Download>, 
         *retained = None;
     } else {
         if !not_modified
-            && let Some(path) = google_font_disk_cache_path(&url)
+            && let Some(path) = &disk_path
             && let Some(parent) = path.parent()
             && std::fs::create_dir_all(parent).is_ok()
         {
-            let _ = crate::write_atomic(&path, &downloaded.bytes);
+            let _ = crate::write_atomic(path, &downloaded.bytes);
         }
-        store_in_cache(url, &slot, &mut retained, &downloaded);
+        *retained = Some(downloaded.clone());
+        let size = download_bytes(&url, &downloaded);
+        DOWNLOADS.update_size(url, &slot, size);
     }
     Ok(downloaded)
 }
@@ -355,14 +362,12 @@ struct RangeKey {
     end: u64,
 }
 
-impl RangeKey {
-    fn probe(url: Arc<str>) -> Self {
-        Self {
-            url,
-            revision: None,
-            start: 0,
-            end: 0,
-        }
+fn probe_key(url: Arc<str>) -> RangeKey {
+    RangeKey {
+        url,
+        revision: None,
+        start: 0,
+        end: 0,
     }
 }
 
@@ -387,11 +392,10 @@ struct RangeReader {
     block: Option<(u64, Arc<Range>)>,
 }
 
-/// Open a finite HTTP asset that supports byte ranges. Readers share fresh
-/// ranges for a pinned revision and retain their current block while decoding.
+/// Open a finite HTTP asset that supports byte ranges.
 pub fn open_seekable(url: &str) -> Result<AssetSnapshot, String> {
     let url: Arc<str> = canonical_url(url)?.into();
-    let probe = load_range(RangeKey::probe(url.clone()), None).map_err(|e| e.to_string())?;
+    let probe = load_range(probe_key(url.clone()), None).map_err(|e| e.to_string())?;
     let identity: Arc<str> = match &probe.validator {
         Some(v) => format!("{}:{}", probe.length, fingerprint::digest(v.as_bytes())).into(),
         None => format!("unvalidated-{}", probe.unvalidated_revision).into(),

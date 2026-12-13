@@ -162,17 +162,18 @@ pub fn split_at_plain_text_byte(source: &str, byte: usize) -> Option<(String, St
         use std::fmt::Write;
         let mut out = String::new();
         for span in spans {
+            let markers = [
+                (span.bold, "**"),
+                (span.italic, "*"),
+                (span.underline, "__"),
+            ];
             if span.start_millis > 0 {
                 let _ = write!(out, "{{{}}}", span.start_millis);
             }
-            if span.bold {
-                out.push_str("**");
-            }
-            if span.italic {
-                out.push('*');
-            }
-            if span.underline {
-                out.push_str("__");
+            for (enabled, marker) in markers {
+                if enabled {
+                    out.push_str(marker);
+                }
             }
             if let Some(ruby) = span.ruby {
                 let _ = write!(out, "[{}/{}]", ruby.base, ruby.annotation);
@@ -184,14 +185,10 @@ pub fn split_at_plain_text_byte(source: &str, byte: usize) -> Option<(String, St
                     out.push(ch);
                 }
             }
-            if span.underline {
-                out.push_str("__");
-            }
-            if span.italic {
-                out.push('*');
-            }
-            if span.bold {
-                out.push_str("**");
+            for (enabled, marker) in markers.into_iter().rev() {
+                if enabled {
+                    out.push_str(marker);
+                }
             }
         }
         out

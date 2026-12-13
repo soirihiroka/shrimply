@@ -1,10 +1,10 @@
 mod highlight;
-mod math;
 
 use std::{cell::Cell, ops::Range, rc::Rc};
 
 use ika::draw::{FillRule, Path, Point};
 use panko::{Color, Vec2};
+use panko_geometry::distance_to_segment;
 use shrimply_compute_client::ocr;
 use shrimply_preview_provider_nori::{PreviewCanvas, PreviewViewport};
 use shrimply_project_document::project::Time;
@@ -30,63 +30,50 @@ impl Frame {
 }
 
 #[derive(Default)]
-pub(crate) struct State {
-    frame: Option<Frame>,
-    recognition: Recognition,
-}
-
-#[derive(Default)]
-enum Recognition {
+pub(crate) enum State {
     #[default]
-    Waiting,
+    Idle,
     Recognizing,
-    Done(Result<Selection, String>),
+    Ready(Frame, Selection),
 }
 
 impl State {
     pub fn reset(&mut self) -> bool {
-        self.frame = None;
-        !matches!(std::mem::take(&mut self.recognition), Recognition::Waiting)
+        !matches!(std::mem::take(self), Self::Idle)
     }
 
     pub fn begin(&mut self) -> bool {
-        self.frame = None;
         !matches!(
-            std::mem::replace(&mut self.recognition, Recognition::Recognizing),
-            Recognition::Recognizing
+            std::mem::replace(self, Self::Recognizing),
+            Self::Recognizing
         )
     }
 
     pub fn finish(&mut self, frame: Frame, outcome: Result<Vec<ocr::Line>, String>) {
-        self.frame = Some(frame);
-        self.recognition = Recognition::Done(outcome.map(Selection::new));
+        *self = match outcome {
+            Ok(lines) => Self::Ready(frame, Selection::new(lines)),
+            Err(_) => Self::Idle,
+        };
     }
 
     pub fn selection(&self, clock: Clock) -> Option<&Selection> {
-        if self.frame.as_ref()?.current(clock)
-            && let Recognition::Done(Ok(selection)) = &self.recognition
-        {
-            Some(selection)
-        } else {
-            None
+        match self {
+            Self::Ready(frame, selection) if frame.current(clock) => Some(selection),
+            _ => None,
         }
     }
 
     pub(crate) fn selection_mut(&mut self, clock: Clock) -> Option<&mut Selection> {
-        if self.frame.as_ref()?.current(clock)
-            && let Recognition::Done(Ok(selection)) = &mut self.recognition
-        {
-            Some(selection)
-        } else {
-            None
+        match self {
+            Self::Ready(frame, selection) if frame.current(clock) => Some(selection),
+            _ => None,
         }
     }
 
     pub fn clear_selection(&mut self) -> bool {
-        if let Recognition::Done(Ok(selection)) = &mut self.recognition {
-            selection.clear()
-        } else {
-            false
+        match self {
+            Self::Ready(_, selection) => selection.clear(),
+            _ => false,
         }
     }
 }
@@ -122,7 +109,7 @@ impl Selection {
     fn new(mut lines: Vec<ocr::Line>) -> Self {
         lines.retain(|line| {
             !line.tokens.is_empty()
-                && math::usable_quad(line.quad)
+                && usable_quad(line.quad)
                 && line.tokens.iter().all(|token| {
                     !token.text.is_empty()
                         && (0.0..=1.0).contains(&token.start)
@@ -145,15 +132,15 @@ impl Selection {
             .iter()
             .enumerate()
             .filter_map(|(index, line)| {
-                let quad = math::screen_quad(line.quad, viewport);
-                let bounds = math::slice(quad, line.tokens.first()?.start, line.tokens.last()?.end);
-                let distance = math::distance(bounds, point);
-                let band_distance = if max_distance.is_infinite() {
-                    math::line_band_distance(bounds, point)
+                let quad = screen_quad(line.quad, viewport);
+                let bounds = slice_quad(quad, line.tokens.first()?.start, line.tokens.last()?.end);
+                let dist = quad_distance(bounds, point);
+                let band = if max_distance.is_infinite() {
+                    line_band_distance(bounds, point)
                 } else {
                     0.0
                 };
-                (distance <= max_distance).then_some((index, line, quad, band_distance, distance))
+                (dist <= max_distance).then_some((index, line, quad, band, dist))
             })
             .min_by(|a, b| a.3.total_cmp(&b.3).then_with(|| a.4.total_cmp(&b.4)))
             .map(|(index, line, quad, _, _)| (index, line, quad))
@@ -161,32 +148,32 @@ impl Selection {
 
     fn word_at(&self, viewport: PreviewViewport, point: Vec2, max_distance: f32) -> Option<Span> {
         let (index, line, quad) = self.line_at(viewport, point, max_distance)?;
-        let token_index = line
-            .tokens
-            .iter()
-            .enumerate()
-            .min_by(|(_, a), (_, b)| {
-                math::distance(math::slice(quad, a.start, a.end), point)
-                    .total_cmp(&math::distance(math::slice(quad, b.start, b.end), point))
-            })?
-            .0;
-
-        let mut text = String::new();
-        let offsets: Vec<_> = line
-            .tokens
-            .iter()
-            .map(|token| {
-                let start = text.len();
-                text.push_str(&token.text);
-                start
-            })
-            .collect();
-        let offset = offsets[token_index];
-        let (start, word) = text.split_word_bound_indices().find(|&(start, word)| {
-            (start..start + word.len()).contains(&offset) && !word.trim().is_empty()
+        let (token_index, _) = min_by_dist(line.tokens.iter().enumerate(), |(_, token)| {
+            quad_distance(slice_quad(quad, token.start, token.end), point)
         })?;
-        let first = offsets.partition_point(|&offset| offset <= start) - 1;
-        let end = offsets.partition_point(|&offset| offset < start + word.len());
+        let total_len = line.tokens.iter().map(|t| t.text.len()).sum();
+        let mut text = String::with_capacity(total_len);
+        let mut target_offset = 0;
+        for (i, token) in line.tokens.iter().enumerate() {
+            if i == token_index {
+                target_offset = text.len();
+            }
+            text.push_str(&token.text);
+        }
+        let (start, word) = text.split_word_bound_indices().find(|&(start, word)| {
+            (start..start + word.len()).contains(&target_offset) && !word.trim().is_empty()
+        })?;
+        let word_end = start + word.len();
+        let (mut pos, mut first, mut end) = (0, 0, 0);
+        for (i, token) in line.tokens.iter().enumerate() {
+            if pos <= start {
+                first = i;
+            }
+            if pos < word_end {
+                end = i + 1;
+            }
+            pos += token.text.len();
+        }
         Some(Span {
             start: (index, first),
             end: (index, end),
@@ -204,11 +191,8 @@ impl Selection {
             Unit::Word => self.word_at(viewport, point, max_distance),
             Unit::Line => {
                 let (index, line, _) = self.line_at(viewport, point, max_distance)?;
-                let start =
-                    self.lines[..index].partition_point(|candidate| candidate.row < line.row);
-                let end = index
-                    + self.lines[index..].partition_point(|candidate| candidate.row == line.row)
-                    - 1;
+                let start = self.lines[..index].partition_point(|c| c.row < line.row);
+                let end = index + self.lines[index..].partition_point(|c| c.row == line.row) - 1;
                 Some(Span {
                     start: (start, 0),
                     end: (end, self.lines[end].tokens.len()),
@@ -219,16 +203,14 @@ impl Selection {
                 let positions = line
                     .tokens
                     .iter()
-                    .map(|token| token.start)
-                    .chain(line.tokens.last().map(|token| token.end));
-                let (offset, _) = positions.enumerate().min_by(|a, b| {
-                    math::caret_distance(quad, point, a.1)
-                        .total_cmp(&math::caret_distance(quad, point, b.1))
+                    .map(|t| t.start)
+                    .chain(line.tokens.last().map(|t| t.end));
+                let (offset, _) = min_by_dist(positions.enumerate(), |&(_, at)| {
+                    distance_to_segment(point, quad[0].lerp(quad[1], at), quad[3].lerp(quad[2], at))
                 })?;
-                let caret = (index, offset);
                 Some(Span {
-                    start: caret,
-                    end: caret,
+                    start: (index, offset),
+                    end: (index, offset),
                 })
             }
         }
@@ -279,7 +261,7 @@ impl Selection {
 
     pub(crate) fn contains_selection(&self, viewport: PreviewViewport, point: Vec2) -> bool {
         self.screen_quads(viewport)
-            .any(|quad| math::distance(quad, point) <= HIT_SLOP_PX)
+            .any(|quad| quad_distance(quad, point) <= HIT_SLOP_PX)
     }
 
     pub fn clear(&mut self) -> bool {
@@ -303,10 +285,6 @@ impl Selection {
         })
     }
 
-    pub fn has_selection(&self) -> bool {
-        self.ranges().next().is_some()
-    }
-
     pub fn text(&self) -> Option<String> {
         let mut text = String::new();
         let mut previous_row = None;
@@ -324,7 +302,7 @@ impl Selection {
 
     fn quads(&self, canvas_size: Vec2) -> impl Iterator<Item = [Vec2; 4]> {
         self.ranges().map(move |(line, range)| {
-            math::slice(
+            slice_quad(
                 line.quad.map(|point| Vec2::from(point) * canvas_size),
                 line.tokens[range.start].start,
                 line.tokens[range.end - 1].end,
@@ -333,8 +311,13 @@ impl Selection {
     }
 
     fn screen_quads(&self, viewport: PreviewViewport) -> impl Iterator<Item = [Vec2; 4]> {
-        self.quads(viewport.canvas_size)
-            .map(move |quad| quad.map(|point| viewport.canvas_point_to_screen(point)))
+        self.ranges().map(move |(line, range)| {
+            slice_quad(
+                screen_quad(line.quad, viewport),
+                line.tokens[range.start].start,
+                line.tokens[range.end - 1].end,
+            )
+        })
     }
 
     pub fn draw(&self, canvas: &PreviewCanvas, viewport: PreviewViewport, color: Color<u8>) {
@@ -357,6 +340,75 @@ impl Selection {
             canvas.fill(&path.build(), fill, FillRule::NonZero);
         }
     }
+}
+
+fn min_by_dist<T>(
+    items: impl IntoIterator<Item = T>,
+    mut dist: impl FnMut(&T) -> f32,
+) -> Option<T> {
+    items
+        .into_iter()
+        .map(|item| (dist(&item), item))
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, item)| item)
+}
+
+fn usable_quad(quad: [[f32; 2]; 4]) -> bool {
+    let [tl, tr, _, bl] = quad.map(Vec2::from);
+    quad.iter().flatten().all(|v| (0.0..=1.0).contains(v)) && (tr - tl).perp_dot(bl - tl) > 0.0
+}
+
+fn screen_quad(quad: [[f32; 2]; 4], viewport: PreviewViewport) -> [Vec2; 4] {
+    let min = viewport.content_rect.min;
+    let size = viewport.content_rect.size();
+    quad.map(|point| min + Vec2::from(point) * size)
+}
+
+fn slice_quad([tl, tr, br, bl]: [Vec2; 4], start: f32, end: f32) -> [Vec2; 4] {
+    [
+        tl.lerp(tr, start),
+        tl.lerp(tr, end),
+        bl.lerp(br, end),
+        bl.lerp(br, start),
+    ]
+}
+
+fn quad_distance(quad: [Vec2; 4], point: Vec2) -> f32 {
+    let edges = (0..4).map(|i| (quad[i], quad[(i + 1) % 4]));
+    if edges
+        .clone()
+        .all(|(a, b)| (b - a).perp_dot(point - a) >= 0.0)
+    {
+        return 0.0;
+    }
+    edges
+        .map(|(a, b)| distance_to_segment(point, a, b))
+        .fold(f32::INFINITY, f32::min)
+}
+
+fn line_band_distance([tl, tr, br, bl]: [Vec2; 4], point: Vec2) -> f32 {
+    let normal = ((tr - tl) + (br - bl)).normalize_or_zero().perp();
+    let position = point.dot(normal);
+    let top = tl.dot(normal).min(tr.dot(normal));
+    let bottom = bl.dot(normal).max(br.dot(normal));
+    (top - position).max(position - bottom).max(0.0)
+}
+
+fn text_rectangle(points: [Vec2; 4]) -> Option<(Vec2, Vec2, f32)> {
+    let right = (points[1] - points[0] + points[2] - points[3]).normalize_or_zero();
+    if right == Vec2::ZERO {
+        return None;
+    }
+    let down = right.perp();
+    let local = points.map(|p| Vec2::new(p.dot(right), p.dot(down)));
+    let min = local.into_iter().reduce(Vec2::min)?;
+    let max = local.into_iter().reduce(Vec2::max)?;
+    let size = max - min;
+    (size.min_element() > 0.0).then_some((
+        right * min.x + down * min.y,
+        size,
+        right.to_angle().to_degrees(),
+    ))
 }
 
 fn merge_graphemes(tokens: &mut Vec<ocr::Token>) {

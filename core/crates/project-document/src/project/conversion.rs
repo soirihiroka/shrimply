@@ -583,7 +583,8 @@ fn migrate_v20_paint(paint: &mut BTreeMap<Value, Value>) {
             .and_then(|o| o.remove(&key("texture")))
             .unwrap_or(Value::Option(None))
     };
-    let entry = |color: Value, texture: Value| value_map_from([("color", color), ("texture", texture)]);
+    let entry =
+        |color: Value, texture: Value| value_map_from([("color", color), ("texture", texture)]);
     let stroke_texture = take_texture(paint, "stroke");
     let fill_texture = take_texture(paint, "fill");
     let Some(Value::Seq(colors)) = paint.remove(&key("palette")) else {
@@ -740,7 +741,10 @@ fn migrate_v25_tts(settings: &mut BTreeMap<Value, Value>) {
             Some(value)
         };
         if let Some(v) = value {
-            inputs.insert(key(field), value_map_from([("kind", key(kind)), ("value", v)]));
+            inputs.insert(
+                key(field),
+                value_map_from([("kind", key(kind)), ("value", v)]),
+            );
         }
     }
     settings.insert(key("inputs"), Value::Map(inputs));

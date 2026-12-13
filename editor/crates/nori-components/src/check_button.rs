@@ -40,66 +40,72 @@ impl<'a, A> CheckButton<'a, A> {
 
 impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for CheckButton<'_, A> {
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
-        let state = frame.control_state(self.action, bounds, self.checked, self.disabled);
         let role = if self.radio {
             Role::RadioButton
         } else {
             Role::CheckBox
         };
-        frame.register_control(self.action, self.label, bounds, state, role);
-        if !frame.is_visible_padded(bounds, 6.0) && !state.focused {
-            return;
-        }
-        let timing = frame.theme.button_appearance().timing;
-        let (check, press, hover) = frame.control_transitions(
+        frame.interactive_control(
             self.action,
             self.label,
-            state,
-            [
-                frame.theme.check_timing(self.radio, self.checked),
-                timing,
-                timing,
-            ],
-        );
-        let style = frame.theme.check_style(
-            self.radio,
-            state,
-            CheckMotion {
-                selection: check.clamp(0., 1.),
-                press: press.clamp(0., 1.),
-                hover: hover.clamp(0., 1.),
+            bounds,
+            role,
+            self.checked,
+            self.disabled,
+            6.0,
+            |frame, state| {
+                let timing = frame.theme.button_appearance().timing;
+                let (check, press, hover) = frame.control_transitions(
+                    self.action,
+                    self.label,
+                    state,
+                    [
+                        frame.theme.check_timing(self.radio, self.checked),
+                        timing,
+                        timing,
+                    ],
+                );
+                let style = frame.theme.check_style(
+                    self.radio,
+                    state,
+                    CheckMotion {
+                        selection: check.clamp(0., 1.),
+                        press: press.clamp(0., 1.),
+                        hover: hover.clamp(0., 1.),
+                    },
+                );
+                let control = Rect::from_center_size(bounds.center(), Vec2::splat(style.size));
+                let r = style.radius;
+                let painter = &frame.painter;
+                painter.rect_filled(control, r, style.fill);
+                if !style.border.is_transparent() {
+                    painter.rect_stroke(
+                        control,
+                        r,
+                        Stroke::new(style.border_width, style.border),
+                        StrokeKind::Inside,
+                    );
+                }
+                if style.mark_size > 0. && !style.mark.is_transparent() {
+                    if self.radio {
+                        painter.circle_filled(control.center(), style.mark_size * 0.5, style.mark);
+                    } else {
+                        crate::icon(
+                            painter,
+                            "object-select-symbolic",
+                            Rect::from_center_size(control.center(), Vec2::splat(style.mark_size)),
+                            style.mark,
+                        );
+                    }
+                }
+                if state.focused {
+                    painter.focus_ring(
+                        control.outset(Vec2::splat(4.)),
+                        r + 4.,
+                        frame.colors().primary,
+                    );
+                }
             },
         );
-        let control = Rect::from_center_size(bounds.center(), Vec2::splat(style.size));
-        let r = style.radius;
-        let painter = &frame.painter;
-        painter.rect_filled(control, r, style.fill);
-        if !style.border.is_transparent() {
-            painter.rect_stroke(
-                control,
-                r,
-                Stroke::new(style.border_width, style.border),
-                StrokeKind::Inside,
-            );
-        }
-        if style.mark_size > 0. && !style.mark.is_transparent() {
-            if self.radio {
-                painter.circle_filled(control.center(), style.mark_size * 0.5, style.mark);
-            } else {
-                crate::icon(
-                    painter,
-                    "object-select-symbolic",
-                    Rect::from_center_size(control.center(), Vec2::splat(style.mark_size)),
-                    style.mark,
-                );
-            }
-        }
-        if state.focused {
-            painter.focus_ring(
-                control.outset(Vec2::splat(4.)),
-                r + 4.,
-                frame.colors().primary,
-            );
-        }
     }
 }

@@ -286,24 +286,14 @@ impl Decoder {
     }
 }
 
-fn select_backend(_parameters: &ffmpeg::codec::Parameters) -> Result<DecoderBackend, String> {
-    #[cfg(target_os = "android")]
-    {
-        android_decoder_backend()
-    }
-    #[cfg(any(target_os = "linux", windows))]
-    {
-        ika_video_render::decoder_backend(Some(_parameters))
-    }
+fn select_backend(parameters: &ffmpeg::codec::Parameters) -> Result<DecoderBackend, String> {
     #[cfg(target_os = "macos")]
     {
+        let _ = parameters;
         DecoderBackend::videotoolbox()
     }
-}
-
-#[cfg(target_os = "android")]
-pub(crate) fn android_decoder_backend() -> Result<DecoderBackend, String> {
-    // Keep space for the session's current, lookahead and in-flight frames.
-    const DECODER_WORKING_FRAMES: usize = 4;
-    ika_video_render::decoder_backend((SCRUB_CACHE_FRAME_LIMIT + DECODER_WORKING_FRAMES) as u32)
+    #[cfg(not(target_os = "macos"))]
+    {
+        ika_video_render::decoder_backend(Some(parameters))
+    }
 }

@@ -1,20 +1,20 @@
-mod shapes;
-pub use panko::{DVec2, IVec2, Mat3, USizeVec2, UVec2, Vec2, Vec3, vec2, vec3};
-use serde::{Deserialize, Serialize};
-pub use shapes::*;
-
 mod camera_reconstruction;
 mod ellipse;
 mod morph;
 pub mod optical_flow;
 mod projective;
+mod shapes;
 pub mod snap;
 mod stabilization;
 mod transform;
+
 pub use camera_reconstruction::*;
 pub use ellipse::{EllipseSegment, ellipse_segment};
 pub use morph::*;
+pub use panko::{DVec2, IVec2, Mat3, UVec2, Vec2, Vec3, vec2, vec3};
 pub use projective::*;
+use serde::{Deserialize, Serialize};
+pub use shapes::*;
 pub use stabilization::*;
 pub use transform::*;
 
@@ -69,17 +69,16 @@ impl Rect {
 
     pub fn wrap_point(self, point: Vec2) -> Vec2 {
         let size = self.size();
+        let wrap = |value: f32, min: f32, span: f32| {
+            if span > 0.0 {
+                min + (value - min).rem_euclid(span)
+            } else {
+                min
+            }
+        };
         Vec2::new(
-            if size.x > 0.0 {
-                self.min.x + (point.x - self.min.x).rem_euclid(size.x)
-            } else {
-                self.min.x
-            },
-            if size.y > 0.0 {
-                self.min.y + (point.y - self.min.y).rem_euclid(size.y)
-            } else {
-                self.min.y
-            },
+            wrap(point.x, self.min.x, size.x),
+            wrap(point.y, self.min.y, size.y),
         )
     }
 
@@ -133,48 +132,44 @@ impl Rect {
     }
 }
 
-pub fn distance_to_segment(point: Vec2, start: Vec2, end: Vec2) -> f32 {
-    let segment = end - start;
-    if segment.length_squared() <= f32::EPSILON {
-        return point.distance(start);
-    }
-    let amount = ((point - start).dot(segment) / segment.length_squared()).clamp(0.0, 1.0);
-    point.distance(start + segment * amount)
+macro_rules! distance_to_segment_fn {
+    ($name:ident, $vec:ident, $scalar:ident) => {
+        pub fn $name(point: $vec, start: $vec, end: $vec) -> $scalar {
+            let segment = end - start;
+            let len_sq = segment.length_squared();
+            if len_sq <= $scalar::EPSILON {
+                return point.distance(start);
+            }
+            let amount = ((point - start).dot(segment) / len_sq).clamp(0.0, 1.0);
+            point.distance(start + segment * amount)
+        }
+    };
 }
 
-pub fn distance_to_dsegment(point: DVec2, start: DVec2, end: DVec2) -> f64 {
-    let segment = end - start;
-    if segment.length_squared() <= f64::EPSILON {
-        return point.distance(start);
-    }
-    let amount = ((point - start).dot(segment) / segment.length_squared()).clamp(0.0, 1.0);
-    point.distance(start + segment * amount)
-}
+distance_to_segment_fn!(distance_to_segment, Vec2, f32);
+distance_to_segment_fn!(distance_to_dsegment, DVec2, f64);
 
 pub fn regular_polygon_vertices(sides: u32, rotation: f32) -> Vec<Vec2> {
     (0..sides)
-        .map(|index| {
-            let angle = rotation + std::f32::consts::TAU * index as f32 / sides as f32;
-            Vec2::new(angle.cos(), angle.sin())
-        })
+        .map(|i| Vec2::from_angle(rotation + std::f32::consts::TAU * i as f32 / sides as f32))
         .collect()
 }
 
 pub fn star_vertices(points: u32, inner_radius: f32, rotation: f32) -> Vec<Vec2> {
     (0..points * 2)
-        .map(|index| {
-            let angle = rotation + std::f32::consts::PI * index as f32 / points as f32;
-            let radius = if index % 2 == 0 { 1.0 } else { inner_radius };
-            Vec2::new(angle.cos() * radius, angle.sin() * radius)
+        .map(|i| {
+            let angle = rotation + std::f32::consts::PI * i as f32 / points as f32;
+            let radius = if i % 2 == 0 { 1.0 } else { inner_radius };
+            Vec2::from_angle(angle) * radius
         })
         .collect()
 }
 
 pub fn fit_vertices(mut vertices: Vec<Vec2>, origin: Vec2, size: Vec2) -> Vec<Vec2> {
     let (mut minimum, mut maximum) = (Vec2::splat(f32::MAX), Vec2::splat(f32::MIN));
-    for vertex in &vertices {
-        minimum = minimum.min(*vertex);
-        maximum = maximum.max(*vertex);
+    for &vertex in &vertices {
+        minimum = minimum.min(vertex);
+        maximum = maximum.max(vertex);
     }
     let extent = (maximum - minimum).max(Vec2::splat(f32::EPSILON));
     for vertex in &mut vertices {
@@ -184,46 +179,38 @@ pub fn fit_vertices(mut vertices: Vec<Vec2>, origin: Vec2, size: Vec2) -> Vec<Ve
 }
 
 pub fn arrow_vertices(size: Vec2, shaft_width: f32, head_length: f32) -> Vec<Vec2> {
-    let center_y = size.y * 0.5;
-    let shaft_half_height = size.y * shaft_width * 0.5;
-    let head_left = size.x * (1.0 - head_length);
+    let cy = size.y * 0.5;
+    let half = size.y * shaft_width * 0.5;
+    let head_x = size.x * (1.0 - head_length);
     vec![
-        Vec2::new(0.0, center_y - shaft_half_height),
-        Vec2::new(head_left, center_y - shaft_half_height),
-        Vec2::new(head_left, 0.0),
-        Vec2::new(size.x, center_y),
-        Vec2::new(head_left, size.y),
-        Vec2::new(head_left, center_y + shaft_half_height),
-        Vec2::new(0.0, center_y + shaft_half_height),
+        vec2(0.0, cy - half),
+        vec2(head_x, cy - half),
+        vec2(head_x, 0.0),
+        vec2(size.x, cy),
+        vec2(head_x, size.y),
+        vec2(head_x, cy + half),
+        vec2(0.0, cy + half),
     ]
 }
 
 pub fn cross_vertices(size: Vec2, arm_thickness: f32) -> Vec<Vec2> {
-    let horizontal_inset = size.x * (1.0 - arm_thickness) * 0.5;
-    let vertical_inset = size.y * (1.0 - arm_thickness) * 0.5;
+    let (hx, vy) = (
+        size.x * (1.0 - arm_thickness) * 0.5,
+        size.y * (1.0 - arm_thickness) * 0.5,
+    );
+    let (rx, by) = (size.x - hx, size.y - vy);
     vec![
-        Vec2::new(horizontal_inset, 0.0),
-        Vec2::new(size.x - horizontal_inset, 0.0),
-        Vec2::new(size.x - horizontal_inset, vertical_inset),
-        Vec2::new(size.x, vertical_inset),
-        Vec2::new(size.x, size.y - vertical_inset),
-        Vec2::new(size.x - horizontal_inset, size.y - vertical_inset),
-        Vec2::new(size.x - horizontal_inset, size.y),
-        Vec2::new(horizontal_inset, size.y),
-        Vec2::new(horizontal_inset, size.y - vertical_inset),
-        Vec2::new(0.0, size.y - vertical_inset),
-        Vec2::new(0.0, vertical_inset),
-        Vec2::new(horizontal_inset, vertical_inset),
+        vec2(hx, 0.0),
+        vec2(rx, 0.0),
+        vec2(rx, vy),
+        vec2(size.x, vy),
+        vec2(size.x, by),
+        vec2(rx, by),
+        vec2(rx, size.y),
+        vec2(hx, size.y),
+        vec2(hx, by),
+        vec2(0.0, by),
+        vec2(0.0, vy),
+        vec2(hx, vy),
     ]
 }
-
-/// Largest scale applied by the affine part of a 2D homogeneous transform.
-pub fn max_affine_scale(matrix: Mat3) -> f32 {
-    let values = matrix.to_cols_array();
-    let (a, b, c, d) = (values[0], values[1], values[3], values[4]);
-    let trace = a * a + b * b + c * c + d * d;
-    let determinant = (a * d - b * c).powi(2);
-    ((trace + (trace * trace - 4.0 * determinant).max(0.0).sqrt()) * 0.5).sqrt()
-}
-
-pub use morph::{FLOW_GRID_SPACING, optical_flow_grid_size};

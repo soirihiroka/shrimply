@@ -28,7 +28,6 @@ pub fn apply_reconstructed_camera_motion(
     custom_position: Vec3,
     custom_rotation_degrees: Vec3,
 ) -> (Vec3, Quat) {
-    let tracked_rotation = tracked_rotation.normalize();
     let custom_rotation = Quat::from_euler(
         EulerRot::XYZ,
         custom_rotation_degrees.x.to_radians(),
@@ -37,7 +36,7 @@ pub fn apply_reconstructed_camera_motion(
     );
     (
         custom_position + custom_rotation * tracked_position,
-        (custom_rotation * tracked_rotation).normalize(),
+        (custom_rotation * tracked_rotation.normalize()).normalize(),
     )
 }
 
@@ -45,18 +44,16 @@ pub fn relative_camera_poses(poses: &[CameraPose]) -> Result<Vec<NormalizedCamer
     let basis = DMat4::from_diagonal(DVec4::new(1.0, -1.0, -1.0, 1.0));
     let mut cameras = Vec::with_capacity(poses.len());
     for pose in poses {
-        let rotation = pose.camera_from_world_rotation;
-        let translation = pose.camera_from_world_translation;
+        let (rotation, translation) = (
+            pose.camera_from_world_rotation,
+            pose.camera_from_world_translation,
+        );
         if !rotation.is_finite() || !translation.is_finite() || rotation.length_squared() == 0.0 {
             return Err("3D tracking returned an invalid camera pose".to_string());
         }
-        let camera_from_world = DMat4::from_rotation_translation(rotation.normalize(), translation);
-        let camera_to_world = camera_from_world.inverse();
-        if !camera_to_world
-            .to_cols_array()
-            .into_iter()
-            .all(f64::is_finite)
-        {
+        let camera_to_world =
+            DMat4::from_rotation_translation(rotation.normalize(), translation).inverse();
+        if !camera_to_world.is_finite() {
             return Err("3D tracking camera pose is not invertible".to_string());
         }
         cameras.push(basis * camera_to_world * basis);
@@ -75,8 +72,8 @@ pub fn relative_camera_poses(poses: &[CameraPose]) -> Result<Vec<NormalizedCamer
                     rotation: DQuat::IDENTITY,
                 });
             }
-            let normalized = reference_inverse * camera;
-            let (scale, rotation, position) = normalized.to_scale_rotation_translation();
+            let (scale, rotation, position) =
+                (reference_inverse * camera).to_scale_rotation_translation();
             if !scale.is_finite()
                 || !rotation.is_finite()
                 || !position.is_finite()
@@ -99,15 +96,13 @@ pub fn interpolate_camera_motion(
     progress: f64,
 ) -> InterpolatedCameraMotion {
     let progress = progress.clamp(0.0, 1.0);
-    let position = from.position.lerp(to.position, progress);
-    let from_rotation = from.rotation.normalize();
-    let mut to_rotation = to.rotation.normalize();
-    if from_rotation.dot(to_rotation) < 0.0 {
-        to_rotation = -to_rotation;
-    }
     InterpolatedCameraMotion {
-        position,
-        rotation: from_rotation.slerp(to_rotation, progress).normalize(),
+        position: from.position.lerp(to.position, progress),
+        rotation: from
+            .rotation
+            .normalize()
+            .slerp(to.rotation.normalize(), progress)
+            .normalize(),
         vertical_fov_degrees: from.vertical_fov_degrees
             + (to.vertical_fov_degrees - from.vertical_fov_degrees) * progress,
     }
@@ -124,9 +119,7 @@ pub fn vertical_fov_degrees_from_focal_length(
         * (f64::from(image_height) / (2.0 * focal_y))
             .atan()
             .to_degrees();
-    if fov.is_finite() {
-        Ok(fov)
-    } else {
-        Err("3D tracking vertical FOV is not finite".to_string())
-    }
+    fov.is_finite()
+        .then_some(fov)
+        .ok_or_else(|| "3D tracking vertical FOV is not finite".to_string())
 }

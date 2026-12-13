@@ -81,12 +81,15 @@ pub fn draw(
             draw(path, FillRule::NonZero, outline.color_index, 1.)?;
         } else if progress > 0. {
             let partial = shrimply_paint_geometry::PreparedCenterline {
+                stroke_id: centerline.stroke_id,
+                width: centerline.width,
+                color_index: centerline.color_index,
                 stroke_points: shrimply_paint_geometry::partial_stroke_points(
                     &centerline.stroke_points,
                     progress,
                 ),
+                simulate_pressure: centerline.simulate_pressure,
                 completed: false,
-                ..centerline.clone()
             };
             let outline = shrimply_paint_geometry::prepare_outline(&partial, &frame.stroke_options);
             draw(

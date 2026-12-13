@@ -96,29 +96,32 @@ impl RowGroup {
                         self.style.inner
                     }
                 };
-                let previous = std::mem::replace(
-                    &mut ui.controls.row_radii,
-                    [edge(i == 0), edge(i + 1 == count)],
+                let radii = [edge(i == 0), edge(i + 1 == count)];
+                ui.with_scope(
+                    |s| s.row_radii = radii,
+                    |ui| {
+                        let row_visible = ui.is_visible(slot);
+                        if let Some(separator) = self.style.separator {
+                            draw(ui, entry, slot);
+                            if row_visible && i + 1 < count {
+                                let y = slot.bottom() + (self.style.gap - 1.) * 0.5;
+                                ui.painter.rect_filled(
+                                    Rect::from_xywh(slot.left(), y, slot.width(), 1.),
+                                    0.,
+                                    separator,
+                                );
+                            }
+                        } else {
+                            if row_visible {
+                                ui.painter
+                                    .rect_filled(slot, self.style.inner, self.style.fill);
+                            }
+                            ui.with_rounded_clip(slot, self.style.inner, |ui| {
+                                draw(ui, entry, slot)
+                            });
+                        }
+                    },
                 );
-                let row_visible = ui.is_visible(slot);
-                if let Some(separator) = self.style.separator {
-                    draw(ui, entry, slot);
-                    if row_visible && i + 1 < count {
-                        let y = slot.bottom() + (self.style.gap - 1.) * 0.5;
-                        ui.painter.rect_filled(
-                            Rect::from_xywh(slot.left(), y, slot.width(), 1.),
-                            0.,
-                            separator,
-                        );
-                    }
-                } else {
-                    if row_visible {
-                        ui.painter
-                            .rect_filled(slot, self.style.inner, self.style.fill);
-                    }
-                    ui.with_rounded_clip(slot, self.style.inner, |ui| draw(ui, entry, slot));
-                }
-                ui.controls.row_radii = previous;
             }
         });
     }

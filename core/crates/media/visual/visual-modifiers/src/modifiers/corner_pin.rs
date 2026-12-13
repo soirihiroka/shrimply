@@ -50,9 +50,6 @@ impl CornerPinModifier {
         target: PreviewTarget,
         builder: &impl PreviewBuilder,
     ) -> Option<Box<dyn PreviewProvider>> {
-        if !preview::is_target(target) {
-            return None;
-        }
         let (map, size) = preview::screen_map(target, builder)?;
         let fields = [
             &self.top_left,

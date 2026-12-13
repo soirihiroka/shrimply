@@ -15,6 +15,10 @@ const ATTACHED_SAVE_RETRY: Duration = Duration::from_secs(1);
 const HISTORY_SAVE_INTERVAL: Duration = Duration::from_secs(30);
 static NEXT_HISTORY_STEP: AtomicU64 = AtomicU64::new(0);
 
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().expect("project history lock poisoned")
+}
+
 #[derive(Default)]
 struct PendingUpdates {
     content: Option<(u64, Arc<Project>)>,
@@ -32,7 +36,7 @@ pub(super) struct HistorySender {
 
 impl HistorySender {
     fn update(&self, change: impl FnOnce(&mut PendingUpdates)) -> bool {
-        let mut pending = self.updates.lock().expect("project updates lock poisoned");
+        let mut pending = lock(&self.updates);
         if pending.is_none() && self.jobs.send(HistoryJob::Update).is_err() {
             return false;
         }
@@ -271,15 +275,7 @@ pub fn has_unpublished_edits() -> bool {
 }
 
 pub fn attached_publication_conflict() -> Option<String> {
-    with_session(|s| {
-        s.sender
-            .publication_conflict
-            .as_ref()?
-            .lock()
-            .expect("publication conflict lock poisoned")
-            .clone()
-    })
-    .flatten()
+    with_session(|s| lock(s.sender.publication_conflict.as_ref()?).clone()).flatten()
 }
 
 pub fn adopt_attached_snapshot(project: &Project, read_started: Instant) -> Result<(), String> {
@@ -571,8 +567,10 @@ struct HistoryWorker {
 
 impl HistoryWorker {
     fn finish_publish(&self) {
-        let pending = self.updates.lock().expect("project updates lock poisoned");
-        if pending.as_ref().is_none_or(|p| p.content.is_none()) {
+        if lock(&self.updates)
+            .as_ref()
+            .is_none_or(|p| p.content.is_none())
+        {
             self.awaiting_publish.store(false, Ordering::Release);
         }
     }
@@ -627,10 +625,7 @@ impl HistoryWorker {
             let now = Instant::now();
             if self.recovery_due.is_some_and(|due| due <= now) {
                 self.recovery_due = None;
-                let receipt = self
-                    .observed_fingerprint
-                    .lock()
-                    .expect("project receipt lock poisoned");
+                let receipt = lock(&self.observed_fingerprint);
                 if let Some(checkpoint) = receipt.as_deref()
                     && let Err(error) = storage::encode_project(&self.path, &self.project)
                         .and_then(|bytes| recovery::write(&self.recovery_path, checkpoint, &bytes))
@@ -718,10 +713,7 @@ impl HistoryWorker {
                     self.pending_save &= self.attachment.is_some();
                     self.pending_content = false;
                     let had_conflict = self.attachment.as_ref().is_some_and(|attachment| {
-                        let mut conflict = attachment
-                            .conflict
-                            .lock()
-                            .expect("publication conflict lock poisoned");
+                        let mut conflict = lock(&attachment.conflict);
                         if attachment.publish_before_commit {
                             conflict.take().is_some()
                         } else {
@@ -753,10 +745,7 @@ impl HistoryWorker {
                     let _ = response_tx.send(result);
                 }
                 HistoryJob::Update => {
-                    let pending = self
-                        .updates
-                        .lock()
-                        .expect("project updates lock poisoned")
+                    let pending = lock(&self.updates)
                         .take()
                         .expect("an update signal has pending edits or view state");
                     if let Some((step, updated)) = pending.content {
@@ -843,10 +832,7 @@ fn save_project(
     let result = if let Some(attachment) = attachment {
         let result = publish_attached(path, project, attachment, mode);
         post_status(StatusEvent::Save(match &result {
-            Ok(()) => attachment
-                .conflict
-                .lock()
-                .expect("publication conflict lock poisoned")
+            Ok(()) => lock(&attachment.conflict)
                 .clone()
                 .map_or(SaveStatus::Saved, SaveStatus::Failed),
             Err(error) => SaveStatus::Failed(error.clone()),
@@ -870,13 +856,7 @@ fn publish_attached(
     mode: SaveMode,
 ) -> Result<(), String> {
     let preserve = !attachment.publish_before_commit || matches!(mode, SaveMode::Queued);
-    if !preserve
-        && let Some(conflict) = attachment
-            .conflict
-            .lock()
-            .expect("publication conflict lock poisoned")
-            .clone()
-    {
+    if !preserve && let Some(conflict) = lock(&attachment.conflict).clone() {
         return Err(conflict);
     }
     if !Arc::ptr_eq(&attachment.published, project) {
@@ -913,10 +893,7 @@ fn publish_attached(
                         backup.display()
                     )
                 })?;
-                *attachment
-                    .conflict
-                    .lock()
-                    .expect("publication conflict lock poisoned") = Some(format!(
+                *lock(&attachment.conflict) = Some(format!(
                     "{error}. Conflicting edits were preserved in {}",
                     conflict.display()
                 ));
@@ -943,10 +920,7 @@ fn save_view_state_project(
         return View::capture(project).write(path);
     }
     let started = Instant::now();
-    let result = {
-        let mut receipt = fingerprint.lock().expect("project receipt lock poisoned");
-        write_local_checkpoint(path, project, &mut receipt, true)
-    };
+    let result = write_local_checkpoint(path, project, &mut lock(fingerprint), true);
     tracing::info!(
         elapsed_us = started.elapsed().as_micros(),
         success = result.is_ok(),
@@ -982,11 +956,8 @@ fn write_project(
     post_status(StatusEvent::Save(SaveStatus::Saving));
     let started = Instant::now();
     tracing::info!(path = %path.display(), "Saving project");
-    let result = {
-        // A watcher must not observe our replacement file with the previous receipt.
-        let mut receipt = fingerprint.lock().expect("project receipt lock poisoned");
-        write_local_checkpoint(path, project, &mut receipt, compare_checkpoint)
-    };
+    // A watcher must not observe our replacement file with the previous receipt.
+    let result = write_local_checkpoint(path, project, &mut lock(fingerprint), compare_checkpoint);
     post_status(StatusEvent::Save(match &result {
         Ok(()) => SaveStatus::Saved,
         Err(error) => SaveStatus::Failed(error.clone()),

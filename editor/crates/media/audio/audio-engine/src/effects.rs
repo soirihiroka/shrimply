@@ -1,3 +1,4 @@
+use panko_core::time_from_sample_frame;
 pub(crate) use shrimply_audio_modifiers::dsp::db_gain;
 use shrimply_audio_modifiers::{
     AudioModifierEffect as Eff, BuiltinDspState, DenoiseEngine, PitchModifier, PitchQuality,
@@ -17,10 +18,33 @@ pub(super) struct Processor {
 }
 
 enum EffectState {
+    Disabled,
     Builtin(Box<BuiltinDspState>),
     Rnnoise(Box<RnnoiseState>),
     DeepFilterNet(Box<DeepFilterNetState>),
     Pitch(Box<PitchState>),
+}
+
+impl EffectState {
+    fn latency_frames(&self) -> usize {
+        match self {
+            Self::Disabled => 0,
+            Self::Builtin(s) => s.latency_frames(),
+            Self::Rnnoise(_) => nnnoiseless::DenoiseState::FRAME_SIZE - 1,
+            Self::DeepFilterNet(s) => s.latency_frames(),
+            Self::Pitch(s) => s.shifter.start_delay() + PITCH_BLOCK_SIZE - 1,
+        }
+    }
+
+    fn warmup_frames(&self, sample_rate: u32) -> usize {
+        match self {
+            Self::Disabled => 0,
+            Self::Builtin(s) => s.warmup_frames(sample_rate),
+            Self::Rnnoise(_) => nnnoiseless::DenoiseState::FRAME_SIZE,
+            Self::DeepFilterNet(s) => s.warmup_frames(),
+            Self::Pitch(_) => self.latency_frames(),
+        }
+    }
 }
 
 struct PitchState {
@@ -36,7 +60,7 @@ impl Processor {
         let mut states = Vec::with_capacity(item.modifiers.len());
         for modifier in &item.modifiers {
             if !modifier.enabled {
-                states.push(EffectState::Builtin(Box::new(BuiltinDspState::stateless())));
+                states.push(EffectState::Disabled);
                 continue;
             }
             states.push(match &modifier.effect {
@@ -65,18 +89,13 @@ impl Processor {
     pub(super) fn warmup_frames(&self) -> usize {
         self.states
             .iter()
-            .map(|state| match state {
-                EffectState::Builtin(s) => s.warmup_frames(self.sample_rate),
-                EffectState::Rnnoise(_) => nnnoiseless::DenoiseState::FRAME_SIZE,
-                EffectState::DeepFilterNet(s) => s.warmup_frames(),
-                EffectState::Pitch(_) => latency_frames(state),
-            })
+            .map(|state| state.warmup_frames(self.sample_rate))
             .max()
             .unwrap_or(0)
     }
 
     pub(super) fn latency_frames(&self) -> usize {
-        self.states.iter().map(latency_frames).sum()
+        self.states.iter().map(EffectState::latency_frames).sum()
     }
 
     pub(super) fn process(
@@ -94,16 +113,16 @@ impl Processor {
             if !modifier.enabled {
                 continue;
             }
-            let state_latency = latency_frames(state);
-            let start = local_start.saturating_sub(Time::from_fraction(
-                upstream_latency.min(i64::MAX as usize) as i64,
-                i64::from(sr),
+            let state_latency = state.latency_frames();
+            let start = local_start.saturating_sub(time_from_sample_frame(
+                upstream_latency.min(i64::MAX as usize) as u64,
+                sr,
             ));
             let _measurement = shrimply_profiling::measure(modifier.effect.profiling_label());
             match (&modifier.effect, state) {
                 (effect, EffectState::Builtin(s)) => s.process(effect, samples, start, sr)?,
                 (Eff::Pitch(v), EffectState::Pitch(s)) => s.process(samples, v, start, sr),
-                (Eff::Denoise(v), EffectState::Rnnoise(s)) => s.process(samples, v, start, sr),
+                (Eff::Denoise(v), EffectState::Rnnoise(s)) => s.process(samples, v, start, sr)?,
                 (Eff::Denoise(v), EffectState::DeepFilterNet(s)) => {
                     s.process(samples, v, start, sr)?
                 }
@@ -123,15 +142,6 @@ impl Processor {
             },
         );
         Ok(())
-    }
-}
-
-fn latency_frames(state: &EffectState) -> usize {
-    match state {
-        EffectState::Builtin(s) => s.latency_frames(),
-        EffectState::Rnnoise(_) => nnnoiseless::DenoiseState::FRAME_SIZE - 1,
-        EffectState::DeepFilterNet(s) => s.latency_frames(),
-        EffectState::Pitch(s) => s.shifter.start_delay() + PITCH_BLOCK_SIZE - 1,
     }
 }
 

@@ -92,16 +92,19 @@ pub(crate) fn fps_choice_descriptor(supported: &[(u32, u32)]) -> DeviceFeatureDe
         "fps",
         "Frame Rate",
         "Project FPS",
-        rates.iter().filter(|&&(n, d)| n > 0 && d > 0).map(|&(n, d)| {
-            if d == 1 {
-                (format!("{n}"), format!("{n} FPS"))
-            } else {
-                (
-                    format!("{n}/{d}"),
-                    format!("{:.2} FPS", f64::from(n) / f64::from(d)),
-                )
-            }
-        }),
+        rates
+            .iter()
+            .filter(|&&(n, d)| n > 0 && d > 0)
+            .map(|&(n, d)| {
+                if d == 1 {
+                    (format!("{n}"), format!("{n} FPS"))
+                } else {
+                    (
+                        format!("{n}/{d}"),
+                        format!("{:.2} FPS", f64::from(n) / f64::from(d)),
+                    )
+                }
+            }),
     )
 }
 

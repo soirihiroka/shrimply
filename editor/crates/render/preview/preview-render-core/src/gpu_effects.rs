@@ -92,7 +92,7 @@ pub(super) fn apply_layer(
         );
         params.source_width = mask.image.width() as u32;
         params.source_height = mask.image.height() as u32;
-        params.rgba_pitch = params.source_width as usize * size_of::<u32>();
+        params.rgba_pitch = params.source_width * size_of::<u32>() as u32;
         params.inverse = shrimply_render_core::math::Mat3::IDENTITY;
         params.sample_method = mask.sampling;
         let (mask_buffer, submission) = renderer
@@ -121,10 +121,10 @@ pub(super) fn apply_layer(
         let (blurred, submission) = renderer
             .composite_buffers_with_transforms(
                 &[(motion.source, buffer)],
+                &motion.inverses,
                 layer.render_size.0,
                 layer.render_size.1,
                 0,
-                &motion.inverses,
             )?
             .into_parts();
         submissions.push(submission);
@@ -188,15 +188,13 @@ fn apply_stabilization(
         shrimply_visual_core::stabilization::StabilizationWarp::Affine(source_transform) => {
             let (count, output_count, output) = alloc_rgba(renderer, size, "Stabilization")?;
             let mut args = renderer.arguments("affine_stabilization")?;
-            args.set("params.input", &input.address().to_ne_bytes())?
-                .set("params.width", &width.to_ne_bytes())?
-                .set("params.height", &height.to_ne_bytes())?
+            args.set_buffer("input", &input)?
+                .set_val("params.width", width)?
+                .set_val("params.height", height)?
                 .set_matrix3("params.source_transform", *source_transform)?
-                .set("out", &output.address().to_ne_bytes())?
-                .set("out_len", &output_count.to_ne_bytes())?;
-            submissions.push(unsafe {
-                renderer.dispatch(args, vec![input, output.clone()], [count, 1, 1])
-            }?);
+                .set_buffer("out", &output)?
+                .set_val("out_len", output_count)?;
+            submissions.push(renderer.dispatch(args, [count, 1, 1])?);
             Ok((baked, output))
         }
         shrimply_visual_core::stabilization::StabilizationWarp::Mesh {
@@ -234,17 +232,15 @@ fn apply_origami(
     let vertices = unsafe { upload_pod(renderer, &vertices) }?;
     let (count, output_count, output) = alloc_rgba(renderer, size, "Origami")?;
     let mut args = renderer.arguments("origami_transition")?;
-    args.set("input", &input.address().to_ne_bytes())?
-        .set("width", &width.to_ne_bytes())?
-        .set("height", &height.to_ne_bytes())?
-        .set("output", &output.address().to_ne_bytes())?
-        .set("output_count", &output_count.to_ne_bytes())?
-        .set("vertices", &vertices.address().to_ne_bytes())?
-        .set("grid", &effect.grid.to_ne_bytes())?
-        .set("visibility", &effect.visibility.to_ne_bytes())?;
-    submissions.push(unsafe {
-        renderer.dispatch(args, vec![input, output.clone(), vertices], [count, 1, 1])
-    }?);
+    args.set_buffer("input", &input)?
+        .set_val("width", width)?
+        .set_val("height", height)?
+        .set_buffer("output", &output)?
+        .set_val("output_count", output_count)?
+        .set_buffer("vertices", &vertices)?
+        .set_val("grid", effect.grid)?
+        .set_val("visibility", effect.visibility)?;
+    submissions.push(renderer.dispatch(args, [count, 1, 1])?);
     Ok((state, output))
 }
 
@@ -368,22 +364,18 @@ fn apply_external_mask(
             .map(|(_, buffer)| buffer)
     });
     let mut args = renderer.arguments("mask")?;
-    args.set("input", &input.address().to_ne_bytes())?
-        .set(
-            "params.mask",
-            &mask.map_or(0, Buffer::address).to_ne_bytes(),
-        )?
-        .set("params.input_width", &width.to_ne_bytes())?
-        .set("params.mask_width", &mask_size.0.to_ne_bytes())?
-        .set("params.mask_height", &mask_size.1.to_ne_bytes())?
+    args.set_buffer("input", &input)?
+        .set_opt_buffer("pixels", mask)?
+        .set_val("params.input_width", width)?
+        .set_val("params.mask_width", mask_size.0)?
+        .set_val("params.mask_height", mask_size.1)?
         .set_matrix3("params.transform", output_transform * state.transform)?
-        .set("params.luminance", &[u8::from(effect.luminance)])?
-        .set("params.invert", &[u8::from(effect.invert)])?
-        .set("output", &output.address().to_ne_bytes())?
-        .set("output_count", &output_count.to_ne_bytes())?;
-    let mut resources = vec![input, output.clone()];
-    resources.extend(mask.cloned());
-    submissions.push(unsafe { renderer.dispatch(args, resources, [count, 1, 1]) }?);
+        .set_val("params.luminance", u32::from(effect.luminance))?
+        .set_val("params.invert", u32::from(effect.invert))?
+        .set_val("params.has_mask", u32::from(mask.is_some()))?
+        .set_buffer("output", &output)?
+        .set_val("output_count", output_count)?;
+    submissions.push(renderer.dispatch(args, [count, 1, 1])?);
     Ok((state, output))
 }
 
@@ -400,14 +392,12 @@ fn capture_sam2_proxy(
     let side = shrimply_visual_core::sam2::MODEL_SIZE;
     let (count, _, output) = alloc_rgba(renderer, (side, side), "SAM2 proxy")?;
     let mut args = renderer.arguments("sam2_proxy")?;
-    args.set("input", &input.address().to_ne_bytes())?
-        .set("output", &output.address().to_ne_bytes())?
-        .set("params.input_width", &input_width.to_ne_bytes())?
-        .set("params.input_height", &input_height.to_ne_bytes())?
-        .set("params.model_size", &side.to_ne_bytes())?;
-    submissions.push(unsafe {
-        renderer.dispatch(args, vec![input.clone(), output.clone()], [count, 1, 1])
-    }?);
+    args.set_buffer("input", input)?
+        .set_buffer("output", &output)?
+        .set_val("params.input_width", input_width)?
+        .set_val("params.input_height", input_height)?
+        .set_val("params.model_size", side)?;
+    submissions.push(renderer.dispatch(args, [count, 1, 1])?);
     Ok(output)
 }
 
@@ -437,23 +427,21 @@ fn apply_sam2_mask(
     let mask = unsafe { upload_pod(renderer, mask) }?;
     let (count, output_count, output) = alloc_rgba(renderer, size, "SAM2")?;
     let mut args = renderer.arguments("sam2_apply_mask")?;
-    args.set("input", &input.address().to_ne_bytes())?
-        .set("masks", &mask.address().to_ne_bytes())?
-        .set("output", &output.address().to_ne_bytes())?
-        .set("output_count", &output_count.to_ne_bytes())?
-        .set("params.output_width", &size.0.to_ne_bytes())?
-        .set("params.output_height", &size.1.to_ne_bytes())?
-        .set("params.mask_size", &mask_size.to_ne_bytes())?
-        .set("params.threshold", &effect.threshold.to_ne_bytes())?
-        .set("params.softness", &effect.softness.to_ne_bytes())?
-        .set(
+    args.set_buffer("input", &input)?
+        .set_buffer("masks", &mask)?
+        .set_buffer("output", &output)?
+        .set_val("output_count", output_count)?
+        .set_val("params.output_width", size.0)?
+        .set_val("params.output_height", size.1)?
+        .set_val("params.mask_size", mask_size)?
+        .set_val("params.threshold", effect.threshold)?
+        .set_val("params.softness", effect.softness)?
+        .set_val(
             "params.quantization_scale",
-            &shrimply_visual_core::sam2::MASK_LOGIT_QUANTIZATION_SCALE.to_ne_bytes(),
+            shrimply_visual_core::sam2::MASK_LOGIT_QUANTIZATION_SCALE,
         )?
-        .set("params.invert", &[u8::from(effect.invert)])?;
-    submissions.push(unsafe {
-        renderer.dispatch(args, vec![input, mask, output.clone()], [count, 1, 1])
-    }?);
+        .set_val("params.invert", u32::from(effect.invert))?;
+    submissions.push(renderer.dispatch(args, [count, 1, 1])?);
     Ok((state, output))
 }
 
@@ -483,16 +471,14 @@ fn apply_transparent_fill_mask(
     let mask = renderer.upload(mask)?;
     let (count, output_count, output) = alloc_rgba(renderer, size, "Transparent Fill")?;
     let mut args = renderer.arguments("transparent_fill_apply_mask")?;
-    args.set("input", &input.address().to_ne_bytes())?
-        .set("mask_bits", &mask.address().to_ne_bytes())?
-        .set("output", &output.address().to_ne_bytes())?
-        .set("output_count", &output_count.to_ne_bytes())?
-        .set("params.width", &size.0.to_ne_bytes())?
-        .set("params.height", &size.1.to_ne_bytes())?
-        .set("params.stride", &stride.to_ne_bytes())?;
-    submissions.push(unsafe {
-        renderer.dispatch(args, vec![input, mask, output.clone()], [count, 1, 1])
-    }?);
+    args.set_buffer("input", &input)?
+        .set_buffer("mask_bits", &mask)?
+        .set_buffer("output", &output)?
+        .set_val("output_count", output_count)?
+        .set_val("params.width", size.0)?
+        .set_val("params.height", size.1)?
+        .set_val("params.stride", stride)?;
+    submissions.push(renderer.dispatch(args, [count, 1, 1])?);
     Ok((state, output))
 }
 
@@ -512,25 +498,17 @@ fn apply_dithering(
     let palette_len =
         u32::try_from(effect.palette.len()).map_err(|_| "Dithering palette is too large")?;
     let mut args = renderer.arguments("dithering")?;
-    args.set("input", &input.address().to_ne_bytes())?
-        .set("width", &size.0.to_ne_bytes())?
-        .set("out", &output.address().to_ne_bytes())?
-        .set("out_len", &output_count.to_ne_bytes())?
-        .set(
-            "params.palette",
-            &palette.as_ref().map_or(0, Buffer::address).to_ne_bytes(),
-        )?
-        .set("params.levels", &effect.levels.to_ne_bytes())?
-        .set("params.amount", &effect.amount.to_ne_bytes())?
-        .set("params.palette_len", &palette_len.to_ne_bytes())?
-        .set("params.pattern", &(effect.pattern as u32).to_ne_bytes())?
-        .set(
-            "params.color_mode",
-            &(effect.color_mode as u32).to_ne_bytes(),
-        )?;
-    let mut resources = vec![input, output.clone()];
-    resources.extend(palette);
-    submissions.push(unsafe { renderer.dispatch(args, resources, [count, 1, 1]) }?);
+    args.set_buffer("input", &input)?
+        .set_opt_buffer("palette", palette.as_ref())?
+        .set_val("width", size.0)?
+        .set_buffer("out", &output)?
+        .set_val("out_len", output_count)?
+        .set_val("params.levels", effect.levels)?
+        .set_val("params.amount", effect.amount)?
+        .set_val("params.palette_len", palette_len)?
+        .set_val("params.pattern", effect.pattern as u32)?
+        .set_val("params.color_mode", effect.color_mode as u32)?;
+    submissions.push(renderer.dispatch(args, [count, 1, 1])?);
     Ok((state, output))
 }
 
@@ -553,14 +531,11 @@ fn apply_color_grading(
     let wb = effect.wb_gains();
     let (lut_size, lut_is_3d, dmin, dinv) = effect.lut_layout();
     let mut args = renderer.arguments("color_grading")?;
-    args.set("input", &input.address().to_ne_bytes())?
-        .set("out", &output.address().to_ne_bytes())?
-        .set("width", &size.0.to_ne_bytes())?
-        .set("height", &size.1.to_ne_bytes())?
-        .set(
-            "lut_data",
-            &lut_buf.as_ref().map_or(0, Buffer::address).to_ne_bytes(),
-        )?;
+    args.set_buffer("input", &input)?
+        .set_buffer("out", &output)?
+        .set_val("width", size.0)?
+        .set_val("height", size.1)?
+        .set_opt_buffer("lut_data", lut_buf.as_ref())?;
     for (field, value) in [
         ("settings.exposure", effect.exposure),
         ("settings.highlight_recovery", effect.highlight_recovery),
@@ -611,11 +586,7 @@ fn apply_color_grading(
     ] {
         args.set(field, [r, g, b, 0.0].map(f32::to_ne_bytes).as_flattened())?;
     }
-    let mut resources = vec![input, output.clone()];
-    resources.extend(lut_buf);
-    submissions.push(unsafe {
-        renderer.dispatch(args, resources, [size.0 as usize, size.1 as usize, 1])
-    }?);
+    submissions.push(renderer.dispatch(args, [size.0 as usize, size.1 as usize, 1])?);
     Ok((state, output))
 }
 
@@ -646,7 +617,6 @@ fn apply(
         .and_then(|n| n.checked_mul(size_of::<u32>()))
         .ok_or("Effect buffer size overflow")?;
     let mut stages = Vec::new();
-    let mut resources = vec![input.clone()];
     let mut name_buf = String::new();
     for effect in effects {
         let output = renderer.allocate(bytes)?;
@@ -656,13 +626,21 @@ fn apply(
         let scratch = (scratch_bytes != 0)
             .then(|| renderer.allocate(scratch_bytes))
             .transpose()?;
-        resources.push(output.clone());
-        resources.extend(scratch.iter().cloned());
         for pass in effect.passes(width, height) {
             let extent = pass.dispatch_extent(width, height);
             let mut args = renderer.arguments(pass.kernel)?;
             for (name, value) in pass.arguments {
                 match value {
+                    shrimply_render_core::effects::Value::Buffer(slot) => {
+                        let buf = match slot {
+                            BufferSlot::Input => &input,
+                            BufferSlot::Output => &output,
+                            BufferSlot::Scratch => {
+                                scratch.as_ref().expect("effect requires scratch")
+                            }
+                        };
+                        args.set_buffer(name, buf)?;
+                    }
                     shrimply_render_core::effects::Value::ChannelMixer(matrix) => {
                         args.set_matrix3(subfield(&mut name_buf, name, "matrix"), matrix)?;
                     }
@@ -671,41 +649,22 @@ fn apply(
                         width,
                         height,
                     } => {
-                        let corners = parameters.corners.map(|c| c.to_array());
-                        let corners = corners.as_flattened();
-                        let mut corner_bytes = [0u8; 32];
-                        for (dst, &val) in
-                            corner_bytes.as_chunks_mut::<4>().0.iter_mut().zip(corners)
-                        {
-                            *dst = val.to_ne_bytes();
+                        for (i, corner) in parameters.corners.iter().enumerate() {
+                            args.set_val(&format!("{name}.corners[{i}]"), corner.to_array())?;
                         }
-                        args.set(subfield(&mut name_buf, name, "corners"), &corner_bytes)?
-                            .set(
-                                subfield(&mut name_buf, name, "input"),
-                                &input.address().to_ne_bytes(),
-                            )?
-                            .set(subfield(&mut name_buf, name, "width"), &width.to_ne_bytes())?
-                            .set(
-                                subfield(&mut name_buf, name, "height"),
-                                &height.to_ne_bytes(),
-                            )?
+                        args.set_val(subfield(&mut name_buf, name, "width"), width)?
+                            .set_val(subfield(&mut name_buf, name, "height"), height)?
                             .set_matrix3(
                                 subfield(&mut name_buf, name, "inverse_homography"),
                                 parameters.inverse_homography,
                             )?
-                            .set(
+                            .set_val(
                                 subfield(&mut name_buf, name, "perspective"),
-                                &parameters.perspective.to_ne_bytes(),
+                                parameters.perspective,
                             )?;
                     }
                     other => {
-                        let bytes = other.bytes(|slot| match slot {
-                            BufferSlot::Input => input.address(),
-                            BufferSlot::Output => output.address(),
-                            BufferSlot::Scratch => {
-                                scratch.as_ref().expect("effect requires scratch").address()
-                            }
-                        });
+                        let bytes = other.bytes();
                         args.set(name, &bytes)?;
                     }
                 }
@@ -715,12 +674,9 @@ fn apply(
         input = output;
     }
     if !stages.is_empty() {
-        submissions.push(unsafe {
-            renderer.dispatch_batch_extents(
-                stages.iter().map(|(args, extent)| (args, *extent)),
-                resources,
-            )
-        }?);
+        submissions.push(
+            renderer.dispatch_batch_extents(stages.iter().map(|(args, extent)| (args, *extent)))?,
+        );
     }
     Ok((baked, input))
 }

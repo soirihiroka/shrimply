@@ -47,8 +47,6 @@ panko-geometry = { workspace = true }
 shrimply-layered-image-loader = { workspace = true }
 shrimply-scene-3d = { workspace = true }
 shrimply-manim-wgpu = { workspace = true }
-
-[target.'cfg(any(target_os = "linux", windows))'.dependencies]
 ika-video-render = { workspace = true, default-features = true }
 
 [target.'cfg(target_os = "android")'.dependencies]

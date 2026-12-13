@@ -1,11 +1,9 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::LazyLock;
 
-use ffmpeg_next as ffmpeg;
-use libc::EAGAIN;
 use serde::{Deserialize, Serialize};
-use shrimply_audio_modifiers::{AudioModifierEffect, CacheFormat, CacheModifier, OpusCacheQuality};
+use shrimply_audio_modifiers::{AudioModifierEffect, CacheFormat, CacheModifier};
 use shrimply_path_core::project_cache_directory;
 use shrimply_project_document::project::{
     AudioItem, AudioSource, AudioTrack, ItemAddress, Project, RepeatStrategy, Time,
@@ -16,10 +14,14 @@ pub use shrimply_resource_pipeline::baked_cache::BakeStatus as Status;
 use shrimply_resource_pipeline::baked_cache::{BakeProgress as Progress, BakedCache};
 use uuid::Uuid;
 
+use super::{
+    CHANNELS,
+    codec::{EncodeCodec, encode_audio},
+};
+
 const MANIFEST_NAME: &str = "manifest.json";
 const CACHE_VERSION: u32 = 1;
 const SAMPLE_RATE: u32 = 48_000;
-const CHANNELS: usize = 2;
 
 struct BakeInput {
     project: Project,
@@ -27,18 +29,11 @@ struct BakeInput {
     duration: Time,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum StoredFormat {
-    Opus,
-    Flac,
-}
-
 #[derive(Serialize, Deserialize)]
 struct Manifest {
     version: u32,
     kind: String,
-    format: StoredFormat,
+    format: CacheFormat,
     duration: Time,
     sample_rate: u32,
     channels: u32,
@@ -182,16 +177,18 @@ fn bake_inner(
         if context.is_cancelled() {
             return Err("audio cache bake cancelled".to_string());
         }
-        let stored_format = match settings.format {
-            CacheFormat::Opus => StoredFormat::Opus,
-            CacheFormat::Flac => StoredFormat::Flac,
+        let path = temporary.join(media_name(settings.format));
+        let codec = match settings.format {
+            CacheFormat::Opus => EncodeCodec::Opus {
+                bit_rate: settings.opus_quality.bitrate(),
+            },
+            CacheFormat::Flac => EncodeCodec::Flac,
         };
-        let path = temporary.join(media_name(stored_format));
-        encode(&samples, &path, stored_format, settings.opus_quality)?;
+        encode_audio(&path, &samples, SAMPLE_RATE, codec)?;
         let manifest = Manifest {
             version: CACHE_VERSION,
             kind: "audio".to_string(),
-            format: stored_format,
+            format: settings.format,
             duration,
             sample_rate: SAMPLE_RATE,
             channels: CHANNELS as u32,
@@ -238,160 +235,9 @@ fn cache_directory(modifier_id: Uuid) -> PathBuf {
         .join(modifier_id.simple().to_string())
 }
 
-fn media_name(format: StoredFormat) -> &'static str {
+fn media_name(format: CacheFormat) -> &'static str {
     match format {
-        StoredFormat::Opus => "audio.opus",
-        StoredFormat::Flac => "audio.flac",
-    }
-}
-
-fn encode(
-    samples: &[f32],
-    path: &Path,
-    format: StoredFormat,
-    quality: OpusCacheQuality,
-) -> Result<(), String> {
-    ffmpeg::init().map_err(|error| format!("could not initialize FFmpeg: {error}"))?;
-    let (encoder_name, sample_format) = match format {
-        StoredFormat::Opus => (
-            "libopus",
-            ffmpeg::format::Sample::F32(ffmpeg::format::sample::Type::Packed),
-        ),
-        StoredFormat::Flac => (
-            "flac",
-            ffmpeg::format::Sample::I32(ffmpeg::format::sample::Type::Packed),
-        ),
-    };
-    let codec = ffmpeg::codec::encoder::find_by_name(encoder_name)
-        .ok_or_else(|| format!("FFmpeg encoder {encoder_name} was not found"))?;
-    let mut encoder = ffmpeg::codec::Context::new_with_codec(codec)
-        .encoder()
-        .audio()
-        .map_err(|error| format!("could not configure {encoder_name}: {error}"))?;
-    encoder.set_rate(SAMPLE_RATE as i32);
-    encoder.set_channel_layout(ffmpeg::channel_layout::ChannelLayout::STEREO);
-    encoder.set_format(sample_format);
-    encoder.set_time_base(ffmpeg::Rational(1, SAMPLE_RATE as i32));
-    if matches!(format, StoredFormat::Opus) {
-        encoder.set_bit_rate(quality.bitrate());
-    }
-    let mut output = ffmpeg::format::output(path)
-        .map_err(|error| format!("could not create audio cache media: {error}"))?;
-    if output
-        .format()
-        .flags()
-        .contains(ffmpeg::format::Flags::GLOBAL_HEADER)
-    {
-        unsafe {
-            (*encoder.as_mut_ptr()).flags |= ffmpeg::sys::AV_CODEC_FLAG_GLOBAL_HEADER as i32;
-        }
-    }
-    let mut encoder = encoder
-        .open_as(codec)
-        .map_err(|error| format!("could not open {encoder_name}: {error}"))?;
-    let stream_index = {
-        let mut stream = output
-            .add_stream_with(encoder.as_ref())
-            .map_err(|error| format!("could not add audio cache stream: {error}"))?;
-        stream.set_time_base(ffmpeg::Rational(1, SAMPLE_RATE as i32));
-        stream.index()
-    };
-    output
-        .write_header()
-        .map_err(|error| format!("could not write audio cache header: {error}"))?;
-    let stream_time_base = output
-        .stream(stream_index)
-        .expect("audio cache stream disappeared")
-        .time_base();
-    let frame_size = usize::try_from(encoder.frame_size())
-        .ok()
-        .filter(|size| *size > 0)
-        .unwrap_or(1024);
-    let mut offset = 0;
-    let mut pts = 0;
-    while offset < samples.len() / CHANNELS {
-        let frames = frame_size.min(samples.len() / CHANNELS - offset);
-        let mut frame = ffmpeg::frame::Audio::new(
-            sample_format,
-            frame_size,
-            ffmpeg::channel_layout::ChannelLayout::STEREO,
-        );
-        frame.set_rate(SAMPLE_RATE);
-        frame.set_pts(Some(pts));
-        fill_frame(&mut frame, format, &samples[offset * CHANNELS..], frames);
-        encoder
-            .send_frame(&frame)
-            .map_err(|error| format!("could not encode audio cache: {error}"))?;
-        write_packets(&mut encoder, &mut output, stream_index, stream_time_base)?;
-        offset += frames;
-        pts += frame_size as i64;
-    }
-    encoder
-        .send_eof()
-        .map_err(|error| format!("could not finalize audio cache encoder: {error}"))?;
-    write_packets(&mut encoder, &mut output, stream_index, stream_time_base)?;
-    output
-        .write_trailer()
-        .map_err(|error| format!("could not finalize audio cache media: {error}"))
-}
-
-fn fill_frame(
-    frame: &mut ffmpeg::frame::Audio,
-    format: StoredFormat,
-    samples: &[f32],
-    frames: usize,
-) {
-    match format {
-        StoredFormat::Opus => {
-            for (index, sample) in frame.plane_mut::<(f32, f32)>(0).iter_mut().enumerate() {
-                *sample = if index < frames {
-                    (
-                        samples[index * CHANNELS].clamp(-1.0, 1.0),
-                        samples[index * CHANNELS + 1].clamp(-1.0, 1.0),
-                    )
-                } else {
-                    (0.0, 0.0)
-                };
-            }
-        }
-        StoredFormat::Flac => {
-            for (index, sample) in frame.plane_mut::<(i32, i32)>(0).iter_mut().enumerate() {
-                *sample = if index < frames {
-                    (
-                        to_i32(samples[index * CHANNELS]),
-                        to_i32(samples[index * CHANNELS + 1]),
-                    )
-                } else {
-                    (0, 0)
-                };
-            }
-        }
-    }
-}
-
-fn to_i32(sample: f32) -> i32 {
-    (sample.clamp(-1.0, 1.0) * i32::MAX as f32).round() as i32
-}
-
-fn write_packets(
-    encoder: &mut ffmpeg::codec::encoder::audio::Encoder,
-    output: &mut ffmpeg::format::context::Output,
-    stream_index: usize,
-    stream_time_base: ffmpeg::Rational,
-) -> Result<(), String> {
-    loop {
-        let mut packet = ffmpeg::Packet::empty();
-        match encoder.receive_packet(&mut packet) {
-            Ok(()) => {
-                packet.set_stream(stream_index);
-                packet.rescale_ts(encoder.time_base(), stream_time_base);
-                packet
-                    .write_interleaved(output)
-                    .map_err(|error| format!("could not write audio cache packet: {error}"))?;
-            }
-            Err(ffmpeg::Error::Other { errno }) if errno == EAGAIN => return Ok(()),
-            Err(ffmpeg::Error::Eof) => return Ok(()),
-            Err(error) => return Err(format!("could not receive audio cache packet: {error}")),
-        }
+        CacheFormat::Opus => "audio.opus",
+        CacheFormat::Flac => "audio.flac",
     }
 }

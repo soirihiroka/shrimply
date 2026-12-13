@@ -1,18 +1,24 @@
-use std::sync::{LazyLock, Mutex, mpsc};
-use std::thread;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, LazyLock, Mutex, mpsc};
+use std::time::Duration;
 
 use hashbrown::{HashMap, HashSet};
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
 use shrimply_asset::Asset;
+use shrimply_path_core::project_cache_directory;
 use shrimply_project_document::project::{
     AudioItem, AudioSource, Project, RepeatStrategy, Time, scaled_time_delta, unscaled_time_delta,
 };
+use shrimply_resource_pipeline::fingerprint;
 use uuid::Uuid;
-
-use super::beat_cache::BeatCache;
 
 pub(super) const SAMPLE_RATE: u32 = 22_050;
 const ANALYSIS_CHUNK_SECONDS: i64 = 30;
 const MIN_CONFIDENCE: f32 = 0.35;
+const CACHE_VERSION: u32 = 2;
 
 pub type BeatMap = HashMap<Uuid, BeatState>;
 static LOADING: LazyLock<Mutex<HashMap<Uuid, usize>>> =
@@ -59,7 +65,7 @@ pub enum BeatState {
     Failed(String),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct BeatAnalysis {
     pub sample_rate: u32,
     pub beat_frames: Vec<u64>,
@@ -95,10 +101,6 @@ pub fn retain_enabled(beats: &mut BeatMap, project: &Project) {
     beats.retain(|id, _| enabled.contains(id));
 }
 
-pub fn load_project_beats(project: &Project, on_beat: impl FnMut(Uuid, BeatUpdate)) {
-    load_project_beats_cancellable(project, || false, on_beat);
-}
-
 pub fn load_project_beats_cancellable(
     project: &Project,
     is_cancelled: impl Fn() -> bool + Sync,
@@ -116,46 +118,47 @@ pub fn load_project_beats_cancellable(
         return;
     }
     let mut pending: HashSet<_> = groups.values().flatten().map(|item| item.id).collect();
-    let workers = thread::available_parallelism()
-        .map_or(1, usize::from)
-        .min(groups.len());
-    let mut assignments = vec![Vec::new(); workers];
-    for (i, group) in groups.into_values().enumerate() {
-        assignments[i % workers].push(group);
-    }
-
+    let groups: Vec<_> = groups.into_values().collect();
+    let cancelled = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::channel();
-    thread::scope(|scope| {
-        for assignment in assignments {
-            let tx = tx.clone();
-            let is_cancelled = &is_cancelled;
-            scope.spawn(move || {
-                let cache = BeatCache::open().inspect_err(|e| {
-                    tracing::warn!("Beat cache disabled: {e}");
-                });
-                for group in assignment {
-                    if is_cancelled() {
-                        break;
-                    }
-                    let state = match load_or_analyze(&cache, &group[0], is_cancelled) {
+    rayon::scope(|scope| {
+        let cancelled_ref = &cancelled;
+        let is_cancelled_ref = &is_cancelled;
+        scope.spawn(move |_| {
+            groups.into_par_iter().for_each_with(tx, |tx, group| {
+                if is_cancelled_ref() {
+                    cancelled_ref.store(true, Ordering::Relaxed);
+                    return;
+                }
+                let state =
+                    match load_or_analyze(&group[0], is_cancelled_ref, Arc::clone(cancelled_ref)) {
                         Ok(Some(a)) if a.confidence >= MIN_CONFIDENCE => BeatState::Ready(a),
                         Ok(_) => BeatState::LowConfidence,
                         Err(e) => BeatState::Failed(e),
                     };
-                    if is_cancelled() {
-                        break;
-                    }
-                    for item in group {
-                        let _ = tx.send((item.id, state.clone()));
-                    }
+                if is_cancelled_ref() {
+                    cancelled_ref.store(true, Ordering::Relaxed);
+                    return;
+                }
+                for item in group {
+                    let _ = tx.send((item.id, state.clone()));
                 }
             });
-        }
-        drop(tx);
-        for (id, state) in rx {
-            on_beat(id, BeatUpdate::Replace(state));
-            finish_loading(id);
-            pending.remove(&id);
+        });
+        loop {
+            match rx.recv_timeout(Duration::from_millis(50)) {
+                Ok((id, state)) => {
+                    on_beat(id, BeatUpdate::Replace(state));
+                    finish_loading(id);
+                    pending.remove(&id);
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if is_cancelled() {
+                        cancelled.store(true, Ordering::Relaxed);
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
         }
     });
     for id in pending {
@@ -184,26 +187,45 @@ pub fn timeline_markers(
             .as_nanos_i128()
     };
     let (raw_start, raw_end) = (raw_at(timeline_start), raw_at(timeline_end));
-    let range = MarkerRange {
-        timeline_start,
-        timeline_end,
-        raw_anchor: item.time_offset.as_nanos_i128(),
-        raw_min: raw_start.min(raw_end),
-        raw_max: raw_start.max(raw_end),
-    };
+    let (raw_min, raw_max) = (raw_start.min(raw_end), raw_start.max(raw_end));
+    let raw_anchor = item.time_offset.as_nanos_i128();
     let (first_beat, last_beat) = match item.repeat_strategy {
         RepeatStrategy::Empty | RepeatStrategy::Hold => (
             analysis
                 .beat_frames
-                .partition_point(|&f| frame_nanos(f, analysis.sample_rate) < range.raw_min),
+                .partition_point(|&f| frame_nanos(f, analysis.sample_rate) < raw_min),
             analysis
                 .beat_frames
-                .partition_point(|&f| frame_nanos(f, analysis.sample_rate) <= range.raw_max),
+                .partition_point(|&f| frame_nanos(f, analysis.sample_rate) <= raw_max),
         ),
         _ => (0, analysis.beat_frames.len()),
     };
 
     let mut markers = Vec::new();
+    let mut push_marker = |base: i128, period: Option<i128>, kind: MarkerKind| {
+        let (first, last, step) = match period {
+            Some(p) if p > 0 => (
+                (raw_min - base).div_euclid(p),
+                (raw_max - base).div_euclid(p),
+                p,
+            ),
+            Some(_) => return,
+            None => (0, 0, 0),
+        };
+        for cycle in first..=last {
+            let source_nanos = base.saturating_add(cycle.saturating_mul(step));
+            if !(raw_min..=raw_max).contains(&source_nanos) {
+                continue;
+            }
+            let delta = Time::from_nanos_i128(source_nanos - raw_anchor);
+            let time = item
+                .start
+                .saturating_add(unscaled_time_delta(delta, item.playback_speed));
+            if time >= timeline_start && time <= timeline_end {
+                markers.push(Marker { time, kind });
+            }
+        }
+    };
     for beat_index in first_beat..last_beat {
         let frame = analysis.beat_frames[beat_index];
         let source_nanos = Time::from_fraction(
@@ -217,18 +239,14 @@ pub fn timeline_markers(
             MarkerKind::Beat
         };
         match item.repeat_strategy {
-            RepeatStrategy::Empty | RepeatStrategy::Hold => {
-                range.push(&mut markers, item, source_nanos, kind);
-            }
-            RepeatStrategy::Repeat => {
-                range.push_periodic(&mut markers, item, source_nanos, source_duration, kind);
-            }
+            RepeatStrategy::Empty | RepeatStrategy::Hold => push_marker(source_nanos, None, kind),
+            RepeatStrategy::Repeat => push_marker(source_nanos, Some(source_duration), kind),
             RepeatStrategy::PingPong => {
                 let cycle = source_duration.saturating_mul(2);
-                range.push_periodic(&mut markers, item, source_nanos, cycle, kind);
+                push_marker(source_nanos, Some(cycle), kind);
                 let reflected = cycle.saturating_sub(source_nanos);
                 if reflected != source_nanos && reflected != cycle {
-                    range.push_periodic(&mut markers, item, reflected, cycle, kind);
+                    push_marker(reflected, Some(cycle), kind);
                 }
             }
         }
@@ -237,75 +255,46 @@ pub fn timeline_markers(
     markers
 }
 
-struct MarkerRange {
-    timeline_start: Time,
-    timeline_end: Time,
-    raw_anchor: i128,
-    raw_min: i128,
-    raw_max: i128,
-}
-
-impl MarkerRange {
-    fn push(
-        &self,
-        markers: &mut Vec<Marker>,
-        item: &AudioItem,
-        source_nanos: i128,
-        kind: MarkerKind,
-    ) {
-        if !(self.raw_min..=self.raw_max).contains(&source_nanos) {
-            return;
-        }
-        let delta = Time::from_nanos_i128(source_nanos - self.raw_anchor);
-        let time = item
-            .start
-            .saturating_add(unscaled_time_delta(delta, item.playback_speed));
-        if time >= self.timeline_start && time <= self.timeline_end {
-            markers.push(Marker { time, kind });
-        }
-    }
-
-    fn push_periodic(
-        &self,
-        markers: &mut Vec<Marker>,
-        item: &AudioItem,
-        base: i128,
-        period: i128,
-        kind: MarkerKind,
-    ) {
-        if period <= 0 {
-            return;
-        }
-        let first = (self.raw_min - base).div_euclid(period);
-        let last = (self.raw_max - base).div_euclid(period);
-        for cycle in first..=last {
-            self.push(
-                markers,
-                item,
-                base.saturating_add(cycle.saturating_mul(period)),
-                kind,
-            );
-        }
-    }
-}
-
 fn frame_nanos(frame: u64, sample_rate: u32) -> i128 {
     i128::from(frame).saturating_mul(1_000_000_000) / i128::from(sample_rate.max(1))
 }
 
+fn cache_path(item: &AudioItem) -> Result<PathBuf, String> {
+    let snapshot = item.file.snapshot()?;
+    let key = fingerprint::digest(
+        format!(
+            "v{CACHE_VERSION}:{}#{}:{}:{}:{}",
+            item.file.display(),
+            item.track_id,
+            snapshot.cache_key(),
+            snapshot.len(),
+            snapshot.modified_ns(),
+        )
+        .as_bytes(),
+    );
+    Ok(project_cache_directory()
+        .join("beats")
+        .join(format!("{key}.json")))
+}
+
+fn load_cached(path: &Path) -> Option<Option<BeatAnalysis>> {
+    fs::read(path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+}
+
 fn load_or_analyze(
-    cache: &Result<BeatCache, String>,
     item: &AudioItem,
     is_cancelled: &impl Fn() -> bool,
+    cancelled_flag: Arc<AtomicBool>,
 ) -> Result<Option<BeatAnalysis>, String> {
-    if let Ok(cache) = cache
-        && let Some(analysis) = cache.load(item)?
-    {
+    let path = cache_path(item)?;
+    if let Some(analysis) = load_cached(&path) {
         return Ok(analysis);
     }
-    let analysis = analyze(item, is_cancelled)?;
-    if let Ok(cache) = cache
-        && let Err(e) = cache.store(item, analysis.as_ref())
+    let analysis = analyze(item, is_cancelled, cancelled_flag)?;
+    if let Ok(bytes) = serde_json::to_vec(&analysis)
+        && let Err(e) = crate::write_atomic(&path, &bytes)
     {
         tracing::warn!("Could not cache beat analysis: {e}");
     }
@@ -315,9 +304,14 @@ fn load_or_analyze(
 fn analyze(
     item: &AudioItem,
     is_cancelled: &impl Fn() -> bool,
+    cancelled_flag: Arc<AtomicBool>,
 ) -> Result<Option<BeatAnalysis>, String> {
     let source = item.source_builder().build();
-    let mut renderer = super::streaming::OfflineAudioRenderer::new(&source, SAMPLE_RATE)?;
+    let mut renderer = super::streaming::OfflineAudioRenderer::new_with_interrupt(
+        &source,
+        SAMPLE_RATE,
+        move || cancelled_flag.load(Ordering::Relaxed),
+    )?;
     let mut mono = Vec::with_capacity(source.source_duration.as_sample_frame(SAMPLE_RATE) as usize);
     let mut start = Time::ZERO;
     while start < source.source_duration {

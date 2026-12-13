@@ -1,4 +1,5 @@
 //! Transition timing and spatial state shared by GPU backends.
+use panko::{Mat3, Vec2};
 use shrimply_project_document::project::{
     Time, TransitionSide, VideoItem, VisualTransition, VisualTransitionKind,
 };
@@ -35,53 +36,48 @@ pub fn active_visual_transition(
 #[derive(Clone, Copy)]
 pub struct Spatial {
     pub opacity: f32,
-    pub transform: panko::Mat3,
+    pub transform: Mat3,
 }
 
-pub fn spatial(transition: &VisualTransition, visible: f32, center: panko::Vec2) -> Spatial {
-    let mut spatial = Spatial {
-        opacity: 1.0,
-        transform: panko::Mat3::IDENTITY,
-    };
-    if matches!(
-        transition.kind,
-        VisualTransitionKind::Fade | VisualTransitionKind::SlideFade
-    ) {
-        spatial.opacity *= visible.clamp(0.0, 1.0);
+impl Default for Spatial {
+    fn default() -> Self {
+        Self {
+            opacity: 1.0,
+            transform: Mat3::IDENTITY,
+        }
     }
-    if matches!(
-        transition.kind,
-        VisualTransitionKind::Slide | VisualTransitionKind::SlideFade
-    ) {
-        let offset = panko_media::polar_degrees(
-            transition.slide_distance * (1.0 - visible),
-            transition.slide_rotation_degrees,
-        );
-        spatial.transform = panko::Mat3::from_translation(offset);
-    }
-    if matches!(
-        transition.kind,
-        VisualTransitionKind::Zoom | VisualTransitionKind::Spin
-    ) {
-        let scale = panko_media::lerp(transition.effect_amount.clamp(0.0, 2.0), 1.0, visible);
-        let rotation = if transition.kind == VisualTransitionKind::Spin {
-            transition.effect_angle_degrees * (1.0 - visible)
-        } else {
-            0.0
-        };
-        spatial.transform = panko::Mat3::from_scale_angle_translation(
-            panko::Vec2::splat(scale),
-            rotation.to_radians(),
-            center,
-        ) * panko::Mat3::from_translation(-center);
-    }
-    if transition.effect_fade
-        && matches!(
-            transition.kind,
-            VisualTransitionKind::Blur | VisualTransitionKind::Pixelate
-        )
-    {
-        spatial.opacity *= visible;
+}
+
+pub(crate) fn scale_around_center(scale: f32, rotation_radians: f32, center: Vec2) -> Mat3 {
+    Mat3::from_scale_angle_translation(Vec2::splat(scale), rotation_radians, center)
+        * Mat3::from_translation(-center)
+}
+
+pub fn spatial(transition: &VisualTransition, visible: f32, center: Vec2) -> Spatial {
+    use VisualTransitionKind::*;
+    let mut spatial = Spatial::default();
+    match transition.kind {
+        Fade => spatial.opacity = visible.clamp(0.0, 1.0),
+        Slide | SlideFade => {
+            if transition.kind == SlideFade {
+                spatial.opacity = visible.clamp(0.0, 1.0);
+            }
+            spatial.transform = Mat3::from_translation(panko_media::polar_degrees(
+                transition.slide_distance * (1.0 - visible),
+                transition.slide_rotation_degrees,
+            ));
+        }
+        Zoom | Spin => {
+            let scale = panko_media::lerp(transition.effect_amount.clamp(0.0, 2.0), 1.0, visible);
+            let rotation = if transition.kind == Spin {
+                transition.effect_angle_degrees * (1.0 - visible)
+            } else {
+                0.0
+            };
+            spatial.transform = scale_around_center(scale, rotation.to_radians(), center);
+        }
+        Blur | Pixelate if transition.effect_fade => spatial.opacity = visible,
+        _ => {}
     }
     spatial
 }
@@ -96,29 +92,70 @@ mod desktop {
         VisualTransitionMaskKind,
         effects::{PixelEffect, TransitionMask},
     };
-    fn raster(
-        side: TransitionSide,
-        transition: &VisualTransition,
+
+    #[derive(Clone, Copy)]
+    pub struct Origami {
+        pub visibility: f32,
+        pub depth: f32,
+        pub direction_degrees: f32,
+        pub grid: u32,
+    }
+
+    #[derive(Clone, Copy)]
+    pub enum RasterTransition {
+        Pixel(PixelEffect),
+        Origami(Origami),
+    }
+
+    fn base_mask(
+        kind: VisualTransitionMaskKind,
         visibility: f32,
-        center: panko::Vec2,
-    ) -> Option<PixelEffect> {
-        let mut mask = TransitionMask {
-            kind: VisualTransitionMaskKind::Wipe,
+        angle_degrees: f32,
+        softness: f32,
+        center: Vec2,
+    ) -> TransitionMask {
+        TransitionMask {
+            kind,
             visibility,
-            angle_degrees: transition.effect_angle_degrees,
-            softness: transition.effect_detail,
+            angle_degrees,
+            softness,
             center,
             normalized_center: false,
             grain_size: 1,
             line_variation: 0.0,
-            circle_direction: panko::Vec2::ZERO,
+            circle_direction: Vec2::ZERO,
             circle_growth_feather: 0.0,
-        };
+        }
+    }
+
+    pub fn raster_plan(
+        side: TransitionSide,
+        transition: &VisualTransition,
+        visibility: f32,
+        center: Vec2,
+    ) -> Option<RasterTransition> {
+        use VisualTransitionKind as Kind;
+        let visibility = visibility.clamp(0.0, 1.0);
+        if transition.kind == Kind::Origami && visibility < 0.98 {
+            return Some(RasterTransition::Origami(Origami {
+                visibility,
+                depth: transition.effect_amount,
+                direction_degrees: transition.effect_angle_degrees,
+                grid: transition.effect_detail.round().clamp(2.0, 6.0) as u32,
+            }));
+        }
+        let mut mask = base_mask(
+            VisualTransitionMaskKind::Wipe,
+            visibility,
+            transition.effect_angle_degrees,
+            transition.effect_detail,
+            center,
+        );
         mask.kind = match transition.kind {
-            VisualTransitionKind::Wipe => VisualTransitionMaskKind::Wipe,
-            VisualTransitionKind::Iris | VisualTransitionKind::ClockWipe => {
+            Kind::Wipe => VisualTransitionMaskKind::Wipe,
+            Kind::Iris | Kind::ClockWipe => {
                 mask.grain_size = u32::from(transition.effect_amount >= 0.5);
-                if transition.kind == VisualTransitionKind::Iris {
+                if transition.kind == Kind::Iris {
                     mask.angle_degrees = 0.0;
                     mask.center = transition.iris_center;
                     mask.normalized_center = true;
@@ -127,36 +164,39 @@ mod desktop {
                     VisualTransitionMaskKind::ClockWipe
                 }
             }
-            VisualTransitionKind::Blur => {
+            Kind::Blur => {
                 let radius = (transition.effect_amount * (1.0 - visibility))
                     .round()
                     .clamp(0.0, 100.0) as u32;
-                return (radius > 0).then_some(PixelEffect::TransitionBlur(radius));
+                return (radius > 0)
+                    .then_some(RasterTransition::Pixel(PixelEffect::TransitionBlur(radius)));
             }
-            VisualTransitionKind::Pixelate => {
+            Kind::Pixelate => {
                 let block_size =
                     panko_media::lerp(transition.effect_amount.clamp(1.0, 512.0), 1.0, visibility)
                         .round() as u32;
-                return (block_size > 1).then_some(PixelEffect::TransitionPixelate(block_size));
+                return (block_size > 1).then_some(RasterTransition::Pixel(
+                    PixelEffect::TransitionPixelate(block_size),
+                ));
             }
-            VisualTransitionKind::Dissolve => {
+            Kind::Dissolve => {
                 mask.angle_degrees = 0.0;
                 mask.softness = 0.0;
                 mask.grain_size = transition.effect_detail.round().clamp(1.0, 64.0) as u32;
                 VisualTransitionMaskKind::Dissolve
             }
-            VisualTransitionKind::TriangularFold => {
+            Kind::TriangularFold => {
                 mask.softness = transition.effect_amount;
                 mask.grain_size = transition.effect_detail.round().clamp(32.0, 512.0) as u32;
                 VisualTransitionMaskKind::TriangularFold
             }
-            VisualTransitionKind::StreakWipe => {
+            Kind::StreakWipe => {
                 mask.softness = transition.effect_softness;
                 mask.grain_size = transition.effect_detail.round().clamp(1.0, 256.0) as u32;
                 mask.line_variation = transition.effect_amount.clamp(0.0, 1.0);
                 VisualTransitionMaskKind::StreakWipe
             }
-            VisualTransitionKind::Circles => {
+            Kind::Circles => {
                 mask.softness = 0.0;
                 mask.center = transition.iris_center;
                 mask.normalized_center = true;
@@ -176,45 +216,13 @@ mod desktop {
             }
             _ => return None,
         };
-        Some(PixelEffect::TransitionMask(mask))
-    }
-
-    #[derive(Clone, Copy)]
-    pub struct Origami {
-        pub visibility: f32,
-        pub depth: f32,
-        pub direction_degrees: f32,
-        pub grid: u32,
-    }
-
-    #[derive(Clone, Copy)]
-    pub enum RasterTransition {
-        Pixel(PixelEffect),
-        Origami(Origami),
-    }
-
-    pub fn raster_plan(
-        side: TransitionSide,
-        transition: &VisualTransition,
-        visibility: f32,
-        center: panko::Vec2,
-    ) -> Option<RasterTransition> {
-        let visibility = visibility.clamp(0.0, 1.0);
-        if transition.kind == VisualTransitionKind::Origami && visibility < 0.98 {
-            return Some(RasterTransition::Origami(Origami {
-                visibility,
-                depth: transition.effect_amount,
-                direction_degrees: transition.effect_angle_degrees,
-                grid: transition.effect_detail.round().clamp(2.0, 6.0) as u32,
-            }));
-        }
-        raster(side, transition, visibility, center).map(RasterTransition::Pixel)
+        Some(RasterTransition::Pixel(PixelEffect::TransitionMask(mask)))
     }
 
     pub fn clip_mask(transition: &VisualClipTransition, progress: f32) -> Option<PixelEffect> {
         let (kind, center, normalized_center, grain_size) = match transition.kind {
             VisualClipTransitionKind::Wipe => {
-                (VisualTransitionMaskKind::Wipe, panko::Vec2::ZERO, false, 1)
+                (VisualTransitionMaskKind::Wipe, Vec2::ZERO, false, 1)
             }
             VisualClipTransitionKind::Iris => (
                 VisualTransitionMaskKind::Iris,
@@ -224,7 +232,7 @@ mod desktop {
             ),
             VisualClipTransitionKind::Dissolve => (
                 VisualTransitionMaskKind::Dissolve,
-                panko::Vec2::ZERO,
+                Vec2::ZERO,
                 false,
                 transition.dissolve_grain_size,
             ),
@@ -236,17 +244,15 @@ mod desktop {
             ),
             _ => return None,
         };
-        Some(PixelEffect::TransitionMask(TransitionMask {
+        let mut mask = base_mask(
             kind,
-            visibility: progress.clamp(0.0, 1.0),
-            angle_degrees: transition.direction_degrees,
-            softness: transition.softness,
+            progress.clamp(0.0, 1.0),
+            transition.direction_degrees,
+            transition.softness,
             center,
-            normalized_center,
-            grain_size,
-            line_variation: 0.0,
-            circle_direction: panko::Vec2::ZERO,
-            circle_growth_feather: 0.0,
-        }))
+        );
+        mask.normalized_center = normalized_center;
+        mask.grain_size = grain_size;
+        Some(PixelEffect::TransitionMask(mask))
     }
 }

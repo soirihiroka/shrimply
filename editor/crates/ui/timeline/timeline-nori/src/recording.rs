@@ -1,17 +1,14 @@
 use crate::{
     TrackKey,
-    draw_state::LiveRecordingDraw,
+    draw_state::{LiveRecordingDraw, LiveVideoRecordingDraw},
     items::{self, ItemKey, TrackKind},
     metrics::RECORDING_DURATION_HEADROOM_SECONDS,
-    project::{
-        self, Asset, AssetOrigin, AudioItem, Project, RepeatStrategy, Time, Transform, VideoItem,
-        VideoItemContent, VideoSampleMethod, default_playback_speed,
-    },
+    project::{self, Asset, AssetOrigin, AudioItem, Project, Time, Transform, VideoSampleMethod},
     scene::Scene,
 };
 use shrimply_audio_engine::recording::{LiveMicConfig, LiveMicSession};
 use shrimply_player_core::{self as player_state, ProjectChange, SharedPlayerState};
-use shrimply_property_model::timeline_value::{TimelineBool, TimelineValue};
+use shrimply_property_model::timeline_value::TimelineValue;
 use std::cell::RefCell;
 
 pub struct AudioRecording {
@@ -129,6 +126,20 @@ fn ensure_duration(player: &SharedPlayerState, position: Time) {
     }
 }
 
+fn video_track_index(project: &Project, track_id: uuid::Uuid) -> Option<usize> {
+    project
+        .video_tracks
+        .iter()
+        .position(|track| track.id == track_id)
+}
+
+fn contains_time(track: &project::VideoTrack, time: Time) -> bool {
+    track
+        .items
+        .iter()
+        .any(|item| item.start <= time && time < item.end)
+}
+
 #[derive(Debug)]
 pub enum VideoRecordingCommand {
     Start {
@@ -180,27 +191,23 @@ impl Scene {
             self.stop_video_recording();
             return Ok(());
         }
-        let project = self.project.borrow();
-        let start = position.snapped(project.frame_step());
-        let track = project
-            .video_tracks
-            .get(key.track_index)
-            .ok_or("Video track no longer exists")?;
-        if track
-            .items
-            .iter()
-            .any(|item| item.start <= start && start < item.end)
-        {
-            return Err("The playhead is inside an existing item on this video track".into());
-        }
-        let track_id = track.id;
-        let stop_at = track
-            .items
-            .iter()
-            .find(|item| item.start > start)
-            .map(|item| item.start);
-        let fps = project.fps;
-        drop(project);
+        let (track_id, start, stop_at, fps) = {
+            let project = self.project.borrow();
+            let start = position.snapped(project.frame_step());
+            let track = project
+                .video_tracks
+                .get(key.track_index)
+                .ok_or("Video track no longer exists")?;
+            if contains_time(track, start) {
+                return Err("The playhead is inside an existing item on this video track".into());
+            }
+            let stop_at = track
+                .items
+                .iter()
+                .find(|item| item.start > start)
+                .map(|item| item.start);
+            (track.id, start, stop_at, project.fps)
+        };
         player_state::set_playing(&self.player, false);
         shrimply_video_recording::live_preview::begin(track_id, start, stop_at);
         self.active_video_recording = Some(ActiveVideoRecording {
@@ -238,20 +245,12 @@ impl Scene {
                 if active.stopping {
                     return Ok(());
                 }
-                let track_id = active.track_id;
-                let start = active.start;
-                let project = self.project.borrow();
-                let occupied = project
-                    .video_tracks
-                    .iter()
-                    .find(|track| track.id == track_id)
-                    .is_none_or(|track| {
-                        track
-                            .items
-                            .iter()
-                            .any(|item| item.start <= start && start < item.end)
-                    });
-                drop(project);
+                let (track_id, start) = (active.track_id, active.start);
+                let occupied = {
+                    let project = self.project.borrow();
+                    video_track_index(&project, track_id)
+                        .is_none_or(|index| contains_time(&project.video_tracks[index], start))
+                };
                 if occupied {
                     self.stop_video_recording();
                     return Err(
@@ -278,16 +277,12 @@ impl Scene {
             }
             VideoRecordingEvent::Finished(result) => {
                 let Some(active) = self.active_video_recording.take() else {
-                    if let Ok(finished) = result {
-                        drop(finished);
-                    }
                     return Ok(());
                 };
                 if active.ready {
                     player_state::set_playing(&self.player, false);
                 }
-                let finished = result?;
-                self.finish_video_recording(active, finished)
+                self.finish_video_recording(active, result?)
             }
         }
     }
@@ -296,21 +291,13 @@ impl Scene {
         let Some(active) = self.active_video_recording.as_ref() else {
             return false;
         };
-        let snapshot = player_state::snapshot(&self.player);
         if !active.ready || active.stopping {
             return false;
         }
-        if !self
-            .project
-            .borrow()
-            .video_tracks
-            .iter()
-            .any(|track| track.id == active.track_id)
-        {
-            self.stop_video_recording();
-            return true;
-        }
-        if !snapshot.playing
+        let snapshot = player_state::snapshot(&self.player);
+        let track_exists = video_track_index(&self.project.borrow(), active.track_id).is_some();
+        if !track_exists
+            || !snapshot.playing
             || active
                 .stop_at
                 .is_some_and(|stop_at| snapshot.position >= stop_at)
@@ -332,39 +319,26 @@ impl Scene {
 
     pub(crate) fn video_recording_draw(
         &self,
-    ) -> (
-        Option<TrackKey>,
-        Option<crate::draw_state::LiveVideoRecordingDraw>,
-    ) {
+    ) -> (Option<TrackKey>, Option<LiveVideoRecordingDraw>) {
         let Some(active) = self.active_video_recording.as_ref() else {
             return (None, None);
         };
-        let Some(track_index) = self
-            .project
-            .borrow()
-            .video_tracks
-            .iter()
-            .position(|track| track.id == active.track_id)
-        else {
+        let Some(track_index) = video_track_index(&self.project.borrow(), active.track_id) else {
             return (None, None);
         };
         let key = TrackKey {
             kind: TrackKind::Video,
             track_index,
         };
-        let end = active.stop_at.map_or_else(
-            || player_state::current_time(&self.player),
-            |stop_at| player_state::current_time(&self.player).min(stop_at),
-        );
+        let current = player_state::current_time(&self.player);
+        let end = active.stop_at.map_or(current, |stop_at| current.min(stop_at));
         (
             Some(key),
-            (active.ready && end > active.start).then_some(
-                crate::draw_state::LiveVideoRecordingDraw {
-                    key,
-                    start: active.start,
-                    end,
-                },
-            ),
+            (active.ready && end > active.start).then_some(LiveVideoRecordingDraw {
+                key,
+                start: active.start,
+                end,
+            }),
         )
     }
 
@@ -392,10 +366,7 @@ impl Scene {
             return Ok(());
         }
         let mut candidate = self.project.borrow().clone();
-        let track_index = candidate
-            .video_tracks
-            .iter()
-            .position(|track| track.id == active.track_id)
+        let track_index = video_track_index(&candidate, active.track_id)
             .ok_or("Video track no longer exists")?;
         let recorded_end = active
             .start
@@ -407,11 +378,8 @@ impl Scene {
         if end <= active.start {
             return Err("The recording has no free space on the video track".into());
         }
-        let track = candidate
-            .video_tracks
-            .get(track_index)
-            .ok_or("Video track no longer exists")?;
-        if crate::timeline_search::collides(&track.items, active.start, end) {
+        if crate::timeline_search::collides(&candidate.video_tracks[track_index].items, active.start, end)
+        {
             return Err("The recording position overlaps another video item".into());
         }
         let mut transform =
@@ -421,75 +389,39 @@ impl Scene {
         }
         let asset = candidate
             .register_asset_with_origin(Asset::new(finished.path()), AssetOrigin::Recording)?;
-        let item = VideoItem {
-            id: uuid::Uuid::new_v4(),
-            start: active.start,
+        let mut item = crate::import_placement::default_video_item(
+            active.start,
             end,
-            time_offset: Time::ZERO,
-            source_duration: finished.duration,
-            playback_speed: default_playback_speed(),
-            playback_fps: project::native_playback_fps(),
-            frame_rate_limit: None,
-            repeat_strategy: RepeatStrategy::Hold,
-            stabilize_video: false,
-            stabilization_method: Default::default(),
-            stabilization_crop_ratio: project::default_video_stabilization_crop_ratio(),
-            stabilization_first_derivative_weight:
-                project::default_video_stabilization_first_derivative_weight(),
-            stabilization_second_derivative_weight:
-                project::default_video_stabilization_second_derivative_weight(),
-            stabilization_third_derivative_weight:
-                project::default_video_stabilization_third_derivative_weight(),
-            mesh_flow_rows: project::default_mesh_flow_rows(),
-            mesh_flow_columns: project::default_mesh_flow_columns(),
-            mesh_flow_smoothing_radius: project::default_mesh_flow_smoothing_radius(),
-            mesh_flow_iterations: project::default_mesh_flow_iterations(),
-            mesh_flow_adaptive_weights: Default::default(),
-            animation_time_offset: Time::ZERO,
-            motion_blur: Default::default(),
-            transform: transform.clone(),
-            modifiers: Vec::new(),
-            sample_method: TimelineValue::new_const(VideoSampleMethod::Xbrz),
-            compositing: Default::default(),
-            visibility: TimelineValue::new_const(TimelineBool::True),
-            alpha_mask_video: finished.alpha_track_id,
-            transitions: Default::default(),
-            svg_color_overrides: Vec::new(),
-            source_width: finished.width,
-            source_height: finished.height,
-            default_transform: Some(transform),
-            content: VideoItemContent::Media,
-            video_generation: None,
-            group_id: None,
-            render_canvas_size: None,
-            track_id: 0,
-            file: asset,
-        };
+            finished.duration,
+            finished.width,
+            finished.height,
+            transform,
+            asset,
+        );
+        item.sample_method = TimelineValue::new_const(VideoSampleMethod::Xbrz);
+        item.alpha_mask_video = finished.alpha_track_id;
         let item_index = items::insert_sorted(&mut candidate.video_tracks[track_index].items, item);
-        project::commit_edit_checked(&candidate, "record-video")?;
-        let duration = candidate.duration();
         drop(active);
-        *self.project.borrow_mut() = candidate;
-        finished.keep();
         let key = ItemKey {
             kind: TrackKind::Video,
             track_index,
             item_index,
         };
+        self.commit_project_edit(
+            candidate,
+            "record-video",
+            ProjectChange {
+                video: true,
+                inspector: true,
+                ..Default::default()
+            },
+        )?;
+        finished.keep();
         crate::scene::pointer::set_timeline_selection(
             &self.project.borrow(),
             &self.selection,
             vec![key],
             Some(key),
-        );
-        player_state::refresh_project(
-            &self.player,
-            ProjectChange {
-                duration: Some(duration),
-                video: true,
-                inspector: true,
-                ..ProjectChange::default()
-            },
         );
         Ok(())
     }

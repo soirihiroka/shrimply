@@ -95,50 +95,38 @@ impl EbiItem {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct BlenderItem {
-    pub scene: String,
-    pub view_layer: String,
-    pub camera: String,
-    pub render_method: BlenderRenderMethod,
-    pub preview_render_method: BlenderRenderMethod,
-    pub preview_downsample: BlenderPreviewDownsample,
-}
-
-impl Default for BlenderItem {
-    fn default() -> Self {
-        Self {
-            scene: String::new(),
-            view_layer: String::new(),
-            camera: String::new(),
-            render_method: BlenderRenderMethod::SceneRenderer,
-            preview_render_method: BlenderRenderMethod::MaterialPreview,
-            preview_downsample: BlenderPreviewDownsample::X2,
-        }
+default_struct! {
+    #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+    pub struct BlenderItem {
+        pub scene: String,
+        pub view_layer: String,
+        pub camera: String,
+        pub render_method: BlenderRenderMethod = BlenderRenderMethod::SceneRenderer,
+        pub preview_render_method: BlenderRenderMethod = BlenderRenderMethod::MaterialPreview,
+        pub preview_downsample: BlenderPreviewDownsample = BlenderPreviewDownsample::X2,
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BlenderRenderMethod {
-    #[serde(alias = "fast_preview", alias = "workbench")]
-    Solid,
-    MaterialPreview,
-    #[default]
-    SceneRenderer,
+snake_enum! {
+    pub enum BlenderRenderMethod {
+        #[serde(alias = "fast_preview", alias = "workbench")]
+        Solid,
+        MaterialPreview,
+        #[default]
+        SceneRenderer,
+    }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum BlenderPreviewDownsample {
-    Full,
-    #[default]
-    X2,
-    X4,
-    X8,
-    X16,
-    X32,
+snake_enum! {
+    pub enum BlenderPreviewDownsample {
+        Full,
+        #[default]
+        X2,
+        X4,
+        X8,
+        X16,
+        X32,
+    }
 }
 
 impl BlenderPreviewDownsample {
@@ -192,118 +180,68 @@ pub struct LayerVisibility {
     pub visibility: Option<TimelineValue<TimelineBool>>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct ShapeItem {
-    #[serde(deserialize_with = "deserialize_timeline_value")]
-    pub shape: TimelineValue<ShapeKind>,
-    pub size: TimelineValue<panko::Vec2>,
-    pub star_points: TimelineValue<u32>,
-    pub star_inner_radius_percent: TimelineValue<f32>,
-    pub arrow_shaft_width_percent: TimelineValue<f32>,
-    pub arrow_head_length_percent: TimelineValue<f32>,
-    pub cross_arm_thickness_percent: TimelineValue<f32>,
-    #[serde(alias = "fan_inner_radius_percent")]
-    pub ellipse_inner_radius_percent: TimelineValue<f32>,
-    pub ellipse_completion_degrees: TimelineValue<f32>,
-    pub fill: TimelineValue<Color<u8>>,
-    pub outline_color: TimelineValue<Color<u8>>,
-    pub outline_width: TimelineValue<f32>,
-    pub corner_radius: TimelineValue<f32>,
-    #[serde(deserialize_with = "deserialize_timeline_value")]
-    pub rounding_strategy: TimelineValue<ShapeRoundingStrategy>,
-    pub shadow_color: TimelineValue<Color<u8>>,
-    pub shadow_distance: TimelineValue<f32>,
-    pub shadow_direction_degrees: TimelineValue<f32>,
-    pub shadow_width: TimelineValue<f32>,
-    pub shadow_blur: TimelineValue<f32>,
-}
-
-impl Default for ShapeItem {
-    fn default() -> Self {
-        Self {
-            shape: TimelineValue::new_const(ShapeKind::Rect),
-            size: TimelineValue::new_const(panko::Vec2::splat(300.0)),
-            star_points: TimelineValue::new_const(5),
-            star_inner_radius_percent: TimelineValue::new_const(45.0),
-            arrow_shaft_width_percent: TimelineValue::new_const(40.0),
-            arrow_head_length_percent: TimelineValue::new_const(40.0),
-            cross_arm_thickness_percent: TimelineValue::new_const(33.0),
-            ellipse_inner_radius_percent: TimelineValue::default(),
-            ellipse_completion_degrees: TimelineValue::new_const(360.0),
-            fill: TimelineValue::new_const(Color::<u8>::from_rgb(53, 132, 228)),
-            outline_color: TimelineValue::default(),
-            outline_width: TimelineValue::default(),
-            corner_radius: TimelineValue::default(),
-            rounding_strategy: TimelineValue::new_const(ShapeRoundingStrategy::Continuous),
-            shadow_color: TimelineValue::default(),
-            shadow_distance: TimelineValue::default(),
-            shadow_direction_degrees: TimelineValue::new_const(90.0),
-            shadow_width: TimelineValue::default(),
-            shadow_blur: TimelineValue::default(),
-        }
+default_struct! {
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    pub struct ShapeItem {
+        #[serde(deserialize_with = "deserialize_timeline_value")]
+        pub shape: TimelineValue<ShapeKind> = TimelineValue::new_const(ShapeKind::Rect),
+        pub size: TimelineValue<panko::Vec2> = TimelineValue::new_const(panko::Vec2::splat(300.0)),
+        pub star_points: TimelineValue<u32> = TimelineValue::new_const(5),
+        pub star_inner_radius_percent: TimelineValue<f32> = TimelineValue::new_const(45.0),
+        pub arrow_shaft_width_percent: TimelineValue<f32> = TimelineValue::new_const(40.0),
+        pub arrow_head_length_percent: TimelineValue<f32> = TimelineValue::new_const(40.0),
+        pub cross_arm_thickness_percent: TimelineValue<f32> = TimelineValue::new_const(33.0),
+        #[serde(alias = "fan_inner_radius_percent")]
+        pub ellipse_inner_radius_percent: TimelineValue<f32>,
+        pub ellipse_completion_degrees: TimelineValue<f32> = TimelineValue::new_const(360.0),
+        pub fill: TimelineValue<Color<u8>> = TimelineValue::new_const(Color::<u8>::from_rgb(53, 132, 228)),
+        pub outline_color: TimelineValue<Color<u8>>,
+        pub outline_width: TimelineValue<f32>,
+        pub corner_radius: TimelineValue<f32>,
+        #[serde(deserialize_with = "deserialize_timeline_value")]
+        pub rounding_strategy: TimelineValue<ShapeRoundingStrategy> =
+            TimelineValue::new_const(ShapeRoundingStrategy::Continuous),
+        pub shadow_color: TimelineValue<Color<u8>>,
+        pub shadow_distance: TimelineValue<f32>,
+        pub shadow_direction_degrees: TimelineValue<f32> = TimelineValue::new_const(90.0),
+        pub shadow_width: TimelineValue<f32>,
+        pub shadow_blur: TimelineValue<f32>,
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct TextItem {
-    #[serde(deserialize_with = "deserialize_timeline_value")]
-    pub text: TimelineValue<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub font_families: Vec<FontFamily>,
-    #[serde(deserialize_with = "deserialize_timeline_value")]
-    pub font_style: TimelineValue<TextFontStyle>,
-    pub font_variations: Vec<FontVariation>,
-    pub font_weight: TimelineValue<f32>,
-    pub tracking: TimelineValue<f32>,
-    pub line_height: TimelineValue<f32>,
-    #[serde(deserialize_with = "deserialize_timeline_value")]
-    pub h_align: TimelineValue<TextHorizontalAlign>,
-    #[serde(deserialize_with = "deserialize_timeline_value")]
-    pub v_align: TimelineValue<VerticalAlign>,
-    #[serde(deserialize_with = "deserialize_timeline_value")]
-    pub direction: TimelineValue<TextDirection>,
-    pub font_size: TimelineValue<f32>,
-    pub color: TimelineValue<Color<u8>>,
-    pub background_color: TimelineValue<Color<u8>>,
-    pub background_roundness: TimelineValue<f32>,
-    pub background_padding: TimelineValue<panko::Vec2>,
-    pub outline_color: TimelineValue<Color<u8>>,
-    pub outline_width: TimelineValue<f32>,
-    pub shadow_color: TimelineValue<Color<u8>>,
-    pub shadow_distance: TimelineValue<f32>,
-    pub shadow_direction_degrees: TimelineValue<f32>,
-    pub shadow_width: TimelineValue<f32>,
-    pub shadow_blur: TimelineValue<f32>,
-}
-
-impl Default for TextItem {
-    fn default() -> Self {
-        Self {
-            text: TimelineValue::new_const("Text".to_string()),
-            font_families: Vec::new(),
-            font_style: TimelineValue::new_const(TextFontStyle::Normal),
-            font_variations: Vec::new(),
-            font_weight: TimelineValue::new_const(400.0),
-            tracking: TimelineValue::default(),
-            line_height: TimelineValue::new_const(1.0),
-            h_align: TimelineValue::new_const(TextHorizontalAlign::Center),
-            v_align: TimelineValue::new_const(VerticalAlign::Middle),
-            direction: TimelineValue::new_const(TextDirection::Horizontal),
-            font_size: TimelineValue::new_const(64.0),
-            color: TimelineValue::new_const(Color::<u8>::WHITE),
-            background_color: TimelineValue::default(),
-            background_roundness: TimelineValue::default(),
-            background_padding: TimelineValue::default(),
-            outline_color: TimelineValue::default(),
-            outline_width: TimelineValue::default(),
-            shadow_color: TimelineValue::default(),
-            shadow_distance: TimelineValue::default(),
-            shadow_direction_degrees: TimelineValue::new_const(90.0),
-            shadow_width: TimelineValue::default(),
-            shadow_blur: TimelineValue::default(),
-        }
+default_struct! {
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    pub struct TextItem {
+        #[serde(deserialize_with = "deserialize_timeline_value")]
+        pub text: TimelineValue<String> = TimelineValue::new_const("Text".to_string()),
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        pub font_families: Vec<FontFamily>,
+        #[serde(deserialize_with = "deserialize_timeline_value")]
+        pub font_style: TimelineValue<TextFontStyle> = TimelineValue::new_const(TextFontStyle::Normal),
+        pub font_variations: Vec<FontVariation>,
+        pub font_weight: TimelineValue<f32> = TimelineValue::new_const(400.0),
+        pub tracking: TimelineValue<f32>,
+        pub line_height: TimelineValue<f32> = TimelineValue::new_const(1.0),
+        #[serde(deserialize_with = "deserialize_timeline_value")]
+        pub h_align: TimelineValue<TextHorizontalAlign> =
+            TimelineValue::new_const(TextHorizontalAlign::Center),
+        #[serde(deserialize_with = "deserialize_timeline_value")]
+        pub v_align: TimelineValue<VerticalAlign> = TimelineValue::new_const(VerticalAlign::Middle),
+        #[serde(deserialize_with = "deserialize_timeline_value")]
+        pub direction: TimelineValue<TextDirection> =
+            TimelineValue::new_const(TextDirection::Horizontal),
+        pub font_size: TimelineValue<f32> = TimelineValue::new_const(64.0),
+        pub color: TimelineValue<Color<u8>> = TimelineValue::new_const(Color::<u8>::WHITE),
+        pub background_color: TimelineValue<Color<u8>>,
+        pub background_roundness: TimelineValue<f32>,
+        pub background_padding: TimelineValue<panko::Vec2>,
+        pub outline_color: TimelineValue<Color<u8>>,
+        pub outline_width: TimelineValue<f32>,
+        pub shadow_color: TimelineValue<Color<u8>>,
+        pub shadow_distance: TimelineValue<f32>,
+        pub shadow_direction_degrees: TimelineValue<f32> = TimelineValue::new_const(90.0),
+        pub shadow_width: TimelineValue<f32>,
+        pub shadow_blur: TimelineValue<f32>,
     }
 }
 

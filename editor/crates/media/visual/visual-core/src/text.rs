@@ -6,13 +6,17 @@ use crate::generated::{
 };
 use crate::vector_effects as effects;
 use ika::draw::{self, Corners, FillRule, Path, Rect, ResolvedShakyPath, StrokeOptions};
-use ika::gpu::{canvas::Canvas, scene::LayerEffect};
-use panko::{Affine2, Vec2};
+use ika::gpu::canvas::Canvas;
+#[cfg(not(target_arch = "wasm32"))]
+use ika::gpu::scene::LayerEffect;
+#[cfg(not(target_arch = "wasm32"))]
+use panko::Vec2;
 use shrimply_project_document::project::{
     CanvasSize, Color, TextItem, TransitionSide, VideoItem, VisualTransitionKind,
 };
-use shrimply_project_evaluation::{TransformEvaluation, TransformExpressionCache};
-use shrimply_property_model::timeline_value::*;
+use shrimply_project_evaluation::{
+    TransformEvaluation, TransformExpressionCache, resolve_color, resolve_scalar, resolve_vec2,
+};
 use shrimply_visual_modifiers::text_mask::{
     SNAP_THRESHOLD, TextMaskDirection, TextMaskPartialMode,
 };
@@ -27,20 +31,27 @@ pub fn prepare(
     let shrimply_project_document::project::VideoItemContent::Text(text) = &item.content else {
         panic!("text preparation received non-text item")
     };
-    let rotation_degrees = shrimply_project_evaluation::resolve_scalar(
-        &item.transform.rotation_degrees,
-        &evaluation,
-        expressions,
-    );
+    let rotation_degrees =
+        resolve_scalar(&item.transform.rotation_degrees, &evaluation, expressions);
     let content = shrimply_project_evaluation::resolve_text(&text.text, &evaluation, expressions);
     let draw = resolve_text_draw(text, &content, rotation_degrees, &evaluation, expressions);
-    let layout = &draw.layout;
     let layout_anchor = crate::text_layout::anchor(
-        layout.size,
+        draw.layout.size,
         text.h_align.value_at(evaluation.local_time()),
         text.v_align.value_at(evaluation.local_time()),
     );
-    let mut decoration = decoration_outset(text, &evaluation, expressions, rotation_degrees);
+    let outset = panko_media::decoration_outset(
+        draw.outline_width,
+        draw.shadow_offset,
+        draw.shadow_width,
+        draw.shadow_blur,
+    );
+    let mut decoration = [
+        outset[0].max(draw.padding.y),
+        outset[1].max(draw.padding.x),
+        outset[2].max(draw.padding.y),
+        outset[3].max(draw.padding.x),
+    ];
     generated::apply_transition_outset(&mut decoration, canvas_size, transition, true);
     let decoration_offset = panko::Vec2::new(decoration[3], decoration[0]);
     PreparedText {
@@ -53,40 +64,6 @@ pub fn prepare(
         evaluation,
         transition,
     }
-}
-
-pub fn decoration_outset(
-    text: &TextItem,
-    evaluation: &TransformEvaluation,
-    expressions: &mut TransformExpressionCache,
-    rotation_degrees: f32,
-) -> [f32; 4] {
-    let s = |expr: &mut TransformExpressionCache, v| {
-        shrimply_project_evaluation::resolve_scalar(v, evaluation, expr)
-    };
-    let shadow_offset = generated::shadow_offset(
-        s(expressions, &text.shadow_distance),
-        s(expressions, &text.shadow_direction_degrees),
-        rotation_degrees,
-    );
-    let outset = panko_media::decoration_outset(
-        s(expressions, &text.outline_width).max(0.0),
-        shadow_offset,
-        s(expressions, &text.shadow_width).max(0.0),
-        s(expressions, &text.shadow_blur).max(0.0),
-    );
-    let padding = shrimply_project_evaluation::resolve_vec2(
-        &text.background_padding,
-        evaluation,
-        expressions,
-    )
-    .max(panko::Vec2::ZERO);
-    [
-        outset[0].max(padding.y),
-        outset[1].max(padding.x),
-        outset[2].max(padding.y),
-        outset[3].max(padding.x),
-    ]
 }
 
 pub struct PreparedText {
@@ -126,17 +103,11 @@ impl GeneratedVisual for PreparedText {
     }
 
     fn cache_key(&self) -> Option<CanvasContentKey> {
-        self.raster_key().map(CanvasContentKey::Text)
-    }
-}
-
-impl PreparedText {
-    fn raster_key(&self) -> Option<RasterKey> {
         if self.transition.is_some() {
             return None;
         }
         let draw = &self.draw;
-        Some(RasterKey {
+        Some(CanvasContentKey::Text(RasterKey {
             layout: draw.layout.revision,
             geometry: [
                 draw.outline_width,
@@ -158,9 +129,11 @@ impl PreparedText {
                 draw.shadow_color,
             ]
             .map(|color| color.to_rgba_u32()),
-        })
+        }))
     }
+}
 
+impl PreparedText {
     pub fn record_with_masks(
         &self,
         render_size: CanvasSize,
@@ -185,15 +158,80 @@ impl PreparedText {
         generated::draw_ika_operations(canvas, operations, &mut || {
             canvas.save();
             canvas.translate(self.content_offset);
-            let draw = TextRendering {
+            let result = TextRendering {
                 canvas,
                 text: &self.draw,
                 transition: self.transition,
                 trace,
-            };
-            let result = draw.record(&effects, masks, &mut work);
+            }
+            .record(&effects, masks, &mut work);
             canvas.restore();
             result
+        })
+    }
+
+    pub fn morph_scene(&self) -> Option<crate::vector_morph::MorphScene> {
+        if self.draw.empty {
+            return Some(crate::vector_morph::MorphScene {
+                objects: Vec::new(),
+                evaluation: self.evaluation.clone(),
+                canvas_size: self.canvas_size,
+            });
+        }
+        let draw = &self.draw;
+        let to_morph = |path: &Path| {
+            let mut morphed =
+                panko_geometry::morph_path(path, panko_geometry::MorphFillType::Winding);
+            for point in morphed
+                .contours
+                .iter_mut()
+                .flat_map(|contour| contour.curves.iter_mut().flatten())
+            {
+                *point += self.content_offset;
+            }
+            morphed
+        };
+        use crate::vector_morph::MorphPaintLayer;
+        let mut base_appearance = Vec::with_capacity(3);
+        if generated::has_shadow(draw.shadow_offset, draw.shadow_width, draw.shadow_blur) {
+            base_appearance.push(MorphPaintLayer::shadow(
+                draw.shadow_color.into(),
+                draw.shadow_offset,
+                draw.shadow_width,
+                draw.shadow_blur,
+            ));
+        }
+        if draw.outline_width > 0.0 {
+            base_appearance.push(MorphPaintLayer::stroke(
+                draw.outline_color.into(),
+                draw.outline_width,
+            ));
+        }
+        base_appearance.push(MorphPaintLayer::fill(draw.fill_color.into()));
+
+        let mut objects = Vec::with_capacity(draw.layout.subpaths.len() + 1);
+        if draw.background_color.a > 0 {
+            objects.push(crate::vector_morph::MorphObject {
+                path: to_morph(&draw::box_path(
+                    draw.background_bounds(),
+                    Corners::Round(draw.background_roundness),
+                )),
+                appearance: vec![MorphPaintLayer::fill(draw.background_color.into())],
+            });
+        }
+        objects.extend(
+            draw.layout
+                .subpaths
+                .iter()
+                .map(|path| crate::vector_morph::MorphObject {
+                    path: to_morph(path),
+                    appearance: base_appearance.clone(),
+                }),
+        );
+        Some(crate::vector_morph::MorphScene {
+            objects,
+            evaluation: self.evaluation.clone(),
+            canvas_size: self.canvas_size,
         })
     }
 }
@@ -238,79 +276,6 @@ impl<T: std::borrow::Borrow<PreparedText>, M: AsRef<[TextMaskOperation]>> Genera
     }
 }
 
-impl PreparedText {
-    pub fn morph_scene(&self) -> Option<crate::vector_morph::MorphScene> {
-        if self.draw.empty {
-            return Some(crate::vector_morph::MorphScene {
-                objects: Vec::new(),
-                evaluation: self.evaluation.clone(),
-                canvas_size: self.canvas_size,
-            });
-        }
-        let draw = &self.draw;
-        let layout = &draw.layout;
-        let fill = draw.fill_color;
-        let outline = draw.outline_color;
-        let outline_width = draw.outline_width;
-        let shadow = draw.shadow_color;
-        let shadow_width = draw.shadow_width;
-        let shadow_blur = draw.shadow_blur;
-        let shadow_offset = draw.shadow_offset;
-        let transform = Affine2::from_translation(self.content_offset);
-        let to_morph = |path| {
-            panko_geometry::morph_path(
-                &draw::transform_path(path, transform),
-                panko_geometry::MorphFillType::Winding,
-            )
-        };
-        use crate::vector_morph::MorphPaintLayer;
-        let appearance = || {
-            let mut layers = Vec::new();
-            if shadow_offset.length_squared() > f32::EPSILON
-                || shadow_width > 0.0
-                || shadow_blur > 0.0
-            {
-                layers.push(MorphPaintLayer::shadow(
-                    shadow.into(),
-                    shadow_offset,
-                    shadow_width,
-                    shadow_blur,
-                ));
-            }
-            if outline_width > 0.0 {
-                layers.push(MorphPaintLayer::stroke(outline.into(), outline_width));
-            }
-            layers.push(MorphPaintLayer::fill(fill.into()));
-            layers
-        };
-        let mut objects = Vec::new();
-        let background = draw.background_color;
-        if background.a > 0 {
-            objects.push(crate::vector_morph::MorphObject {
-                path: to_morph(draw::box_path(
-                    draw.background_bounds(),
-                    Corners::Round(draw.background_roundness),
-                )),
-                appearance: vec![MorphPaintLayer::fill(background.into())],
-            });
-        }
-        objects.extend(
-            layout
-                .subpaths
-                .iter()
-                .map(|path| crate::vector_morph::MorphObject {
-                    path: to_morph(path.clone()),
-                    appearance: appearance(),
-                }),
-        );
-        Some(crate::vector_morph::MorphScene {
-            objects,
-            evaluation: self.evaluation.clone(),
-            canvas_size: self.canvas_size,
-        })
-    }
-}
-
 struct TextDraw {
     empty: bool,
     layout: Rc<crate::text_layout::TextLayout>,
@@ -337,15 +302,19 @@ fn resolve_text_draw(
     evaluation: &TransformEvaluation,
     expressions: &mut TransformExpressionCache,
 ) -> TextDraw {
-    let font_size = number_value(&text.font_size, evaluation, expressions).max(1.0);
-    let font_weight = number_value(&text.font_weight, evaluation, expressions);
-    let tracking = number_value(&text.tracking, evaluation, expressions);
-    let line_height = number_value(&text.line_height, evaluation, expressions).max(f32::EPSILON);
-    let outline_width = number_value(&text.outline_width, evaluation, expressions).max(0.0);
-    let shadow_distance = number_value(&text.shadow_distance, evaluation, expressions).max(0.0);
-    let shadow_direction = number_value(&text.shadow_direction_degrees, evaluation, expressions);
-    let shadow_width = number_value(&text.shadow_width, evaluation, expressions).max(0.0);
-    let shadow_blur = number_value(&text.shadow_blur, evaluation, expressions).max(0.0);
+    let s = |expr: &mut TransformExpressionCache, v| resolve_scalar(v, evaluation, expr);
+    let font_size = s(expressions, &text.font_size).max(1.0);
+    let font_weight = s(expressions, &text.font_weight);
+    let tracking = s(expressions, &text.tracking);
+    let line_height = s(expressions, &text.line_height).max(f32::EPSILON);
+    let outline_width = s(expressions, &text.outline_width).max(0.0);
+    let shadow_offset = generated::shadow_offset(
+        s(expressions, &text.shadow_distance),
+        s(expressions, &text.shadow_direction_degrees),
+        rotation,
+    );
+    let shadow_width = s(expressions, &text.shadow_width).max(0.0);
+    let shadow_blur = s(expressions, &text.shadow_blur).max(0.0);
     let layout = crate::text_layout::layout(
         text,
         content,
@@ -355,29 +324,22 @@ fn resolve_text_draw(
         line_height,
         evaluation.local_time(),
     );
-    let background_roundness = if content.is_empty() {
+    let empty = content.is_empty();
+    let background_roundness = if empty {
         0.0
     } else {
-        number_value(&text.background_roundness, evaluation, expressions).max(0.0)
+        s(expressions, &text.background_roundness).max(0.0)
     };
-    let padding = shrimply_project_evaluation::resolve_vec2(
-        &text.background_padding,
-        evaluation,
-        expressions,
-    )
-    .max(panko::Vec2::ZERO);
-    let shadow_offset = panko_media::rotate_degrees(
-        panko_media::polar_degrees(shadow_distance, shadow_direction),
-        -rotation,
-    );
+    let padding =
+        resolve_vec2(&text.background_padding, evaluation, expressions).max(panko::Vec2::ZERO);
 
     // Empty text has no glyph or background pixels, so unused appearance
     // expressions must not request analysis or fail an otherwise empty frame.
     let mut color = |value| {
-        if content.is_empty() {
+        if empty {
             Color::TRANSPARENT
         } else {
-            shrimply_project_evaluation::resolve_color(value, evaluation, expressions)
+            resolve_color(value, evaluation, expressions)
         }
     };
     let fill_color = color(&text.color);
@@ -385,12 +347,10 @@ fn resolve_text_draw(
     let outline_color = color(&text.outline_color);
     let shadow_color = color(&text.shadow_color);
     #[cfg(not(target_arch = "wasm32"))]
-    let color_glyphs = (!content.is_empty())
-        .then(|| layout.color_glyphs(fill_color))
-        .flatten();
+    let color_glyphs = (!empty).then(|| layout.color_glyphs(fill_color)).flatten();
 
     TextDraw {
-        empty: content.is_empty(),
+        empty,
         layout,
         outline_width,
         shadow_width,
@@ -419,14 +379,6 @@ pub fn take_masks(operations: &mut Vec<VectorOperation>) -> Vec<TextMaskOperatio
         }
     });
     masks
-}
-
-fn number_value(
-    number: &TimelineValue<f32>,
-    evaluation: &TransformEvaluation,
-    expressions: &mut TransformExpressionCache,
-) -> f32 {
-    shrimply_project_evaluation::resolve_scalar(number, evaluation, expressions)
 }
 
 impl TextDraw {
@@ -462,11 +414,13 @@ impl TextRendering<'_> {
         if text.empty {
             return Ok(());
         }
-        canvas.rect(
-            text.background_bounds(),
-            Corners::Round(text.background_roundness),
-            text.background_color.into(),
-        );
+        if text.background_color.a > 0 {
+            canvas.rect(
+                text.background_bounds(),
+                Corners::Round(text.background_roundness),
+                text.background_color.into(),
+            );
+        }
         if masks.is_empty() {
             return self.record_glyphs(shaky, work);
         }
@@ -495,8 +449,7 @@ impl TextRendering<'_> {
     }
 
     fn record_glyphs(&self, shaky: &[ResolvedShakyPath], work: &mut usize) -> Result<(), String> {
-        let text = self.text;
-        let layout = &text.layout;
+        let layout = &self.text.layout;
         let Some(transition) = self.transition else {
             let path = draw::shake(&layout.path, shaky, work)?;
             self.paint(&path, 1.);
@@ -513,7 +466,31 @@ impl TextRendering<'_> {
             .iter()
             .map(|path| draw::shake(path, shaky, work))
             .collect::<Result<Vec<_>, _>>()?;
-        self.transition(transition, &affected, work)
+        if transition.kind == VisualTransitionKind::Morph {
+            return self.morph(transition, &affected);
+        }
+        let text = self.text;
+        let trace_color = if text.outline_width > 0. {
+            text.outline_color
+        } else {
+            text.fill_color
+        };
+        crate::shape::draw_vector_transition(
+            self.canvas,
+            &affected,
+            None,
+            transition,
+            trace_color,
+            self.trace,
+            text.outline_width,
+            |path, opacity| self.paint(path, opacity),
+            |path, style, stroke_width| {
+                self.shadow(path, text.shadow_color.alpha_multiply(style).into());
+                self.stroke(path, trace_color.into(), stroke_width);
+                self.fill(path, style);
+            },
+            work,
+        )
     }
 
     fn mask<'a>(
@@ -522,10 +499,6 @@ impl TextRendering<'_> {
         shaky: &[ResolvedShakyPath],
         work: &mut usize,
     ) -> Result<Vec<MaskDraw<'a>>, String> {
-        let mut draws = Vec::new();
-        if masks.is_empty() {
-            return Ok(draws);
-        }
         let text = self.text;
         let count = text.layout.mask_units.len();
         let [top, right, bottom, left] = panko_media::decoration_outset(
@@ -534,11 +507,12 @@ impl TextRendering<'_> {
             text.shadow_width,
             text.shadow_blur,
         );
+        let mut draws = Vec::new();
         for (index, unit) in text.layout.mask_units.iter().enumerate() {
-            if unit.path.as_slice().is_empty() {
+            if unit.as_slice().is_empty() {
                 continue;
             }
-            let path = draw::shake(&unit.path, shaky, work)?;
+            let path = draw::shake(unit, shaky, work)?;
             let geometry = draw::bounds(&path);
             let bounds = draw::rect([
                 geometry.min.x - left,
@@ -620,71 +594,6 @@ impl TextRendering<'_> {
         }
     }
 
-    fn transition(
-        &self,
-        transition: GeneratedTransition,
-        paths: &[Cow<'_, Path>],
-        work: &mut usize,
-    ) -> Result<(), String> {
-        use VisualTransitionKind::*;
-        if transition.kind == Morph {
-            return self.morph(transition, paths);
-        }
-        let progress = |index| effects::submobject_progress(transition, index, paths.len());
-        let tolerance = 0.2 / self.canvas.pixel_scale().max_element().max(1.);
-        if transition.kind == Create {
-            let mut partial = Path::builder();
-            for (index, path) in paths.iter().enumerate() {
-                partial.extend_from_paths(&[
-                    draw::trim(path, 0. ..progress(index), tolerance)?.as_slice()
-                ]);
-            }
-            self.paint(&partial.build(), 1.);
-            return Ok(());
-        }
-        for (index, path) in paths.iter().enumerate() {
-            let progress = progress(index);
-            if transition.kind == Write {
-                let text = self.text;
-                let color = if text.outline_width > 0. {
-                    text.outline_color
-                } else {
-                    text.fill_color
-                };
-                let width = self.trace.max(1.);
-                if progress < 0.5 {
-                    let visible = progress * 2.;
-                    let range = if transition.side == TransitionSide::Outro {
-                        (1. - visible)..1.
-                    } else {
-                        0. ..visible
-                    };
-                    self.stroke(&draw::trim(path, range, tolerance)?, color.into(), width);
-                } else {
-                    let style = (progress * 2. - 1.).clamp(0., 1.);
-                    self.shadow(path, text.shadow_color.alpha_multiply(style).into());
-                    self.stroke(
-                        path,
-                        color.into(),
-                        panko_media::lerp(width, text.outline_width, style),
-                    );
-                    self.fill(path, style);
-                }
-                continue;
-            }
-            effects::EffectPath {
-                path,
-                bounds: draw::bounds(path),
-                transition,
-                progress,
-                trace_width: self.trace,
-                draw_finished_facet: true,
-            }
-            .draw(self.canvas, |path, opacity| self.paint(path, opacity), work)?;
-        }
-        Ok(())
-    }
-
     fn morph(
         &self,
         transition: GeneratedTransition,
@@ -733,8 +642,7 @@ fn mask_coverage(
     let mut alpha = 1.;
     let mut clip: Option<Rect> = None;
     for mask in masks {
-        let reverse = matches!(mask.direction, RightToLeft | BottomToTop);
-        let index = if reverse {
+        let index = if matches!(mask.direction, RightToLeft | BottomToTop) {
             count.saturating_sub(index + 1)
         } else {
             index

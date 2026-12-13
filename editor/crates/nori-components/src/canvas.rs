@@ -792,6 +792,19 @@ impl<'a> TimelinePainter<'a> {
         })
     }
 
+    pub(crate) fn draw_ellipsized_in(
+        &self,
+        clip: Rect,
+        bounds: Rect,
+        text: &str,
+        font: FontId,
+        color: Color,
+    ) -> f32 {
+        self.draw_ellipsized_core(bounds, text, color, false, Some(clip), |w| {
+            text_layout(text, font, w)
+        })
+    }
+
     pub(crate) fn draw_centered_ellipsized_clipped(
         &self,
         clip: Rect,
@@ -843,7 +856,11 @@ impl<'a> TimelinePainter<'a> {
     }
 
     pub(crate) fn draw_text_in(&self, clip: Rect, origin: Vec2, layout: &CachedText, color: Color) {
-        if layout.size.x > clip.width() || layout.size.y > clip.height() {
+        if origin.x < clip.left()
+            || origin.y < clip.top()
+            || origin.x + layout.size.x > clip.right()
+            || origin.y + layout.size.y > clip.bottom()
+        {
             self.with_clip_rect(clip).draw_text(origin, layout, color);
         } else {
             self.draw_text(origin, layout, color);

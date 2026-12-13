@@ -1,10 +1,7 @@
 //! Parameter evaluation shared by the CUDA and Metal modifier adapters.
-use panko::Vec2;
-use shrimply_project_evaluation::{
-    TransformExpressionCache, VisualEvaluation, resolve, resolve_color, resolve_scalar,
-    resolve_vec2,
-};
-use shrimply_property_model::timeline_value::{TimelineExpressionValue, TimelineValue};
+use crate::color_effects as ce;
+use crate::vector_modifiers::Eval;
+use shrimply_project_evaluation::{TransformExpressionCache, VisualEvaluation};
 use shrimply_render_core::{
     ChromaKeyParams, ColorizeDuotoneParams, DropShadowParams, EdgeDetectionParams, HalftoneParams,
     KaleidoscopeParams, RadialBlurParams, ScanlinesCrtParams, ThresholdParams, WaveRippleParams,
@@ -15,38 +12,6 @@ use shrimply_visual_modifiers::{
     RasterModifierEffect as E, corner_pin::CornerPinModifier, erode_dilate::ErodeDilateOperation,
     gaussian_blur::GaussianBlurChannels, kuwahara::KuwaharaVersion,
 };
-
-pub(crate) struct Eval<'a, 'b> {
-    pub evaluation: &'a VisualEvaluation,
-    pub expressions: &'b mut TransformExpressionCache,
-}
-
-impl Eval<'_, '_> {
-    pub(crate) fn r<T: TimelineExpressionValue>(&mut self, value: &TimelineValue<T>) -> T {
-        resolve(value, self.evaluation, self.expressions)
-    }
-    pub(crate) fn s(&mut self, value: &TimelineValue<f32>) -> f32 {
-        resolve_scalar(value, self.evaluation, self.expressions)
-    }
-    pub(crate) fn sc(&mut self, value: &TimelineValue<f32>, min: f32, max: f32) -> f32 {
-        self.s(value).clamp(min, max)
-    }
-    pub(crate) fn u(&mut self, value: &TimelineValue<f32>, min: f32, max: f32) -> u32 {
-        self.sc(value, min, max) as u32
-    }
-    pub(crate) fn v(&mut self, value: &TimelineValue<Vec2>) -> Vec2 {
-        resolve_vec2(value, self.evaluation, self.expressions)
-    }
-    pub(crate) fn v01(&mut self, value: &TimelineValue<Vec2>) -> Vec2 {
-        self.v(value).clamp(Vec2::ZERO, Vec2::ONE)
-    }
-    pub(crate) fn c(&mut self, value: &TimelineValue<panko::Color<u8>>) -> panko::Color<u8> {
-        resolve_color(value, self.evaluation, self.expressions)
-    }
-    pub(crate) fn t(&self) -> panko_core::Time {
-        self.evaluation.local_time()
-    }
-}
 
 pub fn pixel_effect(
     effect: &E,
@@ -64,30 +29,30 @@ pub fn pixel_effect(
             color: e.c(&m.color).to_rgba_u32(),
         }),
         E::GlowBloom(m) => PixelEffect::GlowBloom {
-            threshold: e.sc(&m.threshold, 0.0, 1.0),
+            threshold: e.s01(&m.threshold),
             radius: e.u(&m.radius, 0.0, 32.0),
             intensity: e.sc(&m.intensity, 0.0, 5.0),
         },
         E::ChromaKey(m) => PixelEffect::ChromaKey(ChromaKeyParams {
             key: e.c(&m.key_color).into(),
-            similarity: e.sc(&m.similarity, 0.0, 1.0),
-            softness: e.sc(&m.softness, 0.0, 1.0),
-            spill: e.sc(&m.spill_suppression, 0.0, 1.0),
+            similarity: e.s01(&m.similarity),
+            softness: e.s01(&m.softness),
+            spill: e.s01(&m.spill_suppression),
         }),
         E::BulgePinch(m) => PixelEffect::BulgePinch {
             center: e.v01(&m.center),
-            radius_fraction: e.sc(&m.radius, 0.0, 1.0),
+            radius_fraction: e.s01(&m.radius),
             strength: e.sc(&m.strength, -1.0, 1.0),
         },
         E::Twirl(m) => PixelEffect::Twirl {
             center: e.v01(&m.center),
-            radius_fraction: e.sc(&m.radius, 0.0, 1.0),
-            angle: e.s(&m.angle_degrees).to_radians(),
+            radius_fraction: e.s01(&m.radius),
+            angle: e.rad(&m.angle_degrees),
         },
         E::WaveRipple(m) => PixelEffect::WaveRipple(WaveRippleParams {
             amplitude: e.sc(&m.amplitude, -512.0, 512.0),
             wavelength: e.sc(&m.wavelength, 1.0, 4096.0),
-            angle: e.s(&m.angle_degrees).to_radians(),
+            angle: e.rad(&m.angle_degrees),
             phase: e.s(&m.phase),
         }),
         E::DisplacementMap(m) => PixelEffect::DisplacementMap {
@@ -106,21 +71,17 @@ pub fn pixel_effect(
         E::Kaleidoscope(m) => PixelEffect::Kaleidoscope(KaleidoscopeParams {
             center: e.v01(&m.center),
             segments: e.u(&m.segments, 2.0, 64.0),
-            rotation: e.s(&m.rotation_degrees).to_radians(),
+            rotation: e.rad(&m.rotation_degrees),
         }),
-        E::ChannelMixer(m) => PixelEffect::ChannelMixer(crate::color_effects::channel_mixer(
-            m,
-            e.evaluation,
-            e.expressions,
-        )),
+        E::ChannelMixer(m) => {
+            PixelEffect::ChannelMixer(ce::channel_mixer(m, e.evaluation, e.expressions))
+        }
         E::ColorizeDuotone(m) => {
-            let (shadow, highlight) =
-                crate::color_effects::colorize_duotone(m, e.evaluation, e.expressions);
+            let (shadow, highlight) = ce::colorize_duotone(m, e.evaluation, e.expressions);
             PixelEffect::ColorizeDuotone(ColorizeDuotoneParams { shadow, highlight })
         }
         E::Threshold(m) => {
-            let (low, high, threshold) =
-                crate::color_effects::threshold(m, e.evaluation, e.expressions);
+            let (low, high, threshold) = ce::threshold(m, e.evaluation, e.expressions);
             PixelEffect::Threshold(ThresholdParams {
                 low,
                 high,
@@ -130,7 +91,7 @@ pub fn pixel_effect(
         E::EdgeDetection(m) => PixelEffect::EdgeDetection(EdgeDetectionParams {
             edge: e.c(&m.edge_color).into(),
             background: e.c(&m.background_color).into(),
-            amount: e.sc(&m.amount, 0.0, 1.0),
+            amount: e.s01(&m.amount),
         }),
         E::AlphaOutline(m) => PixelEffect::AlphaOutline {
             radius: e.u(&m.width, 0.0, 32.0),
@@ -146,7 +107,7 @@ pub fn pixel_effect(
         E::FilmGrain(m) => PixelEffect::FilmGrain {
             amount: e.sc(&m.amount, 0.0, 2.0),
             size: e.sc(&m.size, 1.0, 256.0),
-            colored: e.sc(&m.colored, 0.0, 1.0),
+            colored: e.s01(&m.colored),
             seed: e.s(&m.seed),
         },
         E::Halftone(m) => PixelEffect::Halftone(HalftoneParams {
@@ -163,16 +124,14 @@ pub fn pixel_effect(
         },
         E::ScanlinesCrt(m) => PixelEffect::ScanlinesCrt(ScanlinesCrtParams {
             spacing: e.sc(&m.spacing, 1.0, 100.0),
-            intensity: e.sc(&m.intensity, 0.0, 1.0),
+            intensity: e.s01(&m.intensity),
             curvature: e.sc(&m.curvature, 0.0, 2.0),
-            mask: e.sc(&m.mask_strength, 0.0, 1.0),
+            mask: e.s01(&m.mask_strength),
         }),
-        E::Invert(m) => {
-            PixelEffect::Invert(crate::color_effects::invert(m, e.evaluation, e.expressions))
+        E::Invert(m) => PixelEffect::Invert(ce::invert(m, e.evaluation, e.expressions)),
+        E::ColorCorrection(m) => {
+            PixelEffect::ColorCorrection(ce::color_correction(m, e.evaluation, e.expressions))
         }
-        E::ColorCorrection(m) => PixelEffect::ColorCorrection(
-            crate::color_effects::color_correction(m, e.evaluation, e.expressions),
-        ),
         E::GaussianBlur(m) => {
             let radius = crate::blur::radius(m, e.evaluation, e.expressions);
             let (blur_rgb, blur_alpha) = match m.channels {
@@ -187,19 +146,15 @@ pub fn pixel_effect(
                 blur_alpha,
             }
         }
-        E::Posterize(m) => PixelEffect::Posterize(crate::color_effects::posterize(
-            m,
-            e.evaluation,
-            e.expressions,
-        )),
+        E::Posterize(m) => PixelEffect::Posterize(ce::posterize(m, e.evaluation, e.expressions)),
         E::Mirror(m) => PixelEffect::Mirror {
             horizontal: u32::from(m.horizontal),
             vertical: u32::from(m.vertical),
         },
         E::Vignette(m) => PixelEffect::Vignette {
-            amount: e.sc(&m.amount, 0.0, 1.0),
-            midpoint: e.sc(&m.midpoint, 0.0, 1.0),
-            softness: e.sc(&m.softness, 0.0, 1.0),
+            amount: e.s01(&m.amount),
+            midpoint: e.s01(&m.midpoint),
+            softness: e.s01(&m.softness),
         },
         E::PixelateMosaic(m) => PixelEffect::PixelateMosaic {
             block_width: e.u(&m.block_width, 1.0, 512.0),
@@ -221,16 +176,16 @@ pub fn pixel_effect(
         E::Emboss(m) => PixelEffect::Emboss {
             direction: e.s(&m.direction_degrees),
             depth: e.sc(&m.depth, 0.0, 10.0),
-            amount: e.sc(&m.amount, 0.0, 1.0),
+            amount: e.s01(&m.amount),
         },
         E::LumaKey(m) => PixelEffect::LumaKey {
-            threshold: e.sc(&m.threshold, 0.0, 1.0),
-            softness: e.sc(&m.softness, 0.0, 1.0),
+            threshold: e.s01(&m.threshold),
+            softness: e.s01(&m.softness),
             invert: m.invert,
         },
         E::DirectionalBlur(m) => PixelEffect::DirectionalBlur {
             radius: e.u(&m.radius, 0.0, 100.0),
-            angle: e.s(&m.angle_degrees).to_radians(),
+            angle: e.rad(&m.angle_degrees),
         },
         E::ZoomBlur(m) => PixelEffect::ZoomBlur(ZoomBlurParams {
             center: e.v01(&m.center),
@@ -261,8 +216,8 @@ pub fn corner_pin(
         &effect.bottom_right,
         &effect.bottom_left,
     ]
-    .map(|value| e.v01(value));
-    let perspective = e.sc(&effect.perspective, 0.0, 1.0);
+    .map(|v| e.v01(v));
+    let perspective = e.s01(&effect.perspective);
     let inverse_homography = if corners == panko_geometry::UNIT_QUAD {
         panko::Mat3::IDENTITY
     } else {

@@ -9,9 +9,7 @@ use shrimply_inspector_core::preview;
 use shrimply_preview_render_core::CaptureTarget;
 use shrimply_project_document::project::ItemRef;
 
-#[cfg(target_os = "macos")]
-use shrimply_preview_render_metal::{spawn_inspection_worker, spawn_snapshot_worker};
-#[cfg(not(any(target_os = "macos", target_arch = "wasm32")))]
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_preview_render_vulkan::worker::{spawn_inspection_worker, spawn_snapshot_worker};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]

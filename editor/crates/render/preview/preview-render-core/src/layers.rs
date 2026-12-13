@@ -32,7 +32,7 @@ fn live_recording_layer(
             rgba: std::ptr::null(),
             y_pitch: 0,
             uv_pitch: 0,
-            rgba_pitch: source_width as usize * size_of::<u32>(),
+            rgba_pitch: source_width * size_of::<u32>() as u32,
             source_width,
             source_height,
             canvas_width: project.canvas_size.width,
@@ -749,7 +749,7 @@ impl Scene {
                 rgba: std::ptr::null(),
                 y_pitch: 0,
                 uv_pitch: 0,
-                rgba_pitch: source_width as usize * size_of::<u32>(),
+                rgba_pitch: source_width * size_of::<u32>() as u32,
                 source_width,
                 source_height,
                 canvas_width: project.canvas_size.width,
@@ -906,7 +906,7 @@ impl Scene {
                     parameters: Nv12LayerParams {
                         source_width: project.canvas_size.width,
                         source_height: project.canvas_size.height,
-                        rgba_pitch: project.canvas_size.width as usize * size_of::<u32>(),
+                        rgba_pitch: project.canvas_size.width * size_of::<u32>() as u32,
                         inverse: shrimply_render_core::math::Mat3::IDENTITY,
                         opacity,
                         blend_mode: shrimply_render_core::LayerBlendMode::Normal,
@@ -988,7 +988,7 @@ impl Scene {
             parameters: Nv12LayerParams {
                 source_width: project.canvas_size.width,
                 source_height: project.canvas_size.height,
-                rgba_pitch: project.canvas_size.width as usize * size_of::<u32>(),
+                rgba_pitch: project.canvas_size.width * size_of::<u32>() as u32,
                 inverse: shrimply_render_core::math::Mat3::IDENTITY,
                 opacity: 1.0,
                 blend_mode: shrimply_render_core::LayerBlendMode::Normal,
@@ -1070,7 +1070,7 @@ impl Scene {
         let mut parameters = selected.parameters;
         parameters.source_width = project.canvas_size.width;
         parameters.source_height = project.canvas_size.height;
-        parameters.rgba_pitch = project.canvas_size.width as usize * size_of::<u32>();
+        parameters.rgba_pitch = project.canvas_size.width * size_of::<u32>() as u32;
         parameters.inverse = shrimply_render_core::math::Mat3::IDENTITY;
         parameters.opacity = presentation.opacity;
         if !matches!(&selected.source, Source::Generated(_)) {

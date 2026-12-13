@@ -97,9 +97,6 @@ impl TransformModifier {
         target: PreviewTarget,
         builder: &impl PreviewBuilder,
     ) -> Option<Box<dyn PreviewProvider>> {
-        if !preview::is_target(target) {
-            return None;
-        }
         let (screen_map, size) = preview::screen_map(target, builder)?;
         preview::drag_preview(
             self,

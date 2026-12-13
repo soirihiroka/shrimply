@@ -2,7 +2,7 @@
 //! a canvas when the host wakes. No operating system or GPU handle is needed.
 use crate::{
     ControlEvent, Controls, Dispatch, Frame, Mount, Pointer, Theme, View,
-    canvas::{Rect, TimelinePainter, Vec2},
+    canvas::{Rect, Vec2},
     frame::FrameArena,
 };
 use ika::gpu::canvas::Canvas;
@@ -55,13 +55,7 @@ impl<A: Copy + Eq + Hash, T: Theme + Copy + PartialEq, P: PartialEq + Clone> Tre
         self.runtime.flush();
         self.controls.begin();
         self.arena.frame(|scratch| {
-            let mut frame = Frame {
-                painter: TimelinePainter::themed(canvas, &theme),
-                scratch,
-                theme,
-                pointer: self.pointer,
-                controls: &mut self.controls,
-            };
+            let mut frame = Frame::new(canvas, scratch, theme, self.pointer, &mut self.controls);
             self.root.draw(&mut frame, bounds, props);
             frame.finish(bounds);
         });

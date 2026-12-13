@@ -29,7 +29,7 @@ ika-video-render = { workspace = true, features = ["android-media"] }
 shrimply-visual-frame.workspace = true
 ndk = { version = "0.9.0", default-features = false }
 
-[target.'cfg(any(target_os = "linux", windows))'.dependencies]
+[target.'cfg(not(target_os = "android"))'.dependencies]
 ika-video-render = { workspace = true, default-features = true }
 shrimply-preview-render-core.workspace = true
 shrimply-preview-render-vulkan.workspace = true

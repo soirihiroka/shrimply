@@ -229,8 +229,9 @@ pub(super) fn render_layers<B: Backend>(
                 parameters.sample_method = VideoSampleMethod::Bilinear;
             }
         }
-        let packed_pitch = parameters.source_width as usize * size_of::<u32>();
+        let packed_pitch = parameters.source_width * size_of::<u32>() as u32;
         if let Some(pitch) = rgba_pitch {
+            let pitch = pitch as u32;
             parameters.rgba_pitch = pitch;
             if pitch != packed_pitch {
                 let mut source = parameters;

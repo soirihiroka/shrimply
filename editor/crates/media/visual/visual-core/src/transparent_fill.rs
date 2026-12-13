@@ -9,9 +9,7 @@ use rusqlite::{OptionalExtension, params};
 use shrimply_project_document::project::{
     ItemAddress, Project, Time, VideoItem, VideoItemContent, video_source_time_at,
 };
-use shrimply_visual_modifiers::{
-    RasterModifierEffect, transparent_fill::TransparentFillModifier,
-};
+use shrimply_visual_modifiers::{RasterModifierEffect, transparent_fill::TransparentFillModifier};
 use uuid::Uuid;
 
 use crate::modifier_input::{
@@ -63,7 +61,12 @@ pub fn resolve(
     let render_project = render_input_project(project, address, source_index)?;
     let frame = panko_core::frame_index(position, project.fps)
         .ok_or("project frame rate must be positive for transparent fill")?;
-    let cache_key = analysis_cache_key(&render_project, address, modifier_id, fill.prompt_signature());
+    let cache_key = analysis_cache_key(
+        &render_project,
+        address,
+        modifier_id,
+        fill.prompt_signature(),
+    );
     let (width, height) = (project.canvas_size.width, project.canvas_size.height);
     let mask = TransparentFillMaskCache::shared().get(&cache_key, frame, width, height)?;
     if mask.is_none() && require_mask {
@@ -143,7 +146,9 @@ impl TransparentFillMaskCache {
             else {
                 return Ok(None);
             };
-            Ok(Some(Arc::<[u8]>::from(decode_mask(&encoded, width, height)?)))
+            Ok(Some(Arc::<[u8]>::from(decode_mask(
+                &encoded, width, height,
+            )?)))
         })
     }
 

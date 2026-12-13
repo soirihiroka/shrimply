@@ -1,12 +1,15 @@
-use shrimply_layered_image_loader::LayeredImage;
-use shrimply_project_document::project::LayeredImageItem;
-use shrimply_project_evaluation::{TransformExpressionCache, VisualEvaluation, resolve_bool};
 use std::sync::Arc;
+
+use hashbrown::HashMap;
+use shrimply_layered_image_loader::LayeredImage;
+use shrimply_project_document::project::{CanvasSize, LayeredImageItem};
+use shrimply_project_evaluation::{TransformExpressionCache, VisualEvaluation, resolve_bool};
 
 pub use shrimply_layered_image_loader::{LayerContent, LayerEntry};
 
 use crate::generated::{GeneratedFrame, GeneratedVisual, Source, VectorOperation};
-use shrimply_project_document::project::CanvasSize;
+
+const LAYER_NOISE_MULTIPLIER: u32 = 0x85eb_ca6b;
 
 struct SvgLayer(Option<Arc<ika::svg::Svg>>);
 
@@ -42,32 +45,10 @@ pub fn entries(source: shrimply_asset::Asset) -> Result<Vec<LayerEntry>, String>
     shrimply_layered_image_loader::load(source).map(|document| document.entries.clone())
 }
 
-const LAYER_NOISE_MULTIPLIER: u32 = 0x85eb_ca6b;
-
 pub struct Prepared {
     pub document: Arc<LayeredImage>,
     pub source_key: String,
     pub layers: Vec<Layer>,
-}
-
-impl Prepared {
-    pub fn append_cache_discriminator(&self, output: &mut Vec<u8>) {
-        output.extend_from_slice(&(self.layers.len() as u64).to_le_bytes());
-        for layer in &self.layers {
-            output.extend_from_slice(&(layer.source as u64).to_le_bytes());
-            match layer.clipping_base {
-                Some((source, opacity)) => {
-                    output.push(1);
-                    output.extend_from_slice(&(source as u64).to_le_bytes());
-                    output.extend_from_slice(&opacity.to_bits().to_le_bytes());
-                }
-                None => output.push(0),
-            }
-            output.push(layer.mode as u8);
-            output.extend_from_slice(&layer.opacity.to_bits().to_le_bytes());
-            output.extend_from_slice(&layer.noise_seed.to_le_bytes());
-        }
-    }
 }
 
 pub struct Layer {
@@ -85,40 +66,80 @@ pub fn prepare(
     evaluation: &VisualEvaluation,
     expressions: &mut TransformExpressionCache,
 ) -> Prepared {
-    let visible = document
+    let overrides: HashMap<&str, _> = item
         .layers
         .iter()
-        .map(|layer| {
-            resolved_visibility(&layer.path, layer.visible, item, evaluation, expressions)
-                && parents_visible(&document, layer.parent, item, evaluation, expressions)
-        })
-        .collect::<Vec<_>>();
+        .filter_map(|e| Some((e.path.as_str(), e.visibility.as_ref()?)))
+        .collect();
+    let group_idx: HashMap<u32, usize> = document
+        .groups
+        .iter()
+        .enumerate()
+        .map(|(i, g)| (g.id, i))
+        .collect();
+    let mut group_cache: HashMap<u32, (bool, f32)> = HashMap::with_capacity(document.groups.len());
+    let mut chain = Vec::new();
+    let mut resolve_group =
+        |parent: Option<u32>, expressions: &mut TransformExpressionCache| -> (bool, f32) {
+            chain.clear();
+            let mut cur = parent;
+            let (mut vis, mut op) = (true, 1.0_f32);
+            while let Some(id) = cur {
+                if let Some(&cached) = group_cache.get(&id) {
+                    (vis, op) = cached;
+                    break;
+                }
+                let Some(&idx) = group_idx.get(&id) else {
+                    break;
+                };
+                chain.push((id, idx));
+                cur = document.groups[idx].parent;
+            }
+            for &(id, idx) in chain.iter().rev() {
+                let g = &document.groups[idx];
+                vis = vis
+                    && overrides
+                        .get(g.path.as_str())
+                        .map_or(g.visible, |v| resolve_bool(v, evaluation, expressions));
+                op *= f32::from(g.opacity) / f32::from(u8::MAX);
+                group_cache.insert(id, (vis, op));
+            }
+            (vis, op)
+        };
+
     let mut layers = Vec::with_capacity(document.layers.len());
     let mut clipping_base = None::<(Option<u32>, usize, f32)>;
     for (index, layer) in document.layers.iter().enumerate().rev() {
-        if !visible[index] {
+        let self_vis = overrides
+            .get(layer.path.as_str())
+            .map_or(layer.visible, |v| resolve_bool(v, evaluation, expressions));
+        let (parents_vis, parent_op) = if self_vis {
+            resolve_group(layer.parent, expressions)
+        } else {
+            (false, 1.0)
+        };
+        if !self_vis || !parents_vis {
             if !layer.clipped {
                 clipping_base = None;
             }
             continue;
         }
-        let opacity =
-            f32::from(layer.opacity) / f32::from(u8::MAX) * parent_opacity(&document, layer.parent);
+        let opacity = f32::from(layer.opacity) / f32::from(u8::MAX) * parent_op;
         if !layer.clipped {
             clipping_base = Some((layer.parent, index, opacity));
         }
-        let clipping_base = layer
+        let clipped_to = layer
             .clipped
             .then_some(clipping_base)
             .flatten()
             .filter(|(parent, _, _)| *parent == layer.parent)
-            .map(|(_, index, opacity)| (index, opacity));
-        if layer.clipped && clipping_base.is_none() {
+            .map(|(_, idx, op)| (idx, op));
+        if layer.clipped && clipped_to.is_none() {
             continue;
         }
         layers.push(Layer {
             source: index,
-            clipping_base,
+            clipping_base: clipped_to,
             mode: layer.blend_mode,
             opacity,
             noise_seed: (index as u32).wrapping_mul(LAYER_NOISE_MULTIPLIER),
@@ -129,51 +150,4 @@ pub fn prepare(
         source_key,
         layers,
     }
-}
-
-fn resolved_visibility(
-    path: &str,
-    source_visible: bool,
-    item: &LayeredImageItem,
-    evaluation: &VisualEvaluation,
-    expressions: &mut TransformExpressionCache,
-) -> bool {
-    item.layers
-        .iter()
-        .find(|entry| entry.path == path)
-        .and_then(|entry| entry.visibility.as_ref())
-        .map_or(source_visible, |value| {
-            resolve_bool(value, evaluation, expressions)
-        })
-}
-
-fn parents_visible(
-    document: &LayeredImage,
-    mut parent: Option<u32>,
-    item: &LayeredImageItem,
-    evaluation: &VisualEvaluation,
-    expressions: &mut TransformExpressionCache,
-) -> bool {
-    while let Some(id) = parent {
-        let Some(group) = document.groups.iter().find(|group| group.id == id) else {
-            break;
-        };
-        if !resolved_visibility(&group.path, group.visible, item, evaluation, expressions) {
-            return false;
-        }
-        parent = group.parent;
-    }
-    true
-}
-
-fn parent_opacity(document: &LayeredImage, mut parent: Option<u32>) -> f32 {
-    let mut opacity = 1.0;
-    while let Some(id) = parent {
-        let Some(group) = document.groups.iter().find(|group| group.id == id) else {
-            break;
-        };
-        opacity *= f32::from(group.opacity) / f32::from(u8::MAX);
-        parent = group.parent;
-    }
-    opacity
 }

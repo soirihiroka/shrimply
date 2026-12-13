@@ -64,49 +64,49 @@ impl CaptionItem {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, Eq, PartialEq)]
-#[serde(rename_all = "snake_case")]
-pub enum HorizontalAlign {
-    Left,
-    #[default]
-    Center,
-    Right,
+snake_enum! {
+    pub enum HorizontalAlign {
+        Left,
+        #[default]
+        Center,
+        Right,
+    }
 }
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, Eq, PartialEq)]
-#[serde(rename_all = "snake_case")]
-#[repr(u8)]
-pub enum CaptionEdgeStyle {
-    #[default]
-    None,
-    HardShadow,
-    Bevel,
-    Glow,
-    SoftShadow,
+snake_enum! {
+    #[repr(u8)]
+    pub enum CaptionEdgeStyle {
+        #[default]
+        None,
+        HardShadow,
+        Bevel,
+        Glow,
+        SoftShadow,
+    }
 }
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, Eq, PartialEq)]
-#[serde(rename_all = "snake_case")]
-#[repr(u8)]
-pub enum CaptionFont {
-    #[default]
-    Roboto,
-    MonospaceSerif,
-    Serif,
-    MonospaceSans,
-    Casual,
-    Cursive,
-    SmallCapitals,
+snake_enum! {
+    #[repr(u8)]
+    pub enum CaptionFont {
+        #[default]
+        Roboto,
+        MonospaceSerif,
+        Serif,
+        MonospaceSans,
+        Casual,
+        Cursive,
+        SmallCapitals,
+    }
 }
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, Eq, PartialEq)]
-#[serde(rename_all = "snake_case")]
-#[repr(u8)]
-pub enum CaptionWritingDirection {
-    #[default]
-    Horizontal,
-    VerticalRightToLeft,
-    VerticalLeftToRight,
-    RotatedLeftToRight,
-    RotatedRightToLeft,
+snake_enum! {
+    #[repr(u8)]
+    pub enum CaptionWritingDirection {
+        #[default]
+        Horizontal,
+        VerticalRightToLeft,
+        VerticalLeftToRight,
+        RotatedLeftToRight,
+        RotatedRightToLeft,
+    }
 }

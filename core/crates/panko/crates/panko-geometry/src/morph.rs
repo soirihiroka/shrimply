@@ -4,6 +4,7 @@ mod lyon;
 pub use lyon::morph_path;
 
 const MANIM_SHAPE_TOLERANCE: f32 = 0.01;
+pub const FLOW_GRID_SPACING: u32 = 4;
 
 #[derive(Clone, Debug)]
 pub struct MorphContour {
@@ -41,13 +42,6 @@ pub struct MorphMatching {
     pub unmatched_target: Vec<usize>,
 }
 
-pub fn manim_smooth(progress: f32) -> f32 {
-    let progress = progress.clamp(0.0, 1.0);
-    let remaining = 1.0 - progress;
-    progress.powi(3)
-        * (10.0 * remaining * remaining + 5.0 * remaining * progress + progress * progress)
-}
-
 pub fn match_morph_paths(source: &[MorphPath], target: &[MorphPath]) -> MorphMatching {
     let mut used_source = vec![false; source.len()];
     let mut used_target = vec![false; target.len()];
@@ -71,18 +65,16 @@ pub fn match_morph_paths(source: &[MorphPath], target: &[MorphPath]) -> MorphMat
             used_target[target_index] = true;
         }
     }
+    let unmatched = |used: &[bool]| {
+        used.iter()
+            .enumerate()
+            .filter_map(|(index, &used)| (!used).then_some(index))
+            .collect()
+    };
     MorphMatching {
         pairs,
-        unmatched_source: used_source
-            .iter()
-            .enumerate()
-            .filter_map(|(index, used)| (!used).then_some(index))
-            .collect(),
-        unmatched_target: used_target
-            .iter()
-            .enumerate()
-            .filter_map(|(index, used)| (!used).then_some(index))
-            .collect(),
+        unmatched_source: unmatched(&used_source),
+        unmatched_target: unmatched(&used_target),
     }
 }
 
@@ -136,36 +128,33 @@ pub fn collapse_morph_path(path: &MorphPath, point: Vec2, progress: f32) -> Morp
     }
 }
 
-pub fn morph_path_center(path: &MorphPath) -> Vec2 {
-    let Some((minimum, maximum)) = morph_path_bounds(path) else {
-        return Vec2::ZERO;
-    };
-    (minimum + maximum) * 0.5
+fn points_bounds(points: &[Vec2]) -> Option<(Vec2, Vec2)> {
+    let (&first, rest) = points.split_first()?;
+    Some(
+        rest.iter()
+            .fold((first, first), |(min, max), &p| (min.min(p), max.max(p))),
+    )
+}
+
+fn morph_path_center(path: &MorphPath) -> Vec2 {
+    points_bounds(&morph_points(path)).map_or(Vec2::ZERO, |(min, max)| (min + max) * 0.5)
 }
 
 fn same_morph_shape(source: &MorphPath, target: &MorphPath) -> bool {
-    let source = morph_points(source);
-    let target = morph_points(target);
+    let (source, target) = (morph_points(source), morph_points(target));
     if source.len() != target.len() || source.is_empty() {
         return false;
     }
     let normalize = |points: &[Vec2]| {
-        let minimum = points
-            .iter()
-            .copied()
-            .fold(Vec2::splat(f32::INFINITY), Vec2::min);
-        let maximum = points
-            .iter()
-            .copied()
-            .fold(Vec2::splat(f32::NEG_INFINITY), Vec2::max);
-        let center = (minimum + maximum) * 0.5;
-        let scale = (maximum.y - minimum.y).abs().max(f32::EPSILON);
+        let (min, max) = points_bounds(points).expect("nonempty morph points");
+        let center = (min + max) * 0.5;
+        let scale = (max.y - min.y).abs().max(f32::EPSILON);
         (
             points
                 .iter()
-                .map(|point| (*point - center) / scale)
+                .map(|&p| (p - center) / scale)
                 .collect::<Vec<_>>(),
-            (maximum.x - minimum.x).abs() / scale,
+            (max.x - min.x).abs() / scale,
         )
     };
     let (source, source_width) = normalize(&source);
@@ -180,8 +169,9 @@ fn same_morph_shape(source: &MorphPath, target: &MorphPath) -> bool {
 fn align_morph_paths(source: &MorphPath, target: &MorphPath) -> (MorphPath, MorphPath) {
     let mut source_contours = source.contours.clone();
     let mut target_contours = target.contours.clone();
-    source_contours.sort_by(|left, right| contour_length(right).total_cmp(&contour_length(left)));
-    target_contours.sort_by(|left, right| contour_length(right).total_cmp(&contour_length(left)));
+    for contours in [&mut source_contours, &mut target_contours] {
+        contours.sort_by(|l, r| contour_length(r).total_cmp(&contour_length(l)));
+    }
     let contour_count = source_contours.len().max(target_contours.len());
     extend_contours(
         &mut source_contours,
@@ -220,13 +210,7 @@ fn extend_contours(contours: &mut Vec<MorphContour>, count: usize, fallback: Vec
     while contours.len() < count {
         let first = contours[0].clone();
         let mut curves = first.curves.clone();
-        curves.extend(
-            first
-                .curves
-                .iter()
-                .rev()
-                .map(|curve| [curve[3], curve[2], curve[1], curve[0]]),
-        );
+        curves.extend(first.curves.iter().rev().map(|c| [c[3], c[2], c[1], c[0]]));
         contours.push(MorphContour {
             curves,
             closed: first.closed,
@@ -240,23 +224,19 @@ fn split_to_count(contour: &mut MorphContour, count: usize) {
             .curves
             .iter()
             .enumerate()
-            .max_by(|(_, left), (_, right)| curve_length(left).total_cmp(&curve_length(right)))
-            .map(|(index, _)| index)
-            .unwrap_or(0);
-        let curve = contour.curves.remove(index);
-        let first_control = curve[0].lerp(curve[1], 0.5);
-        let middle_control = curve[1].lerp(curve[2], 0.5);
-        let second_control = curve[2].lerp(curve[3], 0.5);
-        let first_middle = first_control.lerp(middle_control, 0.5);
-        let second_middle = middle_control.lerp(second_control, 0.5);
-        let middle = first_middle.lerp(second_middle, 0.5);
-        contour.curves.splice(
-            index..index,
-            [
-                [curve[0], first_control, first_middle, middle],
-                [middle, second_middle, second_control, curve[3]],
-            ],
+            .max_by(|(_, l), (_, r)| curve_length(l).total_cmp(&curve_length(r)))
+            .map_or(0, |(index, _)| index);
+        let c = contour.curves.remove(index);
+        let (a, m, b) = (
+            c[0].lerp(c[1], 0.5),
+            c[1].lerp(c[2], 0.5),
+            c[2].lerp(c[3], 0.5),
         );
+        let (am, mb) = (a.lerp(m, 0.5), m.lerp(b, 0.5));
+        let mid = am.lerp(mb, 0.5);
+        contour
+            .curves
+            .splice(index..index, [[c[0], a, am, mid], [mid, mb, b, c[3]]]);
     }
 }
 
@@ -267,14 +247,6 @@ fn morph_points(path: &MorphPath) -> Vec<Vec2> {
         .collect()
 }
 
-fn morph_path_bounds(path: &MorphPath) -> Option<(Vec2, Vec2)> {
-    let mut points = morph_points(path).into_iter();
-    let first = points.next()?;
-    Some(points.fold((first, first), |(minimum, maximum), point| {
-        (minimum.min(point), maximum.max(point))
-    }))
-}
-
 fn contour_length(contour: &MorphContour) -> f32 {
     contour.curves.iter().map(curve_length).sum()
 }
@@ -282,8 +254,6 @@ fn contour_length(contour: &MorphContour) -> f32 {
 fn curve_length(curve: &[Vec2; 4]) -> f32 {
     curve[0].distance(curve[1]) + curve[1].distance(curve[2]) + curve[2].distance(curve[3])
 }
-
-pub const FLOW_GRID_SPACING: u32 = 4;
 
 pub fn optical_flow_grid_size(width: u32, height: u32) -> Result<panko::UVec2, String> {
     if width < 2 || height < 2 {

@@ -1,8 +1,11 @@
 //! Convert SVG text into paths using the shared Ika font registry.
 
-use crate::fonts::{
-    Font, TextSegment,
-    native::shaping::{MAX_TEXT_BYTES, Options, layout, shape},
+use crate::{
+    draw::{self, PathMeasure},
+    fonts::{
+        Font, TextSegment,
+        native::shaping::{MAX_TEXT_BYTES, Options, layout, shape},
+    },
 };
 use panko::{DAffine2, DVec2};
 use quick_xml::escape::escape;
@@ -10,10 +13,7 @@ use std::{fmt::Write, sync::Arc};
 use svgtypes::{Length, LengthListParser, NumberListParser};
 use usvg::roxmltree::{Document, Node};
 
-use super::NAMESPACE;
-use path::TextPath;
-
-mod path;
+use super::{DEFAULT_VIEWPORT, MAX_DEPTH, NAMESPACE, css_length, href_attr, parse_viewbox};
 
 pub(super) fn outline(source: &str, document: &Document<'_>) -> Result<String, String> {
     if document
@@ -35,6 +35,78 @@ pub(super) fn outline(source: &str, document: &Document<'_>) -> Result<String, S
     }
     output.push_str(&source[offset..]);
     Ok(output)
+}
+
+struct TextPath {
+    measure: PathMeasure,
+    start: f64,
+}
+
+impl TextPath {
+    fn new(node: Node<'_, '_>, font_size: f64) -> Result<Self, String> {
+        let href = href_attr(node)
+            .and_then(|v| v.strip_prefix('#'))
+            .ok_or("SVG textPath requires a local path reference")?;
+        let source = node
+            .document()
+            .descendants()
+            .find(|el| el.attribute("id") == Some(href))
+            .ok_or("SVG textPath references missing geometry")?;
+        let name = source.tag_name().name();
+        if !source.has_tag_name((NAMESPACE, name))
+            || !matches!(
+                name,
+                "path" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "rect"
+            )
+        {
+            return Err("SVG textPath requires a basic shape or path".into());
+        }
+        let mut svg = format!(
+            "<svg xmlns=\"{NAMESPACE}\" width=\"1\" height=\"1\"><{name} id=\"text-path\" stroke=\"black\""
+        );
+        for prop in [
+            "d", "points", "x", "y", "x1", "y1", "x2", "y2", "cx", "cy", "r", "rx", "ry", "width",
+            "height", "transform",
+        ] {
+            if let Some(value) = local_property(source, prop) {
+                if value.contains('%') {
+                    return Err("SVG textPath source percentage geometry is unsupported".into());
+                }
+                write!(svg, " {prop}=\"{}\"", escape(value)).expect("write path geometry");
+            }
+        }
+        svg.push_str("/></svg>");
+        let tree = usvg::Tree::from_str(&svg, &usvg::Options::default())
+            .map_err(|e| format!("SVG textPath: {e}"))?;
+        let Some(usvg::Node::Path(path)) = tree.node_by_id("text-path") else {
+            return Err("SVG textPath has no measurable geometry".into());
+        };
+        let geometry = draw::transform_path(
+            draw::svg::path(path.data()),
+            draw::svg::transform(path.abs_transform()),
+        );
+        let measure = PathMeasure::new(&geometry, 0.05)?;
+        let offset = node
+            .attribute("startOffset")
+            .map(|v| v.trim().parse::<Length>())
+            .transpose()
+            .map_err(|e| format!("SVG textPath startOffset: {e}"))?
+            .unwrap_or_default();
+        let start = length(offset, font_size, f64::from(measure.length()))?;
+        Ok(Self { measure, start })
+    }
+
+    fn sample(&self, position: DVec2, advance: f64) -> Option<(DVec2, f64)> {
+        let center = advance * 0.5;
+        let (pt, tan) = self.measure.sample((position.x + center) as f32)?;
+        let tangent = DVec2::new(f64::from(tan.x), f64::from(tan.y));
+        Some((
+            DVec2::new(f64::from(pt.x), f64::from(pt.y))
+                - tangent * center
+                + tangent.perp() * position.y,
+            tangent.to_angle(),
+        ))
+    }
 }
 
 #[derive(Default)]
@@ -89,42 +161,36 @@ impl PositionLists {
     fn new(node: Node<'_, '_>, font_size: f64, start: usize) -> Result<Self, String> {
         let viewport = node
             .ancestors()
-            .find(|ancestor| ancestor.has_tag_name((NAMESPACE, "svg")))
+            .find(|a| a.has_tag_name((NAMESPACE, "svg")))
             .expect("SVG text has a containing viewport");
         let [width, height] = viewport_size(viewport)?;
         let mut coordinates = [const { Vec::new() }; 4];
-        for ((property, extent), values) in
-            [("x", width), ("y", height), ("dx", width), ("dy", height)]
-                .into_iter()
-                .zip(&mut coordinates)
+        for ((prop, extent), values) in [("x", width), ("y", height), ("dx", width), ("dy", height)]
+            .into_iter()
+            .zip(&mut coordinates)
         {
-            for entry in LengthListParser::from(local_property(node, property).unwrap_or_default())
-            {
-                let entry = entry.map_err(|error| format!("SVG text {property}: {error}"))?;
+            for entry in LengthListParser::from(local_property(node, prop).unwrap_or_default()) {
+                let entry = entry.map_err(|e| format!("SVG text {prop}: {e}"))?;
                 values.push(length(entry, font_size, extent)?);
             }
         }
         let rotation = NumberListParser::from(local_property(node, "rotate").unwrap_or_default())
-            .map(|value| value.map(f64::to_radians))
+            .map(|v| v.map(f64::to_radians))
             .collect::<Result<Vec<_>, _>>()
-            .map_err(|error| format!("SVG text rotation: {error}"))?;
-        Ok(Self {
-            start,
-            coordinates,
-            rotation,
-        })
+            .map_err(|e| format!("SVG text rotation: {e}"))?;
+        Ok(Self { start, coordinates, rotation })
     }
 }
 
 impl<'a, 'input: 'a> Layout<'a, 'input> {
     fn outline(mut self, node: Node<'a, 'input>, output: &mut String) -> Result<(), String> {
-        self.group(node, true, node.children().any(|child| child.is_element()))?;
+        self.group(node, true, node.children().any(|c| c.is_element()))?;
         self.align_chunk();
         for event in self.events {
             match event {
                 Event::Open(node) => {
                     write!(output, "<g xmlns=\"{NAMESPACE}\"").expect("write SVG text group");
-                    for attr in node.attributes().filter(|attr| attr.namespace().is_none()) {
+                    for attr in node.attributes().filter(|a| a.namespace().is_none()) {
                         if matches!(
                             attr.name(),
                             "x" | "y" | "dx" | "dy" | "rotate" | "href" | "startOffset"
@@ -149,7 +215,7 @@ impl<'a, 'input: 'a> Layout<'a, 'input> {
         root: bool,
         multiple_runs: bool,
     ) -> Result<(), String> {
-        if self.positions.len() == super::MAX_DEPTH {
+        if self.positions.len() == MAX_DEPTH {
             return Err("SVG text nesting exceeds the image budget".into());
         }
         if [
@@ -174,7 +240,7 @@ impl<'a, 'input: 'a> Layout<'a, 'input> {
         if multiple_runs
             && ["fill", "stroke"]
                 .iter()
-                .any(|name| property(node, name).is_some_and(|paint| paint.contains("url(")))
+                .any(|name| property(node, name).is_some_and(|p| p.contains("url(")))
         {
             return Err("SVG paint servers on multiple text spans require a shared outline".into());
         }
@@ -190,9 +256,9 @@ impl<'a, 'input: 'a> Layout<'a, 'input> {
         if root {
             self.alignment = alignment;
         }
-        let path = node.has_tag_name((NAMESPACE, "textPath"));
+        let is_path = node.has_tag_name((NAMESPACE, "textPath"));
         let before_path = self.cursor;
-        if path {
+        if is_path {
             if self.text_path.is_some() {
                 return Err("SVG textPath cannot contain another textPath".into());
             }
@@ -201,8 +267,8 @@ impl<'a, 'input: 'a> Layout<'a, 'input> {
             self.text_path = Some(placement);
         }
         self.events.push(Event::Open(node));
-        let preserve = node.ancestors().find_map(|ancestor| {
-            ancestor.attribute(("http://www.w3.org/XML/1998/namespace", "space"))
+        let preserve = node.ancestors().find_map(|a| {
+            a.attribute(("http://www.w3.org/XML/1998/namespace", "space"))
         }) == Some("preserve");
         for child in node.children() {
             if child.has_tag_name((NAMESPACE, "tspan"))
@@ -223,11 +289,21 @@ impl<'a, 'input: 'a> Layout<'a, 'input> {
         }
         self.events.push(Event::Close);
         self.positions.pop();
-        if path {
+        if is_path {
             let advanced = self.cursor.x - self.text_path.take().expect("open SVG textPath").start;
             self.chunk(before_path + DVec2::new(advanced, 0.), alignment);
         }
         Ok(())
+    }
+
+    fn has_positioning(&self) -> bool {
+        self.positions.iter().any(|scope| {
+            !scope.rotation.is_empty()
+                || scope
+                    .coordinates
+                    .iter()
+                    .any(|c| self.char_index - scope.start < c.len())
+        })
     }
 
     fn run(
@@ -243,14 +319,18 @@ impl<'a, 'input: 'a> Layout<'a, 'input> {
         if text.len() > MAX_TEXT_BYTES {
             return Err("SVG text run exceeds its byte budget".into());
         }
-        let mut chars = text
+        if !self.has_positioning() {
+            self.char_index += text.chars().count();
+            return self.segment_plain(text, font, options);
+        }
+        let mut chars: Vec<_> = text
             .char_indices()
             .map(|(byte, _)| {
-                let position = self.position(self.char_index);
+                let pos = self.position(self.char_index);
                 self.char_index += 1;
-                (byte, position)
+                (byte, pos)
             })
-            .collect::<Vec<_>>();
+            .collect();
         chars.push((text.len(), Position::default()));
         let mut start = 0;
         for (index, (end_byte, position)) in chars.iter().enumerate().skip(1) {
@@ -274,6 +354,27 @@ impl<'a, 'input: 'a> Layout<'a, 'input> {
         Ok(())
     }
 
+    fn segment_plain(&mut self, text: &str, font: &Font, options: &Options) -> Result<(), String> {
+        if self.text_path.is_none() {
+            let shaped = shape(font, text, options)?;
+            if shaped.color_glyphs {
+                return Err(
+                    "SVG text with colored glyphs cannot be represented by outlines".into(),
+                );
+            }
+            self.add_outline(shaped.outline.clone(), self.cursor, 0., shaped.advance);
+            self.cursor.x += shaped.advance;
+            return Ok(());
+        }
+        let shaped = layout(font, text, options)?;
+        for glyph in shaped.glyph_outlines()? {
+            let pos = self.cursor + DVec2::from_array(glyph.position);
+            self.add_outline(Arc::new(glyph.outline), pos, 0., glyph.advance);
+        }
+        self.cursor.x += shaped.metrics.advance;
+        Ok(())
+    }
+
     fn segment(
         &mut self,
         text: &str,
@@ -281,38 +382,29 @@ impl<'a, 'input: 'a> Layout<'a, 'input> {
         font: &Font,
         options: &Options,
     ) -> Result<(), String> {
-        if self.text_path.is_none()
-            && chars
-                .iter()
-                .all(|(_, position)| position.offset == DVec2::ZERO && position.angle == 0.)
+        if chars
+            .iter()
+            .all(|(_, p)| p.offset == DVec2::ZERO && p.angle == 0.)
         {
-            let shape = shape(font, text, options)?;
-            if shape.color_glyphs {
-                return Err(
-                    "SVG text with colored glyphs cannot be represented by outlines".into(),
-                );
-            }
-            self.add_outline(shape.outline.clone(), self.cursor, 0., shape.advance);
-            self.cursor.x += shape.advance;
-            return Ok(());
+            return self.segment_plain(text, font, options);
         }
         let shaped = layout(font, text, options)?;
         let mut offset = DVec2::ZERO;
         let start = chars[0].0;
-        let offsets = chars
+        let offsets: Vec<_> = chars
             .iter()
-            .map(|(byte, position)| {
-                offset += position.offset;
-                (*byte - start, offset, position.angle)
+            .map(|(byte, p)| {
+                offset += p.offset;
+                (*byte - start, offset, p.angle)
             })
-            .collect::<Vec<_>>();
+            .collect();
         for glyph in shaped.glyph_outlines()? {
-            let index = offsets
+            let idx = offsets
                 .partition_point(|(byte, _, _)| *byte <= glyph.cluster)
                 .saturating_sub(1);
-            let (_, offset, angle) = offsets[index];
-            let position = self.cursor + DVec2::from_array(glyph.position) + offset;
-            self.add_outline(Arc::new(glyph.outline), position, angle, glyph.advance);
+            let (_, off, angle) = offsets[idx];
+            let pos = self.cursor + DVec2::from_array(glyph.position) + off;
+            self.add_outline(Arc::new(glyph.outline), pos, angle, glyph.advance);
         }
         self.cursor += offset + DVec2::new(shaped.metrics.advance, 0.);
         Ok(())
@@ -337,27 +429,17 @@ impl<'a, 'input: 'a> Layout<'a, 'input> {
     }
 
     fn position(&self, index: usize) -> Position {
-        let scopes = || {
-            self.positions
-                .iter()
-                .rev()
-                .map(|scope| (scope, index - scope.start))
-        };
-        let coordinate = |axis: usize| {
-            scopes().find_map(|(scope, local)| scope.coordinates[axis].get(local).copied())
-        };
+        let scopes = || self.positions.iter().rev().map(|s| (s, index - s.start));
+        let coord = |axis: usize| scopes().find_map(|(s, i)| s.coordinates[axis].get(i).copied());
         let angle = scopes()
-            .find_map(|(scope, local)| scope.rotation.get(local))
-            .or_else(|| scopes().find_map(|(scope, _)| scope.rotation.last()))
+            .find_map(|(s, i)| s.rotation.get(i))
+            .or_else(|| scopes().find_map(|(s, _)| s.rotation.last()))
             .copied()
             .unwrap_or_default();
         Position {
-            x: coordinate(0),
-            y: coordinate(1),
-            offset: DVec2::new(
-                coordinate(2).unwrap_or_default(),
-                coordinate(3).unwrap_or_default(),
-            ),
+            x: coord(0),
+            y: coord(1),
+            offset: DVec2::new(coord(2).unwrap_or_default(), coord(3).unwrap_or_default()),
             angle,
         }
     }
@@ -381,19 +463,15 @@ impl<'a, 'input: 'a> Layout<'a, 'input> {
 
     fn whitespace(&mut self, text: &str, preserve: bool) -> String {
         let mut result = String::with_capacity(text.len());
-        for character in text.chars() {
-            if character.is_ascii_whitespace() && !preserve {
+        for ch in text.chars() {
+            if ch.is_ascii_whitespace() && !preserve {
                 self.pending_space = self.have_text;
                 continue;
             }
             if std::mem::take(&mut self.pending_space) {
                 result.push(' ');
             }
-            result.push(if matches!(character, '\r' | '\n' | '\t') {
-                ' '
-            } else {
-                character
-            });
+            result.push(if matches!(ch, '\r' | '\n' | '\t') { ' ' } else { ch });
             self.have_text = true;
         }
         result
@@ -412,11 +490,7 @@ impl PlacedOutline {
         };
         let transform =
             DAffine2::from_scale_angle_translation(DVec2::ONE, self.angle + path_angle, position);
-        let at = |point| {
-            transform
-                .transform_point2(DVec2::from_array(point))
-                .to_array()
-        };
+        let at = |pt| transform.transform_point2(DVec2::from_array(pt)).to_array();
         output.push_str("<path d=\"");
         for segment in self.segments.iter() {
             match *segment {
@@ -441,21 +515,21 @@ impl PlacedOutline {
     }
 }
 
-fn typography(node: Node<'_, '_>) -> Result<(Font, Options), String> {
-    let mut size = 16.;
-    for ancestor in node
-        .ancestors()
-        .filter(|node| node.is_element())
-        .collect::<Vec<_>>()
-        .into_iter()
-        .rev()
-    {
-        if let Some(value) =
-            local_property(ancestor, "font-size").filter(|value| *value != "inherit")
-        {
-            size = length(parse_length(value)?, size, size)?;
-        }
+fn inherited_font_size(node: Node<'_, '_>) -> Result<f64, String> {
+    let parent = node
+        .parent()
+        .filter(Node::is_element)
+        .map(inherited_font_size)
+        .transpose()?
+        .unwrap_or(16.);
+    match local_property(node, "font-size").filter(|v| *v != "inherit") {
+        Some(value) => length(parse_length(value)?, parent, parent),
+        None => Ok(parent),
     }
+}
+
+fn typography(node: Node<'_, '_>) -> Result<(Font, Options), String> {
+    let size = inherited_font_size(node)?;
     if size <= 0. {
         return Err("SVG font size must be positive".into());
     }
@@ -488,7 +562,7 @@ fn local_property<'a, 'input: 'a>(node: Node<'a, 'input>, name: &str) -> Option<
             style
                 .rsplit(';')
                 .filter_map(|entry| entry.split_once(':'))
-                .find(|(property, _)| property.trim() == name)
+                .find(|(prop, _)| prop.trim() == name)
                 .map(|(_, value)| value.trim())
         })
         .or_else(|| node.attribute(name))
@@ -496,18 +570,15 @@ fn local_property<'a, 'input: 'a>(node: Node<'a, 'input>, name: &str) -> Option<
 
 fn property<'a, 'input: 'a>(node: Node<'a, 'input>, name: &str) -> Option<&'a str> {
     node.ancestors()
-        .filter(|node| node.is_element())
-        .find_map(|node| local_property(node, name).filter(|value| *value != "inherit"))
+        .filter(|n| n.is_element())
+        .find_map(|n| local_property(n, name).filter(|v| *v != "inherit"))
 }
 
 fn viewport_size(node: Node<'_, '_>) -> Result<[f64; 2], String> {
-    if let Some(view_box) = node.attribute("viewBox") {
-        let view_box: svgtypes::ViewBox = view_box
-            .parse()
-            .map_err(|error| format!("SVG text viewBox: {error}"))?;
-        return Ok([view_box.w, view_box.h]);
+    if let Some(vb) = parse_viewbox(node, "SVG text viewBox")? {
+        return Ok([vb.w, vb.h]);
     }
-    let fallback = [300., 150.];
+    let fallback = DEFAULT_VIEWPORT.to_array().map(f64::from);
     let mut size = fallback;
     for (axis, name) in ["width", "height"].into_iter().enumerate() {
         if let Some(value) = node.attribute(name) {
@@ -521,11 +592,11 @@ fn parse_length(value: &str) -> Result<Length, String> {
     value
         .trim()
         .parse()
-        .map_err(|error| format!("SVG text length: {error}"))
+        .map_err(|e| format!("SVG text length: {e}"))
 }
 
 fn length(value: Length, font_size: f64, extent: f64) -> Result<f64, String> {
-    let result = super::css_length(value, Some(font_size), Some(extent)).expect("SVG length unit");
+    let result = css_length(value, Some(font_size), Some(extent)).expect("SVG length unit");
     if !result.is_finite() {
         return Err("SVG text length exceeds rendering range".into());
     }

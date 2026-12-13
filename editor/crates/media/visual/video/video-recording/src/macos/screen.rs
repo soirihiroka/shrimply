@@ -22,8 +22,8 @@ use objc2_screen_capture_kit::{
 };
 use panko_core::{Fraction, fraction_denominator, fraction_numerator};
 
-use super::CaptureOutput;
-use crate::{LiveSessionEvent, LiveVideoConfig};
+use super::{CaptureOutput, ns_err};
+use crate::{LiveSessionEvent, LiveVideoConfig, positive_fps};
 
 static PICKING: AtomicBool = AtomicBool::new(false);
 
@@ -71,9 +71,9 @@ define_class!(
         unsafe fn picker_failed(&self, error: &NSError) {
             let picker = unsafe { SCContentSharingPicker::sharedPicker() };
             self.detach(&picker);
-            self.ivars().output.event(LiveSessionEvent::Error(
-                error.localizedDescription().to_string(),
-            ));
+            self.ivars()
+                .output
+                .event(LiveSessionEvent::Error(ns_err(error)));
         }
     }
 );
@@ -103,12 +103,10 @@ impl PickerDelegate {
         let width = dimension(rect.size.width)?;
         let height = dimension(rect.size.height)?;
         let config = self.ivars().config;
-        let numerator = i32::try_from(fraction_numerator(config.fps))
+        let fps = positive_fps(config.fps);
+        let numerator = i32::try_from(fraction_numerator(fps))
             .map_err(|_| "Project frame-rate numerator is too large for ScreenCaptureKit")?;
-        let denominator = fraction_denominator(config.fps);
-        if numerator <= 0 || denominator <= 0 {
-            return Err("Project frame rate must be positive".into());
-        }
+        let denominator = fraction_denominator(fps);
         let configuration = unsafe { SCStreamConfiguration::new() };
         let output = &*self.ivars().output;
         let stream = unsafe {
@@ -135,7 +133,7 @@ impl PickerDelegate {
                 Some(&queue),
             )
         }
-        .map_err(|error| error.localizedDescription().to_string())?;
+        .map_err(|error| ns_err(&error))?;
         self.ivars().capture.replace(Some(Capture {
             stream: stream.clone(),
             recording: None,
@@ -143,9 +141,7 @@ impl PickerDelegate {
         let output = self.ivars().output.clone();
         let completion = RcBlock::new(move |error: *mut NSError| {
             if let Some(error) = unsafe { error.as_ref() } {
-                output.event(LiveSessionEvent::Error(
-                    error.localizedDescription().to_string(),
-                ));
+                output.event(LiveSessionEvent::Error(ns_err(error)));
             }
         });
         unsafe { stream.startCaptureWithCompletionHandler(Some(&completion)) };
@@ -216,7 +212,7 @@ impl LiveScreenSession {
                 )
             };
             unsafe { capture.stream.addRecordingOutput_error(&recording) }
-                .map_err(|error| error.localizedDescription().to_string())?;
+                .map_err(|error| ns_err(&error))?;
             capture.recording = Some(recording);
             Ok(())
         })();
@@ -236,9 +232,7 @@ impl LiveScreenSession {
             && let Some(recording) = capture.recording.take()
             && let Err(error) = unsafe { capture.stream.removeRecordingOutput_error(&recording) }
         {
-            state
-                .output
-                .finished(Err(error.localizedDescription().to_string()));
+            state.output.finished(Err(ns_err(&error)));
         }
     }
 

@@ -2,14 +2,15 @@ use super::*;
 use ika::draw::Rect;
 use ika::gpu::canvas::Bitmap;
 use ika_fonts::native as fonts;
-pub use ika_fonts::native::register_application_font;
 use pango::Alignment;
 use panko::{Affine2, Vec2};
 use shrimply_project_document::project::Color;
-use std::{collections::BTreeMap, ops::Range};
+use std::ops::Range;
+
 pub(super) fn epoch() -> FontEpoch {
     fonts::system_font_epoch().expect("load shared native font map")
 }
+
 const MAX_COLOR_GLYPH_CACHE_BYTES: usize = 64 * 1024 * 1024;
 const MAX_COLOR_GLYPH_CACHE_ENTRIES: usize = 8;
 
@@ -19,16 +20,16 @@ pub(super) struct ColorGlyphLayout {
     clips: Vec<Rect>,
     min_x: f64,
     min_y: f64,
-    offset: panko::Vec2,
-    size: panko::Vec2,
-    silhouette: Path,
+    offset: Vec2,
+    size: Vec2,
+    silhouette: Rc<Path>,
     images: RefCell<Cache<u32, Bitmap, Rc<Bitmap>>>,
 }
 
 pub struct ColorGlyphImage {
     pub image: Rc<Bitmap>,
-    pub offset: panko::Vec2,
-    pub silhouette: Path,
+    pub offset: Vec2,
+    pub silhouette: Rc<Path>,
 }
 
 impl TextLayout {
@@ -40,7 +41,7 @@ impl TextLayout {
         self.color_glyphs.as_ref().map(|glyphs| ColorGlyphImage {
             image: glyphs.image(color),
             offset: glyphs.offset,
-            silhouette: glyphs.silhouette.clone(),
+            silhouette: Rc::clone(&glyphs.silhouette),
         })
     }
 }
@@ -51,7 +52,6 @@ impl ColorGlyphLayout {
         if let Some(image) = self.images.borrow_mut().get(&key) {
             return image;
         }
-
         let raster = self.rasterize(color);
         let bytes = raster.pixels.len();
         let image = Rc::new(
@@ -68,72 +68,68 @@ impl ColorGlyphLayout {
         let raster = self.rasterize(Color::<u8>::WHITE);
         let pixels = raster.pixels;
         let [width, height] = raster.size.map(|side| side as usize);
-        let active = |[x, y]: [i32; 2]| {
+        let gw = width + 1;
+        let active = |x: i32, y: i32| {
             x >= 0
                 && y >= 0
                 && (x as usize) < width
                 && (y as usize) < height
                 && pixels[(y as usize * width + x as usize) * 4 + 3] != 0
         };
-        let mut edges = BTreeMap::<[i32; 2], u8>::new();
+        let mut grid = vec![0u8; gw * (height + 1)];
         for y in 0..height as i32 {
             for x in 0..width as i32 {
-                if !active([x, y]) {
+                if !active(x, y) {
                     continue;
                 }
-                for (direction, (neighbor, corner)) in [
-                    ([x, y - 1], [x, y]),
-                    ([x + 1, y], [x + 1, y]),
-                    ([x, y + 1], [x + 1, y + 1]),
-                    ([x - 1, y], [x, y + 1]),
+                for (direction, (nx, ny, cx, cy)) in [
+                    (x, y - 1, x, y),
+                    (x + 1, y, x + 1, y),
+                    (x, y + 1, x + 1, y + 1),
+                    (x - 1, y, x, y + 1),
                 ]
                 .into_iter()
                 .enumerate()
                 {
-                    if !active(neighbor) {
-                        *edges.entry(corner).or_default() |= 1 << direction;
+                    if !active(nx, ny) {
+                        grid[cy as usize * gw + cx as usize] |= 1 << direction;
                     }
                 }
             }
         }
 
         let mut path = Path::builder();
-        let point = |[x, y]: [i32; 2]| {
+        let point = |x: i32, y: i32| {
             (Vec2::new(x as f32, y as f32) + self.offset)
                 .to_array()
                 .into()
         };
         let delta = [[1, 0], [0, 1], [-1, 0], [0, -1]];
-        while let Some((&first, &directions)) = edges.first_key_value() {
-            let mut direction = directions.trailing_zeros() as usize;
-            let mut current = first;
-            path.begin(point(first));
-            loop {
-                let remaining = edges
-                    .get_mut(&current)
-                    .expect("color glyph boundary is closed");
-                *remaining &= !(1 << direction);
-                if *remaining == 0 {
-                    edges.remove(&current);
+        for start_idx in 0..grid.len() {
+            while grid[start_idx] != 0 {
+                let (sx, sy) = ((start_idx % gw) as i32, (start_idx / gw) as i32);
+                let mut direction = grid[start_idx].trailing_zeros() as usize;
+                let (mut cx, mut cy) = (sx, sy);
+                path.begin(point(sx, sy));
+                loop {
+                    grid[cy as usize * gw + cx as usize] &= !(1 << direction);
+                    cx += delta[direction][0];
+                    cy += delta[direction][1];
+                    if cx == sx && cy == sy {
+                        break;
+                    }
+                    let available = grid[cy as usize * gw + cx as usize];
+                    let next = [(direction + 1) & 3, direction, (direction + 3) & 3]
+                        .into_iter()
+                        .find(|&index| available & (1 << index) != 0)
+                        .expect("color glyph boundary has a successor");
+                    if next != direction {
+                        path.line_to(point(cx, cy));
+                    }
+                    direction = next;
                 }
-                current = [
-                    current[0] + delta[direction][0],
-                    current[1] + delta[direction][1],
-                ];
-                if current == first {
-                    break;
-                }
-                let available = edges[&current];
-                let next = [(direction + 1) % 4, direction, (direction + 3) % 4]
-                    .into_iter()
-                    .find(|&index| available & (1 << index) != 0)
-                    .expect("color glyph boundary has a successor");
-                if next != direction {
-                    path.line_to(point(current));
-                }
-                direction = next;
+                path.close();
             }
-            path.close();
         }
         path.build()
     }
@@ -173,12 +169,6 @@ impl ColorGlyphLayout {
 pub(super) fn build(key: &Key) -> TextLayout {
     let content = key.text.as_ref();
     let direction = key.direction;
-    let h_align = key.h_align;
-    let v_align = key.v_align;
-    let font_style = key.font_style;
-    let font_size = f32::from_bits(key.font_size);
-    let tracking = f32::from_bits(key.tracking);
-    let line_height = f32::from_bits(key.line_height);
     let native = fonts::shaping::layout(
         &key.font_families
             .iter()
@@ -188,7 +178,7 @@ pub(super) fn build(key: &Key) -> TextLayout {
         if content.is_empty() { " " } else { content },
         &fonts::shaping::Options {
             weight: key.font_weight,
-            style: match font_style {
+            style: match key.font_style {
                 TextFontStyle::Normal => pango::Style::Normal,
                 TextFontStyle::Italic => pango::Style::Italic,
                 TextFontStyle::Oblique => pango::Style::Oblique,
@@ -196,44 +186,57 @@ pub(super) fn build(key: &Key) -> TextLayout {
             variations: key
                 .font_variations
                 .iter()
-                .map(|(axis, value)| (axis.clone(), f32::from_bits(*value)))
+                .map(|(tag, value)| {
+                    (
+                        std::str::from_utf8(tag)
+                            .expect("ascii variation tag")
+                            .to_owned(),
+                        f32::from_bits(*value),
+                    )
+                })
                 .collect(),
             vertical: direction == TextDirection::Vertical,
             alignment: match direction {
-                TextDirection::Horizontal => match h_align {
+                TextDirection::Horizontal => match key.h_align {
                     TextHorizontalAlign::Left | TextHorizontalAlign::Fill => Alignment::Left,
                     TextHorizontalAlign::Center => Alignment::Center,
                     TextHorizontalAlign::Right => Alignment::Right,
                 },
-                TextDirection::Vertical => match v_align {
+                TextDirection::Vertical => match key.v_align {
                     VerticalAlign::Top => Alignment::Left,
                     VerticalAlign::Middle => Alignment::Center,
                     VerticalAlign::Bottom => Alignment::Right,
                 },
             },
-            justify: direction == TextDirection::Horizontal && h_align == TextHorizontalAlign::Fill,
-            tracking: f64::from(tracking),
-            line_spacing: f64::from(line_height.max(f32::EPSILON)),
-            ..fonts::shaping::Options::new(f64::from(font_size.max(1.0)))
+            justify: direction == TextDirection::Horizontal
+                && key.h_align == TextHorizontalAlign::Fill,
+            tracking: f64::from(f32::from_bits(key.tracking)),
+            line_spacing: f64::from(f32::from_bits(key.line_height).max(f32::EPSILON)),
+            ..fonts::shaping::Options::new(f64::from(f32::from_bits(key.font_size).max(1.0)))
         },
     )
     .expect("shape shared native text layout");
     let layout = native.layout();
     let color_ranges = color_glyph_ranges(layout);
-    let is_color = |index: usize| color_ranges.iter().any(|range| range.contains(&index));
+    let is_color = |index: usize| {
+        let pos = color_ranges.partition_point(|r| r.end <= index);
+        color_ranges.get(pos).is_some_and(|r| index >= r.start)
+    };
     let mut color_cluster_rects = Vec::new();
-    let mut cluster_iter = layout.iter();
-    loop {
-        if is_color(cluster_iter.index().max(0) as usize) {
-            let (ink, logical) = cluster_iter.cluster_extents();
-            color_cluster_rects.push(if ink.width() > 0 && ink.height() > 0 {
-                ink
-            } else {
-                logical
-            });
-        }
-        if !cluster_iter.next_cluster() {
-            break;
+    if !color_ranges.is_empty() {
+        let mut cluster_iter = layout.iter();
+        loop {
+            if is_color(cluster_iter.index().max(0) as usize) {
+                let (ink, logical) = cluster_iter.cluster_extents();
+                color_cluster_rects.push(if ink.width() > 0 && ink.height() > 0 {
+                    ink
+                } else {
+                    logical
+                });
+            }
+            if !cluster_iter.next_cluster() {
+                break;
+            }
         }
     }
 
@@ -253,16 +256,14 @@ pub(super) fn build(key: &Key) -> TextLayout {
         }
     }
 
-    let mut character_rects = Vec::new();
+    let mut raw_char_rects = Vec::new();
     let mut iter = layout.iter();
     loop {
         let rect = iter.char_extents();
         if rect.width() > 0 && rect.height() > 0 {
-            let word_index = word_indices
-                .get(iter.index().max(0) as usize)
-                .copied()
-                .flatten();
-            character_rects.push((rect, word_index, is_color(iter.index().max(0) as usize)));
+            let byte_index = iter.index().max(0) as usize;
+            let word_index = word_indices.get(byte_index).copied().flatten();
+            raw_char_rects.push((rect, word_index, is_color(byte_index)));
         }
         if !iter.next_char() {
             break;
@@ -283,18 +284,18 @@ pub(super) fn build(key: &Key) -> TextLayout {
             -shaped.bounds[1] as f32,
         )),
     );
-    let character_rects = character_rects
+    let character_rects: Vec<_> = raw_char_rects
         .into_iter()
         .map(|(rect, word_index, color)| CharacterRect {
             rect: normalized_pango_rect(&rect, direction, min_x, min_y),
             word_index,
             color,
         })
-        .collect::<Vec<_>>();
-    let color_clips = color_cluster_rects
+        .collect();
+    let color_clips: Vec<_> = color_cluster_rects
         .iter()
-        .map(|rect| normalized_pango_rect(rect, direction, min_x, min_y))
         .map(|rect| {
+            let rect = normalized_pango_rect(rect, direction, min_x, min_y);
             draw::rect([
                 rect.min.x.floor(),
                 rect.min.y.floor(),
@@ -302,80 +303,62 @@ pub(super) fn build(key: &Key) -> TextLayout {
                 rect.max.y.ceil(),
             ])
         })
-        .collect::<Vec<_>>();
-    let color_bounds = color_clips.first().copied().map(|mut bounds| {
-        for clip in &color_clips[1..] {
-            bounds = bounds.union(clip);
+        .collect();
+    let mut color_glyphs = color_clips.first().copied().map(|first| {
+        let bounds = color_clips[1..].iter().fold(first, |acc, c| acc.union(c));
+        ColorGlyphLayout {
+            layout: layout.clone(),
+            direction,
+            clips: color_clips,
+            min_x,
+            min_y,
+            offset: Vec2::new(bounds.min.x, bounds.min.y),
+            size: Vec2::new(bounds.width(), bounds.height()),
+            silhouette: Rc::new(Path::builder().build()),
+            images: RefCell::new(Cache::new(
+                MAX_COLOR_GLYPH_CACHE_BYTES,
+                MAX_COLOR_GLYPH_CACHE_ENTRIES,
+            )),
         }
-        bounds
-    });
-    let mut color_glyphs = color_bounds.map(|bounds| ColorGlyphLayout {
-        layout: layout.clone(),
-        direction,
-        clips: color_clips,
-        min_x,
-        min_y,
-        offset: panko::Vec2::new(bounds.min.x, bounds.min.y),
-        size: panko::Vec2::new(bounds.width(), bounds.height()),
-        silhouette: Path::builder().build(),
-        images: RefCell::new(Cache::new(
-            MAX_COLOR_GLYPH_CACHE_BYTES,
-            MAX_COLOR_GLYPH_CACHE_ENTRIES,
-        )),
     });
 
-    let mut subpaths = character_rects
-        .iter()
-        .map(|_| Path::builder())
-        .collect::<Vec<_>>();
-    let mut word_subpaths = (0..word_count).map(|_| Path::builder()).collect::<Vec<_>>();
+    let mut subpaths: Vec<_> = character_rects.iter().map(|_| Path::builder()).collect();
+    let mut word_subpaths: Vec<_> = (0..word_count).map(|_| Path::builder()).collect();
     let mut path = Path::builder();
-    for contour in draw::contours(&base_path) {
-        let Some(index) = nearest_character(&contour, &character_rects, false) else {
-            continue;
-        };
-        if character_rects[index].color {
-            continue;
-        }
-        path.extend_from_paths(&[contour.as_slice()]);
-        subpaths[index].extend_from_paths(&[contour.as_slice()]);
-        if let Some(word_index) = character_rects[index].word_index {
-            word_subpaths[word_index].extend_from_paths(&[contour.as_slice()]);
-        }
-    }
-
-    if let Some(color_glyphs) = &mut color_glyphs {
-        let silhouette = color_glyphs.silhouette();
-        for contour in draw::contours(&silhouette) {
-            let Some(index) = nearest_character(&contour, &character_rects, true) else {
+    let mut push_contours = |source: &Path, color_only: bool| {
+        for contour in draw::contours(source) {
+            let Some(index) = nearest_character(&contour, &character_rects, color_only) else {
                 continue;
             };
+            if !color_only && character_rects[index].color {
+                continue;
+            }
             path.extend_from_paths(&[contour.as_slice()]);
             subpaths[index].extend_from_paths(&[contour.as_slice()]);
             if let Some(word_index) = character_rects[index].word_index {
                 word_subpaths[word_index].extend_from_paths(&[contour.as_slice()]);
             }
         }
+    };
+    push_contours(&base_path, false);
+    if let Some(color_glyphs) = &mut color_glyphs {
+        let silhouette = Rc::new(color_glyphs.silhouette());
+        push_contours(&silhouette, true);
         color_glyphs.silhouette = silhouette;
     }
+
     let path = path.build();
-    let subpaths = subpaths
-        .into_iter()
-        .map(|builder| builder.build())
-        .collect::<Vec<_>>();
-    let mask_units = subpaths
+    let mask_units: Vec<_> = subpaths.into_iter().map(draw::PathBuilder::build).collect();
+    let subpaths: Vec<_> = mask_units
         .iter()
-        .map(|path| TextMaskUnit { path: path.clone() })
+        .filter(|p| !p.as_slice().is_empty())
+        .cloned()
         .collect();
-    let subpaths = subpaths
+    let word_subpaths: Vec<_> = word_subpaths
         .into_iter()
-        .filter(|path| !path.as_slice().is_empty())
-        .collect::<Vec<_>>();
-    let word_subpaths = word_subpaths
-        .into_iter()
-        .map(|builder| builder.build())
-        .filter(|path| !path.as_slice().is_empty())
-        .collect::<Vec<_>>();
+        .map(draw::PathBuilder::build)
+        .filter(|p| !p.as_slice().is_empty())
+        .collect();
 
     TextLayout {
         revision: NEXT_LAYOUT.fetch_add(1, Ordering::Relaxed),
@@ -392,7 +375,7 @@ pub(super) fn build(key: &Key) -> TextLayout {
         mask_units,
         color_glyphs,
         path,
-        size: panko::Vec2::new((max_x - min_x) as f32, (max_y - min_y) as f32),
+        size: Vec2::new((max_x - min_x) as f32, (max_y - min_y) as f32),
     }
 }
 
@@ -407,29 +390,31 @@ fn color_glyph_ranges(layout: &pango::Layout) -> Vec<Range<usize>> {
     let mut iter = layout.iter();
     loop {
         if let Some(run) = iter.run_readonly() {
-            let item = run.item();
             let glyphs = run.glyph_string();
-            let mut clusters = Vec::<(i32, bool)>::new();
-            for (cluster, glyph) in glyphs.log_clusters().iter().zip(glyphs.glyph_info()) {
-                if let Some((_, color)) = clusters.iter_mut().find(|(offset, _)| offset == cluster)
-                {
-                    *color |= fonts::glyph_is_color(glyph);
-                } else {
-                    clusters.push((*cluster, fonts::glyph_is_color(glyph)));
+            if glyphs.glyph_info().iter().any(fonts::glyph_is_color) {
+                let item = run.item();
+                let mut clusters = Vec::<(i32, bool)>::new();
+                for (cluster, glyph) in glyphs.log_clusters().iter().zip(glyphs.glyph_info()) {
+                    if let Some((_, color)) =
+                        clusters.iter_mut().find(|(offset, _)| offset == cluster)
+                    {
+                        *color |= fonts::glyph_is_color(glyph);
+                    } else {
+                        clusters.push((*cluster, fonts::glyph_is_color(glyph)));
+                    }
                 }
-            }
-            clusters.sort_unstable_by_key(|(offset, _)| *offset);
-            for (index, (start, color)) in clusters.iter().enumerate() {
-                if !color {
-                    continue;
-                }
-                let end = clusters
-                    .get(index + 1)
-                    .map_or(item.length(), |(offset, _)| *offset);
-                let start = item.offset() + start;
-                let end = item.offset() + end;
-                if start >= 0 && end > start {
-                    ranges.push(start as usize..end as usize);
+                clusters.sort_unstable_by_key(|(offset, _)| *offset);
+                for (index, (start, color)) in clusters.iter().enumerate() {
+                    if !color {
+                        continue;
+                    }
+                    let end = clusters
+                        .get(index + 1)
+                        .map_or(item.length(), |(offset, _)| *offset);
+                    let (start, end) = (item.offset() + start, item.offset() + end);
+                    if start >= 0 && end > start {
+                        ranges.push(start as usize..end as usize);
+                    }
                 }
             }
         }
@@ -451,25 +436,23 @@ fn color_glyph_ranges(layout: &pango::Layout) -> Vec<Range<usize>> {
     merged
 }
 
-fn pango_rect_bounds(rect: &pango::Rectangle, direction: TextDirection) -> (f64, f64, f64, f64) {
-    let scale = pango::SCALE as f64;
-    let x = rect.x() as f64 / scale;
-    let y = rect.y() as f64 / scale;
-    let width = rect.width() as f64 / scale;
-    let height = rect.height() as f64 / scale;
-    match direction {
-        TextDirection::Horizontal => (x, y, x + width, y + height),
-        TextDirection::Vertical => (-(y + height), x, -y, x + width),
-    }
-}
-
 fn normalized_pango_rect(
     rect: &pango::Rectangle,
     direction: TextDirection,
     min_x: f64,
     min_y: f64,
 ) -> Rect {
-    let (left, top, right, bottom) = pango_rect_bounds(rect, direction);
+    let scale = pango::SCALE as f64;
+    let (x, y, w, h) = (
+        rect.x() as f64 / scale,
+        rect.y() as f64 / scale,
+        rect.width() as f64 / scale,
+        rect.height() as f64 / scale,
+    );
+    let (left, top, right, bottom) = match direction {
+        TextDirection::Horizontal => (x, y, x + w, y + h),
+        TextDirection::Vertical => (-(y + h), x, -y, x + w),
+    };
     draw::rect([
         (left - min_x) as f32,
         (top - min_y) as f32,

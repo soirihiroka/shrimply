@@ -5,8 +5,8 @@ struct Varying {
     [[vk::location(0)]] float2 uv : TEXCOORD0;
 };
 
-[[vk::binding(0, 0)]] Texture2D<float4> pixels;
-[[vk::binding(1, 0)]] SamplerState linear_filter;
+Texture2D<float4> pixels;
+SamplerState linear_filter;
 
 [shader("vertex")]
 Varying vertex(uint index : SV_VertexID) {

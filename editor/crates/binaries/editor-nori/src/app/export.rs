@@ -9,7 +9,7 @@ use super::{
 use serde_json::{Value, json};
 #[cfg(target_os = "android")]
 use shrimply_export_core::android as backend;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
 use shrimply_export_core::vulkan as backend;
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_export_core::{
@@ -17,8 +17,6 @@ use shrimply_export_core::{
     project::{self, Project},
     video::settings::schema_for,
 };
-#[cfg(target_os = "macos")]
-use shrimply_export_metal as backend;
 #[cfg(target_arch = "wasm32")]
 use shrimply_project_document::project::Project;
 
@@ -204,16 +202,6 @@ impl App {
                 let _ = proxy.send_event(Event::Wake);
             },
             move |project, configuration, cancelled, progress| {
-                #[cfg(target_os = "macos")]
-                {
-                    backend::export_configured(
-                        project,
-                        configuration,
-                        preferences.temporal_decoder_pool_size as usize,
-                        cancelled,
-                        progress,
-                    )
-                }
                 #[cfg(target_os = "android")]
                 {
                     let path = configuration.common.path.clone();
@@ -226,7 +214,7 @@ impl App {
                         progress,
                     )
                 }
-                #[cfg(any(target_os = "linux", windows))]
+                #[cfg(not(target_os = "android"))]
                 backend::export_project(
                     project,
                     backend::configure(

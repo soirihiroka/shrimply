@@ -757,8 +757,10 @@ pub fn validate_visual_transitions(item: &VisualItem) -> Result<(), String> {
         item.transitions.outro.as_ref().map(|v| v.duration),
     )?;
     check!(
-        !matches!(item.content, VisualSource::Obj(_) | VisualSource::Gaussian(_))
-            || (item.transitions.intro.is_none() && item.transitions.outro.is_none()),
+        !matches!(
+            item.content,
+            VisualSource::Obj(_) | VisualSource::Gaussian(_)
+        ) || (item.transitions.intro.is_none() && item.transitions.outro.is_none()),
         "2D visual transitions are not supported for 3D scene items"
     );
     for (side, t) in [
@@ -775,9 +777,14 @@ pub fn validate_visual_transitions(item: &VisualItem) -> Result<(), String> {
             "slide parameters must be finite and distance must be nonnegative"
         );
         check!(
-            [t.effect_amount, t.effect_detail, t.effect_angle_degrees, t.effect_softness]
-                .into_iter()
-                .all(f32::is_finite)
+            [
+                t.effect_amount,
+                t.effect_detail,
+                t.effect_angle_degrees,
+                t.effect_softness
+            ]
+            .into_iter()
+            .all(f32::is_finite)
                 && t.effect_amount >= 0.0
                 && t.effect_detail >= 0.0
                 && t.effect_softness >= 0.0,
@@ -805,7 +812,10 @@ pub fn validate_visual_transitions(item: &VisualItem) -> Result<(), String> {
             !matches!(
                 (side, t.kind),
                 (TransitionSide::Intro, VisualTransitionKind::Diffusion)
-                    | (TransitionSide::Outro, VisualTransitionKind::ReverseDiffusion)
+                    | (
+                        TransitionSide::Outro,
+                        VisualTransitionKind::ReverseDiffusion
+                    )
             ),
             "Diffusion is only supported for outros and Reverse Diffusion is only supported for intros"
         );
@@ -814,7 +824,8 @@ pub fn validate_visual_transitions(item: &VisualItem) -> Result<(), String> {
             "Morph transitions are only supported for text"
         );
         check!(
-            t.kind != VisualTransitionKind::Drawing || matches!(item.content, VisualSource::Paint(_)),
+            t.kind != VisualTransitionKind::Drawing
+                || matches!(item.content, VisualSource::Paint(_)),
             "Drawing transitions are only supported for paint items"
         );
         check!(

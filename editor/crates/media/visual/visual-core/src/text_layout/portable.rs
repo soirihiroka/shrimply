@@ -1,15 +1,13 @@
 use super::*;
+use ika_fonts::{
+    Font,
+    portable::{self, LayoutOptions},
+};
 use panko::Vec2;
+use parley::{FontWeight, LineHeight, StyleProperty};
+
 pub(super) fn build(key: &Key) -> TextLayout {
-    let font_size = f32::from_bits(key.font_size);
-    let tracking = f32::from_bits(key.tracking);
-    let line_height = f32::from_bits(key.line_height);
     let content = if key.text.is_empty() { " " } else { &key.text };
-    use ika_fonts::{
-        Font,
-        portable::{self, LayoutOptions},
-    };
-    use parley::{FontWeight, LineHeight, StyleProperty};
     let families: Vec<_> = key
         .font_families
         .iter()
@@ -19,7 +17,7 @@ pub(super) fn build(key: &Key) -> TextLayout {
         &Font::from(families),
         &content,
         LayoutOptions {
-            size: font_size,
+            size: f32::from_bits(key.font_size),
             width: None,
             overflow_wrap: None,
             max_bytes: usize::MAX,
@@ -33,9 +31,9 @@ pub(super) fn build(key: &Key) -> TextLayout {
                 TextFontStyle::Italic => parley::FontStyle::Italic,
                 TextFontStyle::Oblique => parley::FontStyle::Oblique(None),
             }));
-            builder.push_default(StyleProperty::LetterSpacing(tracking));
+            builder.push_default(StyleProperty::LetterSpacing(f32::from_bits(key.tracking)));
             builder.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(
-                line_height,
+                f32::from_bits(key.line_height),
             )));
         },
     )
@@ -61,10 +59,7 @@ pub(super) fn build(key: &Key) -> TextLayout {
     let subpaths = draw::contours(&path);
     TextLayout {
         revision: NEXT_LAYOUT.fetch_add(1, Ordering::Relaxed),
-        mask_units: subpaths
-            .iter()
-            .map(|p| TextMaskUnit { path: p.clone() })
-            .collect(),
+        mask_units: subpaths.clone(),
         word_subpaths: subpaths.clone(),
         subpaths,
         path,

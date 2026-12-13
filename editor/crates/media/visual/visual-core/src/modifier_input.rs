@@ -320,9 +320,7 @@ impl<T> MaskCache<T> {
             .lock()
             .expect("mask cache registry lock poisoned")
             .entry(path.clone())
-            .or_insert_with(|| {
-                Self::open(&path, memory_frames, schema).expect("open mask cache")
-            })
+            .or_insert_with(|| Self::open(&path, memory_frames, schema).expect("open mask cache"))
             .clone()
     }
 

@@ -69,8 +69,16 @@ enum StabilizationChunk {
 impl StabilizationChunk {
     fn timing(&self) -> (u64, u32, u32) {
         match self {
-            Self::L1(c) => (c.first_frame, c.frame_rate_numerator, c.frame_rate_denominator),
-            Self::MeshFlow(c) => (c.first_frame, c.frame_rate_numerator, c.frame_rate_denominator),
+            Self::L1(c) => (
+                c.first_frame,
+                c.frame_rate_numerator,
+                c.frame_rate_denominator,
+            ),
+            Self::MeshFlow(c) => (
+                c.first_frame,
+                c.frame_rate_numerator,
+                c.frame_rate_denominator,
+            ),
         }
     }
 }
@@ -398,7 +406,8 @@ fn cache_key(item: &VideoItem, source_position: Time) -> Result<CacheKey, String
         .div_euclid(i128::from(CHUNK_SECONDS) * NANOS_PER_SECOND);
     Ok(CacheKey {
         base: cache_base(item)?,
-        chunk_index: u64::try_from(chunk_index).map_err(|_| "video stabilization time is too large")?,
+        chunk_index: u64::try_from(chunk_index)
+            .map_err(|_| "video stabilization time is too large")?,
     })
 }
 
@@ -443,7 +452,9 @@ fn frame_at_time(position: Time, numerator: u32, denominator: u32) -> u64 {
 
 fn with_db<R>(f: impl FnOnce(&Connection) -> Result<R, String>) -> Result<R, String> {
     let path = project_cache_directory().join("video-stabilization.sqlite");
-    let mut dbs = DBS.lock().expect("video stabilization db registry poisoned");
+    let mut dbs = DBS
+        .lock()
+        .expect("video stabilization db registry poisoned");
     let conn = match dbs.entry(path) {
         hashbrown::hash_map::Entry::Occupied(entry) => entry.into_mut(),
         hashbrown::hash_map::Entry::Vacant(entry) => {
@@ -495,7 +506,11 @@ fn db_load(conn: &Connection, key: &CacheKey) -> Result<Option<StabilizationChun
             .as_chunks::<36>()
             .0
             .iter()
-            .map(|chunk| panko::Mat3::from_cols_array(&std::array::from_fn(|i| read_f32(&chunk[i * 4..i * 4 + 4]))))
+            .map(|chunk| {
+                panko::Mat3::from_cols_array(&std::array::from_fn(|i| {
+                    read_f32(&chunk[i * 4..i * 4 + 4])
+                }))
+            })
             .collect();
         return Ok(Some(StabilizationChunk::L1(
             shrimply_affine_l1_stabilization::StabilizationChunk {

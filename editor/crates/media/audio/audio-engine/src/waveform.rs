@@ -1,10 +1,8 @@
-use std::sync::Arc;
 #[cfg(not(target_arch = "wasm32"))]
-use std::{fs, path::PathBuf};
+use std::fs;
+use std::sync::Arc;
 
 use hashbrown::HashMap;
-#[cfg(not(target_arch = "wasm32"))]
-use panko_core::time_from_sample_frame;
 use panko_core::{Fraction, fraction_denominator, fraction_numerator};
 use shrimply_audio_modifiers::AudioModifierEffect;
 #[cfg(not(target_arch = "wasm32"))]
@@ -46,23 +44,27 @@ pub fn key(item: &AudioItem, density: u32) -> String {
         AudioSource::Generator(g) => Some(g),
         _ => None,
     };
-    let input = serde_json::to_vec(&(
-        "waveform-v1",
-        density,
-        item.end.saturating_sub(item.start),
-        item.time_offset,
-        item.source_duration,
-        item.playback_speed.to_string(),
-        item.repeat_strategy,
-        item.speed_method,
-        generator,
-        item.file.path(),
-        item.track_id,
-        &item.gain,
-        &item.modifiers,
-    ))
+    let mut writer = fingerprint::Writer::default();
+    serde_json::to_writer(
+        &mut writer,
+        &(
+            "waveform-v1",
+            density,
+            item.end.saturating_sub(item.start),
+            item.time_offset,
+            item.source_duration,
+            item.playback_speed.to_string(),
+            item.repeat_strategy,
+            item.speed_method,
+            generator,
+            item.file.path(),
+            item.track_id,
+            &item.gain,
+            &item.modifiers,
+        ),
+    )
     .expect("waveform inputs must serialize");
-    fingerprint::digest(&input)
+    writer.finish()
 }
 
 /// Results from local caches or the configured voice server are device-specific.
@@ -139,12 +141,8 @@ pub fn load(
         if cancelled() {
             return Err("Waveform generation canceled".into());
         }
-        let length = (frames - start).min(u64::from(SAMPLE_RATE));
-        let samples = renderer.render(
-            &clip,
-            time_from_sample_frame(start, SAMPLE_RATE),
-            time_from_sample_frame(length, SAMPLE_RATE),
-        )?;
+        let length = (frames - start).min(u64::from(SAMPLE_RATE)) as usize;
+        let samples = renderer.render_frames(&clip, start, length)?;
         accumulate_peaks(
             &mut peaks,
             stereo_peaks(&samples),
@@ -160,26 +158,12 @@ pub fn load(
         source.ensure_current()?;
     }
     if let Some(path) = cache
-        && let Err(error) = store_peaks(path, &peaks)
+        && let Err(error) = crate::write_atomic(&path, &peaks)
     {
         tracing::debug!(%error, "Could not cache waveform");
     }
     Ok(peaks)
 }
-
-#[cfg(not(target_arch = "wasm32"))]
-fn store_peaks(path: PathBuf, peaks: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-    let dir = path.parent().expect("waveform cache directory");
-    fs::create_dir_all(dir)?;
-    let mut file = tempfile::NamedTempFile::new_in(dir)?;
-    file.write_all(peaks)?;
-    file.persist(path)?;
-    Ok(())
-}
-
-use math::stereo_peaks;
-pub use math::{accumulate_peaks, peak_count};
 
 pub fn from_stereo_samples(samples: &[f32], sample_rate: u32, density: u32) -> Waveform {
     let rate = sample_rate.max(1);
@@ -193,7 +177,7 @@ impl Waveform {
     pub fn new(peaks: Vec<u8>) -> Self {
         Self {
             max_peak: peaks.iter().copied().max().unwrap_or(0),
-            peak_pyramid: math::peak_pyramid(&peaks).into(),
+            peak_pyramid: peak_pyramid(&peaks).into(),
             peaks: peaks.into(),
         }
     }
@@ -212,74 +196,79 @@ impl Waveform {
     }
 
     pub fn range(&self, left: f64, right: f64) -> f64 {
-        f64::from(math::peak_in_range(
-            &self.peaks,
-            &self.peak_pyramid,
-            left,
-            right,
-        ))
+        f64::from(peak_in_range(&self.peaks, &self.peak_pyramid, left, right))
     }
 }
 
-mod math {
-    use super::CHANNELS;
+pub fn peak_count(frames: u64, rate: u32, density: u32) -> usize {
+    (frames * u64::from(density))
+        .div_ceil(u64::from(rate))
+        .max(1) as usize
+}
 
-    pub fn peak_count(frames: u64, rate: u32, density: u32) -> usize {
-        (frames * u64::from(density))
-            .div_ceil(u64::from(rate))
-            .max(1) as usize
-    }
-
-    pub fn accumulate_peaks(
-        peaks: &mut [u8],
-        samples: impl Iterator<Item = f32>,
-        start: u64,
-        rate: u32,
-        density: u32,
-    ) {
-        for (i, amp) in samples.enumerate() {
-            let bin = ((start + i as u64) * u64::from(density) / u64::from(rate)) as usize;
-            peaks[bin] = peaks[bin].max((amp.clamp(0.0, 1.0) * f32::from(u8::MAX)).round() as u8);
+pub fn accumulate_peaks(
+    peaks: &mut [u8],
+    samples: impl Iterator<Item = f32>,
+    start: u64,
+    rate: u32,
+    density: u32,
+) {
+    let flush = |peaks: &mut [u8], bin: usize, amp: f32| {
+        peaks[bin] = peaks[bin].max((amp.clamp(0.0, 1.0) * f32::from(u8::MAX)).round() as u8);
+    };
+    let mut current: Option<(usize, f32)> = None;
+    for (i, amp) in samples.enumerate() {
+        let bin = ((start + i as u64) * u64::from(density) / u64::from(rate)) as usize;
+        match &mut current {
+            Some((cur_bin, cur_amp)) if *cur_bin == bin => *cur_amp = cur_amp.max(amp),
+            Some((prev_bin, prev_amp)) => {
+                flush(peaks, *prev_bin, *prev_amp);
+                current = Some((bin, 0.0_f32.max(amp)));
+            }
+            None => current = Some((bin, 0.0_f32.max(amp))),
         }
     }
-
-    pub(super) fn stereo_peaks(samples: &[f32]) -> impl Iterator<Item = f32> {
-        samples
-            .as_chunks::<CHANNELS>()
-            .0
-            .iter()
-            .map(|[l, r]| l.abs().max(r.abs()))
+    if let Some((bin, amp)) = current {
+        flush(peaks, bin, amp);
     }
+}
 
-    pub(super) fn peak_in_range(peaks: &[u8], pyramid: &[Vec<u8>], left: f64, right: f64) -> u8 {
-        let last = peaks.len().saturating_sub(1);
-        let mut first = (left.floor() as usize).min(last);
-        let end = (right.ceil() as usize).min(last) + usize::from(!peaks.is_empty());
-        let mut peak = 0;
-        while first < end {
-            let level = (end - first).ilog2().min(first.trailing_zeros()) as usize;
-            let value = if level == 0 {
-                peaks[first]
-            } else {
-                pyramid[level - 1][first >> level]
-            };
-            peak = peak.max(value);
-            first += 1 << level;
-        }
-        peak
-    }
+fn stereo_peaks(samples: &[f32]) -> impl Iterator<Item = f32> {
+    samples
+        .as_chunks::<CHANNELS>()
+        .0
+        .iter()
+        .map(|[l, r]| l.abs().max(r.abs()))
+}
 
-    pub(super) fn peak_pyramid(peaks: &[u8]) -> Vec<Vec<u8>> {
-        let mut pyramid = Vec::with_capacity(peaks.len().checked_ilog2().unwrap_or(0) as usize);
-        let mut prev = peaks;
-        while prev.len() > 1 {
-            let level: Vec<u8> = prev
-                .chunks(2)
-                .map(|pair| pair[0].max(pair.get(1).copied().unwrap_or(0)))
-                .collect();
-            pyramid.push(level);
-            prev = pyramid.last().expect("waveform peak pyramid level");
-        }
-        pyramid
+fn peak_in_range(peaks: &[u8], pyramid: &[Vec<u8>], left: f64, right: f64) -> u8 {
+    let last = peaks.len().saturating_sub(1);
+    let mut first = (left.floor() as usize).min(last);
+    let end = (right.ceil() as usize).min(last) + usize::from(!peaks.is_empty());
+    let mut peak = 0;
+    while first < end {
+        let level = (end - first).ilog2().min(first.trailing_zeros()) as usize;
+        let value = if level == 0 {
+            peaks[first]
+        } else {
+            pyramid[level - 1][first >> level]
+        };
+        peak = peak.max(value);
+        first += 1 << level;
     }
+    peak
+}
+
+fn peak_pyramid(peaks: &[u8]) -> Vec<Vec<u8>> {
+    let mut pyramid = Vec::with_capacity(peaks.len().checked_ilog2().unwrap_or(0) as usize);
+    let mut prev = peaks;
+    while prev.len() > 1 {
+        let level: Vec<u8> = prev
+            .chunks(2)
+            .map(|pair| pair[0].max(pair.get(1).copied().unwrap_or(0)))
+            .collect();
+        pyramid.push(level);
+        prev = pyramid.last().expect("waveform peak pyramid level");
+    }
+    pyramid
 }

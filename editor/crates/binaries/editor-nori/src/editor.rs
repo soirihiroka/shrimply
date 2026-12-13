@@ -69,7 +69,6 @@ pub struct Editor {
     scope_surface: nori_ui::Surface,
     audio_plot: Option<(scopes::Viewport, scopes::Mode)>,
     scope_audio: Option<ika::gpu::audio_scope::AudioScope>,
-    #[cfg(any(target_os = "macos", target_os = "android", target_arch = "wasm32"))]
     waveform: Option<ika::gpu::waveform::Waveform>,
     pub scopes_visible: bool,
     pub scope_extent: [f32; 2],
@@ -213,25 +212,12 @@ impl Editor {
             session.preferences.clone(),
             false,
             |project, config, observer| {
-                #[cfg(not(target_os = "macos"))]
-                {
-                    shrimply_preview_render_vulkan::worker::spawn_worker(
-                        project,
-                        config,
-                        observer,
-                        Some(wake),
-                    )
-                }
-                #[cfg(target_os = "macos")]
-                {
-                    let (commands, events, _) = shrimply_preview_render_metal::spawn_worker(
-                        project,
-                        config,
-                        observer,
-                        Some(wake),
-                    );
-                    (commands, events)
-                }
+                shrimply_preview_render_vulkan::worker::spawn_worker(
+                    project,
+                    config,
+                    observer,
+                    Some(wake),
+                )
             },
         );
         Self {
@@ -255,7 +241,6 @@ impl Editor {
             scope_surface: Default::default(),
             audio_plot: None,
             scope_audio: None,
-            #[cfg(any(target_os = "macos", target_os = "android", target_arch = "wasm32"))]
             waveform: None,
             scope: scopes::Pane::default(),
             scopes_visible: false,

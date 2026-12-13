@@ -1,8 +1,50 @@
 use crate::{
     Component, Frame, Theme,
-    canvas::{Rect, Stroke, StrokeKind, Vec2, vec2},
+    canvas::{Affine2, Rect, Stroke, StrokeKind, Vec2, vec2},
 };
-use std::hash::Hash;
+use std::{hash::Hash, sync::LazyLock};
+
+fn switch_icon_path(checked: bool) -> &'static ika::draw::Path {
+    fn build(points: &[[f32; 2]]) -> ika::draw::Path {
+        let mut path = ika::draw::Path::builder();
+        let mut pts = points
+            .iter()
+            .map(|&[x, y]| lyon_path::math::point(x - 480., y - 480.));
+        path.begin(pts.next().unwrap());
+        for p in pts {
+            path.line_to(p);
+        }
+        path.end(true);
+        path.build()
+    }
+    static CHECK: LazyLock<ika::draw::Path> = LazyLock::new(|| {
+        build(&[
+            [382., 720.],
+            [154., 492.],
+            [211., 435.],
+            [382., 606.],
+            [749., 239.],
+            [806., 296.],
+        ])
+    });
+    static CROSS: LazyLock<ika::draw::Path> = LazyLock::new(|| {
+        build(&[
+            [256., 760.],
+            [200., 704.],
+            [424., 480.],
+            [200., 256.],
+            [256., 200.],
+            [480., 424.],
+            [704., 200.],
+            [760., 256.],
+            [536., 480.],
+            [760., 704.],
+            [704., 760.],
+            [480., 536.],
+        ])
+    });
+    if checked { &CHECK } else { &CROSS }
+}
 
 #[must_use]
 pub struct Switch<'a, A> {
@@ -73,147 +115,121 @@ impl<A: Copy + Eq + Hash> Switch<'_, A> {
 
 impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for Switch<'_, A> {
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
-        if bounds.size().min_element() <= 0.0 {
-            return;
-        }
-        let state = frame.control_state(self.action, bounds, self.checked, self.disabled);
-        frame.register_control(self.action, self.label, bounds, state, crate::Role::Switch);
-        if self.busy
-            && let Some(target) = frame.last_target(self.action)
-        {
-            target.progress = Some(crate::Progress::Indeterminate);
-        }
-        if !frame.is_visible_padded(bounds, 8.0) && !state.focused {
-            return;
-        }
-        let mut style = frame.theme.switch_style(state);
-        let (position, press, _) = frame.control_transitions(
-            self.action,
-            self.label,
-            state,
-            [
-                style.motion,
-                style.press_motion.unwrap_or(style.motion),
-                style.motion,
-            ],
-        );
-        let position = position.clamp(0., 1.);
-        let press = press.clamp(0., 1.);
-        if position != f32::from(u8::from(self.checked)) {
-            let other = frame.theme.switch_style(nori_theme::ButtonState {
-                selected: !self.checked,
-                ..state
-            });
-            let progress = if self.checked {
-                position
-            } else {
-                1. - position
-            };
-            if style.glass.is_some() || style.icon.is_some() {
-                style.track = other.track.lerp(style.track, progress);
-                style.thumb = other.thumb.lerp(style.thumb, progress);
-                if let (Some(from), Some(to)) = (other.icon, style.icon) {
-                    style.icon = Some(from.lerp(to, progress));
-                    style.outline = style
-                        .outline
-                        .or(other.outline)
-                        .map(|color| color.alpha_multiply(1. - position));
+        let Self {
+            label,
+            action,
+            checked,
+            disabled,
+            busy,
+        } = self;
+        frame.interactive_control(
+            action,
+            label,
+            bounds,
+            crate::Role::Switch,
+            checked,
+            disabled,
+            8.0,
+            |frame, state| {
+                let mut style = frame.theme.switch_style(state);
+                let (position, press, _) = frame.control_transitions(
+                    action,
+                    label,
+                    state,
+                    [
+                        style.motion,
+                        style.press_motion.unwrap_or(style.motion),
+                        style.motion,
+                    ],
+                );
+                let (position, press) = (position.clamp(0., 1.), press.clamp(0., 1.));
+                if position != f32::from(u8::from(checked)) {
+                    let other = frame.theme.switch_style(nori_theme::ButtonState {
+                        selected: !checked,
+                        ..state
+                    });
+                    let progress = if checked { position } else { 1. - position };
+                    if style.glass.is_some() || style.icon.is_some() {
+                        style.track = other.track.lerp(style.track, progress);
+                        style.thumb = other.thumb.lerp(style.thumb, progress);
+                        if let (Some(from), Some(to)) = (other.icon, style.icon) {
+                            style.icon = Some(from.lerp(to, progress));
+                            style.outline = style
+                                .outline
+                                .or(other.outline)
+                                .map(|color| color.alpha_multiply(1. - position));
+                        }
+                    } else if progress < 1. {
+                        style = other;
+                    }
                 }
-            } else if progress < 1. {
-                style = other;
-            }
-        }
-        let scale = (bounds.size() / style.size()).min_element().clamp(0.0, 1.0);
-        if scale == 0.0 {
-            return;
-        }
-        let track = Rect::from_center_size(bounds.center(), style.size() * scale);
-        let radius = track.height() * 0.5;
-        let thumb_radius = style.thumb_size * scale * 0.5;
-        let thumb_center = vec2(
-            track.center().x + (position - 0.5) * style.travel * scale,
-            track.center().y,
-        );
-        let canvas = frame.painter.canvas();
-        if state.disabled && style.icon.is_none() {
-            canvas.save_layer(0.5);
-        }
-        frame.painter.rect_filled(track, radius, style.track);
-        if let Some(outline) = style.outline {
-            frame.painter.rect_stroke(
-                track,
-                radius,
-                Stroke::new(2. * scale, outline),
-                StrokeKind::Inside,
-            );
-        }
-        frame.painter.rect_filled(track, radius, style.state_layer);
-        if let Some(glass) = style.glass {
-            let lens = Rect::from_center_size(thumb_center, glass.size(press) * scale);
-            crate::GlassHandle::new(glass, style.thumb, press, state.pressed)
-                .paint(canvas, lens, scale);
-        } else {
-            if let Some(shadow) = style.shadow {
-                canvas.blur(shadow.sigma * scale, || {
-                    canvas.circle(
-                        thumb_center + vec2(0.0, shadow.offset * scale),
-                        thumb_radius,
-                        shadow.color,
-                    );
+                let scale = (bounds.size() / style.size()).min_element().clamp(0.0, 1.0);
+                if scale == 0.0 {
+                    return;
+                }
+                let track = Rect::from_center_size(bounds.center(), style.size() * scale);
+                let radius = track.height() * 0.5;
+                let thumb_radius = style.thumb_size * scale * 0.5;
+                let thumb_center = vec2(
+                    track.center().x + (position - 0.5) * style.travel * scale,
+                    track.center().y,
+                );
+                frame.with_disabled_layer(state.disabled && style.icon.is_none(), |frame| {
+                    let canvas = frame.painter.canvas();
+                    frame.painter.rect_filled(track, radius, style.track);
+                    if let Some(outline) = style.outline {
+                        frame.painter.rect_stroke(
+                            track,
+                            radius,
+                            Stroke::new(2. * scale, outline),
+                            StrokeKind::Inside,
+                        );
+                    }
+                    frame.painter.rect_filled(track, radius, style.state_layer);
+                    if let Some(glass) = style.glass {
+                        let lens = Rect::from_center_size(thumb_center, glass.size(press) * scale);
+                        crate::GlassHandle::new(glass, style.thumb, press, state.pressed)
+                            .paint(canvas, lens, scale);
+                    } else {
+                        if let Some(shadow) = style.shadow {
+                            canvas.blur(shadow.sigma * scale, || {
+                                canvas.circle(
+                                    thumb_center + vec2(0.0, shadow.offset * scale),
+                                    thumb_radius,
+                                    shadow.color,
+                                );
+                            });
+                        }
+                        if let Some(ink) = style.icon {
+                            canvas.circle(
+                                thumb_center,
+                                thumb_radius + 2. * scale * press,
+                                style.thumb,
+                            );
+                            canvas.save();
+                            canvas.transform(Affine2::from_scale_angle_translation(
+                                Vec2::splat(scale / 60.),
+                                0.,
+                                thumb_center,
+                            ));
+                            frame.painter.path_filled(switch_icon_path(checked), ink);
+                            canvas.restore();
+                        } else {
+                            canvas.circle(thumb_center, thumb_radius, style.thumb);
+                        }
+                    }
+                    if state.focused {
+                        frame.painter.focus_ring(
+                            track.outset(Vec2::splat(2.0)),
+                            radius + 2.0,
+                            style.focus,
+                        );
+                    }
                 });
-            }
-            if let Some(ink) = style.icon {
-                // Android 17 SettingsLib expressive: both states use the icon
-                // thumb (24dp, 28dp pressed) and a 16dp vector on a 960 grid.
-                canvas.circle(thumb_center, thumb_radius + 2. * scale * press, style.thumb);
-                let point = |[x, y]: [f32; 2]| {
-                    thumb_center + (vec2(x, y) - Vec2::splat(480.)) * (scale / 60.)
-                };
-                if self.checked {
-                    frame.painter.polygon_filled(
-                        &[
-                            [382., 720.],
-                            [154., 492.],
-                            [211., 435.],
-                            [382., 606.],
-                            [749., 239.],
-                            [806., 296.],
-                        ]
-                        .map(point),
-                        ink,
-                    );
-                } else {
-                    frame.painter.polygon_filled(
-                        &[
-                            [256., 760.],
-                            [200., 704.],
-                            [424., 480.],
-                            [200., 256.],
-                            [256., 200.],
-                            [480., 424.],
-                            [704., 200.],
-                            [760., 256.],
-                            [536., 480.],
-                            [760., 704.],
-                            [704., 760.],
-                            [480., 536.],
-                        ]
-                        .map(point),
-                        ink,
-                    );
-                }
-            } else {
-                canvas.circle(thumb_center, thumb_radius, style.thumb);
-            }
-        }
-        if state.focused {
-            // A two-pixel ring separated from the track by one logical pixel.
-            frame
-                .painter
-                .focus_ring(track.outset(Vec2::splat(2.0)), radius + 2.0, style.focus);
-        }
-        if state.disabled && style.icon.is_none() {
-            canvas.restore();
+            },
+        );
+        if busy && let Some(target) = frame.last_target(action) {
+            target.progress = Some(crate::Progress::Indeterminate);
         }
     }
 }

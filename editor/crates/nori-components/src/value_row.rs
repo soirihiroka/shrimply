@@ -3,7 +3,7 @@ use crate::{
     Button, Component, Frame, Icon, Label, Theme,
     button::Radius,
     canvas::{FontId, Rect, vec2},
-    layout::{Item, VALUE_GAP, row, row_content, value_row},
+    layout::{VALUE_GAP, row_content, split_trailing, value_row},
 };
 use std::hash::Hash;
 
@@ -79,10 +79,8 @@ impl<'a, A, C> ValueRow<'a, A, C> {
 
 impl<A: Copy + Eq + Hash, T: Theme, C: Component<A, T>> Component<A, T> for ValueRow<'_, A, C> {
     fn draw(self, ui: &mut Frame<'_, A, T>, slot: Rect) {
-        let title = self.button.label;
-        let action = self.button.action;
-        let visible = ui.is_visible_padded(slot, 4.0);
-        let slots = visible.then(|| self.slots(slot));
+        let (title, action) = (self.button.label, self.button.action);
+        let slots = ui.is_visible_padded(slot, 4.0).then(|| self.slots(slot));
         let (_, ink) = ui.paint_button(self.button, slot);
         if let Some(target) = ui.last_target(action) {
             target.value = Some(self.value.into());
@@ -90,14 +88,7 @@ impl<A: Copy + Eq + Hash, T: Theme, C: Component<A, T>> Component<A, T> for Valu
         let Some([label, field]) = slots else {
             return;
         };
-        let [mut value, trailing] = row(
-            field,
-            VALUE_GAP,
-            [
-                Item::stretch(vec2(0., field.height())),
-                Item::square(Icon::SIZE),
-            ],
-        );
+        let [mut value, trailing] = split_trailing(field, 0., VALUE_GAP, Icon::SIZE);
         Label::new(title)
             .subtitle(self.subtitle)
             .paint_row(&ui.painter, label, ink);
@@ -110,16 +101,9 @@ impl<A: Copy + Eq + Hash, T: Theme, C: Component<A, T>> Component<A, T> for Valu
             ui.painter
                 .with_clip_rect(value)
                 .system_text_ellipsized(value, self.value, font, ink);
-        } else if FontId::body().line_height() > value.height() {
-            ui.painter.with_clip_rect(value).draw_ellipsized(
-                value,
-                self.value,
-                FontId::body(),
-                ink,
-            );
         } else {
             ui.painter
-                .draw_ellipsized(value, self.value, FontId::body(), ink);
+                .draw_ellipsized_in(value, value, self.value, FontId::body(), ink);
         }
         ui.draw_child(self.trailing, trailing, ink);
     }

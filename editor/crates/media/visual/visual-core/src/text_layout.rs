@@ -12,18 +12,21 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
 };
+
 #[cfg(not(target_arch = "wasm32"))]
 mod native;
 #[cfg(not(target_arch = "wasm32"))]
-pub use native::{ColorGlyphImage, register_application_font};
+pub use native::ColorGlyphImage;
 #[cfg(not(target_arch = "wasm32"))]
 use native::{build, epoch};
+
 #[cfg(target_arch = "wasm32")]
 mod portable;
 #[cfg(target_arch = "wasm32")]
 use ika_fonts::portable::epoch;
 #[cfg(target_arch = "wasm32")]
 use portable::build;
+
 pub fn anchor(
     size: panko::Vec2,
     h_align: TextHorizontalAlign,
@@ -42,6 +45,7 @@ pub fn anchor(
         },
     )
 }
+
 static NEXT_LAYOUT: AtomicU64 = AtomicU64::new(1);
 
 pub struct TextLayout {
@@ -49,21 +53,19 @@ pub struct TextLayout {
     pub path: Path,
     pub subpaths: Vec<Path>,
     pub word_subpaths: Vec<Path>,
-    pub mask_units: Vec<TextMaskUnit>,
+    pub mask_units: Vec<Path>,
     #[cfg(not(target_arch = "wasm32"))]
     color_glyphs: Option<native::ColorGlyphLayout>,
     pub size: panko::Vec2,
 }
 
-pub struct TextMaskUnit {
-    pub path: Path,
-}
-
 const MAX_LAYOUT_CACHE_ENTRIES: usize = 1024;
 const MAX_LAYOUT_CACHE_BYTES: usize = 64 * 1024 * 1024;
+
 thread_local! {
     static LAYOUTS: RefCell<Cache<Key, TextLayout, Rc<TextLayout>>> = RefCell::new(
-        Cache::new(MAX_LAYOUT_CACHE_BYTES, MAX_LAYOUT_CACHE_ENTRIES));
+        Cache::new(MAX_LAYOUT_CACHE_BYTES, MAX_LAYOUT_CACHE_ENTRIES),
+    );
 }
 
 pub fn layout(
@@ -96,14 +98,10 @@ pub fn layout(
     let layout = Rc::new(build(&key));
     key.font_epoch = epoch();
     LAYOUTS.with(|layouts| {
+        let paths_bytes = |paths: &[Path]| paths.iter().map(path_bytes).sum::<usize>();
         let bytes = std::mem::size_of::<TextLayout>()
             + 2 * std::mem::size_of::<Key>()
             + std::mem::size_of_val(key.font_variations.as_ref())
-            + key
-                .font_variations
-                .iter()
-                .map(|(axis, _)| axis.capacity())
-                .sum::<usize>()
             + std::mem::size_of_val(key.font_families.as_ref())
             + key
                 .font_families
@@ -112,13 +110,9 @@ pub fn layout(
                 .sum::<usize>()
             + key.text.len()
             + path_bytes(&layout.path)
-            + layout.subpaths.iter().map(path_bytes).sum::<usize>()
-            + layout.word_subpaths.iter().map(path_bytes).sum::<usize>()
-            + layout
-                .mask_units
-                .iter()
-                .map(|unit| path_bytes(&unit.path))
-                .sum::<usize>();
+            + paths_bytes(&layout.subpaths)
+            + paths_bytes(&layout.word_subpaths)
+            + paths_bytes(&layout.mask_units);
         layouts.borrow_mut().insert(key, Rc::clone(&layout), bytes);
     });
     layout
@@ -133,7 +127,7 @@ struct Key {
     direction: TextDirection,
     font_families: Arc<[FontFamily]>,
     font_style: TextFontStyle,
-    font_variations: Arc<[(String, u32)]>,
+    font_variations: Arc<[([u8; 4], u32)]>,
     font_size: u32,
     font_weight: i32,
     tracking: u32,
@@ -145,20 +139,20 @@ fn path_bytes(path: &Path) -> usize {
     path.iter().count() * (3 * std::mem::size_of::<draw::Point>() + 1)
 }
 
-fn normalized_variations(text: &TextItem) -> Vec<(String, u32)> {
+fn normalized_variations(text: &TextItem) -> Vec<([u8; 4], u32)> {
     let mut variations = text
         .font_variations
         .iter()
-        .filter(|variation| {
-            variation.value.is_finite()
-                && variation.axis.len() == 4
-                && variation.axis.bytes().all(|byte| byte.is_ascii_graphic())
-                && variation.axis != "wght"
-                && variation.axis != "ital"
+        .filter_map(|v| {
+            let tag: [u8; 4] = v.axis.as_bytes().try_into().ok()?;
+            (v.value.is_finite()
+                && tag.iter().all(u8::is_ascii_graphic)
+                && &tag != b"wght"
+                && &tag != b"ital")
+                .then_some((tag, v.value.to_bits()))
         })
-        .map(|variation| (variation.axis.clone(), variation.value.to_bits()))
         .collect::<Vec<_>>();
-    variations.sort_unstable_by(|left, right| left.0.cmp(&right.0));
-    variations.dedup_by(|left, right| left.0 == right.0);
+    variations.sort_unstable_by_key(|&(tag, _)| tag);
+    variations.dedup_by_key(|&mut (tag, _)| tag);
     variations
 }

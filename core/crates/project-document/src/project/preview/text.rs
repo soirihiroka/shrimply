@@ -105,8 +105,8 @@ impl TextAppearanceHandler {
         let offset = self
             .appearance
             .shadow_offset(self.geometry.transform.rotation_degrees);
-        let handle =
-            screen_map(self.geometry, context).transform_point2(self.content_bounds().center() + offset);
+        let handle = screen_map(self.geometry, context)
+            .transform_point2(self.content_bounds().center() + offset);
         self.appearance.shadow_editable() && hit_keypoint(point, handle)
     }
 }

@@ -9,13 +9,13 @@ float4 full_screen(uint index : SV_VertexID) : SV_Position {
   return float4(position * 2.0f - 1.0f, 0.0f, 1.0f);
 }
 
-[[vk::binding(0, 0)]] Texture2D<float4> foreground;
-[[vk::binding(3, 0)]] ByteAddressBuffer packed_rgba;
+Texture2D<float4> foreground;
+ByteAddressBuffer packed_rgba;
 
 struct BufferParameters {
   uint width;
 };
-[[vk::binding(4, 0)]] ConstantBuffer<BufferParameters> buffer_params;
+ConstantBuffer<BufferParameters> buffer_params;
 
 struct AlignedLayer {
   uint width;
@@ -29,8 +29,8 @@ struct AlignedLayer {
   uint source_width;
   uint source_height;
 };
-[[vk::binding(5, 0)]] ConstantBuffer<AlignedLayer> aligned_layer;
-[[vk::binding(6, 0)]] RWStructuredBuffer<uint> aligned_output;
+ConstantBuffer<AlignedLayer> aligned_layer;
+RWStructuredBuffer<uint> aligned_output;
 enum PixelEffectKind : uint {
   ColorCorrection,
   Invert,
@@ -44,9 +44,9 @@ struct PixelParameters {
   float amount;
   float4 values[3];
 };
-[[vk::binding(7, 0)]] ConstantBuffer<PixelParameters> pixel_params;
-[[vk::binding(8, 0)]] StructuredBuffer<float4> lut_buffer;
-[[vk::binding(9, 0)]] ConstantBuffer<ColorGradingSettings> grading_params;
+ConstantBuffer<PixelParameters> pixel_params;
+StructuredBuffer<float4> lut_buffer;
+ConstantBuffer<ColorGradingSettings> grading_params;
 
 Color straight_color(int2 pixel) {
   let sample = foreground.Load(int3(pixel, 0));

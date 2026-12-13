@@ -10,78 +10,78 @@ use shrimply_visual_modifiers::{
 };
 
 pub fn color_correction(
-    modifier: &ColorCorrectionModifier,
-    evaluation: &VisualEvaluation,
-    expressions: &mut TransformExpressionCache,
+    m: &ColorCorrectionModifier,
+    eval: &VisualEvaluation,
+    expr: &mut TransformExpressionCache,
 ) -> ColorCorrectionParams {
-    let mut resolve = |value| resolve_scalar(value, evaluation, expressions);
+    let mut s = |v| resolve_scalar(v, eval, expr);
     ColorCorrectionParams {
-        exposure: resolve(&modifier.exposure).clamp(-10.0, 10.0),
-        gamma: resolve(&modifier.gamma).clamp(0.01, 10.0),
-        temperature: resolve(&modifier.temperature).clamp(-1.0, 1.0),
-        tint: resolve(&modifier.tint).clamp(-1.0, 1.0),
-        brightness: resolve(&modifier.brightness).clamp(-1.0, 1.0),
-        contrast: resolve(&modifier.contrast).clamp(-1.0, 1.0),
-        hue_turns: resolve(&modifier.hue_degrees) / 360.0,
-        saturation: resolve(&modifier.saturation).clamp(0.0, 2.0),
-        value: resolve(&modifier.value).clamp(0.0, 2.0),
+        exposure: s(&m.exposure).clamp(-10.0, 10.0),
+        gamma: s(&m.gamma).clamp(0.01, 10.0),
+        temperature: s(&m.temperature).clamp(-1.0, 1.0),
+        tint: s(&m.tint).clamp(-1.0, 1.0),
+        brightness: s(&m.brightness).clamp(-1.0, 1.0),
+        contrast: s(&m.contrast).clamp(-1.0, 1.0),
+        hue_turns: s(&m.hue_degrees) / 360.0,
+        saturation: s(&m.saturation).clamp(0.0, 2.0),
+        value: s(&m.value).clamp(0.0, 2.0),
     }
 }
 
 pub fn posterize(
-    modifier: &PosterizeModifier,
-    evaluation: &VisualEvaluation,
-    expressions: &mut TransformExpressionCache,
+    m: &PosterizeModifier,
+    eval: &VisualEvaluation,
+    expr: &mut TransformExpressionCache,
 ) -> f32 {
-    resolve_scalar(&modifier.levels, evaluation, expressions).clamp(2.0, 256.0)
+    resolve_scalar(&m.levels, eval, expr).clamp(2.0, 256.0)
 }
 
 pub fn invert(
-    modifier: &InvertModifier,
-    evaluation: &VisualEvaluation,
-    expressions: &mut TransformExpressionCache,
+    m: &InvertModifier,
+    eval: &VisualEvaluation,
+    expr: &mut TransformExpressionCache,
 ) -> f32 {
-    resolve_scalar(&modifier.amount, evaluation, expressions).clamp(0.0, 1.0)
+    resolve_scalar(&m.amount, eval, expr).clamp(0.0, 1.0)
 }
 
 pub fn channel_mixer(
-    modifier: &ChannelMixerModifier,
-    evaluation: &VisualEvaluation,
-    expressions: &mut TransformExpressionCache,
+    m: &ChannelMixerModifier,
+    eval: &VisualEvaluation,
+    expr: &mut TransformExpressionCache,
 ) -> Mat3 {
-    let mut resolve = |value| resolve_scalar(value, evaluation, expressions).clamp(-2.0, 2.0);
+    let mut s = |v| resolve_scalar(v, eval, expr).clamp(-2.0, 2.0);
     Mat3::from_cols_array(&[
-        resolve(&modifier.rr),
-        resolve(&modifier.gr),
-        resolve(&modifier.br),
-        resolve(&modifier.rg),
-        resolve(&modifier.gg),
-        resolve(&modifier.bg),
-        resolve(&modifier.rb),
-        resolve(&modifier.gb),
-        resolve(&modifier.bb),
+        s(&m.rr),
+        s(&m.gr),
+        s(&m.br),
+        s(&m.rg),
+        s(&m.gg),
+        s(&m.bg),
+        s(&m.rb),
+        s(&m.gb),
+        s(&m.bb),
     ])
 }
 
 pub fn colorize_duotone(
-    modifier: &ColorizeDuotoneModifier,
-    evaluation: &VisualEvaluation,
-    expressions: &mut TransformExpressionCache,
+    m: &ColorizeDuotoneModifier,
+    eval: &VisualEvaluation,
+    expr: &mut TransformExpressionCache,
 ) -> (Color, Color) {
     (
-        resolve_color(&modifier.shadow_color, evaluation, expressions).into(),
-        resolve_color(&modifier.highlight_color, evaluation, expressions).into(),
+        resolve_color(&m.shadow_color, eval, expr).into(),
+        resolve_color(&m.highlight_color, eval, expr).into(),
     )
 }
 
 pub fn threshold(
-    modifier: &ThresholdModifier,
-    evaluation: &VisualEvaluation,
-    expressions: &mut TransformExpressionCache,
+    m: &ThresholdModifier,
+    eval: &VisualEvaluation,
+    expr: &mut TransformExpressionCache,
 ) -> (Color, Color, f32) {
     (
-        resolve_color(&modifier.low_color, evaluation, expressions).into(),
-        resolve_color(&modifier.high_color, evaluation, expressions).into(),
-        resolve_scalar(&modifier.threshold, evaluation, expressions).clamp(0.0, 1.0),
+        resolve_color(&m.low_color, eval, expr).into(),
+        resolve_color(&m.high_color, eval, expr).into(),
+        resolve_scalar(&m.threshold, eval, expr).clamp(0.0, 1.0),
     )
 }

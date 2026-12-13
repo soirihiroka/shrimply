@@ -81,8 +81,18 @@ pub(crate) fn detect_beats(samples: &[f32], sample_rate: u32) -> Option<BeatAnal
         return None;
     }
     let correlation_median = median_in_place(&mut corr_values);
-    let period_curve =
-        dynamic_period_curve(&normalized, sample_rate, HOP_SIZE, min_lag, max_lag, period);
+    let log_ints: Vec<f32> = (0..=max_lag * 2)
+        .map(|k| (k.max(1) as f32).log2())
+        .collect();
+    let period_curve = dynamic_period_curve(
+        &normalized,
+        sample_rate,
+        HOP_SIZE,
+        min_lag,
+        max_lag,
+        period,
+        &log_ints[min_lag..=max_lag],
+    );
 
     let mut cumulative = normalized.clone();
     let mut predecessor = vec![None; normalized.len()];
@@ -93,10 +103,11 @@ pub(crate) fn detect_beats(samples: &[f32], sample_rate: u32) -> Option<BeatAnal
         if first >= last {
             continue;
         }
+        let log_expected = log_ints[expected];
         if let Some((best, score)) = (first..=last)
             .map(|c| {
-                let ratio = (i - c) as f32 / expected as f32;
-                (c, cumulative[c] - 8.0 * ratio.log2().powi(2))
+                let diff = log_ints[i - c] - log_expected;
+                (c, cumulative[c] - 8.0 * diff * diff)
             })
             .max_by(|(_, l), (_, r)| l.total_cmp(r))
             && score > 0.0
@@ -165,6 +176,7 @@ fn dynamic_period_curve(
     min_lag: usize,
     max_lag: usize,
     global_period: usize,
+    log_lags: &[f32],
 ) -> Vec<usize> {
     let fps = (sample_rate as usize / hop_size).max(1);
     let half_window = fps.saturating_mul(8) / 2;
@@ -172,11 +184,16 @@ fn dynamic_period_curve(
     if anchors.last().copied() != Some(onset.len() - 1) {
         anchors.push(onset.len() - 1);
     }
-    let lag_count = max_lag + 1 - min_lag;
+    let lag_count = log_lags.len();
     if anchors.len() < 2 || lag_count == 0 {
         return vec![global_period; onset.len()];
     }
 
+    let log_global = log_lags[global_period - min_lag];
+    let prior: Vec<f32> = log_lags
+        .iter()
+        .map(|&log_lag| 0.2 * (-0.5 * ((log_lag - log_global) / 0.75).powi(2)).exp())
+        .collect();
     let scores: Vec<Vec<f32>> = anchors
         .par_iter()
         .map(|&anchor| {
@@ -186,35 +203,36 @@ fn dynamic_period_curve(
                 .map(|lag| autocorr(window, lag))
                 .collect();
             let peak = row.iter().copied().fold(0.0_f32, f32::max);
-            for (i, score) in row.iter_mut().enumerate() {
+            for (score, &bonus) in row.iter_mut().zip(&prior) {
                 if peak > f32::EPSILON {
                     *score /= peak;
                 }
-                *score += 0.2 * log_gauss((min_lag + i) as f32 / global_period as f32, 0.75);
+                *score += bonus;
             }
             row
         })
         .collect();
 
     let mut cumulative = scores[0].clone();
+    let mut next = vec![0.0_f32; lag_count];
     let mut predecessors = vec![vec![0_u16; lag_count]; anchors.len()];
     for anchor in 1..anchors.len() {
-        let (next, pred): (Vec<_>, Vec<_>) = (0..lag_count)
-            .into_par_iter()
-            .map(|i| {
-                let lag = (min_lag + i) as f32;
-                let (prev, score) = (0..lag_count)
-                    .map(|p| {
-                        let ratio = lag / (min_lag + p) as f32;
-                        (p, cumulative[p] - 2.0 * ratio.log2().powi(2))
-                    })
-                    .max_by(|(_, l), (_, r)| l.total_cmp(r))
-                    .expect("tempo lag candidates non-empty");
-                (scores[anchor][i] + score, prev as u16)
-            })
-            .unzip();
-        predecessors[anchor] = pred;
-        cumulative = next;
+        let pred_row = &mut predecessors[anchor];
+        for i in 0..lag_count {
+            let log_lag = log_lags[i];
+            let (mut best_p, mut best_score) = (0_usize, f32::NEG_INFINITY);
+            for p in 0..lag_count {
+                let diff = log_lag - log_lags[p];
+                let score = cumulative[p] - 2.0 * diff * diff;
+                if score > best_score {
+                    best_score = score;
+                    best_p = p;
+                }
+            }
+            next[i] = scores[anchor][i] + best_score;
+            pred_row[i] = best_p as u16;
+        }
+        std::mem::swap(&mut cumulative, &mut next);
     }
 
     let mut lag_idx = argmax(&cumulative).unwrap_or_default();
@@ -269,15 +287,15 @@ fn median_in_place(values: &mut [f32]) -> f32 {
         return 0.0;
     }
     let mid = values.len() / 2;
-    values.select_nth_unstable_by(mid, f32::total_cmp);
+    let (left, &mut mid_val, _) = values.select_nth_unstable_by(mid, f32::total_cmp);
     if values.len().is_multiple_of(2) {
-        let left = values[..mid]
+        let prev = left
             .iter()
             .copied()
             .max_by(f32::total_cmp)
-            .unwrap_or(values[mid]);
-        (left + values[mid]) * 0.5
+            .unwrap_or(mid_val);
+        (prev + mid_val) * 0.5
     } else {
-        values[mid]
+        mid_val
     }
 }

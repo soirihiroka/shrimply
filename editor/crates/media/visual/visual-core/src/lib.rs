@@ -1,61 +1,51 @@
 #![recursion_limit = "256"]
 
-#[cfg(not(target_arch = "wasm32"))]
-pub mod alpha_mask;
+macro_rules! native_mods {
+    ($($vis:vis mod $name:ident;)*) => {
+        $(#[cfg(not(target_arch = "wasm32"))] $vis mod $name;)*
+    };
+}
+
 pub mod background;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod blender;
 pub mod blur;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod camera_reconstruction;
 pub mod clip_transition;
 pub mod color_effects;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod ebi;
-#[cfg(target_arch = "wasm32")]
-#[path = "ebi/browser.rs"]
-pub mod ebi;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod gaussian;
 pub mod generated;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod layered_image;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod modifier_cache;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod modifier_input;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod modifiers;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod motion_blur;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod obj;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod paint;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod raster_modifiers;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod raster_morph;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod sam2;
 pub mod sequence;
 pub mod shape;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod stabilization;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod svg;
 pub mod text;
 pub mod text_layout;
 pub mod transition;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod transparent_fill;
 mod vector_effects;
 pub mod vector_modifiers;
 pub mod vector_morph;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod vectorize;
-#[cfg(not(target_arch = "wasm32"))]
-mod workers;
+
+#[cfg(target_arch = "wasm32")]
+#[path = "ebi/browser.rs"]
+pub mod ebi;
+
+native_mods! {
+    pub mod alpha_mask;
+    pub mod blender;
+    pub mod camera_reconstruction;
+    pub mod ebi;
+    pub mod gaussian;
+    pub mod layered_image;
+    pub mod modifier_cache;
+    pub mod modifier_input;
+    pub mod modifiers;
+    pub mod motion_blur;
+    pub mod obj;
+    pub mod paint;
+    pub mod raster_modifiers;
+    pub mod raster_morph;
+    pub mod sam2;
+    pub mod stabilization;
+    pub mod svg;
+    pub mod transparent_fill;
+    pub mod vectorize;
+    mod workers;
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use workers::shutdown_visual_workers;

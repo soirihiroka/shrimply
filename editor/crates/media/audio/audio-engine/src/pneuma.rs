@@ -1,5 +1,4 @@
 use std::fs;
-use std::io::Write;
 use std::path::PathBuf;
 use std::sync::RwLock;
 
@@ -103,31 +102,17 @@ pub(crate) fn source(
             &cancellation,
             || !cancelled() && original.is_current(),
         )?;
-        let mut downloaded = tempfile::Builder::new()
-            .prefix("shrimply-pneuma-")
-            .suffix(".audio")
-            .tempfile()
-            .map_err(|e| format!("Could not create Pneuma download: {e}"))?;
-        downloaded
-            .write_all(&converted)
-            .map_err(|e| format!("Could not store Pneuma download: {e}"))?;
         original.ensure_current()?;
-        let temporary = cache_dir.join(format!(
-            ".{hash:016x}.{}.opus",
-            uuid::Uuid::new_v4().simple()
-        ));
-        if let Err(error) = super::codec::transcode_to_opus(
-            downloaded.path(),
-            &temporary,
-            Some(PNEUMA_OPUS_RATE),
-            PNEUMA_OPUS_BIT_RATE,
-        ) {
-            let _ = fs::remove_file(&temporary);
-            return Err(error);
-        }
-        original.ensure_current()?;
-        fs::rename(&temporary, &output)
-            .map_err(|e| format!("Could not finish Pneuma cache file: {e}"))?;
+        super::codec::stage_opus_file(&output, false, |staged| {
+            super::codec::transcode_bytes_to_opus(
+                &converted,
+                "audio",
+                staged,
+                Some(PNEUMA_OPUS_RATE),
+                PNEUMA_OPUS_BIT_RATE,
+            )?;
+            original.ensure_current()
+        })?;
         input = output;
     }
     Ok(Some(input))

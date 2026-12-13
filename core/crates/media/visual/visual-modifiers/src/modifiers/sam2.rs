@@ -12,18 +12,27 @@ use uuid::Uuid;
 use super::ModifierModel;
 #[cfg(feature = "preview")]
 use shrimply_preview_provider_nori::{
-    Color, Cursor, Modifiers, PointerButton, PointerEvent, PreviewBuilder, PreviewCanvas,
-    PreviewContext, PreviewEditSink, PreviewProvider, PreviewResponse, PreviewTarget, Rect,
+    Color, Modifiers, PointerButton, PointerEvent, PreviewBuilder, PreviewCanvas, PreviewContext,
+    PreviewEditSink, PreviewProvider, PreviewResponse, PreviewTarget, Rect,
 };
 
 #[cfg(feature = "preview")]
-use super::preview::{self, CanvasPromptSurface};
+use super::preview::{self, CanvasPromptSurface, PromptPoint};
 
 #[cfg(feature = "preview")]
 const BOX_DRAG_THRESHOLD_SQ: f32 = 16.0;
 
 #[derive(
-    Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, strum::Display, strum::EnumIter,
+    Clone,
+    Copy,
+    Debug,
+    Default,
+    Eq,
+    PartialEq,
+    Serialize,
+    Deserialize,
+    strum::Display,
+    strum::EnumIter,
 )]
 #[serde(rename_all = "snake_case")]
 pub enum Sam2PointLabel {
@@ -161,8 +170,14 @@ impl VisitTimelines for Sam2Modifier {
         self.softness.visit_timelines_mut(v);
         if let Some(box_prompt) = &mut self.box_prompt {
             v.visit_id(&mut box_prompt.id);
-            let min = box_prompt.min.min(box_prompt.max).clamp(Vec2::ZERO, Vec2::ONE);
-            let max = box_prompt.min.max(box_prompt.max).clamp(Vec2::ZERO, Vec2::ONE);
+            let min = box_prompt
+                .min
+                .min(box_prompt.max)
+                .clamp(Vec2::ZERO, Vec2::ONE);
+            let max = box_prompt
+                .min
+                .max(box_prompt.max)
+                .clamp(Vec2::ZERO, Vec2::ONE);
             box_prompt.min = min;
             box_prompt.max = max;
         }
@@ -190,7 +205,7 @@ struct Sam2Preview {
     target: PreviewTarget,
     snapshot: Sam2Modifier,
     surface: CanvasPromptSurface,
-    points: Vec<(Uuid, Vec2, Sam2PointLabel, bool)>,
+    points: Vec<PromptPoint<Sam2PointLabel>>,
     box_prompt: Option<Sam2Box>,
     pending: Option<Sam2Pending>,
     active: Option<Sam2Drag>,
@@ -224,18 +239,11 @@ impl Sam2Modifier {
             target,
             snapshot: self.clone(),
             surface,
-            points: self
-                .points
-                .iter()
-                .map(|p| {
-                    (
-                        p.id,
-                        builder.resolve(&p.position),
-                        p.label,
-                        preview::editable(&p.position),
-                    )
-                })
-                .collect(),
+            points: PromptPoint::from_items(
+                &self.points,
+                |p| (p.id, &p.position, p.label),
+                |pos| builder.resolve(pos),
+            ),
             box_prompt: self.box_prompt,
             pending: None,
             active: None,
@@ -247,16 +255,17 @@ impl Sam2Modifier {
 #[cfg(feature = "preview")]
 impl Sam2Preview {
     fn box_corners(b: Sam2Box) -> [Vec2; 4] {
-        [b.min, Vec2::new(b.max.x, b.min.y), b.max, Vec2::new(b.min.x, b.max.y)]
+        [
+            b.min,
+            Vec2::new(b.max.x, b.min.y),
+            b.max,
+            Vec2::new(b.min.x, b.max.y),
+        ]
     }
 
     fn hit(&self, screen: Vec2) -> Option<Sam2Drag> {
-        if let Some((id, ..)) = self
-            .points
-            .iter()
-            .find(|(_, pos, _, editable)| *editable && self.surface.hit_point(screen, *pos))
-        {
-            return Some(Sam2Drag::Point(*id));
+        if let Some(id) = self.surface.hit_points(screen, &self.points) {
+            return Some(Sam2Drag::Point(id));
         }
         let box_prompt = self.box_prompt?;
         Self::box_corners(box_prompt)
@@ -299,14 +308,13 @@ impl PreviewProvider for Sam2Preview {
                 preview::draw_handle(painter, self.surface.to_screen(point), color);
             }
         }
-        for (_, point, label, _) in &self.points {
-            let color = if *label == Sam2PointLabel::Foreground {
+        self.surface.draw_points(painter, &self.points, |label| {
+            if *label == Sam2PointLabel::Foreground {
                 Color::new(0.21, 0.83, 0.34, 1.0)
             } else {
                 Color::new(0.94, 0.27, 0.27, 1.0)
-            };
-            preview::draw_handle(painter, self.surface.to_screen(*point), color);
-        }
+            }
+        });
     }
 
     fn on_pointer(
@@ -317,14 +325,10 @@ impl PreviewProvider for Sam2Preview {
     ) -> PreviewResponse {
         let time = edits.keyframe_time();
         match event {
-            PointerEvent::Hover(input) if self.hit(input.sample.position).is_some() => {
-                preview::hover_cursor(Cursor::Move)
-            }
-            PointerEvent::Hover(input)
-                if self.surface.prompt_point(input.sample.position).is_some() =>
-            {
-                preview::hover_cursor(Cursor::Crosshair)
-            }
+            PointerEvent::Hover(input) => self.surface.hover(
+                input.sample.position,
+                self.hit(input.sample.position).is_some(),
+            ),
             PointerEvent::Begin(input) => {
                 self.active = self.hit(input.sample.position);
                 if self.active.is_some() {
@@ -396,9 +400,9 @@ impl PreviewProvider for Sam2Preview {
                                 .value_at(context.local_time());
                             self.points
                                 .iter_mut()
-                                .find(|(stored_id, ..)| *stored_id == id)
+                                .find(|p| p.id == id)
                                 .expect("dragged SAM2 preview point is missing")
-                                .1 = resolved;
+                                .pos = resolved;
                         }
                         Sam2Drag::BoxCorner { .. } => self.box_prompt = modifier.box_prompt,
                     }
@@ -421,8 +425,12 @@ impl PreviewProvider for Sam2Preview {
                     modifier
                         .seed_position
                         .get_or_insert(context.timeline_position());
-                    self.points
-                        .push((id, pending.position, pending.label, true));
+                    self.points.push(PromptPoint {
+                        id,
+                        pos: pending.position,
+                        meta: pending.label,
+                        editable: true,
+                    });
                 }
                 preview::edit_response(true, true)
             }
@@ -431,19 +439,12 @@ impl PreviewProvider for Sam2Preview {
             }
             PointerEvent::Cancel => {
                 if self.changed {
-                    self.points = self
-                        .snapshot
-                        .points
-                        .iter()
-                        .map(|p| {
-                            (
-                                p.id,
-                                p.position.value_at(context.local_time()),
-                                p.label,
-                                preview::editable(&p.position),
-                            )
-                        })
-                        .collect();
+                    let local_time = context.local_time();
+                    self.points = PromptPoint::from_items(
+                        &self.snapshot.points,
+                        |p| (p.id, &p.position, p.label),
+                        |pos| pos.value_at(local_time),
+                    );
                     self.box_prompt = self.snapshot.box_prompt;
                 }
                 self.pending = None;

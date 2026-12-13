@@ -1,6 +1,6 @@
 use panko::Vec2;
 use shrimply_paint_model::PaintPoint;
-use shrimply_perfect_freehand::StrokePoint;
+use shrimply_perfect_freehand::{InputPoint, StrokePoint};
 
 const CAPSULE_BOUNDARY_ITERATIONS: usize = 32;
 const DISTANCE_EPSILON: f32 = 1.0e-6;
@@ -27,23 +27,21 @@ pub fn partial_stroke_points(points: &[StrokePoint], progress: f32) -> Vec<Strok
     if end == 0 || end == points.len() {
         return points[..end].to_vec();
     }
-    let previous = points[end - 1];
-    let next = points[end];
+    let (previous, next) = (points[end - 1], points[end]);
     let segment_length = next.running_length - previous.running_length;
     let amount = if segment_length > f32::EPSILON {
         (target_length - previous.running_length) / segment_length
     } else {
         0.0
     };
-    let previous_position = previous.point;
-    let position = previous_position.lerp(next.point, amount);
-    let distance = position.distance(previous_position);
-    let mut partial = points[..end].to_vec();
+    let position = previous.point.lerp(next.point, amount);
+    let mut partial = Vec::with_capacity(end + 1);
+    partial.extend_from_slice(&points[..end]);
     partial.push(StrokePoint {
         point: position,
         pressure: previous.pressure + (next.pressure - previous.pressure) * amount,
-        distance,
-        vector: (previous_position - position).normalize_or_zero(),
+        distance: position.distance(previous.point),
+        vector: (previous.point - position).normalize_or_zero(),
         running_length: target_length,
     });
     partial
@@ -58,8 +56,8 @@ pub struct ResolvedPathOffset {
 }
 
 pub fn pressure_diameter_scale(thinning: f32, pressure: Option<f32>) -> f32 {
-    pressure.map_or(1.0, |pressure| {
-        (1.0 - thinning + 2.0 * thinning * pressure.clamp(0.0, 1.0)).max(0.0)
+    pressure.map_or(1.0, |p| {
+        (1.0 - thinning + 2.0 * thinning * p.clamp(0.0, 1.0)).max(0.0)
     })
 }
 
@@ -89,7 +87,7 @@ pub fn polyline_intersects_even_odd_loops(points: &[Vec2], loops: &[Vec<Vec2>]) 
 }
 
 fn point_in_polygon(point: Vec2, polygon: &[Vec2]) -> bool {
-    if polygon.len() < 3 || polygon.iter().any(|point| !point.is_finite()) {
+    if polygon.len() < 3 || polygon.iter().any(|p| !p.is_finite()) {
         return false;
     }
     let mut inside = false;
@@ -109,45 +107,43 @@ fn point_in_polygon(point: Vec2, polygon: &[Vec2]) -> bool {
 }
 
 /// Applies deterministic smooth normal displacement to a prepared polyline.
-pub fn apply_path_offset(points: &mut [Vec2], options: ResolvedPathOffset) {
-    let amplitude = options.amplitude.max(0.0);
-    if points.len() < 2
-        || points.iter().any(|point| !point.is_finite())
-        || !amplitude.is_finite()
-        || amplitude <= f32::EPSILON
-        || !options.spacing.is_finite()
-        || !options.seed.is_finite()
-        || !options.evolution.is_finite()
-    {
+pub(crate) fn apply_path_offsets(points: &mut [Vec2], offsets: &[ResolvedPathOffset]) {
+    if points.len() < 2 || offsets.is_empty() || points.iter().any(|p| !p.is_finite()) {
         return;
     }
-    let spacing = options.spacing.max(PATH_OFFSET_MINIMUM_SPACING);
-    let source = points.to_vec();
-    let mut distance = 0.0;
-    for index in 0..points.len() {
-        if index > 0 {
-            distance += source[index - 1].distance(source[index]);
-        }
-        let previous = source[index.saturating_sub(1)];
-        let next = source[(index + 1).min(source.len() - 1)];
-        let tangent = (next - previous).normalize_or_zero();
-        if tangent == Vec2::ZERO {
+    let mut source = Vec::with_capacity(points.len());
+    for &options in offsets {
+        let amplitude = options.amplitude.max(0.0);
+        if !amplitude.is_finite()
+            || amplitude <= f32::EPSILON
+            || !options.spacing.is_finite()
+            || !options.seed.is_finite()
+            || !options.evolution.is_finite()
+        {
             continue;
         }
-        let coordinate = distance / spacing + options.evolution;
-        let lattice = coordinate.floor();
-        let amount = coordinate - lattice;
-        let start = path_offset_noise(lattice as i64, options.seed);
-        let end = path_offset_noise(lattice as i64 + 1, options.seed);
-        let smooth = amount * amount * (3.0 - 2.0 * amount);
-        let normal = Vec2::new(-tangent.y, tangent.x);
-        points[index] += normal * (start + (end - start) * smooth) * amplitude;
-    }
-}
-
-pub fn apply_path_offsets(points: &mut [Vec2], offsets: &[ResolvedPathOffset]) {
-    for &offset in offsets {
-        apply_path_offset(points, offset);
+        let spacing = options.spacing.max(PATH_OFFSET_MINIMUM_SPACING);
+        source.clear();
+        source.extend_from_slice(points);
+        let mut distance = 0.0;
+        for index in 0..points.len() {
+            if index > 0 {
+                distance += source[index - 1].distance(source[index]);
+            }
+            let tangent = (source[(index + 1).min(source.len() - 1)]
+                - source[index.saturating_sub(1)])
+            .normalize_or_zero();
+            if tangent == Vec2::ZERO {
+                continue;
+            }
+            let coordinate = distance / spacing + options.evolution;
+            let lattice = coordinate.floor();
+            let amount = coordinate - lattice;
+            let start = path_offset_noise(lattice as i64, options.seed);
+            let end = path_offset_noise(lattice as i64 + 1, options.seed);
+            let smooth = amount * amount * (3.0 - 2.0 * amount);
+            points[index] += tangent.perp() * (start + (end - start) * smooth) * amplitude;
+        }
     }
 }
 
@@ -160,25 +156,48 @@ fn path_offset_noise(lattice: i64, seed: f32) -> f32 {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub struct PolylineHit {
-    pub segment_index: Option<usize>,
-    pub segment_t: f32,
-    pub point: Vec2,
-    pub distance: f32,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct EraserInterval {
     pub segment_index: usize,
     pub start: f32,
     pub end: f32,
 }
 
-/// Simplifies raw samples while retaining the original pressure-bearing points.
-pub fn simplify_points(points: &[PaintPoint], tolerance: f32) -> Vec<PaintPoint> {
-    simplified_point_indices(points, tolerance)
-        .into_iter()
-        .map(|index| points[index])
+/// Ramer-Douglas-Peucker simplification over finite raw samples.
+pub(crate) fn simplify_points(points: &[PaintPoint], tolerance: f32) -> Vec<PaintPoint> {
+    if points.len() < 3 || !tolerance.is_finite() || tolerance <= 0.0 {
+        return points.to_vec();
+    }
+    let mut retained = vec![false; points.len()];
+    retained[0] = true;
+    retained[points.len() - 1] = true;
+    let mut ranges = vec![(0, points.len() - 1)];
+    let tolerance_squared = tolerance * tolerance;
+
+    while let Some((start, end)) = ranges.pop() {
+        let mut farthest = None;
+        let mut farthest_distance = tolerance_squared;
+        for index in start + 1..end {
+            let distance = point_to_segment_distance_squared(
+                points[index].position,
+                points[start].position,
+                points[end].position,
+            );
+            if distance > farthest_distance {
+                farthest = Some(index);
+                farthest_distance = distance;
+            }
+        }
+        if let Some(index) = farthest {
+            retained[index] = true;
+            ranges.push((start, index));
+            ranges.push((index, end));
+        }
+    }
+
+    points
+        .iter()
+        .zip(retained)
+        .filter_map(|(&point, keep)| keep.then_some(point))
         .collect()
 }
 
@@ -225,107 +244,38 @@ pub(crate) fn interpolate_missing_pressures(points: &mut [PaintPoint]) {
     }
 }
 
-/// Returns the raw sample indices retained by Ramer-Douglas-Peucker simplification.
-///
-/// Non-finite samples are omitted. A non-positive or non-finite tolerance retains
-/// every finite sample.
-pub fn simplified_point_indices(points: &[PaintPoint], tolerance: f32) -> Vec<usize> {
-    let finite: Vec<_> = points
-        .iter()
-        .enumerate()
-        .filter_map(|(index, point)| point.position.is_finite().then_some(index))
-        .collect();
-    if finite.len() < 3 || !tolerance.is_finite() || tolerance <= 0.0 {
-        return finite;
-    }
-
-    let mut retained = vec![false; finite.len()];
-    retained[0] = true;
-    retained[finite.len() - 1] = true;
-    let mut ranges = vec![(0, finite.len() - 1)];
-    let tolerance_squared = tolerance * tolerance;
-
-    while let Some((start, end)) = ranges.pop() {
-        let mut farthest = None;
-        let mut farthest_distance = tolerance_squared;
-        for index in start + 1..end {
-            let distance = point_to_segment_distance_squared(
-                points[finite[index]].position,
-                points[finite[start]].position,
-                points[finite[end]].position,
-            );
-            if distance > farthest_distance {
-                farthest = Some(index);
-                farthest_distance = distance;
-            }
-        }
-        if let Some(index) = farthest {
-            retained[index] = true;
-            ranges.push((start, index));
-            ranges.push((index, end));
-        }
-    }
-
-    finite
-        .into_iter()
-        .zip(retained)
-        .filter_map(|(index, retained)| retained.then_some(index))
-        .collect()
-}
-
-/// Inserts linearly interpolated samples so no segment is longer than `spacing`.
-pub fn subdivide_points(points: &[PaintPoint], spacing: f32) -> Vec<PaintPoint> {
+/// Inserts linearly interpolated samples directly into `InputPoint`s so no segment exceeds `spacing`.
+pub(crate) fn subdivide_input_points(points: &[PaintPoint], spacing: f32) -> Vec<InputPoint> {
     if points.len() < 2 || !spacing.is_finite() || spacing <= 0.0 {
-        return points.to_vec();
+        return points
+            .iter()
+            .map(|p| InputPoint {
+                point: p.position,
+                pressure: p.pressure,
+            })
+            .collect();
     }
 
     let mut subdivided = Vec::with_capacity(points.len());
-    subdivided.push(points[0]);
+    subdivided.push(InputPoint {
+        point: points[0].position,
+        pressure: points[0].pressure,
+    });
     for pair in points.windows(2) {
         let distance = pair[0].position.distance(pair[1].position);
         let segments = (distance / spacing).ceil().max(1.0) as usize;
         for index in 1..=segments {
             let amount = index as f32 / segments as f32;
-            subdivided.push(PaintPoint {
-                position: pair[0].position.lerp(pair[1].position, amount),
-                pressure: interpolate_pressure(pair[0].pressure, pair[1].pressure, amount),
+            subdivided.push(InputPoint {
+                point: pair[0].position.lerp(pair[1].position, amount),
+                pressure: pair[0]
+                    .pressure
+                    .zip(pair[1].pressure)
+                    .map(|(a, b)| a + (b - a) * amount),
             });
         }
     }
     subdivided
-}
-
-pub fn point_to_polyline(point: Vec2, polyline: &[Vec2]) -> Option<PolylineHit> {
-    if !point.is_finite() {
-        return None;
-    }
-    match polyline {
-        [] => None,
-        [only] => only.is_finite().then(|| PolylineHit {
-            segment_index: None,
-            segment_t: 0.0,
-            point: *only,
-            distance: point.distance(*only),
-        }),
-        _ => polyline
-            .windows(2)
-            .enumerate()
-            .filter(|(_, pair)| pair[0].is_finite() && pair[1].is_finite())
-            .map(|(segment_index, pair)| {
-                let (segment_t, nearest) = closest_point_on_segment(point, pair[0], pair[1]);
-                PolylineHit {
-                    segment_index: Some(segment_index),
-                    segment_t,
-                    point: nearest,
-                    distance: point.distance(nearest),
-                }
-            })
-            .min_by(|left, right| left.distance.total_cmp(&right.distance)),
-    }
-}
-
-pub fn point_to_polyline_distance(point: Vec2, polyline: &[Vec2]) -> Option<f32> {
-    point_to_polyline(point, polyline).map(|hit| hit.distance)
 }
 
 pub fn point_hits_eraser_sweep(
@@ -337,6 +287,20 @@ pub fn point_hits_eraser_sweep(
     radius.is_finite()
         && radius >= 0.0
         && point_to_segment_distance_squared(point, sweep_start, sweep_end) <= radius * radius
+}
+
+pub(crate) fn segment_hits_capsule(
+    start: Vec2,
+    end: Vec2,
+    sweep_start: Vec2,
+    sweep_end: Vec2,
+    radius: f32,
+) -> bool {
+    if !start.is_finite() || !end.is_finite() {
+        return false;
+    }
+    let t = closest_parameter_between_segments(start, end, sweep_start, sweep_end);
+    point_to_segment_distance_squared(start.lerp(end, t), sweep_start, sweep_end) <= radius * radius
 }
 
 /// Finds the portions of each polyline segment covered by a swept circular eraser.
@@ -369,18 +333,6 @@ pub fn eraser_sweep_intervals(
 }
 
 pub(crate) fn point_to_segment_distance_squared(point: Vec2, start: Vec2, end: Vec2) -> f32 {
-    let (_, closest) = closest_point_on_segment(point, start, end);
-    point.distance_squared(closest)
-}
-
-fn interpolate_pressure(start: Option<f32>, end: Option<f32>, amount: f32) -> Option<f32> {
-    match (start, end) {
-        (Some(start), Some(end)) => Some(start + (end - start) * amount),
-        _ => None,
-    }
-}
-
-fn closest_point_on_segment(point: Vec2, start: Vec2, end: Vec2) -> (f32, Vec2) {
     let segment = end - start;
     let length_squared = segment.length_squared();
     let amount = if length_squared <= DISTANCE_EPSILON * DISTANCE_EPSILON {
@@ -388,11 +340,18 @@ fn closest_point_on_segment(point: Vec2, start: Vec2, end: Vec2) -> (f32, Vec2) 
     } else {
         ((point - start).dot(segment) / length_squared).clamp(0.0, 1.0)
     };
-    (amount, start + segment * amount)
+    point.distance_squared(start + segment * amount)
 }
 
 fn segments_intersect(start: Vec2, end: Vec2, other_start: Vec2, other_end: Vec2) -> bool {
-    if !start.is_finite() || !end.is_finite() || !other_start.is_finite() || !other_end.is_finite()
+    if !start.is_finite()
+        || !end.is_finite()
+        || !other_start.is_finite()
+        || !other_end.is_finite()
+        || start.x.max(end.x) < other_start.x.min(other_end.x)
+        || other_start.x.max(other_end.x) < start.x.min(end.x)
+        || start.y.max(end.y) < other_start.y.min(other_end.y)
+        || other_start.y.max(other_end.y) < start.y.min(end.y)
     {
         return false;
     }

@@ -45,13 +45,8 @@ tempfile.workspace = true
 tracing.workspace = true
 uuid = { workspace = true, features = ["v4"] }
 
-[target.'cfg(target_os = "macos")'.dependencies]
-shrimply-preview-render-metal.workspace = true
-
-[target.'cfg(not(any(target_os = "macos", target_arch = "wasm32")))'.dependencies]
-shrimply-preview-render-vulkan.workspace = true
-
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+shrimply-preview-render-vulkan.workspace = true
 reqwest = { workspace = true, features = ["default", "blocking"] }
 rusqlite.workspace = true
 shrimply-trust-core.workspace = true

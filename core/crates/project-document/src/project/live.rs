@@ -174,7 +174,8 @@ impl RecordedControl {
         time: impl Fn(Time) -> Time,
     ) -> Option<Self> {
         let (_, initial) = samples.first()?;
-        let key_id = |index| Uuid::from_u128(item_id.as_u128() ^ u128::from(fnv1a_json(&(id, index))));
+        let key_id =
+            |index| Uuid::from_u128(item_id.as_u128() ^ u128::from(fnv1a_json(&(id, index))));
         let keyframes = |base| TimelineValue {
             id: key_id(0),
             base: TimelineBase::Keyframes(base),
@@ -347,7 +348,6 @@ impl LiveClip {
             }
         });
     }
-
 }
 
 impl super::VisitTimelines for LiveAutomation {

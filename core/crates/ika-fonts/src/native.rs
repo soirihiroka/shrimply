@@ -185,7 +185,7 @@ pub fn prepare(font: &Font, size: f64) -> Result<PreparedFont, String> {
                 .map_err(|e| format!("invalid font resource: {e}"))?;
             let mut builder = tempfile::Builder::new();
             builder.suffix(".ttf");
-            let mut file = match crate::font_cache_directory() {
+            let mut file = match crate::CACHE_DIRECTORY.get() {
                 Some(dir) => builder.tempfile_in(dir),
                 None => builder.tempfile(),
             }

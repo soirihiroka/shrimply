@@ -13,6 +13,7 @@ pub enum Normalization {
     Probability,
     Density,
 }
+
 impl Normalization {
     const MODES: [(&'static str, Self); 3] = [
         ("count", Self::Count),
@@ -42,6 +43,22 @@ pub fn finite_samples(values: &[f64]) -> Result<(), String> {
     Ok(())
 }
 
+fn linspace(domain: [f64; 2], intervals: usize, domain_error: &str) -> Result<Vec<f64>, String> {
+    if domain.iter().any(|value| !value.is_finite()) || domain[0] >= domain[1] {
+        return Err(domain_error.into());
+    }
+    let width = calc("-", domain[1], domain[0])?;
+    (0..=intervals)
+        .map(|index| {
+            calc(
+                "+",
+                domain[0],
+                calc("*", width, index as f64 / intervals as f64)?,
+            )
+        })
+        .collect()
+}
+
 pub fn extent(values: &[f64], padding: f64, include_zero: bool) -> Result<[f64; 2], String> {
     finite_samples(values)?;
     if values.is_empty() {
@@ -53,16 +70,18 @@ pub fn extent(values: &[f64], padding: f64, include_zero: bool) -> Result<[f64; 
     if !padding.is_finite() || padding < 0. {
         return Err("DataRange padding must be finite and nonnegative".into());
     }
-    let mut low = values
-        .iter()
-        .copied()
-        .min_by(f64::total_cmp)
-        .expect("nonempty values");
-    let mut high = values
-        .iter()
-        .copied()
-        .max_by(f64::total_cmp)
-        .expect("nonempty values");
+    let (mut low, mut high) = (
+        values
+            .iter()
+            .copied()
+            .min_by(f64::total_cmp)
+            .expect("nonempty values"),
+        values
+            .iter()
+            .copied()
+            .max_by(f64::total_cmp)
+            .expect("nonempty values"),
+    );
     if include_zero {
         low = low.min(0.);
         high = high.max(0.);
@@ -92,19 +111,11 @@ pub fn bin_edges(domain: [f64; 2], bins: usize) -> Result<Vec<f64>, String> {
     if !(1..=MAX_BINS).contains(&bins) {
         return Err(format!("bins must be an integer from 1 to {MAX_BINS}"));
     }
-    if domain.iter().any(|value| !value.is_finite()) || domain[0] >= domain[1] {
-        return Err("histogram domain must have finite increasing endpoints".into());
-    }
-    let width = calc("-", domain[1], domain[0])?;
-    let mut edges = (0..=bins)
-        .map(|index| {
-            calc(
-                "+",
-                domain[0],
-                calc("*", width, index as f64 / bins as f64)?,
-            )
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut edges = linspace(
+        domain,
+        bins,
+        "histogram domain must have finite increasing endpoints",
+    )?;
     edges[bins] = domain[1];
     validate_edges(&edges)?;
     Ok(edges)
@@ -169,8 +180,7 @@ pub fn ecdf(values: &[f64]) -> Result<Vec<[f64; 2]>, String> {
     let mut points = Vec::new();
     let mut at = 0;
     while at < sorted.len() {
-        let x = sorted[at];
-        let start = at;
+        let (x, start) = (sorted[at], at);
         while at < sorted.len() && sorted[at] == x {
             at += 1;
         }
@@ -192,24 +202,17 @@ pub struct DensityOptions {
     pub bandwidth: Option<f64>,
     pub max_work: usize,
 }
+
 impl DensityOptions {
     fn grid(self) -> Result<Vec<f64>, String> {
         if !(2..=MAX_POINTS).contains(&self.points) {
             return Err(format!("points must be an integer from 2 to {MAX_POINTS}"));
         }
-        if self.domain.iter().any(|value| !value.is_finite()) || self.domain[0] >= self.domain[1] {
-            return Err("density domain must have finite increasing endpoints".into());
-        }
-        let width = calc("-", self.domain[1], self.domain[0])?;
-        (0..self.points)
-            .map(|index| {
-                calc(
-                    "+",
-                    self.domain[0],
-                    calc("*", width, index as f64 / (self.points - 1) as f64)?,
-                )
-            })
-            .collect()
+        linspace(
+            self.domain,
+            self.points - 1,
+            "density domain must have finite increasing endpoints",
+        )
     }
 }
 
@@ -230,8 +233,10 @@ pub fn normal_density(
     grid.into_iter()
         .map(|x| {
             let z = calc("/", calc("-", x, mean)?, deviation)?;
-            let height = calc("/", NORMAL_FACTOR * (-0.5 * z * z).exp(), deviation)?;
-            Ok([x, height])
+            Ok([
+                x,
+                calc("/", NORMAL_FACTOR * (-0.5 * z * z).exp(), deviation)?,
+            ])
         })
         .collect()
 }
@@ -339,15 +344,25 @@ pub fn curve(
     if points.len() < 2 {
         return Ok(points.to_vec());
     }
-    let length=(points.len()-1).checked_mul(subdivisions).and_then(|n|n.checked_add(1)).filter(|n|*n<=MAX_POINTS).ok_or_else(||format!("interpolated curve exceeds {MAX_POINTS} points; reduce subdivisions or input samples"))?;
-    let mut secants = Vec::with_capacity(points.len() - 1);
-    for pair in points.windows(2) {
-        secants.push(calc(
-            "/",
-            calc("-", pair[1][1], pair[0][1])?,
-            calc("-", pair[1][0], pair[0][0])?,
-        )?);
-    }
+    let length = (points.len() - 1)
+        .checked_mul(subdivisions)
+        .and_then(|n| n.checked_add(1))
+        .filter(|&n| n <= MAX_POINTS)
+        .ok_or_else(|| {
+            format!(
+                "interpolated curve exceeds {MAX_POINTS} points; reduce subdivisions or input samples"
+            )
+        })?;
+    let secants = points
+        .windows(2)
+        .map(|pair| {
+            calc(
+                "/",
+                calc("-", pair[1][1], pair[0][1])?,
+                calc("-", pair[1][0], pair[0][0])?,
+            )
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     let mut slopes = Vec::with_capacity(points.len());
     slopes.push(secants[0]);
     for pair in secants.windows(2) {
@@ -357,9 +372,8 @@ pub fn curve(
             } else {
                 // Harmonic mean avoids overflow in products of very large slopes.
                 let scale = pair[0].abs().max(pair[1].abs());
-                scale
-                    * (2. * (pair[0] / scale) * (pair[1] / scale)
-                        / ((pair[0] / scale) + (pair[1] / scale)))
+                let (a, b) = (pair[0] / scale, pair[1] / scale);
+                scale * (2. * a * b / (a + b))
             },
         );
     }
@@ -371,8 +385,7 @@ pub fn curve(
         let (mut a, mut b) = (width * slopes[index], width * slopes[index + 1]);
         // Fritsch-Carlson circle limiter preserves each segment's value envelope.
         if delta == 0. {
-            a = 0.;
-            b = 0.;
+            (a, b) = (0., 0.);
         } else {
             let radius = (a / delta).hypot(b / delta);
             if radius > 3. {
@@ -381,10 +394,10 @@ pub fn curve(
                 b *= factor;
             }
         }
+        let (low_y, high_y) = (pair[0][1].min(pair[1][1]), pair[0][1].max(pair[1][1]));
         for step in 0..subdivisions {
             let t = step as f64 / subdivisions as f64;
-            let t2 = t * t;
-            let t3 = t2 * t;
+            let (t2, t3) = (t * t, t * t * t);
             let y = (2. * t3 - 3. * t2 + 1.) * pair[0][1]
                 + (t3 - 2. * t2 + t) * a
                 + (-2. * t3 + 3. * t2) * pair[1][1]
@@ -394,7 +407,7 @@ pub fn curve(
             }
             out.push([
                 calc("+", pair[0][0], calc("*", width, t)?)?,
-                y.clamp(pair[0][1].min(pair[1][1]), pair[0][1].max(pair[1][1])),
+                y.clamp(low_y, high_y),
             ]);
         }
     }
@@ -415,10 +428,8 @@ pub fn summary(values: &[f64]) -> Result<[f64; 5], String> {
         let rank = (sorted.len() - 1)
             .checked_mul(numerator)
             .ok_or("quantile sample count overflow")?;
-        let index = rank / 4;
-        let fraction = (rank % 4) as f64 / 4.;
-        let a = sorted[index];
-        let b = sorted[(index + 1).min(sorted.len() - 1)];
+        let (index, fraction) = (rank / 4, (rank % 4) as f64 / 4.);
+        let (a, b) = (sorted[index], sorted[(index + 1).min(sorted.len() - 1)]);
         calc("+", calc("*", a, 1. - fraction)?, calc("*", b, fraction)?)
     };
     Ok([

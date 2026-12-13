@@ -117,14 +117,14 @@ pub use shrimply_paint_model::{
 pub use shrimply_path_core::{
     active_project_path, project_directory, recording_directory, set_active_project_path,
 };
+pub use shrimply_project_types::tags::{TagEdit, edit_tags, normalize_tags};
+use shrimply_project_types::tags::{deserialize_tags, serialize_tags};
 pub use shrimply_project_types::{
     AudioClipTransitionCurve, COMMON_FRAME_RATES, CanvasSize, DEFAULT_CANVAS_SIZE,
     DEFAULT_PROJECT_FPS, FrameRate, ItemKey, MAX_CANVAS_DIMENSION, MIN_CANVAS_DIMENSION,
     PROJECT_PRESETS, ProjectPreset, TrackGap, TrackKey, TrackKind, TransitionSide,
     clamp_item_end_to_next_start, frame_rate_choices,
 };
-pub use shrimply_project_types::tags::{TagEdit, edit_tags, normalize_tags};
-use shrimply_project_types::tags::{deserialize_tags, serialize_tags};
 pub use text_files::{MAX_TEXT_FILE_BYTES, TextFiles, text_digest, validate_text_path};
 pub use timing::*;
 
@@ -145,75 +145,46 @@ pub const MAX_VISUAL_CLIP_TRANSITION_ZOOM_SCALE: f32 = 2.0;
 pub const AUDIO_TRACK_GAIN_MIN_DB: f32 = -60.0;
 pub const AUDIO_TRACK_GAIN_MAX_DB: f32 = 36.0;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Project {
-    pub format_version: u32,
-    pub name: String,
-    #[serde(
-        deserialize_with = "deserialize_tags",
-        serialize_with = "serialize_tags"
-    )]
-    pub tags: Vec<String>,
-    #[serde(
-        deserialize_with = "deserialize_fraction",
-        serialize_with = "serialize_fraction"
-    )]
-    pub fps: Fraction,
-    pub canvas_size: CanvasSize,
-    #[serde(alias = "subtitle_tracks")]
-    pub caption_tracks: Vec<CaptionTrack>,
-    pub comment_tracks: Vec<CommentTrack>,
-    #[serde(rename = "visual_tracks", alias = "video_tracks")]
-    pub video_tracks: Vec<VisualTrack>,
-    pub audio_tracks: Vec<AudioTrack>,
-    pub folded_sequences: Vec<FoldedSequence>,
-    pub text_files: TextFiles,
-    pub asset_files: std::sync::Arc<std::collections::BTreeMap<String, Asset>>,
-    pub asset_origins: std::sync::Arc<std::collections::BTreeMap<String, AssetOrigin>>,
-    pub asset_ids: std::sync::Arc<std::collections::BTreeMap<String, uuid::Uuid>>,
-    pub asset_originals: std::sync::Arc<std::collections::BTreeMap<String, Asset>>,
-    #[serde(skip)]
-    pub asset_import_sources: std::collections::BTreeMap<uuid::Uuid, std::path::PathBuf>,
-    #[serde(skip)]
-    pub asset_source_revision: u64,
-    #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
-    pub captured_http_assets: std::collections::BTreeMap<String, Asset>,
-    #[serde(skip)]
-    pub project_http_assets: Option<shrimply_asset::ProjectHttpAssets>,
-    pub expanded_sequence_paths: Vec<Vec<Uuid>>,
-    pub cursor_position: Option<Time>,
-    pub timeline_zoom: Option<Time>,
-    pub preview_guides: Box<PreviewGuides>,
-}
-
-impl Default for Project {
-    fn default() -> Self {
-        Self {
-            format_version: PROJECT_FORMAT_VERSION,
-            name: "Untitled Project".to_string(),
-            tags: Vec::new(),
-            fps: DEFAULT_PROJECT_FPS,
-            canvas_size: DEFAULT_CANVAS_SIZE,
-            caption_tracks: Vec::new(),
-            comment_tracks: Vec::new(),
-            video_tracks: Vec::new(),
-            audio_tracks: Vec::new(),
-            folded_sequences: Vec::new(),
-            text_files: TextFiles::default(),
-            asset_files: Default::default(),
-            asset_origins: Default::default(),
-            asset_ids: Default::default(),
-            asset_originals: Default::default(),
-            asset_import_sources: Default::default(),
-            asset_source_revision: 0,
-            captured_http_assets: Default::default(),
-            project_http_assets: None,
-            expanded_sequence_paths: Vec::new(),
-            cursor_position: None,
-            timeline_zoom: None,
-            preview_guides: Default::default(),
-        }
+default_struct! {
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    pub struct Project {
+        pub format_version: u32 = PROJECT_FORMAT_VERSION,
+        pub name: String = "Untitled Project".to_string(),
+        #[serde(
+            deserialize_with = "deserialize_tags",
+            serialize_with = "serialize_tags"
+        )]
+        pub tags: Vec<String>,
+        #[serde(
+            deserialize_with = "deserialize_fraction",
+            serialize_with = "serialize_fraction"
+        )]
+        pub fps: Fraction = DEFAULT_PROJECT_FPS,
+        pub canvas_size: CanvasSize = DEFAULT_CANVAS_SIZE,
+        #[serde(alias = "subtitle_tracks")]
+        pub caption_tracks: Vec<CaptionTrack>,
+        pub comment_tracks: Vec<CommentTrack>,
+        #[serde(rename = "visual_tracks", alias = "video_tracks")]
+        pub video_tracks: Vec<VisualTrack>,
+        pub audio_tracks: Vec<AudioTrack>,
+        pub folded_sequences: Vec<FoldedSequence>,
+        pub text_files: TextFiles,
+        pub asset_files: std::sync::Arc<std::collections::BTreeMap<String, Asset>>,
+        pub asset_origins: std::sync::Arc<std::collections::BTreeMap<String, AssetOrigin>>,
+        pub asset_ids: std::sync::Arc<std::collections::BTreeMap<String, uuid::Uuid>>,
+        pub asset_originals: std::sync::Arc<std::collections::BTreeMap<String, Asset>>,
+        #[serde(skip)]
+        pub asset_import_sources: std::collections::BTreeMap<uuid::Uuid, std::path::PathBuf>,
+        #[serde(skip)]
+        pub asset_source_revision: u64,
+        #[serde(skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+        pub captured_http_assets: std::collections::BTreeMap<String, Asset>,
+        #[serde(skip)]
+        pub project_http_assets: Option<shrimply_asset::ProjectHttpAssets>,
+        pub expanded_sequence_paths: Vec<Vec<Uuid>>,
+        pub cursor_position: Option<Time>,
+        pub timeline_zoom: Option<Time>,
+        pub preview_guides: Box<PreviewGuides>,
     }
 }
 
@@ -224,21 +195,12 @@ pub struct PreviewGuides {
     pub horizontal: Vec<f32>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct FoldedSequence {
-    pub id: Uuid,
-    pub video_tracks: Vec<VisualTrack>,
-    pub audio_tracks: Vec<AudioTrack>,
-}
-
-impl Default for FoldedSequence {
-    fn default() -> Self {
-        Self {
-            id: Uuid::new_v4(),
-            video_tracks: Vec::new(),
-            audio_tracks: Vec::new(),
-        }
+default_struct! {
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    pub struct FoldedSequence {
+        pub id: Uuid = Uuid::new_v4(),
+        pub video_tracks: Vec<VisualTrack>,
+        pub audio_tracks: Vec<AudioTrack>,
     }
 }
 
@@ -248,7 +210,12 @@ impl FoldedSequence {
             .iter()
             .flat_map(|t| &t.items)
             .map(|i| i.end)
-            .chain(self.audio_tracks.iter().flat_map(|t| &t.items).map(|i| i.end))
+            .chain(
+                self.audio_tracks
+                    .iter()
+                    .flat_map(|t| &t.items)
+                    .map(|i| i.end),
+            )
             .max()
             .unwrap_or(Time::ZERO)
     }
@@ -261,13 +228,14 @@ pub struct SequenceReference {
     pub instance_id: Uuid,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct CaptionTrack {
-    pub id: Uuid,
-    pub enabled: bool,
-    pub language: Option<String>,
-    pub items: Vec<CaptionItem>,
+default_struct! {
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    pub struct CaptionTrack {
+        pub id: Uuid = Uuid::new_v4(),
+        pub enabled: bool = true,
+        pub language: Option<String>,
+        pub items: Vec<CaptionItem>,
+    }
 }
 
 pub fn caption_languages() -> &'static BTreeSet<String> {
@@ -281,7 +249,11 @@ pub fn caption_languages() -> &'static BTreeSet<String> {
         let mut push = |lang: &str, reg: &str| {
             out.insert(format!("{lang}_{reg}"));
         };
-        for (l, (_, r)) in langs.language.iter_copied().chain(ext.language.iter_copied()) {
+        for (l, (_, r)) in langs
+            .language
+            .iter_copied()
+            .chain(ext.language.iter_copied())
+        {
             if let Ok(l) = l.try_into_tinystr() {
                 push(l.as_str(), r.as_str());
             }
@@ -311,52 +283,22 @@ pub fn supported_caption_language(language: &Option<String>) -> Option<String> {
         .cloned()
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct VisualTrack {
-    pub id: Uuid,
-    pub enabled: bool,
-    pub items: Vec<VisualItem>,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct AudioTrack {
-    pub id: Uuid,
-    pub enabled: bool,
-    pub gain_db: f32,
-    pub items: Vec<AudioItem>,
-}
-
-impl Default for CaptionTrack {
-    fn default() -> Self {
-        Self {
-            id: Uuid::new_v4(),
-            enabled: true,
-            language: None,
-            items: Vec::new(),
-        }
+default_struct! {
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    pub struct VisualTrack {
+        pub id: Uuid = Uuid::new_v4(),
+        pub enabled: bool = true,
+        pub items: Vec<VisualItem>,
     }
 }
 
-impl Default for VisualTrack {
-    fn default() -> Self {
-        Self {
-            id: Uuid::new_v4(),
-            enabled: true,
-            items: Vec::new(),
-        }
-    }
-}
-
-impl Default for AudioTrack {
-    fn default() -> Self {
-        Self {
-            id: Uuid::new_v4(),
-            enabled: true,
-            gain_db: 0.0,
-            items: Vec::new(),
-        }
+default_struct! {
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    pub struct AudioTrack {
+        pub id: Uuid = Uuid::new_v4(),
+        pub enabled: bool = true,
+        pub gain_db: f32,
+        pub items: Vec<AudioItem>,
     }
 }
 
@@ -374,147 +316,91 @@ pub enum SvgPaintKind {
     Stroke,
 }
 
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    Default,
-    Serialize,
-    Deserialize,
-    Eq,
-    PartialEq,
-    schemars::JsonSchema,
-    strum::Display,
-    strum::EnumIter,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum RepeatStrategy {
-    Repeat,
-    #[strum(to_string = "Ping Pong")]
-    PingPong,
-    #[default]
-    Hold,
-    Empty,
+snake_enum! {
+    #[derive(schemars::JsonSchema, strum::Display, strum::EnumIter)]
+    pub enum RepeatStrategy {
+        Repeat,
+        #[strum(to_string = "Ping Pong")]
+        PingPong,
+        #[default]
+        Hold,
+        Empty,
+    }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum VideoStabilizationMethod {
-    Off,
-    #[default]
-    L1,
-    MeshFlow,
+snake_enum! {
+    pub enum VideoStabilizationMethod {
+        Off,
+        #[default]
+        L1,
+        MeshFlow,
+    }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MeshFlowAdaptiveWeights {
-    #[default]
-    Original,
-    Flipped,
-    ConstantHigh,
-    ConstantLow,
+snake_enum! {
+    pub enum MeshFlowAdaptiveWeights {
+        #[default]
+        Original,
+        Flipped,
+        ConstantHigh,
+        ConstantLow,
+    }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct VisualItem {
-    pub id: Uuid,
-    pub start: Time,
-    pub end: Time,
-    pub time_offset: Time,
-    pub source_duration: Time,
-    #[serde(
-        deserialize_with = "deserialize_fraction",
-        serialize_with = "serialize_fraction"
-    )]
-    pub playback_speed: Fraction,
-    #[serde(
-        deserialize_with = "deserialize_fraction",
-        serialize_with = "serialize_fraction"
-    )]
-    pub playback_fps: Fraction,
-    pub frame_rate_limit: Option<ClipFrameRate>,
-    pub repeat_strategy: RepeatStrategy,
-    pub stabilize_video: bool,
-    pub stabilization_method: VideoStabilizationMethod,
-    pub stabilization_crop_ratio: f32,
-    pub stabilization_first_derivative_weight: f32,
-    pub stabilization_second_derivative_weight: f32,
-    pub stabilization_third_derivative_weight: f32,
-    pub mesh_flow_rows: u32,
-    pub mesh_flow_columns: u32,
-    pub mesh_flow_smoothing_radius: u32,
-    pub mesh_flow_iterations: u32,
-    pub mesh_flow_adaptive_weights: MeshFlowAdaptiveWeights,
-    pub animation_time_offset: Time,
-    pub motion_blur: VisualMotionBlur,
-    pub transform: Transform,
-    pub modifiers: Vec<VisualModifier>,
-    pub sample_method: TimelineValue<VideoSampleMethod>,
-    pub compositing: VisualCompositing,
-    pub visibility: TimelineValue<TimelineBool>,
-    pub alpha_mask_video: Option<u32>,
-    pub transitions: VisualTransitions,
-    pub svg_color_overrides: Vec<SvgColorOverride>,
-    pub source_width: u32,
-    pub source_height: u32,
-    pub default_transform: Option<Transform>,
-    pub group_id: Option<u64>,
-    pub render_canvas_size: Option<CanvasSize>,
-    pub content: VisualSource,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub video_generation: Option<Box<shrimply_video_generation::VideoGenerationSettings>>,
-    pub track_id: u32,
-    pub file: Asset,
-}
-
-impl Default for VisualItem {
-    fn default() -> Self {
-        Self {
-            id: Uuid::new_v4(),
-            start: Time::ZERO,
-            end: Time::ZERO,
-            time_offset: Time::ZERO,
-            source_duration: Time::ZERO,
-            playback_speed: default_playback_speed(),
-            playback_fps: native_playback_fps(),
-            frame_rate_limit: None,
-            repeat_strategy: RepeatStrategy::default(),
-            stabilize_video: false,
-            stabilization_method: VideoStabilizationMethod::default(),
-            stabilization_crop_ratio: default_video_stabilization_crop_ratio(),
-            stabilization_first_derivative_weight:
-                default_video_stabilization_first_derivative_weight(),
-            stabilization_second_derivative_weight:
-                default_video_stabilization_second_derivative_weight(),
-            stabilization_third_derivative_weight:
-                default_video_stabilization_third_derivative_weight(),
-            mesh_flow_rows: default_mesh_flow_rows(),
-            mesh_flow_columns: default_mesh_flow_columns(),
-            mesh_flow_smoothing_radius: default_mesh_flow_smoothing_radius(),
-            mesh_flow_iterations: default_mesh_flow_iterations(),
-            mesh_flow_adaptive_weights: MeshFlowAdaptiveWeights::default(),
-            animation_time_offset: Time::ZERO,
-            motion_blur: VisualMotionBlur::default(),
-            transform: Transform::from_resolved(ResolvedTransform::IDENTITY),
-            modifiers: Vec::new(),
-            sample_method: Default::default(),
-            compositing: VisualCompositing::default(),
-            visibility: TimelineValue::default(),
-            alpha_mask_video: None,
-            transitions: Default::default(),
-            svg_color_overrides: Vec::new(),
-            source_width: 0,
-            source_height: 0,
-            default_transform: None,
-            group_id: None,
-            render_canvas_size: None,
-            content: VisualSource::default(),
-            video_generation: None,
-            track_id: 0,
-            file: Asset::default(),
-        }
+default_struct! {
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    pub struct VisualItem {
+        pub id: Uuid = Uuid::new_v4(),
+        pub start: Time,
+        pub end: Time,
+        pub time_offset: Time,
+        pub source_duration: Time,
+        #[serde(
+            deserialize_with = "deserialize_fraction",
+            serialize_with = "serialize_fraction"
+        )]
+        pub playback_speed: Fraction = default_playback_speed(),
+        #[serde(
+            deserialize_with = "deserialize_fraction",
+            serialize_with = "serialize_fraction"
+        )]
+        pub playback_fps: Fraction = native_playback_fps(),
+        pub frame_rate_limit: Option<ClipFrameRate>,
+        pub repeat_strategy: RepeatStrategy,
+        pub stabilize_video: bool,
+        pub stabilization_method: VideoStabilizationMethod,
+        pub stabilization_crop_ratio: f32 = default_video_stabilization_crop_ratio(),
+        pub stabilization_first_derivative_weight: f32 =
+            default_video_stabilization_first_derivative_weight(),
+        pub stabilization_second_derivative_weight: f32 =
+            default_video_stabilization_second_derivative_weight(),
+        pub stabilization_third_derivative_weight: f32 =
+            default_video_stabilization_third_derivative_weight(),
+        pub mesh_flow_rows: u32 = default_mesh_flow_rows(),
+        pub mesh_flow_columns: u32 = default_mesh_flow_columns(),
+        pub mesh_flow_smoothing_radius: u32 = default_mesh_flow_smoothing_radius(),
+        pub mesh_flow_iterations: u32 = default_mesh_flow_iterations(),
+        pub mesh_flow_adaptive_weights: MeshFlowAdaptiveWeights,
+        pub animation_time_offset: Time,
+        pub motion_blur: VisualMotionBlur,
+        pub transform: Transform = Transform::from_resolved(ResolvedTransform::IDENTITY),
+        pub modifiers: Vec<VisualModifier>,
+        pub sample_method: TimelineValue<VideoSampleMethod>,
+        pub compositing: VisualCompositing,
+        pub visibility: TimelineValue<TimelineBool>,
+        pub alpha_mask_video: Option<u32>,
+        pub transitions: VisualTransitions,
+        pub svg_color_overrides: Vec<SvgColorOverride>,
+        pub source_width: u32,
+        pub source_height: u32,
+        pub default_transform: Option<Transform>,
+        pub group_id: Option<u64>,
+        pub render_canvas_size: Option<CanvasSize>,
+        pub content: VisualSource,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        pub video_generation: Option<Box<shrimply_video_generation::VideoGenerationSettings>>,
+        pub track_id: u32,
+        pub file: Asset,
     }
 }
 
@@ -531,23 +417,13 @@ pub struct ClipFrameRate(
     pub Fraction,
 );
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, Eq, PartialEq)]
-#[serde(default)]
-pub struct VisualMotionBlur {
-    pub enabled: bool,
-    pub shutter_angle_degrees: u32,
-    pub shutter_phase_degrees: i32,
-    pub samples: u32,
-}
-
-impl Default for VisualMotionBlur {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            shutter_angle_degrees: DEFAULT_MOTION_BLUR_SHUTTER_ANGLE_DEGREES,
-            shutter_phase_degrees: DEFAULT_MOTION_BLUR_SHUTTER_PHASE_DEGREES,
-            samples: DEFAULT_MOTION_BLUR_SAMPLES,
-        }
+default_struct! {
+    #[derive(Clone, Copy, Debug, Serialize, Deserialize, Eq, PartialEq)]
+    pub struct VisualMotionBlur {
+        pub enabled: bool,
+        pub shutter_angle_degrees: u32 = DEFAULT_MOTION_BLUR_SHUTTER_ANGLE_DEGREES,
+        pub shutter_phase_degrees: i32 = DEFAULT_MOTION_BLUR_SHUTTER_PHASE_DEGREES,
+        pub samples: u32 = DEFAULT_MOTION_BLUR_SAMPLES,
     }
 }
 
@@ -587,22 +463,23 @@ pub struct VisualModifier {
     pub effect: ModifierEffect,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct VisualCompositing {
-    pub opacity: TimelineValue<f32>,
-    #[serde(deserialize_with = "deserialize_timeline_value")]
-    pub blend_mode: TimelineValue<LayerBlendMode>,
-    pub alpha_mask: Option<VisualAlphaMask>,
+default_struct! {
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    pub struct VisualCompositing {
+        pub opacity: TimelineValue<f32> = TimelineValue::new_const(1.0),
+        #[serde(deserialize_with = "deserialize_timeline_value")]
+        pub blend_mode: TimelineValue<LayerBlendMode> = TimelineValue::new_const(LayerBlendMode::Normal),
+        pub alpha_mask: Option<VisualAlphaMask>,
+    }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AlphaMaskShape {
-    #[default]
-    Rectangle,
-    Ellipse,
-    Polygon,
+snake_enum! {
+    pub enum AlphaMaskShape {
+        #[default]
+        Rectangle,
+        Ellipse,
+        Polygon,
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -703,16 +580,6 @@ impl VisitTimelines for AudioItem {
     }
 }
 
-impl Default for VisualCompositing {
-    fn default() -> Self {
-        Self {
-            opacity: TimelineValue::new_const(1.0),
-            blend_mode: TimelineValue::new_const(LayerBlendMode::Normal),
-            alpha_mask: None,
-        }
-    }
-}
-
 impl VisualModifier {
     pub fn new(effect: ModifierEffect) -> Self {
         Self {
@@ -785,12 +652,12 @@ impl VisualItem {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, Eq, PartialEq)]
-#[serde(rename_all = "snake_case")]
-pub enum AudioSpeedMethod {
-    Naive,
-    #[default]
-    PreservePitch,
+snake_enum! {
+    pub enum AudioSpeedMethod {
+        Naive,
+        #[default]
+        PreservePitch,
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -804,53 +671,30 @@ pub enum AudioSource {
     Live(Box<LiveClip>),
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct AudioItem {
-    pub id: Uuid,
-    pub start: Time,
-    pub end: Time,
-    pub time_offset: Time,
-    pub source_duration: Time,
-    #[serde(
-        deserialize_with = "deserialize_fraction",
-        serialize_with = "serialize_fraction"
-    )]
-    pub playback_speed: Fraction,
-    pub repeat_strategy: RepeatStrategy,
-    pub speed_method: AudioSpeedMethod,
-    pub enabled: bool,
-    pub gain: Box<GainModifier>,
-    pub beat_detection: bool,
-    pub group_id: Option<u64>,
-    pub source: AudioSource,
-    pub track_id: u32,
-    pub modifiers: Vec<AudioModifier>,
-    pub transitions: AudioTransitions,
-    pub file: Asset,
-}
-
-impl Default for AudioItem {
-    fn default() -> Self {
-        Self {
-            id: Uuid::new_v4(),
-            start: Time::ZERO,
-            end: Time::ZERO,
-            time_offset: Time::ZERO,
-            source_duration: Time::ZERO,
-            playback_speed: default_playback_speed(),
-            repeat_strategy: RepeatStrategy::default(),
-            speed_method: AudioSpeedMethod::default(),
-            enabled: true,
-            gain: Default::default(),
-            beat_detection: false,
-            group_id: None,
-            source: AudioSource::default(),
-            track_id: 0,
-            modifiers: Vec::new(),
-            transitions: Default::default(),
-            file: Default::default(),
-        }
+default_struct! {
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    pub struct AudioItem {
+        pub id: Uuid = Uuid::new_v4(),
+        pub start: Time,
+        pub end: Time,
+        pub time_offset: Time,
+        pub source_duration: Time,
+        #[serde(
+            deserialize_with = "deserialize_fraction",
+            serialize_with = "serialize_fraction"
+        )]
+        pub playback_speed: Fraction = default_playback_speed(),
+        pub repeat_strategy: RepeatStrategy,
+        pub speed_method: AudioSpeedMethod,
+        pub enabled: bool = true,
+        pub gain: Box<GainModifier>,
+        pub beat_detection: bool,
+        pub group_id: Option<u64>,
+        pub source: AudioSource,
+        pub track_id: u32,
+        pub modifiers: Vec<AudioModifier>,
+        pub transitions: AudioTransitions,
+        pub file: Asset,
     }
 }
 
@@ -944,41 +788,22 @@ pub struct AudioTransitions {
     pub to_next: Option<Box<AudioClipTransition>>,
 }
 
-#[derive(Clone, Copy, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct VisualClipTransition {
-    pub target_item_id: Uuid,
-    pub duration: Time,
-    pub kind: VisualClipTransitionKind,
-    pub interpolation: Interpolation,
-    pub direction_degrees: f32,
-    pub softness: f32,
-    pub center: panko::Vec2,
-    pub iris_from_inside: bool,
-    pub clockwise: bool,
-    pub fade_color: Color<u8>,
-    pub dissolve_grain_size: u32,
-    pub zoom_start_scale: f32,
-    pub fade_opacity: bool,
-}
-
-impl Default for VisualClipTransition {
-    fn default() -> Self {
-        Self {
-            target_item_id: Uuid::nil(),
-            duration: Time::ZERO,
-            kind: VisualClipTransitionKind::CrossFade,
-            interpolation: Interpolation::Linear,
-            direction_degrees: 0.0,
-            softness: 0.05,
-            center: Vec2::splat(0.5),
-            iris_from_inside: true,
-            clockwise: true,
-            fade_color: Color::default(),
-            dissolve_grain_size: 4,
-            zoom_start_scale: 0.0,
-            fade_opacity: false,
-        }
+default_struct! {
+    #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
+    pub struct VisualClipTransition {
+        pub target_item_id: Uuid = Uuid::nil(),
+        pub duration: Time,
+        pub kind: VisualClipTransitionKind,
+        pub interpolation: Interpolation = Interpolation::Linear,
+        pub direction_degrees: f32,
+        pub softness: f32 = 0.05,
+        pub center: panko::Vec2 = Vec2::splat(0.5),
+        pub iris_from_inside: bool = true,
+        pub clockwise: bool = true,
+        pub fade_color: Color<u8>,
+        pub dissolve_grain_size: u32 = 4,
+        pub zoom_start_scale: f32,
+        pub fade_opacity: bool,
     }
 }
 
@@ -989,72 +814,46 @@ pub struct AudioClipTransition {
     pub curve: AudioClipTransitionCurve,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum VisualClipTransitionKind {
-    #[default]
-    CrossFade,
-    #[serde(alias = "fade_through_white")]
-    FadeThroughColor,
-    Wipe,
-    Morph,
-    Iris,
-    ClockWipe,
-    Dissolve,
-    Slide,
-    Push,
-    Zoom,
+snake_enum! {
+    pub enum VisualClipTransitionKind {
+        #[default]
+        CrossFade,
+        #[serde(alias = "fade_through_white")]
+        FadeThroughColor,
+        Wipe,
+        Morph,
+        Iris,
+        ClockWipe,
+        Dissolve,
+        Slide,
+        Push,
+        Zoom,
+    }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct VisualTransition {
-    pub duration: Time,
-    pub kind: VisualTransitionKind,
-    pub interpolation: Interpolation,
-    pub slide_rotation_degrees: f32,
-    pub slide_distance: f32,
-    pub write_ordering: WriteOrdering,
-    pub drawing_stroke_overlap: f32,
-    pub drawing_stroke_length_weight: f32,
-    pub drawing_fill_mode: DrawingFillMode,
-    pub morph_unit: MorphUnit,
-    pub effect_amount: f32,
-    pub effect_detail: f32,
-    pub effect_angle_degrees: f32,
-    pub effect_softness: f32,
-    pub circle_direction_strength: f32,
-    pub circle_growth_feather: f32,
-    pub iris_center: panko::Vec2,
-    pub effect_fade: bool,
-    pub effect_evolve_seed: bool,
-    pub effect_seed_frequency: u32,
-}
-
-impl Default for VisualTransition {
-    fn default() -> Self {
-        Self {
-            duration: Time::ZERO,
-            kind: VisualTransitionKind::Fade,
-            interpolation: Interpolation::Linear,
-            slide_rotation_degrees: 0.0,
-            slide_distance: 0.0,
-            write_ordering: WriteOrdering::Sequential,
-            drawing_stroke_overlap: 0.0,
-            drawing_stroke_length_weight: 0.0,
-            drawing_fill_mode: DrawingFillMode::FadeTogether,
-            morph_unit: MorphUnit::Letter,
-            effect_amount: 1.0,
-            effect_detail: 1.0,
-            effect_angle_degrees: 0.0,
-            effect_softness: 0.0,
-            circle_direction_strength: 0.0,
-            circle_growth_feather: 0.0,
-            iris_center: Vec2::splat(0.5),
-            effect_fade: true,
-            effect_evolve_seed: false,
-            effect_seed_frequency: 12,
-        }
+default_struct! {
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    pub struct VisualTransition {
+        pub duration: Time,
+        pub kind: VisualTransitionKind,
+        pub interpolation: Interpolation = Interpolation::Linear,
+        pub slide_rotation_degrees: f32,
+        pub slide_distance: f32,
+        pub write_ordering: WriteOrdering,
+        pub drawing_stroke_overlap: f32,
+        pub drawing_stroke_length_weight: f32,
+        pub drawing_fill_mode: DrawingFillMode,
+        pub morph_unit: MorphUnit,
+        pub effect_amount: f32 = 1.0,
+        pub effect_detail: f32 = 1.0,
+        pub effect_angle_degrees: f32,
+        pub effect_softness: f32,
+        pub circle_direction_strength: f32,
+        pub circle_growth_feather: f32,
+        pub iris_center: panko::Vec2 = Vec2::splat(0.5),
+        pub effect_fade: bool = true,
+        pub effect_evolve_seed: bool,
+        pub effect_seed_frequency: u32 = 12,
     }
 }
 
@@ -1065,71 +864,70 @@ pub struct AudioTransition {
     pub interpolation: Interpolation,
 }
 
-#[derive(
-    Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, schemars::JsonSchema,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum VisualTransitionKind {
-    #[default]
-    Fade,
-    Slide,
-    SlideFade,
-    Morph,
-    Write,
-    Drawing,
-    Create,
-    FacetAssembly,
-    Coalesce,
-    ContourCurrent,
-    SoftRefraction,
-    MorphologicalResolve,
-    LivingFill,
-    Diffusion,
-    ReverseDiffusion,
-    Wipe,
-    Iris,
-    ClockWipe,
-    Zoom,
-    Spin,
-    Blur,
-    Pixelate,
-    Dissolve,
-    TriangularFold,
-    Origami,
-    StreakWipe,
-    Circles,
+snake_enum! {
+    #[derive(schemars::JsonSchema)]
+    pub enum VisualTransitionKind {
+        #[default]
+        Fade,
+        Slide,
+        SlideFade,
+        Morph,
+        Write,
+        Drawing,
+        Create,
+        FacetAssembly,
+        Coalesce,
+        ContourCurrent,
+        SoftRefraction,
+        MorphologicalResolve,
+        LivingFill,
+        Diffusion,
+        ReverseDiffusion,
+        Wipe,
+        Iris,
+        ClockWipe,
+        Zoom,
+        Spin,
+        Blur,
+        Pixelate,
+        Dissolve,
+        TriangularFold,
+        Origami,
+        StreakWipe,
+        Circles,
+    }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AudioTransitionKind {
-    #[default]
-    Fade,
+snake_enum! {
+    pub enum AudioTransitionKind {
+        #[default]
+        Fade,
+    }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WriteOrdering {
-    #[default]
-    Sequential,
-    Simultaneous,
+snake_enum! {
+    pub enum WriteOrdering {
+        #[default]
+        Sequential,
+        Simultaneous,
+    }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DrawingFillMode {
-    #[default]
-    FadeTogether,
-    FadeSequentially,
-    Direct,
+snake_enum! {
+    pub enum DrawingFillMode {
+        #[default]
+        FadeTogether,
+        FadeSequentially,
+        Direct,
+    }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum MorphUnit {
-    #[default]
-    Letter,
-    Word,
+snake_enum! {
+    pub enum MorphUnit {
+        #[default]
+        Letter,
+        Word,
+    }
 }
 
 impl VisualTransition {

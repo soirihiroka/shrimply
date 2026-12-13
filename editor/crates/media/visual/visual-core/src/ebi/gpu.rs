@@ -9,22 +9,6 @@ use shrimply_resource_pipeline::cache::Cache;
 
 const RGBA: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8Unorm;
 
-#[cfg(target_os = "android")]
-mod android;
-#[cfg(target_os = "android")]
-pub use android::AndroidOutput;
-
-#[cfg(any(target_os = "linux", windows))]
-mod vulkan;
-#[cfg(any(target_os = "linux", windows))]
-pub use shrimply_gpu_vulkan::ExportedFrame;
-#[cfg(any(target_os = "linux", windows))]
-pub use vulkan::VulkanOutput;
-#[cfg(target_os = "macos")]
-mod metal;
-#[cfg(target_os = "macos")]
-pub use metal::MetalOutput;
-
 pub struct Renderer {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
@@ -120,7 +104,7 @@ impl Renderer {
         self.convert(&premultiplied, output)
     }
 
-    fn render_premultiplied(
+    pub fn render_premultiplied(
         &mut self,
         visual: &RecordedVisual,
         render_size: CanvasSize,
@@ -167,7 +151,7 @@ impl Renderer {
         Ok(pixels)
     }
 
-    fn record_canvas_region(
+    pub fn record_canvas_region(
         &mut self,
         canvas: &ika::gpu::canvas::Canvas,
         region: ika::gpu::scene::Region,

@@ -1,6 +1,6 @@
 use super::*;
 use crate::project::ItemAddress;
-use crate::timeline_operation::{SequenceTimeline, TimelineOperationContext};
+use crate::timeline_operation::SequenceTimeline;
 
 pub enum KeyAction {
     Cancel,
@@ -16,7 +16,6 @@ pub enum KeyAction {
     ToggleZoom,
 }
 
-/// An immutable selection captured before presenting a native confirmation dialog.
 pub struct TrackDeletion {
     tracks: Vec<project::TrackAddress>,
 }
@@ -31,13 +30,9 @@ impl KeyAction {
             Command::ReplaceProperties => Self::ReplaceProperties,
             Command::Group => Self::Group,
             Command::Ungroup => Self::Ungroup,
-            Command::Split | Command::SplitLeft => Self::Split {
-                select_left: command == Command::SplitLeft,
-            },
+            Command::Split | Command::SplitLeft => Self::Split { select_left: command == Command::SplitLeft },
             Command::RippleTrim => Self::RippleTrim,
-            Command::Delete | Command::RippleCut => Self::Delete {
-                ripple: command == Command::RippleCut,
-            },
+            Command::Delete | Command::RippleCut => Self::Delete { ripple: command == Command::RippleCut },
             Command::Zoom => Self::ToggleZoom,
             _ => unreachable!("timeline shortcut"),
         }
@@ -50,13 +45,9 @@ impl Scene {
         if matches!(action, KeyAction::Cancel) {
             return Ok(None);
         }
-        let project = self.project.borrow();
-        self.context.selected = selection_state::selected_item_addresses(&self.selection, &project);
-        self.context.focus = selection_state::focused_item_address(&self.selection, &project);
         self.context.folded_track = None;
-        self.context.scope = selection_state::active_scope(&self.selection);
-        self.context.tracks = selection_state::selected_track_addresses(&self.selection, &project);
-        drop(project);
+        let project_snapshot = self.project.borrow().clone();
+        self.capture_context_selection(&project_snapshot);
         let context = match action {
             KeyAction::Copy => Some(ContextMenuAction::Copy),
             KeyAction::Cut => Some(ContextMenuAction::Cut),
@@ -73,36 +64,21 @@ impl Scene {
             self.toggle_zoom();
             return Ok(None);
         }
-        let mut edited = self.project.borrow().clone();
+        let mut edited = project_snapshot;
         let scope = SequenceTimeline::new(self.context.scope.clone());
         let position = player_state::current_time(&self.player);
         let mut seek = None;
         let (message, selected) = match action {
             KeyAction::Split { select_left } => {
-                let addresses = scope
-                    .items(&edited)
-                    .into_iter()
-                    .filter(|address| {
-                        scope
-                            .timeline_item_times(&edited, address)
-                            .is_some_and(|(start, end)| start < position && position < end)
-                    })
-                    .collect::<Vec<_>>();
-                let (left, right) =
-                    items::split_item_addresses(&scope, &mut edited, &addresses, position);
-                let selected = if select_left { left } else { right };
+                let candidates = scope.items(&edited);
+                let selected = Self::split_spanning_in(&scope, &mut edited, candidates, position, select_left);
                 if selected.is_empty() {
                     return Ok(None);
                 }
                 ("split-timeline-item", selected)
             }
             KeyAction::RippleTrim => {
-                let Some(result) = items::ripple_trim_item_addresses(
-                    &scope,
-                    &mut edited,
-                    &self.context.selected,
-                    position,
-                ) else {
+                let Some(result) = items::ripple_trim_item_addresses(&scope, &mut edited, &self.context.selected, position) else {
                     return Ok(None);
                 };
                 seek = Some(result.shifted_position);
@@ -115,43 +91,32 @@ impl Scene {
                     }
                 } else if !self.context.selected.is_empty() {
                     if ripple {
-                        let Some(result) = items::ripple_delete_item_addresses(
-                            &scope,
-                            &mut edited,
-                            &self.context.selected,
-                            position,
-                        ) else {
+                        let Some(result) =
+                            items::ripple_delete_item_addresses(&scope, &mut edited, &self.context.selected, position)
+                        else {
                             return Ok(None);
                         };
                         seek = Some(result.shifted_position);
                     } else {
                         for address in &self.context.selected {
-                            edited
-                                .take_item(address)
-                                .ok_or("Selected item no longer exists")?;
+                            edited.take_item(address).ok_or("Selected item no longer exists")?;
                         }
                     }
                 } else {
-                    let clip_count = self
+                    let clip_count: usize = self
                         .context
                         .tracks
                         .iter()
-                        .filter_map(|track| edited.track(track))
-                        .map(|track| match track {
-                            project::TrackRef::Comment(track) => track.items.len(),
-                            project::TrackRef::Caption(track) => track.items.len(),
-                            project::TrackRef::Video(track) => track.items.len(),
-                            project::TrackRef::Audio(track) => track.items.len(),
-                        })
+                        .filter_map(|t| edited.track(t))
+                        .map(context_menu::track_item_count)
                         .sum();
                     if clip_count > 0 {
                         return Ok(Some(ContextMenuRequest::DeleteTracks { clip_count }));
                     }
-                    for track in &self.context.tracks {
-                        if !edited.remove_track(track) {
-                            return Err("Selected track no longer exists".into());
-                        }
-                    }
+                    let tracks = self.context.tracks.clone();
+                    self.remove_tracks_and_commit(&tracks, "Selected track no longer exists")?;
+                    selection_state::set_selected_gap(&self.selection, None);
+                    return Ok(None);
                 }
                 edited.prune_folded_sequences();
                 ("delete-timeline-selection", Vec::<ItemAddress>::new())
@@ -172,23 +137,13 @@ impl Scene {
                 .context
                 .folded_track
                 .clone()
-                .map(|track| vec![track])
+                .map(|t| vec![t])
                 .unwrap_or_else(|| self.context.tracks.clone()),
         }
     }
 
-    pub fn confirm_delete_selected_tracks(
-        &mut self,
-        deletion: TrackDeletion,
-    ) -> Result<(), String> {
-        let mut edited = self.project.borrow().clone();
-        for track in &deletion.tracks {
-            if !edited.remove_track(track) {
-                return Err("Selected track no longer exists".into());
-            }
-        }
-        edited.prune_folded_sequences();
-        self.commit_context_edit(edited, "delete-selected-tracks", Some(Vec::new()))
+    pub fn confirm_delete_selected_tracks(&mut self, deletion: TrackDeletion) -> Result<(), String> {
+        self.remove_tracks_and_commit(&deletion.tracks, "Selected track no longer exists")
     }
 
     fn toggle_zoom(&mut self) {
@@ -201,13 +156,12 @@ impl Scene {
         let duration = folded_sequence::expanded_timeline_end(&project)
             .max(player.duration)
             .max(Time::from_seconds(1));
-        let minimum = min_seconds_per_pixel(frame_step_seconds(&project));
         crate::math::toggle_timeline_zoom(
             &mut self.view,
             duration,
             player.position,
             width,
-            minimum,
+            min_seconds_per_pixel(frame_step_seconds(&project)),
         );
         self.horizontal_scrollbar.cancel_scroll();
         drop(project);

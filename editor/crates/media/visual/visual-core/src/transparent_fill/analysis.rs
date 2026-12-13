@@ -13,7 +13,9 @@ use uuid::Uuid;
 use super::{
     TransparentFillMaskCache, analysis_cache_key, analysis_frames, encode_mask, fill_effect,
 };
-use crate::modifier_input::{find_raster_modifier, poll_frame, render_input_project, rgba_byte_len};
+use crate::modifier_input::{
+    find_raster_modifier, poll_frame, render_input_project, rgba_byte_len,
+};
 
 const MAXIMUM_MASK_WORKERS: usize = 6;
 const MAX_RETAINED_TERMINAL_JOBS: usize = 256;

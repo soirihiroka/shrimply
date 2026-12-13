@@ -4,7 +4,7 @@ use std::{
     sync::Arc,
 };
 
-use crate::modifiers::Eval;
+use crate::vector_modifiers::Eval;
 use hashbrown::HashMap;
 use shrimply_asset::Asset;
 use shrimply_project_document::project::{CanvasSize, VideoItem, VideoItemContent};
@@ -22,19 +22,14 @@ use uuid::Uuid;
 #[derive(Default)]
 pub struct State {
     sessions: HashMap<Asset, ObjRenderSession>,
-    generated: HashMap<(u8, Uuid), CachedSession>,
+    generated: HashMap<Uuid, (u64, ObjRenderSession)>,
     composed: Option<Arc<ObjRenderSession>>,
     expressions: TransformExpressionCache,
 }
 
-struct CachedSession {
-    key: u64,
-    session: ObjRenderSession,
-}
-
 enum ObjectSource {
     File(Asset),
-    Generated(u8, Uuid),
+    Generated(Uuid),
 }
 
 pub struct Request<'a> {
@@ -51,13 +46,9 @@ pub struct Request<'a> {
 pub use shrimply_render_3d_core::PreparedFrame as Prepared;
 
 impl State {
-    pub fn matches(&self, item: &VideoItem) -> bool {
-        matches!(&item.content, VideoItemContent::Obj(_))
-    }
-
     pub fn prepare(&mut self, request: Request<'_>) -> Result<Prepared, String> {
         let VideoItemContent::Obj(scene) = &request.item.content else {
-            return Err("OBJ renderer received a non-OBJ visual".to_string());
+            return Err("OBJ renderer received a non-OBJ visual".into());
         };
         let eval = VisualEvaluation::for_item_with_audio(
             request.project,
@@ -151,18 +142,13 @@ impl State {
                     push_object(
                         &mut e,
                         &mut objects,
-                        ObjectSource::Generated(0, modifier.id),
+                        ObjectSource::Generated(modifier.id),
                         &text.transform,
                         &text.material,
                     );
-                    ensure_generated(
-                        &mut self.generated,
-                        0,
-                        modifier.id,
-                        key,
-                        "<3D text>",
-                        || shrimply_text_3d::generate_mesh(&geometry).map_err(|e| e.to_string()),
-                    )?;
+                    ensure_generated(&mut self.generated, modifier.id, key, "<3D text>", || {
+                        shrimply_text_3d::generate_mesh(&geometry).map_err(|e| e.to_string())
+                    })?;
                 }
                 Scene3dModifierEffect::Shape(shape) => {
                     let geometry = shrimply_shape_3d::Geometry {
@@ -185,28 +171,20 @@ impl State {
                     push_object(
                         &mut e,
                         &mut objects,
-                        ObjectSource::Generated(1, modifier.id),
+                        ObjectSource::Generated(modifier.id),
                         &shape.transform,
                         &shape.material,
                     );
-                    ensure_generated(
-                        &mut self.generated,
-                        1,
-                        modifier.id,
-                        key,
-                        "<3D shape>",
-                        || shrimply_shape_3d::generate_mesh(geometry).map_err(|e| e.to_string()),
-                    )?;
+                    ensure_generated(&mut self.generated, modifier.id, key, "<3D shape>", || {
+                        shrimply_shape_3d::generate_mesh(geometry).map_err(|e| e.to_string())
+                    })?;
                 }
                 Scene3dModifierEffect::Ground(ground) => {
+                    use shrimply_visual_modifiers::scene_3d::GroundKind;
                     params.grounds.push(GroundParams {
                         shape: match ground.kind {
-                            shrimply_visual_modifiers::scene_3d::GroundKind::Infinite => {
-                                GroundShape::Infinite
-                            }
-                            shrimply_visual_modifiers::scene_3d::GroundKind::Square => {
-                                GroundShape::Square
-                            }
+                            GroundKind::Infinite => GroundShape::Infinite,
+                            GroundKind::Square => GroundShape::Square,
                         },
                         size: e.r(&ground.size),
                         composite_enabled: ground.composite_enabled,
@@ -244,14 +222,14 @@ impl State {
                 let current = self
                     .sessions
                     .get(path)
-                    .map(|session| session.matches_asset(path))
+                    .map(|s| s.matches_asset(path))
                     .transpose()
-                    .map_err(|error| error.to_string())?
+                    .map_err(|e| e.to_string())?
                     .unwrap_or(false);
                 if !current {
                     self.sessions.insert(
                         path.clone(),
-                        ObjRenderSession::load(path).map_err(|error| error.to_string())?,
+                        ObjRenderSession::load(path).map_err(|e| e.to_string())?,
                     );
                 }
             }
@@ -264,12 +242,12 @@ impl State {
                         .sessions
                         .get(path)
                         .expect("configured 3D object session is loaded"),
-                    ObjectSource::Generated(tag, id) => {
+                    ObjectSource::Generated(id) => {
                         &self
                             .generated
-                            .get(&(*tag, *id))
+                            .get(id)
                             .expect("configured 3D generated session is available")
-                            .session
+                            .1
                     }
                 },
                 transform: scene.model,
@@ -277,21 +255,21 @@ impl State {
             })
             .collect();
 
-        if let Some(ground) = params.grounds.first() {
+        if let Some(g) = params.grounds.first() {
             params.shadow_receiver_enabled = true;
-            params.ground_composite_enabled = ground.composite_enabled;
-            params.ground_intensity = ground.intensity;
-            params.shadow_receiver_position = ground.position;
-            params.shadow_receiver_rotation_degrees = ground.rotation_degrees;
-            params.shadow_receiver_opacity = ground.opacity;
-            params.ground_shadow_strength = ground.shadow_strength;
-            params.ground_reflection = ground.reflection;
-            params.ground_roughness = ground.roughness;
+            params.ground_composite_enabled = g.composite_enabled;
+            params.ground_intensity = g.intensity;
+            params.shadow_receiver_position = g.position;
+            params.shadow_receiver_rotation_degrees = g.rotation_degrees;
+            params.shadow_receiver_opacity = g.opacity;
+            params.ground_shadow_strength = g.shadow_strength;
+            params.ground_reflection = g.reflection;
+            params.ground_roughness = g.roughness;
         }
         params.transmission = if params.shading_model == ShadingModel::Pbr {
             objects
                 .iter()
-                .map(|(_, scene)| scene.material.transmission)
+                .map(|(_, s)| s.material.transmission)
                 .fold(0.0, f32::max)
         } else {
             0.0
@@ -300,10 +278,10 @@ impl State {
         if self
             .composed
             .as_ref()
-            .is_none_or(|session| session.identity() != &scene_identity)
+            .is_none_or(|s| s.identity() != &scene_identity)
         {
             self.composed = Some(Arc::new(
-                ObjRenderSession::compose(&scene_objects).map_err(|error| error.to_string())?,
+                ObjRenderSession::compose(&scene_objects).map_err(|e| e.to_string())?,
             ));
         }
         let session = self
@@ -320,8 +298,7 @@ impl State {
         } else {
             RenderQuality::Interactive
         };
-        let width = request.render_canvas.width.max(1);
-        let height = request.render_canvas.height.max(1);
+        let [width, height] = crate::generated::size(request.render_canvas);
         let uniforms = params.uniforms(width, height).map_err(|e| e.to_string())?;
         let environment = params
             .environment_file
@@ -330,7 +307,7 @@ impl State {
             .transpose()
             .map_err(|e| e.to_string())?;
         Ok(Prepared {
-            session: session.clone(),
+            session: Arc::clone(session),
             params,
             uniforms,
             environment,
@@ -341,79 +318,77 @@ impl State {
 }
 
 fn ensure_generated(
-    generated: &mut HashMap<(u8, Uuid), CachedSession>,
-    tag: u8,
+    generated: &mut HashMap<Uuid, (u64, ObjRenderSession)>,
     id: Uuid,
     key: u64,
     label: &str,
     build: impl FnOnce() -> Result<shrimply_scene_3d::ObjMesh, String>,
 ) -> Result<(), String> {
-    if generated
-        .get(&(tag, id))
-        .is_none_or(|session| session.key != key)
-    {
-        let mesh = build()?;
-        generated.insert(
-            (tag, id),
-            CachedSession {
-                key,
-                session: ObjRenderSession::generated(
-                    label,
-                    vec![key as u32, (key >> 32) as u32],
-                    mesh,
-                ),
-            },
-        );
+    if generated.get(&id).is_none_or(|(cached, _)| *cached != key) {
+        let session =
+            ObjRenderSession::generated(label, vec![key as u32, (key >> 32) as u32], build()?);
+        generated.insert(id, (key, session));
     }
     Ok(())
 }
 
-fn text_geometry_key(geometry: &shrimply_text_3d::Geometry<'_>) -> u64 {
-    let mut key = DefaultHasher::new();
-    ika_fonts::native::system_font_epoch()
-        .expect("load shared native font map")
-        .hash(&mut key);
-    geometry.text.hash(&mut key);
-    geometry.font_families.hash(&mut key);
-    geometry.font_style.hash(&mut key);
-    for variation in geometry.font_variations {
-        variation.axis.hash(&mut key);
-        variation.value.to_bits().hash(&mut key);
+fn hash_f32s(h: &mut DefaultHasher, values: &[f32]) {
+    for &v in values {
+        v.to_bits().hash(h);
     }
-    geometry.h_align.hash(&mut key);
-    geometry.v_align.hash(&mut key);
-    geometry.direction.hash(&mut key);
-    [
-        geometry.font_weight,
-        geometry.font_size,
-        geometry.depth,
-        geometry.roundness,
-        geometry.smoothness,
-    ]
-    .map(f32::to_bits)
-    .hash(&mut key);
-    key.finish()
 }
 
-fn shape_geometry_key(geometry: shrimply_shape_3d::Geometry) -> u64 {
-    let mut key = DefaultHasher::new();
-    geometry.shape.hash(&mut key);
-    geometry.rounding_strategy.hash(&mut key);
-    geometry.size.to_array().map(f32::to_bits).hash(&mut key);
-    [
-        geometry.corner_radius,
-        geometry.edge_roundness,
-        geometry.smoothness,
-        geometry.star_points,
-        geometry.star_inner_radius_percent,
-        geometry.arrow_shaft_width_percent,
-        geometry.arrow_head_length_percent,
-        geometry.cross_arm_thickness_percent,
-        geometry.disk_inner_radius_percent,
-        geometry.disk_completion_degrees,
-        geometry.torus_inner_radius_percent,
-    ]
-    .map(f32::to_bits)
-    .hash(&mut key);
-    key.finish()
+fn text_geometry_key(g: &shrimply_text_3d::Geometry<'_>) -> u64 {
+    let mut h = DefaultHasher::new();
+    ika_fonts::native::system_font_epoch()
+        .expect("load shared native font map")
+        .hash(&mut h);
+    (
+        g.text,
+        g.font_families,
+        g.font_style,
+        g.h_align,
+        g.v_align,
+        g.direction,
+    )
+        .hash(&mut h);
+    for v in g.font_variations {
+        (v.axis.as_str(), v.value.to_bits()).hash(&mut h);
+    }
+    hash_f32s(
+        &mut h,
+        &[
+            g.font_weight,
+            g.font_size,
+            g.depth,
+            g.roundness,
+            g.smoothness,
+        ],
+    );
+    h.finish()
+}
+
+fn shape_geometry_key(g: shrimply_shape_3d::Geometry) -> u64 {
+    let mut h = DefaultHasher::new();
+    (g.shape, g.rounding_strategy).hash(&mut h);
+    hash_f32s(
+        &mut h,
+        &[
+            g.size.x,
+            g.size.y,
+            g.size.z,
+            g.corner_radius,
+            g.edge_roundness,
+            g.smoothness,
+            g.star_points,
+            g.star_inner_radius_percent,
+            g.arrow_shaft_width_percent,
+            g.arrow_head_length_percent,
+            g.cross_arm_thickness_percent,
+            g.disk_inner_radius_percent,
+            g.disk_completion_degrees,
+            g.torus_inner_radius_percent,
+        ],
+    );
+    h.finish()
 }

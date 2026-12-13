@@ -1,14 +1,11 @@
 use std::{collections::VecDeque, io::Write};
 
-use ffmpeg_next::{format::Pixel, frame::Video};
+use ffmpeg_next::frame::Video;
 use flate2::{Compression, Decompress, FlushDecompress, Status, write::ZlibEncoder};
 use panko::Color;
 use rayon::prelude::*;
 
-use super::{
-    STREAM_MAX_LONG_EDGE, STREAM_MAX_SHORT_EDGE,
-    scaler::{FrameScaler, ScalerInput},
-};
+use super::{STREAM_MAX_LONG_EDGE, STREAM_MAX_SHORT_EDGE};
 
 const MAX_PENDING_MASKS: usize = 64;
 
@@ -42,45 +39,7 @@ impl PendingMasks {
     }
 }
 
-pub(super) struct Resizer {
-    pub(super) input: (Pixel, u32, u32),
-    scaler: FrameScaler,
-    frame: Video,
-}
-
-impl Resizer {
-    pub(super) fn new(input: (Pixel, u32, u32), output: (u32, u32)) -> Result<Self, String> {
-        Ok(Self {
-            input,
-            scaler: FrameScaler::new()?,
-            frame: Video::new(input.0, output.0, output.1),
-        })
-    }
-
-    pub(super) fn resize(&mut self, source: ScalerInput<'_>) -> Result<&Video, String> {
-        self.scaler.run(source, &mut self.frame)?;
-        unpremultiply(&mut self.frame);
-        Ok(&self.frame)
-    }
-}
-
-pub(super) fn premultiply(frame: &mut Video) {
-    map_pixels(frame, |pixel| {
-        if pixel[3] != u8::MAX {
-            *pixel = Color::from(*pixel).premultiply().to_array();
-        }
-    });
-}
-
-pub(super) fn unpremultiply(frame: &mut Video) {
-    map_pixels(frame, |pixel| {
-        if pixel[3] != u8::MAX {
-            *pixel = Color::from(*pixel).unpremultiply().to_array();
-        }
-    });
-}
-
-fn map_pixels(frame: &mut Video, map: impl Fn(&mut [u8; 4]) + Sync + Send) {
+pub(super) fn convert_alpha(frame: &mut Video, premultiply: bool) {
     let width = frame.width() as usize * 4;
     let height = frame.height() as usize;
     let stride = frame.stride(0);
@@ -89,38 +48,50 @@ fn map_pixels(frame: &mut Video, map: impl Fn(&mut [u8; 4]) + Sync + Send) {
         .par_chunks_mut(stride)
         .take(height)
         .for_each(|row| {
-            row[..width]
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .for_each(&map);
+            for pixel in row[..width].as_chunks_mut::<4>().0 {
+                if pixel[3] != u8::MAX {
+                    let color = Color::from(*pixel);
+                    *pixel = if premultiply {
+                        color.premultiply()
+                    } else {
+                        color.unpremultiply()
+                    }
+                    .to_array();
+                }
+            }
         });
 }
 
-pub(super) fn compress(frame: &Video) -> Result<Vec<u8>, String> {
+pub(super) fn compress(frame: &Video, scratch: &mut Vec<u8>) -> Result<Vec<u8>, String> {
     let width = frame.width() as usize;
     let height = frame.height() as usize;
-    let plane: Vec<u8> = frame
-        .data(0)
-        .chunks(frame.stride(0))
-        .take(height)
-        .flat_map(|row| row[3..width * 4].iter().step_by(4).copied())
-        .collect();
-    compress_plane(&plane)
-}
-
-pub(super) fn compress_plane(plane: &[u8]) -> Result<Vec<u8>, String> {
-    if plane.iter().all(|&alpha| alpha == u8::MAX) {
+    scratch.clear();
+    scratch.reserve(width * height);
+    let mut any_transparent = false;
+    for row in frame.data(0).chunks(frame.stride(0)).take(height) {
+        for pixel in row[..width * 4].as_chunks::<4>().0 {
+            let alpha = pixel[3];
+            any_transparent |= alpha != u8::MAX;
+            scratch.push(alpha);
+        }
+    }
+    if !any_transparent {
         return Ok(Vec::new());
     }
     let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
     encoder
-        .write_all(plane)
+        .write_all(scratch)
         .map_err(|error| error.to_string())?;
     encoder.finish().map_err(|error| error.to_string())
 }
 
-pub(super) fn apply(mask: &[u8], width: u32, height: u32, rgba: &mut [u8]) -> Result<(), String> {
+pub(super) fn apply(
+    mask: &[u8],
+    width: u32,
+    height: u32,
+    rgba: &mut [u8],
+    scratch: &mut Vec<u8>,
+) -> Result<(), String> {
     if mask.is_empty() {
         return Ok(());
     }
@@ -129,10 +100,10 @@ pub(super) fn apply(mask: &[u8], width: u32, height: u32, rgba: &mut [u8]) -> Re
     }
     let pixels = width as usize * height as usize;
     // The extra byte distinguishes a complete mask from an oversized stream.
-    let mut plane = vec![0; pixels + 1];
+    scratch.resize(pixels + 1, 0);
     let mut decoder = Decompress::new(true);
     let status = decoder
-        .decompress(mask, &mut plane, FlushDecompress::Finish)
+        .decompress(mask, scratch, FlushDecompress::Finish)
         .map_err(|error| error.to_string())?;
     if status != Status::StreamEnd
         || decoder.total_in() != mask.len() as u64
@@ -140,7 +111,12 @@ pub(super) fn apply(mask: &[u8], width: u32, height: u32, rgba: &mut [u8]) -> Re
     {
         return Err("Invalid live alpha mask length".into());
     }
-    for (pixel, &alpha) in rgba.as_chunks_mut::<4>().0.iter_mut().zip(&plane[..pixels]) {
+    for (pixel, &alpha) in rgba
+        .as_chunks_mut::<4>()
+        .0
+        .iter_mut()
+        .zip(&scratch[..pixels])
+    {
         pixel[3] = alpha;
     }
     Ok(())

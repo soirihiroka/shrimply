@@ -1,17 +1,15 @@
 use hashbrown::HashSet;
-use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, Ordering},
-    mpsc::{self, TryRecvError},
-};
+use std::sync::mpsc;
 
 use shrimply_audio_engine::GeneratedAudio;
 use shrimply_player_core::{self as player_state, ProjectChange};
 
 use crate::{
+    compute_job::{ActiveJob, CancelHandle, JobMessage, PollOutcome},
     items::{ItemKey, TrackKind},
     project::{AudioItem, AudioSource, AudioTrack, Project, Time},
-    scene::{Scene, selected_timeline_items, selected_timeline_tracks},
+    scene::Scene,
+    selection_state,
 };
 
 const PREVIEW_LENGTH: usize = 80;
@@ -119,39 +117,16 @@ pub enum Update {
     Failed(String),
 }
 
-#[derive(Clone)]
-pub struct Handle {
-    cancelled: Arc<AtomicBool>,
-    active_request: Arc<Mutex<Option<shrimply_tts::CancellationToken>>>,
+pub type Handle = CancelHandle;
+
+pub(crate) struct Progress {
+    current: usize,
+    total: usize,
+    message: String,
+    preview: String,
 }
 
-impl Handle {
-    pub fn cancel(&self) {
-        if self.cancelled.swap(true, Ordering::Relaxed) {
-            return;
-        }
-        if let Some(request) = self
-            .active_request
-            .lock()
-            .expect("caption speech active request poisoned")
-            .as_ref()
-        {
-            request.cancel();
-        }
-    }
-}
-
-pub(crate) struct Job {
-    receiver: mpsc::Receiver<Message>,
-    handle: Handle,
-    revision: u64,
-}
-
-impl Drop for Job {
-    fn drop(&mut self) {
-        self.handle.cancel();
-    }
-}
+pub(crate) type Job = ActiveJob<Progress, RunResult>;
 
 struct GeneratedSpeech {
     job: CaptionSpeechJob,
@@ -164,22 +139,12 @@ struct GenerationFailure {
     error: String,
 }
 
-struct RunResult {
+pub(crate) struct RunResult {
     generated: Vec<GeneratedSpeech>,
     failures: Vec<GenerationFailure>,
     skipped: usize,
     unattempted: usize,
     cancelled: bool,
-}
-
-enum Message {
-    Progress {
-        current: usize,
-        total: usize,
-        message: String,
-        preview: String,
-    },
-    Done(RunResult),
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -198,15 +163,17 @@ pub fn models(server_url: &str) -> Result<Vec<shrimply_tts::TtsModel>, String> {
 impl Scene {
     pub fn caption_speech_plan(&self) -> Result<Plan, String> {
         let project = self.project.borrow();
-        let selected_items = selected_timeline_items(&self.selection);
+        let selected_items = selection_state::selected_items(&self.selection);
         let mut jobs = jobs_for_items(&project, &selected_items);
         let mut candidate_count = selected_items
             .iter()
             .filter(|key| key.kind == TrackKind::Caption)
             .count();
         if candidate_count == 0 {
-            let tracks = selected_timeline_tracks(&self.selection);
-            for key in tracks.iter().filter(|key| key.kind == TrackKind::Caption) {
+            for key in selection_state::selected_tracks(&self.selection)
+                .into_iter()
+                .filter(|key| key.kind == TrackKind::Caption)
+            {
                 candidate_count += project
                     .caption_tracks
                     .get(key.track_index)
@@ -243,19 +210,14 @@ impl Scene {
             return Err("Text-to-speech settings do not match the selected model".into());
         }
         let (sender, receiver) = mpsc::channel();
-        let handle = Handle {
-            cancelled: Arc::new(AtomicBool::new(false)),
-            active_request: Arc::new(Mutex::new(None)),
-        };
+        let handle = CancelHandle::new();
         let worker = handle.clone();
-        let skipped = plan.skipped;
-        let revision = plan.revision;
         #[cfg(not(target_arch = "wasm32"))]
         let directory = crate::project::project_directory();
         let generate = async move {
             let result = run_generation(
                 plan.jobs,
-                skipped,
+                plan.skipped,
                 options,
                 worker,
                 &sender,
@@ -263,7 +225,7 @@ impl Scene {
                 &directory,
             )
             .await;
-            let _ = sender.send(Message::Done(result));
+            let _ = sender.send(JobMessage::Done(result));
         };
         #[cfg(target_arch = "wasm32")]
         wasm_bindgen_futures::spawn_local(generate);
@@ -278,11 +240,12 @@ impl Scene {
                 .spawn(move || runtime.block_on(generate))
                 .map_err(|error| format!("Could not start speech generation: {error}"))?;
         }
-        self.active_caption_speech = Some(Job {
+        self.active_caption_speech = Some(ActiveJob::new(
             receiver,
-            handle: handle.clone(),
-            revision,
-        });
+            handle.clone(),
+            plan.revision,
+            (),
+        ));
         Ok(handle)
     }
 
@@ -291,60 +254,32 @@ impl Scene {
     }
 
     pub(crate) fn poll_caption_speech(&mut self) -> bool {
-        let Some(job) = self.active_caption_speech.as_ref() else {
-            return false;
-        };
-        let mut progress = None;
-        let terminal = loop {
-            match job.receiver.try_recv() {
-                Ok(message @ Message::Done(_)) => break Some(message),
-                Ok(message @ Message::Progress { .. }) => progress = Some(message),
-                Err(TryRecvError::Empty) => break None,
-                Err(TryRecvError::Disconnected) => {
-                    self.active_caption_speech.take();
-                    self.caption_speech_updates.clear();
-                    self.caption_speech_updates.push_back(Update::Failed(
-                        "Speech generation worker stopped unexpectedly".into(),
-                    ));
-                    return true;
+        let update = match ActiveJob::poll(&mut self.active_caption_speech) {
+            PollOutcome::Idle | PollOutcome::Running(None) => return false,
+            PollOutcome::Running(Some(p)) => Update::Progress {
+                current: p.current,
+                total: p.total,
+                message: p.message,
+                preview: p.preview,
+            },
+            PollOutcome::Disconnected => {
+                Update::Failed("Speech generation worker stopped unexpectedly".into())
+            }
+            PollOutcome::Finished {
+                value, revision, ..
+            } => {
+                if player_state::snapshot(&self.player).revision != revision {
+                    Update::Failed("The project changed while speech was being generated".into())
+                } else {
+                    match self.apply_caption_speech(value) {
+                        Ok(summary) => Update::Finished(summary),
+                        Err(error) => Update::Failed(error),
+                    }
                 }
             }
         };
-        let had_progress = progress.is_some();
-        if let Some(Message::Progress {
-            current,
-            total,
-            message,
-            preview,
-        }) = progress
-        {
-            self.caption_speech_updates.clear();
-            self.caption_speech_updates.push_back(Update::Progress {
-                current,
-                total,
-                message,
-                preview,
-            });
-        }
-        let Some(Message::Done(result)) = terminal else {
-            return had_progress;
-        };
-        let job = self
-            .active_caption_speech
-            .take()
-            .expect("active speech generation exists");
         self.caption_speech_updates.clear();
-        if player_state::snapshot(&self.player).revision != job.revision {
-            self.caption_speech_updates.push_back(Update::Failed(
-                "The project changed while speech was being generated".into(),
-            ));
-        } else {
-            let update = match self.apply_caption_speech(result) {
-                Ok(summary) => Update::Finished(summary),
-                Err(error) => Update::Failed(error),
-            };
-            self.caption_speech_updates.push_back(update);
-        }
+        self.caption_speech_updates.push_back(update);
         true
     }
 
@@ -408,9 +343,16 @@ impl Scene {
         }
         #[cfg(target_arch = "wasm32")]
         candidate.index_assets()?;
-        crate::project::commit_edit_checked(&candidate, "generate-speech")?;
-        let duration = candidate.duration();
-        *self.project.borrow_mut() = candidate;
+        self.commit_project_edit(
+            candidate,
+            "generate-speech",
+            ProjectChange {
+                audio: true,
+                audio_waveforms: true,
+                inspector: true,
+                ..Default::default()
+            },
+        )?;
         #[cfg(not(target_arch = "wasm32"))]
         for (_, file) in items {
             file.keep();
@@ -421,19 +363,25 @@ impl Scene {
             keys.clone(),
             keys.first().copied(),
         );
-        player_state::refresh_project(
-            &self.player,
-            ProjectChange {
-                duration: Some(duration),
-                audio: true,
-                audio_waveforms: true,
-                inspector: true,
-                ..ProjectChange::default()
-            },
-        );
         summary.generated = keys.len();
         Ok(summary)
     }
+}
+
+fn job_from_item(
+    track_index: usize,
+    item_index: usize,
+    item: &crate::project::CaptionItem,
+) -> Option<CaptionSpeechJob> {
+    let text = crate::caption::clean_text_for_speech(&item.text);
+    (item.end > item.start && !text.is_empty()).then_some(CaptionSpeechJob {
+        caption_id: item.id,
+        track_index,
+        item_index,
+        start: item.start,
+        end: item.end,
+        text,
+    })
 }
 
 fn jobs_for_items(project: &Project, keys: &[ItemKey]) -> Vec<CaptionSpeechJob> {
@@ -446,17 +394,9 @@ fn jobs_for_items(project: &Project, keys: &[ItemKey]) -> Vec<CaptionSpeechJob> 
                 .get(key.track_index)?
                 .items
                 .get(key.item_index)?;
-            let text = crate::caption::clean_text_for_speech(&item.text);
-            (seen.insert(item.id) && item.end > item.start && !text.is_empty()).then_some(
-                CaptionSpeechJob {
-                    caption_id: item.id,
-                    track_index: key.track_index,
-                    item_index: key.item_index,
-                    start: item.start,
-                    end: item.end,
-                    text,
-                },
-            )
+            seen.insert(item.id)
+                .then(|| job_from_item(key.track_index, key.item_index, item))
+                .flatten()
         })
         .collect()
 }
@@ -467,17 +407,7 @@ fn jobs_for_track(project: &Project, track_index: usize) -> Vec<CaptionSpeechJob
         .get(track_index)
         .into_iter()
         .flat_map(|track| track.items.iter().enumerate())
-        .filter_map(|(item_index, item)| {
-            let text = crate::caption::clean_text_for_speech(&item.text);
-            (item.end > item.start && !text.is_empty()).then_some(CaptionSpeechJob {
-                caption_id: item.id,
-                track_index,
-                item_index,
-                start: item.start,
-                end: item.end,
-                text,
-            })
-        })
+        .filter_map(|(item_index, item)| job_from_item(track_index, item_index, item))
         .collect()
 }
 
@@ -486,14 +416,14 @@ async fn run_generation(
     skipped: usize,
     options: Options,
     handle: Handle,
-    sender: &mpsc::Sender<Message>,
+    sender: &mpsc::Sender<JobMessage<Progress, RunResult>>,
     #[cfg(not(target_arch = "wasm32"))] directory: &std::path::Path,
 ) -> RunResult {
     let total = jobs.len();
     let mut generated = Vec::new();
     let mut failures = Vec::new();
     for (index, job) in jobs.into_iter().enumerate() {
-        if handle.cancelled.load(Ordering::Relaxed) {
+        if handle.is_cancelled() {
             break;
         }
         let mut settings = options.settings.clone();
@@ -503,47 +433,35 @@ async fn run_generation(
             &options.model,
             job.end.saturating_sub(job.start).seconds,
         );
-        let cancellation = match shrimply_tts::CancellationToken::new(&options.server_url) {
-            Ok(cancellation) => cancellation,
+        let guard = match handle.begin_request(&options.server_url) {
+            Ok(Some(guard)) => guard,
+            Ok(None) => break,
             Err(error) => {
                 failures.push(GenerationFailure { job, error });
                 continue;
             }
         };
-        *handle
-            .active_request
-            .lock()
-            .expect("caption speech active request poisoned") = Some(cancellation.clone());
-        if handle.cancelled.load(Ordering::Relaxed) {
-            cancellation.cancel();
-            handle
-                .active_request
-                .lock()
-                .expect("caption speech active request poisoned")
-                .take();
-            break;
-        }
         let preview = preview(&job.text, PREVIEW_LENGTH);
-        let _ = sender.send(Message::Progress {
+        let _ = sender.send(JobMessage::Progress(Progress {
             current: index + 1,
             total,
             message: "Sending request…".into(),
             preview: preview.clone(),
-        });
+        }));
         let result = async {
             let request = shrimply_tts::speech_request(&options.model, &settings)?;
             let speech = shrimply_tts::synthesize_async(
                 &options.server_url,
-                &cancellation,
+                &guard,
                 &request,
                 |message| {
-                    let _ = sender.send(Message::Progress {
+                    let _ = sender.send(JobMessage::Progress(Progress {
                         current: index + 1,
                         total,
                         message: message.to_string(),
                         preview: preview.clone(),
-                    });
-                    !handle.cancelled.load(Ordering::Relaxed)
+                    }));
+                    !handle.is_cancelled()
                 },
             )
             .await?;
@@ -554,14 +472,8 @@ async fn run_generation(
             Ok::<_, String>((file, speech.speed_factor))
         }
         .await;
-        handle
-            .active_request
-            .lock()
-            .expect("caption speech active request poisoned")
-            .take();
-        // A server can still return a completed chunk after cancellation.
-        // Drop its staged file and preserve only previously completed chunks.
-        if handle.cancelled.load(Ordering::Relaxed) {
+        drop(guard);
+        if handle.is_cancelled() {
             break;
         }
         match result {

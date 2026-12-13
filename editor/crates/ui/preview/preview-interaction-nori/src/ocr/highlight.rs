@@ -8,7 +8,7 @@ use shrimply_property_model::timeline_value::{
     Interpolation, TimelineBase, TimelineBool, TimelineValue, TimelineVectorKeyframe,
 };
 
-use super::{HIGHLIGHT_ALPHA, Selection, math};
+use super::{HIGHLIGHT_ALPHA, Selection, text_rectangle};
 
 impl Selection {
     /// Insert each detected region above the source layers in the same edit.
@@ -35,7 +35,7 @@ impl Selection {
             .min(end.saturating_sub(start).saturating_sub(step));
         let rectangles: Vec<_> = self
             .quads(Vec2::new(canvas.width as f32, canvas.height as f32))
-            .filter_map(math::text_rectangle)
+            .filter_map(text_rectangle)
             .collect();
         if rectangles.is_empty() {
             return Err("The selection has no usable text bounds".into());
@@ -55,7 +55,7 @@ impl Selection {
                                 .visibility
                                 .expression
                                 .as_ref()
-                                .is_some_and(|expression| expression.enabled))
+                                .is_some_and(|e| e.enabled))
                     })
             })
             .map_or(0, |index| index + 1);

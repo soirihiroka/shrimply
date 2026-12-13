@@ -260,32 +260,45 @@ impl<A, T, P> View<A, T, P> {
 
     /// Resolve structure and geometry independently of GPU or platform setup.
     pub fn layout(&mut self, scratch: FrameScratch<'_>, bounds: Rect) {
-        self.arrange(scratch, bounds, &TextEnvironment::current());
+        arrange_node(
+            &mut self.node,
+            &mut self.bounds,
+            scratch,
+            bounds,
+            &TextEnvironment::current(),
+        );
     }
+}
 
-    fn arrange(&mut self, scratch: FrameScratch<'_>, bounds: Rect, text: &TextEnvironment) {
-        let mut changed = self.bounds != bounds;
-        self.bounds = bounds;
-        let Node::Group(group) = &mut self.node else {
-            return;
-        };
-        if group.structure.dirty()
-            && let Some(reconcile) = &mut group.reconcile
-        {
-            group.structure.track(|| reconcile(&mut group.children));
-            changed = true;
+fn arrange_node<A, T, P>(
+    node: &mut Node<A, T, P>,
+    slot: &mut Rect,
+    scratch: FrameScratch<'_>,
+    bounds: Rect,
+    text: &TextEnvironment,
+) {
+    let mut changed = *slot != bounds;
+    *slot = bounds;
+    let Node::Group(group) = node else {
+        return;
+    };
+    if group.structure.dirty()
+        && let Some(reconcile) = &mut group.reconcile
+    {
+        group.structure.track(|| reconcile(&mut group.children));
+        changed = true;
+    }
+    if changed || group.layout.dirty() || group.text.as_ref() != Some(text) {
+        group.text = Some(text.clone());
+        let placements = scratch.slice(group.children.len(), Rect::default());
+        group.layout.track(|| (group.arrange)(bounds, placements));
+        for (child, &rect) in group.children.iter_mut().zip(placements.iter()) {
+            arrange_node(&mut child.node, &mut child.bounds, scratch, rect, text);
         }
-        if changed || group.layout.dirty() || group.text.as_ref() != Some(text) {
-            group.text = Some(text.clone());
-            let placements = scratch.slice(group.children.len(), Rect::default());
-            group.layout.track(|| (group.arrange)(bounds, placements));
-            for (child, &rect) in group.children.iter_mut().zip(placements.iter()) {
-                child.arrange(scratch, rect, text);
-            }
-        } else {
-            for child in &mut group.children {
-                child.arrange(scratch, child.bounds, text);
-            }
+    } else {
+        for child in &mut group.children {
+            let rect = child.bounds;
+            arrange_node(&mut child.node, &mut child.bounds, scratch, rect, text);
         }
     }
 }
@@ -293,9 +306,15 @@ impl<A, T, P> View<A, T, P> {
 impl<A: Copy + Eq + Hash, T: Theme + Copy + PartialEq, P: PartialEq + Clone> View<A, T, P> {
     pub fn draw(&mut self, frame: &mut Frame<'_, A, T>, bounds: Rect, props: &P) {
         let revision = frame.compose(|frame| {
-            let text = TextEnvironment::current();
-            self.arrange(frame.scratch, bounds, &text);
-            Inputs::revision(&mut self.inputs, &frame.theme, props, &text)
+            let revision = Inputs::revision(&mut self.inputs, &frame.theme, props);
+            arrange_node(
+                &mut self.node,
+                &mut self.bounds,
+                frame.scratch,
+                bounds,
+                self.inputs.as_ref().unwrap().text(),
+            );
+            revision
         });
         self.paint(frame, props, revision);
     }

@@ -52,52 +52,33 @@ pub(crate) fn notify_subscribers() {
     }
 }
 
-#[cfg(any(feature = "native", all(feature = "portable", not(target_arch = "wasm32"))))]
+#[cfg(any(
+    feature = "native",
+    all(feature = "portable", not(target_arch = "wasm32"))
+))]
 pub(crate) static APPLICATION_FILES: std::sync::RwLock<Vec<std::path::PathBuf>> =
     std::sync::RwLock::new(Vec::new());
 #[cfg(any(feature = "native", feature = "portable"))]
 pub(crate) static APPLICATION_REVISION: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
-#[cfg(any(feature = "fontconfig", all(feature = "portable", not(target_arch = "wasm32"))))]
-static SYSTEM_DIRECTORIES: std::sync::OnceLock<Vec<std::path::PathBuf>> =
+#[cfg(any(
+    feature = "fontconfig",
+    all(feature = "portable", not(target_arch = "wasm32"))
+))]
+pub(crate) static SYSTEM_DIRECTORIES: std::sync::OnceLock<Vec<std::path::PathBuf>> =
     std::sync::OnceLock::new();
 #[cfg(feature = "native")]
-static CACHE_DIRECTORY: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
-
-#[cfg(feature = "portable")]
-pub(crate) fn application_font_revision() -> u64 {
-    APPLICATION_REVISION.load(std::sync::atomic::Ordering::Acquire)
-}
-
-#[cfg(all(feature = "portable", not(target_arch = "wasm32")))]
-pub(crate) fn application_font_files(from: usize) -> Vec<std::path::PathBuf> {
-    APPLICATION_FILES
-        .read()
-        .expect("application font registry poisoned")[from..]
-        .to_vec()
-}
+pub(crate) static CACHE_DIRECTORY: std::sync::OnceLock<std::path::PathBuf> =
+    std::sync::OnceLock::new();
 
 #[cfg(feature = "fontconfig")]
-pub(crate) fn set_host_font_resources(
-    directories: &[std::path::PathBuf],
-    cache: &std::path::Path,
-) {
-    let updated = SYSTEM_DIRECTORIES.set(directories.to_vec()).is_ok()
-        | CACHE_DIRECTORY.set(cache.to_path_buf()).is_ok();
-    if updated {
+pub(crate) fn set_host_font_resources(directories: &[std::path::PathBuf], cache: &std::path::Path) {
+    if SYSTEM_DIRECTORIES.set(directories.to_vec()).is_ok()
+        | CACHE_DIRECTORY.set(cache.to_path_buf()).is_ok()
+    {
         APPLICATION_REVISION.fetch_add(1, std::sync::atomic::Ordering::Release);
         notify_subscribers();
     }
-}
-
-#[cfg(all(feature = "portable", not(target_arch = "wasm32")))]
-pub(crate) fn system_font_directories() -> Option<&'static [std::path::PathBuf]> {
-    SYSTEM_DIRECTORIES.get().map(Vec::as_slice)
-}
-
-#[cfg(feature = "native")]
-pub(crate) fn font_cache_directory() -> Option<&'static std::path::Path> {
-    CACHE_DIRECTORY.get().map(std::path::PathBuf::as_path)
 }
 
 /// Explicit font assets or ordered native family fallbacks.
@@ -135,8 +116,7 @@ impl Font {
             .flat_map(|list| list.split(','))
         {
             let name = name.trim();
-            let name = if let Some(quote) = name.chars().next().filter(|&c| c == '\'' || c == '"')
-            {
+            let name = if let Some(quote) = name.chars().next().filter(|&c| c == '\'' || c == '"') {
                 name.strip_prefix(quote)
                     .and_then(|s| s.strip_suffix(quote))
                     .ok_or("font family has an unclosed quote")?
@@ -148,9 +128,7 @@ impl Font {
                 families.push(name.to_owned());
             }
         }
-        let font = Self::Family(families.into());
-        font.validate()?;
-        Ok(font)
+        Ok(Self::Family(families.into()))
     }
 
     pub fn validate(&self) -> Result<(), String> {

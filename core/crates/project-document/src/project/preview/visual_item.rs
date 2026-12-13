@@ -339,29 +339,27 @@ impl TransformHandler {
                         let constraints =
                             snapping.snap_rect_with_features(rect, x_features, y_features);
                         if constraints.x.is_some() || constraints.y.is_some() {
-                            let (solved_scale, solved_snap) = if drag.free_resize {
-                                solve_free_scale_snap(
-                                    next,
-                                    scale,
-                                    axes,
-                                    fixed_local,
-                                    fixed_canvas,
-                                    drag.bounds,
-                                    constraints,
-                                )
-                            } else {
-                                let (solved_factor, snap) = solve_uniform_scale_snap(
-                                    next,
-                                    factor,
-                                    drag.start.scale,
-                                    fixed_local,
-                                    fixed_canvas,
-                                    drag.bounds,
-                                    constraints,
-                                );
-                                ((drag.start.scale * solved_factor).max(Vec2::splat(MIN_SCALE)), snap)
+                            let anchor = ResizeAnchor {
+                                fixed_local,
+                                fixed_canvas,
+                                bounds: drag.bounds,
                             };
-                            set_resize_transform(&mut next, solved_scale, fixed_local, fixed_canvas);
+                            let mode = if drag.free_resize {
+                                ScaleSnapMode::Free { scale, axes }
+                            } else {
+                                ScaleSnapMode::Uniform {
+                                    start_scale: drag.start.scale,
+                                    factor,
+                                }
+                            };
+                            let (solved_scale, solved_snap) =
+                                solve_scale_snap(next, mode, anchor, constraints);
+                            set_resize_transform(
+                                &mut next,
+                                solved_scale,
+                                fixed_local,
+                                fixed_canvas,
+                            );
                             self.snap_feedback = resolved_snap(
                                 solved_snap,
                                 transformed_rect(next.matrix(), drag.bounds),
@@ -490,15 +488,45 @@ impl DragPreview for TransformHandler {
         ] {
             let Some(snap) = snap else { continue };
             match snap.kind {
-                AxisSnapKind::Align => draw_snap_axis_line(painter, viewport, axis, snap.target, color),
-                AxisSnapKind::EqualGap { first, second, cross } => {
+                AxisSnapKind::Align => {
+                    draw_snap_axis_line(painter, viewport, axis, snap.target, color)
+                }
+                AxisSnapKind::EqualGap {
+                    first,
+                    second,
+                    cross,
+                } => {
                     draw_snap_gap(painter, viewport, axis, first, cross, color);
                     draw_snap_gap(painter, viewport, axis, second, cross, color);
                 }
-                AxisSnapKind::Mirror { center, peer, cross } => {
+                AxisSnapKind::Mirror {
+                    center,
+                    peer,
+                    cross,
+                } => {
                     draw_snap_axis_line(painter, viewport, axis, center, color);
-                    draw_snap_gap(painter, viewport, axis, AxisGap { start: peer, end: center }, cross, color);
-                    draw_snap_gap(painter, viewport, axis, AxisGap { start: center, end: snap.target }, cross, color);
+                    draw_snap_gap(
+                        painter,
+                        viewport,
+                        axis,
+                        AxisGap {
+                            start: peer,
+                            end: center,
+                        },
+                        cross,
+                        color,
+                    );
+                    draw_snap_gap(
+                        painter,
+                        viewport,
+                        axis,
+                        AxisGap {
+                            start: center,
+                            end: snap.target,
+                        },
+                        cross,
+                        color,
+                    );
                 }
             }
         }
@@ -586,70 +614,53 @@ impl DragPreview for TransformHandler {
     }
 }
 
-fn rect_features_away_from_point(rect: Rect, fixed: Vec2) -> (AxisFeatures, AxisFeatures) {
-    (
-        axis_features_away(rect.min.x, rect.center().x, rect.max.x, fixed.x),
-        axis_features_away(rect.min.y, rect.center().y, rect.max.y, fixed.y),
-    )
+fn rect_axis_triples(rect: Rect) -> [[f32; 3]; 2] {
+    let center = rect.center();
+    [
+        [rect.min.x, center.x, rect.max.x],
+        [rect.min.y, center.y, rect.max.y],
+    ]
 }
 
-fn axis_features_away(minimum: f32, center: f32, maximum: f32, fixed: f32) -> AxisFeatures {
-    let tolerance = feature_motion_tolerance([minimum, center, maximum, fixed]);
+fn diff_axis_features(a: [f32; 3], b: [f32; 3]) -> AxisFeatures {
+    let tol = a.into_iter().chain(b).map(f32::abs).fold(1.0, f32::max) * f32::EPSILON * 64.0;
     let mut features = AxisFeatures::NONE;
-    for (feature, value) in [
-        (AxisFeatures::MINIMUM, minimum),
-        (AxisFeatures::CENTER, center),
-        (AxisFeatures::MAXIMUM, maximum),
+    for (i, f) in [
+        (0, AxisFeatures::MINIMUM),
+        (1, AxisFeatures::CENTER),
+        (2, AxisFeatures::MAXIMUM),
     ] {
-        if (value - fixed).abs() > tolerance {
-            features = features | feature;
+        if (a[i] - b[i]).abs() > tol {
+            features = features | f;
         }
     }
     features
 }
 
+fn rect_features_away_from_point(rect: Rect, fixed: Vec2) -> (AxisFeatures, AxisFeatures) {
+    let [xs, ys] = rect_axis_triples(rect);
+    (
+        diff_axis_features(xs, [fixed.x; 3]),
+        diff_axis_features(ys, [fixed.y; 3]),
+    )
+}
+
 fn moving_rect_features(current: Rect, probes: [Option<Rect>; 2]) -> (AxisFeatures, AxisFeatures) {
+    let cur = rect_axis_triples(current);
     let mut features = [AxisFeatures::NONE; 2];
     for probe in probes.into_iter().flatten() {
-        for (axis, current, probe) in [
-            (
-                0,
-                [current.min.x, current.center().x, current.max.x],
-                [probe.min.x, probe.center().x, probe.max.x],
-            ),
-            (
-                1,
-                [current.min.y, current.center().y, current.max.y],
-                [probe.min.y, probe.center().y, probe.max.y],
-            ),
-        ] {
-            let tolerance = feature_motion_tolerance([
-                current[0], current[1], current[2], probe[0], probe[1], probe[2],
-            ]);
-            for (feature, index) in [
-                (AxisFeatures::MINIMUM, 0),
-                (AxisFeatures::CENTER, 1),
-                (AxisFeatures::MAXIMUM, 2),
-            ] {
-                if (probe[index] - current[index]).abs() > tolerance {
-                    features[axis] = features[axis] | feature;
-                }
-            }
+        let pr = rect_axis_triples(probe);
+        for axis in 0..2 {
+            features[axis] = features[axis] | diff_axis_features(cur[axis], pr[axis]);
         }
     }
     (features[0], features[1])
 }
 
-fn feature_motion_tolerance<const N: usize>(values: [f32; N]) -> f32 {
-    values.into_iter().map(f32::abs).fold(1.0, f32::max) * f32::EPSILON * 64.0
-}
-
-fn shear_transform(shear: Vec2) -> Mat3 {
-    Mat3::from_cols_array(&[1.0, shear.y, 0.0, shear.x, 1.0, 0.0, 0.0, 0.0, 1.0])
-}
-
 fn unscaled_transform(transform: ResolvedTransform) -> Mat3 {
-    Mat3::from_angle(transform.rotation_degrees.to_radians()) * shear_transform(transform.shear)
+    let s = transform.shear;
+    Mat3::from_angle(transform.rotation_degrees.to_radians())
+        * Mat3::from_cols_array(&[1.0, s.y, 0.0, s.x, 1.0, 0.0, 0.0, 0.0, 1.0])
 }
 
 fn linear_transform(transform: ResolvedTransform) -> Mat3 {
@@ -657,23 +668,16 @@ fn linear_transform(transform: ResolvedTransform) -> Mat3 {
 }
 
 fn uniform_factor(start: Vec2, proposed: Vec2, axes: Vec2) -> f32 {
-    let mut factor = 1.0;
-    let mut distance = -1.0;
-    for (affected, start, proposed) in [
+    [
         (axes.x != 0.0, start.x, proposed.x),
         (axes.y != 0.0, start.y, proposed.y),
-    ] {
-        if !affected || start.abs() <= f32::EPSILON || !proposed.is_finite() {
-            continue;
-        }
-        let candidate = proposed / start;
-        let candidate_distance = (candidate - 1.0).abs();
-        if candidate_distance > distance {
-            factor = candidate;
-            distance = candidate_distance;
-        }
-    }
-    factor.max(MIN_SCALE)
+    ]
+    .into_iter()
+    .filter(|&(active, s, p)| active && s.abs() > f32::EPSILON && p.is_finite())
+    .map(|(_, s, p)| p / s)
+    .max_by(|a, b| (a - 1.0).abs().total_cmp(&(b - 1.0).abs()))
+    .unwrap_or(1.0)
+    .max(MIN_SCALE)
 }
 
 fn set_resize_transform(
@@ -709,117 +713,131 @@ fn scalar_snap_step(
         .then(|| residual.dot(derivative) / denominator)
 }
 
-fn solve_uniform_scale_snap(
-    mut transform: ResolvedTransform,
-    mut factor: f32,
-    start_scale: Vec2,
+#[derive(Clone, Copy)]
+struct ResizeAnchor {
     fixed_local: Vec2,
     fixed_canvas: Vec2,
     bounds: Rect,
-    mut constraints: SnapResult,
-) -> (f32, SnapResult) {
-    for _ in 0..DIRECT_RESIZE_SNAP_PASSES {
-        let current = snap_sources(constraints, transformed_rect(transform.matrix(), bounds));
-        let residual = snap_residual(constraints, current);
-        if residual.length_squared() <= f32::EPSILON {
-            break;
-        }
-        let step = factor.abs().max(1.0) * SNAP_SOLVER_STEP;
-        let mut probe = transform;
-        set_resize_transform(
-            &mut probe,
-            start_scale * (factor + step),
-            fixed_local,
-            fixed_canvas,
-        );
-        let derivative =
-            (snap_sources(constraints, transformed_rect(probe.matrix(), bounds)) - current) / step;
-        let Some(delta) = scalar_snap_step(&mut constraints, derivative, residual) else {
-            constraints = SnapResult::default();
-            break;
-        };
-        factor = (factor + delta).max(MIN_SCALE);
-        if !factor.is_finite() {
-            break;
-        }
-        set_resize_transform(
-            &mut transform,
-            start_scale * factor,
-            fixed_local,
-            fixed_canvas,
-        );
-    }
-    let feedback = satisfied_snap(constraints, transformed_rect(transform.matrix(), bounds));
-    (factor, feedback)
 }
 
-fn solve_free_scale_snap(
+#[derive(Clone, Copy)]
+enum ScaleSnapMode {
+    Uniform { start_scale: Vec2, factor: f32 },
+    Free { scale: Vec2, axes: Vec2 },
+}
+
+fn solve_scale_snap(
     mut transform: ResolvedTransform,
-    mut scale: Vec2,
-    axes: Vec2,
-    fixed_local: Vec2,
-    fixed_canvas: Vec2,
-    bounds: Rect,
+    mut mode: ScaleSnapMode,
+    anchor: ResizeAnchor,
     mut constraints: SnapResult,
 ) -> (Vec2, SnapResult) {
+    let probe_sources = |base: ResolvedTransform, probe_scale: Vec2, c: SnapResult| {
+        let mut probe = base;
+        set_resize_transform(
+            &mut probe,
+            probe_scale,
+            anchor.fixed_local,
+            anchor.fixed_canvas,
+        );
+        snap_sources(c, transformed_rect(probe.matrix(), anchor.bounds))
+    };
     for _ in 0..DIRECT_RESIZE_SNAP_PASSES {
-        let current = snap_sources(constraints, transformed_rect(transform.matrix(), bounds));
+        let current = snap_sources(
+            constraints,
+            transformed_rect(transform.matrix(), anchor.bounds),
+        );
         let mut residual = snap_residual(constraints, current);
         if residual.length_squared() <= f32::EPSILON {
             break;
         }
-        let mut derivatives = [Vec2::ZERO; 2];
-        for index in 0..2 {
-            if axes[index] == 0.0 {
-                continue;
+        let next_scale = match &mut mode {
+            ScaleSnapMode::Free { scale, axes } => {
+                let mut derivatives = [Vec2::ZERO; 2];
+                for index in 0..2 {
+                    if axes[index] == 0.0 {
+                        continue;
+                    }
+                    let step = scale[index].abs().max(1.0) * SNAP_SOLVER_STEP;
+                    let mut probe_scale = *scale;
+                    probe_scale[index] += step;
+                    derivatives[index] =
+                        (probe_sources(transform, probe_scale, constraints) - current) / step;
+                }
+                if (axes.x == 0.0) != (axes.y == 0.0) {
+                    let derivative = derivatives[usize::from(axes.x == 0.0)];
+                    constraints = attainable_scalar_constraints(constraints, derivative, residual);
+                    mask_axis_vec(constraints, &mut derivatives[0]);
+                    mask_axis_vec(constraints, &mut derivatives[1]);
+                    mask_axis_vec(constraints, &mut residual);
+                }
+                let correction = solve_parameter_correction(
+                    derivatives,
+                    residual,
+                    [axes.x != 0.0, axes.y != 0.0],
+                );
+                if !correction.is_finite() || correction.length_squared() <= f32::EPSILON {
+                    break;
+                }
+                for index in 0..2 {
+                    if axes[index] != 0.0 {
+                        scale[index] = (scale[index] + correction[index]).max(MIN_SCALE);
+                    }
+                }
+                *scale
             }
-            let step = scale[index].abs().max(1.0) * SNAP_SOLVER_STEP;
-            let mut probe_scale = scale;
-            probe_scale[index] += step;
-            let mut probe = transform;
-            set_resize_transform(&mut probe, probe_scale, fixed_local, fixed_canvas);
-            derivatives[index] =
-                (snap_sources(constraints, transformed_rect(probe.matrix(), bounds)) - current)
-                    / step;
-        }
-        if (axes.x == 0.0) != (axes.y == 0.0) {
-            let derivative = derivatives[usize::from(axes.x == 0.0)];
-            constraints = attainable_scalar_constraints(constraints, derivative, residual);
-            mask_axis_vec(constraints, &mut derivatives[0]);
-            mask_axis_vec(constraints, &mut derivatives[1]);
-            mask_axis_vec(constraints, &mut residual);
-        }
-        let correction =
-            solve_parameter_correction(derivatives, residual, [axes.x != 0.0, axes.y != 0.0]);
-        if !correction.is_finite() || correction.length_squared() <= f32::EPSILON {
-            break;
-        }
-        for index in 0..2 {
-            if axes[index] != 0.0 {
-                scale[index] = (scale[index] + correction[index]).max(MIN_SCALE);
+            ScaleSnapMode::Uniform {
+                start_scale,
+                factor,
+            } => {
+                let step = factor.abs().max(1.0) * SNAP_SOLVER_STEP;
+                let derivative =
+                    (probe_sources(transform, *start_scale * (*factor + step), constraints)
+                        - current)
+                        / step;
+                let Some(delta) = scalar_snap_step(&mut constraints, derivative, residual) else {
+                    constraints = SnapResult::default();
+                    break;
+                };
+                *factor = (*factor + delta).max(MIN_SCALE);
+                if !factor.is_finite() {
+                    break;
+                }
+                (*start_scale * *factor).max(Vec2::splat(MIN_SCALE))
             }
-        }
-        set_resize_transform(&mut transform, scale, fixed_local, fixed_canvas);
+        };
+        set_resize_transform(
+            &mut transform,
+            next_scale,
+            anchor.fixed_local,
+            anchor.fixed_canvas,
+        );
     }
-    let feedback = satisfied_snap(constraints, transformed_rect(transform.matrix(), bounds));
-    (scale, feedback)
+    let scale = match mode {
+        ScaleSnapMode::Free { scale, .. } => scale,
+        ScaleSnapMode::Uniform {
+            start_scale,
+            factor,
+        } => (start_scale * factor).max(Vec2::splat(MIN_SCALE)),
+    };
+    (scale, constraints)
 }
 
 fn snap_sources(constraints: SnapResult, rect: Rect) -> Vec2 {
     Vec2::new(
-        constraints.x.map_or(0.0, |snap| {
-            rect_axis_feature(rect, SnapAxis::X, snap.feature)
-        }),
-        constraints.y.map_or(0.0, |snap| {
-            rect_axis_feature(rect, SnapAxis::Y, snap.feature)
-        }),
+        constraints
+            .x
+            .map_or(0.0, |s| rect_axis_feature(rect, SnapAxis::X, s.feature)),
+        constraints
+            .y
+            .map_or(0.0, |s| rect_axis_feature(rect, SnapAxis::Y, s.feature)),
     )
 }
 
 fn snap_residual(constraints: SnapResult, sources: Vec2) -> Vec2 {
     Vec2::new(
-        constraints.x.map_or(0.0, |snap| snap.target - sources.x),
-        constraints.y.map_or(0.0, |snap| snap.target - sources.y),
+        constraints.x.map_or(0.0, |s| s.target - sources.x),
+        constraints.y.map_or(0.0, |s| s.target - sources.y),
     )
 }
 
@@ -837,18 +855,16 @@ fn attainable_scalar_constraints(
     let (Some(x), Some(y)) = (constraints.x, constraints.y) else {
         return constraints;
     };
-
-    let denominator = derivative.length_squared();
-    let correction = residual.dot(derivative) / denominator;
-    let remaining = residual - derivative * correction;
+    let remaining =
+        residual - derivative * (residual.dot(derivative) / derivative.length_squared());
     if remaining.x.abs() <= SNAP_RESIDUAL_TOLERANCE && remaining.y.abs() <= SNAP_RESIDUAL_TOLERANCE
     {
         return constraints;
     }
-
-    let x_correction = residual.x / derivative.x;
-    let y_correction = residual.y / derivative.y;
-    let choose_x = match x_correction.abs().total_cmp(&y_correction.abs()) {
+    let choose_x = match (residual.x / derivative.x)
+        .abs()
+        .total_cmp(&(residual.y / derivative.y).abs())
+    {
         std::cmp::Ordering::Less => true,
         std::cmp::Ordering::Equal => x.priority <= y.priority,
         std::cmp::Ordering::Greater => false,
@@ -861,7 +877,7 @@ fn attainable_scalar_constraints(
     constraints
 }
 
-fn satisfied_snap(mut constraints: SnapResult, rect: Rect) -> SnapResult {
+fn resolved_snap(mut constraints: SnapResult, rect: Rect) -> SnapResult {
     let residual = snap_residual(constraints, snap_sources(constraints, rect));
     if !residual.x.is_finite() || residual.x.abs() > SNAP_RESIDUAL_TOLERANCE {
         constraints.x = None;
@@ -869,22 +885,14 @@ fn satisfied_snap(mut constraints: SnapResult, rect: Rect) -> SnapResult {
     if !residual.y.is_finite() || residual.y.abs() > SNAP_RESIDUAL_TOLERANCE {
         constraints.y = None;
     }
-    constraints
-}
-
-fn resolved_snap(constraints: SnapResult, rect: Rect) -> SnapResult {
-    let constraints = satisfied_snap(constraints, rect);
     let x = constraints
         .x
-        .map(|snap| resolve_axis_snap(snap, rect, SnapAxis::X));
+        .map(|s| resolve_axis_snap(s, rect, SnapAxis::X));
     let y = constraints
         .y
-        .map(|snap| resolve_axis_snap(snap, rect, SnapAxis::Y));
+        .map(|s| resolve_axis_snap(s, rect, SnapAxis::Y));
     SnapResult {
-        delta: Vec2::new(
-            x.map_or(0.0, |snap| snap.delta),
-            y.map_or(0.0, |snap| snap.delta),
-        ),
+        delta: Vec2::new(x.map_or(0.0, |s| s.delta), y.map_or(0.0, |s| s.delta)),
         x,
         y,
     }
@@ -904,53 +912,43 @@ fn transformed_resize_cursor(handle: BoundsHandle, map: Mat3) -> Cursor {
     }
 }
 
+fn axis_point(axis: SnapAxis, along: f32, cross: f32) -> Vec2 {
+    match axis {
+        SnapAxis::X => Vec2::new(along, cross),
+        SnapAxis::Y => Vec2::new(cross, along),
+    }
+}
+
 fn draw_snap_axis_line(
-    painter: &shrimply_preview_provider_nori::PreviewCanvas,
+    painter: &PreviewCanvas,
     viewport: PreviewViewport,
     axis: SnapAxis,
     value: f32,
     color: Color,
 ) {
-    let (start, end) = match axis {
-        SnapAxis::X => (
-            Vec2::new(value, 0.0),
-            Vec2::new(value, viewport.canvas_size.y),
-        ),
-        SnapAxis::Y => (
-            Vec2::new(0.0, value),
-            Vec2::new(viewport.canvas_size.x, value),
-        ),
+    let extent = match axis {
+        SnapAxis::X => viewport.canvas_size.y,
+        SnapAxis::Y => viewport.canvas_size.x,
     };
     draw_control_line(
         painter,
-        viewport.canvas_point_to_screen(start),
-        viewport.canvas_point_to_screen(end),
+        viewport.canvas_point_to_screen(axis_point(axis, value, 0.0)),
+        viewport.canvas_point_to_screen(axis_point(axis, value, extent)),
         color,
     );
 }
 
 fn draw_snap_gap(
-    painter: &shrimply_preview_provider_nori::PreviewCanvas,
+    painter: &PreviewCanvas,
     viewport: PreviewViewport,
     axis: SnapAxis,
     gap: AxisGap,
     cross: f32,
     color: Color,
 ) {
-    let (start, end, cap) = match axis {
-        SnapAxis::X => (
-            Vec2::new(gap.start, cross),
-            Vec2::new(gap.end, cross),
-            Vec2::Y * SNAP_MARK_CAP_HALF_LENGTH,
-        ),
-        SnapAxis::Y => (
-            Vec2::new(cross, gap.start),
-            Vec2::new(cross, gap.end),
-            Vec2::X * SNAP_MARK_CAP_HALF_LENGTH,
-        ),
-    };
-    let start = viewport.canvas_point_to_screen(start);
-    let end = viewport.canvas_point_to_screen(end);
+    let cap = axis_point(axis, 0.0, SNAP_MARK_CAP_HALF_LENGTH);
+    let start = viewport.canvas_point_to_screen(axis_point(axis, gap.start, cross));
+    let end = viewport.canvas_point_to_screen(axis_point(axis, gap.end, cross));
     draw_control_line(painter, start, end, color);
     draw_control_line(painter, start - cap, start + cap, color);
     draw_control_line(painter, end - cap, end + cap, color);

@@ -1,4 +1,4 @@
-use shrimply_project_document::project::{AlphaMaskShape, VisualAlphaMask};
+use shrimply_project_document::project::{AlphaMaskShape, CanvasSize, VideoItem, VisualAlphaMask};
 use shrimply_project_evaluation::{
     TransformExpressionCache, VisualEvaluation, resolve_scalar, resolve_vec2,
 };
@@ -23,29 +23,15 @@ pub struct Branch {
 
 /// The alpha plane selects another stream of the same source, with identical
 /// trim/speed timing. It is sampled in source coordinates before item modifiers.
-pub fn video_source(
-    item: &shrimply_project_document::project::VideoItem,
-    stream: u32,
-    canvas: shrimply_project_document::project::CanvasSize,
-) -> (
-    shrimply_project_document::project::VideoItem,
-    shrimply_project_document::project::CanvasSize,
-) {
+pub fn video_source(item: &VideoItem, stream: u32, canvas: CanvasSize) -> (VideoItem, CanvasSize) {
     let mut source = item.clone();
     source.track_id = stream;
     source.alpha_mask_video = None;
     source.stabilize_video = false;
-    let size = shrimply_project_document::project::CanvasSize {
-        width: if source.source_width > 0 {
-            source.source_width
-        } else {
-            canvas.width.max(1)
-        },
-        height: if source.source_height > 0 {
-            source.source_height
-        } else {
-            canvas.height.max(1)
-        },
+    let dim = |src: u32, fallback: u32| if src > 0 { src } else { fallback.max(1) };
+    let size = CanvasSize {
+        width: dim(source.source_width, canvas.width),
+        height: dim(source.source_height, canvas.height),
     };
     (source, size)
 }
@@ -74,19 +60,21 @@ pub fn resolve(
     expressions: &mut TransformExpressionCache,
 ) -> ResolvedShapeAlphaMask {
     let size = resolve_vec2(&mask.size, evaluation, expressions).max(panko::Vec2::ZERO);
+    let center = resolve_vec2(&mask.center, evaluation, expressions);
+    let mut s = |v| resolve_scalar(v, evaluation, expressions);
     ResolvedShapeAlphaMask {
-        center: resolve_vec2(&mask.center, evaluation, expressions),
+        center,
         size,
-        rotation_degrees: resolve_scalar(&mask.rotation_degrees, evaluation, expressions),
-        feather: resolve_scalar(&mask.feather, evaluation, expressions).clamp(0.0, 1.0),
-        rounding: resolve_scalar(&mask.rounding, evaluation, expressions).clamp(0.0, 1.0),
+        rotation_degrees: s(&mask.rotation_degrees),
+        feather: s(&mask.feather).clamp(0.0, 1.0),
+        rounding: s(&mask.rounding).clamp(0.0, 1.0),
         shape: match mask.shape {
-            AlphaMaskShape::Rectangle => shrimply_render_core::ShapeAlphaMaskKind::Rectangle,
-            AlphaMaskShape::Ellipse => shrimply_render_core::ShapeAlphaMaskKind::Ellipse,
-            AlphaMaskShape::Polygon => shrimply_render_core::ShapeAlphaMaskKind::Polygon,
+            AlphaMaskShape::Rectangle => ShapeAlphaMaskKind::Rectangle,
+            AlphaMaskShape::Ellipse => ShapeAlphaMaskKind::Ellipse,
+            AlphaMaskShape::Polygon => ShapeAlphaMaskKind::Polygon,
         },
         vertices: if mask.shape == AlphaMaskShape::Polygon {
-            mask.vertices.iter().map(|point| *point * size).collect()
+            mask.vertices.iter().map(|&point| point * size).collect()
         } else {
             Vec::new()
         },

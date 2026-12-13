@@ -1,9 +1,11 @@
 use std::collections::VecDeque;
+use std::ops::Deref;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use cpal::traits::DeviceTrait;
+use cpal::{FromSample, Sample, SizedSample};
 use panko_core::{Fraction, Time, time_from_sample_frame};
 use shrimply_project_document::project::scaled_time_delta;
 
@@ -19,10 +21,8 @@ const PREROLL: Duration = Duration::from_millis(super::worker::CHUNK_MS);
 pub(super) struct PlaybackWindow {
     transport: Option<Arc<Transport>>,
     start_frame: u64,
-    samples: VecDeque<f32>,
+    chunks: VecDeque<(u64, Arc<[f32]>)>,
 }
-
-pub(super) type SharedPlaybackWindow = Arc<RwLock<Arc<PlaybackWindow>>>;
 
 #[derive(Clone)]
 pub(super) struct PlaybackFailure {
@@ -31,16 +31,24 @@ pub(super) struct PlaybackFailure {
     pub(super) render_error: bool,
 }
 
-#[derive(Clone)]
-pub(super) struct OutputState {
-    pub(super) window: SharedPlaybackWindow,
-    pub(super) shutting_down: Arc<AtomicBool>,
-    pub(super) transport: Arc<Mutex<Option<Arc<Transport>>>>,
-    pub(super) duration_frames: Arc<AtomicU64>,
-    pub(super) output_channels: usize,
+pub(super) struct OutputShared {
+    pub(super) window: RwLock<Arc<PlaybackWindow>>,
+    pub(super) shutting_down: AtomicBool,
+    pub(super) transport: Mutex<Option<Arc<Transport>>>,
+    pub(super) duration_frames: AtomicU64,
     pub(super) levels: SharedAudioLevels,
-    pub(super) failure: Arc<Mutex<Option<PlaybackFailure>>>,
-    pub(super) recoverable_error_log: Arc<Mutex<Option<Instant>>>,
+    pub(super) failure: Mutex<Option<PlaybackFailure>>,
+}
+
+#[derive(Clone)]
+pub(super) struct OutputState(Arc<OutputShared>);
+
+impl Deref for OutputState {
+    type Target = OutputShared;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -67,21 +75,15 @@ pub(super) struct Transport {
 }
 
 impl OutputState {
-    pub(super) fn new(
-        duration_frames: u64,
-        output_channels: usize,
-        levels: SharedAudioLevels,
-    ) -> Self {
-        Self {
-            window: Arc::new(RwLock::new(Arc::new(PlaybackWindow::new()))),
-            shutting_down: Arc::default(),
-            transport: Arc::default(),
-            duration_frames: Arc::new(AtomicU64::new(duration_frames)),
-            output_channels,
+    pub(super) fn new(duration_frames: u64, levels: SharedAudioLevels) -> Self {
+        Self(Arc::new(OutputShared {
+            window: RwLock::new(Arc::new(PlaybackWindow::new())),
+            shutting_down: AtomicBool::new(false),
+            transport: Mutex::new(None),
+            duration_frames: AtomicU64::new(duration_frames),
             levels,
-            failure: Arc::default(),
-            recoverable_error_log: Arc::default(),
-        }
+            failure: Mutex::new(None),
+        }))
     }
 
     pub(super) fn read_window(&self) -> Arc<PlaybackWindow> {
@@ -180,7 +182,7 @@ impl PlaybackWindow {
         Self {
             transport: None,
             start_frame: 0,
-            samples: VecDeque::new(),
+            chunks: VecDeque::new(),
         }
     }
 
@@ -192,70 +194,89 @@ impl PlaybackWindow {
         keep_before_frame: u64,
         max_frames: usize,
     ) {
-        if samples.is_empty() {
+        if samples.len() < CHANNELS {
             return;
         }
+        let new_end = start_frame.saturating_add((samples.len() / CHANNELS) as u64);
+        let new_chunk = (start_frame, Arc::<[f32]>::from(samples));
         if self
             .transport
             .as_ref()
             .is_none_or(|old| !Arc::ptr_eq(old, transport))
+            || self.chunks.is_empty()
         {
             self.transport = Some(transport.clone());
+            self.chunks.clear();
+            self.chunks.push_back(new_chunk);
             self.start_frame = start_frame;
-            self.samples = samples.into();
         } else {
-            self.merge_chunk(start_frame, samples);
+            let current_end = self.end_frame();
+            if start_frame == current_end {
+                self.chunks.push_back(new_chunk);
+            } else if start_frame > current_end || start_frame < self.start_frame {
+                self.chunks.clear();
+                self.chunks.push_back(new_chunk);
+                self.start_frame = start_frame;
+            } else {
+                let mut tail = Vec::new();
+                while let Some((c_start, c_data)) = self.chunks.pop_back() {
+                    let c_end = c_start + (c_data.len() / CHANNELS) as u64;
+                    if c_end <= start_frame {
+                        self.chunks.push_back((c_start, c_data));
+                        break;
+                    }
+                    if c_end > new_end {
+                        let tail_start = new_end.max(c_start);
+                        let off = (tail_start - c_start) as usize * CHANNELS;
+                        tail.push((tail_start, Arc::<[f32]>::from(&c_data[off..])));
+                    }
+                    if c_start < start_frame {
+                        let keep = (start_frame - c_start) as usize * CHANNELS;
+                        self.chunks
+                            .push_back((c_start, Arc::<[f32]>::from(&c_data[..keep])));
+                        break;
+                    }
+                }
+                self.chunks.push_back(new_chunk);
+                for chunk in tail.into_iter().rev() {
+                    self.chunks.push_back(chunk);
+                }
+            }
         }
-        let before = keep_before_frame
-            .saturating_sub(self.start_frame)
-            .min((self.samples.len() / CHANNELS) as u64) as usize;
-        self.drain_frames(before);
-        let excess = (self.samples.len() / CHANNELS).saturating_sub(max_frames);
-        self.drain_frames(excess);
-    }
-
-    fn merge_chunk(&mut self, start_frame: u64, samples: Vec<f32>) {
-        let current_end = self.end_frame();
-        if start_frame == current_end {
-            self.samples.extend(samples);
-            return;
+        let end = self.end_frame();
+        let min_start = keep_before_frame
+            .max(end.saturating_sub(max_frames as u64))
+            .min(end);
+        if min_start > self.start_frame {
+            self.start_frame = min_start;
+            while let Some((c_start, c_data)) = self.chunks.front() {
+                if c_start + (c_data.len() / CHANNELS) as u64 <= self.start_frame {
+                    self.chunks.pop_front();
+                } else {
+                    break;
+                }
+            }
         }
-        if start_frame > current_end || start_frame < self.start_frame {
-            self.start_frame = start_frame;
-            self.samples = samples.into();
-            return;
-        }
-        let overlap = start_frame.saturating_sub(self.start_frame) as usize * CHANNELS;
-        let replace = samples
-            .len()
-            .min(self.samples.len().saturating_sub(overlap));
-        for (i, &sample) in samples[..replace].iter().enumerate() {
-            self.samples[overlap + i] = sample;
-        }
-        self.samples.extend(samples.into_iter().skip(replace));
     }
 
     fn sample_at(&self, frame: u64) -> Option<(f32, f32)> {
-        if frame < self.start_frame || frame >= self.end_frame() {
+        if frame < self.start_frame {
             return None;
         }
-        let idx = frame.saturating_sub(self.start_frame) as usize * CHANNELS;
-        Some((
-            self.samples.get(idx).copied().unwrap_or(0.0),
-            self.samples.get(idx + 1).copied().unwrap_or(0.0),
-        ))
+        let idx = self.chunks.partition_point(|(start, _)| *start <= frame);
+        let (c_start, data) = self.chunks.get(idx.checked_sub(1)?)?;
+        let offset = usize::try_from(frame - *c_start)
+            .ok()?
+            .checked_mul(CHANNELS)?;
+        Some((*data.get(offset)?, *data.get(offset + 1)?))
     }
 
     fn end_frame(&self) -> u64 {
-        self.start_frame
-            .saturating_add((self.samples.len() / CHANNELS) as u64)
-    }
-
-    fn drain_frames(&mut self, frames: usize) {
-        if frames > 0 {
-            self.samples.drain(..frames * CHANNELS);
-            self.start_frame = self.start_frame.saturating_add(frames as u64);
-        }
+        self.chunks
+            .back()
+            .map_or(self.start_frame, |(start, data)| {
+                start.saturating_add((data.len() / CHANNELS) as u64)
+            })
     }
 }
 
@@ -266,55 +287,56 @@ pub(super) fn build_stream(
     output_state: OutputState,
 ) -> Result<cpal::Stream, String> {
     match sample_format {
-        cpal::SampleFormat::F32 => build_output_stream(device, *config, output_state, |s| s),
-        cpal::SampleFormat::I16 => build_output_stream(device, *config, output_state, |s| {
-            (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16
-        }),
-        cpal::SampleFormat::U16 => build_output_stream(device, *config, output_state, |s| {
-            ((s.clamp(-1.0, 1.0) * 0.5 + 0.5) * u16::MAX as f32) as u16
-        }),
+        cpal::SampleFormat::F32 => build_output_stream::<f32>(device, *config, output_state),
+        cpal::SampleFormat::I16 => build_output_stream::<i16>(device, *config, output_state),
+        cpal::SampleFormat::U16 => build_output_stream::<u16>(device, *config, output_state),
         other => Err(format!("Unsupported audio output sample format {other:?}")),
     }
 }
 
-fn build_output_stream<T: cpal::SizedSample + Copy>(
+fn build_output_stream<T>(
     device: &cpal::Device,
     config: cpal::StreamConfig,
     output_state: OutputState,
-    convert: impl Fn(f32) -> T + Send + 'static,
-) -> Result<cpal::Stream, String> {
+) -> Result<cpal::Stream, String>
+where
+    T: Sample + SizedSample + FromSample<f32>,
+{
     let error_state = output_state.clone();
+    let channels = (config.channels as usize).max(1);
+    let mut last_recoverable_log = None;
     device
         .build_output_stream(
             config,
-            move |data, info| {
+            move |data: &mut [T], info| {
                 let now = Instant::now();
                 let ts = info.timestamp();
                 let latency = ts.playback.duration_since(ts.callback);
                 let playback_at = now.checked_add(latency).unwrap_or(now);
                 write_output(
                     data,
+                    channels,
                     &output_state,
                     now,
                     playback_at,
                     config.sample_rate,
-                    &convert,
                 );
             },
-            move |error| handle_output_error(error, &error_state),
+            move |error| handle_output_error(error, &error_state, &mut last_recoverable_log),
             Some(STREAM_INIT_TIMEOUT),
         )
         .map_err(|e| e.to_string())
 }
 
-fn write_output<T: Copy>(
+fn write_output<T: Sample + FromSample<f32>>(
     output: &mut [T],
+    channels: usize,
     output_state: &OutputState,
     now: Instant,
     playback_at: Instant,
     sample_rate: u32,
-    convert: impl Fn(f32) -> T,
 ) {
+    let silence = T::from_sample(0.0);
     let window = output_state.read_window();
     let current = output_state
         .transport
@@ -326,7 +348,7 @@ fn write_output<T: Copy>(
         .or(window.transport.as_ref())
         .filter(|t| t.active.load(Ordering::Acquire))
     else {
-        output.fill(convert(0.0));
+        output.fill(silence);
         return;
     };
     let samples = window
@@ -337,7 +359,7 @@ fn write_output<T: Copy>(
     let mut cursor = transport.cursor_frame.load(Ordering::Acquire);
     if matches!(transport.kind, TransportKind::Playback { .. }) {
         let Ok(mut anchor) = transport.clock.try_lock() else {
-            output.fill(convert(0.0));
+            output.fill(silence);
             return;
         };
         let starting = cursor == transport.start_frame;
@@ -356,7 +378,7 @@ fn write_output<T: Copy>(
                 .min(transport.end_frame);
         } else if starting && samples.and_then(|w| w.sample_at(cursor)).is_none() {
             anchor.playback_at = now + PREROLL;
-            output.fill(convert(0.0));
+            output.fill(silence);
             return;
         }
         if cursor < transport.end_frame {
@@ -367,9 +389,9 @@ fn write_output<T: Copy>(
         }
     }
     let mut peaks = [0.0; CHANNELS];
-    for frame in output.chunks_mut(output_state.output_channels) {
+    for frame in output.chunks_mut(channels) {
         let (left, right) = next_frame(transport, samples, &mut cursor);
-        write_frame(frame, left, right, &convert);
+        write_frame(frame, left, right);
         for (peak, sample) in peaks.iter_mut().zip([left, right]) {
             let amp = sample.abs();
             if amp.is_finite() && amp > *peak {
@@ -400,24 +422,23 @@ fn next_frame(
     samples.unwrap_or((0.0, 0.0))
 }
 
-pub(super) fn write_frame<T: Copy>(
-    frame: &mut [T],
-    left: f32,
-    right: f32,
-    convert: impl Fn(f32) -> T,
-) {
+pub(super) fn write_frame<T: Sample + FromSample<f32>>(frame: &mut [T], left: f32, right: f32) {
     match frame {
         [] => {}
-        [mono] => *mono = convert((left + right) * 0.5),
+        [mono] => *mono = T::from_sample((left + right) * 0.5),
         [output_left, output_right, rest @ ..] => {
-            *output_left = convert(left);
-            *output_right = convert(right);
-            rest.fill(convert(0.0));
+            *output_left = T::from_sample(left);
+            *output_right = T::from_sample(right);
+            rest.fill(T::from_sample(0.0));
         }
     }
 }
 
-fn handle_output_error(error: cpal::Error, output_state: &OutputState) {
+fn handle_output_error(
+    error: cpal::Error,
+    output_state: &OutputState,
+    last_log: &mut Option<Instant>,
+) {
     if output_state.shutting_down.load(Ordering::SeqCst) {
         return;
     }
@@ -426,10 +447,6 @@ fn handle_output_error(error: cpal::Error, output_state: &OutputState) {
         cpal::ErrorKind::Xrun | cpal::ErrorKind::RealtimeDenied | cpal::ErrorKind::DeviceChanged
     ) {
         let now = Instant::now();
-        let mut last_log = output_state
-            .recoverable_error_log
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
         if last_log
             .as_ref()
             .is_none_or(|last| now.duration_since(*last) >= RECOVERABLE_ERROR_LOG_INTERVAL)
@@ -494,7 +511,7 @@ mod tests {
         let now = Instant::now();
         let playback_at = now + Duration::from_millis(20);
         for end in [3, 12] {
-            let state = OutputState::new(6, 2, Arc::default());
+            let state = OutputState::new(6, Arc::default());
             let old = state.begin_transport(playback, 0, 3);
             let mut window = PlaybackWindow::new();
             window.store_chunk(&old, 0, vec![1.0; 6], 0, 12);
@@ -510,15 +527,13 @@ mod tests {
             assert_eq!(active.cursor_frame.load(Ordering::Acquire), 0);
 
             let mut pending = [f32::NAN; 2 * CHANNELS];
-            write_output(&mut pending, &state, now, now, 1_000, |sample| sample);
+            write_output(&mut pending, CHANNELS, &state, now, now, 1_000);
             assert_eq!(pending, [0.; 2 * CHANNELS]);
             assert_eq!(active.cursor_frame.load(Ordering::Acquire), 0);
 
             window.store_chunk(&active, 0, vec![0.5; CHANNELS], 0, 12);
             *state.window.write().unwrap() = Arc::new(window.clone());
-            write_output(&mut pending, &state, now, playback_at, 1_000, |sample| {
-                sample
-            });
+            write_output(&mut pending, CHANNELS, &state, now, playback_at, 1_000);
             assert_eq!(pending, [0.5, 0.5, 0., 0.]);
             assert_eq!(active.cursor_frame.load(Ordering::Acquire), 2);
             assert_eq!(
@@ -532,11 +547,11 @@ mod tests {
             let mut hardware = vec![f32::NAN; audio_samples + CHANNELS];
             write_output(
                 &mut hardware,
+                CHANNELS,
                 &state,
                 now + Duration::from_millis(2),
                 playback_at + Duration::from_millis(2),
                 1_000,
-                |sample| sample,
             );
             assert_eq!(
                 state.playback_time_at(playback_at + Duration::from_millis(1), 1_000),
@@ -569,7 +584,7 @@ mod tests {
 
     #[test]
     fn playback_without_callbacks_advances_and_rejoins_at_the_audible_sample() {
-        let state = OutputState::new(2_000, 2, Arc::default());
+        let state = OutputState::new(2_000, Arc::default());
         let playback = TransportKind::Playback {
             position: Time::from_fraction(1, 10),
             speed: Fraction::from(2_u64),
@@ -593,23 +608,23 @@ mod tests {
         {
             let _reading = transport.clock.lock().unwrap();
             samples.fill(1.);
-            write_output(&mut samples, &state, ms(198), ms(210), 1_000, |s| s);
+            write_output(&mut samples, CHANNELS, &state, ms(198), ms(210), 1_000);
             assert_eq!(samples, [0.; 2 * CHANNELS]);
         }
-        write_output(&mut samples, &state, ms(200), ms(212), 1_000, |s| s);
+        write_output(&mut samples, CHANNELS, &state, ms(200), ms(212), 1_000);
         assert_eq!(samples, [212., 212., 213., 213.]);
         assert_eq!(
             state.playback_time_at(ms(200), 1_000),
             Some(Time::from_fraction(1, 2))
         );
         // Device latency jitter alone must not drop audio.
-        write_output(&mut samples, &state, ms(202), ms(216), 1_000, |s| s);
+        write_output(&mut samples, CHANNELS, &state, ms(202), ms(216), 1_000);
         assert_eq!(samples, [214., 214., 215., 215.]);
         assert_eq!(
             state.playback_time_at(ms(502), 1_000),
             Some(Time::from_fraction(11, 10))
         );
-        write_output(&mut samples, &state, ms(502), ms(512), 1_000, |s| s);
+        write_output(&mut samples, CHANNELS, &state, ms(502), ms(512), 1_000);
         assert_eq!(samples, [510., 510., 511., 511.]);
         state.stop_transport();
         assert_eq!(state.playback_time_at(ms(600), 1_000), None);
@@ -617,7 +632,7 @@ mod tests {
 
     #[test]
     fn playback_keeps_first_sample_while_mixer_is_busy() {
-        let state = OutputState::new(10, 2, Arc::default());
+        let state = OutputState::new(10, Arc::default());
         let transport = state.begin_transport(
             TransportKind::Playback {
                 position: Time::ZERO,
@@ -629,7 +644,7 @@ mod tests {
         let mut now = transport.clock.lock().unwrap().playback_at - PREROLL;
         let mut output = [1.; CHANNELS];
         for _ in 0..12 {
-            write_output(&mut output, &state, now, now + PREROLL, 1_000, |s| s);
+            write_output(&mut output, CHANNELS, &state, now, now + PREROLL, 1_000);
             assert_eq!(output, [0.; CHANNELS]);
             assert_eq!(state.playback_time_at(now, 1_000), Some(Time::ZERO));
             now += PREROLL / 2;
@@ -637,23 +652,23 @@ mod tests {
         let mut window = PlaybackWindow::new();
         window.store_chunk(&transport, 0, vec![0.75; CHANNELS], 0, 10);
         *state.window.write().unwrap() = Arc::new(window);
-        write_output(&mut output, &state, now, now + PREROLL, 1_000, |s| s);
+        write_output(&mut output, CHANNELS, &state, now, now + PREROLL, 1_000);
         assert_eq!(output, [0.75; CHANNELS]);
     }
 
     #[test]
     fn playback_audition_waits_for_audio_and_routes_stereo_to_the_device() {
-        let state = OutputState::new(12, 2, Arc::default());
+        let state = OutputState::new(12, Arc::default());
         let audition = state.begin_transport(TransportKind::Audition, 10, 12);
         let mut cursor = 10;
         assert_eq!(next_frame(&audition, None, &mut cursor), (0., 0.));
         assert_eq!(cursor, 10);
 
         let mut mono = [0.];
-        write_frame(&mut mono, 0.25, 0.75, |sample| sample);
+        write_frame(&mut mono, 0.25, 0.75);
         assert_eq!(mono, [0.5]);
         let mut surround = [f32::NAN; 6];
-        write_frame(&mut surround, 0.25, 0.75, |sample| sample);
+        write_frame(&mut surround, 0.25, 0.75);
         assert_eq!(surround, [0.25, 0.75, 0., 0., 0., 0.]);
     }
 }

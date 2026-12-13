@@ -8,10 +8,8 @@ use ffmpeg_next::{
     format::{Pixel, context::StreamIo},
     sys,
 };
-use ika_video_render::surface::Renderer;
 use shrimply_preview_render_vulkan::{Compositor, Rendered};
 use shrimply_project_document::project::{Project, Time};
-use shrimply_visual_frame::android::{encoder_submission, encoder_surface};
 use std::{
     fs::File,
     io::{self, Seek, Write},
@@ -25,14 +23,13 @@ use std::{
 pub struct Backend {
     maximum_temporal_decoders: usize,
     compositor: Option<Compositor>,
-    surface: Option<Renderer>,
     buffer_format: Option<Pixel>,
     scaler: Option<ffmpeg::software::scaling::Context>,
 }
 
 pub mod recording;
 
-const MEDIA_CODEC_INPUTS: [Pixel; 3] = [Pixel::MEDIACODEC, Pixel::NV12, Pixel::YUV420P];
+const MEDIA_CODEC_INPUTS: [Pixel; 2] = [Pixel::NV12, Pixel::YUV420P];
 
 #[derive(serde::Deserialize)]
 pub struct EncoderNames {
@@ -61,12 +58,8 @@ fn encoder_name(encoder: VideoEncoder) -> Option<&'static str> {
     }
 }
 
-fn media_inputs(encoder: VideoEncoder) -> impl Iterator<Item = Pixel> {
-    let surface = encoder.format().hardware
-        && ika_video_render::device::Device::get().is_ok_and(|device| device.presentation_timing);
-    MEDIA_CODEC_INPUTS
-        .into_iter()
-        .filter(move |&pixel| surface || pixel != Pixel::MEDIACODEC)
+fn media_inputs(_encoder: VideoEncoder) -> impl Iterator<Item = Pixel> {
+    MEDIA_CODEC_INPUTS.into_iter()
 }
 
 pub fn settings_backend() -> &'static core::settings::Encoders {
@@ -106,34 +99,15 @@ fn open_encoder(
         &mut ffmpeg::codec::encoder::video::Video,
         &mut ffmpeg::Dictionary<'static>,
     ) -> Result<(), String>,
-) -> Result<(core::OpenVideoEncoder, Option<Renderer>), String> {
-    let mut window = None;
-    let encoder = core::open_video_encoder(name, |encoder, options| {
-        configure(encoder, options)?;
-        if encoder.format() == Pixel::MEDIACODEC {
-            window = Some(encoder_surface(encoder)?);
-        }
-        Ok(())
-    })?;
-    let dimensions = (encoder.info().width(), encoder.info().height());
-    let surface = window
-        .as_ref()
-        .map(|window| {
-            let surface = Renderer::try_new(window, dimensions.0, dimensions.1)?;
-            if surface.size() != dimensions {
-                return Err("MediaCodec surface does not match the export dimensions".into());
-            }
-            Ok::<_, String>(surface)
-        })
-        .transpose()?;
-    Ok((encoder, surface))
+) -> Result<core::OpenVideoEncoder, String> {
+    core::open_video_encoder(name, configure)
 }
 
 fn open_project_encoder(
     project: &Project,
     settings: &ExportSettings,
     pixel: Pixel,
-) -> Result<(core::OpenVideoEncoder, Option<Renderer>), String> {
+) -> Result<core::OpenVideoEncoder, String> {
     open_encoder(
         settings.video_encoder.format().ffmpeg,
         |encoder, options| {
@@ -177,7 +151,6 @@ impl Backend {
         Self {
             maximum_temporal_decoders,
             compositor: None,
-            surface: None,
             buffer_format: None,
             scaler: None,
         }
@@ -237,9 +210,8 @@ impl VideoBackend for Backend {
             attempt.b_frames = b_frames;
             for pixel in media_inputs(settings.video_encoder) {
                 match open_project_encoder(project, &attempt, pixel) {
-                    Ok((encoder, surface)) => {
-                        self.surface = surface;
-                        self.buffer_format = (pixel != Pixel::MEDIACODEC).then_some(pixel);
+                    Ok(encoder) => {
+                        self.buffer_format = Some(pixel);
                         if b_frames != settings.b_frames {
                             tracing::warn!(
                                 requested = settings.b_frames,
@@ -265,48 +237,15 @@ impl VideoBackend for Backend {
         position: Time,
         cancelled: &AtomicBool,
     ) -> Result<RenderedFrame, String> {
-        if let Some(pixel) = self.buffer_format {
-            let mut rendered = self.render_rgba_frame(project, settings, position, cancelled)?;
-            rendered.frame = core::rgba_to_yuv(
-                &mut self.scaler,
-                &rendered.frame,
-                pixel,
-                ffmpeg::color::Space::BT709,
-            )?;
-            return Ok(rendered);
-        }
-        let rendered = self.render(project, settings, position, cancelled)?;
-        let (texture, _submission) = self
-            .compositor
-            .as_mut()
-            .expect("prepared export compositor")
-            .renderer
-            .display_texture_flat(&rendered.buffer, rendered.width, rendered.height)?;
-        // Android's Vulkan WSI forwards desiredPresentTime to the window's
-        // buffer timestamp. Zero means automatic wall-clock timing, so use 1ns
-        // for the first frame; MediaCodec rounds that to the intended 0us PTS.
-        let timestamp = panko_core::time_ticks(position, 1_000_000_000)
-            .ok_or("export timestamp exceeds the native range")?
-            .max(1);
-        let surface = self
-            .surface
-            .as_mut()
-            .ok_or("MediaCodec input surface was not prepared")?;
-        let size = (rendered.width, rendered.height);
-        if surface.size() != size {
-            return Err("MediaCodec input surface dimensions changed".into());
-        }
-        let layer = ika_video_render::surface::Layer::full(&texture, size);
-        if !surface.present(panko::Color::TRANSPARENT, &[layer], Some(timestamp))? {
-            return Err("MediaCodec input surface changed during export".into());
-        }
-        // Pixels have already been queued directly on the encoder's GPU input
-        // surface. FFmpeg consumes this reference-counted frame as a submission
-        // marker, then drains MediaCodec's actual compressed output packets.
-        Ok(RenderedFrame {
-            frame: encoder_submission(rendered.width, rendered.height)?,
-            timing: FrameTiming::default(),
-        })
+        let pixel = self.buffer_format.unwrap_or(Pixel::NV12);
+        let mut rendered = self.render_rgba_frame(project, settings, position, cancelled)?;
+        rendered.frame = core::rgba_to_yuv(
+            &mut self.scaler,
+            &rendered.frame,
+            pixel,
+            ffmpeg::color::Space::BT709,
+        )?;
+        Ok(rendered)
     }
 
     fn render_rgba_frame(
@@ -332,7 +271,6 @@ impl VideoBackend for Backend {
     }
 
     fn shutdown(&mut self) {
-        self.surface.take();
         self.compositor.take();
     }
 }

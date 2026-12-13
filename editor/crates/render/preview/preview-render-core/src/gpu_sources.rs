@@ -164,7 +164,7 @@ impl Sources {
                     input.opacity = 1.;
                     input.blend_mode = LayerBlendMode::Normal;
                     let (samples, submission) = renderer
-                        .composite_region(&[(input, buffer.clone())], region, 0)?
+                        .composite_region(&[(input, buffer.clone())], &[], region, 0)?
                         .into_parts();
                     submissions.push(submission);
                     self.sampled_images
@@ -178,7 +178,7 @@ impl Sources {
             parameters.inverse = Mat3::IDENTITY;
             place_canvas_region(parameters, region);
             parameters.sample_method = VideoSampleMethod::Nearest;
-            parameters.rgba_pitch = pitch;
+            parameters.rgba_pitch = pitch as u32;
             *buffer = samples;
         }
         Ok(())
@@ -200,7 +200,6 @@ impl Sources {
         Ok(buffer)
     }
 
-    #[cfg(not(target_os = "macos"))]
     pub(super) fn video_import(&self, video: &Arc<VideoFrame>) -> Rc<ImportedFrame> {
         self.videos[&(Arc::as_ptr(video) as usize)].clone()
     }

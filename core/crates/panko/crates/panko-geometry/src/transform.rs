@@ -15,7 +15,7 @@ pub fn motion_sample_inverses(current: Mat3, relative: &[ComposedTransform2D]) -
 }
 
 pub fn vector_angle_degrees(vector: Vec2) -> Option<f32> {
-    (vector.length_squared() > f32::EPSILON).then(|| vector.y.atan2(vector.x).to_degrees())
+    (vector.length_squared() > f32::EPSILON).then(|| vector.to_angle().to_degrees())
 }
 
 pub fn normalized_angle_degrees(angle: f32) -> f32 {
@@ -27,18 +27,7 @@ pub fn normalized_angle_degrees(angle: f32) -> f32 {
     }
 }
 
-#[inline(always)]
-pub fn transform_point2(transform: panko::Mat3, point: panko::Vec2) -> panko::Vec2 {
-    panko::Vec2::new(
-        transform.x_axis.x * point.x + transform.y_axis.x * point.y + transform.z_axis.x,
-        transform.x_axis.y * point.x + transform.y_axis.y * point.y + transform.z_axis.y,
-    )
-}
-
 /// A size accepted by the standard transform constructors.
-///
-/// Applications can implement this for their own canvas type without coupling
-/// this crate to their project model.
 pub trait Size2D {
     fn size_2d(&self) -> Vec2;
 }
@@ -62,9 +51,6 @@ pub trait ScalarValue {
 }
 
 /// Persistable transform data, generic over the application's value types.
-///
-/// This lets timeline applications use animated values while simpler clients
-/// can use plain values, without either depending on the other.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Transform2D<V: Default, S> {
     #[serde(default = "Uuid::new_v4")]
@@ -140,8 +126,7 @@ impl ResolvedTransform2D {
     };
 
     pub fn fill(canvas: impl Size2D) -> Self {
-        let size = canvas.size_2d();
-        let center = size * 0.5;
+        let center = canvas.size_2d() * 0.5;
         Self {
             position: center,
             anchor: center,
@@ -149,41 +134,40 @@ impl ResolvedTransform2D {
         }
     }
 
-    pub fn natural_size(canvas: impl Size2D, width: u32, height: u32) -> Self {
+    fn fit_media(
+        canvas: impl Size2D,
+        width: u32,
+        height: u32,
+        scale: impl FnOnce(Vec2) -> Vec2,
+    ) -> Self {
         let canvas = canvas.size_2d().max(Vec2::ONE);
         let media = Vec2::new(width.max(1) as f32, height.max(1) as f32);
         Self {
             position: canvas * 0.5,
             anchor: media * 0.5,
+            scale: scale(canvas / media),
             ..Self::IDENTITY
         }
     }
 
+    pub fn natural_size(canvas: impl Size2D, width: u32, height: u32) -> Self {
+        Self::fit_media(canvas, width, height, |_| Vec2::ONE)
+    }
+
     pub fn contain(canvas: impl Size2D, width: u32, height: u32) -> Self {
-        let canvas = canvas.size_2d().max(Vec2::ONE);
-        let media = Vec2::new(width.max(1) as f32, height.max(1) as f32);
-        Self {
-            scale: Vec2::splat((canvas / media).min_element()),
-            ..Self::natural_size(canvas, width, height)
-        }
+        Self::fit_media(canvas, width, height, |ratio| {
+            Vec2::splat(ratio.min_element())
+        })
     }
 
     pub fn cover(canvas: impl Size2D, width: u32, height: u32) -> Self {
-        let canvas = canvas.size_2d().max(Vec2::ONE);
-        let media = Vec2::new(width.max(1) as f32, height.max(1) as f32);
-        Self {
-            scale: Vec2::splat((canvas / media).max_element()),
-            ..Self::natural_size(canvas, width, height)
-        }
+        Self::fit_media(canvas, width, height, |ratio| {
+            Vec2::splat(ratio.max_element())
+        })
     }
 
     pub fn stretch(canvas: impl Size2D, width: u32, height: u32) -> Self {
-        let canvas = canvas.size_2d().max(Vec2::ONE);
-        let media = Vec2::new(width.max(1) as f32, height.max(1) as f32);
-        Self {
-            scale: canvas / media,
-            ..Self::natural_size(canvas, width, height)
-        }
+        Self::fit_media(canvas, width, height, |ratio| ratio)
     }
 
     /// Maps source-local coordinates into the parent's coordinate system.
@@ -239,14 +223,6 @@ impl ComposedTransform2D {
         }
     }
 
-    pub fn transform_point(self, point: Vec2) -> Vec2 {
-        self.matrix.transform_point2(point)
-    }
-
-    pub fn transform_vector(self, vector: Vec2) -> Vec2 {
-        self.matrix.transform_vector2(vector)
-    }
-
     pub fn inverse(self) -> Self {
         let determinant = self.matrix.determinant();
         assert!(
@@ -258,6 +234,7 @@ impl ComposedTransform2D {
         }
     }
 }
+
 pub fn relative_motion_transforms(
     current: ComposedTransform2D,
     samples: Vec<ComposedTransform2D>,

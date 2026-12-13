@@ -366,7 +366,8 @@ impl Asset {
         if let Some(entry) = self.entry.get() {
             return Ok(Arc::clone(entry));
         }
-        let entry = registry()?.register(normalize_path(&self.path)?)?;
+        let path = normalize_path(&self.path)?;
+        let entry = registry()?.register(path)?;
         let _ = self.entry.set(Arc::clone(&entry));
         Ok(self.entry.get().map_or(entry, Arc::clone))
     }
@@ -438,16 +439,16 @@ impl AssetSnapshot {
 
     /// Enforce the limit while reading, including when a watched file grows after the snapshot.
     pub fn read_bounded(&self, max_bytes: usize) -> Result<Vec<u8>, String> {
+        let too_large = || format!("{} exceeds its byte budget", self.path().display());
+        let read_err = |e| format!("could not read {}: {e}", self.path().display());
         let len = usize::try_from(self.len())
             .ok()
             .filter(|len| *len <= max_bytes)
-            .ok_or_else(|| format!("{} exceeds its byte budget", self.path().display()))?;
-        let reader = self
-            .open_reader()
-            .map_err(|e| format!("could not read {}: {e}", self.path().display()))?;
+            .ok_or_else(too_large)?;
+        let reader = self.open_reader().map_err(read_err)?;
         let bytes = read_limited(reader, max_bytes, len)
-            .map_err(|e| format!("could not read {}: {e}", self.path().display()))?
-            .ok_or_else(|| format!("{} exceeds its byte budget", self.path().display()))?;
+            .map_err(read_err)?
+            .ok_or_else(too_large)?;
         self.verify_current()?;
         Ok(bytes)
     }
@@ -473,14 +474,12 @@ impl AssetSnapshot {
     }
 
     pub fn ensure_current(&self) -> Result<(), String> {
-        if self.is_current() {
-            Ok(())
-        } else {
-            Err(format!(
+        self.is_current().then_some(()).ok_or_else(|| {
+            format!(
                 "asset changed while it was in use: {}",
                 self.path().display()
-            ))
-        }
+            )
+        })
     }
 
     pub fn verify_current(&self) -> Result<(), String> {
@@ -511,10 +510,7 @@ impl Entry {
         SUBSCRIBERS
             .lock()
             .expect("asset subscriber lock poisoned")
-            .retain(|sub| match sub.try_send(change.clone()) {
-                Ok(()) | Err(TrySendError::Full(_)) => true,
-                Err(TrySendError::Closed(_)) => false,
-            });
+            .retain(|sub| !matches!(sub.try_send(change.clone()), Err(TrySendError::Closed(_))));
         Ok(true)
     }
 }
@@ -541,18 +537,18 @@ fn start_registry() -> Result<Mutex<Registry>, String> {
         return Err("Browser assets require a bound reader".into());
     }
     let (tx, rx) = mpsc::channel();
-    let event_tx = tx.clone();
-    let watcher: Box<dyn Watcher + Send> = match notify::recommended_watcher(move |event| {
-        let _ = event_tx.send(event);
-    }) {
+    let forward = |tx: mpsc::Sender<_>| {
+        move |event| {
+            let _ = tx.send(event);
+        }
+    };
+    let watcher: Box<dyn Watcher + Send> = match notify::recommended_watcher(forward(tx.clone())) {
         Ok(watcher) => Box::new(watcher),
         Err(error) => {
             tracing::warn!(%error, "native asset watcher unavailable; polling for changes");
             Box::new(
                 PollWatcher::new(
-                    move |event| {
-                        let _ = tx.send(event);
-                    },
+                    forward(tx),
                     Config::default().with_poll_interval(WATCH_POLL_INTERVAL),
                 )
                 .map_err(|poll_error| {
@@ -638,7 +634,9 @@ impl Registry {
                 )
             })?
             .to_path_buf();
-        if !self.watched_directories.contains_key(&directory) {
+        if let Some(count) = self.watched_directories.get_mut(&directory) {
+            *count += 1;
+        } else {
             self.watcher
                 .watch(&directory, RecursiveMode::Recursive)
                 .map_err(|e| {
@@ -647,11 +645,8 @@ impl Registry {
                         directory.display()
                     )
                 })?;
+            self.watched_directories.insert(directory.clone(), 1);
         }
-        *self
-            .watched_directories
-            .entry(directory.clone())
-            .or_default() += 1;
         self.next_id = self.next_id.wrapping_add(1);
         let entry = Arc::new(Entry {
             id: self.next_id,

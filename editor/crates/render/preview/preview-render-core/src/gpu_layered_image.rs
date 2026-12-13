@@ -93,32 +93,25 @@ pub fn composite(
             })
             .transpose()?;
         let mut args = renderer.arguments("composite_layered_image_layer")?;
-        args.set("params.source", &source.address().to_ne_bytes())?
-            .set(
-                "params.clipping_base",
-                &clipping
-                    .as_ref()
-                    .map_or(0, |(b, _, _)| b.address())
-                    .to_ne_bytes(),
-            )?
-            .set("params.source_pitch", &source_pitch.to_ne_bytes())?
-            .set(
+        args.set_buffer("source_buf", &source)?
+            .set_opt_buffer("clipping_base_buf", clipping.as_ref().map(|(b, _, _)| b))?
+            .set_val("params.source_pitch", source_pitch as u32)?
+            .set_val(
                 "params.clipping_base_pitch",
-                &clipping.as_ref().map_or(0, |(_, p, _)| *p).to_ne_bytes(),
+                clipping.as_ref().map_or(0u32, |(_, p, _)| *p as u32),
             )?
-            .set("params.width", &width.to_ne_bytes())?
-            .set("params.opacity", &layer.opacity.to_ne_bytes())?
-            .set(
+            .set_val("params.width", width)?
+            .set_val("params.opacity", layer.opacity)?
+            .set_val(
                 "params.clipping_base_opacity",
-                &clipping.as_ref().map_or(1.0, |(_, _, o)| *o).to_ne_bytes(),
+                clipping.as_ref().map_or(1.0f32, |(_, _, o)| *o),
             )?
-            .set("params.noise_seed", &layer.noise_seed.to_ne_bytes())?
-            .set("params.mode", &[layer.mode as u8])?
-            .set("output", &output.address().to_ne_bytes())?
-            .set("output_count", &output_count.to_ne_bytes())?;
-        let mut resources = vec![source, output.clone()];
-        resources.extend(clipping.map(|(b, _, _)| b));
-        submissions.push(unsafe { renderer.dispatch(args, resources, [pixel_count, 1, 1]) }?);
+            .set_val("params.noise_seed", layer.noise_seed)?
+            .set_val("params.mode", layer.mode as u32)?
+            .set_val("params.has_clipping_base", u32::from(clipping.is_some()))?
+            .set_buffer("output", &output)?
+            .set_val("output_count", output_count)?;
+        submissions.push(renderer.dispatch(args, [pixel_count, 1, 1])?);
     }
     Ok(output)
 }

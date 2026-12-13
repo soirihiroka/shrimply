@@ -1,7 +1,4 @@
-use shrimply_background::{
-    Background, BackgroundGenerator as Gen, Curve, GradientMode, GridLineStyle, NoiseColorMode,
-    NoiseDistribution, PerlinMode, RainbowBands, RainbowFill, VoronoiFill, VoronoiMetric,
-};
+use shrimply_background::{Background, BackgroundGenerator as Gen};
 use shrimply_project_document::project::Time;
 use shrimply_render_core::background_shader as shader;
 
@@ -14,77 +11,61 @@ pub fn uniforms(
     let mut u = shader::BackgroundUniforms::default();
     u.common.width = width;
     u.common.height = height;
+    let color = |v: &shrimply_property_model::timeline_value::TimelineValue<panko::Color<u8>>| {
+        v.value_at(time).to_srgba()
+    };
+    let vec2 = |v: &shrimply_property_model::timeline_value::TimelineValue<panko::Vec2>| {
+        v.value_at(time).to_array()
+    };
     match &background.generator {
         Gen::SolidColor(c) => return solid(width, height, c.color.value_at(time)),
         Gen::ColorGradient(c) => {
             u.common.kind = shader::BackgroundKind::ColorGradient;
             let g = &mut u.gradient;
-            g.mode = match c.mode.value_at(time) {
-                GradientMode::Solid => 0,
-                GradientMode::Linear => 1,
-                GradientMode::Radial => 2,
-                GradientMode::Conic => 3,
-            };
-            g.curve = match c.curve.value_at(time) {
-                Curve::Step => 0,
-                Curve::Linear => 1,
-                Curve::Smooth => 2,
-                Curve::Smoother => 3,
-            };
+            g.mode = c.mode.value_at(time) as u32;
+            g.curve = c.curve.value_at(time) as u32;
             g.angle = c.angle_degrees.value_at(time);
             g.scale = c.scale.value_at(time);
-            g.color_a = c.color_a.value_at(time).to_srgba();
-            g.color_b = c.color_b.value_at(time).to_srgba();
-            g.center = c.center.value_at(time).to_array();
-            g.position = c.position.value_at(time).to_array();
+            g.color_a = color(&c.color_a);
+            g.color_b = color(&c.color_b);
+            g.center = vec2(&c.center);
+            g.position = vec2(&c.position);
             g.cycle_position = c.cycle_position.value_at(time);
         }
         Gen::Grid(c) => {
             u.common.kind = shader::BackgroundKind::Grid;
             let g = &mut u.grid;
-            g.background = c.background_color.value_at(time).to_srgba();
-            g.horizontal = c.horizontal_color.value_at(time).to_srgba();
-            g.vertical = c.vertical_color.value_at(time).to_srgba();
-            g.spacing = c.spacing.value_at(time).to_array();
-            g.line_width = c.line_width.value_at(time).to_array();
-            g.position = c.position.value_at(time).to_array();
+            g.background = color(&c.background_color);
+            g.horizontal = color(&c.horizontal_color);
+            g.vertical = color(&c.vertical_color);
+            g.spacing = vec2(&c.spacing);
+            g.line_width = vec2(&c.line_width);
+            g.position = vec2(&c.position);
             g.rotation = c.rotation_degrees.value_at(time);
-            g.line_style = match c.line_style.value_at(time) {
-                GridLineStyle::Solid => 0,
-                GridLineStyle::Dashed => 1,
-                GridLineStyle::Dotted => 2,
-            };
+            g.line_style = c.line_style.value_at(time) as u32;
             g.dash_length = c.dash_length.value_at(time);
             g.dash_gap = c.dash_gap.value_at(time);
             g.dash_position = c.dash_position.value_at(time);
             g.wobble_amount = c.wobble_amount.value_at(time);
             g.wobble_scale = c.wobble_scale.value_at(time);
             g.wobble_position = c.wobble_position.value_at(time);
-            g.middle_padding = c.middle_padding.value_at(time).to_array();
-            g.padding_randomness = c.padding_randomness.value_at(time).to_array();
+            g.middle_padding = vec2(&c.middle_padding);
+            g.padding_randomness = vec2(&c.padding_randomness);
             g.seed = c.seed.value_at(time);
         }
         Gen::WhiteNoise(c) => {
             u.common.kind = shader::BackgroundKind::WhiteNoise;
             let n = &mut u.noise;
-            n.distribution = match c.distribution.value_at(time) {
-                NoiseDistribution::Uniform => 0,
-                NoiseDistribution::Gaussian => 1,
-                NoiseDistribution::Binary => 2,
-            };
-            n.color_mode = match c.color_mode.value_at(time) {
-                NoiseColorMode::Monochrome => 0,
-                NoiseColorMode::Rgb => 1,
-                NoiseColorMode::Duotone => 2,
-            };
+            n.distribution = c.distribution.value_at(time) as u32;
+            n.color_mode = c.color_mode.value_at(time) as u32;
             n.pixel_size = c.pixel_size.value_at(time).max(1);
             n.epoch = if c.animated.value_at(time).get() {
                 panko_media::background_noise_epoch(time, c.refresh_interval.value_at(time))
             } else {
                 0
             };
-            n.color_a = c.color_a.value_at(time).to_srgba();
-            n.color_b = c.color_b.value_at(time).to_srgba();
+            n.color_a = color(&c.color_a);
+            n.color_b = color(&c.color_b);
             n.brightness = c.brightness.value_at(time);
             n.contrast = c.contrast.value_at(time);
             n.seed = c.seed.value_at(time);
@@ -92,30 +73,26 @@ pub fn uniforms(
         Gen::PerlinNoise(c) => {
             u.common.kind = shader::BackgroundKind::PerlinNoise;
             let p = &mut u.perlin;
-            p.mode = match c.mode.value_at(time) {
-                PerlinMode::Fbm => 0,
-                PerlinMode::Turbulence => 1,
-                PerlinMode::Ridged => 2,
-            };
+            p.mode = c.mode.value_at(time) as u32;
             p.octaves = c.octaves.value_at(time).clamp(1, 8);
             p.seed = c.seed.value_at(time);
             p.scale = c.scale.value_at(time);
-            p.color_a = c.color_a.value_at(time).to_srgba();
-            p.color_b = c.color_b.value_at(time).to_srgba();
+            p.color_a = color(&c.color_a);
+            p.color_b = color(&c.color_b);
             p.lacunarity = c.lacunarity.value_at(time);
             p.persistence = c.persistence.value_at(time);
             p.contrast = c.contrast.value_at(time);
             p.evolution = c.evolution.value_at(time);
-            p.position = c.position.value_at(time).to_array();
+            p.position = vec2(&c.position);
             p.warp_amount = c.warp_amount.value_at(time);
             p.warp_scale = c.warp_scale.value_at(time);
         }
         Gen::CenteredLines(c) => {
             u.common.kind = shader::BackgroundKind::CenteredLines;
             let l = &mut u.centered_lines;
-            l.background = c.background_color.value_at(time).to_srgba();
-            l.line = c.line_color.value_at(time).to_srgba();
-            l.center = c.center.value_at(time).to_array();
+            l.background = color(&c.background_color);
+            l.line = color(&c.line_color);
+            l.center = vec2(&c.center);
             l.rotation_degrees = c.rotation_degrees.value_at(time);
             l.line_count = c.line_count.value_at(time);
             l.line_width = c.line_width.value_at(time);
@@ -131,56 +108,41 @@ pub fn uniforms(
         Gen::Rainbow(c) => {
             u.common.kind = shader::BackgroundKind::Rainbow;
             let r = &mut u.rainbow;
-            r.fill = match c.fill.value_at(time) {
-                RainbowFill::Linear => 0,
-                RainbowFill::Radial => 1,
-                RainbowFill::Conic => 2,
-            };
-            r.bands = match c.bands.value_at(time) {
-                RainbowBands::Smooth => 0,
-                RainbowBands::Stepped => 1,
-            };
+            r.fill = c.fill.value_at(time) as u32;
+            r.bands = c.bands.value_at(time) as u32;
             r.band_count = c.band_count.value_at(time);
             r.angle = c.angle_degrees.value_at(time);
-            r.center = c.center.value_at(time).to_array();
+            r.center = vec2(&c.center);
             r.scale = c.scale.value_at(time);
             r.saturation = c.saturation.value_at(time);
             r.brightness = c.brightness.value_at(time);
             r.alpha = c.alpha.value_at(time);
-            r.position = c.position.value_at(time).to_array();
+            r.position = vec2(&c.position);
             r.hue_position = c.hue_position.value_at(time);
         }
         Gen::Checkerboard(c) => {
             u.common.kind = shader::BackgroundKind::Checkerboard;
             let k = &mut u.checker;
-            k.color_a = c.color_a.value_at(time).to_srgba();
-            k.color_b = c.color_b.value_at(time).to_srgba();
-            k.cell_size = c.cell_size.value_at(time).to_array();
+            k.color_a = color(&c.color_a);
+            k.color_b = color(&c.color_b);
+            k.cell_size = vec2(&c.cell_size);
             k.edge_softness = c.edge_softness.value_at(time);
-            k.position = c.position.value_at(time).to_array();
+            k.position = vec2(&c.position);
             k.rotation = c.rotation_degrees.value_at(time);
         }
         Gen::Voronoi(c) => {
             u.common.kind = shader::BackgroundKind::Voronoi;
             let v = &mut u.voronoi;
-            v.fill = match c.fill.value_at(time) {
-                VoronoiFill::Distance => 0,
-                VoronoiFill::Cells => 1,
-                VoronoiFill::Edges => 2,
-            };
-            v.metric = match c.metric.value_at(time) {
-                VoronoiMetric::Euclidean => 0,
-                VoronoiMetric::Manhattan => 1,
-                VoronoiMetric::Chebyshev => 2,
-            };
+            v.fill = c.fill.value_at(time) as u32;
+            v.metric = c.metric.value_at(time) as u32;
             v.seed = c.seed.value_at(time);
             v.cell_size = c.cell_size.value_at(time);
-            v.color_a = c.color_a.value_at(time).to_srgba();
-            v.color_b = c.color_b.value_at(time).to_srgba();
-            v.edge_color = c.edge_color.value_at(time).to_srgba();
+            v.color_a = color(&c.color_a);
+            v.color_b = color(&c.color_b);
+            v.edge_color = color(&c.edge_color);
             v.jitter = c.jitter.value_at(time);
             v.edge_width = c.edge_width.value_at(time);
-            v.position = c.position.value_at(time).to_array();
+            v.position = vec2(&c.position);
             v.motion_amount = c.motion_amount.value_at(time);
             v.motion_position = c.motion_position.value_at(time);
         }

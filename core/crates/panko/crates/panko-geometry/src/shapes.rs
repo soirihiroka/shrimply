@@ -45,16 +45,13 @@ pub fn polygon_corners(
         .iter()
         .enumerate()
         .map(|(index, &corner)| {
-            let previous = vertices[(index + vertices.len() - 1) % vertices.len()];
-            let next = vertices[(index + 1) % vertices.len()];
-            let previous_edge = previous - corner;
-            let next_edge = next - corner;
-            let previous_length = previous_edge.length();
-            let next_length = next_edge.length();
-            if previous_length <= f32::EPSILON || next_length <= f32::EPSILON {
+            let prev_edge = vertices[(index + vertices.len() - 1) % vertices.len()] - corner;
+            let next_edge = vertices[(index + 1) % vertices.len()] - corner;
+            let (prev_len, next_len) = (prev_edge.length(), next_edge.length());
+            if prev_len <= f32::EPSILON || next_len <= f32::EPSILON {
                 return None;
             }
-            let half_angle = corner_half_angle(previous_edge, next_edge);
+            let half_angle = corner_half_angle(prev_edge, next_edge);
             let distance = if circular {
                 let tangent = half_angle.tan();
                 if tangent <= f32::EPSILON {
@@ -64,14 +61,11 @@ pub fn polygon_corners(
             } else {
                 corner_radius
             }
-            .min(previous_length * 0.45)
-            .min(next_length * 0.45);
-            if distance <= f32::EPSILON {
-                return None;
-            }
-            Some(PolygonCorner {
-                entry: corner + previous_edge * (distance / previous_length),
-                exit: corner + next_edge * (distance / next_length),
+            .min(prev_len * 0.45)
+            .min(next_len * 0.45);
+            (distance > f32::EPSILON).then(|| PolygonCorner {
+                entry: corner + prev_edge * (distance / prev_len),
+                exit: corner + next_edge * (distance / next_len),
                 conic_weight: if circular {
                     half_angle.cos().max(f32::EPSILON)
                 } else {

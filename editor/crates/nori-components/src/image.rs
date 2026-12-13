@@ -64,7 +64,7 @@ impl<'a> Icon<'a> {
         if let Some(base) = self.tile {
             let scale = side / 20.;
             let radius = 5. * scale;
-            let corners = ika::draw::Corners::smooth(radius, side);
+            let corners = crate::canvas::corners(radius, side, true);
             let canvas = painter.canvas();
             let [h, s, v, _] = base.to_hsva();
             let color =
@@ -117,35 +117,41 @@ impl<A, T: Theme> Component<A, T> for Icon<'_> {
 #[must_use]
 pub struct Image<'a, I = TextureView>(pub &'a I);
 
-fn contain(bounds: Rect, size: [u32; 2]) -> Option<Rect> {
-    let size = Vec2::from_array(size.map(|n| n as f32));
-    let scale = (bounds.size() / size).min_element();
-    (scale > 0.).then(|| Rect::from_center_size(bounds.center(), size * scale))
+trait ImageSource {
+    fn dimensions(&self) -> [u32; 2];
+    fn paint(&self, canvas: &ika::gpu::canvas::Canvas, rect: ika::draw::Rect);
 }
 
-impl<A, T> Component<A, T> for Image<'_, ika::gpu::canvas::Bitmap> {
+impl ImageSource for ika::gpu::canvas::Bitmap {
+    fn dimensions(&self) -> [u32; 2] {
+        self.size()
+    }
+    fn paint(&self, canvas: &ika::gpu::canvas::Canvas, rect: ika::draw::Rect) {
+        canvas.image(rect, self, 1.);
+    }
+}
+
+impl ImageSource for TextureView {
+    fn dimensions(&self) -> [u32; 2] {
+        let texture = self.texture();
+        [texture.width(), texture.height()]
+    }
+    fn paint(&self, canvas: &ika::gpu::canvas::Canvas, rect: ika::draw::Rect) {
+        canvas.image_view(rect, self, 1., ImageSampling::Linear);
+    }
+}
+
+impl<A, T, I: ImageSource> Component<A, T> for Image<'_, I> {
     fn paint_bounds(&self, bounds: Rect) -> Option<Rect> {
         Some(bounds)
     }
 
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
-        if let Some(rect) = contain(bounds, self.0.size()) {
-            frame.painter.canvas().image(ika_rect(rect), self.0, 1.);
-        }
-    }
-}
-impl<A, T> Component<A, T> for Image<'_> {
-    fn paint_bounds(&self, bounds: Rect) -> Option<Rect> {
-        Some(bounds)
-    }
-
-    fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
-        let texture = self.0.texture();
-        if let Some(rect) = contain(bounds, [texture.width(), texture.height()]) {
-            frame
-                .painter
-                .canvas()
-                .image_view(ika_rect(rect), self.0, 1., ImageSampling::Linear);
+        let size = Vec2::from_array(self.0.dimensions().map(|n| n as f32));
+        let scale = (bounds.size() / size).min_element();
+        if scale > 0. {
+            let rect = Rect::from_center_size(bounds.center(), size * scale);
+            self.0.paint(frame.painter.canvas(), ika_rect(rect));
         }
     }
 }

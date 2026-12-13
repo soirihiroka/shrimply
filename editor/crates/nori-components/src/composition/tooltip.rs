@@ -72,12 +72,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         let (background, foreground, border) = self.theme.tooltip_colors();
         self.painter.rect_bordered(bounds, 9., background, border);
         let origin = bounds.min + padding;
-        if layout.size.x > available.x || layout.size.y > available.y {
-            self.painter
-                .with_clip_rect(bounds)
-                .draw_text(origin, &layout, foreground);
-        } else {
-            self.painter.draw_text(origin, &layout, foreground);
-        }
+        self.painter
+            .draw_text_in(bounds, origin, &layout, foreground);
     }
 }

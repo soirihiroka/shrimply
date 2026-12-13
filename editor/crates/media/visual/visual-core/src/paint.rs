@@ -4,12 +4,10 @@ use std::rc::Rc;
 use crate::generated::{
     self, CanvasContentKey, GeneratedTransition, GeneratedVisual, VectorOperation,
 };
-use ika::gpu::canvas::Canvas as IkaCanvas;
 use panko_geometry::MorphFillType;
-use shrimply_paint_render::{ResolvedPaintAppearance, ResolvedShakyPath};
+use shrimply_paint_render as render;
 use shrimply_project_document::project::{
-    CanvasSize, DrawingFillMode, PaintTextureOptions, TransitionSide, VideoItem, VideoItemContent,
-    VisualTransitionKind,
+    CanvasSize, DrawingFillMode, TransitionSide, VideoItem, VideoItemContent, VisualTransitionKind,
 };
 use shrimply_project_evaluation::{
     TransformExpressionCache, VisualEvaluation, resolve_paint_fill_options,
@@ -24,7 +22,7 @@ pub fn prepare(
     evaluation: VisualEvaluation,
     transition: Option<GeneratedTransition>,
     expressions: &mut TransformExpressionCache,
-    cache: Rc<RefCell<shrimply_paint_render::PaintCache>>,
+    cache: Rc<RefCell<render::PaintCache>>,
 ) -> Result<PreparedPaint, String> {
     let VideoItemContent::Paint(paint) = &item.content else {
         return Err("paint renderer received a non-paint visual".into());
@@ -37,11 +35,19 @@ pub fn prepare(
     let palette: Vec<_> = paint
         .palette
         .iter()
-        .map(|entry| {
-            let color =
-                shrimply_project_evaluation::resolve_color(&entry.color, &evaluation, expressions);
-            let texture = resolve_texture(entry.texture.as_ref(), &evaluation, expressions);
-            shrimply_paint_render::ResolvedPaintPaletteEntry { color, texture }
+        .map(|entry| render::ResolvedPaintPaletteEntry {
+            color: shrimply_project_evaluation::resolve_color(
+                &entry.color,
+                &evaluation,
+                expressions,
+            ),
+            texture: entry
+                .texture
+                .as_ref()
+                .map(|texture| render::ResolvedPaintTexture {
+                    image_path: texture.image_path.clone(),
+                    options: resolve_paint_texture_options(texture, &evaluation, expressions),
+                }),
         })
         .collect();
     let stroke_options = resolve_paint_stroke_options(&paint.stroke, &evaluation, expressions);
@@ -55,20 +61,19 @@ pub fn prepare(
     let path_offsets: Vec<_> = item
         .modifiers
         .iter()
-        .filter(|modifier| modifier.enabled)
-        .filter_map(|modifier| {
-            let shrimply_visual_modifiers::ModifierEffect::Vector(effect) = &modifier.effect else {
-                return None;
-            };
-            let shrimply_visual_modifiers::VectorModifierEffect::PathOffset(effect) = &**effect
-            else {
-                return None;
-            };
-            Some(shrimply_project_evaluation::resolve_path_offset_modifier(
-                effect,
-                &evaluation,
-                expressions,
-            ))
+        .filter(|m| m.enabled)
+        .filter_map(|m| match &m.effect {
+            shrimply_visual_modifiers::ModifierEffect::Vector(v) => match &**v {
+                shrimply_visual_modifiers::VectorModifierEffect::PathOffset(effect) => {
+                    Some(shrimply_project_evaluation::resolve_path_offset_modifier(
+                        effect,
+                        &evaluation,
+                        expressions,
+                    ))
+                }
+                _ => None,
+            },
+            _ => None,
         })
         .collect();
 
@@ -79,9 +84,11 @@ pub fn prepare(
     let prepared = {
         let mut cache = cache.borrow_mut();
         for entry in &palette {
-            preflight_texture(&mut cache, entry.texture.as_ref())?;
+            if let Some(texture) = &entry.texture {
+                render::prepare_texture(&mut cache, texture)?;
+            }
         }
-        shrimply_paint_render::prepare_frame(
+        render::prepare_frame(
             &mut cache,
             (&drawing, paint.revision),
             &stroke_options,
@@ -93,8 +100,8 @@ pub fn prepare(
     };
 
     let reveal = transition
-        .filter(|transition| transition.kind == VisualTransitionKind::Drawing)
-        .map(|transition| drawing_reveal(&prepared, transition));
+        .filter(|t| t.kind == VisualTransitionKind::Drawing)
+        .map(|t| drawing_reveal(&prepared, t));
 
     Ok(PreparedPaint {
         canvas_size,
@@ -108,10 +115,10 @@ pub fn prepare(
 
 pub struct PreparedPaint {
     pub canvas_size: CanvasSize,
-    cache: Rc<RefCell<shrimply_paint_render::PaintCache>>,
-    prepared: shrimply_paint_render::PreparedPaintFrame,
+    cache: Rc<RefCell<render::PaintCache>>,
+    prepared: render::PreparedPaintFrame,
     pub evaluation: VisualEvaluation,
-    palette: Vec<shrimply_paint_render::ResolvedPaintPaletteEntry>,
+    palette: Vec<render::ResolvedPaintPaletteEntry>,
     reveal: Option<PaintReveal>,
 }
 
@@ -127,10 +134,7 @@ impl GeneratedVisual for PreparedPaint {
         }
         Some(CanvasContentKey::Paint(
             self.prepared.revision,
-            self.palette
-                .iter()
-                .map(|entry| entry.color.to_rgba_u32())
-                .collect(),
+            self.palette.iter().map(|e| e.color.to_rgba_u32()).collect(),
         ))
     }
 
@@ -142,55 +146,57 @@ impl GeneratedVisual for PreparedPaint {
     ) -> Result<ika::gpu::canvas::Canvas, String> {
         let canvas = generated::ika_canvas(render_size, canvas_size);
         let shaky = crate::vector_effects::shaky_paths(operations);
-        generated::draw_ika_operations(&canvas, operations, &mut || self.draw_on(&canvas, &shaky))?;
+        generated::draw_ika_operations(&canvas, operations, &mut || {
+            render::draw(
+                &mut self.cache.borrow_mut(),
+                &canvas,
+                &self.prepared,
+                render::ResolvedPaintAppearance {
+                    palette: &self.palette,
+                    reveal: self.reveal.as_ref().map(|r| render::PaintReveal {
+                        stroke_progress: &r.stroke_progress,
+                        fill_opacity: &r.fill_opacity,
+                    }),
+                },
+                &shaky,
+            )
+        })?;
         Ok(canvas)
     }
 }
 
 impl PreparedPaint {
-    fn draw_on(&self, canvas: &IkaCanvas, effects: &[ResolvedShakyPath]) -> Result<(), String> {
-        shrimply_paint_render::draw(
-            &mut self.cache.borrow_mut(),
-            canvas,
-            &self.prepared,
-            ResolvedPaintAppearance {
-                palette: &self.palette,
-                reveal: self
-                    .reveal
-                    .as_ref()
-                    .map(|reveal| shrimply_paint_render::PaintReveal {
-                        stroke_progress: &reveal.stroke_progress,
-                        fill_opacity: &reveal.fill_opacity,
-                    }),
-            },
-            effects,
-        )
-    }
-
     pub fn morph_scene(&self) -> Option<crate::vector_morph::MorphScene> {
         let mut cache = self.cache.borrow_mut();
-        let fill_paths =
-            shrimply_paint_render::prepare_fill_paths(&mut cache, &self.prepared.geometry);
-        let stroke_paths =
-            shrimply_paint_render::prepare_stroke_paths(&mut cache, &self.prepared.outlines);
-        let mut objects = Vec::with_capacity(fill_paths.len() + stroke_paths.len());
-        for (fill, path) in self.prepared.geometry.fills.iter().zip(fill_paths.iter()) {
-            let paint = morph_paint(&mut cache, self.palette.get(fill.color_index)?).ok()?;
-            objects.push(crate::vector_morph::MorphObject {
-                path: panko_geometry::morph_path(path, MorphFillType::EvenOdd),
-                appearance: vec![paint],
-            });
-        }
-        for (outline, path) in self
+        let fill_paths = render::prepare_fill_paths(&mut cache, &self.prepared.geometry);
+        let stroke_paths = render::prepare_stroke_paths(&mut cache, &self.prepared.outlines);
+        let items = self
             .prepared
-            .outlines
-            .outlines
+            .geometry
+            .fills
             .iter()
-            .zip(stroke_paths.iter())
-        {
-            let paint = morph_paint(&mut cache, self.palette.get(outline.color_index)?).ok()?;
+            .zip(fill_paths.iter())
+            .map(|(fill, path)| (fill.color_index, path, MorphFillType::EvenOdd))
+            .chain(
+                self.prepared
+                    .outlines
+                    .outlines
+                    .iter()
+                    .zip(stroke_paths.iter())
+                    .map(|(outline, path)| (outline.color_index, path, MorphFillType::Winding)),
+            );
+        let mut objects = Vec::with_capacity(fill_paths.len() + stroke_paths.len());
+        for (color_index, path, fill_type) in items {
+            let entry = self.palette.get(color_index)?;
+            let mut paint = crate::vector_morph::MorphPaintLayer::fill(entry.color.into());
+            paint.pattern = entry
+                .texture
+                .as_ref()
+                .map(|t| render::prepare_texture(&mut cache, t).map(|t| t.pattern()))
+                .transpose()
+                .ok()?;
             objects.push(crate::vector_morph::MorphObject {
-                path: panko_geometry::morph_path(path, MorphFillType::Winding),
+                path: panko_geometry::morph_path(path, fill_type),
                 appearance: vec![paint],
             });
         }
@@ -202,23 +208,8 @@ impl PreparedPaint {
     }
 }
 
-fn morph_paint(
-    cache: &mut shrimply_paint_render::PaintCache,
-    entry: &shrimply_paint_render::ResolvedPaintPaletteEntry,
-) -> Result<crate::vector_morph::MorphPaintLayer, String> {
-    let mut paint = crate::vector_morph::MorphPaintLayer::fill(entry.color.into());
-    paint.pattern = entry
-        .texture
-        .as_ref()
-        .map(|texture| {
-            shrimply_paint_render::prepare_texture(cache, texture).map(|texture| texture.pattern())
-        })
-        .transpose()?;
-    Ok(paint)
-}
-
 fn drawing_reveal(
-    frame: &shrimply_paint_render::PreparedPaintFrame,
+    frame: &render::PreparedPaintFrame,
     transition: GeneratedTransition,
 ) -> PaintReveal {
     let reveal_progress = match transition.side {
@@ -227,97 +218,58 @@ fn drawing_reveal(
     }
     .clamp(0.0, 1.0);
     let has_strokes = !frame.geometry.centerlines.is_empty();
-    let has_fills = !frame.geometry.fills.is_empty();
-    let fades = transition.drawing_fill_mode != DrawingFillMode::Direct;
-    let stroke_phase_end = if has_strokes && has_fills && fades {
-        DRAWING_STROKE_PHASE
-    } else {
-        1.0
-    };
-    let stroke_phase = (reveal_progress / stroke_phase_end).clamp(0.0, 1.0);
+    let fill_count = frame.geometry.fills.len();
+    let has_fills = fill_count > 0;
+    let ease = |p: f32| transition.interpolation.value(f64::from(p)) as f32;
+    let stroke_phase_end =
+        if has_strokes && has_fills && transition.drawing_fill_mode != DrawingFillMode::Direct {
+            DRAWING_STROKE_PHASE
+        } else {
+            1.0
+        };
     let lengths: Vec<_> = frame
         .geometry
         .centerlines
         .iter()
-        .map(|centerline| {
-            centerline
-                .stroke_points
+        .map(|c| {
+            c.stroke_points
                 .last()
-                .map_or(0.0, |point| point.running_length)
-                .max(centerline.width.abs())
+                .map_or(0.0, |p| p.running_length)
+                .max(c.width.abs())
         })
         .collect();
     let stroke_progress = panko_media::drawing_stroke_progresses(
-        stroke_phase,
+        (reveal_progress / stroke_phase_end).clamp(0.0, 1.0),
         &lengths,
         transition.drawing_stroke_length_weight,
         transition.drawing_stroke_overlap,
     )
     .into_iter()
-    .map(|progress| transition.interpolation.value(f64::from(progress)) as f32)
+    .map(ease)
     .collect();
 
+    let fill_start = if has_strokes && has_fills {
+        DRAWING_STROKE_PHASE
+    } else {
+        0.0
+    };
+    let fill_progress = ((reveal_progress - fill_start) / (1.0 - fill_start)).clamp(0.0, 1.0);
     let fill_opacity = match transition.drawing_fill_mode {
         DrawingFillMode::Direct => {
-            let threshold = if has_strokes { 1.0 } else { 0.0 };
-            let opacity = if reveal_progress >= threshold {
-                1.0
-            } else {
-                0.0
-            };
-            vec![opacity; frame.geometry.fills.len()]
+            vec![f32::from(u8::from(!has_strokes || reveal_progress >= 1.0)); fill_count]
         }
-        DrawingFillMode::FadeTogether | DrawingFillMode::FadeSequentially => {
-            let fill_start = if has_strokes && has_fills {
-                DRAWING_STROKE_PHASE
-            } else {
-                0.0
-            };
-            let fill_progress =
-                ((reveal_progress - fill_start) / (1.0 - fill_start)).clamp(0.0, 1.0);
-            (0..frame.geometry.fills.len())
-                .map(|index| {
-                    let progress = match transition.drawing_fill_mode {
-                        DrawingFillMode::FadeTogether => fill_progress,
-                        DrawingFillMode::FadeSequentially => {
-                            panko_media::lagged_transition_progress(
-                                fill_progress,
-                                index,
-                                frame.geometry.fills.len(),
-                                1.0,
-                            )
-                            .clamp(0.0, 1.0)
-                        }
-                        DrawingFillMode::Direct => unreachable!(),
-                    };
-                    transition.interpolation.value(f64::from(progress)) as f32
-                })
-                .collect()
-        }
+        DrawingFillMode::FadeTogether => vec![ease(fill_progress); fill_count],
+        DrawingFillMode::FadeSequentially => (0..fill_count)
+            .map(|index| {
+                ease(
+                    panko_media::lagged_transition_progress(fill_progress, index, fill_count, 1.0)
+                        .clamp(0.0, 1.0),
+                )
+            })
+            .collect(),
     };
     PaintReveal {
         stroke_progress,
         fill_opacity,
     }
-}
-
-fn resolve_texture(
-    texture: Option<&PaintTextureOptions>,
-    evaluation: &VisualEvaluation,
-    expressions: &mut TransformExpressionCache,
-) -> Option<shrimply_paint_render::ResolvedPaintTexture> {
-    texture.map(|texture| shrimply_paint_render::ResolvedPaintTexture {
-        image_path: texture.image_path.clone(),
-        options: resolve_paint_texture_options(texture, evaluation, expressions),
-    })
-}
-
-fn preflight_texture(
-    cache: &mut shrimply_paint_render::PaintCache,
-    texture: Option<&shrimply_paint_render::ResolvedPaintTexture>,
-) -> Result<(), String> {
-    if let Some(texture) = texture {
-        shrimply_paint_render::prepare_texture(cache, texture)?;
-    }
-    Ok(())
 }

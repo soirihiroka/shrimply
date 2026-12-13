@@ -645,15 +645,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f2032f911046de80f0a198e0901378627c33f59ea0ac00e363d481118bd70a53"
 
 [[package]]
-name = "autodiff"
-version = "0.7.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "599c1cad7c79089d8f05db145c7207ad0e99a512244ac4b1db3aeb00f2d4c1e1"
-dependencies = [
- "num-traits",
-]
-
-[[package]]
 name = "aws-lc-rs"
 version = "1.19.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5598,22 +5589,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "objc2-core-ml"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "201b055e6acfa0f9f15568255d3f03ce2b54bc86d1814442dc69138e36813e18"
-dependencies = [
- "bitflags 2.13.2",
- "block2 0.6.2",
- "objc2 0.6.5",
- "objc2-core-graphics",
- "objc2-core-video",
- "objc2-foundation 0.3.2",
- "objc2-image-io",
- "objc2-metal 0.3.2",
-]
-
-[[package]]
 name = "objc2-core-services"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5680,17 +5655,6 @@ dependencies = [
  "libc",
  "objc2 0.6.5",
  "objc2-core-foundation",
-]
-
-[[package]]
-name = "objc2-image-io"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "32b0446e98cf4a784cc7a0177715ff317eeaa8463841c616cfc78aa4f953c4ea"
-dependencies = [
- "objc2 0.6.5",
- "objc2-core-foundation",
- "objc2-core-graphics",
 ]
 
 [[package]]
@@ -5859,25 +5823,6 @@ dependencies = [
  "objc2 0.5.3",
  "objc2-core-location",
  "objc2-foundation 0.2.2",
-]
-
-[[package]]
-name = "objc2-vision"
-version = "0.3.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bfc194758a2d5d7540b1ad283bfb9ca318ec608991892326e95b428230b2689b"
-dependencies = [
- "block2 0.6.2",
- "objc2 0.6.5",
- "objc2-av-foundation",
- "objc2-core-foundation",
- "objc2-core-graphics",
- "objc2-core-image 0.3.2",
- "objc2-core-media",
- "objc2-core-ml",
- "objc2-core-video",
- "objc2-foundation 0.3.2",
- "objc2-image-io",
 ]
 
 [[package]]
@@ -6120,7 +6065,6 @@ dependencies = [
 name = "panko-media"
 version = "0.1.0"
 dependencies = [
- "autodiff",
  "hashbrown 0.17.2",
  "libm",
  "num-traits",
@@ -8108,16 +8052,10 @@ dependencies = [
  "good_lp",
  "highs-sys",
  "ika-video-render",
- "objc2 0.6.5",
- "objc2-core-ml",
- "objc2-core-video",
- "objc2-foundation 0.3.2",
- "objc2-vision",
  "panko",
  "panko-core",
  "panko-geometry",
  "shrimply-asset",
- "shrimply-render-metal",
  "shrimply-video-decoder",
  "shrimply-vision",
  "tracing",
@@ -8257,10 +8195,8 @@ dependencies = [
  "shrimply-editing-api",
  "shrimply-editing-runtime",
  "shrimply-export-core",
- "shrimply-export-metal",
  "shrimply-preferences-core",
  "shrimply-preview-render-core",
- "shrimply-preview-render-metal",
  "shrimply-preview-render-vulkan",
  "shrimply-process-reporting",
  "shrimply-project-document",
@@ -8546,9 +8482,7 @@ dependencies = [
  "shrimply-editing-api",
  "shrimply-editor-state",
  "shrimply-export-core",
- "shrimply-export-metal",
  "shrimply-framegraph-nori",
- "shrimply-gpu-vulkan",
  "shrimply-i18n",
  "shrimply-inspector-core",
  "shrimply-media-import",
@@ -8557,7 +8491,6 @@ dependencies = [
  "shrimply-preview-interaction-nori",
  "shrimply-preview-provider-nori",
  "shrimply-preview-render-core",
- "shrimply-preview-render-metal",
  "shrimply-preview-render-vulkan",
  "shrimply-process-reporting",
  "shrimply-project-document",
@@ -8566,7 +8499,6 @@ dependencies = [
  "shrimply-project-types",
  "shrimply-property-transfer",
  "shrimply-resource-pipeline",
- "shrimply-surface-metal",
  "shrimply-timeline-edit",
  "shrimply-timeline-nori",
  "shrimply-trust-core",
@@ -8733,7 +8665,6 @@ dependencies = [
  "shrimply-pdf",
  "shrimply-preview-provider-nori",
  "shrimply-preview-render-core",
- "shrimply-preview-render-metal",
  "shrimply-preview-render-vulkan",
  "shrimply-project-document",
  "shrimply-project-evaluation",
@@ -8923,7 +8854,6 @@ dependencies = [
  "panko-core",
  "pollster",
  "shrimply-asset",
- "shrimply-gpu-vulkan",
  "shrimply-i18n",
  "shrimply-manim-bridge",
  "shrimply-manim-ir",

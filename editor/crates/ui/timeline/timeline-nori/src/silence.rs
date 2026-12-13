@@ -1,17 +1,18 @@
 use panko_core::{fraction_ceil_i64, fraction_floor_i64, fraction_from_integer};
+use shrimply_components_core::presentation::NumberField;
 use shrimply_player_core::{self as player_state, ProjectChange};
 
 use crate::{
     TrackKey,
     audio::waveform::{self, Waveform, WaveformMap},
+    compute_job::{parse_duration_field, validate_duration_range},
     items::{ItemKey, TrackKind, ripple_remove_time_ranges},
     project::{AudioItem, Project, Time},
-    scene::{Scene, selected_timeline_items, selected_timeline_tracks},
+    scene::Scene,
+    selection_state,
 };
 
 const MIN_DB: f64 = -100.0;
-
-use shrimply_components_core::presentation::NumberField;
 
 pub const FIELDS: [NumberField; 5] = [
     NumberField {
@@ -83,12 +84,7 @@ impl Config {
         if key == "threshold_db" {
             next.threshold_db = value.parse().map_err(|_| "Invalid silence threshold")?;
         } else {
-            let seconds: panko_core::Fraction =
-                value.parse().map_err(|_| "Invalid silence duration")?;
-            if !panko_core::fraction_is_finite(seconds) {
-                return Err("Silence duration must be finite".into());
-            }
-            let duration = Time { seconds };
+            let duration = parse_duration_field(value, "silence")?;
             match key {
                 "min_silence" => next.min_silence = duration,
                 "gap_tolerance" => next.gap_tolerance = duration,
@@ -113,31 +109,28 @@ impl Config {
     }
 
     fn validate(self) -> Result<Self, String> {
-        let within =
-            |value: Time, maximum: i64| value >= Time::ZERO && value <= Time::from_seconds(maximum);
         if !self.threshold_db.is_finite() || !(-90.0..=0.0).contains(&self.threshold_db) {
             return Err("Silence threshold must be between -90 and 0 dB".into());
         }
-        if !within(self.min_silence, 10) {
-            return Err("Minimum silence must be between 0 and 10 seconds".into());
-        }
-        if !within(self.gap_tolerance, 5) {
-            return Err("Gap tolerance must be between 0 and 5 seconds".into());
-        }
-        if !within(self.padding, 2) {
-            return Err("Padding must be between 0 and 2 seconds".into());
-        }
-        if !within(self.delete_chunks, 10) {
-            return Err("Minimum chunk must be between 0 and 10 seconds".into());
-        }
+        validate_duration_range(self.min_silence, 10, "Minimum silence")?;
+        validate_duration_range(self.gap_tolerance, 5, "Gap tolerance")?;
+        validate_duration_range(self.padding, 2, "Padding")?;
+        validate_duration_range(self.delete_chunks, 10, "Minimum chunk")?;
         Ok(self)
     }
 }
 
-#[derive(Clone)]
-struct SelectedAudio {
-    item: AudioItem,
-    waveform: Waveform,
+struct SelectedAudio<'a> {
+    item: &'a AudioItem,
+    waveform: &'a Waveform,
+}
+
+fn is_nonempty_audio_track(project: &Project, key: TrackKey) -> bool {
+    key.kind == TrackKind::Audio
+        && project
+            .audio_tracks
+            .get(key.track_index)
+            .is_some_and(|track| !track.items.is_empty())
 }
 
 pub fn can_remove(project: &Project, selected_tracks: &[TrackKey], hit: ItemKey) -> bool {
@@ -148,21 +141,25 @@ pub fn can_remove(project: &Project, selected_tracks: &[TrackKey], hit: ItemKey)
         kind: TrackKind::Audio,
         track_index: hit.track_index,
     };
-    let tracks = selected_audio_tracks(project, selected_tracks);
-    tracks.is_empty() || tracks.contains(&hit_track)
+    let mut tracks = selected_tracks
+        .iter()
+        .copied()
+        .filter(|&track| is_nonempty_audio_track(project, track))
+        .peekable();
+    tracks.peek().is_none() || tracks.any(|track| track == hit_track)
 }
 
 pub fn can_remove_track(project: &Project, selected_tracks: &[TrackKey], key: TrackKey) -> bool {
     if key.kind != TrackKind::Audio {
         return false;
     }
-    if !selected_tracks.is_empty() && selected_tracks.contains(&key) {
-        return !selected_audio_tracks(project, selected_tracks).is_empty();
+    if selected_tracks.contains(&key) {
+        selected_tracks
+            .iter()
+            .any(|&track| is_nonempty_audio_track(project, track))
+    } else {
+        is_nonempty_audio_track(project, key)
     }
-    project
-        .audio_tracks
-        .get(key.track_index)
-        .is_some_and(|track| !track.items.is_empty())
 }
 
 impl Scene {
@@ -171,19 +168,19 @@ impl Scene {
         let ranges = {
             let project = self.project.clone();
             let project = project.borrow();
-            let selected_items = selected_timeline_items(&self.selection);
-            let selected_tracks = selected_timeline_tracks(&self.selection);
-            let items = analysis_audio_items(&project, &selected_items, &selected_tracks)
-                .into_iter()
-                .map(|key| &project.audio_tracks[key.track_index].items[key.item_index])
-                .filter(|item| waveform::supports(item))
-                .map(|item| item.id);
-            let waveforms = self.demand_waveforms(items);
+            let selected_items = selection_state::selected_items(&self.selection);
+            let selected_tracks = selection_state::selected_tracks(&self.selection);
+            let keys = analysis_audio_items(&project, &selected_items, &selected_tracks);
+            let waveforms = self.demand_waveforms(
+                keys.iter()
+                    .map(|key| &project.audio_tracks[key.track_index].items[key.item_index])
+                    .filter(|item| waveform::supports(item))
+                    .map(|item| item.id),
+            );
             detect_ranges(
                 &project,
                 waveforms,
-                &selected_items,
-                &selected_tracks,
+                &keys,
                 waveform::chunks_per_second(project.fps),
                 config,
             )?
@@ -199,21 +196,18 @@ impl Scene {
             return Ok(0);
         };
         candidate.normalize_clip_transitions();
-        crate::project::commit_edit_checked(&candidate, "remove-silences")?;
-        let duration = candidate.duration();
-        *self.project.borrow_mut() = candidate;
-        crate::selection_state::set_selected_items(&self.selection, Vec::new(), None);
-        player_state::refresh_project(
-            &self.player,
+        self.commit_project_edit(
+            candidate,
+            "remove-silences",
             ProjectChange {
-                duration: Some(duration),
                 audio,
                 audio_waveforms: audio,
                 video,
                 captions,
-                ..ProjectChange::default()
+                ..Default::default()
             },
-        );
+        )?;
+        selection_state::set_selected_items(&self.selection, Vec::new(), None);
         player_state::seek_time(&self.player, shifted_position(position, &ranges));
         Ok(ranges.len())
     }
@@ -222,15 +216,14 @@ impl Scene {
 fn detect_ranges(
     project: &Project,
     waveforms: &WaveformMap,
-    selected_items: &[ItemKey],
-    selected_tracks: &[TrackKey],
+    keys: &[ItemKey],
     chunks_per_second: u32,
     config: Config,
 ) -> Result<Vec<(Time, Time)>, String> {
     if chunks_per_second == 0 {
         return Err("Audio waveform resolution is not available yet".into());
     }
-    let selected = collect_selected_audio(project, waveforms, selected_items, selected_tracks)?;
+    let selected = collect_selected_audio(project, waveforms, keys)?;
     let range_start = selected
         .iter()
         .map(|audio| audio.item.start)
@@ -246,22 +239,26 @@ fn detect_ranges(
     }
 
     let chunks = fraction_from_integer(i64::from(chunks_per_second));
-    let first_bin = fraction_floor_i64(range_start.seconds * chunks)
-        .and_then(|bin| usize::try_from(bin.max(0)).ok())
-        .ok_or("silence-analysis range is too large")?;
-    let last_bin = fraction_ceil_i64(range_end.seconds * chunks)
-        .and_then(|bin| usize::try_from(bin.max(0)).ok())
-        .ok_or("silence-analysis range is too large")?
-        .max(first_bin);
-    let threshold = db_to_amplitude(config.threshold_db);
+    let to_bin = |value| {
+        value
+            .and_then(|bin: i64| usize::try_from(bin.max(0)).ok())
+            .ok_or_else(|| "silence-analysis range is too large".to_owned())
+    };
+    let first_bin = to_bin(fraction_floor_i64(range_start.seconds * chunks))?;
+    let last_bin = to_bin(fraction_ceil_i64(range_end.seconds * chunks))?.max(first_bin);
+    let threshold = if config.threshold_db <= MIN_DB {
+        0.0
+    } else {
+        10.0_f64.powf(config.threshold_db / 20.0)
+    };
     let mut audible = Vec::new();
     let mut audible_start = None;
     for bin in first_bin..last_bin {
         let center = Time::from_fraction(
             i64::try_from(bin)
                 .ok()
-                .and_then(|bin| bin.checked_mul(2))
-                .and_then(|bin| bin.checked_add(1))
+                .and_then(|b| b.checked_mul(2))
+                .and_then(|b| b.checked_add(1))
                 .ok_or("silence-analysis range is too large")?,
             i64::from(chunks_per_second) * 2,
         );
@@ -279,8 +276,9 @@ fn detect_ranges(
         audible.push((start, range_end));
     }
 
-    let audible = merge_short_gaps(audible, config.gap_tolerance.max(Time::ZERO));
-    let audible = ignore_short_chunks(audible, config.delete_chunks.max(Time::ZERO));
+    let mut audible = crate::math::merge_intervals(audible, config.gap_tolerance.max(Time::ZERO), true);
+    let min_chunk = config.delete_chunks.max(Time::ZERO);
+    audible.retain(|(start, end)| end.saturating_sub(*start) >= min_chunk);
     Ok(silence_gaps(
         range_start,
         range_end,
@@ -291,16 +289,15 @@ fn detect_ranges(
     ))
 }
 
-fn collect_selected_audio(
-    project: &Project,
-    waveforms: &WaveformMap,
-    selected_items: &[ItemKey],
-    selected_tracks: &[TrackKey],
-) -> Result<Vec<SelectedAudio>, String> {
-    let mut selected = Vec::new();
-    for key in analysis_audio_items(project, selected_items, selected_tracks) {
-        let item = project.audio_tracks[key.track_index].items[key.item_index].clone();
-        if !waveform::supports(&item) {
+fn collect_selected_audio<'a>(
+    project: &'a Project,
+    waveforms: &'a WaveformMap,
+    keys: &[ItemKey],
+) -> Result<Vec<SelectedAudio<'a>>, String> {
+    let mut selected = Vec::with_capacity(keys.len());
+    for key in keys {
+        let item = &project.audio_tracks[key.track_index].items[key.item_index];
+        if !waveform::supports(item) {
             return Err(format!("Could not analyze {}", item.file.display()));
         }
         let Some(waveform) = waveforms.get(&item.id) else {
@@ -309,7 +306,7 @@ fn collect_selected_audio(
                 item.file.display()
             ));
         };
-        let Some(waveform) = waveform.clone() else {
+        let Some(waveform) = waveform.as_ref() else {
             return Err(format!("Could not analyze {}", item.file.display()));
         };
         selected.push(SelectedAudio { item, waveform });
@@ -325,7 +322,10 @@ fn analysis_audio_items(
     selected_items: &[ItemKey],
     selected_tracks: &[TrackKey],
 ) -> Vec<ItemKey> {
-    if !selected_audio_tracks(project, selected_tracks).is_empty() {
+    if selected_tracks
+        .iter()
+        .any(|&track| is_nonempty_audio_track(project, track))
+    {
         return selected_tracks
             .iter()
             .copied()
@@ -334,15 +334,14 @@ fn analysis_audio_items(
                 project
                     .audio_tracks
                     .get(track.track_index)
-                    .map(|audio_track| {
+                    .into_iter()
+                    .flat_map(move |audio_track| {
                         (0..audio_track.items.len()).map(move |item_index| ItemKey {
                             kind: TrackKind::Audio,
                             track_index: track.track_index,
                             item_index,
                         })
                     })
-                    .into_iter()
-                    .flatten()
             })
             .collect();
     }
@@ -360,21 +359,7 @@ fn analysis_audio_items(
         .collect()
 }
 
-fn selected_audio_tracks(project: &Project, selected_tracks: &[TrackKey]) -> Vec<TrackKey> {
-    selected_tracks
-        .iter()
-        .copied()
-        .filter(|track| {
-            track.kind == TrackKind::Audio
-                && project
-                    .audio_tracks
-                    .get(track.track_index)
-                    .is_some_and(|track| !track.items.is_empty())
-        })
-        .collect()
-}
-
-fn mixed_peak_at(selected: &[SelectedAudio], time: Time, chunks_per_second: u32) -> f64 {
+fn mixed_peak_at(selected: &[SelectedAudio<'_>], time: Time, chunks_per_second: u32) -> f64 {
     let chunks = fraction_from_integer(i64::from(chunks_per_second));
     selected
         .iter()
@@ -382,34 +367,11 @@ fn mixed_peak_at(selected: &[SelectedAudio], time: Time, chunks_per_second: u32)
             if time < audio.item.start || time >= audio.item.end {
                 return None;
             }
-            let local = time.saturating_sub(audio.item.start);
-            let index = fraction_floor_i64(local.seconds * chunks)
+            let index = fraction_floor_i64(time.saturating_sub(audio.item.start).seconds * chunks)
                 .and_then(|index| usize::try_from(index).ok())?;
             Some(f64::from(*audio.waveform.peaks.get(index)?) / f64::from(u8::MAX))
         })
         .sum()
-}
-
-fn merge_short_gaps(mut ranges: Vec<(Time, Time)>, tolerance: Time) -> Vec<(Time, Time)> {
-    ranges.sort_unstable();
-    let mut merged: Vec<(Time, Time)> = Vec::new();
-    for range in ranges {
-        if let Some(last) = merged.last_mut()
-            && range.0.saturating_sub(last.1) <= tolerance
-        {
-            last.1 = last.1.max(range.1);
-        } else {
-            merged.push(range);
-        }
-    }
-    merged
-}
-
-fn ignore_short_chunks(ranges: Vec<(Time, Time)>, threshold: Time) -> Vec<(Time, Time)> {
-    ranges
-        .into_iter()
-        .filter(|(start, end)| end.saturating_sub(*start) >= threshold)
-        .collect()
 }
 
 fn silence_gaps(
@@ -422,56 +384,35 @@ fn silence_gaps(
 ) -> Vec<(Time, Time)> {
     let mut ranges = Vec::new();
     let mut cursor = start;
+    let mut push_gap = |gap_start: Time, gap_end: Time| {
+        if gap_end.saturating_sub(gap_start) >= min_silence {
+            let s = gap_start.snapped(frame_step);
+            let e = gap_end.snapped(frame_step);
+            if e > s {
+                ranges.push((s, e));
+            }
+        }
+    };
     for &(audible_start, audible_end) in audible {
-        push_gap(
-            &mut ranges,
-            cursor,
-            audible_start.saturating_sub(padding).max(cursor),
-            min_silence,
-            frame_step,
-        );
+        push_gap(cursor, audible_start.saturating_sub(padding).max(cursor));
         cursor = audible_end.saturating_add(padding).min(end).max(cursor);
     }
-    push_gap(&mut ranges, cursor, end, min_silence, frame_step);
+    push_gap(cursor, end);
     ranges
-}
-
-fn push_gap(
-    ranges: &mut Vec<(Time, Time)>,
-    start: Time,
-    end: Time,
-    min_silence: Time,
-    frame_step: Time,
-) {
-    if end.saturating_sub(start) >= min_silence {
-        let start = start.snapped(frame_step);
-        let end = end.snapped(frame_step);
-        if end > start {
-            ranges.push((start, end));
-        }
-    }
 }
 
 fn shifted_position(position: Time, ranges: &[(Time, Time)]) -> Time {
     let mut shift = Time::ZERO;
-    for (start, end) in ranges {
-        if position <= *start {
+    for &(start, end) in ranges {
+        if position <= start {
             break;
         }
-        shift = shift.saturating_add(position.min(*end).saturating_sub(*start));
-        if position < *end {
+        shift = shift.saturating_add(position.min(end).saturating_sub(start));
+        if position < end {
             break;
         }
     }
     position.saturating_sub(shift)
-}
-
-fn db_to_amplitude(db: f64) -> f64 {
-    if db <= MIN_DB {
-        0.0
-    } else {
-        10.0_f64.powf(db / 20.0)
-    }
 }
 
 fn bin_start(bin: usize, chunks_per_second: u32) -> Result<Time, String> {

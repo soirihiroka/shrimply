@@ -37,3 +37,39 @@ pub mod svg_brush;
 
 #[cfg(feature = "video")]
 pub use ika_video as video;
+
+#[cfg(any(
+    feature = "overlay",
+    feature = "icon-draw",
+    feature = "svg",
+    all(feature = "loading", not(target_arch = "wasm32"))
+))]
+pub(crate) fn with_save<T>(canvas: &gpu::canvas::Canvas, draw: impl FnOnce() -> T) -> T {
+    canvas.save();
+    let out = draw();
+    canvas.restore();
+    out
+}
+
+#[cfg(any(feature = "overlay", feature = "icon-draw", feature = "svg"))]
+pub(crate) fn with_layer<T>(
+    canvas: &gpu::canvas::Canvas,
+    opacity: f32,
+    effect: gpu::scene::LayerEffect,
+    draw: impl FnOnce() -> T,
+) -> T {
+    canvas.save_layer_with(opacity, effect);
+    let out = draw();
+    canvas.restore();
+    out
+}
+
+#[cfg(any(feature = "icon-draw", feature = "svg"))]
+pub(crate) fn check_bounds(bounds: draw::Rect, err: &str) -> Result<(panko::Vec2, panko::Vec2), String> {
+    let origin = panko::Vec2::new(bounds.min.x, bounds.min.y);
+    let size = panko::Vec2::new(bounds.width(), bounds.height());
+    if !size.is_finite() || !origin.is_finite() || size.min_element() <= 0. {
+        return Err(err.into());
+    }
+    Ok((origin, size))
+}

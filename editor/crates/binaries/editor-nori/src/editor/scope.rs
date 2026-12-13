@@ -45,65 +45,37 @@ impl Editor {
         if let Some(mode) = mode {
             use ika::gpu::waveform;
             #[cfg(not(target_arch = "wasm32"))]
-            let target = self.media.scope_target();
-            #[cfg(not(any(target_os = "macos", target_os = "android", target_arch = "wasm32")))]
-            let plot = {
-                use ika_video_render::preview::WaveformInput;
-                let input = frame
+            let view = {
+                let target = self.media.scope_target();
+                frame
                     .and_then(|f| f.scope_source(target.as_deref()))
-                    .map_or(WaveformInput::Empty, |(buffer, extent)| {
-                        if target.is_some() {
-                            WaveformInput::Clip(buffer, extent)
-                        } else {
-                            WaveformInput::Composite(buffer, extent)
-                        }
-                    });
-                gpu.video
-                    .as_mut()
-                    .expect("editor GPU")
-                    .waveform_plot(input, mode)?
+                    .map(|(buffer, size)| gpu.buffer_view(buffer, size, false))
+                    .transpose()?
             };
-            #[cfg(any(target_os = "macos", target_os = "android", target_arch = "wasm32"))]
-            let plot = {
-                #[cfg(target_os = "macos")]
-                let texture = frame.and_then(|f| match target.as_deref() {
-                    Some(item) => f.scope_texture(item),
-                    None => Some(f.texture()),
-                });
-                // The preview worker publishes immutable completed textures.
-                #[cfg(target_os = "macos")]
-                let view = texture
-                    .map(|t| unsafe { shrimply_surface_metal::import_rgba_texture(device, t) })
-                    .transpose()?;
-                let plot = self
-                    .waveform
-                    .get_or_insert_with(|| waveform::Waveform::new(device));
-                #[cfg(target_os = "android")]
-                let view = frame
-                    .and_then(|f| f.scope_source(target.as_deref()))
-                    .map(|(buffer, size)| crate::gpu::android_texture(&gpu.renderer, buffer, size))
-                    .transpose()?;
-                #[cfg(not(target_arch = "wasm32"))]
-                plot.update(
-                    device,
-                    queue,
-                    view.as_ref(),
-                    waveform::Options {
-                        mode,
-                        ..Default::default()
-                    },
-                )?;
-                #[cfg(target_arch = "wasm32")]
-                self.media.video.plot(
-                    &mut self.media.sources.borrow_mut(),
-                    &self.session.project.borrow(),
-                    &self.session.selection_state,
-                    &mut gpu.renderer,
-                    plot,
+            let device = gpu.renderer.device();
+            let queue = gpu.renderer.queue();
+            let plot = self
+                .waveform
+                .get_or_insert_with(|| waveform::Waveform::new(device));
+            #[cfg(not(target_arch = "wasm32"))]
+            plot.update(
+                device,
+                queue,
+                view.as_ref(),
+                waveform::Options {
                     mode,
-                )?;
-                plot
-            };
+                    ..Default::default()
+                },
+            )?;
+            #[cfg(target_arch = "wasm32")]
+            self.media.video.plot(
+                &mut self.media.sources.borrow_mut(),
+                &self.session.project.borrow(),
+                &self.session.selection_state,
+                &mut gpu.renderer,
+                plot,
+                mode,
+            )?;
             // The compute output is already a sampleable premultiplied texture.
             canvas.rect(
                 ika_rect(bounds),

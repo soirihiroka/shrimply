@@ -47,12 +47,8 @@ url.workspace = true
 shrimply-project-types.workspace = true
 shrimply-resource-pipeline.workspace = true
 
-[target.'cfg(any(target_os = "linux", windows))'.dependencies]
-ika-video-render = { workspace = true, features = ["preview"] }
-
-[target.'cfg(any(target_os = "linux", target_os = "android", windows))'.dependencies]
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ika-video-render.workspace = true
-shrimply-gpu-vulkan.workspace = true
 shrimply-preview-render-vulkan.workspace = true
 
 [target.'cfg(any(target_os = "linux", windows, target_os = "macos"))'.dependencies]
@@ -60,11 +56,6 @@ shrimply-cli.workspace = true
 
 [target.'cfg(target_os = "android")'.dependencies]
 winit = { workspace = true, features = ["android-native-activity"] }
-
-[target.'cfg(target_os = "macos")'.dependencies]
-shrimply-preview-render-metal.workspace = true
-shrimply-surface-metal.workspace = true
-shrimply-export-metal.workspace = true
 
 [target.'cfg(target_os = "linux")'.dependencies]
 gio.workspace = true

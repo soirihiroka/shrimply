@@ -1,30 +1,32 @@
 //! Normalize SVG into reusable WebGPU paths, isolated layers, and image uploads.
 
 use crate::{
+    check_bounds,
     draw::{self, Corners, FillRule, Path, Rect},
     gpu::{
-        canvas::{Bitmap, Canvas},
-        scene::{Brush, LayerEffect},
+        canvas::{Bitmap, Canvas, VectorTile},
+        scene::{Brush, Composite, LayerEffect},
     },
     image::codecs,
-    svg_brush::brush,
+    svg_brush::{brush, svg_color},
+    with_layer, with_save,
 };
 use panko::{Affine2, Color, LayerBlendMode, Vec2};
-mod filter;
-mod pattern;
 use std::{
-    collections::HashMap,
-    sync::{Arc, OnceLock},
+    collections::{HashMap, hash_map::Entry},
+    sync::{Arc, Mutex, OnceLock},
 };
 
+mod filter;
 #[cfg(feature = "svg-native-text")]
 mod text;
 
-const DEFAULT_VIEWPORT: Vec2 = Vec2::new(300., 150.);
-const NAMESPACE: &str = "http://www.w3.org/2000/svg";
-const MAX_DEPTH: usize = 64;
+pub(super) const DEFAULT_VIEWPORT: Vec2 = Vec2::new(300., 150.);
+pub(super) const NAMESPACE: &str = "http://www.w3.org/2000/svg";
+pub(super) const MAX_DEPTH: usize = 64;
 const MAX_NODES: usize = 65_536;
 const MAX_IMAGE_PIXELS: usize = 16_777_216;
+const MAX_TILE_EDGE: f32 = 4_096.;
 
 #[derive(Clone, Copy)]
 struct Viewport {
@@ -34,27 +36,110 @@ struct Viewport {
 
 impl Viewport {
     fn fit(self, size: Vec2) -> (Vec2, Vec2) {
-        use svgtypes::Align;
-        let scale = size / self.size;
+        use svgtypes::Align as A;
         let align = match self.aspect.align {
-            Align::None => return (size, Vec2::ZERO),
-            Align::XMinYMin => [0., 0.],
-            Align::XMidYMin => [0.5, 0.],
-            Align::XMaxYMin => [1., 0.],
-            Align::XMinYMid => [0., 0.5],
-            Align::XMidYMid => [0.5, 0.5],
-            Align::XMaxYMid => [1., 0.5],
-            Align::XMinYMax => [0., 1.],
-            Align::XMidYMax => [0.5, 1.],
-            Align::XMaxYMax => [1., 1.],
+            A::None => return (size, Vec2::ZERO),
+            a => Vec2::new(
+                match a {
+                    A::XMinYMin | A::XMinYMid | A::XMinYMax => 0.,
+                    A::XMidYMin | A::XMidYMid | A::XMidYMax => 0.5,
+                    _ => 1.,
+                },
+                match a {
+                    A::XMinYMin | A::XMidYMin | A::XMaxYMin => 0.,
+                    A::XMinYMid | A::XMidYMid | A::XMaxYMid => 0.5,
+                    _ => 1.,
+                },
+            ),
         };
+        let scale = size / self.size;
         let frame = self.size
             * if self.aspect.slice {
                 scale.max_element()
             } else {
                 scale.min_element()
             };
-        (frame, (size - frame) * Vec2::from_array(align))
+        (frame, (size - frame) * align)
+    }
+}
+
+enum PaintSource {
+    Solid(Color),
+    Brush(Brush),
+    Pattern(usize),
+}
+
+struct BakedPaint {
+    path: Path,
+    rule: FillRule,
+    opacity: f32,
+    source: PaintSource,
+}
+
+struct PatternTile {
+    pattern: Arc<usvg::Pattern>,
+    extent: Vec2,
+    transform: Affine2,
+    uv: Affine2,
+    recorded: Mutex<Option<([u32; 2], VectorTile)>>,
+}
+
+impl PatternTile {
+    fn new(pattern: &Arc<usvg::Pattern>) -> Result<Self, String> {
+        let transform = draw::svg::transform(pattern.transform());
+        let rect = pattern.rect();
+        let extent = Vec2::new(rect.width(), rect.height());
+        let uv = Affine2::from_scale(Vec2::ONE / extent)
+            * Affine2::from_translation(-Vec2::new(rect.x(), rect.y()))
+            * transform.inverse();
+        if !uv.is_finite() {
+            return Err("SVG pattern has invalid dimensions or transform".into());
+        }
+        Ok(Self {
+            pattern: Arc::clone(pattern),
+            extent,
+            transform,
+            uv,
+            recorded: Mutex::default(),
+        })
+    }
+
+    fn draw(
+        &self,
+        canvas: &Canvas,
+        path: &Path,
+        rule: FillRule,
+        opacity: f32,
+        draw: impl FnOnce(&Canvas),
+    ) {
+        let device = (canvas.local_to_device() * self.transform).matrix2;
+        let scale = Vec2::new(device.x_axis.length(), device.y_axis.length());
+        let pixels = (self.extent * scale)
+            .ceil()
+            .clamp(Vec2::ONE, Vec2::splat(MAX_TILE_EDGE));
+        let size = pixels.to_array().map(|v| v as u32);
+        let tile = {
+            let mut recorded = self.recorded.lock().expect("SVG pattern recording cache");
+            if let Some((prev, tile)) = recorded.as_ref()
+                && *prev == size
+            {
+                tile.clone()
+            } else {
+                let tile = Canvas::for_scene(
+                    size,
+                    Affine2::from_scale(pixels / self.extent),
+                    Default::default(),
+                    canvas.remaining_work().unwrap_or(usize::MAX),
+                );
+                draw(&tile);
+                let tile = tile.into_tile();
+                if tile.is_valid() {
+                    *recorded = Some((size, tile.clone()));
+                }
+                tile
+            }
+        };
+        canvas.fill_tile(path, rule, &tile, self.uv, opacity);
     }
 }
 
@@ -64,14 +149,16 @@ pub struct Svg {
     natural_size: Vec2,
     images: HashMap<usize, Bitmap>,
     filters: HashMap<usize, filter::Plan>,
-    patterns: HashMap<usize, pattern::Tile>,
+    patterns: HashMap<usize, PatternTile>,
+    paths: HashMap<usize, Vec<BakedPaint>>,
 }
 
 #[derive(Default)]
 struct Prepared {
     images: HashMap<usize, Bitmap>,
     filters: HashMap<usize, filter::Plan>,
-    patterns: HashMap<usize, pattern::Tile>,
+    patterns: HashMap<usize, PatternTile>,
+    paths: HashMap<usize, Vec<BakedPaint>>,
     nodes: usize,
     pixels: usize,
 }
@@ -107,6 +194,7 @@ impl Svg {
             images: prepared.images,
             filters: prepared.filters,
             patterns: prepared.patterns,
+            paths: prepared.paths,
         })
     }
 
@@ -124,11 +212,8 @@ impl Svg {
     }
 
     fn destination(&self, bounds: Rect) -> Result<Affine2, String> {
-        let size = Vec2::new(bounds.width(), bounds.height());
-        let origin = Vec2::new(bounds.min.x, bounds.min.y);
-        if !size.is_finite() || !origin.is_finite() || size.min_element() <= 0. {
-            return Err("SVG destination must have finite positive dimensions".into());
-        }
+        let (origin, size) =
+            check_bounds(bounds, "SVG destination must have finite positive dimensions")?;
         let source = Vec2::from_array(self.size());
         let (scale, offset) = if let Some(viewport) = self.viewport {
             let (before, before_offset) = viewport.fit(source);
@@ -161,18 +246,19 @@ impl Svg {
         if !opacity.is_finite() {
             return Err("SVG opacity must be finite".into());
         }
-        canvas.save();
-        canvas.clip_rect(bounds, Corners::Round(0.));
-        canvas.transform(transform);
-        if opacity < 1. {
-            canvas.save_layer(opacity);
-        }
-        let paint = brush.map(|brush| (brush, canvas.local_to_device().inverse()));
-        self.group_with_brush(canvas, self.tree.root(), paint);
-        if opacity < 1. {
-            canvas.restore();
-        }
-        canvas.restore();
+        with_save(canvas, || {
+            canvas.clip_rect(bounds, Corners::Round(0.));
+            canvas.transform(transform);
+            let draw = || {
+                let paint = brush.map(|b| (b, canvas.local_to_device().inverse()));
+                self.group_with_brush(canvas, self.tree.root(), paint);
+            };
+            if opacity < 1. {
+                with_layer(canvas, opacity, LayerEffect::Normal, draw);
+            } else {
+                draw();
+            }
+        });
         Ok(())
     }
 
@@ -191,7 +277,6 @@ impl Svg {
         let canvas = Canvas::new(size);
         let [width, height] = size.map(|side| side as f32);
         let bounds = draw::rect([0., 0., width, height]);
-        // Leave the tile budget to repeating patterns and limit export intermediates.
         let pixels = u64::from(size[0]) * u64::from(size[1]);
         let sampling = [TileSampling::Resolve4x, TileSampling::Resolve2x]
             .into_iter()
@@ -203,14 +288,14 @@ impl Svg {
             });
         if let Some(sampling) = sampling {
             let scale = sampling.scale();
-            let high_resolution = Canvas::new(size.map(|side| side * scale));
-            high_resolution.transform(Affine2::from_scale(Vec2::splat(scale as f32)));
-            self.draw(&high_resolution, bounds, 1.)?;
-            canvas.image_tile(bounds, &high_resolution.into_tile(), sampling, 1.);
+            let hi = Canvas::new(size.map(|side| side * scale));
+            hi.transform(Affine2::from_scale(Vec2::splat(scale as f32)));
+            self.draw(&hi, bounds, 1.)?;
+            canvas.image_tile(bounds, &hi.into_tile(), sampling, 1.);
         } else {
             self.draw(&canvas, bounds, 1.)?;
         }
-        let rgba = canvas.read_straight_rgba(panko::Color::TRANSPARENT)?;
+        let rgba = canvas.read_straight_rgba(Color::TRANSPARENT)?;
         crate::image::Raster::from_rgba8(size, rgba)
     }
 
@@ -224,49 +309,66 @@ impl Svg {
         node: &usvg::Group,
         paint: Option<(&Brush, Affine2)>,
     ) {
-        canvas.save();
-        canvas.transform(crate::draw::svg::transform(node.transform()));
-        let filters = self.filters.get(&(node as *const usvg::Group as usize));
-        let isolated = node.isolate()
-            || filters.is_some()
-            || node.clip_path().is_some()
-            || node.mask().is_some()
-            || node.opacity().get() < 1.
-            || node.blend_mode() != usvg::BlendMode::Normal;
-        if isolated {
-            canvas.save_layer_with(node.opacity().get(), blend_effect(node.blend_mode(), false));
-        }
-        let content = || {
-            if let Some(filters) = filters {
-                filters.draw(canvas, |image| {
-                    if let Some(root) = image {
-                        self.group(canvas, root);
+        with_save(canvas, || {
+            canvas.transform(draw::svg::transform(node.transform()));
+            let filters = self.filters.get(&(node as *const usvg::Group as usize));
+            let isolated = node.isolate()
+                || filters.is_some()
+                || node.clip_path().is_some()
+                || node.mask().is_some()
+                || node.opacity().get() < 1.
+                || node.blend_mode() != usvg::BlendMode::Normal;
+            let body = || {
+                let content = || {
+                    if let Some(filters) = filters {
+                        filters.draw(canvas, |image| match image {
+                            Some(root) => self.group(canvas, root),
+                            None => self.children(canvas, node, paint),
+                        });
                     } else {
                         self.children(canvas, node, paint);
                     }
-                });
+                };
+                let clipped = || {
+                    if let Some(clip) = node.clip_path() {
+                        canvas.mask(content, || {
+                            self.mask_chain(
+                                canvas,
+                                clip,
+                                &|c, l| c.transform(draw::svg::transform(l.transform())),
+                                &usvg::ClipPath::root,
+                                &|l| l.clip_path().map(|p| (p, false)),
+                            );
+                        });
+                    } else {
+                        content();
+                    }
+                };
+                if let Some(mask) = node.mask() {
+                    canvas.mask_with(mask.kind() == usvg::MaskType::Luminance, clipped, || {
+                        self.mask_chain(
+                            canvas,
+                            mask,
+                            &|c, l| c.clip_rect(usvg_rect(l.rect().to_rect()), Corners::Round(0.)),
+                            &usvg::Mask::root,
+                            &|l| l.mask().map(|p| (p, p.kind() == usvg::MaskType::Luminance)),
+                        );
+                    });
+                } else {
+                    clipped();
+                }
+            };
+            if isolated {
+                with_layer(
+                    canvas,
+                    node.opacity().get(),
+                    blend_effect(node.blend_mode(), false),
+                    body,
+                );
             } else {
-                self.children(canvas, node, paint);
+                body();
             }
-        };
-        let clipped = || {
-            if let Some(clip) = node.clip_path() {
-                canvas.mask(content, || self.clip_coverage(canvas, clip));
-            } else {
-                content();
-            }
-        };
-        if let Some(mask) = node.mask() {
-            canvas.mask_with(mask.kind() == usvg::MaskType::Luminance, clipped, || {
-                self.mask_coverage(canvas, mask)
-            });
-        } else {
-            clipped();
-        }
-        if isolated {
-            canvas.restore();
-        }
-        canvas.restore();
+        });
     }
 
     fn children(
@@ -279,40 +381,51 @@ impl Svg {
             match child {
                 usvg::Node::Group(group) => self.group_with_brush(canvas, group, override_brush),
                 usvg::Node::Path(path) if path.is_visible() => {
-                    for paint in crate::draw::svg::paints(path) {
-                        let geometry = draw::svg::path(&paint.path);
-                        let mut brush = if let Some((brush, to_root)) = override_brush {
-                            brush.transformed(to_root * canvas.local_to_device())
-                        } else if let usvg::Paint::Pattern(pattern) = paint.paint {
-                            let tile = &self.patterns[&pattern_key(pattern)];
-                            tile.draw(canvas, &geometry, paint.fill_rule, paint.opacity, |tile| {
-                                self.group(tile, pattern.root())
-                            });
-                            continue;
+                    let Some(paints) = self.paths.get(&(path as *const usvg::Path as usize)) else {
+                        continue;
+                    };
+                    for baked in paints {
+                        if let Some((brush, to_root)) = override_brush {
+                            let mut b = brush.transformed(to_root * canvas.local_to_device());
+                            for stop in &mut b.stops {
+                                stop[3] *= baked.opacity;
+                            }
+                            canvas.fill_brush(&baked.path, b, baked.rule, None);
                         } else {
-                            brush(paint.paint).expect("validated SVG paint")
-                        };
-                        for stop in &mut brush.stops {
-                            stop[3] *= paint.opacity;
+                            match &baked.source {
+                                PaintSource::Solid(color) => {
+                                    canvas.fill(&baked.path, *color, baked.rule);
+                                }
+                                PaintSource::Brush(b) => {
+                                    canvas.fill_brush(
+                                        &baked.path,
+                                        b.transformed(Affine2::IDENTITY),
+                                        baked.rule,
+                                        None,
+                                    );
+                                }
+                                PaintSource::Pattern(key) => {
+                                    let pat = &self.patterns[key];
+                                    pat.draw(canvas, &baked.path, baked.rule, baked.opacity, |t| {
+                                        self.group(t, pat.pattern.root());
+                                    });
+                                }
+                            }
                         }
-                        canvas.fill_brush(&geometry, brush, paint.fill_rule, None);
                     }
                 }
                 usvg::Node::Image(image) if image.is_visible() => {
                     let size = image.size();
-                    let bounds = crate::draw::rect([0., 0., size.width(), size.height()]);
+                    let bounds = draw::rect([0., 0., size.width(), size.height()]);
                     match image.kind() {
-                        usvg::ImageKind::SVG(tree) => {
-                            canvas.save();
+                        usvg::ImageKind::SVG(tree) => with_save(canvas, || {
                             canvas.clip_rect(bounds, Corners::Round(0.));
                             self.group(canvas, tree.root());
-                            canvas.restore();
+                        }),
+                        kind => {
+                            let key = Arc::as_ptr(image_bytes(kind).expect("raster image")) as usize;
+                            canvas.image(bounds, &self.images[&key], 1.);
                         }
-                        kind => canvas.image(
-                            bounds,
-                            &self.images[&image_key(kind).expect("raster image")],
-                            1.,
-                        ),
                     }
                 }
                 _ => {}
@@ -320,30 +433,23 @@ impl Svg {
         }
     }
 
-    fn clip_coverage(&self, canvas: &Canvas, clip: &usvg::ClipPath) {
+    fn mask_chain<'a, T>(
+        &self,
+        canvas: &Canvas,
+        layer: &'a T,
+        apply: &impl Fn(&Canvas, &'a T),
+        root: &impl Fn(&'a T) -> &'a usvg::Group,
+        parent: &impl Fn(&'a T) -> Option<(&'a T, bool)>,
+    ) {
         let content = || {
-            canvas.save();
-            canvas.transform(crate::draw::svg::transform(clip.transform()));
-            self.group(canvas, clip.root());
-            canvas.restore();
+            with_save(canvas, || {
+                apply(canvas, layer);
+                self.group(canvas, root(layer));
+            });
         };
-        if let Some(parent) = clip.clip_path() {
-            canvas.mask(content, || self.clip_coverage(canvas, parent));
-        } else {
-            content();
-        }
-    }
-
-    fn mask_coverage(&self, canvas: &Canvas, mask: &usvg::Mask) {
-        let content = || {
-            canvas.save();
-            canvas.clip_rect(usvg_rect(mask.rect().to_rect()), Corners::Round(0.));
-            self.group(canvas, mask.root());
-            canvas.restore();
-        };
-        if let Some(parent) = mask.mask() {
-            canvas.mask_with(parent.kind() == usvg::MaskType::Luminance, content, || {
-                self.mask_coverage(canvas, parent)
+        if let Some((next, luminance)) = parent(layer) {
+            canvas.mask_with(luminance, content, || {
+                self.mask_chain(canvas, next, apply, root, parent);
             });
         } else {
             content();
@@ -367,12 +473,16 @@ fn collect_paths(
     let transform = transform * draw::svg::transform(group.transform());
     let opacity = opacity * group.opacity().get();
     let representative = |paint: &usvg::Paint, alpha| {
-        let color = if matches!(paint, usvg::Paint::Pattern(_)) {
-            Color::BLACK
-        } else {
-            let brush = brush(paint).expect("validated SVG paint");
-            let [r, g, b, a, _] = brush.stops[0];
-            Color::new(r, g, b, a)
+        let first_stop = |stops: &[usvg::Stop]| {
+            stops.first().map_or(Color::BLACK, |s| {
+                svg_color(s.color()).with_alpha(s.opacity().get())
+            })
+        };
+        let color = match paint {
+            usvg::Paint::Color(c) => svg_color(*c),
+            usvg::Paint::LinearGradient(g) => first_stop(g.stops()),
+            usvg::Paint::RadialGradient(g) => first_stop(g.stops()),
+            usvg::Paint::Pattern(_) => Color::BLACK,
         };
         color.alpha_multiply(alpha * opacity)
     };
@@ -386,18 +496,17 @@ fn collect_paths(
                 };
                 let fill = path
                     .fill()
-                    .map(|fill| representative(fill.paint(), fill.opacity().get()));
-                let stroke = path.stroke().map(|stroke| {
-                    let matrix = transform.matrix2;
-                    let scale = (matrix.x_axis.length() * matrix.y_axis.length()).sqrt();
+                    .map(|f| representative(f.paint(), f.opacity().get()));
+                let stroke = path.stroke().map(|s| {
+                    let m = transform.matrix2;
+                    let scale = (m.x_axis.length() * m.y_axis.length()).sqrt();
                     (
-                        representative(stroke.paint(), stroke.opacity().get()),
-                        stroke.width().get() * scale,
+                        representative(s.paint(), s.opacity().get()),
+                        s.width().get() * scale,
                     )
                 });
-                let path = draw::transform_path(draw::svg::path(path.data()), transform);
                 paths.push(VectorPath {
-                    path,
+                    path: draw::transform_path(draw::svg::path(path.data()), transform),
                     fill_rule,
                     fill,
                     stroke,
@@ -412,11 +521,9 @@ fn tree(bytes: &[u8], depth: usize) -> Result<(usvg::Tree, Option<Viewport>, Vec
     if depth >= MAX_DEPTH || bytes.len() > codecs::MAX_SOURCE_BYTES {
         return Err("SVG source or embedded nesting exceeds the image budget".into());
     }
-    let source = std::str::from_utf8(bytes).map_err(|error| format!("SVG text: {error}"))?;
-    let xml = usvg::roxmltree::Document::parse(source).map_err(|error| format!("SVG: {error}"))?;
-    let has_text = xml
-        .descendants()
-        .any(|node| node.has_tag_name((NAMESPACE, "text")));
+    let source = std::str::from_utf8(bytes).map_err(|e| format!("SVG text: {e}"))?;
+    let xml = usvg::roxmltree::Document::parse(source).map_err(|e| format!("SVG: {e}"))?;
+    let has_text = xml.descendants().any(|n| n.has_tag_name((NAMESPACE, "text")));
     #[cfg(feature = "svg-native-text")]
     let outlined;
     let document;
@@ -425,26 +532,20 @@ fn tree(bytes: &[u8], depth: usize) -> Result<(usvg::Tree, Option<Viewport>, Vec
         {
             outlined = text::outline(source, &xml)?;
             document = usvg::roxmltree::Document::parse(&outlined)
-                .map_err(|error| format!("SVG text outlines: {error}"))?;
+                .map_err(|e| format!("SVG text outlines: {e}"))?;
         }
         #[cfg(not(feature = "svg-native-text"))]
-        {
-            return Err("SVG text requires Ika's native typography".into());
-        }
+        return Err("SVG text requires Ika's native typography".into());
     } else {
         document = xml;
     }
 
-    for node in document.descendants().filter(|node| {
-        node.has_tag_name((NAMESPACE, "image")) || node.has_tag_name((NAMESPACE, "feImage"))
+    for node in document.descendants().filter(|n| {
+        n.has_tag_name((NAMESPACE, "image")) || n.has_tag_name((NAMESPACE, "feImage"))
     }) {
-        if let Some(href) = node
-            .attributes()
-            .find(|attribute| attribute.name() == "href")
-        {
-            let is_filter_reference =
-                node.has_tag_name((NAMESPACE, "feImage")) && href.value().starts_with('#');
-            if !is_filter_reference && !href.value().starts_with("data:") {
+        if let Some(href) = href_attr(node) {
+            let is_filter_ref = node.has_tag_name((NAMESPACE, "feImage")) && href.starts_with('#');
+            if !is_filter_ref && !href.starts_with("data:") {
                 return Err("SVG external images must be embedded before loading".into());
             }
         }
@@ -461,15 +562,15 @@ fn tree(bytes: &[u8], depth: usize) -> Result<(usvg::Tree, Option<Viewport>, Vec
                     || (mime == "text/plain"
                         && bytes.iter().find(|b| !b.is_ascii_whitespace()) == Some(&b'<'))
                 {
-                    tree(&bytes, depth + 1).map(|(tree, ..)| usvg::ImageKind::SVG(tree))
+                    tree(&bytes, depth + 1).map(|(t, ..)| usvg::ImageKind::SVG(t))
                 } else {
                     default_resolver(mime, bytes, options)
                         .ok_or_else(|| format!("Unsupported SVG embedded image type: {mime}"))
                 };
                 match decoded {
                     Ok(image) => Some(image),
-                    Err(error) => {
-                        let _ = embedded_error.set(error);
+                    Err(err) => {
+                        let _ = embedded_error.set(err);
                         None
                     }
                 }
@@ -477,25 +578,20 @@ fn tree(bytes: &[u8], depth: usize) -> Result<(usvg::Tree, Option<Viewport>, Vec
         },
         ..Default::default()
     };
-    let parsed =
-        usvg::Tree::from_xmltree(&document, &options).map_err(|error| format!("SVG: {error}"))?;
+    let parsed = usvg::Tree::from_xmltree(&document, &options).map_err(|e| format!("SVG: {e}"))?;
     if let Some(error) = embedded_error.get() {
         return Err(error.clone());
     }
     let root = document.root_element();
-    let viewport = root
-        .attribute("viewBox")
-        .map(|viewbox| -> Result<Viewport, String> {
-            let viewbox: svgtypes::ViewBox = viewbox
-                .parse()
-                .map_err(|error| format!("SVG viewBox: {error}"))?;
+    let viewport = parse_viewbox(root, "SVG viewBox")?
+        .map(|vb| -> Result<Viewport, String> {
             let aspect = root
                 .attribute("preserveAspectRatio")
                 .map(str::parse)
                 .transpose()
-                .map_err(|error| format!("SVG preserveAspectRatio: {error}"))?
+                .map_err(|e| format!("SVG preserveAspectRatio: {e}"))?
                 .unwrap_or_default();
-            let size = Vec2::new(viewbox.w as f32, viewbox.h as f32);
+            let size = Vec2::new(vb.w as f32, vb.h as f32);
             if !size.is_finite() || size.min_element() <= 0. {
                 return Err("SVG viewBox dimensions exceed rendering range".into());
             }
@@ -504,55 +600,82 @@ fn tree(bytes: &[u8], depth: usize) -> Result<(usvg::Tree, Option<Viewport>, Vec
         .transpose()?;
     let dimensions = ["width", "height"].map(|axis| {
         root.attribute(axis)
-            .and_then(|value| value.parse::<svgtypes::Length>().ok())
+            .and_then(|v| v.parse::<svgtypes::Length>().ok())
             .and_then(|len| css_length(len, None, None).map(|v| v as f32))
     });
-    let natural_size = panko::math::intrinsic_size(
-        dimensions,
-        viewport.map(|viewport| viewport.size),
-        DEFAULT_VIEWPORT,
-    );
+    let natural_size =
+        panko::math::intrinsic_size(dimensions, viewport.map(|v| v.size), DEFAULT_VIEWPORT);
     Ok((parsed, viewport, natural_size))
 }
 
-fn usvg_rect(rect: usvg::Rect) -> Rect {
+pub(super) fn parse_viewbox(
+    node: usvg::roxmltree::Node<'_, '_>,
+    ctx: &str,
+) -> Result<Option<svgtypes::ViewBox>, String> {
+    node.attribute("viewBox")
+        .map(|v| v.parse().map_err(|e| format!("{ctx}: {e}")))
+        .transpose()
+}
+
+pub(super) fn href_attr<'a, 'input: 'a>(
+    node: usvg::roxmltree::Node<'a, 'input>,
+) -> Option<&'a str> {
+    node.attributes()
+        .find(|a| a.name() == "href")
+        .map(usvg::roxmltree::Attribute::value)
+}
+
+pub(super) fn usvg_rect(rect: usvg::Rect) -> Rect {
     draw::rect([rect.left(), rect.top(), rect.right(), rect.bottom()])
 }
 
-fn css_length(
+pub(super) fn css_length(
     length: svgtypes::Length,
     font_size: Option<f64>,
     extent: Option<f64>,
 ) -> Option<f64> {
-    use svgtypes::LengthUnit;
+    use svgtypes::LengthUnit as U;
     const CSS_DPI: f64 = 96.;
     let scale = match length.unit {
-        LengthUnit::None | LengthUnit::Px => 1.,
-        LengthUnit::In => CSS_DPI,
-        LengthUnit::Cm => CSS_DPI / 2.54,
-        LengthUnit::Mm => CSS_DPI / 25.4,
-        LengthUnit::Pt => CSS_DPI / 72.,
-        LengthUnit::Pc => CSS_DPI / 6.,
-        LengthUnit::Em => font_size?,
-        LengthUnit::Ex => font_size? * 0.5,
-        LengthUnit::Percent => extent? / 100.,
+        U::None | U::Px => 1.,
+        U::In => CSS_DPI,
+        U::Cm => CSS_DPI / 2.54,
+        U::Mm => CSS_DPI / 25.4,
+        U::Pt => CSS_DPI / 72.,
+        U::Pc => CSS_DPI / 6.,
+        U::Em => font_size?,
+        U::Ex => font_size? * 0.5,
+        U::Percent => extent? / 100.,
     };
     Some(length.number * scale)
 }
 
 impl Prepared {
-    fn paint(&mut self, paint: &usvg::Paint, depth: usize) -> Result<(), String> {
-        let usvg::Paint::Pattern(pattern) = paint else {
-            brush(paint)?;
-            return Ok(());
-        };
-        let key = pattern_key(pattern);
-        if !self.patterns.contains_key(&key) {
-            let tile = pattern::Tile::new(pattern)?;
-            self.inspect(pattern.root(), depth + 1)?;
-            self.patterns.insert(key, tile);
+    fn paint(
+        &mut self,
+        paint: &usvg::Paint,
+        opacity: f32,
+        depth: usize,
+    ) -> Result<PaintSource, String> {
+        match paint {
+            usvg::Paint::Color(c) => Ok(PaintSource::Solid(svg_color(*c).with_alpha(opacity))),
+            usvg::Paint::Pattern(pattern) => {
+                let key = Arc::as_ptr(pattern) as usize;
+                if !self.patterns.contains_key(&key) {
+                    let tile = PatternTile::new(pattern)?;
+                    self.inspect(pattern.root(), depth + 1)?;
+                    self.patterns.insert(key, tile);
+                }
+                Ok(PaintSource::Pattern(key))
+            }
+            _ => {
+                let mut b = brush(paint)?;
+                for stop in &mut b.stops {
+                    stop[3] *= opacity;
+                }
+                Ok(PaintSource::Brush(b))
+            }
         }
-        Ok(())
     }
 
     fn inspect(&mut self, group: &usvg::Group, depth: usize) -> Result<(), String> {
@@ -573,20 +696,57 @@ impl Prepared {
             match node {
                 usvg::Node::Group(child) => self.inspect(child, depth + 1)?,
                 usvg::Node::Path(path) => {
-                    if let Some(fill) = path.fill() {
-                        self.paint(fill.paint(), depth)?;
-                    }
-                    if let Some(stroke) = path.stroke() {
-                        self.paint(stroke.paint(), depth)?;
+                    let key = path as *const usvg::Path as usize;
+                    if !self.paths.contains_key(&key) {
+                        let mut baked = Vec::new();
+                        let order = match path.paint_order() {
+                            usvg::PaintOrder::FillAndStroke => [true, false],
+                            usvg::PaintOrder::StrokeAndFill => [false, true],
+                        };
+                        for is_fill in order {
+                            if is_fill {
+                                if let Some(fill) = path.fill() {
+                                    let opacity = fill.opacity().get();
+                                    let source = self.paint(fill.paint(), opacity, depth)?;
+                                    if path.is_visible() {
+                                        let rule = match fill.rule() {
+                                            usvg::FillRule::NonZero => FillRule::NonZero,
+                                            usvg::FillRule::EvenOdd => FillRule::EvenOdd,
+                                        };
+                                        baked.push(BakedPaint {
+                                            path: draw::svg::path(path.data()),
+                                            rule,
+                                            opacity,
+                                            source,
+                                        });
+                                    }
+                                }
+                            } else if let Some(stroke) = path.stroke() {
+                                let opacity = stroke.opacity().get();
+                                let source = self.paint(stroke.paint(), opacity, depth)?;
+                                if path.is_visible()
+                                    && let Some(stroked) =
+                                        path.data().stroke(&stroke.to_tiny_skia(), 1.)
+                                {
+                                    baked.push(BakedPaint {
+                                        path: draw::svg::path(&stroked),
+                                        rule: FillRule::NonZero,
+                                        opacity,
+                                        source,
+                                    });
+                                }
+                            }
+                        }
+                        if !baked.is_empty() {
+                            self.paths.insert(key, baked);
+                        }
                     }
                 }
                 usvg::Node::Image(image) if image.is_visible() => match image.kind() {
                     usvg::ImageKind::SVG(tree) => self.inspect(tree.root(), depth + 1)?,
                     kind => {
                         let bytes = image_bytes(kind).expect("raster image");
-                        let key = Arc::as_ptr(bytes) as usize;
-                        if let std::collections::hash_map::Entry::Vacant(entry) =
-                            self.images.entry(key)
+                        if let Entry::Vacant(entry) = self.images.entry(Arc::as_ptr(bytes) as usize)
                         {
                             let decoded = codecs::decode(bytes, self.pixels)?
                                 .ok_or("SVG embedded image is not a supported bitmap")?;
@@ -602,11 +762,7 @@ impl Prepared {
                 usvg::Node::Image(_) => {}
             }
         }
-        for primitive in group
-            .filters()
-            .iter()
-            .flat_map(|filter| filter.primitives())
-        {
+        for primitive in group.filters().iter().flat_map(|f| f.primitives()) {
             if let usvg::filter::Kind::Image(image) = primitive.kind() {
                 self.inspect(image.root(), depth + 1)?;
             }
@@ -636,28 +792,19 @@ impl Prepared {
     }
 }
 
-fn pattern_key(pattern: &usvg::Pattern) -> usize {
-    pattern as *const usvg::Pattern as usize
-}
-
 fn image_bytes(kind: &usvg::ImageKind) -> Option<&Arc<Vec<u8>>> {
     match kind {
-        usvg::ImageKind::JPEG(bytes)
-        | usvg::ImageKind::PNG(bytes)
-        | usvg::ImageKind::GIF(bytes)
-        | usvg::ImageKind::WEBP(bytes) => Some(bytes),
+        usvg::ImageKind::JPEG(b)
+        | usvg::ImageKind::PNG(b)
+        | usvg::ImageKind::GIF(b)
+        | usvg::ImageKind::WEBP(b) => Some(b),
         usvg::ImageKind::SVG(_) => None,
     }
 }
 
-fn image_key(kind: &usvg::ImageKind) -> Option<usize> {
-    image_bytes(kind).map(|bytes| Arc::as_ptr(bytes) as usize)
-}
+pub(super) const LIGHTER: Composite = Composite::Arithmetic([0., 1., 1., 0.]);
 
-const LIGHTER: crate::gpu::scene::Composite =
-    crate::gpu::scene::Composite::Arithmetic([0., 1., 1., 0.]);
-
-fn blend_effect(mode: usvg::BlendMode, linear: bool) -> LayerEffect {
+pub(super) fn blend_effect(mode: usvg::BlendMode, linear: bool) -> LayerEffect {
     use usvg::BlendMode as Svg;
     let blend = match mode {
         Svg::Normal => LayerBlendMode::Normal,

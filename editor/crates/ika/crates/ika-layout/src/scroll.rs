@@ -1,6 +1,10 @@
 //! Scroll viewport and overflow geometry for retained layout nodes.
 
-use crate::tree::{Dimension, Kind, Node};
+use crate::{
+    resolve_len,
+    tree::{Dimension, Kind, Node},
+    union_bounds,
+};
 use ika_animation::math::{float_arithmetic, to_f64};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -28,12 +32,9 @@ pub trait Content {
 
 pub fn validate(node: &impl Node, offset: Offset) -> Result<(), String> {
     if node.child_count().is_none() {
-        return Err(format!(
-            "{} cannot scroll; use a container or Code",
-            node.id()
-        ));
+        return Err(format!("{} cannot scroll; use a container or Code", node.id()));
     }
-    if offset.unit == Unit::Unsupported || offset.values.iter().any(|value| !value.is_finite()) {
+    if offset.unit == Unit::Unsupported || offset.values.iter().any(|v| !v.is_finite()) {
         return Err(
             "scroll requires a finite two-element List of pt offsets or percentages of the scroll range".into(),
         );
@@ -51,22 +52,20 @@ pub fn validate(node: &impl Node, offset: Offset) -> Result<(), String> {
 }
 
 /// Local viewport edges use the same top-left coordinate system as box layout.
-pub fn viewport(node: &impl Node) -> Result<[f64; 4], String> {
-    let [width, height] = node.size();
-    let width = viewport_length(width, "width")?;
-    let height = viewport_length(height, "height")?;
-    if width < 0. || height < 0. {
+pub fn viewport<N: Node>(node: &N) -> Result<[f64; 4], String> {
+    let dim = |value: Option<N::Dimension>, name| {
+        let value = value.ok_or_else(|| format!("scroll viewport requires an explicit {name}"))?;
+        if !value.is_points() {
+            return Err("scroll viewport percentages require resolved layout evidence".into());
+        }
+        to_f64(value.value())
+    };
+    let [w, h] = node.size();
+    let (w, h) = (dim(w, "width")?, dim(h, "height")?);
+    if w < 0. || h < 0. {
         return Err("scroll viewport dimensions must be nonnegative".into());
     }
-    Ok([0., 0., width, height])
-}
-
-fn viewport_length(value: Option<impl Dimension>, name: &str) -> Result<f64, String> {
-    let value = value.ok_or_else(|| format!("scroll viewport requires an explicit {name}"))?;
-    if !value.is_points() {
-        return Err("scroll viewport percentages require resolved layout evidence".into());
-    }
-    to_f64(value.value())
+    Ok([0., 0., w, h])
 }
 
 /// Clamp after child placement, so resize, reflow and list edits refresh the range.
@@ -91,37 +90,33 @@ pub(crate) fn resolve(node: &mut impl Node) -> Result<(), String> {
 }
 
 pub fn range(node: &impl Node) -> Result<[f64; 2], String> {
-    let viewport = viewport(node)?;
+    let vp = viewport(node)?;
     let padding = to_f64(node.box_style().padding)?;
     let mut maximum = [0.0f64; 2];
     for child in node.children() {
         let bounds = content_bounds(child)?;
         for axis in 0..2 {
-            maximum[axis] = maximum[axis].max(bounds[axis + 2] + padding - viewport[axis + 2]);
+            maximum[axis] = maximum[axis].max(bounds[axis + 2] + padding - vp[axis + 2]);
         }
     }
     if let Some(height) = node.extra_content_height()? {
-        maximum[1] = maximum[1].max(height + padding - viewport[3]);
+        maximum[1] = maximum[1].max(height + padding - vp[3]);
     }
     Ok(maximum)
 }
 
 fn content_bounds(node: &impl Node) -> Result<[f64; 4], String> {
-    let local = if node.clipped_axes().into_iter().any(|clipped| clipped) {
+    let local = if node.clipped_axes().into_iter().any(|c| c) {
         viewport(node)?
     } else if matches!(node.kind(), Kind::Box | Kind::Code) {
         let mut bounds = [0.0f64; 4];
-        for (axis, dimension) in node.size().into_iter().enumerate() {
-            if let Some(dimension) = dimension {
-                bounds[axis + 2] = to_f64(dimension.value())?;
+        for (axis, dim) in node.size().into_iter().enumerate() {
+            if let Some(value) = resolve_len(dim)? {
+                bounds[axis + 2] = value;
             }
         }
         for child in node.children() {
-            let child = content_bounds(child)?;
-            for axis in 0..2 {
-                bounds[axis] = bounds[axis].min(child[axis]);
-                bounds[axis + 2] = bounds[axis + 2].max(child[axis + 2]);
-            }
+            union_bounds(&mut bounds, content_bounds(child)?);
         }
         bounds
     } else {

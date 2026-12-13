@@ -4,6 +4,7 @@ use fraction::{Fraction, Sign};
 use num_traits::{CheckedAdd, CheckedDiv, CheckedMul, CheckedSub, ToPrimitive, Zero};
 
 const MAX_VISUAL_DENOMINATOR: u64 = 1_000_000;
+const MAX_APPROX_DENOMINATOR: u64 = 1_000_000_000;
 
 /// Arithmetic on dimensionless fractions. The host validates semantic units.
 pub fn arithmetic(op: &str, a: Fraction, b: Fraction) -> Result<Fraction, String> {
@@ -32,26 +33,23 @@ pub fn arithmetic(op: &str, a: Fraction, b: Fraction) -> Result<Fraction, String
         "-" => a.checked_sub(&b),
         "*" => a.checked_mul(&b),
         "/" => a.checked_div(&b),
-        "%" => {
-            let q = a.checked_div(&b).ok_or("numeric overflow")?.trunc();
-            a.checked_sub(&q.checked_mul(&b).ok_or("numeric overflow")?)
-        }
+        "%" => a
+            .checked_div(&b)
+            .and_then(|q| q.trunc().checked_mul(&b))
+            .and_then(|prod| a.checked_sub(&prod)),
         _ => return Err(format!("unsupported numeric operator {op}")),
     }
     .ok_or("numeric overflow")?;
-    if !finite(&value) {
-        return Err("non-finite arithmetic result".into());
-    }
-    Ok(value)
+    finite(&value)
+        .then_some(value)
+        .ok_or_else(|| "non-finite arithmetic result".into())
 }
 
 pub fn lerp(a: Fraction, b: Fraction, t: Fraction) -> Result<Fraction, String> {
-    a.checked_add(
-        &b.checked_sub(&a)
-            .and_then(|d| d.checked_mul(&t))
-            .ok_or("interpolation overflow")?,
-    )
-    .ok_or_else(|| "interpolation overflow".into())
+    b.checked_sub(&a)
+        .and_then(|d| d.checked_mul(&t))
+        .and_then(|d| a.checked_add(&d))
+        .ok_or_else(|| "interpolation overflow".into())
 }
 
 pub fn progress(time: Fraction, start: Fraction, end: Fraction) -> Result<Fraction, String> {
@@ -131,10 +129,10 @@ pub fn float_arithmetic(op: &str, a: f64, b: f64) -> Result<f64, String> {
         "/" => a / b,
         _ => return Err(format!("unsupported floating operator '{op}'")),
     };
-    if !value.is_finite() {
-        return Err("floating arithmetic overflow".into());
-    }
-    Ok(value)
+    value
+        .is_finite()
+        .then_some(value)
+        .ok_or_else(|| "floating arithmetic overflow".into())
 }
 
 /// Quintic easing with zero first and second derivatives at both endpoints.
@@ -154,15 +152,12 @@ pub fn visual_polynomial(progress: Fraction, coefficients: &[i64]) -> Result<Fra
     if !finite(&progress) {
         return Err("easing progress must be finite".into());
     }
-    if let Some(value) =
-        coefficients
-            .iter()
-            .rev()
-            .try_fold(Fraction::zero(), |value, coefficient| {
-                value
-                    .checked_mul(&progress)?
-                    .checked_add(&Fraction::from(*coefficient))
-            })
+    if let Some(value) = coefficients
+        .iter()
+        .rev()
+        .try_fold(Fraction::zero(), |acc, &c| {
+            acc.checked_mul(&progress)?.checked_add(&Fraction::from(c))
+        })
     {
         return Ok(value);
     }
@@ -170,7 +165,7 @@ pub fn visual_polynomial(progress: Fraction, coefficients: &[i64]) -> Result<Fra
     let value = coefficients
         .iter()
         .rev()
-        .fold(0., |value, coefficient| value * p + *coefficient as f64);
+        .fold(0., |acc, &c| acc * p + c as f64);
     approximate_to(value, MAX_VISUAL_DENOMINATOR)
 }
 
@@ -229,7 +224,7 @@ pub fn visual_lerp(a: Fraction, b: Fraction, progress: Fraction) -> Result<Fract
             MAX_VISUAL_DENOMINATOR,
         )?;
         Ok(
-            if progress >= Fraction::zero() && progress <= Fraction::from(1) {
+            if (Fraction::zero()..=Fraction::from(1)).contains(&progress) {
                 value.max(a.min(b)).min(a.max(b))
             } else {
                 value
@@ -252,8 +247,7 @@ pub fn signal_lerp(a: Fraction, b: Fraction, progress: Fraction) -> Result<Fract
     {
         let sampled = approximate(to_f64(value)?)?;
         if !sampled.is_zero()
-            && (progress < Fraction::zero()
-                || progress > Fraction::from(1)
+            && (!(Fraction::zero()..=Fraction::from(1)).contains(&progress)
                 || (a.min(b)..=a.max(b)).contains(&sampled))
         {
             return Ok(sampled);
@@ -319,14 +313,10 @@ pub fn frame_count(duration: Fraction, rate: Fraction) -> Result<u64, String> {
     {
         return Err("video duration must be nonnegative and frame rate positive and finite".into());
     }
-    let frames = duration
-        .checked_mul(&rate)
-        .ok_or("video frame count overflow")?;
-    let Fraction::Rational(_, ratio) = frames else {
+    let Some(Fraction::Rational(_, ratio)) = duration.checked_mul(&rate) else {
         return Err("video frame count overflow".into());
     };
-    let count = ratio.numer() / ratio.denom();
-    count
+    (ratio.numer() / ratio.denom())
         .checked_add(u64::from(ratio.numer() % ratio.denom() != 0))
         .ok_or_else(|| "video frame count overflow".into())
 }
@@ -340,8 +330,6 @@ pub fn approximate(value: f64) -> Result<Fraction, String> {
 pub fn from_visual_f64(value: f64) -> Result<Fraction, String> {
     approximate_to(value, u64::MAX)
 }
-
-const MAX_APPROX_DENOMINATOR: u64 = 1_000_000_000;
 
 pub fn approximate_to(value: f64, max_denominator: u64) -> Result<Fraction, String> {
     if !value.is_finite() {
@@ -366,10 +354,10 @@ pub fn approximate_to(value: f64, max_denominator: u64) -> Result<Fraction, Stri
         return Err("math result exceeds scalar numeric range".into());
     }
     let numerator = (magnitude * denominator as f64).round() as u64;
-    Ok(Fraction::new_generic(
+    Fraction::new_generic(
         if value < 0. { Sign::Minus } else { Sign::Plus },
         numerator,
         denominator,
     )
-    .ok_or("math result overflow")?)
+    .ok_or_else(|| "math result overflow".into())
 }

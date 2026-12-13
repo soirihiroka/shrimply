@@ -273,8 +273,16 @@ where
         foreground: bool,
         request: D::Request,
     ) -> Result<D::Response, D::Error> {
-        self.submit(source, owner, handoff_from, position, foreground, true, request)
-            .map(|response| response.expect("overflow request must produce a response"))
+        self.submit(
+            source,
+            owner,
+            handoff_from,
+            position,
+            foreground,
+            true,
+            request,
+        )
+        .map(|response| response.expect("overflow request must produce a response"))
     }
 
     /// Submits work to the decoder owned by this item, transfers an explicitly supplied

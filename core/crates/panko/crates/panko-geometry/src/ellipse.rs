@@ -1,3 +1,5 @@
+use core::f32::consts::{FRAC_PI_2, PI, TAU};
+
 use panko::Vec2;
 
 #[derive(Clone, Copy, Debug)]
@@ -9,34 +11,22 @@ pub struct EllipseSegment {
 }
 
 pub fn ellipse_segment(size: Vec2, completion_degrees: f32) -> Option<EllipseSegment> {
-    const FULL_ELLIPSE_DEGREES: f32 = 360.0;
-    let sweep_radians = completion_degrees
-        .clamp(0.0, FULL_ELLIPSE_DEGREES)
-        .to_radians();
+    let sweep_radians = completion_degrees.clamp(0.0, 360.0).to_radians();
     if sweep_radians <= f32::EPSILON {
         return None;
     }
-    let start_radians = core::f32::consts::TAU - sweep_radians;
-    let mut minimum = Vec2::ZERO;
-    let mut maximum = Vec2::ZERO;
-    for angle in [
-        start_radians,
-        core::f32::consts::FRAC_PI_2,
-        core::f32::consts::PI,
-        core::f32::consts::PI + core::f32::consts::FRAC_PI_2,
-        core::f32::consts::TAU,
-    ] {
-        if angle + f32::EPSILON < start_radians {
-            continue;
+    let start_radians = TAU - sweep_radians;
+    let (mut min, mut max) = (Vec2::ZERO, Vec2::ZERO);
+    for angle in [start_radians, FRAC_PI_2, PI, PI + FRAC_PI_2, TAU] {
+        if angle + f32::EPSILON >= start_radians {
+            let point = Vec2::from_angle(angle);
+            min = min.min(point);
+            max = max.max(point);
         }
-        let point = Vec2::new(angle.cos(), angle.sin());
-        minimum = minimum.min(point);
-        maximum = maximum.max(point);
     }
-    let span = (maximum - minimum).max(Vec2::splat(f32::EPSILON));
-    let radius = size / span;
+    let radius = size / (max - min).max(Vec2::splat(f32::EPSILON));
     Some(EllipseSegment {
-        center: -minimum * radius,
+        center: -min * radius,
         radius,
         start_radians,
         sweep_radians,

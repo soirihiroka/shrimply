@@ -1,4 +1,5 @@
 //! Shared visual-track traversal and folded-sequence time resolution.
+use crate::clip_transition::ActiveClipTransition;
 use shrimply_project_document::project::{
     FoldedSequence, ItemAddress, Project, SequenceReference, Time, VideoItem, VideoItemContent,
     VisualTrack, video_source_time_at,
@@ -41,27 +42,6 @@ pub struct MorphEndpoint {
     pub sample_time: Time,
 }
 
-use crate::clip_transition::ActiveClipTransition;
-
-pub fn active_video_items<'a>(
-    track_index: usize,
-    track_id: Uuid,
-    items: &'a [VideoItem],
-    position: Time,
-    item_ids: Option<&[Uuid]>,
-) -> Vec<ActiveVideoItem<'a>> {
-    crate::clip_transition::active_items(items, position, item_ids)
-        .into_iter()
-        .map(|active| ActiveVideoItem {
-            track_index,
-            track_id,
-            item: active.item,
-            clip_transition: active.clip_transition,
-            previous: active.previous,
-        })
-        .collect()
-}
-
 pub fn active_tracks<'a>(
     tracks: &'a [VisualTrack],
     position: Time,
@@ -71,58 +51,75 @@ pub fn active_tracks<'a>(
         .iter()
         .enumerate()
         .filter(|(_, track)| track.enabled)
-        .flat_map(|(index, track)| {
-            active_video_items(index, track.id, &track.items, position, item_ids)
+        .flat_map(|(track_index, track)| {
+            crate::clip_transition::active_items(&track.items, position, item_ids)
+                .into_iter()
+                .map(move |active| ActiveVideoItem {
+                    track_index,
+                    track_id: track.id,
+                    item: active.item,
+                    clip_transition: active.clip_transition,
+                    previous: active.previous,
+                })
         })
         .collect()
 }
 
 pub fn morph_endpoint(items: &[ActiveVideoItem<'_>], index: usize) -> Option<MorphEndpoint> {
-    use crate::clip_transition::ClipTransitionRole;
+    use crate::clip_transition::ClipTransitionRole as Role;
     use shrimply_project_document::project::VisualClipTransitionKind;
 
     let active = &items[index];
     let transition = active
         .clip_transition
-        .filter(|transition| transition.definition.kind == VisualClipTransitionKind::Morph)?;
-    let (peer_index, sample_time) = match transition.role {
-        ClipTransitionRole::Outgoing => {
-            let peer_offset = items[index + 1..].iter().position(|candidate| {
-                candidate.track_id == active.track_id
-                    && candidate
-                        .clip_transition
-                        .is_some_and(|candidate_transition| {
-                            candidate_transition.definition.kind == VisualClipTransitionKind::Morph
-                                && candidate_transition.role == ClipTransitionRole::Incoming
-                                && candidate_transition.progress == transition.progress
-                        })
-            })?;
-            (index + 1 + peer_offset, active.item.end)
-        }
-        ClipTransitionRole::Incoming => {
-            let peer_index = items[..index].iter().rposition(|candidate| {
-                candidate.track_id == active.track_id
-                    && candidate
-                        .clip_transition
-                        .is_some_and(|candidate_transition| {
-                            candidate_transition.definition.kind == VisualClipTransitionKind::Morph
-                                && candidate_transition.role == ClipTransitionRole::Outgoing
-                                && candidate_transition.progress == transition.progress
-                        })
-            })?;
-            (peer_index, items[peer_index].item.end)
+        .filter(|t| t.definition.kind == VisualClipTransitionKind::Morph)?;
+    let want_role = match transition.role {
+        Role::Outgoing => Role::Incoming,
+        Role::Incoming => Role::Outgoing,
+    };
+    let matches_peer = |candidate: &ActiveVideoItem<'_>| {
+        candidate.track_id == active.track_id
+            && candidate.clip_transition.is_some_and(|t| {
+                t.definition.kind == VisualClipTransitionKind::Morph
+                    && t.role == want_role
+                    && t.progress == transition.progress
+            })
+    };
+    let (peer_index, cut_time) = match transition.role {
+        Role::Outgoing => (
+            index + 1 + items[index + 1..].iter().position(matches_peer)?,
+            active.item.end,
+        ),
+        Role::Incoming => {
+            let peer = items[..index].iter().rposition(matches_peer)?;
+            (peer, items[peer].item.end)
         }
     };
     let (source, target) =
-        panko_media::clip_transition_bounds(sample_time, transition.definition.duration);
+        panko_media::clip_transition_bounds(cut_time, transition.definition.duration);
     Some(MorphEndpoint {
         peer_index,
         peer_id: items[peer_index].item.id,
         sample_time: match transition.role {
-            ClipTransitionRole::Outgoing => source,
-            ClipTransitionRole::Incoming => target,
+            Role::Outgoing => source,
+            Role::Incoming => target,
         },
     })
+}
+
+fn lookup_sequence<'a>(
+    project: &'a Project,
+    sequence_id: Uuid,
+    ancestors: &[Uuid],
+) -> Result<&'a FoldedSequence, String> {
+    if ancestors.contains(&sequence_id) {
+        return Err(format!(
+            "cyclic folded sequence reference involving {sequence_id}"
+        ));
+    }
+    project
+        .folded_sequence(sequence_id)
+        .ok_or_else(|| format!("missing folded sequence {sequence_id}"))
 }
 
 pub fn resolve<'a>(
@@ -135,16 +132,10 @@ pub fn resolve<'a>(
     let Some(position) = video_source_time_at(item, position) else {
         return Ok(None);
     };
-    if ancestors.contains(&reference.sequence_id) {
-        return Err(format!(
-            "cyclic folded sequence reference involving {}",
-            reference.sequence_id
-        ));
-    }
-    let sequence = project
-        .folded_sequence(reference.sequence_id)
-        .ok_or_else(|| format!("missing folded sequence {}", reference.sequence_id))?;
-    Ok(Some((sequence, position)))
+    Ok(Some((
+        lookup_sequence(project, reference.sequence_id, ancestors)?,
+        position,
+    )))
 }
 
 pub fn video_item_addresses(project: &Project) -> Result<Vec<ItemAddress>, String> {
@@ -165,15 +156,7 @@ pub fn video_item_addresses(project: &Project) -> Result<Vec<ItemAddress>, Strin
                 let VideoItemContent::FoldedSequence(reference) = item.content else {
                     continue;
                 };
-                if sequence_stack.contains(&reference.sequence_id) {
-                    return Err(format!(
-                        "cyclic folded sequence reference involving {}",
-                        reference.sequence_id
-                    ));
-                }
-                let sequence = project
-                    .folded_sequence(reference.sequence_id)
-                    .ok_or_else(|| format!("missing folded sequence {}", reference.sequence_id))?;
+                let sequence = lookup_sequence(project, reference.sequence_id, sequence_stack)?;
                 sequence_stack.push(reference.sequence_id);
                 sequence_path.push(item.id);
                 let result = collect(

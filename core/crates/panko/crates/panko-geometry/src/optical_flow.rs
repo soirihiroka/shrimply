@@ -26,8 +26,7 @@ impl OpticalFlowField {
             .checked_mul(grid_size.y)
             .and_then(|count| usize::try_from(count).ok())
             .ok_or("Morph optical-flow grid size overflow")?;
-        if grid_size.x < 2
-            || grid_size.y < 2
+        if grid_size.min_element() < 2
             || forward.len() != count
             || backward.len() != count
             || forward
@@ -68,22 +67,20 @@ impl OpticalFlowField {
                 if destination.min_element() < 0.0 || !destination.cmple(extent).all() {
                     continue;
                 }
-                let backward_grid = (destination / extent * grid_extent).round().as_uvec2();
-                let backward =
-                    self.backward[(backward_grid.y * self.grid_size.x + backward_grid.x) as usize];
+                let back = (destination / extent * grid_extent).round().as_uvec2();
+                let backward = self.backward[(back.y * self.grid_size.x + back.x) as usize];
                 if (forward + backward).length()
-                    > CYCLE_ERROR_PIXELS + forward.length() * CYCLE_ERROR_MOTION_RATIO
+                    <= CYCLE_ERROR_PIXELS + forward.length() * CYCLE_ERROR_MOTION_RATIO
                 {
-                    continue;
+                    tracks.push([
+                        position.x,
+                        position.y,
+                        destination.x,
+                        destination.y,
+                        1.0,
+                        1.0,
+                    ]);
                 }
-                tracks.push([
-                    position.x,
-                    position.y,
-                    destination.x,
-                    destination.y,
-                    1.0,
-                    1.0,
-                ]);
             }
         }
         tracks
@@ -102,5 +99,5 @@ impl OpticalFlowField {
 
 pub fn scaled_source_offsets(flow: &[Vec2], amount: f32) -> Vec<Vec2> {
     let scale = -amount.clamp(0.0, 1.0);
-    flow.iter().map(|value| *value * scale).collect()
+    flow.iter().map(|&value| value * scale).collect()
 }

@@ -320,46 +320,52 @@ fn pending_analysis(
     scheduled: &HashMap<AnalysisTarget, RunId>,
 ) -> Result<Option<AnalysisJob>, String> {
     let mut found = None;
-    for_each_raster_modifier(project, sam2_effect, |address, _, idx, modifier_id, sam2| {
-        if sam2.analysis_generation == 0 || (sam2.points.is_empty() && sam2.box_prompt.is_none()) {
-            return Ok(true);
-        }
-        let target = AnalysisTarget {
-            address: address.clone(),
-            modifier_id,
-        };
-        let prompt_signature = sam2.prompt_signature();
-        let Some((run_id, server_url)) =
-            active_run(&target, sam2.analysis_generation, prompt_signature)
-        else {
-            return Ok(true);
-        };
-        if scheduled.get(&target).copied() == Some(run_id) {
-            return Ok(true);
-        }
-        let frames = analysis_frames(project, address)?;
-        let seed_pos = sam2.seed_position.unwrap_or(frames[0].0);
-        let seed_seq = project
-            .timeline_time_to_sequence(&address.track(), seed_pos)
-            .unwrap_or(frames[0].1);
-        let seed_frame = frames
-            .iter()
-            .enumerate()
-            .min_by_key(|(_, frame)| frame.1.abs_diff(seed_seq))
-            .and_then(|(i, _)| u64::try_from(i).ok())
-            .ok_or("SAM2 analysis has too many frames")?;
-        found = Some(AnalysisJob {
-            target,
-            run_id,
-            prompt_signature,
-            cache_key: cache_key(project, address, modifier_id, idx, sam2)?,
-            server_url,
-            modifier: sam2.clone(),
-            frames,
-            seed_frame,
-        });
-        Ok(false)
-    })?;
+    for_each_raster_modifier(
+        project,
+        sam2_effect,
+        |address, _, idx, modifier_id, sam2| {
+            if sam2.analysis_generation == 0
+                || (sam2.points.is_empty() && sam2.box_prompt.is_none())
+            {
+                return Ok(true);
+            }
+            let target = AnalysisTarget {
+                address: address.clone(),
+                modifier_id,
+            };
+            let prompt_signature = sam2.prompt_signature();
+            let Some((run_id, server_url)) =
+                active_run(&target, sam2.analysis_generation, prompt_signature)
+            else {
+                return Ok(true);
+            };
+            if scheduled.get(&target).copied() == Some(run_id) {
+                return Ok(true);
+            }
+            let frames = analysis_frames(project, address)?;
+            let seed_pos = sam2.seed_position.unwrap_or(frames[0].0);
+            let seed_seq = project
+                .timeline_time_to_sequence(&address.track(), seed_pos)
+                .unwrap_or(frames[0].1);
+            let seed_frame = frames
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, frame)| frame.1.abs_diff(seed_seq))
+                .and_then(|(i, _)| u64::try_from(i).ok())
+                .ok_or("SAM2 analysis has too many frames")?;
+            found = Some(AnalysisJob {
+                target,
+                run_id,
+                prompt_signature,
+                cache_key: cache_key(project, address, modifier_id, idx, sam2)?,
+                server_url,
+                modifier: sam2.clone(),
+                frames,
+                seed_frame,
+            });
+            Ok(false)
+        },
+    )?;
     Ok(found)
 }
 
@@ -424,7 +430,8 @@ fn analyze_clip<S: ProxyFrameSource>(
     let item = project
         .video_item(&job.target.address)
         .ok_or("SAM2 source item no longer exists")?;
-    let seed = job.frames[usize::try_from(job.seed_frame).map_err(|_| "SAM2 seed frame overflow")?];
+    let seed =
+        job.frames[usize::try_from(job.seed_frame).map_err(|_| "SAM2 seed frame overflow")?];
     let prompt_time =
         shrimply_project_document::project::generated_item_time(item, seed.1).unwrap_or(Time::ZERO);
     let model = match job.modifier.model {
@@ -450,8 +457,8 @@ fn analyze_clip<S: ProxyFrameSource>(
         maximum: b.max,
     });
     let request = Sam2AnalysisRequest::new(model, total_frames, job.seed_frame, points, box_prompt);
-    let mut archive = tempfile::NamedTempFile::new()
-        .map_err(|e| format!("create SAM2 proxy archive: {e}"))?;
+    let mut archive =
+        tempfile::NamedTempFile::new().map_err(|e| format!("create SAM2 proxy archive: {e}"))?;
     shrimply_compute_client::write_sam2_archive_header(archive.as_file_mut(), &request)?;
     let progress_total = total_frames.saturating_mul(2);
     if !update_progress(job, "Preparing frames…", 0, progress_total) {
@@ -475,11 +482,19 @@ fn analyze_clip<S: ProxyFrameSource>(
         else {
             return Ok(false);
         };
-        let jpeg =
-            ika::image::codecs::encode_opaque_jpeg([super::MODEL_SIZE; 2], &rgba, PROXY_JPEG_QUALITY)
-                .map_err(|e| format!("Encode SAM2 proxy: {e}"))?;
+        let jpeg = ika::image::codecs::encode_opaque_jpeg(
+            [super::MODEL_SIZE; 2],
+            &rgba,
+            PROXY_JPEG_QUALITY,
+        )
+        .map_err(|e| format!("Encode SAM2 proxy: {e}"))?;
         shrimply_compute_client::write_sam2_archive_frame(archive.as_file_mut(), &jpeg)?;
-        if !update_progress(job, "Preparing frames…", completed as u64 + 1, progress_total) {
+        if !update_progress(
+            job,
+            "Preparing frames…",
+            completed as u64 + 1,
+            progress_total,
+        ) {
             return Ok(false);
         }
     }
@@ -545,13 +560,15 @@ fn analyze_clip<S: ProxyFrameSource>(
                         .ok()
                         .filter(|&i| i < job.frames.len())
                     else {
-                        server_error =
-                            Some(format!("SAM2 server returned out-of-range frame {frame_index}"));
+                        server_error = Some(format!(
+                            "SAM2 server returned out-of-range frame {frame_index}"
+                        ));
                         return false;
                     };
                     if std::mem::replace(&mut received[idx], true) {
-                        server_error =
-                            Some(format!("SAM2 server returned duplicate frame {frame_index}"));
+                        server_error = Some(format!(
+                            "SAM2 server returned duplicate frame {frame_index}"
+                        ));
                         return false;
                     }
                     received_count += 1;

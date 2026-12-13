@@ -4,7 +4,7 @@ use crate::{
     image::{Raster, codecs},
     svg::Svg,
 };
-use shrimply_resource_pipeline::{cache::Cache, fingerprint::digest};
+use shrimply_resource_pipeline::{cache::Cache, fingerprint::digest_bytes};
 use std::sync::{Arc, Mutex, OnceLock};
 
 pub use crate::image::codecs::{MAX_PIXELS, MAX_SOURCE_BYTES, animation};
@@ -52,8 +52,8 @@ impl Prepared {
 
     pub fn svg(&self) -> Option<&Arc<Svg>> {
         match &self.content {
-            Content::Bitmap(_) => None,
             Content::Svg { svg, .. } => Some(svg),
+            Content::Bitmap(_) => None,
         }
     }
 
@@ -70,11 +70,10 @@ pub fn prepare(bytes: &[u8]) -> Result<Arc<Prepared>, String> {
     if bytes.len() > MAX_SOURCE_BYTES {
         return Err("image source exceeds its byte budget".into());
     }
-    static CACHE: OnceLock<Mutex<Cache<String, Prepared>>> = OnceLock::new();
+    static CACHE: OnceLock<Mutex<Cache<[u8; 32], Prepared>>> = OnceLock::new();
     let cache = CACHE.get_or_init(|| Mutex::new(Cache::new(MAX_CACHE_BYTES, MAX_ENTRIES)));
-    let key = digest(bytes);
-    let cached = cache.lock().expect("shared media cache poisoned").get(&key);
-    if let Some(prepared) = cached
+    let key = digest_bytes(bytes);
+    if let Some(prepared) = cache.lock().expect("shared media cache poisoned").get(&key)
         && match &prepared.content {
             Content::Bitmap(_) => true,
             Content::Svg { font_epoch, .. } => {
@@ -86,8 +85,7 @@ pub fn prepare(bytes: &[u8]) -> Result<Arc<Prepared>, String> {
     }
 
     let (content, size, retained) = if let Some(raster) = codecs::decode(bytes, MAX_PIXELS)? {
-        let size = raster.size();
-        let retained = raster.byte_size();
+        let (size, retained) = (raster.size(), raster.byte_size());
         (Content::Bitmap(raster), size, retained)
     } else {
         let font_epoch = ika_fonts::native::system_font_epoch();
@@ -95,19 +93,15 @@ pub fn prepare(bytes: &[u8]) -> Result<Arc<Prepared>, String> {
             .map_err(|error| format!("image source could not be prepared: {error}"))?;
         let size = svg.natural_size().map(|side| side.ceil() as u32);
         codecs::validate_size(size, MAX_PIXELS)?;
-        let retained = bytes.len().saturating_mul(8);
         (
-            Content::Svg {
-                svg: Arc::new(svg),
-                font_epoch,
-            },
+            Content::Svg { svg: Arc::new(svg), font_epoch },
             size,
-            retained,
+            bytes.len().saturating_mul(8),
         )
     };
 
     let prepared = Arc::new(Prepared { content, size });
-    let retained = retained.saturating_add(std::mem::size_of::<Prepared>() + key.len());
+    let retained = retained.saturating_add(size_of::<Prepared>() + key.len());
     cache
         .lock()
         .expect("shared media cache poisoned")

@@ -4,7 +4,7 @@ use panko_geometry::Rect;
 
 /// Shared content edge for boxed rows. The hit target still spans the whole row.
 pub fn row_content(slot: Rect) -> Rect {
-    slot.outset(crate::canvas::vec2(-12_f32.min(slot.width() * 0.5), 0.))
+    crate::math::inset_x(slot, 12.)
 }
 
 /// GTK uses the same spacing between a form label and its controls and
@@ -22,8 +22,9 @@ pub(crate) fn value_row(
     suffix: f32,
 ) -> [Rect; 2] {
     use crate::canvas::{FontId, vec2};
+    let body = FontId::body();
     let available = (content.width() - suffix - VALUE_GAP).max(0.);
-    let title_width = FontId::body()
+    let title_width = body
         .width(title)
         .ceil()
         .max(FontId::supporting().width(subtitle).ceil());
@@ -33,12 +34,41 @@ pub(crate) fn value_row(
         VALUE_GAP,
         [
             Item::stretch(vec2(0., content.height())),
-            Item::fixed(vec2(
-                width + suffix,
-                30_f32.max(FontId::body().line_height()),
-            )),
+            Item::fixed(vec2(width + suffix, 30_f32.max(body.line_height()))),
         ],
     )
+}
+
+pub(crate) fn split_trailing(field: Rect, pad: f32, gap: f32, trailing_size: f32) -> [Rect; 2] {
+    use crate::canvas::vec2;
+    row(
+        crate::math::inset_x(field, pad),
+        gap,
+        [
+            Item::stretch(vec2(0., field.height())),
+            Item::square(trailing_size),
+        ],
+    )
+}
+
+pub(crate) fn stack_vertical(
+    bounds: Rect,
+    label_h: f32,
+    value_h: Option<f32>,
+    gap: f32,
+) -> [Rect; 2] {
+    let top = value_h.map_or(bounds.top(), |h| {
+        bounds.center().y - (label_h + gap + h) * 0.5
+    });
+    let label = Rect::from_xywh(bounds.left(), top, bounds.width(), label_h);
+    let value_top = label.bottom() + gap;
+    let value = Rect::from_xywh(
+        bounds.left(),
+        value_top,
+        bounds.width(),
+        value_h.unwrap_or_else(|| (bounds.bottom() - value_top).max(0.)),
+    );
+    [label, value]
 }
 
 /// A form label and its control share a row until either column would
@@ -96,11 +126,7 @@ impl FormRow {
         if self.extra_height > 0.
             && bounds.height() >= self.extra_height + crate::canvas::FontId::body().line_height()
         {
-            let mut label = bounds;
-            label.max.y = bounds.top() + self.extra_height - FORM_GAP;
-            let mut field = bounds;
-            field.min.y += self.extra_height;
-            return [label, field];
+            return stack_vertical(bounds, self.extra_height - FORM_GAP, None, FORM_GAP);
         }
         row(
             bounds,

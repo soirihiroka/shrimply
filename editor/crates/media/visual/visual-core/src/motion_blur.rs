@@ -33,43 +33,46 @@ pub fn sample_transforms(
         current,
         content_accurate,
     } = request;
-    if !item.motion_blur.enabled {
+    let mb = &item.motion_blur;
+    if !mb.enabled {
         return None;
     }
-    let mut samples = item
-        .motion_blur
+    let mut samples = mb
         .samples
         .clamp(MIN_MOTION_BLUR_SAMPLES, MAX_MOTION_BLUR_SAMPLES);
     if !content_accurate {
         samples = samples.min(BEST_EFFORT_MOTION_BLUR_SAMPLE_CAP);
     }
-    let positions = panko_media::motion_blur_sample_positions(
+    let transforms: Vec<_> = panko_media::motion_blur_sample_positions(
         position,
         item.start,
         item.end,
         project.fps,
-        item.motion_blur.shutter_angle_degrees.clamp(
+        mb.shutter_angle_degrees.clamp(
             MIN_MOTION_BLUR_SHUTTER_ANGLE_DEGREES,
             MAX_MOTION_BLUR_SHUTTER_ANGLE_DEGREES,
         ),
-        item.motion_blur.shutter_phase_degrees.clamp(
+        mb.shutter_phase_degrees.clamp(
             MIN_MOTION_BLUR_SHUTTER_PHASE_DEGREES,
             MAX_MOTION_BLUR_SHUTTER_PHASE_DEGREES,
         ),
         samples,
-    );
-    let transforms = positions
-        .into_iter()
-        .map(|position| {
+    )
+    .into_iter()
+    .map(|sample_pos| {
+        if sample_pos == position {
+            current
+        } else {
             resolve_item_transform_with_audio(
                 project,
                 item,
-                position,
-                &audio(position),
+                sample_pos,
+                &audio(sample_pos),
                 expressions,
             )
             .composed()
-        })
-        .collect::<Vec<_>>();
+        }
+    })
+    .collect();
     (!transforms.iter().all(|sample| *sample == current)).then_some(transforms)
 }

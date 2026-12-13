@@ -87,26 +87,15 @@ impl Scene {
         let (kind, track_index, _) = items::track_at_y(&project, y + self.view.scroll_y)?;
         let start = Time::from_seconds_f64(x_to_time(x, self.view));
         let start = self.snap_repository.snap(start).unwrap_or(start);
-        let mut end = start
-            .saturating_add(self.default_visual_duration)
-            .snapped(project.frame_step());
         if kind == TrackKind::Audio {
             return None;
         }
-        use crate::items::TimelineTrack;
-        use crate::timeline_search::TimeSlice;
-        crate::items::dispatch_track_kind!(kind, |T| {
-            for item in T::tracks(&project).get(track_index)?.items() {
-                if item.start() <= start && start < item.end() {
-                    return None;
-                }
-                if item.start() > start {
-                    end = end.min(item.start());
-                    break;
-                }
-            }
-        });
-        (end > start).then_some(crate::external_content::TextPreview {
+        let duration = start
+            .saturating_add(self.default_visual_duration)
+            .snapped(project.frame_step())
+            .saturating_sub(start);
+        let (start, end) = items::free_range_on_track(&project, kind, track_index, start, duration)?;
+        Some(crate::external_content::TextPreview {
             text,
             kind,
             track_index,

@@ -101,7 +101,8 @@ impl AlphaMaskHandler {
     }
 
     fn hit(&self, point: Vec2, context: &dyn PreviewContext) -> Option<(DragKind, Cursor)> {
-        if self.center_editable && hit_keypoint(point, self.map(context).transform_point2(Vec2::ZERO))
+        if self.center_editable
+            && hit_keypoint(point, self.map(context).transform_point2(Vec2::ZERO))
         {
             return Some((DragKind::Center, Cursor::Move));
         }
@@ -143,7 +144,10 @@ impl DragPreview for AlphaMaskHandler {
             );
         } else {
             let points = if self.shape == AlphaMaskShape::Polygon {
-                self.vertices.iter().map(|p| map.transform_point2(*p)).collect()
+                self.vertices
+                    .iter()
+                    .map(|p| map.transform_point2(*p))
+                    .collect()
             } else {
                 self.corners(context).to_vec()
             };

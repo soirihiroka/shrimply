@@ -2,16 +2,16 @@ use super::Time;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum CommentColor {
-    Red,
-    Orange,
-    #[default]
-    Yellow,
-    Green,
-    Blue,
-    Purple,
+snake_enum! {
+    pub enum CommentColor {
+        Red,
+        Orange,
+        #[default]
+        Yellow,
+        Green,
+        Blue,
+        Purple,
+    }
 }
 
 impl CommentColor {
@@ -60,20 +60,11 @@ impl CommentItem {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct CommentTrack {
-    pub id: Uuid,
-    pub enabled: bool,
-    pub items: Vec<CommentItem>,
-}
-
-impl Default for CommentTrack {
-    fn default() -> Self {
-        Self {
-            id: Uuid::new_v4(),
-            enabled: true,
-            items: Vec::new(),
-        }
+default_struct! {
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    pub struct CommentTrack {
+        pub id: Uuid = Uuid::new_v4(),
+        pub enabled: bool = true,
+        pub items: Vec<CommentItem>,
     }
 }

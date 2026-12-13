@@ -8,32 +8,22 @@ use uuid::Uuid;
 pub const DEFAULT_AUDIO_GENERATOR_FREQUENCY_HZ: f32 = 440.0;
 pub const DEFAULT_AUDIO_GENERATOR_PULSE_WIDTH: f32 = 0.5;
 
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    Default,
-    Eq,
-    PartialEq,
-    Serialize,
-    Deserialize,
-    strum::Display,
-    strum::EnumIter,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum AudioWaveform {
-    #[default]
-    Sine,
-    #[strum(to_string = "Square / Pulse")]
-    SquarePulse,
-    Triangle,
-    Sawtooth,
-    #[strum(to_string = "White Noise")]
-    WhiteNoise,
-    #[strum(to_string = "Pink Noise")]
-    PinkNoise,
-    #[strum(to_string = "Brown Noise")]
-    BrownNoise,
+snake_enum! {
+    #[derive(strum::Display, strum::EnumIter)]
+    pub enum AudioWaveform {
+        #[default]
+        Sine,
+        #[strum(to_string = "Square / Pulse")]
+        SquarePulse,
+        Triangle,
+        Sawtooth,
+        #[strum(to_string = "White Noise")]
+        WhiteNoise,
+        #[strum(to_string = "Pink Noise")]
+        PinkNoise,
+        #[strum(to_string = "Brown Noise")]
+        BrownNoise,
+    }
 }
 
 impl AudioWaveform {
@@ -42,23 +32,13 @@ impl AudioWaveform {
     }
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct AudioGenerator {
-    pub waveform: AudioWaveform,
-    pub frequency_hz: TimelineValue<f32>,
-    pub pulse_width: TimelineValue<f32>,
-    pub seed: TimelineValue<f32>,
-}
-
-impl Default for AudioGenerator {
-    fn default() -> Self {
-        Self {
-            waveform: AudioWaveform::default(),
-            frequency_hz: TimelineValue::new_const(DEFAULT_AUDIO_GENERATOR_FREQUENCY_HZ),
-            pulse_width: TimelineValue::new_const(DEFAULT_AUDIO_GENERATOR_PULSE_WIDTH),
-            seed: TimelineValue::new_const(0.0),
-        }
+default_struct! {
+    #[derive(Clone, Debug, Serialize, Deserialize)]
+    pub struct AudioGenerator {
+        pub waveform: AudioWaveform,
+        pub frequency_hz: TimelineValue<f32> = TimelineValue::new_const(DEFAULT_AUDIO_GENERATOR_FREQUENCY_HZ),
+        pub pulse_width: TimelineValue<f32> = TimelineValue::new_const(DEFAULT_AUDIO_GENERATOR_PULSE_WIDTH),
+        pub seed: TimelineValue<f32>,
     }
 }
 

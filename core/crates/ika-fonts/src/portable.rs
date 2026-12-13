@@ -1,5 +1,4 @@
 //! Portable font registration, layout, and glyph outlines.
-
 mod layout;
 #[cfg(target_arch = "wasm32")]
 pub use layout::configure_web_fonts;
@@ -13,50 +12,47 @@ pub use layout::{
     LayoutOptions, epoch, family_available, layout, layout_with, register_font_faces,
 };
 pub use parley::layout::{Affinity, Cursor, Selection};
+pub use skrifa::bitmap::{BitmapData, BitmapGlyph, Origin as BitmapOrigin};
+
+use crate::{ShapedText, TextSegment, typography};
+use parley::{Brush, FontData, GlyphRun, Layout, PositionedLayoutItem};
+use skrifa::{
+    FontRef, MetadataProvider,
+    instance::{LocationRef, NormalizedCoord, Size},
+    outline::{DrawSettings, OutlinePen},
+};
+use std::sync::Arc;
+
 pub type Paragraph = parley::Layout<()>;
 
-pub fn ui_layout(text: &str, style: &crate::typography::TextStyle) -> Result<Paragraph, String> {
+pub fn ui_layout(text: &str, style: &typography::TextStyle) -> Result<Paragraph, String> {
     ui_paragraph(text, style, None)
 }
 
 pub fn ui_paragraph(
     text: &str,
-    style: &crate::typography::TextStyle,
+    style: &typography::TextStyle,
     width: Option<f32>,
 ) -> Result<Paragraph, String> {
     ui_text_block(text, style, width, None, false)
 }
 
-/// Shape one complete text block, keeping line breaks, direction and the
-/// optional fixed line spacing in the same layout used for painting.
+/// Shape one complete text block, keeping line breaks, direction and optional fixed line spacing.
 pub fn ui_text_block(
     text: &str,
-    style: &crate::typography::TextStyle,
+    style: &typography::TextStyle,
     width: Option<f32>,
     line_height: Option<f32>,
     centered: bool,
 ) -> Result<Paragraph, String> {
-    use crate::typography::{FontStyle, FontWeight};
     use parley::StyleProperty;
-    let font = crate::Font::from(&style.families);
-    let weight = match style.weight {
-        FontWeight::Thin => 100.,
-        FontWeight::ExtraLight => 200.,
-        FontWeight::Light => 300.,
-        FontWeight::Normal => 400.,
-        FontWeight::Medium => 500.,
-        FontWeight::Semibold => 600.,
-        FontWeight::Bold => 700.,
-        FontWeight::ExtraBold => 800.,
-        FontWeight::Black => 900.,
-    };
     let slant = match style.style {
-        FontStyle::Normal => parley::FontStyle::Normal,
-        FontStyle::Italic => parley::FontStyle::Italic,
-        FontStyle::Oblique => parley::FontStyle::Oblique(None),
+        typography::FontStyle::Normal => parley::FontStyle::Normal,
+        typography::FontStyle::Italic => parley::FontStyle::Italic,
+        typography::FontStyle::Oblique => parley::FontStyle::Oblique(None),
     };
     let mut paragraph = layout(
-        &font,
+        &crate::Font::from(&style.families),
         text,
         LayoutOptions {
             size: style.size,
@@ -65,7 +61,9 @@ pub fn ui_text_block(
             max_bytes: 256 * 1024,
         },
         |builder| {
-            builder.push_default(StyleProperty::FontWeight(parley::FontWeight::new(weight)));
+            builder.push_default(StyleProperty::FontWeight(parley::FontWeight::new(
+                style.weight as u16 as f32,
+            )));
             builder.push_default(StyleProperty::FontStyle(slant));
             builder.push_default(StyleProperty::LetterSpacing(style.tracking));
             if let Some(height) = line_height {
@@ -82,26 +80,14 @@ pub fn ui_text_block(
     Ok(paragraph)
 }
 
-use crate::{ShapedText, TextSegment};
-use parley::{Brush, FontData, GlyphRun, Layout, PositionedLayoutItem};
-use skrifa::{
-    FontRef, MetadataProvider,
-    instance::Size,
-    outline::{DrawSettings, OutlinePen},
-};
-use std::sync::Arc;
-
 pub fn validate(bytes: &[u8]) -> Result<(), String> {
     FontRef::from_index(bytes, 0)
         .map(|_| ())
-        .map_err(|error| format!("invalid font: {error}"))
+        .map_err(|e| format!("invalid font: {e}"))
 }
 
 pub fn first_baseline<B: Brush>(layout: &Layout<B>) -> f32 {
-    layout
-        .lines()
-        .next()
-        .map_or(0., |line| line.metrics().baseline)
+    layout.lines().next().map_or(0., |l| l.metrics().baseline)
 }
 
 pub fn outlines(layout: &Layout<()>, max_bytes: usize) -> Result<Arc<ShapedText>, String> {
@@ -117,7 +103,13 @@ pub fn outlines(layout: &Layout<()>, max_bytes: usize) -> Result<Arc<ShapedText>
         ..Pen::default()
     };
     for glyphs in glyph_runs(layout, None) {
-        append_run(&mut pen, &glyphs, baseline, max_bytes, None)?;
+        walk_glyphs(&glyphs, true, |glyph| match glyph {
+            PositionedGlyph::Outline(glyph) => {
+                glyph.append(&mut pen, [glyph.position[0], glyph.position[1] - baseline])?;
+                pen.check_budget(max_bytes)
+            }
+            PositionedGlyph::Raster(_) => unreachable!(),
+        })?;
     }
     Ok(Arc::new(ShapedText::from_outlines(
         pen.bounds,
@@ -140,26 +132,20 @@ pub struct RasterGlyph<'a> {
     pub size: f32,
 }
 
-pub use skrifa::bitmap::{BitmapData, BitmapGlyph, Origin as BitmapOrigin};
-
 impl RasterGlyph<'_> {
     pub fn bitmap(&self) -> Option<(BitmapGlyph<'_>, f32)> {
-        let face = FontRef::from_index(self.font.data.as_ref(), self.font.index).ok()?;
+        let face = parse_face(self.font).ok()?;
         let bitmap = face
             .bitmap_strikes()
             .glyph_for_size(Size::new(self.size), self.id.into())?;
-        Some((
-            bitmap,
-            self.size
-                / f32::from(
-                    face.metrics(Size::unscaled(), skrifa::instance::LocationRef::default())
-                        .units_per_em,
-                ),
-        ))
+        let upem = face
+            .metrics(Size::unscaled(), LocationRef::default())
+            .units_per_em;
+        Some((bitmap, self.size / f32::from(upem)))
     }
+
     pub fn fallback_outline(&self) -> Result<Vec<TextSegment>, String> {
-        let face = FontRef::from_index(self.font.data.as_ref(), self.font.index)
-            .map_err(|error| error.to_string())?;
+        let face = parse_face(self.font)?;
         let outlines = face.outline_glyphs();
         let mut pen = Pen {
             offset: self.position.map(f64::from),
@@ -169,15 +155,12 @@ impl RasterGlyph<'_> {
             .get(self.id.into())
             .or_else(|| outlines.get(0u32.into()))
         {
-            outline
-                .draw(
-                    DrawSettings::unhinted(
-                        Size::new(self.size),
-                        skrifa::instance::LocationRef::default(),
-                    ),
-                    &mut pen,
-                )
-                .map_err(|error| error.to_string())?;
+            pen.draw(
+                &outline,
+                Size::new(self.size),
+                LocationRef::default(),
+                "glyph outline",
+            )?;
         }
         Ok(pen.outline)
     }
@@ -194,23 +177,22 @@ pub fn visit_runs<B: Brush>(
     let mut remaining = max_bytes;
     for glyphs in glyph_runs(layout, visible_y) {
         let brush = &glyphs.style().brush;
-        let budget = remaining;
-        append_run(
-            &mut pen,
-            &glyphs,
-            0.,
-            budget,
-            Some(&mut |pen, glyph| {
-                visit_outline(&mut visit, brush, pen, &mut remaining)?;
+        walk_glyphs(&glyphs, false, |glyph| match glyph {
+            PositionedGlyph::Outline(glyph) => {
+                glyph.append(&mut pen, glyph.position)?;
+                pen.check_budget(remaining)
+            }
+            PositionedGlyph::Raster(glyph) => {
+                flush_outline(&mut visit, brush, &mut pen, &mut remaining)?;
                 visit(brush, GlyphDrawing::Raster(glyph))
-            }),
-        )?;
-        visit_outline(&mut visit, brush, &mut pen, &mut remaining)?;
+            }
+        })?;
+        flush_outline(&mut visit, brush, &mut pen, &mut remaining)?;
     }
     Ok(())
 }
 
-fn visit_outline<B>(
+fn flush_outline<B>(
     visit: &mut impl FnMut(&B, GlyphDrawing<'_>) -> Result<(), String>,
     brush: &B,
     pen: &mut Pen,
@@ -218,34 +200,12 @@ fn visit_outline<B>(
 ) -> Result<(), String> {
     if !pen.outline.is_empty() {
         *remaining = remaining
-            .checked_sub(pen.outline.len() * std::mem::size_of::<TextSegment>())
+            .checked_sub(pen.outline.len() * size_of::<TextSegment>())
             .ok_or("text exceeds its glyph outline byte budget")?;
         visit(brush, GlyphDrawing::Outline(&pen.outline))?;
         pen.outline.clear();
     }
     Ok(())
-}
-
-type GlyphFallback<'a> = dyn FnMut(&mut Pen, RasterGlyph<'_>) -> Result<(), String> + 'a;
-
-fn append_run<B: Brush>(
-    pen: &mut Pen,
-    glyphs: &GlyphRun<'_, B>,
-    baseline: f32,
-    max_bytes: usize,
-    mut fallback: Option<&mut GlyphFallback<'_>>,
-) -> Result<(), String> {
-    walk_glyphs(glyphs, fallback.is_none(), |glyph| match glyph {
-        PositionedGlyph::Outline(glyph) => {
-            let [x, y] = glyph.position;
-            glyph.append(pen, [x, y - baseline])?;
-            if pen.outline.len() > max_bytes / size_of::<TextSegment>() {
-                return Err("text exceeds its glyph outline byte budget".into());
-            }
-            Ok(())
-        }
-        PositionedGlyph::Raster(glyph) => fallback.as_mut().expect("raster visitor")(pen, glyph),
-    })
 }
 
 pub fn glyph_runs<B: Brush>(
@@ -255,10 +215,9 @@ pub fn glyph_runs<B: Brush>(
     layout
         .lines()
         .filter(move |line| {
-            let metrics = line.metrics();
-            visible_y.is_none_or(|[top, bottom]| {
-                metrics.block_max_coord >= top && metrics.block_min_coord <= bottom
-            })
+            let m = line.metrics();
+            visible_y
+                .is_none_or(|[top, bottom]| m.block_max_coord >= top && m.block_min_coord <= bottom)
         })
         .flat_map(|line| line.items())
         .filter_map(|item| match item {
@@ -276,7 +235,7 @@ pub struct GlyphKey {
     size: u32,
     skew: u32,
     embolden: bool,
-    coords: Arc<[skrifa::instance::NormalizedCoord]>,
+    coords: Arc<[NormalizedCoord]>,
 }
 
 pub enum PositionedGlyph<'a> {
@@ -293,17 +252,22 @@ pub struct OutlineGlyph<'a> {
 impl OutlineGlyph<'_> {
     fn append(&self, pen: &mut Pen, origin: [f32; 2]) -> Result<(), String> {
         let size = f32::from_bits(self.key.size);
-        let settings = || DrawSettings::unhinted(Size::new(size), self.key.coords.as_ref());
         pen.offset = origin.map(f64::from);
         pen.skew = f32::from_bits(self.key.skew);
-        self.glyph
-            .draw(settings(), pen)
-            .map_err(|error| format!("glyph outline: {error}"))?;
+        pen.draw(
+            &self.glyph,
+            Size::new(size),
+            self.key.coords.as_ref(),
+            "glyph outline",
+        )?;
         if self.key.embolden {
             pen.offset[0] += f64::from(size) / 24.;
-            self.glyph
-                .draw(settings(), pen)
-                .map_err(|error| format!("bold glyph outline: {error}"))?;
+            pen.draw(
+                &self.glyph,
+                Size::new(size),
+                self.key.coords.as_ref(),
+                "bold glyph outline",
+            )?;
         }
         Ok(())
     }
@@ -323,6 +287,10 @@ pub fn visit_glyphs<B: Brush>(
     walk_glyphs(glyphs, false, visit)
 }
 
+fn parse_face(font: &FontData) -> Result<FontRef<'_>, String> {
+    FontRef::from_index(font.data.as_ref(), font.index).map_err(|e| format!("text font: {e}"))
+}
+
 fn walk_glyphs<B: Brush>(
     glyphs: &GlyphRun<'_, B>,
     require_outline: bool,
@@ -331,8 +299,7 @@ fn walk_glyphs<B: Brush>(
     let run = glyphs.run();
     let font = run.font();
     let synthesis = run.synthesis();
-    let face = FontRef::from_index(font.data.as_ref(), font.index)
-        .map_err(|error| format!("text font: {error}"))?;
+    let face = parse_face(font)?;
     let outlines = face.outline_glyphs();
     let size = Size::new(run.font_size());
     let colors = face.color_glyphs();
@@ -350,7 +317,7 @@ fn walk_glyphs<B: Brush>(
         coords: run
             .normalized_coords()
             .iter()
-            .map(|coord| skrifa::instance::NormalizedCoord::from_bits(coord.to_bits()))
+            .map(|c| NormalizedCoord::from_bits(c.to_bits()))
             .collect(),
     };
     for glyph in glyphs.positioned_glyphs() {
@@ -396,7 +363,7 @@ pub(crate) fn exact_outline(
     let outlines = face.outline_glyphs();
     let bitmaps = face.bitmap_strikes();
     let colors = face.color_glyphs();
-    let metrics = face.glyph_metrics(size, skrifa::instance::LocationRef::default());
+    let metrics = face.glyph_metrics(size, LocationRef::default());
     let mut pen = Pen {
         bounds: [
             f64::INFINITY,
@@ -406,8 +373,8 @@ pub(crate) fn exact_outline(
         ],
         ..Pen::default()
     };
-    for character in text.chars() {
-        let Some(glyph) = map.map(character) else {
+    for ch in text.chars() {
+        let Some(glyph) = map.map(ch) else {
             return Ok(None);
         };
         if colors.get(glyph).is_some() || bitmaps.glyph_for_size(size, glyph).is_some() {
@@ -416,23 +383,16 @@ pub(crate) fn exact_outline(
         let Some(outline) = outlines.get(glyph) else {
             return Ok(None);
         };
-        outline
-            .draw(
-                DrawSettings::unhinted(size, skrifa::instance::LocationRef::default()),
-                &mut pen,
-            )
-            .map_err(|error| format!("font specimen glyph: {error}"))?;
+        pen.draw(
+            &outline,
+            size,
+            LocationRef::default(),
+            "font specimen glyph",
+        )?;
         pen.offset[0] += f64::from(metrics.advance_width(glyph).unwrap_or_default());
     }
-    if pen.outline.is_empty() {
-        return Ok(None);
-    }
-    Ok(Some(ShapedText::from_outlines(
-        pen.bounds,
-        pen.outline,
-        pen.offset[0],
-        [0.; 2],
-    )))
+    Ok((!pen.outline.is_empty())
+        .then(|| ShapedText::from_outlines(pen.bounds, pen.outline, pen.offset[0], [0.; 2])))
 }
 
 #[derive(Default)]
@@ -445,6 +405,24 @@ struct Pen {
 }
 
 impl Pen {
+    fn check_budget(&self, max_bytes: usize) -> Result<(), String> {
+        (self.outline.len() <= max_bytes / size_of::<TextSegment>())
+            .then_some(())
+            .ok_or_else(|| "text exceeds its glyph outline byte budget".into())
+    }
+
+    fn draw<'a>(
+        &mut self,
+        glyph: &skrifa::outline::OutlineGlyph<'_>,
+        size: Size,
+        coords: impl Into<LocationRef<'a>>,
+        label: &str,
+    ) -> Result<(), String> {
+        glyph
+            .draw(DrawSettings::unhinted(size, coords), self)
+            .map_err(|e| format!("{label}: {e}"))
+    }
+
     fn point(&mut self, x: f32, y: f32) -> [f64; 2] {
         let point = [
             self.offset[0] + f64::from(x + self.skew * y),
@@ -470,16 +448,13 @@ impl OutlinePen for Pen {
     fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
         let control = self.point(cx, cy);
         let end = self.point(x, y);
-        let cubic = |point: [f64; 2]| {
-            std::array::from_fn(|axis| point[axis] + (control[axis] - point[axis]) * (2. / 3.))
-        };
+        let cubic = |p: [f64; 2]| std::array::from_fn(|i| p[i] + (control[i] - p[i]) * (2. / 3.));
         self.outline
             .push(TextSegment::Curve(cubic(self.current), cubic(end), end));
         self.current = end;
     }
     fn curve_to(&mut self, ax: f32, ay: f32, bx: f32, by: f32, x: f32, y: f32) {
-        let a = self.point(ax, ay);
-        let b = self.point(bx, by);
+        let (a, b) = (self.point(ax, ay), self.point(bx, by));
         self.current = self.point(x, y);
         self.outline.push(TextSegment::Curve(a, b, self.current));
     }

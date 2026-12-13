@@ -72,22 +72,11 @@ impl<A: Copy + Eq + Hash, T: Theme, L: Component<A, T>, R: Component<A, T>> Comp
         const TRAILING_SIZE: f32 = 34.0;
         let clip = |rect| crate::math::clipped(rect, self.viewport);
         let visible = clip(bounds);
-        if visible.width() <= 0.0 || visible.height() <= 0.0 {
+        if visible.size().min_element() <= 0.0 {
             return;
         }
         let palette = frame.theme.palette();
-        if visible == bounds {
-            frame
-                .painter
-                .rect_filled(bounds, palette.list_radius, palette.list_surface);
-        } else {
-            frame.painter.with_clip_rect(visible).rect_filled(
-                bounds,
-                palette.list_radius,
-                palette.list_surface,
-            );
-        }
-        let inner = bounds.outset(vec2(-INSET.min(bounds.width() * 0.5), 0.0));
+        let inner = crate::math::inset_x(bounds, INSET);
         let leading = if self.leading.is_some() {
             ICON_SIZE
         } else {
@@ -111,6 +100,8 @@ impl<A: Copy + Eq + Hash, T: Theme, L: Component<A, T>, R: Component<A, T>> Comp
             ],
         );
         frame.with_clip(visible, |ui| {
+            ui.painter
+                .rect_filled(bounds, palette.list_radius, palette.list_surface);
             ui.paint_button(
                 self.button.radius(Radius::Fixed(palette.list_radius)),
                 bounds,
@@ -126,7 +117,7 @@ impl<A: Copy + Eq + Hash, T: Theme, L: Component<A, T>, R: Component<A, T>> Comp
         });
         if let Some(button) = self.trailing {
             let target = clip(accessory);
-            if target.width() > 0.0 && target.height() > 0.0 {
+            if target.size().min_element() > 0.0 {
                 frame.draw(button, target);
             }
         }

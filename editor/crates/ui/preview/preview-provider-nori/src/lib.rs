@@ -1,8 +1,18 @@
 use std::any::Any;
 pub mod accuracy;
+pub mod canvas;
+pub mod controls;
+pub mod math;
 pub mod performance;
 pub mod playback;
 
+pub use controls::{
+    BOUNDS_HANDLES, BoundsHandle, CONTROL_LINE_WIDTH, KEYPOINT_HIT_RADIUS, KEYPOINT_RADIUS,
+    ROTATION_HANDLE_OFFSET, bounds_handle_cursor, bounds_handle_position, draw_anchor,
+    draw_bounds_handles, draw_control_line, draw_control_polyline, draw_control_rect,
+    draw_keypoint, draw_keypoints, draw_rotation_handle, hit_bounds_handle, hit_keypoint,
+    rotation_handle_segment, selection_color, with_control_outline,
+};
 pub use ika::gpu::canvas::Canvas as PreviewCanvas;
 pub use ika::overlay::drawing::{self, Paint, Stroke};
 pub use panko::{Color, LayerBlendMode};
@@ -16,6 +26,53 @@ use uuid::Uuid;
 const GUIDE_SNAP_PRIORITY: u8 = 0;
 const CANVAS_SNAP_PRIORITY: u8 = 1;
 const RECT_SNAP_PRIORITY: u8 = 2;
+
+macro_rules! bitflags_u8 {
+    ($name:ident { $($flag:ident = $value:expr),+ $(,)? }) => {
+        #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+        pub struct $name(u8);
+
+        impl $name {
+            $(pub const $flag: Self = Self($value);)+
+
+            pub const fn contains(self, other: Self) -> bool {
+                self.0 & other.0 == other.0
+            }
+        }
+
+        impl std::ops::BitOr for $name {
+            type Output = Self;
+
+            fn bitor(self, right: Self) -> Self::Output {
+                Self(self.0 | right.0)
+            }
+        }
+
+        impl std::ops::BitOrAssign for $name {
+            fn bitor_assign(&mut self, right: Self) {
+                self.0 |= right.0;
+            }
+        }
+    };
+}
+
+macro_rules! str_key {
+    ($name:ident, $label:literal) => {
+        #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+        pub struct $name(&'static str);
+
+        impl $name {
+            pub const fn new(key: &'static str) -> Self {
+                assert!(!key.is_empty(), concat!($label, " cannot be empty"));
+                Self(key)
+            }
+
+            pub const fn as_str(self) -> &'static str {
+                self.0
+            }
+        }
+    };
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum PointerTool {
@@ -35,34 +92,13 @@ pub enum PointerButton {
     Other(u32),
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct Modifiers(u8);
-
-impl Modifiers {
-    pub const NONE: Self = Self(0);
-    pub const SHIFT: Self = Self(1 << 0);
-    pub const CONTROL: Self = Self(1 << 1);
-    pub const ALT: Self = Self(1 << 2);
-    pub const META: Self = Self(1 << 3);
-
-    pub const fn contains(self, other: Self) -> bool {
-        self.0 & other.0 == other.0
-    }
-}
-
-impl std::ops::BitOr for Modifiers {
-    type Output = Self;
-
-    fn bitor(self, right: Self) -> Self::Output {
-        Self(self.0 | right.0)
-    }
-}
-
-impl std::ops::BitOrAssign for Modifiers {
-    fn bitor_assign(&mut self, right: Self) {
-        self.0 |= right.0;
-    }
-}
+bitflags_u8!(Modifiers {
+    NONE = 0,
+    SHIFT = 1 << 0,
+    CONTROL = 1 << 1,
+    ALT = 1 << 2,
+    META = 1 << 3,
+});
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct PointerSample {
@@ -98,33 +134,8 @@ pub enum Cursor {
     Hidden,
 }
 
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct PreviewFacetKey(&'static str);
-
-impl PreviewFacetKey {
-    pub const fn new(key: &'static str) -> Self {
-        assert!(!key.is_empty(), "preview facet key cannot be empty");
-        Self(key)
-    }
-
-    pub const fn as_str(self) -> &'static str {
-        self.0
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct PreviewExtensionKey(&'static str);
-
-impl PreviewExtensionKey {
-    pub const fn new(key: &'static str) -> Self {
-        assert!(!key.is_empty(), "preview extension key cannot be empty");
-        Self(key)
-    }
-
-    pub const fn as_str(self) -> &'static str {
-        self.0
-    }
-}
+str_key!(PreviewFacetKey, "preview facet key");
+str_key!(PreviewExtensionKey, "preview extension key");
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub struct PreviewTarget {
@@ -179,11 +190,11 @@ impl PreviewViewport {
     }
 
     pub fn canvas_point_to_screen(self, point: Vec2) -> Vec2 {
-        self.canvas_to_screen.transform_point2(point)
+        self.content_rect.min + point * (self.content_rect.size() / self.canvas_size)
     }
 
     pub fn screen_point_to_canvas(self, point: Vec2) -> Vec2 {
-        self.canvas_to_screen.inverse().transform_point2(point)
+        (point - self.content_rect.min) * (self.canvas_size / self.content_rect.size())
     }
 }
 
@@ -229,283 +240,113 @@ pub struct SnapResult {
 
 impl SnapScene {
     pub fn new(viewport: PreviewViewport, radius_px: f32) -> Self {
-        let pixels_per_canvas = viewport
-            .canvas_to_screen
-            .transform_vector2(Vec2::X)
-            .length()
+        let pixels_per_canvas = (viewport.content_rect.width() / viewport.canvas_size.x)
+            .abs()
             .max(f32::EPSILON);
+        let radius_px = radius_px.max(0.0);
+        let canvas_targets = |extent: f32| {
+            [0.0, extent * 0.5, extent]
+                .map(|value| AxisTarget {
+                    value,
+                    priority: CANVAS_SNAP_PRIORITY,
+                })
+                .to_vec()
+        };
         Self {
-            radius_px: radius_px.max(0.0),
-            radius_canvas: radius_px.max(0.0) / pixels_per_canvas,
+            radius_px,
+            radius_canvas: radius_px / pixels_per_canvas,
             canvas_size: viewport.canvas_size,
             points: Vec::new(),
-            x_targets: [0.0, viewport.canvas_size.x * 0.5, viewport.canvas_size.x]
-                .map(|value| AxisTarget {
-                    value,
-                    priority: CANVAS_SNAP_PRIORITY,
-                })
-                .to_vec(),
-            y_targets: [0.0, viewport.canvas_size.y * 0.5, viewport.canvas_size.y]
-                .map(|value| AxisTarget {
-                    value,
-                    priority: CANVAS_SNAP_PRIORITY,
-                })
-                .to_vec(),
+            x_targets: canvas_targets(viewport.canvas_size.x),
+            y_targets: canvas_targets(viewport.canvas_size.y),
             rects: Vec::new(),
         }
     }
 
     pub fn add_guides(&mut self, vertical: &[f32], horizontal: &[f32]) {
-        self.x_targets.extend(
-            vertical
-                .iter()
-                .copied()
-                .filter(|value| value.is_finite())
-                .map(|value| AxisTarget {
-                    value,
-                    priority: GUIDE_SNAP_PRIORITY,
-                }),
-        );
-        self.y_targets.extend(
-            horizontal
-                .iter()
-                .copied()
-                .filter(|value| value.is_finite())
-                .map(|value| AxisTarget {
-                    value,
-                    priority: GUIDE_SNAP_PRIORITY,
-                }),
-        );
-        self.x_targets.sort_by_key(|target| target.priority);
-        self.y_targets.sort_by_key(|target| target.priority);
+        for (targets, guides) in [
+            (&mut self.x_targets, vertical),
+            (&mut self.y_targets, horizontal),
+        ] {
+            targets.extend(
+                guides
+                    .iter()
+                    .copied()
+                    .filter(|value| value.is_finite())
+                    .map(|value| AxisTarget {
+                        value,
+                        priority: GUIDE_SNAP_PRIORITY,
+                    }),
+            );
+            targets.sort_by_key(|target| target.priority);
+        }
     }
 
-    pub fn add_provider(&mut self, provider: &impl SnapProvider2d, builder: &impl PreviewBuilder) {
-        let mut targets = Vec::new();
-        provider.provide_snap_targets(builder, &mut targets);
-        for target in targets {
+    pub fn add_provider_with(
+        &mut self,
+        provider: &impl SnapProvider2d,
+        builder: &impl PreviewBuilder,
+        targets: &mut Vec<SnapTarget2d>,
+    ) {
+        targets.clear();
+        provider.provide_snap_targets(builder, targets);
+        for &target in targets.iter() {
             match target {
                 SnapTarget2d::Point(point) if point.is_finite() => self.points.push(point),
                 SnapTarget2d::VerticalLine(value) if value.is_finite() => {
                     self.x_targets.push(AxisTarget {
                         value,
                         priority: RECT_SNAP_PRIORITY,
-                    })
+                    });
                 }
                 SnapTarget2d::HorizontalLine(value) if value.is_finite() => {
                     self.y_targets.push(AxisTarget {
                         value,
                         priority: RECT_SNAP_PRIORITY,
-                    })
+                    });
                 }
                 SnapTarget2d::Rect(rect)
                     if rect.min.is_finite()
                         && rect.max.is_finite()
                         && rect.min.cmple(rect.max).all() =>
                 {
-                    self.rects.push(rect)
+                    self.rects.push(rect);
                 }
                 _ => {}
             }
         }
     }
 
-    pub fn snap_point(&self, point: Vec2) -> SnapResult {
-        self.snap_point_to_lines(point, None)
-    }
-
     pub fn snap_point_to_geometry(&self, point: Vec2, geometry: PreviewItemGeometry) -> SnapResult {
-        let lines =
+        let (extra_x, extra_y) =
             panko_geometry::snap::transformed_rect_lines(geometry.local_to_canvas, geometry.bounds);
-        self.snap_point_to_lines(point, Some(lines))
-    }
-
-    pub fn snap_geometry(&self, transform: Mat3, bounds: Rect) -> SnapResult {
-        self.snap_geometry_with_features(transform, bounds, AxisFeatures::ALL, AxisFeatures::ALL)
-    }
-
-    pub fn snap_geometry_with_features(
-        &self,
-        transform: Mat3,
-        bounds: Rect,
-        x_features: AxisFeatures,
-        y_features: AxisFeatures,
-    ) -> SnapResult {
-        self.snap_rect_with_features(
-            panko_geometry::snap::transformed_rect(transform, bounds),
-            x_features,
-            y_features,
-        )
-    }
-
-    pub fn snap_rect(&self, rect: Rect) -> SnapResult {
-        self.snap_rect_with_features(rect, AxisFeatures::ALL, AxisFeatures::ALL)
-    }
-
-    pub fn snap_rect_with_features(
-        &self,
-        rect: Rect,
-        x_features: AxisFeatures,
-        y_features: AxisFeatures,
-    ) -> SnapResult {
-        let x = panko_geometry::snap::nearest_rect_axis_snap(
-            rect,
-            &self.rects,
+        let x = nearest_axis_target(
+            point.x,
             &self.x_targets,
-            self.canvas_size,
-            SnapAxis::X,
-            x_features,
-            self.radius_canvas,
-        );
-        let y = panko_geometry::snap::nearest_rect_axis_snap(
-            rect,
             &self.rects,
-            &self.y_targets,
-            self.canvas_size,
-            SnapAxis::Y,
-            y_features,
+            SnapAxis::X,
+            extra_x,
             self.radius_canvas,
         );
-        SnapResult {
-            delta: Vec2::new(
-                x.map_or(0.0, |snap| snap.delta),
-                y.map_or(0.0, |snap| snap.delta),
-            ),
+        let y = nearest_axis_target(
+            point.y,
+            &self.y_targets,
+            &self.rects,
+            SnapAxis::Y,
+            extra_y,
+            self.radius_canvas,
+        );
+        let mut nearest = (x.is_some() || y.is_some()).then_some(SnapResult {
+            delta: Vec2::new(x.map_or(0.0, |s| s.delta), y.map_or(0.0, |s| s.delta)),
             x,
             y,
-        }
-    }
-
-    pub fn snap_along(&self, point: Vec2, direction: Vec2) -> SnapResult {
-        let direction = direction.normalize_or_zero();
-        if direction == Vec2::ZERO {
-            return SnapResult::default();
-        }
-        let mut nearest = None;
-        for target in self.x_lines() {
-            if direction.x.abs() > f32::EPSILON {
-                let delta = direction * ((target.value - point.x) / direction.x);
-                add_snap_result(
-                    &mut nearest,
-                    SnapResult {
-                        delta,
-                        x: Some(axis_snap(point.x, target)),
-                        y: None,
-                    },
-                    self.radius_canvas,
-                );
-            }
-        }
-        for target in self.y_lines() {
-            if direction.y.abs() > f32::EPSILON {
-                let delta = direction * ((target.value - point.y) / direction.y);
-                add_snap_result(
-                    &mut nearest,
-                    SnapResult {
-                        delta,
-                        x: None,
-                        y: Some(axis_snap(point.y, target)),
-                    },
-                    self.radius_canvas,
-                );
-            }
-        }
-        for target in &self.points {
-            let delta = *target - point;
-            let along = direction * delta.dot(direction);
-            if (delta - along).length() <= f32::EPSILON * 64.0 {
-                add_snap_result(
-                    &mut nearest,
-                    SnapResult {
-                        delta,
-                        x: Some(axis_snap(
-                            point.x,
-                            AxisTarget {
-                                value: target.x,
-                                priority: RECT_SNAP_PRIORITY,
-                            },
-                        )),
-                        y: Some(axis_snap(
-                            point.y,
-                            AxisTarget {
-                                value: target.y,
-                                priority: RECT_SNAP_PRIORITY,
-                            },
-                        )),
-                    },
-                    self.radius_canvas,
-                );
-            }
-        }
-        nearest.unwrap_or_default()
-    }
-
-    pub fn snap_angle(&self, angle_degrees: f32, radius_px: f32, step_degrees: f32) -> Option<f32> {
-        if radius_px <= f32::EPSILON {
-            return None;
-        }
-        panko_geometry::snap::nearest_angle_degrees(
-            angle_degrees,
-            step_degrees,
-            (self.radius_px / radius_px).to_degrees(),
-        )
-    }
-
-    fn snap_point_to_lines(&self, point: Vec2, extra: Option<([f32; 3], [f32; 3])>) -> SnapResult {
-        let x_targets = self
-            .x_lines()
-            .chain(extra.into_iter().flat_map(|lines| {
-                lines.0.map(|value| AxisTarget {
-                    value,
-                    priority: RECT_SNAP_PRIORITY,
-                })
-            }))
-            .collect::<Vec<_>>();
-        let y_targets = self
-            .y_lines()
-            .chain(extra.into_iter().flat_map(|lines| {
-                lines.1.map(|value| AxisTarget {
-                    value,
-                    priority: RECT_SNAP_PRIORITY,
-                })
-            }))
-            .collect::<Vec<_>>();
-        let snap = panko_geometry::snap::nearest_2d_snap(
-            [point.x; 3],
-            [point.y; 3],
-            x_targets.iter().map(|target| target.value),
-            y_targets.iter().map(|target| target.value),
-            self.radius_canvas,
-        );
-        let axis = SnapResult {
-            delta: snap.delta(),
-            x: snap.x.map(|snap| {
-                axis_snap(
-                    point.x,
-                    x_targets
-                        .iter()
-                        .copied()
-                        .find(|target| target.value == snap.target)
-                        .expect("snapped x target is absent"),
-                )
-            }),
-            y: snap.y.map(|snap| {
-                axis_snap(
-                    point.y,
-                    y_targets
-                        .iter()
-                        .copied()
-                        .find(|target| target.value == snap.target)
-                        .expect("snapped y target is absent"),
-                )
-            }),
-        };
-        let mut nearest = (snap.x.is_some() || snap.y.is_some()).then_some(axis);
-        for target in &self.points {
-            add_snap_result(
-                &mut nearest,
-                SnapResult {
-                    delta: *target - point,
+        });
+        for &target in &self.points {
+            let delta = target - point;
+            let distance = delta.length();
+            if distance <= self.radius_canvas {
+                let candidate = SnapResult {
+                    delta,
                     x: Some(axis_snap(
                         point.x,
                         AxisTarget {
@@ -520,36 +361,108 @@ impl SnapScene {
                             priority: RECT_SNAP_PRIORITY,
                         },
                     )),
-                },
-                self.radius_canvas,
-            );
+                };
+                if nearest.is_none_or(|current| {
+                    let current_dist = current.delta.length();
+                    distance < current_dist
+                        || (distance == current_dist
+                            && snap_priority(candidate) < snap_priority(current))
+                }) {
+                    nearest = Some(candidate);
+                }
+            }
         }
         nearest.unwrap_or_default()
     }
 
-    fn x_lines(&self) -> impl Iterator<Item = AxisTarget> + '_ {
-        self.x_targets
-            .iter()
-            .copied()
-            .chain(self.rects.iter().flat_map(|rect| {
-                [rect.min.x, rect.center().x, rect.max.x].map(|value| AxisTarget {
-                    value,
-                    priority: RECT_SNAP_PRIORITY,
-                })
-            }))
+    pub fn snap_geometry(&self, transform: Mat3, bounds: Rect) -> SnapResult {
+        self.snap_rect_with_features(
+            panko_geometry::snap::transformed_rect(transform, bounds),
+            AxisFeatures::ALL,
+            AxisFeatures::ALL,
+        )
     }
 
-    fn y_lines(&self) -> impl Iterator<Item = AxisTarget> + '_ {
-        self.y_targets
-            .iter()
-            .copied()
-            .chain(self.rects.iter().flat_map(|rect| {
-                [rect.min.y, rect.center().y, rect.max.y].map(|value| AxisTarget {
-                    value,
-                    priority: RECT_SNAP_PRIORITY,
-                })
-            }))
+    pub fn snap_rect_with_features(
+        &self,
+        rect: Rect,
+        x_features: AxisFeatures,
+        y_features: AxisFeatures,
+    ) -> SnapResult {
+        let snap = |targets, axis, features| {
+            panko_geometry::snap::nearest_rect_axis_snap(
+                rect,
+                &self.rects,
+                targets,
+                self.canvas_size,
+                axis,
+                features,
+                self.radius_canvas,
+            )
+        };
+        let x = snap(&self.x_targets, SnapAxis::X, x_features);
+        let y = snap(&self.y_targets, SnapAxis::Y, y_features);
+        SnapResult {
+            delta: Vec2::new(x.map_or(0.0, |s| s.delta), y.map_or(0.0, |s| s.delta)),
+            x,
+            y,
+        }
     }
+
+    pub fn snap_angle(&self, angle_degrees: f32, radius_px: f32, step_degrees: f32) -> Option<f32> {
+        if radius_px <= f32::EPSILON {
+            return None;
+        }
+        panko_geometry::snap::nearest_angle_degrees(
+            angle_degrees,
+            step_degrees,
+            (self.radius_px / radius_px).to_degrees(),
+        )
+    }
+}
+
+fn nearest_axis_target(
+    source: f32,
+    targets: &[AxisTarget],
+    rects: &[Rect],
+    axis: SnapAxis,
+    extra: [f32; 3],
+    radius: f32,
+) -> Option<AxisSnap> {
+    let mut best: Option<AxisSnap> = None;
+    let mut consider = |target: AxisTarget| {
+        let dist = (target.value - source).abs();
+        if dist <= radius
+            && best.is_none_or(|cur| {
+                let cur_dist = cur.delta.abs();
+                dist < cur_dist || (dist == cur_dist && target.priority < cur.priority)
+            })
+        {
+            best = Some(axis_snap(source, target));
+        }
+    };
+    for &target in targets {
+        consider(target);
+    }
+    for rect in rects {
+        let (min, max) = match axis {
+            SnapAxis::X => (rect.min.x, rect.max.x),
+            SnapAxis::Y => (rect.min.y, rect.max.y),
+        };
+        for value in [min, (min + max) * 0.5, max] {
+            consider(AxisTarget {
+                value,
+                priority: RECT_SNAP_PRIORITY,
+            });
+        }
+    }
+    for value in extra {
+        consider(AxisTarget {
+            value,
+            priority: RECT_SNAP_PRIORITY,
+        });
+    }
+    best
 }
 
 fn axis_snap(source: f32, target: AxisTarget) -> AxisSnap {
@@ -560,19 +473,6 @@ fn axis_snap(source: f32, target: AxisTarget) -> AxisSnap {
         feature: AxisFeature::Center,
         kind: AxisSnapKind::Align,
         priority: target.priority,
-    }
-}
-
-fn add_snap_result(nearest: &mut Option<SnapResult>, candidate: SnapResult, radius: f32) {
-    let distance = candidate.delta.length();
-    if distance <= radius
-        && nearest.is_none_or(|current| {
-            distance < current.delta.length()
-                || (distance == current.delta.length()
-                    && snap_priority(candidate) < snap_priority(current))
-        })
-    {
-        *nearest = Some(candidate);
     }
 }
 
@@ -625,10 +525,6 @@ pub trait PreviewBuilder: PreviewContext {
 }
 
 /// Provides the requested domain object without exposing the project model.
-///
-/// Implementations should panic when `target` does not resolve. Callbacks should
-/// downcast the returned value with `Any::downcast_mut` and panic on a type
-/// mismatch so an invalid edit cannot leave a partially changed project.
 pub trait PreviewEditSink {
     fn keyframe_time(&self) -> Time;
     fn target_mut(&mut self, target: PreviewTarget) -> &mut dyn Any;
@@ -694,34 +590,13 @@ pub enum PointerEvent<'a> {
     Cancel,
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct PreviewRefresh(u8);
-
-impl PreviewRefresh {
-    pub const NONE: Self = Self(0);
-    pub const PREVIEW: Self = Self(1 << 0);
-    pub const INSPECTOR: Self = Self(1 << 1);
-    pub const TIMELINE: Self = Self(1 << 2);
-    pub const ALL: Self = Self(Self::PREVIEW.0 | Self::INSPECTOR.0 | Self::TIMELINE.0);
-
-    pub const fn contains(self, other: Self) -> bool {
-        self.0 & other.0 == other.0
-    }
-}
-
-impl std::ops::BitOr for PreviewRefresh {
-    type Output = Self;
-
-    fn bitor(self, right: Self) -> Self::Output {
-        Self(self.0 | right.0)
-    }
-}
-
-impl std::ops::BitOrAssign for PreviewRefresh {
-    fn bitor_assign(&mut self, right: Self) {
-        self.0 |= right.0;
-    }
-}
+bitflags_u8!(PreviewRefresh {
+    NONE = 0,
+    PREVIEW = 1 << 0,
+    INSPECTOR = 1 << 1,
+    TIMELINE = 1 << 2,
+    ALL = (1 << 0) | (1 << 1) | (1 << 2),
+});
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct PreviewEditOutcome {
@@ -800,6 +675,13 @@ pub struct PreviewResponse {
 }
 
 impl PreviewResponse {
+    pub const IGNORED: Self = Self {
+        handled: false,
+        redraw: false,
+        cursor: CursorUpdate::Keep,
+        edit: PreviewEditOutcome::UNCHANGED,
+    };
+
     pub fn merge(&mut self, other: Self) {
         self.handled |= other.handled;
         self.redraw |= other.redraw;
@@ -808,13 +690,6 @@ impl PreviewResponse {
             self.cursor = other.cursor;
         }
     }
-
-    pub const IGNORED: Self = Self {
-        handled: false,
-        redraw: false,
-        cursor: CursorUpdate::Keep,
-        edit: PreviewEditOutcome::UNCHANGED,
-    };
 
     pub const fn handled() -> Self {
         Self {
@@ -879,15 +754,3 @@ pub trait PreviewProvider {
         None
     }
 }
-
-pub mod canvas;
-pub mod controls;
-pub mod math;
-
-pub use controls::{
-    BOUNDS_HANDLES, BoundsHandle, CONTROL_LINE_WIDTH, KEYPOINT_HIT_RADIUS, KEYPOINT_RADIUS,
-    ROTATION_HANDLE_OFFSET, bounds_handle_cursor, bounds_handle_position, draw_anchor,
-    draw_bounds_handles, draw_control_line, draw_control_polyline, draw_control_rect,
-    draw_keypoint, draw_keypoints, draw_rotation_handle, hit_bounds_handle, hit_keypoint,
-    rotation_handle_segment, selection_color, with_control_outline,
-};

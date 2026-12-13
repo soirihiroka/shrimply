@@ -59,9 +59,8 @@ pub(crate) struct FrameScaler(NonNull<sys::SwsContext>);
 
 impl FrameScaler {
     pub(crate) fn new(flags: &CStr) -> Result<Self, String> {
-        let scaler = Self(
-            NonNull::new(unsafe { sys::sws_alloc_context() }).ok_or("Allocate video scaler")?,
-        );
+        let scaler =
+            Self(NonNull::new(unsafe { sys::sws_alloc_context() }).ok_or("Allocate video scaler")?);
         let threads = std::thread::available_parallelism().map_or(1, |count| count.get().min(4));
         let context = scaler.0.as_ptr().cast();
         for status in unsafe {

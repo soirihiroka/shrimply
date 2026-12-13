@@ -1,5 +1,4 @@
 #![recursion_limit = "256"]
-#![cfg(any(target_os = "linux", windows, target_os = "android"))]
 
 use ika_video_render as gpu;
 #[path = "../../preview-render-core/src/gpu_alpha_mask.rs"]
@@ -12,7 +11,7 @@ mod effects;
 mod gpu_compositor;
 #[path = "../../preview-render-core/src/gpu_layered_image.rs"]
 mod layered_image;
-#[cfg(any(target_os = "linux", windows))]
+#[cfg(not(target_os = "android"))]
 mod manim;
 pub mod modifier_cache;
 mod morph;
@@ -94,22 +93,14 @@ pub struct Compositor {
     used_morphs: HashSet<MorphCacheKey>,
     pub renderer: Renderer,
     sources: sources::Sources,
-    #[cfg(target_os = "android")]
-    live_native: Option<(u64, Buffer, bool)>,
-    #[cfg(target_os = "android")]
-    used_live_native: bool,
-    layered_sources: layered_image::SourceCache,
-    used_layered_sources: HashSet<String>,
-    sam2_proxy: Option<Buffer>,
-    sam2_target: Option<AnalysisTarget>,
     ebi_gpu: Option<ebi::Output>,
-    #[cfg(any(target_os = "linux", windows))]
-    manim: Option<shrimply_manim_wgpu::vulkan::Renderer>,
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(not(target_os = "android"))]
+    manim: Option<shrimply_manim_wgpu::Renderer>,
+    #[cfg(not(target_os = "android"))]
     manim_slots: HashMap<uuid::Uuid, manim::Slot>,
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(not(target_os = "android"))]
     used_manim: HashSet<uuid::Uuid>,
-    #[cfg(any(target_os = "linux", windows))]
+    #[cfg(not(target_os = "android"))]
     next_manim_slot: usize,
     manim_updates: Vec<shrimply_manim_state::Update>,
 }
@@ -173,38 +164,6 @@ impl Backend for Compositor {
         )
     }
 
-    #[cfg(target_os = "android")]
-    fn render_live_native(
-        &mut self,
-        frame: &shrimply_preview_render_core::LivePreviewFrame,
-        submissions: &mut Vec<Submission>,
-    ) -> Result<(Buffer, bool), String> {
-        let shrimply_preview_render_core::LivePreviewPixels::Native(native) = &frame.pixels else {
-            unreachable!("render_live_native called for non-native frame");
-        };
-        self.used_live_native = true;
-        if self
-            .live_native
-            .as_ref()
-            .is_none_or(|(serial, _, _)| *serial != frame.serial)
-        {
-            let image = native
-                .clone()
-                .downcast::<shrimply_visual_frame::android::AndroidImage>()
-                .map_err(|_| "Live preview frame is not an Android hardware image")?;
-            let (buffer, submission) = self
-                .renderer
-                .import_android_image(&image, (frame.width, frame.height))?;
-            submissions.push(submission);
-            self.live_native = Some((frame.serial, buffer, image.has_alpha()));
-        }
-        let (_, buffer, has_alpha) = self
-            .live_native
-            .as_ref()
-            .expect("imported live preview frame");
-        Ok((buffer.clone(), !has_alpha))
-    }
-
     fn render_gaussian(
         &mut self,
         plan: &GaussianPlan,
@@ -232,7 +191,7 @@ impl Backend for Compositor {
     }
 
     fn render_manim(&mut self, frame: &ManimFrame) -> Result<(Buffer, Option<usize>), String> {
-        #[cfg(any(target_os = "linux", windows))]
+        #[cfg(not(target_os = "android"))]
         {
             Ok((self.manim_frame(frame)?, None))
         }
@@ -263,22 +222,18 @@ impl Compositor {
             used_morphs: HashSet::new(),
             renderer: Renderer::new()?,
             sources: sources::Sources::default(),
-            #[cfg(target_os = "android")]
-            live_native: None,
-            #[cfg(target_os = "android")]
-            used_live_native: false,
             layered_sources: HashMap::new(),
             used_layered_sources: HashSet::new(),
             sam2_proxy: None,
             sam2_target: None,
             ebi_gpu: None,
-            #[cfg(any(target_os = "linux", windows))]
+            #[cfg(not(target_os = "android"))]
             manim: None,
-            #[cfg(any(target_os = "linux", windows))]
+            #[cfg(not(target_os = "android"))]
             manim_slots: HashMap::new(),
-            #[cfg(any(target_os = "linux", windows))]
+            #[cfg(not(target_os = "android"))]
             used_manim: HashSet::new(),
-            #[cfg(any(target_os = "linux", windows))]
+            #[cfg(not(target_os = "android"))]
             next_manim_slot: 0,
             manim_updates: Vec::new(),
         })
@@ -286,7 +241,6 @@ impl Compositor {
 
     pub fn set_decoder_limit(&mut self, maximum: usize) {
         self.scene.set_decoder_limit(maximum);
-        #[cfg(any(target_os = "linux", windows))]
         self.renderer.set_video_context_limit(
             maximum
                 .checked_add(1)
@@ -308,13 +262,8 @@ impl Compositor {
         self.morphs.clear();
         self.renderer.clear_video_contexts();
         self.sources = sources::Sources::default();
-        #[cfg(target_os = "android")]
-        {
-            self.live_native = None;
-            self.used_live_native = false;
-        }
         self.layered_sources.clear();
-        #[cfg(any(target_os = "linux", windows))]
+        #[cfg(not(target_os = "android"))]
         {
             self.manim_slots.clear();
             if let Some(manim) = &mut self.manim {
@@ -521,26 +470,18 @@ impl Compositor {
 
     fn begin_frame(&mut self) {
         self.sources.begin_frame();
-        #[cfg(target_os = "android")]
-        {
-            self.used_live_native = false;
-        }
         self.used_morphs.clear();
         self.used_layered_sources.clear();
-        #[cfg(any(target_os = "linux", windows))]
+        #[cfg(not(target_os = "android"))]
         self.used_manim.clear();
     }
 
     fn retain_used_sources(&mut self) {
         self.morphs.retain(|key, _| self.used_morphs.contains(key));
         self.sources.retain_used();
-        #[cfg(target_os = "android")]
-        if !self.used_live_native {
-            self.live_native = None;
-        }
         self.layered_sources
             .retain(|source, _| self.used_layered_sources.contains(source));
-        #[cfg(any(target_os = "linux", windows))]
+        #[cfg(not(target_os = "android"))]
         self.manim_slots.retain(|key, slot| {
             if self.used_manim.contains(key) {
                 return true;

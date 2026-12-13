@@ -120,22 +120,23 @@ pub fn speech_request(model: &TtsModel, settings: &TtsSettings) -> Result<Speech
 
 fn speech_filename(model: &str, text: &str) -> String {
     fn filename_part(value: &str, max_bytes: usize) -> String {
-        let safe: String = value
-            .chars()
-            .map(|ch| {
-                if ch.is_control() || "<>:\"/\\|?*".contains(ch) {
-                    ' '
-                } else {
-                    ch
-                }
-            })
-            .collect();
-        let single_line = safe.split_whitespace().collect::<Vec<_>>().join(" ");
-        if single_line.len() > max_bytes {
-            let end = single_line.floor_char_boundary(max_bytes);
-            format!("{}…", single_line[..end].trim_end())
+        let mut out = String::new();
+        for word in value
+            .split(|ch: char| ch.is_control() || ch.is_whitespace() || "<>:\"/\\|?*".contains(ch))
+        {
+            if word.is_empty() {
+                continue;
+            }
+            if !out.is_empty() {
+                out.push(' ');
+            }
+            out.push_str(word);
+        }
+        if out.len() > max_bytes {
+            let end = out.floor_char_boundary(max_bytes);
+            format!("{}…", out[..end].trim_end())
         } else {
-            single_line
+            out
         }
     }
 
@@ -395,16 +396,13 @@ async fn receive_speech(
         if buffered.len() < event_bytes {
             return Err("Speech event ended early".into());
         }
-        let event = rmp_serde::from_slice::<SpeechEvent>(
-            &buffered[STREAM_HEADER_BYTES..event_bytes],
-        )
-        .map_err(|error| format!("Invalid server event: {error}"))?;
+        let event =
+            rmp_serde::from_slice::<SpeechEvent>(&buffered[STREAM_HEADER_BYTES..event_bytes])
+                .map_err(|error| format!("Invalid server event: {error}"))?;
         buffered.drain(..event_bytes);
         tracing::debug!(%endpoint, event_bytes = length, "Reading text-to-speech event payload");
         let progress = match event {
-            SpeechEvent::Queued { position } => {
-                shrimply_compute_client::queued_status(position)
-            }
+            SpeechEvent::Queued { position } => shrimply_compute_client::queued_status(position),
             SpeechEvent::Progress { message } => {
                 tracing::info!(%endpoint, %message, "Text-to-speech progress");
                 message

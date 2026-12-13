@@ -347,14 +347,26 @@ impl_address_common!(TrackAddress, ItemAddress);
 impl TrackAddress {
     pub fn item(&self, item_id: Uuid) -> ItemAddress {
         match self {
-            Self::Comment { track_id } => ItemAddress::Comment { track_id: *track_id, item_id },
-            Self::Caption { track_id } => ItemAddress::Caption { track_id: *track_id, item_id },
-            Self::Video { sequence_path, track_id } => ItemAddress::Video {
+            Self::Comment { track_id } => ItemAddress::Comment {
+                track_id: *track_id,
+                item_id,
+            },
+            Self::Caption { track_id } => ItemAddress::Caption {
+                track_id: *track_id,
+                item_id,
+            },
+            Self::Video {
+                sequence_path,
+                track_id,
+            } => ItemAddress::Video {
                 sequence_path: sequence_path.clone(),
                 track_id: *track_id,
                 item_id,
             },
-            Self::Audio { sequence_path, track_id } => ItemAddress::Audio {
+            Self::Audio {
+                sequence_path,
+                track_id,
+            } => ItemAddress::Audio {
                 sequence_path: sequence_path.clone(),
                 track_id: *track_id,
                 item_id,
@@ -366,13 +378,25 @@ impl TrackAddress {
 impl ItemAddress {
     pub fn track(&self) -> TrackAddress {
         match self {
-            Self::Comment { track_id, .. } => TrackAddress::Comment { track_id: *track_id },
-            Self::Caption { track_id, .. } => TrackAddress::Caption { track_id: *track_id },
-            Self::Video { sequence_path, track_id, .. } => TrackAddress::Video {
+            Self::Comment { track_id, .. } => TrackAddress::Comment {
+                track_id: *track_id,
+            },
+            Self::Caption { track_id, .. } => TrackAddress::Caption {
+                track_id: *track_id,
+            },
+            Self::Video {
+                sequence_path,
+                track_id,
+                ..
+            } => TrackAddress::Video {
                 sequence_path: sequence_path.clone(),
                 track_id: *track_id,
             },
-            Self::Audio { sequence_path, track_id, .. } => TrackAddress::Audio {
+            Self::Audio {
+                sequence_path,
+                track_id,
+                ..
+            } => TrackAddress::Audio {
                 sequence_path: sequence_path.clone(),
                 track_id: *track_id,
             },
@@ -649,7 +673,15 @@ impl Project {
         sequence_path: &[Uuid],
         track_id: Uuid,
     ) -> Option<TrackRef<'_>> {
-        resolve_track_by_parts!(self, kind, sequence_path, track_id, iter, tracks_for_path, TrackRef)
+        resolve_track_by_parts!(
+            self,
+            kind,
+            sequence_path,
+            track_id,
+            iter,
+            tracks_for_path,
+            TrackRef
+        )
     }
 
     fn track_mut_by_parts(
@@ -794,8 +826,16 @@ impl Project {
             address.sequence_path(),
             address.track_id(),
         )? {
-            TrackMut::Comment(t) => t.items.iter_mut().find(|i| i.id == id).map(ItemMut::Comment),
-            TrackMut::Caption(t) => t.items.iter_mut().find(|i| i.id == id).map(ItemMut::Caption),
+            TrackMut::Comment(t) => t
+                .items
+                .iter_mut()
+                .find(|i| i.id == id)
+                .map(ItemMut::Comment),
+            TrackMut::Caption(t) => t
+                .items
+                .iter_mut()
+                .find(|i| i.id == id)
+                .map(ItemMut::Caption),
             TrackMut::Video(t) => t.items.iter_mut().find(|i| i.id == id).map(ItemMut::Video),
             TrackMut::Audio(t) => t.items.iter_mut().find(|i| i.id == id).map(ItemMut::Audio),
         }
@@ -1032,7 +1072,10 @@ impl Project {
 
     pub fn sequence_time_to_timeline(&self, track: &TrackAddress, time: Time) -> Option<Time> {
         self.track(track)?;
-        map_sequence_time(&self.sequence_hosts(track)?, time)
+        map_sequence_time(
+            &self.sequence_hosts_for_path(track.kind(), track.sequence_path())?,
+            time,
+        )
     }
 
     pub fn timeline_time_to_sequence(&self, track: &TrackAddress, time: Time) -> Option<Time> {
@@ -1117,11 +1160,10 @@ impl Project {
         track: &TrackAddress,
     ) -> Option<impl Iterator<Item = (ItemRef<'_>, (Time, Time))>> {
         let items = self.track(track)?.items();
-        let project = interval_projection(self.sequence_hosts(track)?)?;
-        Some(items.filter_map(move |item| {
-            let times = project(item.times())?;
-            Some((item, times))
-        }))
+        let project = interval_projection(
+            self.sequence_hosts_for_path(track.kind(), track.sequence_path())?,
+        )?;
+        Some(items.filter_map(move |item| Some((item, project(item.times())?))))
     }
 
     pub fn timeline_item_times(&self, address: &ItemAddress) -> Option<(Time, Time)> {
@@ -1153,10 +1195,6 @@ impl Project {
 
     pub fn audio_tracks_for_path(&self, path: &[Uuid]) -> Option<&[AudioTrack]> {
         self.tracks_for_path::<AudioTrack>(path)
-    }
-
-    fn sequence_hosts(&self, track: &TrackAddress) -> Option<Vec<SequenceHostTime>> {
-        self.sequence_hosts_for_path(track.kind(), track.sequence_path())
     }
 
     pub(super) fn collect_hosts<T: SequenceTrack>(

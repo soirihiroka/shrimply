@@ -1,8 +1,8 @@
 import background_common;
 
-[[vk::binding(0, 0)]] RWStructuredBuffer<uint> output_pixels;
-[[vk::binding(1, 0)]] [[vk::image_format("rgba8")]] WTexture2D<float4> pixels;
-[[vk::binding(2, 0)]] ConstantBuffer<BackgroundUniforms> uniforms;
+RWStructuredBuffer<uint> output_pixels;
+[[vk::image_format("rgba8")]] WTexture2D<float4> pixels;
+ConstantBuffer<BackgroundUniforms> uniforms;
 
 [shader("compute")]
 [numthreads(16, 16, 1)]

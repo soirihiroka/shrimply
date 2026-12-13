@@ -94,7 +94,7 @@ pub fn resize_playback_canvas(
     layer.render_size = preview;
     layer.parameters.source_width = preview.0;
     layer.parameters.source_height = preview.1;
-    layer.parameters.rgba_pitch = preview.0 as usize * size_of::<u32>();
+    layer.parameters.rgba_pitch = preview.0 * size_of::<u32>() as u32;
     true
 }
 

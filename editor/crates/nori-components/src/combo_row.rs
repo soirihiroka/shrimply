@@ -3,7 +3,7 @@ use crate::{
     Button, Component, Frame, Icon, Label, Role, Theme,
     button::Radius,
     canvas::{FontId, Rect, vec2},
-    layout::{FormRow, Item, VALUE_GAP, row, row_content, value_row},
+    layout::{FORM_GAP, FormRow, VALUE_GAP, row_content, split_trailing, value_row},
 };
 use std::hash::Hash;
 
@@ -44,72 +44,58 @@ impl<'a, A> ComboRow<'a, A> {
         self.expanded = true;
         self
     }
-
     pub fn disabled(mut self, disabled: bool) -> Self {
         self.button = self.button.disabled(disabled);
         self
     }
     pub fn preferred_height(&self, theme: &impl Theme, width: f32) -> f32 {
+        let style = theme.dropdown_style();
         if self.expanded {
-            let split = self.form(theme.dropdown_style(), width);
+            let split = self.form(style, width, FontId::body().semibold().width(self.value).ceil());
             if split.extra_height > 0. {
                 return split.extra_height
                     + FormRow::control_height(theme).max(FontId::body().line_height() + 12.);
             }
         }
-        let label = self.slots(theme.dropdown_style(), Rect::from_xywh(0., 0., width, 30.))[0];
+        let label = self.slots(style, Rect::from_xywh(0., 0., width, 30.))[0];
         Label::new(self.button.label)
             .subtitle(self.subtitle)
             .row_height(label.width())
     }
 
-    fn form(&self, style: nori_theme::DropdownStyle, width: f32) -> FormRow {
-        let value = FontId::body().semibold().width(self.value).ceil();
+    fn form(&self, style: nori_theme::DropdownStyle, width: f32, value_width: f32) -> FormRow {
         FormRow::measure(
             width,
             self.button.label,
-            value + arrow_size(style) + crate::layout::FORM_GAP + 2. * MIN_PADDING,
+            value_width + arrow_size(style) + FORM_GAP + 2. * MIN_PADDING,
         )
     }
 
     fn slots(&self, style: nori_theme::DropdownStyle, slot: Rect) -> [Rect; 4] {
-        let title = self.button.label;
         let font = FontId::body();
-        let content = if self.expanded {
-            slot
-        } else {
-            row_content(slot)
-        };
         let arrow_size = arrow_size(style);
         let gap = if self.expanded || style.trigger_padding.is_some() {
-            crate::layout::FORM_GAP
+            FORM_GAP
         } else {
             VALUE_GAP
         };
         let (label, trigger, padding) = if self.expanded {
-            let [label, trigger] = self.form(style, content.width()).slots(content);
-            let available =
-                trigger.width() - arrow_size - gap - font.semibold().width(self.value).ceil();
+            let value_width = font.semibold().width(self.value).ceil();
+            let [label, trigger] = self.form(style, slot.width(), value_width).slots(slot);
+            let available = trigger.width() - arrow_size - gap - value_width;
             (label, trigger, (available * 0.5).clamp(MIN_PADDING, 10.))
         } else {
             let padding = style.trigger_padding.unwrap_or_default();
             let [label, trigger] = value_row(
-                content,
-                title,
+                row_content(slot),
+                self.button.label,
                 self.subtitle,
                 font.width(self.value).ceil(),
                 arrow_size + gap + 2. * padding,
             );
             (label, trigger, padding)
         };
-        let [value, arrow] = row(
-            trigger.outset(vec2(-padding, 0.)),
-            gap,
-            [
-                Item::stretch(vec2(0., trigger.height())),
-                Item::square(arrow_size),
-            ],
-        );
+        let [value, arrow] = split_trailing(trigger, padding, gap, arrow_size);
         [label, trigger, value, arrow]
     }
 }
@@ -117,11 +103,10 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for ComboRow<'_, A> {
     fn draw(self, ui: &mut Frame<'_, A, T>, slot: Rect) {
         let style = ui.theme.dropdown_style();
         let font = FontId::body();
-        let title = self.button.label;
         let action = self.button.action;
         let paired = matches!(style.placement, nori_theme::DropdownPlacement::OverSelected);
         let [label, trigger, value, arrow] = self.slots(style, slot);
-        let caption = Label::new(title).subtitle(self.subtitle).font(font);
+        let caption = Label::new(self.button.label).subtitle(self.subtitle).font(font);
         let button = if self.expanded {
             if ui.is_visible(label) {
                 caption.paint_row(&ui.painter, label, ui.foreground().alpha_multiply(0.65));

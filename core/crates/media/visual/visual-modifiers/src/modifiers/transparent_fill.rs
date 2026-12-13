@@ -2,7 +2,7 @@ use panko::Vec2;
 use serde::{Deserialize, Serialize};
 #[cfg(feature = "preview")]
 use shrimply_preview_provider_nori::{
-    Color, Cursor, PointerButton, PointerEvent, PreviewBuilder, PreviewCanvas, PreviewContext,
+    Color, PointerButton, PointerEvent, PreviewBuilder, PreviewCanvas, PreviewContext,
     PreviewEditSink, PreviewProvider, PreviewResponse, PreviewTarget,
 };
 use shrimply_property_model::timeline_value::{
@@ -12,7 +12,7 @@ use uuid::Uuid;
 
 use super::ModifierModel;
 #[cfg(feature = "preview")]
-use super::preview::{self, CanvasPromptSurface};
+use super::preview::{self, CanvasPromptSurface, PromptPoint};
 
 pub const DEFAULT_MAXIMUM_GAP: u32 = 100;
 pub const MAXIMUM_GAP: u32 = 1_000;
@@ -83,7 +83,7 @@ struct TransparentFillPreview {
     target: PreviewTarget,
     snapshot: TransparentFillModifier,
     surface: CanvasPromptSurface,
-    points: Vec<(Uuid, Vec2, bool)>,
+    points: Vec<PromptPoint<()>>,
     active: Option<Uuid>,
     changed: bool,
 }
@@ -100,17 +100,11 @@ impl TransparentFillModifier {
             target,
             snapshot: self.clone(),
             surface,
-            points: self
-                .points
-                .iter()
-                .map(|p| {
-                    (
-                        p.id,
-                        builder.resolve(&p.position),
-                        preview::editable(&p.position),
-                    )
-                })
-                .collect(),
+            points: PromptPoint::from_items(
+                &self.points,
+                |p| (p.id, &p.position, ()),
+                |pos| builder.resolve(pos),
+            ),
             active: None,
             changed: false,
         }))
@@ -118,22 +112,12 @@ impl TransparentFillModifier {
 }
 
 #[cfg(feature = "preview")]
-impl TransparentFillPreview {
-    fn hit(&self, screen: Vec2) -> Option<Uuid> {
-        self.points.iter().find_map(|(id, pos, editable)| {
-            (*editable && self.surface.hit_point(screen, *pos)).then_some(*id)
-        })
-    }
-}
-
-#[cfg(feature = "preview")]
 impl PreviewProvider for TransparentFillPreview {
     fn on_draw(&mut self, painter: &PreviewCanvas, _context: &dyn PreviewContext) {
         self.surface.draw_bounds(painter);
-        let color = Color::new(0.94, 0.27, 0.27, 1.0);
-        for (_, point, _) in &self.points {
-            preview::draw_handle(painter, self.surface.to_screen(*point), color);
-        }
+        self.surface.draw_points(painter, &self.points, |()| {
+            Color::new(0.94, 0.27, 0.27, 1.0)
+        });
     }
 
     fn on_pointer(
@@ -144,16 +128,14 @@ impl PreviewProvider for TransparentFillPreview {
     ) -> PreviewResponse {
         let time = edits.keyframe_time();
         match event {
-            PointerEvent::Hover(input) if self.hit(input.sample.position).is_some() => {
-                preview::hover_cursor(Cursor::Move)
-            }
-            PointerEvent::Hover(input)
-                if self.surface.prompt_point(input.sample.position).is_some() =>
-            {
-                preview::hover_cursor(Cursor::Crosshair)
-            }
+            PointerEvent::Hover(input) => self.surface.hover(
+                input.sample.position,
+                self.surface
+                    .hit_points(input.sample.position, &self.points)
+                    .is_some(),
+            ),
             PointerEvent::Begin(input) if input.button == PointerButton::Primary => {
-                if let Some(id) = self.hit(input.sample.position) {
+                if let Some(id) = self.surface.hit_points(input.sample.position, &self.points) {
                     self.active = Some(id);
                     return PreviewResponse::handled();
                 }
@@ -167,7 +149,12 @@ impl PreviewProvider for TransparentFillPreview {
                         id,
                         position: TimelineValue::new_const(position.clamp(Vec2::ZERO, Vec2::ONE)),
                     });
-                self.points.push((id, position, true));
+                self.points.push(PromptPoint {
+                    id,
+                    pos: position,
+                    meta: (),
+                    editable: true,
+                });
                 self.changed = true;
                 preview::edit_response(true, true)
             }
@@ -186,9 +173,9 @@ impl PreviewProvider for TransparentFillPreview {
                 if changed {
                     self.points
                         .iter_mut()
-                        .find(|(stored, ..)| *stored == id)
+                        .find(|p| p.id == id)
                         .expect("transparent fill preview point is missing")
-                        .1 = position;
+                        .pos = position;
                     self.changed = true;
                 }
                 preview::edit_response(changed, false)
@@ -198,18 +185,12 @@ impl PreviewProvider for TransparentFillPreview {
             }
             PointerEvent::Cancel => {
                 if self.changed {
-                    self.points = self
-                        .snapshot
-                        .points
-                        .iter()
-                        .map(|p| {
-                            (
-                                p.id,
-                                p.position.value_at(context.local_time()),
-                                preview::editable(&p.position),
-                            )
-                        })
-                        .collect();
+                    let local_time = context.local_time();
+                    self.points = PromptPoint::from_items(
+                        &self.snapshot.points,
+                        |p| (p.id, &p.position, ()),
+                        |pos| pos.value_at(local_time),
+                    );
                 }
                 self.active = None;
                 preview::cancel(edits, self.target, &self.snapshot, &mut self.changed)

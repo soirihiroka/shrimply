@@ -1,6 +1,4 @@
 pub mod flow;
-#[cfg(target_os = "macos")]
-pub mod flow_metal;
 pub mod sparse;
 pub mod video;
 

@@ -5,8 +5,10 @@ use ika::{
 
 use crate::{Color, PreviewCanvas, Rect};
 
+#[derive(Clone, Copy, PartialEq)]
 pub struct Appearance {
     pub content_rect: Rect,
+    pub clip_rect: Rect,
     pub background: Color,
     pub shadow_size: u32,
     pub pixel_scale: f32,
@@ -15,7 +17,10 @@ pub struct Appearance {
 pub fn draw_background(canvas: &PreviewCanvas, appearance: Appearance) {
     let scale = appearance.pixel_scale;
     let [width, height] = canvas.size().map(|pixels| pixels as f32 / scale);
-    let rect = appearance.content_rect;
+    let rect = Rect::from_min_max(
+        appearance.content_rect.min.max(appearance.clip_rect.min),
+        appearance.content_rect.max.min(appearance.clip_rect.max),
+    );
     canvas.material(
         draw::rect([0.0, 0.0, width, height]),
         Corners::Round(0.0),

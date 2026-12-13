@@ -68,13 +68,11 @@ impl Generator {
         if width.max(height) > device.limits().max_texture_dimension_2d || width.min(height) == 0 {
             return Err("Invalid GPU background size".into());
         }
-        if self.outputs.get(slot).is_some_and(|output| {
+        let needs_alloc = self.outputs.get(slot).is_none_or(|output| {
             let texture = output.view.texture();
             texture.width() != width || texture.height() != height
-        }) {
-            self.outputs.truncate(slot);
-        }
-        if self.outputs.len() == slot {
+        });
+        if needs_alloc {
             let view = gpu::texture_2d(
                 device,
                 "Shrimply background",
@@ -98,11 +96,16 @@ impl Generator {
                     },
                 ],
             });
-            self.outputs.push(Output {
+            let output = Output {
                 view,
                 bindings,
                 parameters: None,
-            });
+            };
+            if slot < self.outputs.len() {
+                self.outputs[slot] = output;
+            } else {
+                self.outputs.push(output);
+            }
         }
         let output = &mut self.outputs[slot];
         if output.parameters != Some(parameters) {

@@ -13,17 +13,11 @@ use ika::gpu::{
 #[derive(PartialEq)]
 struct Layout<A> {
     revision: u64,
-    row_radii: [f32; 2],
-    foreground: Option<Color>,
-    activation_area: Option<(A, Rect)>,
+    scope: FrameScope<A>,
     bounds: Rect,
     scale: Vec2,
     phase: Vec2,
-    clip: Option<Rect>,
-    scroll_viewport: Option<Rect>,
-    transform: Affine2,
     depth: usize,
-    passive: bool,
 }
 
 #[derive(PartialEq)]
@@ -45,21 +39,27 @@ pub(super) struct Inputs<T, P> {
     revision: u64,
 }
 
+impl<T, P> Inputs<T, P> {
+    pub(super) fn text(&self) -> &TextEnvironment {
+        &self.text
+    }
+}
+
 impl<T: Theme + Copy + PartialEq, P: Clone + PartialEq> Inputs<T, P> {
-    pub(super) fn revision(
-        state: &mut Option<Box<Self>>,
-        theme: &T,
-        props: &P,
-        text: &TextEnvironment,
-    ) -> u64 {
+    pub(super) fn revision(state: &mut Option<Box<Self>>, theme: &T, props: &P) -> u64 {
+        let typography = theme.typography();
         if let Some(previous) = state {
-            if &previous.props != props {
-                previous.props.clone_from(props);
-            } else if &previous.theme == theme && previous.text == *text {
+            if &previous.props == props
+                && &previous.theme == theme
+                && previous.text.matches_typography(&typography)
+            {
                 return previous.revision;
             }
+            if &previous.props != props {
+                previous.props.clone_from(props);
+            }
             previous.theme = *theme;
-            previous.text.clone_from(text);
+            previous.text = TextEnvironment::new(typography);
             previous.revision = crate::next_revision();
             previous.revision
         } else {
@@ -67,7 +67,7 @@ impl<T: Theme + Copy + PartialEq, P: Clone + PartialEq> Inputs<T, P> {
             *state = Some(Box::new(Self {
                 theme: *theme,
                 props: props.clone(),
-                text: text.clone(),
+                text: TextEnvironment::new(typography),
                 revision,
             }));
             revision
@@ -120,17 +120,7 @@ impl<A: Copy + Eq + Hash, K, T> Layer<A, K, T> {
         T: Theme + Copy + PartialEq,
         K: Clone + PartialEq,
     {
-        let typography = frame.theme.typography();
-        let revision = if let Some(previous) = &self.inputs
-            && previous.theme == frame.theme
-            && previous.props == *props
-            && previous.text.matches_typography(&typography)
-        {
-            previous.revision
-        } else {
-            let text = TextEnvironment::new(typography);
-            Inputs::revision(&mut self.inputs, &frame.theme, props, &text)
-        };
+        let revision = Inputs::revision(&mut self.inputs, &frame.theme, props);
         self.content.draw(frame, bounds, revision, mask, render);
     }
 
@@ -191,7 +181,7 @@ impl<A: Copy + Eq + Hash> Content<A> {
             // contribute hover or focus. Ordinary layers retain those targets.
             active_modal,
             hover: frame.pointer.position.and_then(|point| {
-                let point = controls.modal_transform.transform_point2(point);
+                let point = controls.scope.modal_transform.transform_point2(point);
                 self.targets
                     .iter()
                     .enumerate()
@@ -246,17 +236,11 @@ impl<A: Copy + Eq + Hash> Content<A> {
         let origin = visible.min - phase / scale;
         let layout = Layout {
             revision,
-            row_radii: frame.controls.row_radii,
-            foreground: frame.controls.foreground,
-            activation_area: frame.controls.activation_area,
+            scope: frame.controls.scope,
             bounds,
             scale,
             phase,
-            clip: frame.controls.clip,
-            scroll_viewport: frame.controls.scroll_viewport,
-            transform: frame.controls.modal_transform,
             depth: frame.controls.depth,
-            passive: frame.controls.passive,
         };
         let size = (visible.size() * scale + phase)
             .ceil()
@@ -277,43 +261,40 @@ impl<A: Copy + Eq + Hash> Content<A> {
             ));
             canvas.clip_rect(ika_rect(bounds), ika::draw::Corners::Round(0.));
             frame.controls.layers.recorded += 1;
+            let start = frame.controls.recording_targets.len();
             let recording = frame.controls.recording.replace(Recording {
                 owner: self.subscription.dirty.clone(),
-                targets: Vec::new(),
+                start,
             });
             let handle = frame.controls.window_handle.take();
             let deadline = frame.controls.deadline.take();
             let animating = std::mem::take(&mut frame.controls.animating);
-            let previous = frame.controls.clip;
-            if frame.controls.scroll_viewport != Some(visible) {
-                frame.controls.clip = Some(frame.content_bounds(bounds));
+            let previous = frame.controls.scope.clip;
+            if frame.controls.scope.scroll_viewport != Some(visible) {
+                frame.controls.scope.clip = Some(frame.content_bounds(bounds));
             }
             self.subscription.track(|| {
-                let mut child = Frame {
-                    painter: Painter::themed(&canvas, &frame.theme),
-                    scratch: frame.scratch,
-                    theme: frame.theme,
-                    pointer: frame.pointer,
-                    controls: frame.controls,
-                };
-                child.compose(|child| render(child, bounds));
+                let theme = frame.theme;
+                frame
+                    .subframe(Painter::themed(&canvas, &theme), theme)
+                    .compose(|child| render(child, bounds));
             });
             let controls = &mut frame.controls;
             self.modal_depth = controls.depth - layout.depth;
-            controls.clip = previous;
+            controls.scope.clip = previous;
             self.deadline = controls.deadline.take();
             controls.deadline = deadline;
             self.animating = controls.animating;
             controls.animating |= animating;
             self.window_handle = controls.window_handle.take();
             controls.window_handle = handle;
-            self.targets = std::mem::replace(&mut controls.recording, recording)
-                .unwrap()
-                .targets
-                .into();
+            let finished = std::mem::replace(&mut controls.recording, recording).unwrap();
+            self.targets = if controls.recording_targets.len() == finished.start {
+                Rc::default()
+            } else {
+                controls.recording_targets.drain(finished.start..).collect()
+            };
             if self.modal_depth != 0 {
-                // The child discarded its own covered targets during recording.
-                // Discard covered siblings in the parent recording as well.
                 controls.clear_targets();
             }
             self.layout = Some(layout);
@@ -336,8 +317,11 @@ impl<A: Copy + Eq + Hash> Content<A> {
         if let Some(at) = self.deadline {
             frame.controls.redraw_at(at);
         }
-        if let Some(recording) = &mut frame.controls.recording {
-            recording.targets.extend_from_slice(&self.targets);
+        if frame.controls.recording.is_some() {
+            frame
+                .controls
+                .recording_targets
+                .extend_from_slice(&self.targets);
         } else {
             frame.controls.hit_targets.attach(&self.targets);
         }

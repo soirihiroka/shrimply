@@ -182,7 +182,8 @@ impl ShapeHandler {
         let (origin, size, center) = (self.origin(), self.size(), self.center());
         match control {
             Control::StarInnerRadius => Some(
-                center + Vec2::X * size.min_element() * 0.5 * self.controls.star_inner.value / 100.0,
+                center
+                    + Vec2::X * size.min_element() * 0.5 * self.controls.star_inner.value / 100.0,
             ),
             Control::ArrowHeadLength => Some(Vec2::new(
                 origin.x + size.x * (1.0 - self.controls.arrow_head.value / 100.0),
@@ -206,7 +207,9 @@ impl ShapeHandler {
                             * (self.controls.ellipse_inner.value / 100.0),
                 )
             }
-            Control::CornerRadius => Some(Vec2::new(origin.x + self.controls.corner.value, origin.y)),
+            Control::CornerRadius => {
+                Some(Vec2::new(origin.x + self.controls.corner.value, origin.y))
+            }
             Control::Shadow => Some(
                 center
                     + self
@@ -276,7 +279,13 @@ impl ShapeHandler {
                 let head_x = self.handle_pos(Control::ArrowHeadLength).unwrap().x;
                 let half_shaft = size.y * self.controls.arrow_shaft.value / 200.0;
                 for y in [center.y - half_shaft, center.y + half_shaft] {
-                    self.draw_local_line(painter, Vec2::new(origin.x, y), Vec2::new(head_x, y), guide, context);
+                    self.draw_local_line(
+                        painter,
+                        Vec2::new(origin.x, y),
+                        Vec2::new(head_x, y),
+                        guide,
+                        context,
+                    );
                 }
                 self.draw_local_line(
                     painter,
@@ -291,10 +300,22 @@ impl ShapeHandler {
             ShapeKind::Cross => {
                 let half = size * self.controls.cross_arm.value / 200.0;
                 for (start, end) in [
-                    (Vec2::new(center.x - half.x, origin.y), Vec2::new(center.x - half.x, origin.y + size.y)),
-                    (Vec2::new(center.x + half.x, origin.y), Vec2::new(center.x + half.x, origin.y + size.y)),
-                    (Vec2::new(origin.x, center.y - half.y), Vec2::new(origin.x + size.x, center.y - half.y)),
-                    (Vec2::new(origin.x, center.y + half.y), Vec2::new(origin.x + size.x, center.y + half.y)),
+                    (
+                        Vec2::new(center.x - half.x, origin.y),
+                        Vec2::new(center.x - half.x, origin.y + size.y),
+                    ),
+                    (
+                        Vec2::new(center.x + half.x, origin.y),
+                        Vec2::new(center.x + half.x, origin.y + size.y),
+                    ),
+                    (
+                        Vec2::new(origin.x, center.y - half.y),
+                        Vec2::new(origin.x + size.x, center.y - half.y),
+                    ),
+                    (
+                        Vec2::new(origin.x, center.y + half.y),
+                        Vec2::new(origin.x + size.x, center.y + half.y),
+                    ),
                 ] {
                     self.draw_local_line(painter, start, end, guide, context);
                 }

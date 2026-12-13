@@ -1,8 +1,8 @@
 use super::import::*;
 
 use crate::project::{
-    AudioItem, AudioTrack, Project, ResolvedTransform, Time, Transform, VideoItem, VideoTrack,
-    default_playback_speed,
+    self, Asset, AudioItem, AudioTrack, Project, RepeatStrategy, ResolvedTransform, Time, Transform,
+    VideoItem, VideoItemContent, VideoTrack, default_playback_speed,
 };
 use shrimply_property_model::timeline_value::*;
 
@@ -28,6 +28,61 @@ pub(crate) fn import_range(project: &Project, start: Time, duration: Time) -> (T
         .snapped(step)
         .max(start.saturating_add(step));
     (start, end)
+}
+
+pub(crate) fn default_video_item(
+    start: Time,
+    end: Time,
+    source_duration: Time,
+    source_width: u32,
+    source_height: u32,
+    transform: Transform,
+    file: Asset,
+) -> VideoItem {
+    VideoItem {
+        id: uuid::Uuid::new_v4(),
+        start,
+        end,
+        time_offset: Time::ZERO,
+        source_duration,
+        playback_speed: default_playback_speed(),
+        playback_fps: project::native_playback_fps(),
+        frame_rate_limit: None,
+        repeat_strategy: RepeatStrategy::Hold,
+        stabilize_video: false,
+        stabilization_method: Default::default(),
+        stabilization_crop_ratio: project::default_video_stabilization_crop_ratio(),
+        stabilization_first_derivative_weight:
+            project::default_video_stabilization_first_derivative_weight(),
+        stabilization_second_derivative_weight:
+            project::default_video_stabilization_second_derivative_weight(),
+        stabilization_third_derivative_weight:
+            project::default_video_stabilization_third_derivative_weight(),
+        mesh_flow_rows: project::default_mesh_flow_rows(),
+        mesh_flow_columns: project::default_mesh_flow_columns(),
+        mesh_flow_smoothing_radius: project::default_mesh_flow_smoothing_radius(),
+        mesh_flow_iterations: project::default_mesh_flow_iterations(),
+        mesh_flow_adaptive_weights: Default::default(),
+        animation_time_offset: Time::ZERO,
+        motion_blur: Default::default(),
+        transform: transform.clone(),
+        modifiers: Vec::new(),
+        sample_method: TimelineValue::new_const(Default::default()),
+        compositing: Default::default(),
+        visibility: TimelineValue::new_const(TimelineBool::True),
+        alpha_mask_video: None,
+        transitions: Default::default(),
+        svg_color_overrides: Vec::new(),
+        source_width,
+        source_height,
+        default_transform: Some(transform),
+        content: VideoItemContent::Media,
+        video_generation: None,
+        group_id: None,
+        render_canvas_size: None,
+        track_id: 0,
+        file,
+    }
 }
 
 pub fn preview(
@@ -63,11 +118,11 @@ pub fn preview(
     } else {
         place(&audio_items)
     };
-    let mut virtual_tracks: Vec<_> = video
+    let virtual_tracks = video
         .new_tracks
         .map(|index| (TrackKind::Video, index))
+        .chain(audio.new_tracks.map(|index| (TrackKind::Audio, index)))
         .collect();
-    virtual_tracks.extend(audio.new_tracks.map(|index| (TrackKind::Audio, index)));
 
     ImportPreview {
         start,
@@ -81,22 +136,34 @@ pub fn preview(
     }
 }
 
+fn insert_imported<T: project::TimedItem>(
+    items_vec: &mut Vec<T>,
+    item: T,
+    start: Time,
+    end: Time,
+    overwrite: bool,
+) -> usize {
+    if overwrite {
+        items::overwrite_items(items_vec, start, end);
+    }
+    items::insert_sorted(items_vec, item)
+}
+
 pub fn apply(project: &mut Project, info: &MediaInfo, preview: &ImportPreview) -> ImportResult {
-    for (kind, index) in &preview.virtual_tracks {
+    for &(kind, index) in &preview.virtual_tracks {
         match kind {
-            TrackKind::Comment => {}
-            TrackKind::Caption => {}
-            TrackKind::Video if *index <= project.video_tracks.len() => {
-                project.video_tracks.insert(*index, VideoTrack::default());
+            TrackKind::Video if index <= project.video_tracks.len() => {
+                project.video_tracks.insert(index, VideoTrack::default());
             }
-            TrackKind::Audio if *index <= project.audio_tracks.len() => {
-                project.audio_tracks.insert(*index, AudioTrack::default());
+            TrackKind::Audio if index <= project.audio_tracks.len() => {
+                project.audio_tracks.insert(index, AudioTrack::default());
             }
             _ => {}
         }
     }
 
-    let mut selection = Vec::new();
+    let overwrite = preview.collision_mode == items::DragCollisionMode::Overwrite;
+    let mut selection = Vec::with_capacity(preview.video_streams + preview.audio_streams);
     let group_id = Some(items::next_group_id(project));
     for stream_index in 0..preview.video_streams {
         let track_index = preview.video_base + stream_index;
@@ -116,65 +183,29 @@ pub fn apply(project: &mut Project, info: &MediaInfo, preview: &ImportPreview) -
                 .unwrap_or_else(|| Transform::fill(project.canvas_size))
         };
         let source_size = source_size.unwrap_or_default();
-        let item = VideoItem {
-            id: uuid::Uuid::new_v4(),
-            start: preview.start,
-            end: preview.end,
-            time_offset: Time::ZERO,
-            source_duration: info.duration,
-            playback_speed: default_playback_speed(),
-            playback_fps: shrimply_project_document::project::native_playback_fps(),
-            frame_rate_limit: None,
-            repeat_strategy: repeat_strategy_for_import(info),
-            stabilize_video: false,
-            stabilization_method: Default::default(),
-            stabilization_crop_ratio:
-                shrimply_project_document::project::default_video_stabilization_crop_ratio(),
-            stabilization_first_derivative_weight:
-                shrimply_project_document::project::default_video_stabilization_first_derivative_weight(),
-            stabilization_second_derivative_weight:
-                shrimply_project_document::project::default_video_stabilization_second_derivative_weight(),
-            stabilization_third_derivative_weight:
-                shrimply_project_document::project::default_video_stabilization_third_derivative_weight(),
-            mesh_flow_rows: shrimply_project_document::project::default_mesh_flow_rows(),
-            mesh_flow_columns: shrimply_project_document::project::default_mesh_flow_columns(),
-            mesh_flow_smoothing_radius:
-                shrimply_project_document::project::default_mesh_flow_smoothing_radius(),
-            mesh_flow_iterations: shrimply_project_document::project::default_mesh_flow_iterations(),
-            mesh_flow_adaptive_weights: Default::default(),
-            animation_time_offset: Time::ZERO,
-            motion_blur: Default::default(),
-            transform: transform.clone(),
-            modifiers: modifiers_for_import(info),
-            sample_method: TimelineValue::new_const(
-                if matches!(info.visual_kind, Some(VisualMediaKind::LayeredImage)) {
-                    shrimply_property_model::VideoSampleMethod::Nearest
-                } else {
-                    Default::default()
-                },
-            ),
-            compositing: Default::default(),
-            visibility: TimelineValue::new_const(TimelineBool::True),
-            alpha_mask_video: None,
-            transitions: Default::default(),
-            svg_color_overrides: Vec::new(),
-            source_width: source_size.x,
-            source_height: source_size.y,
-            default_transform: Some(transform),
-            content: video_content_for_import(info),
-            video_generation: None,
-            group_id,
-            render_canvas_size: None,
-            track_id: stream_index as u32,
-            file: info.source.clone(),
-        };
+        let mut item = default_video_item(
+            preview.start,
+            preview.end,
+            info.duration,
+            source_size.x,
+            source_size.y,
+            transform,
+            info.source.clone(),
+        );
+        item.repeat_strategy = repeat_strategy_for_import(info);
+        item.modifiers = modifiers_for_import(info);
+        if matches!(info.visual_kind, Some(VisualMediaKind::LayeredImage)) {
+            item.sample_method =
+                TimelineValue::new_const(shrimply_property_model::VideoSampleMethod::Nearest);
+        }
+        item.content = video_content_for_import(info);
+        item.group_id = group_id;
+        item.track_id = stream_index as u32;
         let Some(track) = project.video_tracks.get_mut(track_index) else {
             continue;
         };
-        if preview.collision_mode == items::DragCollisionMode::Overwrite {
-            items::overwrite_items(&mut track.items, preview.start, preview.end);
-        }
-        let item_index = items::insert_sorted(&mut track.items, item);
+        let item_index =
+            insert_imported(&mut track.items, item, preview.start, preview.end, overwrite);
         selection.push(ItemKey {
             kind: TrackKind::Video,
             track_index,
@@ -194,10 +225,8 @@ pub fn apply(project: &mut Project, info: &MediaInfo, preview: &ImportPreview) -
         let Some(track) = project.audio_tracks.get_mut(track_index) else {
             continue;
         };
-        if preview.collision_mode == items::DragCollisionMode::Overwrite {
-            items::overwrite_items(&mut track.items, preview.start, preview.end);
-        }
-        let item_index = items::insert_sorted(&mut track.items, item);
+        let item_index =
+            insert_imported(&mut track.items, item, preview.start, preview.end, overwrite);
         selection.push(ItemKey {
             kind: TrackKind::Audio,
             track_index,

@@ -241,7 +241,7 @@ impl<'a> TextField<'a> {
     }
 
     pub fn content_bounds(bounds: Rect) -> Rect {
-        bounds.outset(vec2(-9.0_f32.min(bounds.width() * 0.5), 0.0))
+        crate::math::inset_x(bounds, 9.0)
     }
 
     pub fn text_bounds(&self, bounds: Rect, theme: &impl Theme) -> Rect {
@@ -254,14 +254,11 @@ impl<'a> TextField<'a> {
         let mut content = if self.entry.is_read_only() {
             bounds
         } else {
-            let mut area = bounds.outset(vec2(
-                -style.horizontal_padding.min(bounds.width() * 0.5),
-                0.,
-            ));
-            if self.entry.is_multiline() {
-                area = area.outset(vec2(0., -8_f32.min(bounds.height() * 0.5)));
-            }
-            area
+            crate::math::inset_xy(
+                bounds,
+                style.horizontal_padding,
+                if self.entry.is_multiline() { 8. } else { 0. },
+            )
         };
         if self.entry.is_multiline() {
             // Keep wrapping stable when the last line starts to overflow.
@@ -297,8 +294,7 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for TextField<'_>
             0.
         } else {
             if !self.inline {
-                paint_entry(
-                    frame,
+                frame.paint_entry(
                     bounds,
                     style,
                     self.background.unwrap_or(style.background),
@@ -345,9 +341,35 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Frame<'_, A, T> {
     pub(crate) fn row_focus(&self, bounds: Rect, style: nori_theme::EntryStyle, amount: f32) {
         let ends = self
             .controls
+            .scope
             .row_radii
             .map(|radius| self.painter.corners(bounds, radius));
         self.field_focus(bounds, ends, style, amount);
+    }
+
+    pub(crate) fn paint_entry(
+        &self,
+        bounds: Rect,
+        style: nori_theme::EntryStyle,
+        background: Color,
+        focused: bool,
+        amount: f32,
+    ) {
+        use nori_theme::Shape;
+        let short = bounds.size().min_element();
+        let corners = match style.shape {
+            Shape::Rounded(radius) => crate::canvas::corners(radius.min(short * 0.5), short, false),
+            Shape::Continuous(radius) => crate::canvas::corners(radius, short, true),
+            Shape::Capsule => crate::canvas::corners(short * 0.5, short, false),
+        };
+        let canvas = self.painter.canvas();
+        let rect = crate::canvas::ika_rect(bounds);
+        canvas.rect(rect, corners, background.alpha_multiply(amount));
+        if focused {
+            self.field_focus(bounds, [corners; 2], style, amount);
+        } else if !style.border.is_transparent() {
+            canvas.border(rect, corners, 1., style.border.alpha_multiply(amount));
+        }
     }
 
     fn field_focus(
@@ -378,32 +400,6 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Frame<'_, A, T> {
             draw(corners);
             canvas.restore();
         }
-    }
-}
-
-fn paint_entry<A: Copy + Eq + std::hash::Hash, T: Theme>(
-    frame: &Frame<'_, A, T>,
-    bounds: Rect,
-    style: nori_theme::EntryStyle,
-    background: Color,
-    focused: bool,
-    amount: f32,
-) {
-    use ika::draw::Corners;
-    use nori_theme::Shape;
-    let short = bounds.size().min_element();
-    let corners = match style.shape {
-        Shape::Rounded(radius) => Corners::Round(radius.min(short * 0.5)),
-        Shape::Continuous(radius) => Corners::smooth(radius, short),
-        Shape::Capsule => Corners::Round(short * 0.5),
-    };
-    let canvas = frame.painter.canvas();
-    let rect = crate::canvas::ika_rect(bounds);
-    canvas.rect(rect, corners, background.alpha_multiply(amount));
-    if focused {
-        frame.field_focus(bounds, [corners; 2], style, amount);
-    } else if !style.border.is_transparent() {
-        canvas.border(rect, corners, 1., style.border.alpha_multiply(amount));
     }
 }
 
@@ -478,20 +474,24 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for EditableLabel
         let mut text = area;
         let mut leading = 0.;
         let mut trailing = 0.;
-        let label = self.input_label.unwrap_or(self.value);
-        let state = frame.control_state(self.action, bounds, false, self.disabled);
-        if self.draft.is_none() && !state.focused && !frame.is_visible_padded(bounds, 4.0) {
-            let role = if self.input_label.is_some() {
+        let (action, value, input_label) = (self.action, self.value, self.input_label);
+        let label = input_label.unwrap_or(value);
+        let state = frame.control_state(action, bounds, false, self.disabled);
+        let register_display = |frame: &mut Frame<'_, A, T>| {
+            let role = if input_label.is_some() {
                 crate::Role::TextInput
             } else {
                 crate::Role::Button
             };
-            frame.register_control(self.action, label, bounds, state, role);
-            if self.input_label.is_some()
-                && let Some(target) = frame.last_target(self.action)
+            frame.register_control(action, label, bounds, state, role);
+            if input_label.is_some()
+                && let Some(target) = frame.last_target(action)
             {
-                target.value = Some(self.value.into());
+                target.value = Some(value.into());
             }
+        };
+        if self.draft.is_none() && !state.focused && !frame.is_visible_padded(bounds, 4.0) {
+            register_display(frame);
             return;
         }
         let edit = self
@@ -513,7 +513,6 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for EditableLabel
                 } else {
                     crate::ButtonStyle::TEXT
                 });
-            // Only the surfaces crossfade. The glyphs are always painted once at full opacity.
             if amount < 1. {
                 color = frame.button_surface(&button, bounds, state, 1. - amount).1;
             }
@@ -522,18 +521,14 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for EditableLabel
                 let focused = self.draft.as_ref().is_none_or(|(draft, action, _)| {
                     draft.geometry.is_none() || frame.controls.focused() == Some(*action)
                 });
-                paint_entry(frame, bounds, style, style.background, focused, amount);
+                frame.paint_entry(bounds, style, style.background, focused, amount);
             }
         }
         let mut measured_value = None;
         if let Some((prefix, unit)) = self.number {
-            // Reserve affixes independently of the value. Only the digits can
-            // scroll, participate in selection or move the IME candidate box.
             let min_digits = self.font.width("0").ceil() + 1.;
             let suffix = self.font.width(unit).ceil() + 4.;
             let start = self.font.width(prefix).ceil() + 4.;
-            // Narrow vector controls share the row with a lock and action
-            // buttons. Reclaim padding before truncating a numeric value.
             let value = self
                 .draft
                 .as_ref()
@@ -570,31 +565,14 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for EditableLabel
             field.alignment = self.alignment;
             field.show(frame, bounds, action, label, crate::Role::TextInput);
         } else {
-            let role = if self.input_label.is_some() {
-                crate::Role::TextInput
-            } else {
-                crate::Role::Button
-            };
             if self.alignment > 0. {
                 let width = measured_value.unwrap_or_else(|| self.font.width(self.value));
                 text.min.x += (text.width() - width - 1.).max(0.) * self.alignment;
             }
-            frame.register_control(self.action, label, bounds, state, role);
-            if self.font.line_height() > bounds.height() {
-                frame
-                    .painter
-                    .with_clip_rect(bounds)
-                    .draw_ellipsized(text, self.value, self.font, color);
-            } else {
-                frame
-                    .painter
-                    .draw_ellipsized(text, self.value, self.font, color);
-            }
-            if self.input_label.is_some()
-                && let Some(target) = frame.last_target(self.action)
-            {
-                target.value = Some(self.value.into());
-            }
+            register_display(frame);
+            frame
+                .painter
+                .draw_ellipsized_in(bounds, text, self.value, self.font, color);
         }
         if let Some((prefix, unit)) = self.number {
             let dim =

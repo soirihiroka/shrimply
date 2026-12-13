@@ -13,17 +13,16 @@ pub(super) fn video(
     let (count, output_count, output) =
         super::effects::alloc_rgba(renderer, input_size, "Video mask")?;
     let mut args = renderer.arguments("alpha_mask")?;
-    args.set("input", &input.address().to_ne_bytes())?
-        .set("output", &output.address().to_ne_bytes())?
-        .set("output_count", &output_count.to_ne_bytes())?
-        .set("params.mask", &mask.address().to_ne_bytes())?
-        .set("params.input_width", &input_size.0.to_ne_bytes())?
-        .set("params.input_height", &input_size.1.to_ne_bytes())?
-        .set("params.mask_width", &mask_size.0.to_ne_bytes())?
-        .set("params.mask_height", &mask_size.1.to_ne_bytes())?;
-    submissions.push(unsafe {
-        renderer.dispatch(args, vec![input, mask, output.clone()], [count, 1, 1])
-    }?);
+    args.set_buffer("input", &input)?
+        .set_buffer("mask_pixels", &mask)?
+        .set_buffer("output", &output)?
+        .set_val("output_count", output_count)?
+        .set_val("params.input_width", input_size.0)?
+        .set_val("params.input_height", input_size.1)?
+        .set_val("params.mask_width", mask_size.0)?
+        .set_val("params.mask_height", mask_size.1)?
+        .set_val("params.has_mask", 1u32)?;
+    submissions.push(renderer.dispatch(args, [count, 1, 1])?);
     Ok(output)
 }
 
@@ -128,41 +127,24 @@ fn dispatch(
     let vertex_count = u32::try_from(mask.vertices.len())
         .map_err(|_| "Shape mask has too many polygon vertices")?;
     let mut args = renderer.arguments("shape_alpha_mask")?;
-    args.set("input", &input.address().to_ne_bytes())?
-        .set("output", &output.address().to_ne_bytes())?
-        .set("output_count", &output_count.to_ne_bytes())?
-        .set(
-            "params.base",
-            &base.as_ref().map_or(0, Buffer::address).to_ne_bytes(),
-        )?
-        .set("params.input_width", &size.0.to_ne_bytes())?
+    args.set_buffer("input", &input)?
+        .set_opt_buffer("base", base.as_ref())?
+        .set_opt_buffer("vertices", vertices.as_ref())?
+        .set_buffer("output", &output)?
+        .set_val("output_count", output_count)?
+        .set_val("params.input_width", size.0)?
         .set_matrix3("params.canvas_to_local", canvas_to_local)?
-        .set("params.local_width", &local_size.x.to_ne_bytes())?
-        .set("params.local_height", &local_size.y.to_ne_bytes())?
-        .set(
-            "params.center",
-            mask.center.to_array().map(f32::to_ne_bytes).as_flattened(),
-        )?
-        .set(
-            "params.size",
-            mask.size.to_array().map(f32::to_ne_bytes).as_flattened(),
-        )?
-        .set(
-            "params.rotation_degrees",
-            &mask.rotation_degrees.to_ne_bytes(),
-        )?
-        .set("params.feather", &mask.feather.to_ne_bytes())?
-        .set("params.rounding", &mask.rounding.to_ne_bytes())?
-        .set("params.shape", &(mask.shape as u32).to_ne_bytes())?
-        .set(
-            "params.vertices",
-            &vertices.as_ref().map_or(0, Buffer::address).to_ne_bytes(),
-        )?
-        .set("params.vertex_count", &vertex_count.to_ne_bytes())?
-        .set("params.invert", &[u8::from(mask.invert)])?;
-    let mut resources = vec![input, output.clone()];
-    resources.extend(base);
-    resources.extend(vertices);
-    submissions.push(unsafe { renderer.dispatch(args, resources, [count, 1, 1]) }?);
+        .set_val("params.local_width", local_size.x)?
+        .set_val("params.local_height", local_size.y)?
+        .set_val("params.center", mask.center.to_array())?
+        .set_val("params.size", mask.size.to_array())?
+        .set_val("params.rotation_degrees", mask.rotation_degrees)?
+        .set_val("params.feather", mask.feather)?
+        .set_val("params.rounding", mask.rounding)?
+        .set_val("params.shape", mask.shape as u32)?
+        .set_val("params.vertex_count", vertex_count)?
+        .set_val("params.invert", u32::from(mask.invert))?
+        .set_val("params.has_base", u32::from(base.is_some()))?;
+    submissions.push(renderer.dispatch(args, [count, 1, 1])?);
     Ok(output)
 }

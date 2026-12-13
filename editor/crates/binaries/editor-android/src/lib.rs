@@ -75,10 +75,6 @@ pub extern "system" fn Java_dev_shrimply_app_NoriActivity_initialize<'caller>(
                 .expect("initialize Android application directories");
             let cache_dir = shrimply_path_core::cache_directory().expect("Android cache directory");
             shrimply_asset::remote::set_disk_cache_directory(cache_dir.join("google-fonts-ebi"));
-            ika_video_render::device::Device::set_pipeline_cache_path(
-                cache_dir.join("vulkan-pipelines.bin"),
-            )
-            .expect("initialize shared Vulkan pipeline cache");
             let resources =
                 serde_json::from_str(&fonts.try_to_string(env)?).expect("Android system fonts");
             fontconfig::initialize(&resources, &cache_dir.join("fontconfig"))

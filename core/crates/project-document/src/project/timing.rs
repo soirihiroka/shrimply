@@ -346,7 +346,7 @@ pub fn generated_item_keyframe_span(item: &VideoItem) -> Option<(Time, Time)> {
         mask.filter(|m| m.enabled)
             .and_then(VisitTimelines::keyframe_span)
     };
-    let mut spans = vec![
+    let end = [
         (!matches!(
             item.content,
             VideoItemContent::Obj(_) | VideoItemContent::Gaussian(_)
@@ -358,12 +358,17 @@ pub fn generated_item_keyframe_span(item: &VideoItem) -> Option<(Time, Time)> {
         mask_span(item.compositing.alpha_mask.as_ref()),
         item.visibility.keyframe_span(),
         item.content.keyframe_span(),
-    ];
-    for modifier in item.modifiers.iter().filter(|m| m.enabled) {
-        spans.push(modifier.effect.keyframe_span());
-        spans.push(mask_span(modifier.alpha_mask.as_ref()));
-    }
-    let end = spans.into_iter().flatten().map(|(_, end)| end).max()?;
+    ]
+    .into_iter()
+    .chain(
+        item.modifiers
+            .iter()
+            .filter(|m| m.enabled)
+            .flat_map(|m| [m.effect.keyframe_span(), mask_span(m.alpha_mask.as_ref())]),
+    )
+    .flatten()
+    .map(|(_, end)| end)
+    .max()?;
     (end > Time::ZERO).then_some((Time::ZERO, end))
 }
 

@@ -1,65 +1,82 @@
-use std::{borrow::Cow, path::PathBuf, sync::mpsc};
+use std::{borrow::Cow, sync::mpsc};
 
 use ffmpeg_next::format::Pixel;
 use panko_core::Fraction;
 
 use crate::{
-    LiveSessionEvent, live_preview, remove_incomplete_recording,
+    FinishedVideoRecording, LiveSessionEvent, live_preview,
     writer::{CaptureFormat, VideoWriter},
 };
 
-struct ScreenFrame {
+struct CachedFrame {
     format: CaptureFormat,
     stride: i32,
     bytes: Vec<u8>,
 }
 
-pub(super) struct ScreenRecorder {
+pub(super) struct CaptureRecorder {
     preview: live_preview::ItemCapture,
-    latest: Option<ScreenFrame>,
-    writer: Option<(VideoWriter, PathBuf)>,
+    last_size: Option<(u32, u32)>,
+    latest: Option<CachedFrame>,
+    writer: Option<VideoWriter>,
     events: mpsc::Sender<LiveSessionEvent>,
 }
 
-impl ScreenRecorder {
+impl CaptureRecorder {
     pub fn new(preview: live_preview::ItemCapture, events: mpsc::Sender<LiveSessionEvent>) -> Self {
         Self {
             preview,
+            last_size: None,
             latest: None,
             writer: None,
             events,
         }
     }
 
-    pub fn begin(&mut self, fps: Fraction) {
+    pub fn is_recording(&self) -> bool {
+        self.writer.is_some()
+    }
+
+    pub fn begin(&mut self, fps: Fraction) -> bool {
         if self.writer.is_some() {
-            return;
+            return false;
         }
         let result = self
             .latest
             .as_ref()
-            .ok_or_else(|| "No video frame is available from the selected screen".to_owned())
+            .ok_or_else(|| "No video frame is available".to_owned())
             .and_then(|frame| {
                 VideoWriter::start_with_frame(frame.format, fps, &frame.bytes, frame.stride)
             });
-        let event = match result {
+        match result {
             Ok(writer) => {
                 self.writer = Some(writer);
-                LiveSessionEvent::RecordingStarted
+                let _ = self.events.send(LiveSessionEvent::RecordingStarted);
+                true
             }
-            Err(error) => LiveSessionEvent::Recorded(Err(error)),
-        };
-        let _ = self.events.send(event);
+            Err(error) => {
+                let _ = self.events.send(LiveSessionEvent::Recorded(Err(error)));
+                false
+            }
+        }
+    }
+
+    pub fn finish_with(&mut self, finalize: impl FnOnce(&mut FinishedVideoRecording)) {
+        if let Some(writer) = self.writer.take() {
+            let result = writer.finish().map(|mut recording| {
+                finalize(&mut recording);
+                recording
+            });
+            let _ = self.events.send(LiveSessionEvent::Recorded(result));
+        }
     }
 
     pub fn finish(&mut self) {
-        if let Some((writer, temp)) = self.writer.take() {
-            let result = writer.finish();
-            if result.is_err() {
-                remove_incomplete_recording(&temp);
-            }
-            let _ = self.events.send(LiveSessionEvent::Recorded(result));
-        }
+        self.finish_with(|_| {});
+    }
+
+    pub fn abort(&mut self) {
+        self.writer = None;
     }
 
     pub fn push_frame(
@@ -73,10 +90,8 @@ impl ScreenRecorder {
             return;
         }
         let (width, height) = (format.width, format.height);
-        let size_changed = self
-            .latest
-            .as_ref()
-            .is_none_or(|frame| (frame.format.width, frame.format.height) != (width, height));
+        let size_changed = self.last_size != Some((width, height));
+        self.last_size = Some((width, height));
         let preview_format = match (format.pixel, format.alpha == Some(true)) {
             (Pixel::RGBA, true) => live_preview::PixelFormat::Rgba,
             (Pixel::RGBA | Pixel::RGBZ, false) => live_preview::PixelFormat::Rgbx,
@@ -93,30 +108,28 @@ impl ScreenRecorder {
             preview_format,
             &bytes,
         );
-        if let Some((writer, temp)) = self.writer.as_mut()
-            && let Err(error) = writer
-                .configure_input(format)
-                .and_then(|()| writer.write_frame(&bytes, stride, timestamp))
-        {
-            let temp = temp.clone();
-            self.writer = None;
-            remove_incomplete_recording(&temp);
-            let _ = self.events.send(LiveSessionEvent::Recorded(Err(error)));
-        }
-        // A static screen may not deliver another frame when recording starts.
-        let frame = self.latest.get_or_insert_with(|| ScreenFrame {
-            format,
-            stride,
-            bytes: Vec::new(),
-        });
-        frame.format = format;
-        frame.stride = stride;
-        match bytes {
-            Cow::Borrowed(bytes) => {
-                frame.bytes.clear();
-                frame.bytes.extend_from_slice(bytes);
+        if let Some(writer) = self.writer.as_mut() {
+            writer.configure_input(format);
+            if let Err(error) = writer.write_frame(&bytes, stride, timestamp) {
+                self.writer = None;
+                let _ = self.events.send(LiveSessionEvent::Recorded(Err(error)));
             }
-            Cow::Owned(bytes) => frame.bytes = bytes,
+        } else {
+            // A static screen may not deliver another frame when recording starts.
+            let frame = self.latest.get_or_insert_with(|| CachedFrame {
+                format,
+                stride,
+                bytes: Vec::new(),
+            });
+            frame.format = format;
+            frame.stride = stride;
+            match bytes {
+                Cow::Borrowed(bytes) => {
+                    frame.bytes.clear();
+                    frame.bytes.extend_from_slice(bytes);
+                }
+                Cow::Owned(bytes) => frame.bytes = bytes,
+            }
         }
         if size_changed {
             let _ = self.events.send(LiveSessionEvent::Ready { width, height });

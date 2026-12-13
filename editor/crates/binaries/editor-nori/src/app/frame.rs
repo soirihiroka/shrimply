@@ -99,11 +99,6 @@ impl App {
                     Snapshot::Preview(capture) => capture()?,
                     Snapshot::Selected(project, time, ids) => {
                         let target = Some(CaptureTarget::Items(ids));
-                        #[cfg(target_os = "macos")]
-                        let frame = shrimply_preview_render_metal::render_target_rgba(
-                            &project, time, target, limit, &cancelled,
-                        )?;
-                        #[cfg(not(target_os = "macos"))]
                         let frame = shrimply_preview_render_vulkan::Compositor::new()?
                             .render_rgba(&project, time, target, &cancelled)?;
                         frame.png()?

@@ -6,6 +6,12 @@ use crate::{
 };
 use ika_fonts::typography::HeadingLevel;
 
+const SUBTITLE_ALPHA: f32 = 0.62;
+
+fn stacked_top(bounds: Rect, total_height: f32) -> f32 {
+    bounds.center().y - total_height.min(bounds.height()) * 0.5
+}
+
 #[derive(Clone, Copy)]
 #[must_use]
 pub struct Label<'a> {
@@ -95,15 +101,18 @@ impl<'a> Label<'a> {
         let supporting = FontId::supporting();
         let title_h = self.font.line_height();
         let sub_h = supporting.line_height();
-        let top = bounds.center().y - (title_h + sub_h).min(bounds.height()) * 0.5;
-        let title = Rect::from_xywh(bounds.left(), top, bounds.width(), title_h);
-        let subtitle = Rect::from_xywh(bounds.left(), top + title_h, bounds.width(), sub_h);
-        painter.draw_ellipsized(title, self.text, self.font, color);
+        let top = stacked_top(bounds, title_h + sub_h);
         painter.draw_ellipsized(
-            subtitle,
+            Rect::from_xywh(bounds.left(), top, bounds.width(), title_h),
+            self.text,
+            self.font,
+            color,
+        );
+        painter.draw_ellipsized(
+            Rect::from_xywh(bounds.left(), top + title_h, bounds.width(), sub_h),
             self.subtitle,
             supporting,
-            color.alpha_multiply(0.62),
+            color.alpha_multiply(SUBTITLE_ALPHA),
         );
     }
 }
@@ -217,7 +226,7 @@ impl WrappedLabel {
         painter.draw_text(origin, &self.title, color);
         if let Some(subtitle) = &self.subtitle {
             origin.y += self.title.size.y + Self::GAP;
-            painter.draw_text(origin, subtitle, color.alpha_multiply(0.62));
+            painter.draw_text(origin, subtitle, color.alpha_multiply(SUBTITLE_ALPHA));
         }
     }
 }

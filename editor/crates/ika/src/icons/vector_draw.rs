@@ -1,15 +1,15 @@
 use crate::{
+    check_bounds,
     draw::{self, Rect},
     gpu::{
         canvas::{Canvas, TileSampling, VectorTile},
-        scene::Brush,
+        scene::LayerEffect,
     },
+    with_layer, with_save,
 };
 use panko::{Affine2, Color, Vec2};
-use shrimply_resource_pipeline::cache::Cache;
+use shrimply_resource_pipeline::{cache::Cache, fingerprint::digest_bytes};
 use std::{cell::RefCell, sync::Arc};
-
-const ICON_WORK: usize = 128 * 1024;
 
 /// Draw bundled symbolic artwork in the canvas's current coordinate space.
 pub fn draw(canvas: &Canvas, name: &str, bounds: Rect, color: Color) -> Result<(), String> {
@@ -36,28 +36,30 @@ pub fn draw_with_stylesheet(
         && extent.max_element() <= 64.
         && color.is_finite()
     {
-        let sampling = TileSampling::CachedResolve4x;
-        let pixels = extent.round().max(Vec2::ONE);
-        let size = pixels.to_array().map(|side| side as u32 * sampling.scale());
-        let tile = icon_tile(name, stylesheet, color, size)?;
-        canvas.image_tile(bounds, &tile, sampling, color.a);
-        return Ok(());
+        let scale = TileSampling::CachedMask4x.scale();
+        let size = extent
+            .round()
+            .max(Vec2::ONE)
+            .to_array()
+            .map(|side| side as u32 * scale);
+        let tile = icon_tile(name, stylesheet, size)?;
+        if canvas.tint_tile(bounds, &tile, color.map(|c| c.clamp(0., 1.))) {
+            return Ok(());
+        }
     }
     record_icon(canvas, name, bounds, color, stylesheet)
 }
 
-#[derive(Clone, Hash, PartialEq, Eq)]
+#[derive(Clone, Copy, Hash, PartialEq, Eq)]
 struct IconKey {
     source: usize,
-    stylesheet: Option<String>,
-    color: [u32; 3],
+    stylesheet: Option<[u8; 32]>,
     size: [u32; 2],
 }
 
 fn icon_tile(
     name: &str,
     stylesheet: Option<&str>,
-    color: Color,
     size: [u32; 2],
 ) -> Result<VectorTile, String> {
     thread_local! {
@@ -65,11 +67,10 @@ fn icon_tile(
             RefCell::new(Cache::new(8 * 1024 * 1024, 256));
     }
     let source = super::svg(name).ok_or_else(|| format!("unknown symbolic icon: {name}"))?;
-    let color = color.with_alpha(1.);
+    let style_hash = stylesheet.map(|s| digest_bytes(s.as_bytes()));
     let key = IconKey {
         source: source.as_ptr() as usize,
-        stylesheet: stylesheet.map(str::to_owned),
-        color: color.to_rgb_array().map(f32::to_bits),
+        stylesheet: style_hash,
         size,
     };
     ICONS.with_borrow_mut(|cache| {
@@ -78,45 +79,40 @@ fn icon_tile(
         }
         let bounds = draw::rect([0., 0., size[0] as f32, size[1] as f32]);
         let canvas = Canvas::new(size);
-        record_icon(&canvas, name, bounds, color, stylesheet)?;
+        record_icon_with(&canvas, name, source, bounds, Color::WHITE, stylesheet, style_hash)?;
         let tile = canvas.into_tile();
         cache.insert(key, tile.clone(), tile.retained_bytes());
         Ok(tile)
     })
 }
 
-fn icon_tree(name: &str, stylesheet: Option<&str>) -> Result<Arc<usvg::Tree>, String> {
-    let source = super::svg(name).ok_or_else(|| format!("unknown symbolic icon: {name}"))?;
-    let parse = || {
-        let options = usvg::Options {
-            style_sheet: stylesheet.map(str::to_owned),
-            ..Default::default()
-        };
-        usvg::Tree::from_str(source, &options)
-            .map(Arc::new)
-            .map_err(|error| format!("parse symbolic icon {name}: {error}"))
-    };
-    if stylesheet.is_some() {
-        return parse();
-    }
+fn icon_tree(
+    name: &str,
+    source: &str,
+    stylesheet: Option<&str>,
+    style_hash: Option<[u8; 32]>,
+) -> Result<Arc<usvg::Tree>, String> {
     thread_local! {
-        static TREES: RefCell<Cache<usize, usvg::Tree>> =
+        static TREES: RefCell<Cache<(usize, Option<[u8; 32]>), usvg::Tree>> =
             RefCell::new(Cache::new(2 * 1024 * 1024, 128));
     }
-    let key = source.as_ptr() as usize;
+    let key = (source.as_ptr() as usize, style_hash);
     TREES.with_borrow_mut(|cache| {
         if let Some(tree) = cache.get(&key) {
             return Ok(tree);
         }
-        let tree = parse()?;
+        let options = usvg::Options {
+            style_sheet: stylesheet.map(str::to_owned),
+            ..Default::default()
+        };
+        let tree = usvg::Tree::from_str(source, &options)
+            .map(Arc::new)
+            .map_err(|error| format!("parse symbolic icon {name}: {error}"))?;
         cache.insert(key, tree.clone(), source.len() * 4);
         Ok(tree)
     })
 }
 
-// Cache the final vector tile for both the simple path and the full SVG pipeline.
-// Symbolic tint applies to the final coverage, including mask luminance, filter
-// results, embedded images and gradient alpha. Never recolor the mask itself.
 fn record_icon(
     canvas: &Canvas,
     name: &str,
@@ -124,16 +120,29 @@ fn record_icon(
     color: Color,
     stylesheet: Option<&str>,
 ) -> Result<(), String> {
-    let tree = icon_tree(name, stylesheet)?;
+    let source = super::svg(name).ok_or_else(|| format!("unknown symbolic icon: {name}"))?;
+    let style_hash = stylesheet.map(|s| digest_bytes(s.as_bytes()));
+    record_icon_with(canvas, name, source, bounds, color, stylesheet, style_hash)
+}
+
+// Cache the final vector tile for both the simple path and the full SVG pipeline.
+// Symbolic tint applies to the final coverage, including mask luminance, filter
+// results, embedded images and gradient alpha. Never recolor the mask itself.
+fn record_icon_with(
+    canvas: &Canvas,
+    name: &str,
+    source: &str,
+    bounds: Rect,
+    color: Color,
+    stylesheet: Option<&str>,
+    style_hash: Option<[u8; 32]>,
+) -> Result<(), String> {
+    let tree = icon_tree(name, source, stylesheet, style_hash)?;
     if !color.is_finite() {
         return Err("icon tint must have finite channels".into());
     }
+    let (min, size) = check_bounds(bounds, "icon bounds must have positive finite dimensions")?;
     let art = Vec2::new(tree.size().width(), tree.size().height());
-    let size = Vec2::new(bounds.width(), bounds.height());
-    let min = Vec2::new(bounds.min.x, bounds.min.y);
-    if !size.is_finite() || !min.is_finite() || size.min_element() <= 0. {
-        return Err("icon bounds must have positive finite dimensions".into());
-    }
     let scale = (size / art).min_element();
     let inset = (size - art * scale) / 2.;
     let transform = Affine2::from_scale_angle_translation(Vec2::splat(scale), 0., min + inset);
@@ -152,9 +161,7 @@ fn record_icon(
             let mut result = Ok(());
             canvas.mask(
                 || canvas.rect(fitted, draw::Corners::Round(0.), color),
-                || {
-                    result = svg.draw(canvas, fitted, 1.);
-                },
+                || result = svg.draw(canvas, fitted, 1.),
             );
             return result;
         }
@@ -162,20 +169,19 @@ fn record_icon(
         return Err(reason.into());
     }
 
-    let color = color.map(|channel| channel.clamp(0., 1.));
+    let color = color.map(|c| c.clamp(0., 1.));
     let root_opacity = color.a * tree.root().opacity().get();
-    let mut work = ICON_WORK;
-    canvas.save();
-    canvas.clip_rect(fitted, draw::Corners::Round(0.));
-    if root_opacity < 1. {
-        canvas.save_layer(root_opacity);
-    }
-    let result = draw_group(canvas, tree.root(), art, transform, color, &mut work);
-    if root_opacity < 1. {
-        canvas.restore();
-    }
-    canvas.restore();
-    result
+    with_save(canvas, || {
+        canvas.clip_rect(fitted, draw::Corners::Round(0.));
+        canvas.transform(transform);
+        let draw = || draw_group(canvas, tree.root(), art, color);
+        if root_opacity < 1. {
+            with_layer(canvas, root_opacity, LayerEffect::Normal, draw);
+        } else {
+            draw();
+        }
+    });
+    Ok(())
 }
 
 fn outside_art(node: &usvg::Node, art: Vec2) -> bool {
@@ -225,14 +231,7 @@ fn check_simple(group: &usvg::Group, art: Vec2) -> Result<(), &'static str> {
     Ok(())
 }
 
-fn draw_group(
-    canvas: &Canvas,
-    group: &usvg::Group,
-    art: Vec2,
-    transform: Affine2,
-    color: Color,
-    work: &mut usize,
-) -> Result<(), String> {
+fn draw_group(canvas: &Canvas, group: &usvg::Group, art: Vec2, color: Color) {
     let [r, g, b] = color.to_rgb_array();
     for node in group.children() {
         if outside_art(node, art) {
@@ -240,48 +239,28 @@ fn draw_group(
         }
         match node {
             usvg::Node::Group(child) => {
-                let opacity = child.opacity().get();
-                if opacity < 1. {
-                    canvas.save_layer(opacity);
+                let op = child.opacity().get();
+                let draw = || draw_group(canvas, child, art, color);
+                if op < 1. {
+                    with_layer(canvas, op, LayerEffect::Normal, draw);
+                } else {
+                    draw();
                 }
-                let result = draw_group(canvas, child, art, transform, color, work);
-                if opacity < 1. {
-                    canvas.restore();
-                }
-                result?;
             }
             usvg::Node::Path(path) if path.is_visible() => {
-                let path_transform = transform * draw::svg::transform(path.abs_transform());
-                let tolerance = (0.25
-                    / path_transform
-                        .matrix2
-                        .x_axis
-                        .length()
-                        .max(path_transform.matrix2.y_axis.length()))
-                .clamp(0.001, 0.25);
-                for paint in draw::svg::paints(path) {
-                    let alpha = paint_alpha(paint.paint).expect("checked simple icon paint");
-                    let mesh = draw::tessellate(
-                        &draw::svg::path(&paint.path),
-                        None,
-                        paint.fill_rule,
-                        tolerance,
-                        work,
-                    )?;
-                    if !mesh.indices.is_empty() {
-                        canvas.save();
-                        canvas.transform(path_transform);
-                        canvas.mesh(
-                            mesh,
-                            Brush::solid(Color::new(r, g, b, paint.opacity * alpha)),
-                            None,
+                with_save(canvas, || {
+                    canvas.transform(draw::svg::transform(path.abs_transform()));
+                    for paint in draw::svg::paints(path) {
+                        let alpha = paint_alpha(paint.paint).expect("checked simple icon paint");
+                        canvas.fill(
+                            &draw::svg::path(&paint.path),
+                            Color::new(r, g, b, paint.opacity * alpha),
+                            paint.fill_rule,
                         );
-                        canvas.restore();
                     }
-                }
+                });
             }
             _ => {}
         }
     }
-    Ok(())
 }

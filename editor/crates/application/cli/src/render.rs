@@ -1,9 +1,6 @@
 use crate::render_options::Options;
 use shrimply_export_core::video::{ExportProgress, ExportVideoCodec, settings::VideoEncoder};
-#[cfg(not(target_os = "macos"))]
 use shrimply_export_core::vulkan::settings_backend;
-#[cfg(target_os = "macos")]
-use shrimply_export_metal::settings_backend;
 use shrimply_preferences_core as preferences;
 use shrimply_project_document::project;
 use std::{
@@ -61,30 +58,19 @@ pub fn export_ebi(job: ebi_cli::VideoExport<'_>) -> Result<String, String> {
     configuration.common.overwrite = true;
     configuration.common.benchmark = false;
     let preferences = preferences::snapshot(&preferences::open_with_defaults());
-    #[cfg(target_os = "macos")]
-    shrimply_export_metal::export_configured(
-        project,
+    let settings = shrimply_export_core::vulkan::configure(
         configuration,
-        preferences.temporal_decoder_pool_size as usize,
+        shrimply_export_core::vulkan::RenderResourceConfig {
+            maximum_temporal_decoders: preferences.temporal_decoder_pool_size as usize,
+            gpu_host_memory_gib: preferences.gpu_host_memory_gib,
+        },
+    );
+    shrimply_export_core::vulkan::export_project(
+        project,
+        settings,
         Default::default(),
-        &mut |_| {},
+        |_| {},
     )?;
-    #[cfg(not(target_os = "macos"))]
-    {
-        let settings = shrimply_export_core::vulkan::configure(
-            configuration,
-            shrimply_export_core::vulkan::RenderResourceConfig {
-                maximum_temporal_decoders: preferences.temporal_decoder_pool_size as usize,
-                gpu_host_memory_gib: preferences.gpu_host_memory_gib,
-            },
-        );
-        shrimply_export_core::vulkan::export_project(
-            project,
-            settings,
-            Default::default(),
-            |_| {},
-        )?;
-    }
     Ok(format.ffmpeg.to_owned())
 }
 
@@ -109,11 +95,7 @@ pub fn run(options: Options, force_version: bool) -> Result<(), String> {
     );
     let mut last_progress = Instant::now();
     let mut last_status = Vec::new();
-    #[cfg(not(target_os = "macos"))]
-    use shrimply_export_core::vulkan::export_project;
-    #[cfg(target_os = "macos")]
-    use shrimply_export_metal::export_project;
-    export_project(project, settings, Default::default(), |event| {
+    shrimply_export_core::vulkan::export_project(project, settings, Default::default(), |event| {
         let immediate = match &event {
             ExportProgress::Jobs(jobs) => {
                 let statuses = jobs.iter().map(|job| job.status);
@@ -143,7 +125,6 @@ pub fn run(options: Options, force_version: bool) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(target_os = "macos"))]
 fn settings(
     options: &Options,
     fps: panko_core::Fraction,
@@ -190,53 +171,6 @@ fn settings(
             gpu_host_memory_gib: preferences.gpu_host_memory_gib,
         },
     )
-}
-
-#[cfg(target_os = "macos")]
-fn settings(
-    options: &Options,
-    fps: panko_core::Fraction,
-    preferences: &preferences::PreferencesSnapshot,
-    encoder: VideoEncoder,
-) -> shrimply_export_metal::ExportSettings {
-    use shrimply_export_metal::{
-        ExportSettings, H264Entropy, VideoToolboxProfile, VideoToolboxRateControl,
-    };
-    ExportSettings {
-        path: options.output.clone(),
-        overwrite: options.overwrite,
-        benchmark: true,
-        video_encoder: encoder,
-        container: options.container,
-        fps,
-        background_alpha: if encoder.codec() == ExportVideoCodec::Gif {
-            0
-        } else {
-            u8::MAX
-        },
-        rate_control: VideoToolboxRateControl::AverageBitrate,
-        format_options: Default::default(),
-        profile: if encoder.codec() == ExportVideoCodec::H264 {
-            VideoToolboxProfile::H264Baseline
-        } else {
-            VideoToolboxProfile::HevcMain
-        },
-        bitrate_kbps: options.video_bitrate,
-        keyframe_interval_seconds: 2,
-        b_frames: 0,
-        h264_entropy: H264Entropy::Cabac,
-        prioritize_speed: false,
-        power_efficient: false,
-        spatial_aq: false,
-        max_reference_frames: 0,
-        include_audio: options.include_audio,
-        include_subtitles: options.include_subtitles,
-        audio_encoder: options.audio_encoder,
-        audio_sample_rate: options.audio_sample_rate,
-        audio_bitrate_kbps: options.audio_bitrate,
-        opus_bitrate_mode: Default::default(),
-        maximum_temporal_decoders: preferences.temporal_decoder_pool_size as usize,
-    }
 }
 
 /// Validate the session snapshot and output paths without initializing the exporter.

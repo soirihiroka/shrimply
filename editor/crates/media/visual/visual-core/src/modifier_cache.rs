@@ -340,7 +340,9 @@ fn bake_inner(
         Storage::Images => {
             for frame in 0..total {
                 if !output.join(image_frame_name(frame)).is_file() {
-                    return Err(format!("visual cache executor did not produce frame {frame}"));
+                    return Err(format!(
+                        "visual cache executor did not produce frame {frame}"
+                    ));
                 }
             }
         }
@@ -381,8 +383,8 @@ fn ready_entry(key: &CacheKey) -> Result<ReadyEntry, String> {
     let directory = cache_directory(key);
     let bytes = fs::read(directory.join(MANIFEST_NAME))
         .map_err(|e| format!("visual cache is missing its manifest: {e}"))?;
-    let m: Manifest =
-        serde_json::from_slice(&bytes).map_err(|e| format!("visual cache manifest is invalid: {e}"))?;
+    let m: Manifest = serde_json::from_slice(&bytes)
+        .map_err(|e| format!("visual cache manifest is invalid: {e}"))?;
     if m.version != CACHE_VERSION || m.kind != "visual" {
         return Err("visual cache version is unsupported; invalidate and rebake it".into());
     }

@@ -2,24 +2,14 @@
 
 use crate::{
     flow::{Align, Basis, Child, Direction, Flow, Justify, Plan},
-    scroll,
+    inset, resolve_len, scroll, union_bounds,
 };
 use fraction::Fraction;
 use ika_animation::math::{
     arithmetic, finite, float_arithmetic as calc, from_visual_f64, motion_lerp, to_f64,
     visual_lerp, visual_product,
 };
-use std::{collections::HashMap, sync::Arc};
-
-fn add(a: f64, b: f64) -> Result<f64, String> {
-    calc("+", a, b)
-}
-fn sub(a: f64, b: f64) -> Result<f64, String> {
-    calc("-", a, b)
-}
-fn mul(a: f64, b: f64) -> Result<f64, String> {
-    calc("*", a, b)
-}
+use std::{cell::RefCell, collections::HashMap, sync::Arc};
 
 /// Host dimensions keep authored units through measurement and reflow.
 pub trait Dimension: Copy {
@@ -111,35 +101,38 @@ pub trait Host<N> {
     fn list_transition(&self, id: &str) -> Result<Option<ListTransition<'_, N>>, String>;
 }
 
+thread_local! {
+    static FLOW_SCRATCH: RefCell<Vec<Child>> = const { RefCell::new(Vec::new()) };
+    static PLANS_SCRATCH: RefCell<HashMap<String, Arc<Plan>>> = RefCell::new(HashMap::new());
+}
+
 pub fn resolve<N: Node>(
     node: &mut N,
     viewport: [f64; 2],
     host: &mut impl Host<N>,
 ) -> Result<(), String> {
-    let mut measured = Measurement::default();
-    measure_boxes(
+    let mut measured = Measurement {
+        inputs: HashMap::new(),
+        plans: PLANS_SCRATCH.with_borrow_mut(std::mem::take),
+    };
+    measured.plans.clear();
+    let result = measure_boxes(
         node,
         Constraints::fixed(viewport),
         &mut measured,
         host,
         N::Text::default(),
         false,
-    )?;
-    place(node, viewport, false, &measured, host)
+    )
+    .and_then(|()| place(node, viewport, false, &measured, host));
+    measured.plans.clear();
+    PLANS_SCRATCH.with_borrow_mut(|slot| *slot = measured.plans);
+    result
 }
 
 struct Measurement<D> {
     inputs: HashMap<String, [Option<D>; 2]>,
     plans: HashMap<String, Arc<Plan>>,
-}
-
-impl<D> Default for Measurement<D> {
-    fn default() -> Self {
-        Self {
-            inputs: HashMap::new(),
-            plans: HashMap::new(),
-        }
-    }
 }
 
 impl<D: Dimension> Measurement<D> {
@@ -150,10 +143,7 @@ impl<D: Dimension> Measurement<D> {
     }
 
     fn input(&self, node: &impl Node<Dimension = D>) -> [Option<D>; 2] {
-        self.inputs
-            .get(node.id())
-            .copied()
-            .unwrap_or_else(|| node.size())
+        self.inputs.get(node.id()).copied().unwrap_or_else(|| node.size())
     }
 
     fn restore(&self, node: &mut impl Node<Dimension = D>) {
@@ -175,17 +165,13 @@ pub struct Constraints {
 
 impl Constraints {
     fn fixed([width, height]: [f64; 2]) -> Self {
-        Self {
-            width,
-            height: Some(height),
-            fit_width: false,
-        }
+        Self { width, height: Some(height), fit_width: false }
     }
 
     fn inset(self, padding: f64) -> Self {
         Self {
-            width: (self.width - 2. * padding).max(0.),
-            height: self.height.map(|h| (h - 2. * padding).max(0.)),
+            width: inset(self.width, padding),
+            height: self.height.map(|h| inset(h, padding)),
             fit_width: self.fit_width,
         }
     }
@@ -232,22 +218,17 @@ fn measure_boxes<N: Node>(
         .media_size()
         .map(|[w, h]| Ok::<_, String>([to_f64(w)?, to_f64(h)?]))
         .transpose()?;
-    let width = to_length(node.size()[0])?
+    let width = resolve_len(node.size()[0])?
         .or(physical.map(|s| s[0]))
         .unwrap_or(parent.width);
     if is_text {
-        node.constrain_text(from_visual_f64((width - 2. * padding).max(0.))?);
+        node.constrain_text(from_visual_f64(inset(width, padding))?);
     }
     host.measure(node)?;
-    let height = to_length(node.size()[1])?
+    let height = resolve_len(node.size()[1])?
         .or(physical.map(|s| s[1]))
         .or(if is_box { None } else { parent.height });
-    let available = Constraints {
-        width,
-        height,
-        fit_width,
-    }
-    .inset(padding);
+    let available = Constraints { width, height, fit_width }.inset(padding);
     let Some(child_count) = node.child_count() else {
         return Ok(());
     };
@@ -269,9 +250,9 @@ fn measure_boxes<N: Node>(
         return Ok(());
     }
     let mut flow_len = child_count;
-    if fit_width && let Some(destination_len) = host.destination_len(node.id())? {
+    if fit_width && let Some(dest) = host.destination_len(node.id())? {
         // Leaving elements are appended after destination items and must not enter flow.
-        flow_len = flow_len.min(destination_len);
+        flow_len = flow_len.min(dest);
     }
     let text = node.text();
     for child in node.children_mut().take(flow_len) {
@@ -295,76 +276,75 @@ fn measure_boxes<N: Node>(
         let mut plan = flow_positions(
             node.children().take(flow_len),
             style,
-            Constraints {
-                width,
-                height,
-                fit_width,
-            },
+            Constraints { width, height, fit_width },
             None,
         )?;
-        let used = Constraints {
-            width: plan.size[0],
-            height,
-            fit_width: false,
-        };
+        let used = Constraints { width: plan.size[0], height, fit_width: false };
         let available = used.inset(padding);
-        if fit_width {
-            let content_width = from_visual_f64(available.width)?;
-            let mut replan = false;
-            for child in node.children_mut().take(flow_len) {
-                let absolute = child.child_style().absolute;
-                let target = match measured.input(child)[0] {
-                    Some(w) if w.is_percentage() => {
-                        Some(percentage_length(w.value(), available.width)?)
-                    }
-                    None if direction == Direction::Column
-                        && !child.box_style().flex
-                        && child.kind() == Kind::Box =>
-                    {
-                        Some(content_width)
-                    }
-                    _ => None,
-                };
-                let resize = target.is_some_and(|t| child.size()[0].is_none_or(|w| w.value() != t));
-                if absolute || resize {
-                    measured.restore(child);
-                    measure_boxes(child, available, measured, host, text, true)?;
-                    replan |= !absolute;
-                }
-                replan |= !absolute && is_percentage(child.child_style().basis);
+        let main_axis = usize::from(direction == Direction::Column);
+        for flex_pass in [false, true] {
+            if !(if flex_pass { style.flex } else { fit_width }) {
+                continue;
             }
-            if replan {
-                plan = flow_positions(node.children().take(flow_len), style, used, None)?;
-            }
-        }
-        if style.flex {
-            let main_axis = usize::from(direction == Direction::Column);
-            let mut changed = false;
+            let content_width = (!flex_pass)
+                .then(|| from_visual_f64(available.width))
+                .transpose()?;
+            let mut dirty = false;
             for (child, item) in node.children_mut().take(flow_len).zip(plan.items.iter()) {
-                if child.child_style().absolute {
+                let absolute = child.child_style().absolute;
+                if flex_pass && absolute {
                     continue;
                 }
-                let size_changed = |size: [f64; 2]| {
-                    size.into_iter().zip(item.size).any(|(a, b)| {
+                let size_differs = |sz: [f64; 2]| {
+                    sz.into_iter().zip(item.size).any(|(a, b)| {
                         (a - b).abs() > f64::from(f32::EPSILON) * a.abs().max(b.abs()).max(1.)
                     })
                 };
-                if size_changed(item.input_size) {
-                    measured.restore(child);
-                    let mut dimensions = measured.input(child);
-                    for (axis, field) in dimensions.iter_mut().enumerate() {
-                        if axis == main_axis || field.is_some() {
-                            *field = Some(N::Dimension::points(from_visual_f64(item.size[axis])?));
+                let remeasure = if flex_pass {
+                    size_differs(item.input_size)
+                } else {
+                    let target = match measured.input(child)[0] {
+                        Some(w) if w.is_percentage() => {
+                            Some(percentage_length(w.value(), available.width)?)
                         }
+                        None if direction == Direction::Column
+                            && !child.box_style().flex
+                            && child.kind() == Kind::Box =>
+                        {
+                            content_width
+                        }
+                        _ => None,
+                    };
+                    absolute
+                        || target.is_some_and(|t| child.size()[0].is_none_or(|w| w.value() != t))
+                };
+                if remeasure {
+                    measured.restore(child);
+                    if flex_pass {
+                        let mut dims = measured.input(child);
+                        for (ax, field) in dims.iter_mut().enumerate() {
+                            if ax == main_axis || field.is_some() {
+                                *field = Some(N::Dimension::points(from_visual_f64(item.size[ax])?));
+                            }
+                        }
+                        child.set_size(dims);
                     }
-                    child.set_size(dimensions);
                     measure_boxes(child, available, measured, host, text, true)?;
-                    // Preserve the flex allocation when remeasurement fits it.
-                    changed |= size_changed(extent(child, true)?);
+                    dirty |= if flex_pass {
+                        size_differs(extent(child, true)?)
+                    } else {
+                        !absolute
+                    };
                 }
+                dirty |= !flex_pass && !absolute && is_percentage(child.child_style().basis);
             }
-            if changed {
-                plan = flow_positions(node.children().take(flow_len), style, used, Some(&plan))?;
+            if dirty {
+                plan = flow_positions(
+                    node.children().take(flow_len),
+                    style,
+                    used,
+                    flex_pass.then_some(plan.as_ref()),
+                )?;
             }
         }
         for child in node.children_mut().skip(flow_len) {
@@ -375,23 +355,20 @@ fn measure_boxes<N: Node>(
             measured.plans.insert(node.id().to_owned(), plan);
         }
     } else if is_box && node.size().iter().any(Option::is_none) {
-        let (mut low, mut high) = ([0.0f64; 2], [0.0f64; 2]);
+        let mut bounds = [0.0f64; 4];
         for child in node.children() {
-            let (child_low, child_high) = child.positioned_bounds()?;
-            for axis in 0..2 {
-                low[axis] = low[axis].min(child_low[axis]);
-                high[axis] = high[axis].max(child_high[axis]);
-            }
+            let (lo, hi) = child.positioned_bounds()?;
+            union_bounds(&mut bounds, [lo[0], lo[1], hi[0], hi[1]]);
         }
-        let mut dimensions = node.size();
-        for (axis, field) in dimensions.iter_mut().enumerate() {
+        let mut dims = node.size();
+        for (ax, field) in dims.iter_mut().enumerate() {
             if field.is_none() {
                 *field = Some(N::Dimension::points(from_visual_f64(
-                    high[axis] - low[axis] + 2. * padding,
+                    bounds[ax + 2] - bounds[ax] + 2. * padding,
                 )?));
             }
         }
-        node.set_size(dimensions);
+        node.set_size(dims);
     }
     Ok(())
 }
@@ -403,115 +380,107 @@ fn place<N: Node>(
     measured: &Measurement<N::Dimension>,
     host: &impl Host<N>,
 ) -> Result<(), String> {
-    resolve_dimensions(node, parent)?;
+    if node.size().iter().flatten().any(|d| !d.is_points()) {
+        resolve_dimensions(node, parent)?;
+    }
     let anchor = node.anchor();
     if anchor.horizontal_origin.is_percentage() {
-        let width = to_length(node.size()[0])?.unwrap_or(parent[0]);
-        let origin = add(
-            mul(to_f64(anchor.horizontal_origin.value())?, width)?,
+        let width = resolve_len(node.size()[0])?.unwrap_or(parent[0]);
+        let origin = calc(
+            "+",
+            calc("*", to_f64(anchor.horizontal_origin.value())?, width)?,
             to_f64(anchor.horizontal_offset)?,
         )?;
         node.set_horizontal_origin(from_visual_f64(origin)?);
     }
     let (position, percent) = node.position();
     if percent {
-        let resolved = [mul(position[0], parent[0])?, mul(position[1], parent[1])?];
+        let resolved = [
+            calc("*", position[0], parent[0])?,
+            calc("*", position[1], parent[1])?,
+        ];
         node.place(resolved, false);
     }
     if anchor.projected {
         let (position, _) = node.position();
-        for axis in 0..2 {
-            position[axis] = add(position[axis], parent[axis] / 2.)?;
+        for ax in 0..2 {
+            position[ax] = calc("+", position[ax], parent[ax] / 2.)?;
         }
         return Ok(());
     }
 
     let (low, high) = frame_bounds(node, Some(parent), in_flow)?;
     let (position, _) = node.position();
-    for axis in 0..2 {
-        let alignment = match anchor.alignment[axis] {
-            Align::Start => 0.,
-            Align::Center => 0.5,
-            Align::End => 1.,
-        };
-        let own = add(low[axis], mul(sub(high[axis], low[axis])?, alignment)?)?;
-        let shift = add(
-            sub(mul(parent[axis], alignment)?, own)?,
-            anchor.offset[axis],
-        )?;
-        position[axis] = add(position[axis], shift)?;
+    for ax in 0..2 {
+        let align = anchor.alignment[ax].factor();
+        let own = calc("+", low[ax], calc("*", calc("-", high[ax], low[ax])?, align)?)?;
+        let shift = calc("+", calc("-", calc("*", parent[ax], align)?, own)?, anchor.offset[ax])?;
+        position[ax] = calc("+", position[ax], shift)?;
     }
 
-    if node.child_count().is_some_and(|count| count != 0) {
-        let [width, height] = node.size();
+    if node.child_count().is_some_and(|c| c != 0) {
+        let [w, h] = node.size();
         let size = [
-            to_length(width)?.unwrap_or(parent[0]),
-            to_length(height)?.unwrap_or(parent[1]),
+            resolve_len(w)?.unwrap_or(parent[0]),
+            resolve_len(h)?.unwrap_or(parent[1]),
         ];
         let style = node.box_style();
         if style.direction.is_some() {
             let animated = host
                 .list_transition(node.id())?
-                .map(|selection| list_positions(node, style, size, selection))
+                .map(|sel| list_positions(node, style, size, sel))
                 .transpose()?;
-            let positions = if animated.is_none() {
-                Some(if let Some(plan) = measured.plans.get(node.id()) {
-                    plan.clone()
-                } else {
-                    flow_positions(node.children(), style, Constraints::fixed(size), None)?
-                })
-            } else {
-                None
+            let plan = match (&animated, measured.plans.get(node.id())) {
+                (Some(_), _) => None,
+                (None, Some(p)) => Some(p.clone()),
+                (None, None) => {
+                    Some(flow_positions(node.children(), style, Constraints::fixed(size), None)?)
+                }
             };
             for (index, child) in node.children_mut().enumerate() {
                 let absolute = child.child_style().absolute;
-                if style.flex
-                    && !absolute
-                    && let Some(plan) = &positions
-                {
-                    child.set_size(point_size::<N::Dimension>(plan.items[index].size)?);
-                }
-                let position = if let Some(animated) = &animated {
-                    let item = &animated[index];
+                let pos = if let Some(item) = animated.as_ref().map(|a| &a[index]) {
                     let opacity = child.appearance().0;
                     *opacity = visual_product(*opacity, item.opacity)?;
-                    let mut position = item.position;
+                    let mut pos = item.position;
                     if item.scale != Fraction::from(1) {
                         if !absolute {
-                            let (low, high) = frame_bounds(child, Some(size), false)?;
-                            let shrink = sub(1., to_f64(item.scale)?)?;
-                            for axis in 0..2 {
-                                let center = add(low[axis] / 2., high[axis] / 2.)?;
-                                position[axis] = add(position[axis], mul(center, shrink)?)?;
+                            let (lo, hi) = frame_bounds(child, Some(size), false)?;
+                            let shrink = calc("-", 1., to_f64(item.scale)?)?;
+                            for ax in 0..2 {
+                                let center = calc("+", lo[ax] / 2., hi[ax] / 2.)?;
+                                pos[ax] = calc("+", pos[ax], calc("*", center, shrink)?)?;
                             }
                         }
                         let scale = child.appearance().1;
                         *scale = visual_product(*scale, item.scale)?;
                     }
-                    position
+                    pos
                 } else {
-                    positions.as_ref().expect("static flow positions").items[index].position
+                    let item = &plan.as_ref().expect("static flow positions").items[index];
+                    if style.flex && !absolute {
+                        child.set_size(point_size::<N::Dimension>(item.size)?);
+                        child.resize_media()?;
+                    }
+                    item.position
                 };
                 if !absolute {
-                    child.place(position, true);
+                    child.place(pos, true);
                 }
                 place(child, size, !absolute, measured, host)?;
             }
         } else {
             let padding = to_f64(style.padding)?;
-            let inner = [
-                (size[0] - 2. * padding).max(0.),
-                (size[1] - 2. * padding).max(0.),
-            ];
+            let inner = size.map(|s| inset(s, padding));
             for child in node.children_mut() {
                 place(child, inner, false, measured, host)?;
                 for value in child.position().0 {
-                    *value = add(*value, padding)?;
+                    *value = calc("+", *value, padding)?;
                 }
             }
         }
     }
-    if node.position().0.iter().any(|value| !value.is_finite()) {
+    if node.position().0.iter().any(|v| !v.is_finite()) {
         return Err("layout arithmetic overflow".into());
     }
     scroll::resolve(node)
@@ -525,12 +494,11 @@ fn frame_bounds<N: Node>(
     let kind = node.kind();
     if matches!(kind, Kind::Code | Kind::Box) {
         let mut size = [0.; 2];
-        for (axis, dimension) in node.size().into_iter().enumerate() {
-            size[axis] = to_length(dimension)?
-                .or_else(|| parent.map(|p| p[axis]))
+        for (ax, dim) in node.size().into_iter().enumerate() {
+            size[ax] = resolve_len(dim)?
+                .or_else(|| parent.map(|p| p[ax]))
                 .ok_or("flow child Box requires resolved dimensions")?;
         }
-        // Flow places the layout box. Its border and transform affect paint.
         if in_flow {
             return Ok(([0.; 2], size));
         }
@@ -542,8 +510,8 @@ fn frame_bounds<N: Node>(
         return Ok((
             [-half_stroke; 2],
             [
-                add(mul(size[0], scale)?, half_stroke)?,
-                add(mul(size[1], scale)?, half_stroke)?,
+                calc("+", calc("*", size[0], scale)?, half_stroke)?,
+                calc("+", calc("*", size[1], scale)?, half_stroke)?,
             ],
         ));
     }
@@ -559,17 +527,13 @@ fn frame_bounds<N: Node>(
     } else {
         0.
     };
-    let dimensions = if kind == Kind::Media {
-        [None, None]
-    } else {
-        node.size()
-    };
-    for (axis, dimension) in dimensions.into_iter().enumerate() {
-        low[axis] = sub(low[axis], padding)?;
-        high[axis] = if let Some(dimension) = dimension {
-            add(low[axis], mul(to_f64(dimension.value())?, scale)?)?
+    let dims = if kind == Kind::Media { [None, None] } else { node.size() };
+    for (ax, dim) in dims.into_iter().enumerate() {
+        low[ax] = calc("-", low[ax], padding)?;
+        high[ax] = if let Some(dim) = dim {
+            calc("+", low[ax], calc("*", to_f64(dim.value())?, scale)?)?
         } else {
-            add(high[axis], padding)?
+            calc("+", high[ax], padding)?
         };
     }
     Ok((low, high))
@@ -577,7 +541,7 @@ fn frame_bounds<N: Node>(
 
 pub fn extent<N: Node>(node: &N, in_flow: bool) -> Result<[f64; 2], String> {
     let (low, high) = frame_bounds(node, None, in_flow)?;
-    Ok([sub(high[0], low[0])?, sub(high[1], low[1])?])
+    Ok([calc("-", high[0], low[0])?, calc("-", high[1], low[1])?])
 }
 
 /// Normalize measured children for the bounded shared flex cache.
@@ -597,30 +561,7 @@ pub fn flow_positions<'a, N: Node + 'a>(
             Err("flex_basis requires nonnegative points or a percentage".to_string())
         }
     };
-    let mut children = children
-        .map(|child| {
-            let cs = child.child_style();
-            let size = if cs.absolute {
-                [0.; 2]
-            } else {
-                extent(child, true)?
-            };
-            let (grow, shrink) = (to_f64(cs.grow)?, to_f64(cs.shrink)?);
-            if grow < 0. || shrink < 0. {
-                return Err("flex factors must be nonnegative".into());
-            }
-            let basis = cs.basis.map(parse_basis).transpose()?;
-            let flexible = style.flex && !cs.absolute;
-            Ok(Child {
-                size,
-                grow: if flexible { grow } else { 0. },
-                shrink: if flexible { shrink } else { 0. },
-                basis: if flexible { basis } else { None },
-                absolute: cs.absolute,
-            })
-        })
-        .collect::<Result<Vec<_>, String>>()?;
-    Flow {
+    let flow = Flow {
         width: constraints.width,
         fit: constraints.fit_width,
         height: constraints.height,
@@ -630,8 +571,28 @@ pub fn flow_positions<'a, N: Node + 'a>(
         justify: style.justify,
         align: style.align,
         wrap: style.wrap,
-    }
-    .resolve(&mut children, previous)
+    };
+    FLOW_SCRATCH.with_borrow_mut(|buf| {
+        buf.clear();
+        for child in children {
+            let cs = child.child_style();
+            let size = if cs.absolute { [0.; 2] } else { extent(child, true)? };
+            let (grow, shrink) = (to_f64(cs.grow)?, to_f64(cs.shrink)?);
+            if grow < 0. || shrink < 0. {
+                return Err("flex factors must be nonnegative".into());
+            }
+            let basis = cs.basis.map(parse_basis).transpose()?;
+            let flexible = style.flex && !cs.absolute;
+            buf.push(Child {
+                size,
+                grow: if flexible { grow } else { 0. },
+                shrink: if flexible { shrink } else { 0. },
+                basis: if flexible { basis } else { None },
+                absolute: cs.absolute,
+            });
+        }
+        flow.resolve(buf, previous)
+    })
 }
 
 struct ListPlacement {
@@ -646,51 +607,38 @@ fn list_positions<N: Node>(
     size: [f64; 2],
     selection: ListTransition<'_, N>,
 ) -> Result<Vec<ListPlacement>, String> {
-    // Entry/exit should be a subtle emphasis, not shrinking the item to a dot.
     const LIST_SCALE_PERCENT: u64 = 92;
-    let minimum_scale = Fraction::new(LIST_SCALE_PERCENT, 100u64);
-    let by_id: HashMap<_, _> = node.children().map(|child| (child.id(), child)).collect();
-    fn positions_map<'a, N: Node>(
-        items: &[&'a N],
-        by_id: &HashMap<&'a str, &'a N>,
-        style: BoxStyle,
-        size: [f64; 2],
-    ) -> Result<HashMap<&'a str, [f64; 2]>, String> {
+    let min_scale = Fraction::new(LIST_SCALE_PERCENT, 100u64);
+    let by_id: HashMap<_, _> = node.children().map(|c| (c.id(), c)).collect();
+    let mut spans: HashMap<&str, [Option<[f64; 2]>; 2]> = HashMap::with_capacity(by_id.len());
+    for (slot, items) in [&selection.from, &selection.to].into_iter().enumerate() {
         let plan = flow_positions(
-            items
-                .iter()
-                .map(|&item| by_id.get(item.id()).copied().unwrap_or(item)),
+            items.iter().map(|&item| by_id.get(item.id()).copied().unwrap_or(item)),
             style,
             Constraints::fixed(size),
             None,
         )?;
-        Ok(items
-            .iter()
-            .zip(plan.items.iter())
-            .map(|(n, item)| (n.id(), item.position))
-            .collect())
+        for (n, item) in items.iter().zip(plan.items.iter()) {
+            spans.entry(n.id()).or_default()[slot] = Some(item.position);
+        }
     }
-    let from = positions_map(&selection.from, &by_id, style, size)?;
-    let to = positions_map(&selection.to, &by_id, style, size)?;
     node.children()
         .map(|child| {
-            let (a, b) = (from.get(child.id()), to.get(child.id()));
+            let [a, b] = spans.get(child.id()).copied().unwrap_or_default();
             let (leaving, entering) = (a.is_some() && b.is_none(), a.is_none() && b.is_some());
-            let visibility = if leaving {
+            let opacity = if leaving {
                 arithmetic("-", 1.into(), selection.appearance)?
             } else if entering {
                 selection.appearance
             } else {
                 1.into()
             };
-            let a = a
-                .or(b)
-                .ok_or("list transition is missing a child identity")?;
+            let a = a.or(b).ok_or("list transition is missing a child identity")?;
             let b = b.unwrap_or(a);
             let scale = if leaving {
-                visual_lerp(minimum_scale, 1.into(), visibility)?
+                visual_lerp(min_scale, 1.into(), opacity)?
             } else if entering {
-                visual_lerp(minimum_scale, 1.into(), selection.progress.max(0.into()))?
+                visual_lerp(min_scale, 1.into(), selection.progress.max(0.into()))?
             } else {
                 1.into()
             };
@@ -699,52 +647,48 @@ fn list_positions<N: Node>(
                     motion_lerp(a[0], b[0], selection.progress, true)?,
                     motion_lerp(a[1], b[1], selection.progress, true)?,
                 ],
-                opacity: visibility,
+                opacity,
                 scale,
             })
         })
         .collect()
 }
 
-fn to_length(dimension: Option<impl Dimension>) -> Result<Option<f64>, String> {
-    dimension.map(|d| to_f64(d.value())).transpose()
-}
-
-fn point_size<D: Dimension>([width, height]: [f64; 2]) -> Result<[Option<D>; 2], String> {
+fn point_size<D: Dimension>([w, h]: [f64; 2]) -> Result<[Option<D>; 2], String> {
     Ok([
-        Some(D::points(from_visual_f64(width)?)),
-        Some(D::points(from_visual_f64(height)?)),
+        Some(D::points(from_visual_f64(w)?)),
+        Some(D::points(from_visual_f64(h)?)),
     ])
 }
 
-fn is_percentage(dimension: Option<impl Dimension>) -> bool {
-    dimension.is_some_and(Dimension::is_percentage)
+fn is_percentage(dim: Option<impl Dimension>) -> bool {
+    dim.is_some_and(Dimension::is_percentage)
 }
 
 fn percentage_length(value: Fraction, parent: f64) -> Result<Fraction, String> {
-    from_visual_f64(mul(to_f64(value)?, parent)?)
+    from_visual_f64(calc("*", to_f64(value)?, parent)?)
 }
 
 fn resolve_dimensions<N: Node>(node: &mut N, parent: [f64; 2]) -> Result<(), String> {
     let mut size = node.size();
-    for (axis, field) in size.iter_mut().enumerate() {
-        if let Some(dimension) = field {
-            if dimension.is_percentage() {
-                *dimension =
-                    N::Dimension::points(percentage_length(dimension.value(), parent[axis])?);
+    let mut changed = false;
+    for (ax, field) in size.iter_mut().enumerate() {
+        if let Some(dim) = field {
+            if dim.is_percentage() {
+                *dim = N::Dimension::points(percentage_length(dim.value(), parent[ax])?);
+                changed = true;
             }
-            if !dimension.is_points()
-                || !finite(&dimension.value())
-                || dimension.value() < Fraction::from(0)
-            {
+            if !dim.is_points() || !finite(&dim.value()) || dim.value() < Fraction::from(0) {
                 return Err(format!(
                     "{}.{} must resolve to a positive finite length inside its parent",
                     node.id(),
-                    if axis == 0 { "width" } else { "height" },
+                    ["width", "height"][ax],
                 ));
             }
         }
     }
-    node.set_size(size);
+    if changed {
+        node.set_size(size);
+    }
     node.resize_media()
 }

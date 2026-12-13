@@ -6,7 +6,7 @@ mod scrolling;
 mod selection;
 
 use actions::*;
-use scrolling::*;
+use scrolling::handle_scroll;
 pub(crate) use selection::select_item_in_context;
 pub use selection::set_timeline_selection;
 use selection::{activate_track_button, timeline_cut};
@@ -16,74 +16,52 @@ pub fn content_y(view: TimelineViewState, y: f64) -> f64 {
     y.max(RULER_HEIGHT) + view.scroll_y
 }
 
-#[derive(Clone, Copy)]
-struct TimelinePointerInput {
-    pressed: bool,
-    down: bool,
-    released: bool,
-    middle_pressed: bool,
-    middle_down: bool,
-    middle_released: bool,
-    press_origin: Option<Vec2>,
-    release_pos: Option<Vec2>,
-    position: Option<Vec2>,
-}
-
 pub(crate) fn handle_timeline_input(
-    project: &Rc<RefCell<Project>>,
-    player_state: &SharedPlayerState,
-    selection_state: &SharedSelectionState,
     runtime: &mut Scene,
     viewport: TrackViewport,
     frame_step_seconds: f64,
 ) {
-    let TrackViewport {
-        timeline_width,
-        height,
-        track_content_height,
-        duration_seconds,
-    } = viewport;
-    for scroll in std::mem::take(&mut runtime.pending_scrolls) {
-        // Surface input already includes native momentum; only wheel input needs easing.
+    std::mem::swap(&mut runtime.scroll_scratch, &mut runtime.pending_scrolls);
+    for scroll in runtime.scroll_scratch.drain(..) {
         if !scroll.ctrl && scroll.input == TimelineScrollInput::Wheel {
             let (horizontal, vertical) = runtime.scrollbars_for(viewport);
             if let Some(scrollbar) = vertical {
-                let scrollbar_delta = if scroll.delta.y.abs() > f32::EPSILON {
+                let delta = if scroll.delta.y.abs() > f32::EPSILON {
                     scroll.delta.y as f64
                 } else {
                     scroll.delta.x as f64
                 };
-                let event = runtime.vertical_scrollbar.scroll_units_at(
-                    scrollbar,
-                    scroll.pointer,
-                    scrollbar_delta,
-                    |value| runtime.view.scroll_y = value,
-                );
-                if event.handled {
+                if runtime
+                    .vertical_scrollbar
+                    .scroll_units_at(scrollbar, scroll.pointer, delta, |v| runtime.view.scroll_y = v)
+                    .handled
+                {
                     runtime.horizontal_scrollbar.cancel_scroll();
                     runtime.overscroll = None;
                     continue;
                 }
             }
-            let scrollbar_delta = if scroll.delta.x.abs() > f32::EPSILON {
+            let delta = if scroll.delta.x.abs() > f32::EPSILON {
                 scroll.delta.x as f64
             } else {
                 scroll.delta.y as f64
             };
-            let event = runtime.horizontal_scrollbar.scroll_pages_at(
-                horizontal,
-                scroll.pointer,
-                crate::math::scrollbar_wheel_pages(scrollbar_delta),
-                |value| runtime.view.scroll_seconds = value,
-            );
-            if event.handled {
+            if runtime
+                .horizontal_scrollbar
+                .scroll_pages_at(
+                    horizontal,
+                    scroll.pointer,
+                    crate::math::scrollbar_wheel_pages(delta),
+                    |v| runtime.view.scroll_seconds = v,
+                )
+                .handled
+            {
                 runtime.vertical_scrollbar.cancel_scroll();
                 runtime.overscroll = None;
                 continue;
             }
         }
-        runtime.horizontal_scrollbar.cancel_scroll();
-        runtime.vertical_scrollbar.cancel_scroll();
+        runtime.cancel_scrollbars();
         let previous_zoom = runtime.view.seconds_per_pixel;
         runtime.overscroll = handle_scroll(&mut runtime.view, scroll, viewport, frame_step_seconds)
             .map(|(edge, distance)| TimelineOverscroll {
@@ -96,112 +74,63 @@ pub(crate) fn handle_timeline_input(
         }
     }
 
-    let playhead = player_state::current_time(player_state);
-    runtime.update_snapping(&project.borrow(), playhead);
+    let playhead = player_state::current_time(&runtime.player);
+    let project_rc = runtime.project.clone();
+    runtime.update_snapping(&project_rc.borrow(), playhead);
 
-    let pointer = TimelinePointerInput {
-        pressed: runtime.primary_pressed,
-        down: runtime.primary_down,
-        released: runtime.primary_released,
-        middle_pressed: runtime.middle_pressed,
-        middle_down: runtime.middle_down,
-        middle_released: runtime.middle_released,
-        press_origin: runtime.pointer_press_origin,
-        release_pos: runtime.pointer_release_pos,
-        position: runtime.pointer_pos,
-    };
-
-    let hover_pos = if runtime.pointer_touch && !pointer.down && !pointer.released {
-        None
-    } else {
-        pointer.position
-    };
-    let hovered_button = hover_pos.and_then(|pos| {
-        let project = project.borrow();
-        track_button_at(&project, runtime.view, pos.x as f64, pos.y as f64)
-    });
+    let hover_pos = (!runtime.pointer_touch || runtime.primary_down || runtime.primary_released)
+        .then_some(runtime.pointer_pos)
+        .flatten();
+    let hovered_button = hover_pos
+        .and_then(|pos| track_button_at(&project_rc.borrow(), runtime.view, pos.x.into(), pos.y.into()));
     update_track_button_hover(runtime, hovered_button);
     if let Some(pos) = hover_pos {
-        let project = project.borrow();
-        update_cut_preview(
-            runtime,
-            &project,
-            selection_state,
-            pos.x as f64,
-            pos.y as f64,
-        );
+        update_cut_preview(runtime, &project_rc.borrow(), pos.x.into(), pos.y.into());
     } else {
         runtime.cut_preview = None;
     }
 
     let hovered = hover_pos.is_some_and(|pos| {
-        pos.x >= 0.0 && pos.y >= 0.0 && pos.x <= runtime.viewport.width() && pos.y <= height as f32
+        pos.x >= 0.0 && pos.y >= 0.0 && pos.x <= runtime.viewport.width() && pos.y <= viewport.height as f32
     });
-    if !hovered
-        && matches!(runtime.view.drag_mode, DragMode::None)
-        && runtime.pressed_track_button.is_none()
-    {
+    if !hovered && runtime.view.drag_mode == DragMode::None && runtime.pressed_track_button.is_none() {
         return;
     }
 
-    if pointer.middle_pressed
-        && let Some(pos) = pointer.press_origin.or(pointer.position)
+    if runtime.middle_pressed
+        && let Some(pos) = runtime.pointer_press_origin.or(runtime.pointer_pos)
     {
         runtime.view.begin_pan(pos.as_dvec2());
     }
-
-    if (pointer.middle_down || pointer.middle_released)
-        && let Some(pos) = pointer.position
-        && matches!(runtime.view.drag_mode, DragMode::MiddlePan)
+    if (runtime.middle_down || runtime.middle_released)
+        && let Some(pos) = runtime.pointer_pos
+        && runtime.view.drag_mode == DragMode::MiddlePan
     {
-        let min_seconds_per_pixel = min_seconds_per_pixel(frame_step_seconds);
         runtime.view.pan_to(pos.as_dvec2());
-        runtime.view.clamp(
-            duration_seconds,
-            timeline_width,
-            min_seconds_per_pixel,
-            track_content_height,
-            height,
-        );
+        viewport.clamp(&mut runtime.view, min_seconds_per_pixel(frame_step_seconds));
     }
 
-    if pointer.pressed
-        && let Some(pos) = pointer.press_origin.or(pointer.position)
+    if runtime.primary_pressed
+        && let Some(pos) = runtime.pointer_press_origin.or(runtime.pointer_pos)
     {
-        let project = project.borrow();
-        begin_pointer_action(
-            pos,
-            &project,
-            player_state,
-            selection_state,
-            runtime,
-            viewport,
-        );
-        if matches!(
-            runtime.view.drag_mode,
-            DragMode::Item | DragMode::ResizeItem
-        ) {
+        let project = project_rc.borrow();
+        begin_pointer_action(pos, &project, runtime, viewport);
+        if matches!(runtime.view.drag_mode, DragMode::Item | DragMode::ResizeItem) {
             runtime.update_snapping(&project, playhead);
         }
     }
-
-    if (pointer.down || pointer.released)
-        && let Some(pos) = pointer.release_pos.or(pointer.position)
+    if (runtime.primary_down || runtime.primary_released)
+        && let Some(pos) = runtime.pointer_release_pos.or(runtime.pointer_pos)
     {
-        let project = project.borrow();
-        update_pointer_action(pos, &project, selection_state, runtime, viewport);
+        update_pointer_action(pos, &project_rc.borrow(), runtime, viewport);
     }
-
-    if pointer.released {
-        let fallback = vec2(
-            runtime.view.drag_start_x as f32,
-            runtime.view.drag_start_y as f32,
-        );
-        let pos = pointer.release_pos.or(pointer.position).unwrap_or(fallback);
+    if runtime.primary_released {
+        let fallback = vec2(runtime.view.drag_start_x as f32, runtime.view.drag_start_y as f32);
+        let pos = runtime.pointer_release_pos.or(runtime.pointer_pos).unwrap_or(fallback);
         if std::mem::take(&mut runtime.suppress_double_click_selection)
             && runtime.scrollbar_at(pos).is_none()
             && let Some((key, duration)) = insert_caption_on_double_click(
-                project,
+                &project_rc,
                 pos.x.into(),
                 pos.y.into(),
                 runtime.view,
@@ -209,22 +138,17 @@ pub(crate) fn handle_timeline_input(
                 runtime.default_visual_duration,
             )
         {
-            set_timeline_selection(&project.borrow(), selection_state, vec![key], Some(key));
+            set_timeline_selection(&project_rc.borrow(), &runtime.selection, vec![key], Some(key));
             player_state::refresh_project(
-                player_state,
-                ProjectChange {
-                    duration: Some(duration),
-                    captions: key.kind == TrackKind::Caption,
-                    ..Default::default()
-                },
+                &runtime.player,
+                project_change_for_kinds(Some(duration), [key.kind], false, false),
             );
             runtime.pointer_cancelled();
             return;
         }
-        end_pointer_action(pos, project, player_state, selection_state, runtime);
+        end_pointer_action(pos, runtime);
     }
-
-    if pointer.middle_released && matches!(runtime.view.drag_mode, DragMode::MiddlePan) {
+    if runtime.middle_released && runtime.view.drag_mode == DragMode::MiddlePan {
         runtime.view.drag_mode = DragMode::None;
         runtime.view.drag_moved = false;
     }
@@ -237,8 +161,7 @@ fn update_track_button_hover(runtime: &mut Scene, hovered: Option<TrackButtonId>
     if let Some(id) = runtime.hovered_track_button
         && let Some(button) = runtime.track_buttons.get_mut(&id)
     {
-        runtime.track_controls_animating |=
-            button.event(nori::button::Event::PointerLeft).animating;
+        runtime.track_controls_animating |= button.event(nori::button::Event::PointerLeft).animating;
     }
     if let Some(id) = hovered {
         runtime.track_controls_animating |= runtime
@@ -251,21 +174,14 @@ fn update_track_button_hover(runtime: &mut Scene, hovered: Option<TrackButtonId>
     runtime.hovered_track_button = hovered;
 }
 
-fn update_cut_preview(
-    runtime: &mut Scene,
-    project: &Project,
-    selection_state: &SharedSelectionState,
-    x: f64,
-    y: f64,
-) {
+fn update_cut_preview(runtime: &mut Scene, project: &Project, x: f64, y: f64) {
     if !runtime.cut_enabled || !matches!(runtime.view.drag_mode, DragMode::None | DragMode::Cut) {
         runtime.cut_preview = None;
         return;
     }
-
     runtime.cut_preview = crate::cutting::preview(
         project,
-        &selection_state::selected_item_addresses(selection_state, project),
+        &selection_state::selected_item_addresses(&runtime.selection, project),
         runtime.cut_preview.as_ref(),
         crate::cutting::PreviewRequest {
             view: runtime.view,
@@ -294,6 +210,5 @@ pub fn insert_caption_on_double_click(
     )?;
     let duration = project_state.duration();
     crate::project::commit_edit(&project_state, "create-text-item-on-double-click");
-    drop(project_state);
     Some((item_key, duration))
 }

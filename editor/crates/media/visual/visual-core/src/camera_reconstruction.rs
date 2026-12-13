@@ -423,7 +423,13 @@ fn motion(sample: &TrackSample) -> InterpolatedCameraMotion {
     }
 }
 
-fn set_progress(id: Uuid, run_id: RunId, message: String, completed_frames: u64, total_frames: u64) {
+fn set_progress(
+    id: Uuid,
+    run_id: RunId,
+    message: String,
+    completed_frames: u64,
+    total_frames: u64,
+) {
     JOBS.update_active(&id, run_id, |current| {
         if !current.cancel.is_cancelled() {
             current.status = if message.starts_with("Loading ") {
@@ -538,14 +544,15 @@ fn run_analysis(
         .map_err(|e| format!("could not create 3D tracking archive: {e}"))?;
     shrimply_compute_client::write_tracking_3d_archive_header(archive.as_file_mut(), &request)?;
     let rendering = crate::workers::begin_rendering()?;
-    let mut renderer = (renderer_factory)()
-        .map_err(|e| format!("could not create source-track renderer: {e}"))?;
+    let mut renderer =
+        (renderer_factory)().map_err(|e| format!("could not create source-track renderer: {e}"))?;
     let mut visible_frames = 0_u64;
     for sample_index in 0..frame_count {
         if cancellation.is_cancelled() {
             return Err(ANALYSIS_CANCELLED.into());
         }
-        let numerator = i64::try_from(sample_index).map_err(|_| "camera analysis has too many frames")?;
+        let numerator =
+            i64::try_from(sample_index).map_err(|_| "camera analysis has too many frames")?;
         let position = analysis_position_start
             .saturating_add(Time::from_fraction(numerator, i64::from(analysis_fps)));
         let jpeg = renderer.render_jpeg(
@@ -640,7 +647,11 @@ fn run_analysis(
         let (projection, vertical_fov_degrees) = match camera.projection.as_str() {
             "perspective" => (
                 Projection::Perspective,
-                checked_fov(camera.image_height, camera.focal_y, MAX_PERSPECTIVE_FOV_DEGREES)?,
+                checked_fov(
+                    camera.image_height,
+                    camera.focal_y,
+                    MAX_PERSPECTIVE_FOV_DEGREES,
+                )?,
             ),
             "fisheye" => (
                 Projection::Fisheye,

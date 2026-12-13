@@ -1,4 +1,4 @@
-use super::CaptureOutput;
+use super::{CaptureOutput, ns_err};
 use block2::RcBlock;
 use dispatch2::DispatchQueue;
 use objc2::rc::{Retained, autoreleasepool};
@@ -33,18 +33,6 @@ fn camera_inventory() -> Retained<NSArray<AVCaptureDevice>> {
         )
         .devices()
     }
-}
-
-pub fn devices() -> Vec<(String, String)> {
-    camera_inventory()
-        .iter()
-        .map(|device| unsafe {
-            (
-                device.uniqueID().to_string(),
-                device.localizedName().to_string(),
-            )
-        })
-        .collect()
 }
 
 fn dimensions(format: &AVCaptureDeviceFormat) -> (u32, u32) {
@@ -153,22 +141,25 @@ fn run(
         let video = AVMediaTypeVideo.ok_or("Camera capture is unavailable")?;
         AVCaptureDevice::requestAccessForMediaType_completionHandler(video, &callback);
     }
-    match commands.recv() {
-        Ok(Command::Permission(true)) => (),
-        Ok(Command::Permission(false)) => {
-            output.event(LiveSessionEvent::PermissionDenied(
-                "Camera access was denied".into(),
-            ));
-            return Ok(());
+    loop {
+        match commands.recv() {
+            Ok(Command::Permission(true)) => break,
+            Ok(Command::Permission(false)) => {
+                output.event(LiveSessionEvent::PermissionDenied(
+                    "Camera access was denied".into(),
+                ));
+                return Ok(());
+            }
+            Ok(Command::Close) | Err(_) => return Ok(()),
+            Ok(Command::Begin | Command::End) => {}
         }
-        _ => return Ok(()),
     }
     drop(callback);
     unsafe {
         let device = AVCaptureDevice::deviceWithUniqueID(&NSString::from_str(source))
             .ok_or("The selected camera is unavailable")?;
         let input = AVCaptureDeviceInput::deviceInputWithDevice_error(&device)
-            .map_err(|error| error.localizedDescription().to_string())?;
+            .map_err(|error| ns_err(&error))?;
         let session = AVCaptureSession::new();
         let file = AVCaptureMovieFileOutput::new();
         let preview = AVCaptureVideoDataOutput::new();
@@ -191,7 +182,7 @@ fn run(
             }
             device
                 .lockForConfiguration()
-                .map_err(|error| error.localizedDescription().to_string())?;
+                .map_err(|error| ns_err(&error))?;
             device.setActiveFormat(&format);
             device.unlockForConfiguration();
         }

@@ -29,11 +29,6 @@ const REVERB_COMB_DELAYS: [[f32; 4]; CHANNELS] = [
     [0.025_828, 0.027_460, 0.029_478, 0.031_270],
 ];
 const REVERB_ALLPASS_DELAYS: [[f32; 2]; CHANNELS] = [[0.012_608, 0.01], [0.013_129, 0.010_522]];
-const EQ_BANDS: [(FilterResponse, f32, f32); 3] = [
-    (LowShelf, 100.0, 1.0),
-    (Bell, 1_000.0, 1.0),
-    (HighShelf, 10_000.0, 1.0),
-];
 const CLOSE_UP_BANDS: [(FilterResponse, f32, f32, f32); 3] = [
     (LowShelf, 120.0, 1.0, 8.0),
     (Bell, 4_000.0, FRAC_1_SQRT_2, 3.0),
@@ -150,6 +145,13 @@ impl DelayLine {
         if self.write == self.samples.len() {
             self.write = 0;
         }
+    }
+
+    fn push_read(&mut self, sample: f32, delay_frames: f32) -> f32 {
+        self.write(sample);
+        let out = self.read(delay_frames);
+        self.advance();
+        out
     }
 
     fn comb(&mut self, input: f32, damping: f32) -> f32 {
@@ -353,18 +355,12 @@ stateless_dsp!(TremoloModifier => |self, samples, start, sr| {
 impl AudioDsp for EqualizerModifier {
     type State = [FilterBank<3>; CHANNELS];
     fn init_dsp(&self, sr: u32) -> Self::State {
-        let gains = [
-            self.low_db.fallback(),
-            self.mid_db.fallback(),
-            self.high_db.fallback(),
-        ]
-        .map(decibels_to_amplitude);
-        std::array::from_fn(|_| {
-            FilterBank(std::array::from_fn(|i| {
-                let (r, f, q) = EQ_BANDS[i];
-                StateVariableFilter::new(r, sr, f, q, gains[i])
-            }))
-        })
+        let specs = [
+            (LowShelf, 100.0, 1.0, self.low_db.fallback()),
+            (Bell, 1_000.0, 1.0, self.mid_db.fallback()),
+            (HighShelf, 10_000.0, 1.0, self.high_db.fallback()),
+        ];
+        std::array::from_fn(|_| FilterBank::from_scaled(sr, specs, 1.0))
     }
     fn process_dsp(&self, banks: &mut Self::State, samples: &mut [f32], _start: Time, _sr: u32) {
         for frame in samples.as_chunks_mut::<CHANNELS>().0 {
@@ -384,13 +380,7 @@ impl AudioDsp for FilterModifier {
         };
         std::array::from_fn(|_| StateVariableFilter::new(resp, sr, 5_000.0, FRAC_1_SQRT_2, 1.0))
     }
-    fn process_dsp(
-        &self,
-        filters: &mut Self::State,
-        samples: &mut [f32],
-        start: Time,
-        sr: u32,
-    ) {
+    fn process_dsp(&self, filters: &mut Self::State, samples: &mut [f32], start: Time, sr: u32) {
         let max_cut = (sr as f32 * 0.45).clamp(20.0, 20_000.0);
         let mut last = (f32::NAN, f32::NAN);
         for_each_frame(samples, start, sr, |clock, ch| {
@@ -411,6 +401,7 @@ impl AudioDsp for FilterModifier {
     }
 }
 
+#[derive(Default)]
 pub(crate) struct NoiseGateState {
     env: f32,
     gain: f32,
@@ -420,19 +411,9 @@ pub(crate) struct NoiseGateState {
 impl AudioDsp for NoiseGateModifier {
     type State = NoiseGateState;
     fn init_dsp(&self, _sr: u32) -> NoiseGateState {
-        NoiseGateState {
-            env: 0.0,
-            gain: 0.0,
-            open: false,
-        }
+        NoiseGateState::default()
     }
-    fn process_dsp(
-        &self,
-        state: &mut NoiseGateState,
-        samples: &mut [f32],
-        start: Time,
-        sr: u32,
-    ) {
+    fn process_dsp(&self, state: &mut NoiseGateState, samples: &mut [f32], start: Time, sr: u32) {
         let mut thresh = Cached(f32::NAN, (0.0, 0.0));
         let mut att = Cached(f32::NAN, 0.0);
         let mut rel = Cached(f32::NAN, 0.0);
@@ -446,7 +427,12 @@ impl AudioDsp for NoiseGateModifier {
             let level = ch[0].abs().max(ch[1].abs());
             smooth_ar(&mut state.env, level, 1.0, rel_c);
             state.open = state.env >= if state.open { close_th } else { open_th };
-            smooth_ar(&mut state.gain, if state.open { 1.0 } else { 0.0 }, att_c, rel_c);
+            smooth_ar(
+                &mut state.gain,
+                if state.open { 1.0 } else { 0.0 },
+                att_c,
+                rel_c,
+            );
             scale_stereo(ch, state.gain);
         });
     }
@@ -465,13 +451,7 @@ impl AudioDsp for BitcrusherModifier {
             phase: 1.0,
         }
     }
-    fn process_dsp(
-        &self,
-        state: &mut BitcrusherState,
-        samples: &mut [f32],
-        start: Time,
-        sr: u32,
-    ) {
+    fn process_dsp(&self, state: &mut BitcrusherState, samples: &mut [f32], start: Time, sr: u32) {
         let sr_f = sr.max(1) as f32;
         for_each_frame(samples, start, sr, |clock, ch| {
             let bits = clock.eval(&self.resolution_bits, 2.0, 24.0);
@@ -663,13 +643,7 @@ impl AudioDsp for VoiceColorModifier {
     fn warmup_frames(state: &VoiceColorState, _sr: u32) -> usize {
         state.warmup
     }
-    fn process_dsp(
-        &self,
-        state: &mut VoiceColorState,
-        samples: &mut [f32],
-        start: Time,
-        sr: u32,
-    ) {
+    fn process_dsp(&self, state: &mut VoiceColorState, samples: &mut [f32], start: Time, sr: u32) {
         let (lvl_att, lvl_rel) = (smooth_coeff(0.02, sr), smooth_coeff(0.3, sr));
         let (g_red, g_rec) = (smooth_coeff(0.05, sr), smooth_coeff(1.5, sr));
         let (target_lvl, g_min, g_max, ceil) =
@@ -767,13 +741,7 @@ impl AudioDsp for DistortionModifier {
             tone_coeff: Cached(f32::NAN, 0.0),
         }
     }
-    fn process_dsp(
-        &self,
-        state: &mut DistortionState,
-        samples: &mut [f32],
-        start: Time,
-        sr: u32,
-    ) {
+    fn process_dsp(&self, state: &mut DistortionState, samples: &mut [f32], start: Time, sr: u32) {
         let (lvl_c, comp_c) = (smooth_coeff(0.05, sr), smooth_coeff(0.1, sr));
         for_each_frame(samples, start, sr, |clock, ch| {
             let drv = state
@@ -921,9 +889,7 @@ impl ReverbState {
                     );
                     let dry = *ch;
                     for c in 0..CHANNELS {
-                        self.pre_delay[c].write(dry[c]);
-                        let delayed = self.pre_delay[c].read(self.pre_delay_frames);
-                        self.pre_delay[c].advance();
+                        let delayed = self.pre_delay[c].push_read(dry[c], self.pre_delay_frames);
                         let wet = self.process_late(c, delayed);
                         ch[c] = lerp(dry[c], wet, mix);
                     }

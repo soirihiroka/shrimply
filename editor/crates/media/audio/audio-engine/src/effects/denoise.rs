@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 
 use df::tract::{DfParams, DfTract, RuntimeParams};
 use ndarray::Array2;
-use shrimply_audio_modifiers::DenoiseModifier;
+use shrimply_audio_modifiers::{DenoiseModifier, dsp::FrameClock};
 use shrimply_project_document::project::Time;
 
 use super::{CHANNELS, for_each_frame, lerp};
@@ -15,9 +15,8 @@ thread_local! {
 struct BlockQueue {
     block_size: usize,
     pending: [Vec<f32>; CHANNELS],
-    ready: [VecDeque<f32>; CHANNELS],
-    dry: [VecDeque<f32>; CHANNELS],
-    amounts: VecDeque<f32>,
+    ready: VecDeque<[f32; CHANNELS]>,
+    dry_amount: VecDeque<([f32; CHANNELS], f32)>,
     skip_ready: usize,
 }
 
@@ -26,54 +25,74 @@ impl BlockQueue {
         Self {
             block_size,
             pending: std::array::from_fn(|_| Vec::with_capacity(block_size)),
-            ready: std::array::from_fn(|_| VecDeque::with_capacity(block_size * 2)),
-            dry: std::array::from_fn(|_| VecDeque::with_capacity(block_size * 2)),
-            amounts: VecDeque::with_capacity(block_size * 2),
+            ready: VecDeque::with_capacity(block_size * 2),
+            dry_amount: VecDeque::with_capacity(block_size * 2),
             skip_ready,
         }
     }
 
-    fn push_input(&mut self, ch: [f32; CHANNELS], amount: f32) -> bool {
-        self.amounts.push_back(amount);
-        for (c, sample) in ch.into_iter().enumerate() {
-            self.dry[c].push_back(sample);
-            self.pending[c].push(sample);
-        }
-        self.pending[0].len() == self.block_size
-    }
-
-    fn clear_pending(&mut self) {
-        for p in &mut self.pending {
-            p.clear();
-        }
-    }
-
-    fn pop_output(&mut self, ch: &mut [f32; CHANNELS]) {
-        if self.ready[0].is_empty() {
-            ch.fill(0.0);
-            return;
-        }
-        if self.skip_ready > 0 {
-            self.skip_ready -= 1;
-            for ready in &mut self.ready {
-                ready.pop_front();
+    #[allow(clippy::too_many_arguments)]
+    fn process_blocks<T: Copy>(
+        &mut self,
+        samples: &mut [f32],
+        value: &DenoiseModifier,
+        start: Time,
+        sr: u32,
+        block_param: &mut T,
+        mut read_param: impl FnMut(&mut FrameClock) -> T,
+        mut process_block: impl FnMut(
+            T,
+            &[Vec<f32>; CHANNELS],
+            &mut VecDeque<[f32; CHANNELS]>,
+        ) -> Result<(), String>,
+    ) -> Result<(), String> {
+        let mut err = None;
+        for_each_frame(samples, start, sr, |clock, ch| {
+            if err.is_some() {
+                return;
             }
-            ch.fill(0.0);
-            return;
-        }
-        let amount = self.amounts.pop_front().unwrap_or(0.0);
-        for (c, sample) in ch.iter_mut().enumerate() {
-            let dry = self.dry[c].pop_front().unwrap_or(0.0);
-            let wet = self.ready[c].pop_front().unwrap_or(dry);
-            *sample = lerp(dry, wet, amount);
-        }
+            if self.pending[0].is_empty() {
+                *block_param = read_param(clock);
+            }
+            self.dry_amount
+                .push_back((*ch, clock.eval(&value.amount, 0.0, 1.0)));
+            for (p, sample) in self.pending.iter_mut().zip(*ch) {
+                p.push(sample);
+            }
+            if self.pending[0].len() == self.block_size {
+                if let Err(e) = process_block(*block_param, &self.pending, &mut self.ready) {
+                    err = Some(e);
+                    return;
+                }
+                for p in &mut self.pending {
+                    p.clear();
+                }
+            }
+            let Some(wet) = self.ready.pop_front() else {
+                ch.fill(0.0);
+                return;
+            };
+            if self.skip_ready > 0 {
+                self.skip_ready -= 1;
+                ch.fill(0.0);
+                return;
+            }
+            let (dry, amount) = self
+                .dry_amount
+                .pop_front()
+                .unwrap_or(([0.0; CHANNELS], 0.0));
+            for c in 0..CHANNELS {
+                ch[c] = lerp(dry[c], wet[c], amount);
+            }
+        });
+        err.map_or(Ok(()), Err)
     }
 }
 
 pub(super) struct RnnoiseState {
     channels: [Box<nnnoiseless::DenoiseState<'static>>; CHANNELS],
     scaled: [f32; nnnoiseless::DenoiseState::FRAME_SIZE],
-    output: [f32; nnnoiseless::DenoiseState::FRAME_SIZE],
+    output: [[f32; nnnoiseless::DenoiseState::FRAME_SIZE]; CHANNELS],
     queue: BlockQueue,
 }
 
@@ -82,7 +101,7 @@ impl RnnoiseState {
         Self {
             channels: std::array::from_fn(|_| nnnoiseless::DenoiseState::new()),
             scaled: [0.0; nnnoiseless::DenoiseState::FRAME_SIZE],
-            output: [0.0; nnnoiseless::DenoiseState::FRAME_SIZE],
+            output: [[0.0; nnnoiseless::DenoiseState::FRAME_SIZE]; CHANNELS],
             queue: BlockQueue::new(nnnoiseless::DenoiseState::FRAME_SIZE, 0),
         }
     }
@@ -93,24 +112,32 @@ impl RnnoiseState {
         value: &DenoiseModifier,
         start: Time,
         sr: u32,
-    ) {
+    ) -> Result<(), String> {
         let scale = i16::MAX as f32;
-        for_each_frame(samples, start, sr, |clock, ch| {
-            if self
-                .queue
-                .push_input(*ch, clock.eval(&value.amount, 0.0, 1.0))
-            {
+        let inv_scale = scale.recip();
+        self.queue.process_blocks(
+            samples,
+            value,
+            start,
+            sr,
+            &mut (),
+            |_| (),
+            |(), pending, ready| {
                 for c in 0..CHANNELS {
-                    for (dst, &src) in self.scaled.iter_mut().zip(&self.queue.pending[c]) {
+                    for (dst, &src) in self.scaled.iter_mut().zip(&pending[c]) {
                         *dst = src * scale;
                     }
-                    self.channels[c].process_frame(&mut self.output, &self.scaled);
-                    self.queue.ready[c].extend(self.output.iter().map(|&s| s / scale));
+                    self.channels[c].process_frame(&mut self.output[c], &self.scaled);
                 }
-                self.queue.clear_pending();
-            }
-            self.queue.pop_output(ch);
-        });
+                ready.extend(
+                    self.output[0]
+                        .iter()
+                        .zip(&self.output[1])
+                        .map(|(&l, &r)| [l * inv_scale, r * inv_scale]),
+                );
+                Ok(())
+            },
+        )
     }
 }
 
@@ -175,39 +202,35 @@ impl DeepFilterNetState {
         start: Time,
         sr: u32,
     ) -> Result<(), String> {
-        let hop = self.model.hop_size;
-        let mut err = None;
-        for_each_frame(samples, start, sr, |clock, ch| {
-            if err.is_some() {
-                return;
-            }
-            if self.queue.pending[0].is_empty() {
-                self.pending_reduction_db = clock.eval(&value.reduction_db, 0.0, 100.0);
-            }
-            if self
-                .queue
-                .push_input(*ch, clock.eval(&value.amount, 0.0, 1.0))
-            {
-                for c in 0..CHANNELS {
-                    for i in 0..hop {
-                        self.input[[c, i]] = self.queue.pending[c][i];
-                    }
+        self.queue.process_blocks(
+            samples,
+            value,
+            start,
+            sr,
+            &mut self.pending_reduction_db,
+            |clock| clock.eval(&value.reduction_db, 0.0, 100.0),
+            |reduction_db, pending, ready| {
+                for (c, src) in pending.iter().enumerate() {
+                    self.input
+                        .row_mut(c)
+                        .as_slice_mut()
+                        .expect("contiguous DeepFilterNet input row")
+                        .copy_from_slice(src);
                 }
-                self.model.set_atten_lim(self.pending_reduction_db);
-                if let Err(e) = self
-                    .model
+                self.model.set_atten_lim(reduction_db);
+                self.model
                     .process(self.input.view(), self.output.view_mut())
-                {
-                    err = Some(e.to_string());
-                    return;
-                }
-                for c in 0..CHANNELS {
-                    self.queue.ready[c].extend(self.output.row(c).iter().copied());
-                }
-                self.queue.clear_pending();
-            }
-            self.queue.pop_output(ch);
-        });
-        err.map_or(Ok(()), Err)
+                    .map_err(|e| e.to_string())?;
+                ready.extend(
+                    self.output
+                        .row(0)
+                        .iter()
+                        .copied()
+                        .zip(self.output.row(1).iter().copied())
+                        .map(|(l, r)| [l, r]),
+                );
+                Ok(())
+            },
+        )
     }
 }

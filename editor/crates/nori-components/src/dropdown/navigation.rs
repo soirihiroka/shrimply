@@ -28,35 +28,40 @@ impl DropdownState {
         let current = self.highlighted.filter(|&i| i < count);
         let enabled = |&i: &usize| label(i).is_some();
         let step = self.rows.saturating_sub(1).max(1);
+        let start = current.map_or(0, |i| i + 1);
+        let end = current.unwrap_or(count);
         let next = match key {
-            Next => {
-                let start = current.map_or(0, |i| i + 1);
-                let wrap = if self.commands { start } else { 0 };
-                (start..count).chain(0..wrap).find(enabled)
-            }
-            Previous => {
-                let end = current.unwrap_or(count);
-                let wrap = if self.commands { end } else { count };
-                (0..end).rev().chain((wrap..count).rev()).find(enabled)
-            }
+            Next => (start..count)
+                .chain(0..if self.commands { start } else { 0 })
+                .find(enabled),
+            Previous => (0..end)
+                .rev()
+                .chain((if self.commands { end } else { count }..count).rev())
+                .find(enabled),
             First => (0..count).find(enabled),
             Last => (0..count).rev().find(enabled),
             PageDown => {
-                let start = current.map_or(0, |i| i + 1);
                 let at = (start + step - 1).min(last);
                 (at..count).chain((start..at).rev()).find(enabled)
             }
             PageUp => {
-                let end = current.unwrap_or(count);
                 let at = end.saturating_sub(step);
                 (0..=at).rev().chain(at + 1..end).find(enabled)
             }
             Prefix(text) => {
-                let prefix = text.to_lowercase();
-                let start = current.map_or(0, |i| i + 1);
-                (start..count)
-                    .chain(0..start)
-                    .find(|&i| label(i).is_some_and(|s| s.to_lowercase().starts_with(&prefix)))
+                let mut lower = None;
+                (start..count).chain(0..start).find(|&i| {
+                    label(i).is_some_and(|s| {
+                        if text.is_ascii() && s.is_ascii() {
+                            s.as_bytes()
+                                .get(..text.len())
+                                .is_some_and(|head| head.eq_ignore_ascii_case(text.as_bytes()))
+                        } else {
+                            let needle = lower.get_or_insert_with(|| text.to_lowercase());
+                            s.to_lowercase().starts_with(needle.as_str())
+                        }
+                    })
+                })
             }
             Activate => {
                 return current

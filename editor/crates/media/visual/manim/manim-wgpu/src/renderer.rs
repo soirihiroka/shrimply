@@ -221,6 +221,36 @@ impl Renderer {
         }
     }
 
+    pub fn render_texture_view(
+        &mut self,
+        slot: usize,
+        animation: &PreparedAnimation,
+        frame_index: usize,
+    ) -> Result<wgpu::TextureView, String> {
+        let descriptor = Self::external_frame_descriptor(animation);
+        let output = texture_2d(
+            &self.device,
+            "Manim frame output",
+            [descriptor.width, descriptor.height],
+            COLOR_FORMAT,
+            1,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let mut encoder = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Manim frame"),
+            });
+        self.encode(slot, animation, frame_index, output, &mut encoder)?;
+        self.queue.submit([encoder.finish()]);
+        Ok(self
+            .targets
+            .get(&slot)
+            .expect("Manim target was initialized")
+            .output_view
+            .clone())
+    }
+
     pub fn render_rgba_for_validation(
         &mut self,
         animation: &PreparedAnimation,
