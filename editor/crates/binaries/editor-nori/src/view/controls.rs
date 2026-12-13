@@ -9,28 +9,23 @@ pub(super) fn icon(painter: &Painter<'_>, name: &str, position: Vec2, size: f32,
     );
 }
 
-/// Extra height for the title when the numeric controls need their own line.
+/// Stack the title when the numeric controls need their own line.
 /// Use the same width request as the GTK number picker for each axis.
-pub(super) fn number_label_height(
+pub(super) fn number_row(
     row: Rect,
     label: &str,
     count: usize,
     width_characters: i32,
     buttons: usize,
-) -> f32 {
-    use nori_ui::layout::{FORM_GAP, form_row};
+) -> nori_ui::layout::FormRow {
+    use nori_ui::layout::{FORM_GAP, FormRow};
     use shrimply_components_core::number::PICKER_COLUMN_WIDTH;
     let count = count.max(1);
-    let minimum = count as f32 * (width_characters * PICKER_COLUMN_WIDTH) as f32
+    let axis = nori_ui::canvas::sp((width_characters * PICKER_COLUMN_WIDTH) as f32);
+    let minimum = count as f32 * axis
         + buttons as f32 * row.height()
         + (count + buttons - 1) as f32 * FORM_GAP;
-    let [title, field] = form_row(row, label);
-    let font = FontId::body();
-    if field.width() < minimum || title.width() < font.width(label) {
-        font.line_height().ceil() + FORM_GAP
-    } else {
-        0.
-    }
+    FormRow::measure(row.width(), label, minimum)
 }
 
 /// Vector components share the value column. Keep the lock square and

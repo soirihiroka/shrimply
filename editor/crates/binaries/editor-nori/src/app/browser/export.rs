@@ -2,25 +2,41 @@ use super::*;
 use ika::gpu::{canvas::Canvas, scene::SurfacePresenter, wgpu};
 use panko_core::Time;
 use serde_json::{Value, json};
-use web_sys::{HtmlCanvasElement, MediaStreamAudioDestinationNode};
+use web_sys::HtmlCanvasElement;
 
 #[wasm_bindgen(module = "/web/media.js")]
 extern "C" {
     #[wasm_bindgen(catch)]
-    fn encode(
-        canvas: Option<&HtmlCanvasElement>,
+    async fn encode(
+        handle: Handle,
+        size: Option<js_sys::Array>,
         fps: f64,
         bitrate: u32,
-        audio: Option<&MediaStreamAudioDestinationNode>,
+        tracks: js_sys::Array,
+        duration: f64,
     ) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch)]
-    async fn finish(job: JsValue, handle: Option<Handle>) -> Result<(), JsValue>;
+    fn ready(job: &JsValue) -> Result<bool, JsValue>;
+    #[wasm_bindgen(catch)]
+    fn submit(
+        job: &JsValue,
+        canvas: Option<&HtmlCanvasElement>,
+        timestamp: f64,
+        end: f64,
+    ) -> Result<(), JsValue>;
+    #[wasm_bindgen(catch)]
+    async fn finish(job: JsValue, save: bool) -> Result<(), JsValue>;
 }
 
 impl crate::app::export::Page {
     pub(in crate::app) fn browser_schema(&self) -> Value {
         let video = self.selected_audio.is_none();
-        let rate = self.values["bitrate"].as_u64().unwrap_or(8);
+        let bitrate = &self.values["bitrate"];
+        let rate = bitrate
+            .as_u64()
+            .or_else(|| bitrate.as_str()?.parse().ok())
+            .unwrap_or(8)
+            .clamp(1, 100);
         json!({"title":"Export WebM","filename":format!("{}.webm",self.project.name),"submit_label":"Export",
         "groups":[{"label":"Video","visible":video}],"fields":[{"id":"bitrate","widget":"number","label":"Bitrate (Mbps)","value":rate,"range":[1,100,1],"visible":video,"group":"Video"}],
         "values":{"bitrate":rate}})
@@ -29,12 +45,12 @@ impl crate::app::export::Page {
 
 pub(in crate::app) struct Export {
     project: project::Project,
-    handle: Handle,
     video: Option<(HtmlCanvasElement, SurfacePresenter)>,
-    start: Option<web_time::Instant>,
-    job: Option<JsValue>,
-    bitrate: u32,
-    audio: Option<MediaStreamAudioDestinationNode>,
+    decoder: Option<ika::video::BrowserDecoder>,
+    next: Time,
+    duration: Time,
+    last_update: Instant,
+    job: JsValue,
 }
 
 impl App {
@@ -54,58 +70,93 @@ impl App {
             .as_ref()
             .unwrap_or(&page.project)
             .clone();
-        if project.duration() <= Time::ZERO {
+        let duration = project.duration();
+        if duration <= Time::ZERO {
             return Err("Nothing to export".into());
         }
-        let bitrate = page.values["bitrate"].as_u64().unwrap_or(8) as u32 * 1_000_000;
+        let bitrate =
+            page.values["bitrate"].as_u64().expect("normalized bitrate") as u32 * 1_000_000;
         let video = page.selected_audio.is_none();
+        let inputs = page
+            .project
+            .asset_files
+            .keys()
+            .map(|name| media_key(&self.browser.key, &page.project, name))
+            .collect::<Vec<_>>();
+        let media = &self.active_editor()?.media;
+        if video {
+            media.validate_video_export(&project)?;
+        }
+        let audio = media.export_audio(&project)?;
+        if !video && audio.length() == 0 {
+            return Err("No enabled audio selected".into());
+        }
+        let size = video.then(|| {
+            Array::of2(
+                &project.canvas_size.width.into(),
+                &project.canvas_size.height.into(),
+            )
+        });
+        let fps = panko_core::fraction_as_f64(project.fps);
+        let video = if video {
+            let element: HtmlCanvasElement = web_sys::window()
+                .unwrap()
+                .document()
+                .unwrap()
+                .create_element("canvas")
+                .map_err(error)?
+                .unchecked_into();
+            element.set_width(project.canvas_size.width);
+            element.set_height(project.canvas_size.height);
+            let surface = self
+                .gpu
+                .as_ref()
+                .unwrap()
+                .presenter_for(wgpu::SurfaceTarget::Canvas(element.clone()))?;
+            Some((element, surface))
+        } else {
+            None
+        };
         self.file_task(
             async move {
-                pick(&filename, false, false)
+                let handle = pick(&filename, false, false)
                     .await
-                    .map_err(error)?
+                    .map_err(picker_error)?
                     .dyn_into::<Handle>()
+                    .map_err(error)?;
+                if !handle.name().to_ascii_lowercase().ends_with(".webm") {
+                    return Err("Choose a .webm output file".into());
+                }
+                for key in inputs {
+                    if let Ok(input) = lookup(&key).await.map_err(error)?.dyn_into::<Handle>()
+                        && JsFuture::from(handle.is_same_entry(&input))
+                            .await
+                            .map_err(error)?
+                            .is_truthy()
+                    {
+                        return Err("Export cannot replace a project source".into());
+                    }
+                }
+                encode(handle, size, fps, bitrate, audio, duration.as_secs_f64())
+                    .await
                     .map_err(error)
             },
-            move |app, handle| {
-                let video = if video {
-                    let element: HtmlCanvasElement = web_sys::window()
-                        .unwrap()
-                        .document()
-                        .unwrap()
-                        .create_element("canvas")
-                        .map_err(error)?
-                        .unchecked_into();
-                    element.set_width(project.canvas_size.width);
-                    element.set_height(project.canvas_size.height);
-                    let surface = app
-                        .gpu
-                        .as_ref()
-                        .unwrap()
-                        .presenter_for(wgpu::SurfaceTarget::Canvas(element.clone()))?;
-                    Some((element, surface))
-                } else {
-                    None
-                };
-                let editor = app.active_editor()?;
-                player_state::set_playing(&editor.session.player_state, false);
-                let audio = project
-                    .audio_tracks
-                    .iter()
-                    .any(|track| track.enabled && track.items.iter().any(|i| i.enabled))
-                    .then(|| editor.media.export_audio())
-                    .transpose()?;
+            move |app, job| {
+                if let Screen::Editor(editor) = &mut app.screen {
+                    player_state::set_playing(&editor.session.player_state, false);
+                    editor.media.stop_audio();
+                }
                 app.export = Some(Export {
                     project,
-                    handle,
                     video,
-                    start: None,
-                    job: None,
-                    bitrate,
-                    audio,
+                    decoder: None,
+                    next: Time::ZERO,
+                    duration,
+                    last_update: Instant::now(),
+                    job,
                 });
                 app.ui.dialog = Some(Dialog::new(
-                    "Export",
+                    commands::EXPORT_PROGRESS_TITLE,
                     vec![Choice::new("Cancel export", Command::CancelExport)],
                 ));
                 Ok(())
@@ -126,16 +177,10 @@ impl App {
             editor.media.stop_audio();
         }
         self.ui.dialog = None;
-        if let Some(job) = export.job {
-            self.file_task(
-                async move {
-                    finish(job, save.then_some(export.handle))
-                        .await
-                        .map_err(error)
-                },
-                |_, _| Ok(()),
-            );
-        }
+        self.file_task(
+            async move { finish(export.job, save).await.map_err(error) },
+            |_, _| Ok(()),
+        );
     }
 
     pub(in crate::app) fn poll_export(&mut self) -> bool {
@@ -144,7 +189,23 @@ impl App {
         }
         match self.export_frame() {
             Ok(true) => self.finish_export(true),
-            Ok(false) => {}
+            Ok(false) => {
+                let export = self.export.as_mut().unwrap();
+                if export.last_update.elapsed() < Duration::from_millis(250) {
+                    return false;
+                }
+                export.last_update = Instant::now();
+                if let Some(dialog) = self
+                    .ui
+                    .dialog
+                    .as_mut()
+                    .filter(|d| d.title == commands::EXPORT_PROGRESS_TITLE)
+                {
+                    let progress =
+                        export.next.as_nanos_i128() * 100 / export.duration.as_nanos_i128();
+                    dialog.message = format!("{progress}%");
+                }
+            }
             Err(e) => {
                 self.cancel_export();
                 self.report(e);
@@ -159,10 +220,11 @@ impl App {
             return Err("Editor closed during export".into());
         };
         let mut state = player_state::snapshot(&editor.session.player_state);
-        state.position = export.start.map_or(Time::ZERO, |start| {
-            Time::from_nanos(start.elapsed().as_nanos() as u64)
-        });
-        if state.position >= project.duration() {
+        if !ready(&export.job).map_err(error)? {
+            return Ok(false);
+        }
+        state.position = export.next;
+        if state.position >= export.duration {
             return Ok(true);
         }
         state.playing = true;
@@ -171,30 +233,52 @@ impl App {
             let gpu = self.gpu.as_mut().unwrap();
             let canvas = Canvas::new([element.width(), element.height()]);
             let bounds = Rect::from_xywh(0., 0., element.width() as f32, element.height() as f32);
-            editor
-                .media
-                .draw(project, state, &canvas, &gpu.renderer, bounds)?;
-            if editor.media.missing() {
+            editor.media.draw(
+                project,
+                state,
+                &canvas,
+                &gpu.renderer,
+                bounds,
+                Some(&mut export.decoder),
+            )?;
+            if export.decoder.as_ref().is_some_and(|d| d.missing_frame()) {
                 return Ok(false);
+            }
+            if project
+                .caption_tracks
+                .iter()
+                .any(|t| t.enabled && !t.items.is_empty())
+            {
+                use shrimply_preview_interaction_nori::captions::{self, CaptionAppearance};
+                let prefs = preferences::snapshot(&self.preferences);
+                captions::draw_captions(
+                    &canvas,
+                    project,
+                    state.position,
+                    CaptionAppearance {
+                        preview_rect: bounds,
+                        font_size: prefs.caption_font_size,
+                        background_color: prefs.caption_background_color,
+                        bottom_inset: 0.,
+                    },
+                    None,
+                );
             }
             if !surface.present_with(&mut gpu.renderer, &canvas, Color::BLACK, || {})? {
                 return Ok(false);
             }
         }
-        if export.job.is_none() {
-            let job = encode(
-                export.video.as_ref().map(|v| &v.0),
-                panko_core::fraction_as_f64(project.fps),
-                export.bitrate,
-                export.audio.as_ref(),
-            )
-            .map_err(error)?;
-            export.job = Some(job);
-            export.start = Some(web_time::Instant::now());
-        }
-        if let Some(audio) = &export.audio {
-            editor.media.audio(project, state, Some(audio))?;
-        }
+        export.next = state
+            .position
+            .saturating_add(project.frame_step())
+            .min(export.duration);
+        submit(
+            &export.job,
+            export.video.as_ref().map(|v| &v.0),
+            (state.position.as_nanos_i128() / 1000) as f64,
+            (export.next.as_nanos_i128() / 1000) as f64,
+        )
+        .map_err(error)?;
         Ok(false)
     }
 }

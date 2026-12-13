@@ -388,7 +388,7 @@ fn nested_views_replay_input_and_propagate_signal_invalidation() {
 
 #[test]
 fn keyboard_activation_and_typography_changes_invalidate_cached_buttons() {
-    #[derive(Clone, Copy)]
+    #[derive(Clone, Copy, PartialEq)]
     struct FontTheme(Style);
 
     impl nori_ui::Theme for FontTheme {
@@ -664,7 +664,7 @@ fn indexed_dropdown_only_requests_rows_near_the_selected_page() {
                         assert!((COUNT - 20..COUNT).contains(&index));
                         DropdownOption {
                             action: index,
-                            label: "Locale",
+                            label: "Choose language",
                             selected: index == COUNT - 1,
                             disabled: false,
                         }
@@ -705,6 +705,27 @@ fn indexed_dropdown_only_requests_rows_near_the_selected_page() {
             assert_eq!(stats.recorded, usize::from(step == 2));
         }
     }
+    // The popup stays mounted. A change to the host's text metrics must
+    // reveal the selected item and release the previous widest measurement.
+    let widths = [1., 2., 1.].map(|scale| {
+        nori_ui::canvas::TextOptions::new(scale).scope(|| {
+            tree.render(
+                &Canvas::new([320, 180]),
+                Rect::from_xywh(0., 0., 320., 180.),
+                activate(Style::LiquidGlass, false),
+                &true,
+            );
+            tree.controls()
+                .targets()
+                .iter()
+                .find(|t| t.action == COUNT - 1 && t.selected)
+                .unwrap()
+                .bounds
+                .width()
+        })
+    });
+    assert!(widths[1] > widths[0]);
+    assert_eq!(widths[0], widths[2]);
 }
 
 #[test]
@@ -822,7 +843,11 @@ fn editable_paragraph_keeps_the_visual_column_and_scroll_origin() {
     field.move_cursor(Movement::LineEnd(-1), false);
     field.move_cursor(Movement::LineEnd(1), true);
     assert_eq!(field.selected_text(), "abcdef");
+    let before = field.revision();
+    field.set_preedit("", None);
+    assert_eq!(field.revision(), before);
     field.set_preedit("日本", Some((6, 6)));
+    assert_ne!(field.revision(), before);
     assert!(field.composing());
     field.insert("日本語");
     assert_eq!(field.text(), "abcdef\nx\n日本語\n東京\nlast");
@@ -1138,4 +1163,284 @@ fn cached_async_button_rebinds_after_being_clipped_out() {
     tree.dispatch(ControlEvent::Activate(1));
     runtime.flush();
     assert!(submitted.get());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn scoped_request_invalidates_a_loading_leaf_and_drops_on_unmount() {
+    let runtime = Runtime::new(|| {});
+    let (visible, show) = runtime.create_signal(true);
+    let (send, receive) = async_channel::bounded::<Rc<String>>(1);
+    let mut tree: Tree<u32, Theme> = Tree::new(
+        &runtime,
+        || {},
+        |mount| {
+            mount.when(
+                move || visible.get(),
+                move |mount| {
+                    let receive = receive.clone();
+                    mount.component(move |scope| {
+                        let title =
+                            scope.resource_async(async move { receive.recv().await.unwrap() });
+                        move |ui, rect, _: &()| {
+                            if let Some(title) = title.get() {
+                                ui.draw(Button::new(&title, 1), rect);
+                            } else {
+                                ui.draw(nori_ui::Spinner(std::time::Duration::ZERO), rect);
+                            }
+                        }
+                    })
+                },
+            )
+        },
+    );
+    let theme = activate(Style::Adwaita, false);
+    let draw = |tree: &mut Tree<u32, Theme>| {
+        tree.render(
+            &Canvas::new([120, 36]),
+            Rect::from_xywh(0., 0., 120., 36.),
+            theme,
+            &(),
+        )
+    };
+    assert!(draw(&mut tree));
+    assert_eq!(send.receiver_count(), 2);
+    send.try_send(Rc::new("Open".into())).unwrap();
+    draw(&mut tree);
+    assert!(
+        tree.controls()
+            .targets()
+            .iter()
+            .any(|target| target.action == 1)
+    );
+    assert_eq!(send.receiver_count(), 1);
+    show.set(false);
+    draw(&mut tree);
+    show.set(true);
+    assert!(draw(&mut tree));
+    assert_eq!(send.receiver_count(), 2);
+    show.set(false);
+    draw(&mut tree);
+    assert_eq!(send.receiver_count(), 1);
+}
+
+#[test]
+fn shape_only_theme_changes_reach_clipped_leaves_and_share_one_props_snapshot() {
+    use nori::split::Axis;
+    use nori_ui::scale::Scale;
+    #[derive(Clone, Copy, PartialEq)]
+    struct Thumb(f32);
+    impl nori_ui::Theme for Thumb {
+        fn palette(&self) -> nori_ui::Palette {
+            nori_ui::Theme::palette(&Theme::new(Style::Adwaita, false))
+        }
+
+        fn scale_style(&self, hover: f32, _: f32) -> nori_theme::ScaleStyle {
+            let mut style = nori_theme::ScaleStyle::from_palette(self.palette(), hover);
+            style.size = Vec2::splat(self.0);
+            style
+        }
+    }
+
+    let runtime = Runtime::new(|| {});
+    let (visible, show) = runtime.create_signal(true);
+    let mut tree: Tree<u8, Thumb, Rc<f32>> = Tree::new(
+        &runtime,
+        || {},
+        |mount| {
+            let rows = (0..2)
+                .map(|action| {
+                    mount.bind(move |value: &Rc<f32>| Scale {
+                        action,
+                        label: "Position",
+                        axis: Axis::Horizontal,
+                        fraction: **value,
+                    })
+                })
+                .collect();
+            mount.group(rows, move |_, slots| {
+                slots[0] = Rect::from_xywh(0., 0., 160., 48.);
+                if visible.get() {
+                    slots[1] = Rect::from_xywh(0., 48., 160., 48.);
+                }
+            })
+        },
+    );
+    let value = Rc::new(0.5);
+    let mut draw = |size| {
+        tree.render(
+            &Canvas::new([160, 96]),
+            Rect::from_xywh(0., 0., 160., 96.),
+            Thumb(size),
+            &value,
+        );
+        assert_eq!(Rc::strong_count(&value), 2);
+        let controls = tree.controls();
+        for target in controls.targets().iter() {
+            assert_eq!(target.slider.unwrap().thumb.size(), Vec2::splat(size));
+        }
+        (
+            controls.layer_stats().recorded,
+            controls.layer_stats().reused,
+        )
+    };
+    assert_eq!(draw(16.), (2, 0));
+    assert_eq!(draw(16.), (0, 2));
+    show.set(false);
+    assert_eq!(draw(22.), (1, 0));
+    show.set(true);
+    assert_eq!(draw(22.), (1, 1));
+    assert_eq!(draw(22.), (0, 2));
+}
+
+#[test]
+fn local_theme_scopes_restore_typography_and_corners() {
+    use ika::draw::Corners;
+    use nori_ui::canvas::TextEnvironment;
+
+    let runtime = Runtime::new(|| {});
+    let mut tree: Tree<u8, Theme> = Tree::new(
+        &runtime,
+        || {},
+        |mount| {
+            mount.component(|_| {
+                |ui, rect, _| {
+                    let parent = TextEnvironment::current();
+                    ui.with_theme(Theme::new(Style::LiquidGlass, true), |local| {
+                        assert!(matches!(
+                            local.painter.corners(rect, 6.),
+                            Corners::Continuous(_)
+                        ));
+                        assert!(TextEnvironment::current() != parent);
+                        local.draw(Button::new("Child", 1), rect);
+                    });
+                    assert!(matches!(ui.painter.corners(rect, 6.), Corners::Round(_)));
+                    assert!(TextEnvironment::current() == parent);
+                }
+            })
+        },
+    );
+    tree.render(
+        &Canvas::new([160, 48]),
+        Rect::from_xywh(0., 0., 160., 48.),
+        Theme::new(Style::Adwaita, false),
+        &(),
+    );
+    assert_eq!(tree.controls().targets().iter().next().unwrap().action, 1);
+}
+
+#[test]
+fn fullscreen_palette_follows_adwaita_osd_and_the_material_seed() {
+    use nori_ui::Theme as _;
+    use shrimply_components_nori::theme::{ThemeColors, activate_with};
+    let light = Theme::new(Style::Adwaita, false);
+    let osd = light.on_screen_display();
+    assert_eq!(
+        osd.scale_style(0., 0.).highlight.to_array(),
+        [1., 1., 1., 0.75]
+    );
+    assert_eq!(osd.colors.window_bg.to_array(), [0., 0., 0., 0.7]);
+    assert_eq!(
+        osd.scale_style(0., 0.).thumb,
+        light.scale_style(0., 0.).thumb
+    );
+
+    let seed = panko::Color::from_srgba(light.colors.accent_bg.to_array());
+    let options = ThemeColors {
+        primary: None,
+        material_seed: Some(seed),
+    };
+    let dark = activate_with(Style::MaterialExpressive, true, options);
+    let parent = activate_with(Style::MaterialExpressive, false, options);
+    let local = parent.on_screen_display().scale_style(0., 0.);
+    let expected = dark.scale_style(0., 0.);
+    assert_eq!(local.track, expected.track);
+    assert_eq!(local.highlight, expected.highlight);
+    assert_ne!(local.track, parent.scale_style(0., 0.).track);
+}
+
+#[test]
+fn host_text_scale_reflows_retained_rows_and_restores_the_parent() {
+    use nori_ui::{
+        ComboRow, RowGroup,
+        canvas::{FontId, TextOptions, sp},
+    };
+
+    let runtime = Runtime::new(|| {});
+    let theme = Theme::new(Style::Adwaita, false);
+    let samples = Rc::new(RefCell::new(Vec::new()));
+    let mut tree: Tree<u8, Theme> = Tree::new(
+        &runtime,
+        || {},
+        |mount| {
+            let samples = samples.clone();
+            mount.component(|_| {
+                move |ui, rect, _| {
+                    let group = RowGroup::new(&ui.theme);
+                    let rows = [0, 1];
+                    let row = |i| {
+                        ComboRow::new("Upsample method", "Bilinear", i)
+                            .subtitle("Filter used when the preview is larger than the video")
+                    };
+                    let positions: Vec<_> = group
+                        .layout(&rows, |&i| row(i).preferred_height(&ui.theme, rect.width()))
+                        .collect();
+                    samples
+                        .borrow_mut()
+                        .push((FontId::body().width("Preview"), positions[1].1.start));
+                    group.show_layout(ui, rect, positions.into_iter(), |ui, &i, slot| {
+                        ui.draw(row(i), slot)
+                    });
+                }
+            })
+        },
+    );
+    let mut render = || {
+        tree.render(
+            &Canvas::new([410, 440]),
+            Rect::from_xywh(0., 0., 410., 440.),
+            theme,
+            &(),
+        )
+    };
+    render();
+    TextOptions::new(1.5).scope(|| {
+        assert_eq!(sp(550.), 825.);
+        render();
+        render();
+        TextOptions::default().scope(|| assert_eq!(sp(550.), 550.));
+        assert_eq!(sp(550.), 825.);
+    });
+    render();
+    let samples = samples.borrow();
+    assert_eq!(samples.len(), 3);
+    assert_eq!(samples[0], samples[2]);
+    assert!(samples[1].0 > samples[0].0);
+    assert!(samples[1].1 > samples[0].1);
+}
+
+#[test]
+fn narrow_forms_stack_the_label_without_shrinking_the_numeric_field() {
+    use nori_ui::{
+        canvas::{FontId, TextOptions},
+        layout::FormRow,
+    };
+    for style in Style::ALL {
+        let theme = activate(style, false);
+        nori_ui::canvas::with_typography(style.typography(), || {
+            for scale in [2., 3.5] {
+                TextOptions::new(scale).scope(|| {
+                    let split = FormRow::measure(396., "Resolution", 380.);
+                    let height = FormRow::control_height(&theme);
+                    let [label, field] =
+                        split.slots(Rect::from_xywh(0., 0., 396., height + split.extra_height));
+                    assert!(label.height() >= FontId::body().line_height());
+                    assert!(label.bottom() < field.top());
+                    assert_eq!(field.width(), 396.);
+                    assert_eq!(field.height(), height);
+                    assert_eq!(FormRow::measure(900., "Resolution", 380.).extra_height, 0.);
+                });
+            }
+        });
+    }
 }

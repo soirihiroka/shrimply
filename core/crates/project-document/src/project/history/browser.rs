@@ -10,6 +10,7 @@ use web_time::Instant;
 pub(super) struct FileSession {
     handle: FileSystemFileHandle,
     pending: Option<(Instant, Arc<Project>)>,
+    stored_media: std::collections::HashSet<PathBuf>,
     writing: bool,
     failed: bool,
 }
@@ -110,6 +111,7 @@ pub(super) fn start(project: &Project, handle: FileSystemFileHandle, fingerprint
         file: FileSession {
             handle,
             pending: None,
+            stored_media: Default::default(),
             writing: false,
             failed: false,
         },
@@ -139,15 +141,32 @@ pub fn has_unpublished_edits() -> bool {
     })
 }
 
+// A file-backed document only contains paths. Browser-created media must be
+// durable before publishing a snapshot that refers to it.
+pub fn media_stored(path: &Path) {
+    ACTIVE_SESSION.with_borrow_mut(|slot| {
+        let file = &mut slot.as_mut().expect("no active project").file;
+        file.stored_media.insert(path.to_owned());
+    });
+}
+
+impl FileSession {
+    fn media_ready(&self, project: &Project) -> bool {
+        project
+            .asset_files
+            .values()
+            .all(|asset| !asset.has_bound_reader() || self.stored_media.contains(asset.path()))
+    }
+}
+
 pub fn poll_autosave() {
     if ACTIVE_SESSION.with_borrow(|slot| {
         slot.as_ref().is_some_and(|s| {
             !s.file.writing
                 && !s.file.failed
-                && s.file
-                    .pending
-                    .as_ref()
-                    .is_some_and(|(at, _)| at.elapsed() >= HISTORY_SAVE_DEBOUNCE)
+                && s.file.pending.as_ref().is_some_and(|(at, doc)| {
+                    at.elapsed() >= HISTORY_SAVE_DEBOUNCE && s.file.media_ready(doc)
+                })
         })
     }) {
         spawn_local(async {
@@ -159,26 +178,32 @@ pub fn poll_autosave() {
 }
 
 pub async fn save() -> Result<(), String> {
-    save_to(None).await
+    save_to(None, async |_, _| Ok(())).await
 }
 
-pub async fn save_as(handle: FileSystemFileHandle) -> Result<(), String> {
-    save_to(Some(handle)).await
-}
-
-async fn save_to(destination: Option<FileSystemFileHandle>) -> Result<(), String> {
+// Keep the current session and its history until both the file and any
+// associated browser media handles are durable.
+pub async fn save_to<T>(
+    destination: Option<FileSystemFileHandle>,
+    persist: impl AsyncFnOnce(&FileSystemFileHandle, &Project) -> Result<T, String>,
+) -> Result<T, String> {
     let (handle, project, receipt) = ACTIVE_SESSION.with_borrow_mut(|slot| {
         let session = slot.as_mut().ok_or("No open project")?;
         let file = &mut session.file;
         if file.writing {
             return Err("A project save is already in progress");
         }
-        file.writing = true;
-        let project = file
+        let doc = file
             .pending
-            .take()
+            .as_ref()
             .map(|(_, p)| p)
-            .unwrap_or_else(|| session.document.current().clone());
+            .unwrap_or_else(|| session.document.current());
+        if !file.media_ready(doc) {
+            return Err("Audio has not been stored yet. Retry Save before closing the project.");
+        }
+        let project = doc.clone();
+        file.writing = true;
+        file.pending = None;
         Ok((file.handle.clone(), project, session.fingerprint.clone()))
     })?;
     status::set_save(SaveStatus::Saving);
@@ -190,7 +215,9 @@ async fn save_to(destination: Option<FileSystemFileHandle>) -> Result<(), String
                 .map_err(file_error)?
                 .is_truthy();
         let checkpoint = same.then(saved_project_fingerprint).flatten();
-        write(target, &project, checkpoint.as_deref()).await
+        let fingerprint = write(target, &project, checkpoint.as_deref()).await?;
+        let metadata = persist(target, &project).await?;
+        Ok::<_, String>((fingerprint, metadata))
     }
     .await;
     let state = ACTIVE_SESSION.with_borrow_mut(|slot| {
@@ -204,7 +231,7 @@ async fn save_to(destination: Option<FileSystemFileHandle>) -> Result<(), String
         file.writing = false;
         file.failed = result.is_err();
         Some(match &result {
-            Ok(fingerprint) => {
+            Ok((fingerprint, _)) => {
                 *receipt.lock().expect("project receipt lock poisoned") = Some(fingerprint.clone());
                 if let Some(handle) = destination {
                     set_active_project_path(&file_path(&handle).expect("validated project path"));
@@ -225,7 +252,7 @@ async fn save_to(destination: Option<FileSystemFileHandle>) -> Result<(), String
     if let Some(state) = state {
         status::set_save(state)
     }
-    result.map(|_| ())
+    result.map(|(_, metadata)| metadata)
 }
 
 impl PreparedProject {

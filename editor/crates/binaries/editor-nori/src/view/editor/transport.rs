@@ -48,19 +48,17 @@ impl PlaybackControls {
         &mut self,
         ui: &mut Ui<'_>,
         bounds: Rect,
-        appearance: Appearance,
         playback: &crate::editor::inspect::Playback,
         visible: bool,
     ) -> Rect {
-        let skin = (appearance, ui.theme.colors.headerbar_bg);
         let transport = crate::editor::layout::transport_bounds(bounds);
         let player = player_state::snapshot(&playback.state);
-        self.transport.draw(ui, transport, &(skin, player, None));
+        self.transport.draw(ui, transport, &(player, None));
         let mut preview = bounds;
         preview.max.y = transport.top();
         if visible {
             let rail = crate::editor::layout::rail_bounds(preview);
-            let props = Rail::new(skin, playback.video.media.toolbar());
+            let props = Rail::new(playback.video.media.toolbar());
             self.draw_rail(ui, rail, props);
             preview.min.x = rail.right();
         } else {
@@ -70,7 +68,7 @@ impl PlaybackControls {
     }
 }
 
-pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, layout: &Layout, skin: Skin) {
+pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, layout: &Layout) {
     let player = player_state::snapshot(&editor.session.player_state);
     if let Some(bounds) = layout.rail {
         #[cfg(not(target_arch = "wasm32"))]
@@ -92,7 +90,7 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, layout: &Layout, skin: 
             paint: editor.paint.clone(),
             ocr,
             performance: Some(performance),
-            ..Rail::new(skin, bar)
+            ..Rail::new(bar)
         };
         editor.layers.playback.draw_rail(ui, bounds, props);
     } else {
@@ -102,16 +100,15 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, layout: &Layout, skin: 
     if editor.fullscreen && editor.fullscreen_until.is_none() {
         return;
     }
-    editor.layers.playback.transport.draw(
-        ui,
-        layout.transport,
-        &(skin, player, Some(editor.fullscreen)),
-    );
+    editor
+        .layers
+        .playback
+        .transport
+        .draw(ui, layout.transport, &(player, Some(editor.fullscreen)));
 }
 
 #[derive(Clone, PartialEq)]
 struct Rail {
-    skin: Skin,
     loading: bool,
     frame_rate: String,
     speed: String,
@@ -129,9 +126,8 @@ enum Slot<'a> {
 }
 
 impl Rail {
-    fn new(skin: Skin, bar: toolbar::Presentation) -> Self {
+    fn new(bar: toolbar::Presentation) -> Self {
         Self {
-            skin,
             loading: bar.loading,
             frame_rate: bar.frame_rate,
             speed: bar.speed,
@@ -316,24 +312,22 @@ fn rail(
     })
 }
 
-type Transport = (Skin, player_state::Snapshot, Option<bool>);
-fn playback(ui: &mut Ui<'_>, bounds: Rect, &(_, player, fullscreen): &Transport) {
-    let original = ui.theme;
+type Transport = (player_state::Snapshot, Option<bool>);
+fn playback(ui: &mut Ui<'_>, bounds: Rect, &(player, fullscreen): &Transport) {
+    let draw = |ui: &mut Ui<'_>| controls(ui, bounds, player, Player::Main, None, fullscreen);
     if fullscreen == Some(true) {
         // preview-gtk/fullscreen.rs wraps the playbar in an .osd with
         // 8px outer margins, 4px/8px padding and circular buttons.
-        let mut overlay = Theme::new(original.style, true);
-        overlay.colors.window_fg = Color::<f32>::WHITE.alpha_multiply(0.9);
-        overlay.colors.accent_bg = original.colors.accent_bg;
-        ui.theme = overlay;
+        let overlay = ui.theme.on_screen_display();
         ui.painter.rect_filled(
             bounds.outset(Vec2::splat(-GAP)),
             22.,
-            Color::<f32>::BLACK.alpha_multiply(0.7),
+            overlay.colors.window_bg,
         );
+        ui.with_theme(overlay, draw);
+    } else {
+        draw(ui);
     }
-    controls(ui, bounds, player, Player::Main, None, fullscreen);
-    ui.theme = original;
 }
 
 pub(super) fn controls(

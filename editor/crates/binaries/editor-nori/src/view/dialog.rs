@@ -47,7 +47,7 @@ pub(super) fn draw(
                         .active
                         .get_mut(&index)
                     {
-                        view.layer.draw(ui, rect, (), |ui, rect| {
+                        view.layer.draw(ui, rect, &(), |ui, rect| {
                             expr.field.show(ui, rect, id, "Expression")
                         });
                     }
@@ -90,12 +90,14 @@ pub(super) fn draw(
         .form
         .as_deref()
         .map(|f| super::form::Layout::new(f, ui, alert.size.x - alert.style.inset * 2.));
+    let activity = if dialog.busy { 32. } else { 0. };
     let alert = alert.extra(
-        form_layout
-            .as_ref()
-            .map_or(if dialog.input.is_some() { 36. } else { 0. }, |layout| {
-                layout.height
-            }),
+        activity
+            + form_layout
+                .as_ref()
+                .map_or(if dialog.input.is_some() { 36. } else { 0. }, |layout| {
+                    layout.height
+                }),
     );
     let style = alert.style;
     alert
@@ -111,6 +113,12 @@ pub(super) fn draw(
             dialog.focus_order.clear();
             ui.with_vertical_scroll(viewport, |ui| {
                 let (message, extra) = alert.draw(ui, panel, |ui, rect| launcher::logo(ui, rect));
+                if dialog.busy {
+                    ui.draw(
+                        nori_ui::Spinner(dialog.opened_at.elapsed()),
+                        Rect::from_center_size(extra.center(), vec2(activity, activity)),
+                    );
+                }
                 if message.height() > 0. {
                     nodes.push((
                         "dialog.message",

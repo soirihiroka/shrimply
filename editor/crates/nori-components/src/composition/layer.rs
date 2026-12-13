@@ -3,6 +3,7 @@
 //! the signal graph that affects its pixels must be represented in its props.
 use super::view::Subscription;
 use super::*;
+use crate::canvas::TextEnvironment;
 use ika::gpu::{
     canvas::{Canvas, TileSampling, VectorTile},
     scene::{GpuRenderer, ImageSampling},
@@ -10,12 +11,8 @@ use ika::gpu::{
 };
 
 #[derive(PartialEq)]
-struct Layout<A, K> {
-    palette: Palette,
-    text: crate::canvas::TextEnvironment,
-    continuous: bool,
-    entries: [nori_theme::EntryStyle; 2],
-    group: nori_theme::RowGroupStyle,
+struct Layout<A> {
+    revision: u64,
     row_radii: [f32; 2],
     foreground: Option<Color>,
     activation_area: Option<(A, Rect)>,
@@ -27,7 +24,6 @@ struct Layout<A, K> {
     transform: Affine2,
     depth: usize,
     passive: bool,
-    props: K,
 }
 
 #[derive(PartialEq)]
@@ -40,9 +36,88 @@ struct Interaction<A> {
     cursor: Option<(bool, crate::text_entry::CursorBlink)>,
 }
 
-pub struct Layer<A, K> {
+/// Compare inputs once per subtree, independent of the number of leaves.
+/// A clipped child can skip many revisions before it next paints.
+pub(super) struct Inputs<T, P> {
+    theme: T,
+    text: TextEnvironment,
+    props: P,
+    revision: u64,
+}
+
+impl<T: Theme + Copy + PartialEq, P: Clone + PartialEq> Inputs<T, P> {
+    pub(super) fn revision(
+        state: &mut Option<Box<Self>>,
+        theme: &T,
+        props: &P,
+        text: TextEnvironment,
+    ) -> u64 {
+        if let Some(previous) = state {
+            if &previous.props != props {
+                previous.props.clone_from(props);
+            } else if &previous.theme == theme && previous.text == text {
+                return previous.revision;
+            }
+            previous.theme = *theme;
+            previous.text = text;
+            previous.revision = crate::next_revision();
+            previous.revision
+        } else {
+            let revision = crate::next_revision();
+            *state = Some(Box::new(Self {
+                theme: *theme,
+                props: props.clone(),
+                text,
+                revision,
+            }));
+            revision
+        }
+    }
+}
+
+pub struct Layer<A, K, T = nori_theme::ResolvedTheme> {
+    inputs: Option<Box<Inputs<T, K>>>,
+    content: Content<A>,
+}
+
+impl<A: Copy + Eq + Hash, K, T> Layer<A, K, T> {
+    pub(super) fn new(subscription: Subscription) -> Self {
+        Self {
+            inputs: None,
+            content: Content::new(subscription),
+        }
+    }
+
+    pub fn invalidate(&self) {
+        self.content.subscription.invalidate();
+    }
+
+    /// The theme is part of the retained state. Only other external values
+    /// read during recording need to be included in props.
+    pub fn draw(
+        &mut self,
+        frame: &mut Frame<'_, A, T>,
+        bounds: Rect,
+        props: &K,
+        render: impl FnOnce(&mut Frame<'_, A, T>, Rect),
+    ) where
+        T: Theme + Copy + PartialEq,
+        K: Clone + PartialEq,
+    {
+        let text = TextEnvironment::new(frame.theme.typography());
+        let revision = Inputs::revision(&mut self.inputs, &frame.theme, props, text);
+        self.content.draw(frame, bounds, revision, render);
+    }
+
+    /// Replay only the recorded pixels, without input, timers or a new layout.
+    pub fn paint_last(&self, frame: &Frame<'_, A, T>, origin: Vec2) {
+        self.content.paint_last(frame, origin);
+    }
+}
+
+pub(super) struct Content<A> {
     subscription: Subscription,
-    layout: Option<Layout<A, K>>,
+    layout: Option<Layout<A>>,
     window_handle: Option<Rect>,
     interaction: Option<Interaction<A>>,
     tile: Option<(VectorTile, Rect)>,
@@ -52,7 +127,7 @@ pub struct Layer<A, K> {
     deadline: Option<Instant>,
 }
 
-impl<A: Copy + Eq + Hash, K: PartialEq> Layer<A, K> {
+impl<A: Copy + Eq + Hash> Content<A> {
     pub(super) fn new(subscription: Subscription) -> Self {
         Self {
             subscription,
@@ -67,7 +142,7 @@ impl<A: Copy + Eq + Hash, K: PartialEq> Layer<A, K> {
         }
     }
 
-    fn interaction<T: Theme>(&self, frame: &Frame<'_, A, T>) -> Interaction<A> {
+    fn interaction<T>(&self, frame: &Frame<'_, A, T>) -> Interaction<A> {
         let controls = &frame.controls;
         let active = self
             .layout
@@ -111,17 +186,11 @@ impl<A: Copy + Eq + Hash, K: PartialEq> Layer<A, K> {
         }
     }
 
-    pub fn invalidate(&self) {
-        self.subscription.invalidate();
-    }
-
-    /// Compose a subtree into the current frame. Modal boundaries replay
-    /// with the input targets even when the pixels are reused.
-    pub fn draw<T: Theme + Copy>(
+    pub(super) fn draw<T: Theme + Copy>(
         &mut self,
         frame: &mut Frame<'_, A, T>,
         bounds: Rect,
-        props: K,
+        revision: u64,
         render: impl FnOnce(&mut Frame<'_, A, T>, Rect),
     ) {
         self.subscription.attach(frame.controls);
@@ -139,18 +208,13 @@ impl<A: Copy + Eq + Hash, K: PartialEq> Layer<A, K> {
         let phase = device - device.floor();
         let origin = visible.min - phase / scale;
         let layout = Layout {
-            palette: frame.theme.palette(),
-            text: crate::canvas::TextEnvironment::new(frame.theme.typography()),
-            continuous: frame.theme.continuous_corners(),
-            entries: [false, true].map(|search| frame.theme.entry_style(search)),
-            group: frame.theme.row_group_style(),
+            revision,
             row_radii: frame.controls.row_radii,
             foreground: frame.controls.foreground,
             activation_area: frame.controls.activation_area,
             bounds,
             scale,
             phase,
-            props,
             clip: frame.controls.clip,
             scroll_viewport: frame.controls.scroll_viewport,
             transform: frame.controls.modal_transform,
@@ -221,7 +285,8 @@ impl<A: Copy + Eq + Hash, K: PartialEq> Layer<A, K> {
                 origin - bounds.min,
                 Vec2::from_array(size.map(|s| s as f32)) / scale,
             );
-            self.tile = Some((canvas.into_tile(), destination));
+            let previous = self.tile.as_ref().map(|(tile, _)| tile);
+            self.tile = Some((canvas.into_tile_replacing(previous), destination));
         } else {
             frame.controls.layers.reused += 1;
             for _ in 0..self.modal_depth {
@@ -244,7 +309,7 @@ impl<A: Copy + Eq + Hash, K: PartialEq> Layer<A, K> {
 
     /// Replay only the recorded pixels, without input, timers, or a new layout.
     /// Useful while an active control moves between two animated surfaces.
-    pub fn paint_last<T: Theme>(&self, frame: &Frame<'_, A, T>, origin: Vec2) {
+    fn paint_last<T>(&self, frame: &Frame<'_, A, T>, origin: Vec2) {
         if let Some((tile, destination)) = &self.tile {
             frame.painter.canvas().image_tile(
                 ika_rect(destination.translated(origin)),

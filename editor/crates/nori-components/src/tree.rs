@@ -17,7 +17,7 @@ pub struct Tree<A, T, P = ()> {
     runtime: Runtime,
 }
 
-impl<A: Copy + Eq + Hash, T: Theme + Copy, P: PartialEq + Clone> Tree<A, T, P> {
+impl<A: Copy + Eq + Hash, T: Theme + Copy + PartialEq, P: PartialEq + Clone> Tree<A, T, P> {
     pub fn new(
         runtime: &Runtime,
         redraw: impl Fn() + 'static,

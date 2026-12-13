@@ -1,5 +1,6 @@
 //! Text editing with shared Rust shaping and visual cursor movement.
 use crate::canvas::{Color, FontId, Rect, TimelinePainter, Vec2, text_layout_with_style, vec2};
+use crate::next_revision;
 use ika_fonts::portable::{Affinity, Cursor, Selection};
 use nori::animation::Instant;
 use std::{ops::Range, time::Duration};
@@ -96,12 +97,6 @@ pub struct EntryGeometry {
     pub bounds: Rect,
     pub content: Rect,
     pub transform: panko::Affine2,
-}
-
-fn next_revision() -> u64 {
-    use std::sync::atomic::{AtomicU64, Ordering};
-    static NEXT: AtomicU64 = AtomicU64::new(1);
-    NEXT.fetch_add(1, Ordering::Relaxed)
 }
 
 pub struct TextEntry {
@@ -252,7 +247,9 @@ impl TextEntry {
     /// undo history or value observed by the application. Offsets are UTF-8
     /// bytes relative to the marked string. A missing cursor hides the caret.
     pub fn set_preedit(&mut self, text: &str, cursor: Option<(usize, usize)>) {
-        if self.read_only {
+        // Wayland clipboard helpers can briefly take keyboard focus. An IME
+        // reset with no marked text leaves the current edit target unchanged.
+        if self.read_only || (text.is_empty() && !self.composing()) {
             return;
         }
         self.revision = next_revision();

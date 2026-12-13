@@ -8,7 +8,7 @@ use std::{
 };
 
 pub(super) trait ThemeStyle {
-    fn palette(&self, dark: bool, material_seed: Option<Color<u8>>) -> Option<PlatformPalette>;
+    fn palette(&self, dark: bool, material_seed: Color<u8>) -> Option<PlatformPalette>;
     fn button(&self) -> ButtonAppearance;
     fn shell(&self) -> SurfaceShapes;
     fn typography(&self) -> Arc<Typography>;
@@ -35,7 +35,7 @@ impl ThemeStyle for Adwaita {
         STYLE.clone()
     }
 
-    fn palette(&self, _: bool, _: Option<Color<u8>>) -> Option<PlatformPalette> {
+    fn palette(&self, _: bool, _: Color<u8>) -> Option<PlatformPalette> {
         None
     }
 
@@ -54,8 +54,7 @@ impl ThemeStyle for Adwaita {
     }
 }
 
-pub(super) fn material_roles(dark: bool, seed: Option<Color<u8>>) -> Expressive {
-    let seed = seed.unwrap_or(Expressive::DEFAULT_SEED);
+pub(super) fn material_roles(dark: bool, seed: Color<u8>) -> Expressive {
     thread_local! {
         static PALETTES: Cell<Option<(Color<u8>, [Expressive; 2])>> = const { Cell::new(None) };
     }
@@ -84,7 +83,7 @@ impl ThemeStyle for MaterialExpressive {
         STYLE.clone()
     }
 
-    fn palette(&self, dark: bool, seed: Option<Color<u8>>) -> Option<PlatformPalette> {
+    fn palette(&self, dark: bool, seed: Color<u8>) -> Option<PlatformPalette> {
         let colors = material_roles(dark, seed);
         Some(PlatformPalette {
             window_bg: colors.surface_container,
@@ -162,7 +161,7 @@ impl ThemeStyle for LiquidGlass {
         STYLE.clone()
     }
 
-    fn palette(&self, dark: bool, _: Option<Color<u8>>) -> Option<PlatformPalette> {
+    fn palette(&self, dark: bool, _: Color<u8>) -> Option<PlatformPalette> {
         let color = |light, dim| Color::from(Color::from_rgb_u32(if dark { dim } else { light }));
         let foreground = color(0x1e1e1e, 0xf3f3f3);
         Some(PlatformPalette {

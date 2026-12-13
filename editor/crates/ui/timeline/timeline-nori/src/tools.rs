@@ -8,12 +8,12 @@ pub const BUTTON: f32 = 34.;
 const GAP: f32 = 4.;
 pub const WIDTH: f32 = BUTTON + 2. * GAP;
 
-pub fn toolbar<A: Copy + Hash + Eq + 'static, P: Clone + PartialEq + 'static>(
+pub fn toolbar<A: Copy + Hash + Eq + 'static>(
     mount: &Mount,
     tools: TimelineTools,
     state: ReadSignal<ToolState>,
     action: fn(usize) -> A,
-) -> View<A, Theme, P> {
+) -> View<A, Theme> {
     let mut sections = Vec::new();
     let mut heights = Vec::new();
     let mut start = 0;
@@ -35,7 +35,7 @@ pub fn toolbar<A: Copy + Hash + Eq + 'static, P: Clone + PartialEq + 'static>(
                 .iter()
                 .map(|tool| shrimply_i18n::text(tool.description().label))
                 .collect();
-            move |ui: &mut Frame<'_, A, Theme>, bounds: Rect, _: &P| {
+            move |ui: &mut Frame<'_, A, Theme>, bounds: Rect, _: &()| {
                 let selected = active.get();
                 let x = bounds.right() - WIDTH + GAP;
                 let mut y = bounds.top();

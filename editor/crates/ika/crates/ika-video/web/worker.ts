@@ -33,8 +33,10 @@ type Session = {
   decodeReady?: () => void;
   discardedTimestamp?: number;
   needsSeek?: boolean;
+  playbackStart?: number;
 };
 type Request =
+  | { type: "clearCache" }
   | { type: "open"; request: number; source: number; input: Blob | string }
   | { type: "drop"; source: number }
   | { type: "sample"; request: number; source: number; cursor: string; time: number; mode: "scrub" | "playback" | "export"; previous?: number; prores: boolean; braw?: boolean; av1?: boolean; bitmapLimits?: [number, number] }
@@ -126,6 +128,7 @@ function cacheBlock(key: string, bytes: Uint8Array) {
     cachedBytes -= block.byteLength;
   }
   blocks.set(key, bytes);
+  context.postMessage(cachedBytes);
 }
 
 function dropSource(id: number) {
@@ -136,6 +139,13 @@ function dropSource(id: number) {
     blocks.delete(key);
     cachedBytes -= block.byteLength;
   }
+  context.postMessage(cachedBytes);
+}
+
+async function readBlock(source: Source, start: number, end: number, signal?: AbortSignal) {
+  return source.input instanceof Blob
+    ? new Uint8Array(await source.input.slice(start, end).arrayBuffer())
+    : (await range(source.input, start, end - 1, source, signal)).buffer;
 }
 
 async function read(id: number, offset: number, length: number) {
@@ -166,19 +176,17 @@ async function read(id: number, offset: number, length: number) {
     }
     abortIfSuperseded();
     if (!bytes) {
-      bytes = source.input instanceof Blob
-        ? new Uint8Array(await source.input.slice(start, end).arrayBuffer())
-        : (await range(source.input, start, end - 1, source)).buffer;
+      bytes = await readBlock(source, start, end);
       cacheBlock(key, bytes);
     }
   }
   const nextKey = `${id}:${end}`;
-  if (active?.playback && typeof source.input === "string" && end < source.length &&
+  if (active?.playback && end < source.length &&
       offset + length >= start + readAhead / 2 && !blocks.has(nextKey) && source.prefetch?.start !== end) {
     source.prefetch?.abort.abort();
     const abort = new AbortController();
-    const last = Math.min(end + readAhead, source.length) - 1;
-    const ready = range(source.input, end, last, source, abort.signal).then(({ buffer }) => {
+    const last = Math.min(end + readAhead, source.length);
+    const ready = readBlock(source, end, last, abort.signal).then(buffer => {
       if (!abort.signal.aborted) cacheBlock(nextKey, buffer);
     }, () => {});
     source.prefetch = { start: end, abort, ready };
@@ -225,6 +233,11 @@ function close(ffmpeg: Module, session: Session) {
   call(ffmpeg, "ika_video_close", session.context);
 }
 
+function trimHistory(ffmpeg: Module, session: Session) {
+  const frames = session.frames;
+  while (frames.length > 2 && frames[1].time <= session.target) release(ffmpeg, session, frames.shift()!);
+}
+
 function storeFrame(ffmpeg: Module, session: Session, frame: Frame) {
   if (!Number.isFinite(frame.time)) {
     release(ffmpeg, session, frame);
@@ -234,8 +247,10 @@ function storeFrame(ffmpeg: Module, session: Session, frame: Frame) {
   const frames = session.frames;
   frames.push(frame);
   frames.sort((a, b) => a.time - b.time);
-  while (frames.length > 2 && frames[1].time <= session.target) release(ffmpeg, session, frames.shift()!);
-  // Keep room for submitted packets whose decoder output has yet to arrive.
+  trimHistory(ffmpeg, session);
+  // Flushing only drains already submitted packets. Evicting that tail would
+  // force another keyframe seek just to show the final pictures.
+  if (session.eof) return;
   const limit = session.codec ? 2 * decodeBatch : decodeBatch;
   while (frames.length > limit) {
     const discarded = frames.pop()!;
@@ -345,11 +360,19 @@ async function openSource(ffmpeg: Module, id: number, input: Blob | string) {
   }
 }
 
-function closest(session: Session) {
-  const frames = session.frames;
-  if (session.eof) return frames.findLast((frame) => frame.time <= session.target) ?? frames[0];
-  const after = frames.findIndex((frame) => frame.time > session.target);
+function closest(session: Session, start: number, previous?: number) {
+  const { frames, target } = session;
+  if (session.eof) return frames.findLast((frame) => frame.time <= target) ?? frames[0];
+  const after = frames.findIndex((frame) => frame.time > target);
   if (after >= 0) return frames[Math.max(0, after - 1)];
+
+  // After one frame interval, allow forward playback to present the latest
+  // complete interval instead of waiting for an ever-growing decode gap.
+  const frame = frames.at(-2);
+  if (previous !== undefined && frame && frame.time > previous && target - frame.time <= smallForwardSeek &&
+      (performance.now() - start) * 1000 >= frames.at(-1)!.time - frame.time) {
+    return frame;
+  }
 }
 
 function abortIfSuperseded() {
@@ -443,10 +466,23 @@ async function grainFrame(ffmpeg: Module, handle: number, slot: number, frame: V
   return bytes;
 }
 
-async function fill(ffmpeg: Module, session: Session) {
+async function fill(ffmpeg: Module, session: Session, previous?: number) {
+  const start = performance.now();
   let batch = 0;
-  while (!closest(session) && !session.eof) {
+  while (true) {
     abortIfSuperseded();
+    if (session.failure) throw new Error(session.failure);
+    const selected = closest(session, start, previous);
+    if (selected) {
+      // Decoder callbacks can evict the successor while copyTo is pending.
+      const next = Math.min(
+        session.frames.find((frame) => frame.time > selected.time)?.time ??
+          (session.eof ? Infinity : selected.time),
+        session.discardedTimestamp ?? Infinity,
+      );
+      return { selected, next };
+    }
+    if (session.eof) throw new Error("No video frame covers the requested time");
     if (batch === decodeBatch) {
       // Allow worker messages and decoder callbacks to run without timer clamping.
       await new Promise<void>((resolve) => {
@@ -458,15 +494,14 @@ async function fill(ffmpeg: Module, session: Session) {
     }
     const decoder = session.codec;
     if (decoder || session.prores || session.braw) {
-      if (session.failure) throw new Error(session.failure);
       if (decoder && decoder.decodeQueueSize >= decodeBatch) {
         await waitForDecodeProgress(session, decoder);
         continue;
       }
       if (!check(await io(ffmpeg, "ika_video_packet", session.context), "read video packet")) {
+        session.eof = true;
         if (decoder) await flushDecoder(decoder);
         if (session.grain?.pending.size) throw new Error("Missing AV1 output");
-        session.eof = true;
         continue;
       }
       const pointer = call(ffmpeg, "ika_packet_data", session.context);
@@ -493,12 +528,9 @@ async function fill(ffmpeg: Module, session: Session) {
       const decoded = call(ffmpeg, "ika_frame_retain", session.context);
       if (!decoded) throw new Error("FFmpeg WASM video heap exhausted");
       storeFrame(ffmpeg, session, { time: call(ffmpeg, "ika_frame_time", session.context, decoded), decoded });
-      if (session.failure) throw new Error(session.failure);
     }
     batch++;
   }
-  if (session.failure) throw new Error(session.failure);
-  return closest(session);
 }
 
 function softwarePixels(ffmpeg: Module, session: Session, decoded: number, metadata: Metadata) {
@@ -559,10 +591,21 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
   const modeChanged = session.prores !== prores || session.braw !== braw;
   session.prores = prores;
   session.braw = braw;
+  // Include time spent waiting for the worker and compositor. A long tick
+  // during continuous playback should not restart a sparse GOP from the beginning.
+  const now = performance.now();
+  const elapsed = (now - (session.playbackStart ?? now)) * 1000;
+  const advance = request.time - Math.max(0, session.target);
+  const previous = session.codec && request.mode === "playback" && session.playbackStart !== undefined &&
+    advance > 0 && advance <= elapsed + smallForwardSeek ? request.previous : undefined;
+  session.playbackStart = request.mode === "playback" ? now : undefined;
+  const behind = previous !== undefined && request.time - previous > smallForwardSeek;
   const seek = session.needsSeek || modeChanged || request.time < session.target ||
     request.time >= (session.discardedTimestamp ?? Infinity) ||
-    request.time - Math.max(0, session.target) > (request.mode === "scrub" ? scrubSeek : smallForwardSeek);
+    (behind ? call(ffmpeg, "ika_video_can_advance", session.context, previous, request.time) !== 0
+      : advance > (request.mode === "scrub" ? scrubSeek : smallForwardSeek));
   session.target = request.time;
+  if (session.eof) trimHistory(ffmpeg, session);
   session.needsSeek = false;
   try {
     const configureDecoder = fresh || modeChanged || seek && Boolean(session.codec);
@@ -580,11 +623,12 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
     if (seek) {
       check(await io(ffmpeg, "ika_video_seek", session.context, request.time), "seek video");
     }
-    let selected: Frame | undefined;
+    let selected: Frame;
+    let next: number;
     let av1: Uint8Array | undefined;
     try {
-      selected = await fill(ffmpeg, session);
-      if (selected?.grain !== undefined && selected.time !== request.previous) {
+      ({ selected, next } = await fill(ffmpeg, session, seek ? undefined : previous));
+      if (selected.grain !== undefined && selected.time !== request.previous) {
         av1 = await grainFrame(ffmpeg, session.grain!.handle, selected.grain, selected.decoded as VideoFrame, source.metadata);
       }
     } catch (error) {
@@ -598,15 +642,9 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
       }
       if (!session.codec) check(call(ffmpeg, "ika_video_software", session.context), "open fallback video decoder");
       check(await io(ffmpeg, "ika_video_seek", session.context, request.time), "seek fallback video decoder");
-      selected = await fill(ffmpeg, session);
+      ({ selected, next } = await fill(ffmpeg, session));
     }
     abortIfSuperseded();
-    if (!selected) throw new Error("No video frame covers the requested time");
-    const next = Math.min(
-      session.frames.find((frame) => frame.time > selected.time)?.time ??
-        (session.eof ? Infinity : selected.time),
-      session.discardedTimestamp ?? Infinity,
-    );
     const result = { request: request.request, time: selected.time, next };
     if (request.previous === selected.time) {
       context.postMessage(result);
@@ -653,6 +691,16 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
 
 context.onmessage = (event: MessageEvent<Request>) => {
   const request = event.data;
+  if (request.type === "clearCache") {
+    for (const source of sources.values()) {
+      source.prefetch?.abort.abort();
+      source.prefetch = undefined;
+    }
+    blocks.clear();
+    cachedBytes = 0;
+    context.postMessage(cachedBytes);
+    return;
+  }
   if (request.type === "cancel" || request.type === "release") {
     queued.delete(request.cursor);
     if (active?.cursor === request.cursor) active.controller.abort();

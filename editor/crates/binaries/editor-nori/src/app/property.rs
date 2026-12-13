@@ -265,17 +265,52 @@ pub(crate) fn config(control: &InspectorControl) -> number::NumberConfig {
     }
 }
 
+pub(super) fn options(
+    control: &InspectorControl,
+    command: impl Fn(String) -> Command,
+) -> Vec<Choice> {
+    shrimply_inspector_ffi::control::choices(control)
+        .map(|choice| Choice {
+            selected: choice.value == control.value,
+            ..Choice::new(choice.label, command(choice.value))
+        })
+        .collect()
+}
+pub(super) fn audio_options(_path: &std::path::Path, clear: Command) -> Vec<Choice> {
+    use shrimply_inspector_core::tts;
+    vec![
+        Choice::new(shrimply_i18n::text(tts::CLEAR_AUDIO_LABEL), clear),
+        #[cfg(not(target_arch = "wasm32"))]
+        Choice::new(
+            shrimply_i18n::text(tts::REVEAL_AUDIO_LABEL),
+            Command::ShowFolder(_path.to_owned()),
+        ),
+    ]
+}
+impl App {
+    pub(super) fn choose_speech_audio(
+        &mut self,
+        action: PathAction,
+        _file: Option<&std::path::Path>,
+    ) {
+        #[cfg(target_arch = "wasm32")]
+        self.open_path(action);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.choose_file(
+            action,
+            nori_sys::FileDialog::new().set_title(shrimply_i18n::text(
+                shrimply_inspector_core::tts::AUDIO_PICKER_TITLE,
+            )),
+            nori_sys::Selection::Open,
+            _file,
+        );
+    }
+}
 impl Property {
     pub(super) fn choices(self: &Rc<Self>) -> Vec<Choice> {
-        shrimply_inspector_ffi::control::choices(&self.control)
-            .map(|choice| Choice {
-                selected: choice.value == self.control.value,
-                ..Choice::new(
-                    choice.label,
-                    Command::PropertyValue(self.clone(), Some(choice.value)),
-                )
-            })
-            .collect()
+        options(&self.control, |value| {
+            Command::PropertyValue(self.clone(), Some(value))
+        })
     }
 
     fn vector(&self) -> Vec<f64> {
@@ -511,32 +546,18 @@ impl App {
                 if axis == 1
                     && let Some(path) = file
                 {
-                    let show = Choice::new(
-                        shrimply_i18n::text(tts::REVEAL_AUDIO_LABEL),
-                        Command::ShowFolder(path.clone()),
+                    let path = path.clone();
+                    self.present_dropdown(
+                        action,
+                        audio_options(&path, Command::ClearSpeechAudio(Rc::new(property))),
                     );
-                    let clear = Choice::new(
-                        shrimply_i18n::text(tts::CLEAR_AUDIO_LABEL),
-                        Command::ClearSpeechAudio(Rc::new(property)),
-                    );
-                    self.present_dropdown(action, vec![clear, show]);
                     return Ok(());
                 }
-                #[cfg(not(target_arch = "wasm32"))]
-                {
-                    let file = file.clone();
-                    self.choose_file(
-                        PathAction::SpeechAudio(Rc::new(property)),
-                        nori_sys::FileDialog::new()
-                            .set_title(shrimply_i18n::text(tts::AUDIO_PICKER_TITLE)),
-                        nori_sys::Selection::Open,
-                        file.as_deref(),
-                    );
-                }
-                #[cfg(target_arch = "wasm32")]
-                {
-                    self.open_path(PathAction::SpeechAudio(Rc::new(property)));
-                }
+                let file = file.clone();
+                self.choose_speech_audio(
+                    PathAction::SpeechAudio(Rc::new(property)),
+                    file.as_deref(),
+                );
                 return Ok(());
             }
             return editor.inspector.apply_speech_control(

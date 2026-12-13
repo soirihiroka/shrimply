@@ -68,7 +68,7 @@ static VIEWING: LazyLock<ViewingConditions> = LazyLock::new(|| {
 });
 
 /// Material Expressive color roles at standard contrast.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Expressive {
     pub surface: Color,
     pub surface_bright: Color,

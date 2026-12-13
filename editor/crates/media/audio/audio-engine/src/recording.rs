@@ -841,6 +841,10 @@ impl GeneratedOpus {
         &self.path
     }
 
+    pub fn asset(&self) -> crate::project::Asset {
+        self.path().into()
+    }
+
     pub fn keep(self) {
         let _ = self.directory.keep();
     }

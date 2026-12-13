@@ -33,6 +33,12 @@ mod output;
 #[cfg(all(feature = "devices", not(target_arch = "wasm32")))]
 pub mod recording;
 #[cfg(all(feature = "devices", not(target_arch = "wasm32")))]
+pub use recording::GeneratedOpus as GeneratedAudio;
+#[cfg(target_arch = "wasm32")]
+mod generated;
+#[cfg(target_arch = "wasm32")]
+pub use generated::GeneratedAudio;
+#[cfg(all(feature = "devices", not(target_arch = "wasm32")))]
 mod runtime;
 #[cfg(all(feature = "devices", not(target_arch = "wasm32")))]
 mod worker;

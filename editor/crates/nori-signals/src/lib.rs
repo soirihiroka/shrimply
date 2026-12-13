@@ -511,46 +511,75 @@ pub fn untrack<R>(run: impl FnOnce() -> R) -> R {
     run()
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-/// An asynchronous computation with a UI-thread signal. A first read returns
-/// None until the worker finishes. Reloads preserve the last settled value.
-/// Dropping the owner or reloading discards late results, even if a reader
-/// survives. Return a Result from the worker for recoverable errors.
+/// An asynchronous value. A first read returns None until the request
+/// finishes. Reloads preserve the last settled value. Replacing or dropping
+/// the owner cancels delivery, even if a reader survives. Return a Result
+/// from the future to expose recoverable errors.
 pub struct Resource<T> {
     read: ReadSignal<Option<T>>,
     runtime: Runtime,
-    wake: std::sync::Arc<dyn Fn() + Send + Sync>,
+    #[cfg(not(target_arch = "wasm32"))]
+    wake: Option<std::sync::Arc<dyn Fn() + Send + Sync>>,
     operation: Option<future::Operation>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Scope {
+    /// Keep the request alive until the component unmounts.
+    pub fn resource_async<T: PartialEq + 'static>(
+        &mut self,
+        future: impl Future<Output = T> + 'static,
+    ) -> ReadSignal<Option<T>> {
+        let request = self.runtime.resource_async(future);
+        let value = request.read();
+        self.on_cleanup(move || drop(request));
+        value
+    }
+
     /// Bind a worker's lifetime to the mounted component.
+    #[cfg(not(target_arch = "wasm32"))]
     pub fn resource<T: Send + PartialEq + 'static>(
         &mut self,
         wake: impl Fn() + Send + Sync + 'static,
         compute: impl FnOnce() -> T + Send + 'static,
     ) -> ReadSignal<Option<T>> {
-        let task = self.runtime.resource(wake, compute);
-        let value = task.read();
-        self.on_cleanup(move || drop(task));
-        value
+        assert_write_phase();
+        self.resource_async(worker(compute, wake))
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-/// A single-consumer worker for results that must move to the UI thread.
-/// Dropping the task discards an outstanding result just like a resource.
+/// A single-consumer operation for a result that must be moved out once.
 pub struct Task<T> {
-    _task: LocalTask,
+    _operation: future::Operation,
     result: Rc<Cell<Option<T>>>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl<T> Task<T> {
     pub fn try_take(&self) -> Option<T> {
         assert_write_phase();
         self.result.take()
+    }
+}
+
+impl Runtime {
+    /// Drive a local future and take its result once, without requiring
+    /// Clone, PartialEq or Send on the output.
+    pub fn task_async<T: 'static>(&self, future: impl Future<Output = T> + 'static) -> Task<T> {
+        let result = Rc::new(Cell::new(None));
+        let target = result.clone();
+        Task {
+            _operation: self.operation(future, move |value| target.set(Some(value))),
+            result,
+        }
+    }
+
+    /// Publish a local future's output to reactive readers on native and web.
+    pub fn resource_async<T: PartialEq + 'static>(
+        &self,
+        future: impl Future<Output = T> + 'static,
+    ) -> Resource<T> {
+        let mut resource = Resource::new(self);
+        resource.reload_async(future);
+        resource
     }
 }
 
@@ -562,13 +591,7 @@ impl Runtime {
         compute: impl FnOnce() -> T + Send + 'static,
     ) -> Task<T> {
         assert_write_phase();
-        let result = Rc::new(Cell::new(None));
-        let target = result.clone();
-        let response = worker(compute, wake);
-        Task {
-            _task: self.spawn_local(async move { target.set(Some(response.await)) }),
-            result,
-        }
+        self.task_async(worker(compute, wake))
     }
 
     pub fn resource<T: Send + PartialEq + 'static>(
@@ -587,19 +610,33 @@ impl Runtime {
         compute: impl FnOnce() -> U + Send + 'static,
         settle: impl FnOnce(U) -> T + 'static,
     ) -> Resource<T> {
-        let mut resource = Resource {
-            read: self.create_signal(None).0,
-            runtime: self.clone(),
-            wake: std::sync::Arc::new(wake),
-            operation: None,
-        };
+        let mut resource = Resource::new(self);
+        resource.wake = Some(std::sync::Arc::new(wake));
         resource.reload_with(compute, settle);
         resource
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl<T: PartialEq + 'static> Resource<T> {
+    fn new(runtime: &Runtime) -> Self {
+        Self {
+            read: runtime.create_signal(None).0,
+            runtime: runtime.clone(),
+            #[cfg(not(target_arch = "wasm32"))]
+            wake: None,
+            operation: None,
+        }
+    }
+
+    /// Keep the previous value visible while replacing a pending request.
+    pub fn reload_async(&mut self, future: impl Future<Output = T> + 'static) {
+        let signal = self.read.0.clone();
+        self.operation = Some(
+            self.runtime
+                .operation(future, move |next| signal.commit(Some(next))),
+        );
+    }
+
     pub fn is_ready(&self) -> bool {
         self.read.with(Option::is_some)
     }
@@ -607,7 +644,9 @@ impl<T: PartialEq + 'static> Resource<T> {
     pub fn read(&self) -> ReadSignal<Option<T>> {
         self.read.clone()
     }
-
+}
+#[cfg(not(target_arch = "wasm32"))]
+impl<T: PartialEq + 'static> Resource<T> {
     pub fn reload(&mut self, compute: impl FnOnce() -> T + Send + 'static)
     where
         T: Send,
@@ -621,16 +660,13 @@ impl<T: PartialEq + 'static> Resource<T> {
         settle: impl FnOnce(U) -> T + 'static,
     ) {
         assert_write_phase();
-        self.operation.take();
         let wake = self.wake.clone();
-        let result = worker(compute, move || wake());
-        let signal = self.read.0.clone();
-        self.operation = Some(
-            self.runtime
-                .operation(async move { settle(result.await) }, move |next| {
-                    signal.commit(Some(next))
-                }),
-        );
+        let result = worker(compute, move || {
+            if let Some(wake) = wake {
+                wake();
+            }
+        });
+        self.reload_async(async move { settle(result.await) });
     }
 }
 

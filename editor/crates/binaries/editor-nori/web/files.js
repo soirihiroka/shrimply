@@ -13,9 +13,14 @@ async function files(mode, operation) {
     try {
         return await new Promise((resolve, reject) => {
             const tx = db.transaction("files", mode)
-            const request = operation(tx.objectStore("files"))
-            tx.oncomplete = () => resolve(request.result)
-            tx.onabort = () => reject(tx.error)
+            try {
+                const request = operation(tx.objectStore("files"))
+                tx.oncomplete = () => resolve(request.result)
+                tx.onabort = () => reject(tx.error)
+            } catch (error) {
+                tx.abort()
+                reject(error)
+            }
         })
     } finally {
         db.close()
@@ -26,7 +31,11 @@ export async function recent() {
     return (await files("readonly", store => store.getAll(IDBKeyRange.bound("project:", "project;")))).filter(row => row.entry)
 }
 
-export async function remember(handle, entry) {
+function mediaRange(key) {
+    return IDBKeyRange.bound(key + ":", key + ";", false, true)
+}
+
+export async function remember(handle, entry, copyFrom) {
     const rows = await recent()
     for (const row of rows) {
         if (await handle.isSameEntry(row.handle)) {
@@ -34,7 +43,20 @@ export async function remember(handle, entry) {
             break
         }
     }
-    await files("readwrite", store => store.put({handle, entry}, "project:" + entry.path))
+    await files("readwrite", store => {
+        // Save As retains undo/redo, including media absent from the current snapshot.
+        if (copyFrom && copyFrom !== entry.path) {
+            store.delete(mediaRange(entry.path))
+            const request = store.openCursor(mediaRange(copyFrom))
+            request.onsuccess = () => {
+                const cursor = request.result
+                if (!cursor) return
+                store.put(cursor.value, entry.path + cursor.key.slice(copyFrom.length))
+                cursor.continue()
+            }
+        }
+        return store.put({handle, entry}, "project:" + entry.path)
+    })
     return entry.path
 }
 
@@ -69,16 +91,27 @@ export async function lookup(key) {
     return files("readonly", store => store.get(key))
 }
 
-export async function storeFile(key, file) {
-    await files("readwrite", store => store.put(file, key))
+export function storeFile(key, file) {
+    return storeFiles([[key, file]])
+}
+
+export function storeFiles(bindings) {
+    return files("readwrite", store => {
+        let request
+        for (const [key, source] of bindings) request = store.put(source, key)
+        return request
+    })
 }
 
 export async function removeProject(key) {
-    key = "project:" + key
-    const {handle} = await lookup(key)
+    const row = "project:" + key
+    const {handle} = await lookup(row)
     await access(handle)
     await handle.remove()
-    await files("readwrite", store => store.delete(key))
+    await files("readwrite", store => {
+        store.delete(mediaRange(key))
+        return store.delete(row)
+    })
 }
 
 export async function sampleColor() {

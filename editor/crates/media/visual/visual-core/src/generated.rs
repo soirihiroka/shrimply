@@ -334,8 +334,12 @@ pub fn render_canvas(
         .unwrap_or_else(|| item.rendered_canvas_size(native))
 }
 
+pub trait VectorDrawing: GeneratedVisual {
+    fn draw_on(&self, canvas: &Canvas, operations: &[VectorOperation]) -> Result<(), String>;
+}
+
 pub struct PreparedVector {
-    pub visual: Box<dyn GeneratedVisual>,
+    pub visual: Box<dyn VectorDrawing>,
     pub offset: panko_geometry::ComposedTransform2D,
     pub morph_scene: Option<crate::vector_morph::MorphScene>,
 }
@@ -351,7 +355,7 @@ pub fn prepare_vector(
 ) -> Result<PreparedVector, String> {
     use panko_geometry::ComposedTransform2D;
     use shrimply_project_document::project::VideoItemContent;
-    let (visual, offset, morph_scene): (Box<dyn GeneratedVisual>, _, _) = match &item.content {
+    let (visual, offset, morph_scene): (Box<dyn VectorDrawing>, _, _) = match &item.content {
         VideoItemContent::Shape(_) => {
             if !masks.is_empty() {
                 return Err("TextMask requires a text source".into());

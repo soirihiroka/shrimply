@@ -79,3 +79,61 @@ fn create_renderer() -> Result<GpuRenderer, String> {
     }
     Ok(renderer)
 }
+
+#[test]
+#[ignore = "requires a WebGPU adapter"]
+fn retained_repaints_reuse_storage_without_changing_snapshots() {
+    use crate::{
+        canvas::{Canvas, TileSampling, VectorTile},
+        scene::Command,
+    };
+    use ika_2d::{Corners, Rect};
+    use panko::Color;
+    use std::sync::Arc;
+
+    let mut renderer = create_renderer().unwrap();
+    let rect = |x: f32| Rect::new([x, 0.].into(), [x + 8., 8.].into());
+    let paint = |color, old: Option<&VectorTile>| {
+        let canvas = Canvas::new([8, 8]);
+        canvas.rect(rect(0.), Corners::Round(0.), color);
+        canvas.into_tile_replacing(old)
+    };
+    let mut render = |tiles: &[&VectorTile], expected: &[u8]| {
+        let size = [8 * tiles.len() as u32, 8];
+        let canvas = Canvas::new(size);
+        for (index, tile) in tiles.iter().enumerate() {
+            canvas.image_tile(rect(index as f32 * 8.), tile, TileSampling::Retained, 1.);
+        }
+        let (list, _) = canvas.into_display_list().unwrap();
+        let (readback, submission) = renderer
+            .copy_frame(size, list.items(), wgpu::Color::TRANSPARENT)
+            .unwrap();
+        readback.wait(renderer.device(), submission).unwrap();
+        let pixels = readback.into_pixels().unwrap();
+        for (index, &gray) in expected.iter().enumerate() {
+            let offset = 4 * (4 * size[0] as usize + 8 * index + 4);
+            assert_eq!(pixels[offset..offset + 4], [gray, gray, gray, 255]);
+        }
+        let Command::Tile {
+            identity, sampling, ..
+        } = list.items()[0].draw_command()
+        else {
+            panic!()
+        };
+        renderer.retained_layers.get(&(identity, sampling)).unwrap()
+    };
+    let black = paint(Color::BLACK, None);
+    let first = render(&[&black], &[0]);
+    let white = paint(Color::WHITE, Some(&black));
+    let second = render(&[&white], &[255]);
+    assert!(Arc::ptr_eq(&first, &second));
+
+    let dark = paint(Color::BLACK, Some(&white));
+    render(&[&white, &dark], &[255, 0]);
+    let light = paint(Color::WHITE, Some(&dark));
+    render(&[&light, &dark], &[255, 0]);
+
+    let nested = Canvas::new([8, 8]);
+    nested.image_tile(rect(0.), &light, TileSampling::Retained, 1.);
+    render(&[&nested.into_tile_replacing(Some(&light))], &[255]);
+}

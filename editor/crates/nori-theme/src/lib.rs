@@ -43,6 +43,12 @@ pub struct Timing {
     pub easing: fn(f64) -> f64,
 }
 
+impl PartialEq for Timing {
+    fn eq(&self, other: &Self) -> bool {
+        self.duration == other.duration && std::ptr::fn_addr_eq(self.easing, other.easing)
+    }
+}
+
 impl Timing {
     pub fn sample(self, from: f64, to: f64, elapsed: Duration) -> (f64, bool) {
         if elapsed >= self.duration {
@@ -59,7 +65,7 @@ const BACKGROUND_TIMING: Timing = Timing {
 };
 pub const DEFAULT_CORNER_RADIUS: f32 = 9.0;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct ButtonAppearance {
     pub radius: f32,
     pub timing: Timing,
@@ -739,10 +745,10 @@ impl Style {
 
     pub fn tokens(self, dark: bool, material_seed: Option<Color<u8>>) -> Tokens {
         let provider = self.provider();
+        let seed = material_seed.unwrap_or(panko::perceptual::material::Expressive::DEFAULT_SEED);
         Tokens {
-            palette: provider.palette(dark, material_seed),
-            material: (self == Self::MaterialExpressive)
-                .then(|| presets::material_roles(dark, material_seed)),
+            palette: provider.palette(dark, seed),
+            material_seed: (self == Self::MaterialExpressive).then_some(seed),
             button: provider.button(),
             surfaces: provider.shell(),
         }
@@ -811,7 +817,7 @@ impl Style {
 
 #[derive(Clone, Copy)]
 pub struct Tokens {
-    material: Option<panko::perceptual::material::Expressive>,
+    material_seed: Option<Color<u8>>,
     pub palette: Option<PlatformPalette>,
     pub button: ButtonAppearance,
     pub surfaces: SurfaceShapes,

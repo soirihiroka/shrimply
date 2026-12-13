@@ -11,7 +11,8 @@ use std::sync::LazyLock;
 mod layout;
 
 use layout::{CARD_GAP, TOOL_GAP};
-pub use layout::{Layout, PROJECT_ROW, SOURCE_ROW};
+pub use layout::{Layout, Metrics};
+use nori_ui::canvas::sp;
 
 pub(super) struct Context {
     pub layout: Layout,
@@ -23,30 +24,29 @@ pub(super) fn draw(
     screen: &mut LauncherScreen,
     Context { layout, title }: Context,
 ) {
+    let refreshing = screen.refreshing();
     let LauncherScreen {
         project_rows,
         source_rows,
         projects,
         sources,
         search,
-        refresh_indicator,
         toolbar_layer,
         sidebar_layer,
         project_layer,
         ..
     } = screen;
-    let style = ui.theme.style;
     sidebar_layer.draw(
         ui,
         layout.sidebar,
-        (style, layout.logo, sources.offset()),
+        &(layout.logo, sources.offset()),
         |ui, _| source_rows.with(|rows| sidebar(ui, layout, sources, rows)),
     );
     let area = Rect::from_min_max(
         title.min.min(layout.search.min),
         title.max.max(layout.open.max),
     );
-    toolbar_layer.draw(ui, area, (style, title, search.revision()), |ui, _| {
+    toolbar_layer.draw(ui, area, &(title, search.revision()), |ui, _| {
         toolbar(ui, layout, title, search);
     });
     projects.set_scroll_behavior(ui.theme.scroll_behavior());
@@ -55,11 +55,9 @@ pub(super) fn draw(
     project_layer.draw(
         ui,
         layout.projects,
-        (style, projects.offset(), projects.overscroll(), empty),
-        |ui, bounds| {
-            project_rows.with(|rows| {
-                project_list(ui, bounds, projects, rows, empty, refresh_indicator.get())
-            })
+        &(projects.offset(), projects.overscroll(), empty, refreshing),
+        |ui, _| {
+            project_rows.with(|rows| project_list(ui, layout, projects, rows, empty, refreshing))
         },
     );
 }
@@ -77,6 +75,13 @@ pub(super) fn logo(ui: &Ui<'_>, bounds: Rect) {
         .expect("draw Shrimply logo");
 }
 
+fn identity() -> Label<'static> {
+    static VERSION: LazyLock<String> = LazyLock::new(launcher::version);
+    Label::new("Shrimply")
+        .subtitle(&VERSION)
+        .font(FontId::proportional(sp(18.0)).semibold())
+}
+
 fn sidebar(
     ui: &mut Ui<'_>,
     layout: Layout,
@@ -85,16 +90,6 @@ fn sidebar(
 ) {
     let colors = ui.theme.colors;
     logo(ui, layout.logo);
-    if !layout.compact {
-        static VERSION: LazyLock<String> = LazyLock::new(launcher::version);
-        ui.draw(
-            Label::new("Shrimply")
-                .subtitle(&VERSION)
-                .font(FontId::proportional(18.0).semibold())
-                .color(colors.sidebar_fg),
-            layout.identity_labels,
-        );
-    }
     if layout.compact {
         ui.draw(
             Button::new("Project Sources", Action::Sources)
@@ -103,7 +98,14 @@ fn sidebar(
             layout.source_picker,
         );
     } else {
-        let cells = source_scroll.cells(layout.sources, sources.len(), SOURCE_ROW, 2.0, 0.0);
+        ui.draw(identity().color(colors.sidebar_fg), layout.identity_labels);
+        let cells = source_scroll.cells(
+            layout.sources,
+            sources.len(),
+            layout.source_stride,
+            2.0,
+            0.0,
+        );
         for (index, source_row) in cells {
             let filter = &sources[index];
             let bounds = Rect::from_min_max(
@@ -135,7 +137,7 @@ fn sidebar(
                     painter.system_text_ellipsized(
                         label,
                         &filter.name,
-                        FontId::proportional(14.0),
+                        FontId::body(),
                         colors.sidebar_fg,
                     );
                 });
@@ -151,7 +153,7 @@ fn sidebar(
 
 fn toolbar(ui: &mut Ui<'_>, layout: Layout, title: Rect, search: &mut TextField) {
     let colors = ui.theme.colors;
-    let font = FontId::proportional(15.0).semibold();
+    let font = FontId::proportional(sp(15.0)).semibold();
     let preferred_center = layout.projects.center().x;
     let half = font.width("Projects").min(title.width()) * 0.5;
     let center = preferred_center
@@ -191,21 +193,22 @@ fn toolbar(ui: &mut Ui<'_>, layout: Layout, title: Rect, search: &mut TextField)
 
 fn project_list(
     ui: &mut Ui<'_>,
-    list: Rect,
+    layout: Layout,
     scroll: &mut VirtualList,
     projects: &[ProjectRow],
     search_empty: bool,
     refreshing: bool,
 ) {
+    let list = layout.projects;
     let count = projects.len();
     let behavior = ui.theme.scroll_behavior();
     let pull = scroll.pull_progress();
     let overscroll = scroll.overscroll();
     let pull_space = if behavior.displace_content {
         if refreshing {
-            SOURCE_ROW
+            layout.source_stride
         } else {
-            overscroll * SOURCE_ROW / behavior.refresh_threshold.max(1.0)
+            overscroll * layout.source_stride / behavior.refresh_threshold.max(1.0)
         }
     } else {
         0.0
@@ -219,11 +222,11 @@ fn project_list(
             } else {
                 "No Matching Projects"
             },
-            FontId::proportional(14.0),
+            FontId::body(),
             ui.theme.colors.window_fg,
         );
     }
-    for (index, card) in scroll.cells(list, count, PROJECT_ROW, CARD_GAP, pull_space) {
+    for (index, card) in scroll.cells(list, count, layout.project_stride, CARD_GAP, pull_space) {
         let project = &projects[index];
         ui.draw(
             ListItem::new(&project.title, Action::Project(index))

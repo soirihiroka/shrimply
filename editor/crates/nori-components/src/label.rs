@@ -1,10 +1,11 @@
 use crate::{
     Component, Frame, Theme,
-    canvas::{Color, FontId, Rect, TimelinePainter, vec2},
+    canvas::{Color, FontId, Rect, TimelinePainter, Vec2, vec2},
     layout::{Direction, Item, Stack},
 };
 use ika_fonts::typography::HeadingLevel;
 
+#[derive(Clone, Copy)]
 #[must_use]
 pub struct Label<'a> {
     text: &'a str,
@@ -42,6 +43,17 @@ impl<'a> Label<'a> {
         self
     }
 
+    /// Size of the unwrapped label, including its optional subtitle.
+    pub fn natural_size(&self) -> Vec2 {
+        let mut size = vec2(self.font.width(self.text), self.font.line_height());
+        if !self.subtitle.is_empty() {
+            let supporting = FontId::supporting();
+            size.x = size.x.max(supporting.width(self.subtitle));
+            size.y += supporting.line_height();
+        }
+        size.ceil()
+    }
+
     /// Shape once at the available width so measurement and paint use identical line breaks.
     pub fn wrapped(self, width: f32) -> WrappedLabel {
         let layout = |text, font: FontId| {
@@ -52,6 +64,25 @@ impl<'a> Label<'a> {
             subtitle: (!self.subtitle.is_empty())
                 .then(|| layout(self.subtitle, FontId::supporting())),
             color: self.color,
+        }
+    }
+
+    /// Natural height of a boxed action row. AdwActionRow gives the
+    /// title box six pixels of clearance above and below.
+    pub fn row_height(self, width: f32) -> f32 {
+        self.wrapped(width).height().ceil() + 12.
+    }
+
+    pub fn paint_row(self, painter: &TimelinePainter<'_>, bounds: Rect, color: Color) {
+        if bounds.width() <= 0. {
+            return;
+        }
+        let block = self.wrapped(bounds.width());
+        if block.height() <= bounds.height() {
+            block.paint(painter, bounds, color);
+        } else {
+            // Hosts with a fixed row height must never paint into a neighbor.
+            self.paint(painter, bounds, color);
         }
     }
 
@@ -94,21 +125,25 @@ pub struct WrappedLabel {
 }
 
 impl WrappedLabel {
+    const GAP: f32 = 3.;
+
     pub fn height(&self) -> f32 {
-        self.title.size.y + self.subtitle.as_ref().map_or(0., |s| s.size.y)
+        self.title.size.y + self.subtitle.as_ref().map_or(0., |s| Self::GAP + s.size.y)
+    }
+
+    fn paint(&self, painter: &TimelinePainter<'_>, bounds: Rect, fallback: Color) {
+        let color = self.color.unwrap_or(fallback);
+        let mut origin = vec2(bounds.left(), bounds.center().y - self.height() * 0.5);
+        painter.draw_text(origin, &self.title, color);
+        if let Some(subtitle) = &self.subtitle {
+            origin.y += self.title.size.y + Self::GAP;
+            painter.draw_text(origin, subtitle, color.alpha_multiply(0.62));
+        }
     }
 }
 
 impl<A, T: Theme> Component<A, T> for &WrappedLabel {
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
-        let color = self.color.unwrap_or_else(|| frame.foreground());
-        let mut origin = vec2(bounds.left(), bounds.center().y - self.height() * 0.5);
-        frame.painter.draw_text(origin, &self.title, color);
-        if let Some(subtitle) = &self.subtitle {
-            origin.y += self.title.size.y;
-            frame
-                .painter
-                .draw_text(origin, subtitle, color.alpha_multiply(0.62));
-        }
+        self.paint(&frame.painter, bounds, frame.foreground());
     }
 }

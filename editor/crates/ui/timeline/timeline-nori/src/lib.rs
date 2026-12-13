@@ -3,7 +3,6 @@ use shrimply_preferences_core::{self as preferences, PreferencesSnapshot, Shared
 mod menu;
 pub use menu::*;
 pub mod audio_selection;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod caption_speech;
 pub mod import;
 #[cfg(not(target_arch = "wasm32"))]

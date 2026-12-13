@@ -91,6 +91,21 @@ impl Scene {
     }
     #[cfg(target_arch = "wasm32")]
 
+    fn bin_info(&self, path: &str) -> Option<Arc<import::MediaInfo>> {
+        let project = self.project.borrow();
+        let mut info = self
+            .media_info
+            .get(project.asset_files.get(path)?.path())?
+            .clone();
+        if info.source.project_path() != Some(path) {
+            Arc::make_mut(&mut info).source = project.asset_files[path]
+                .clone()
+                .with_project_path(path.to_owned());
+        }
+        Some(info)
+    }
+
+    #[cfg(target_arch = "wasm32")]
     pub fn update_project_file_preview(&mut self, payload: &str, point: Vec2) -> bool {
         self.clear_drop_preview();
         if !self.external_drop_target(point) {
@@ -99,7 +114,7 @@ impl Scene {
         let Some((_, paths)) = shrimply_editing_api::bin_drag::dragged_bin_files(payload) else {
             return false;
         };
-        let Some(info) = self.media_info.get(&paths[0]) else {
+        let Some(info) = self.bin_info(&paths[0]) else {
             return false;
         };
         self.set_import_preview(
@@ -120,9 +135,7 @@ impl Scene {
         let files = paths
             .iter()
             .map(|path| {
-                self.media_info
-                    .get(path)
-                    .cloned()
+                self.bin_info(path)
                     .ok_or_else(|| format!("Missing project file {path}"))
             })
             .collect::<Result<Vec<_>, _>>()?;

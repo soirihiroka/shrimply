@@ -8,13 +8,7 @@ use shrimply_inspector_core::InspectorControl;
 use shrimply_inspector_ffi::control::TimelineToggle;
 use shrimply_inspector_ffi::{HeaderCommand, InspectorDocument, InspectorItem, media_bin_matches};
 
-pub(super) fn draw(
-    editor: &mut Editor,
-    ui: &mut Ui<'_>,
-    ctx: &mut Context<'_>,
-    bounds: Rect,
-    skin: Skin,
-) {
+pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, bounds: Rect) {
     if bounds.width() < 1.0 {
         return;
     }
@@ -31,7 +25,7 @@ pub(super) fn draw(
         editor
             .layers
             .media_toolbar
-            .draw(ui, toolbar, (skin, editor.search.revision()), |ui, _| {
+            .draw(ui, toolbar, &editor.search.revision(), |ui, _| {
                 let search = Rect::from_xywh(
                     content.left(),
                     top,
@@ -110,7 +104,7 @@ pub(super) fn draw(
     editor.layers.inspector.draw(
         ui,
         rows,
-        (skin, (category, scroll, revision, player)),
+        &(category, scroll, revision, player),
         |ui, bounds| {
             let ctx = &mut list;
             editor.document_revision.get();
@@ -672,13 +666,14 @@ fn measure_control<'a>(
             .iter()
             .filter(|t| t.presentation(control).is_some())
             .count();
-        let label_height = crate::view::controls::number_label_height(
+        let label_height = crate::view::controls::number_row(
             Rect::from_xywh(0., 0., width, BUTTON),
             label,
             control.components.len(),
             control.width_characters,
             actions + usize::from(control.lock),
-        );
+        )
+        .extra_height;
         wrapped = label_height > 0.;
         BUTTON + label_height
     } else {

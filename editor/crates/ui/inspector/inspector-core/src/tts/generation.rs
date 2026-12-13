@@ -58,17 +58,11 @@ impl GenerationTask {
                     progress,
                 )
                 .await?;
-                let audio = hound::WavReader::new(&speech.wav[..]).map_err(|e| e.to_string())?;
-                let duration = shrimply_project_document::project::Time::from_fraction(
-                    audio.duration().into(),
-                    audio.spec().sample_rate.into(),
-                );
-                let file = shrimply_project_document::project::Asset::from_bytes(
-                    format!("{}-{}.wav", request.filename, uuid::Uuid::new_v4()),
-                    speech.wav,
-                );
                 Ok(TtsGeneration {
-                    audio: super::GeneratedWav { file, duration },
+                    audio: shrimply_audio_engine::GeneratedAudio::from_wav(
+                        &request.filename,
+                        speech.wav,
+                    )?,
                     speed_factor: speech.speed_factor,
                 })
             }

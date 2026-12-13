@@ -1,5 +1,7 @@
 use std::ffi::CString;
+use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use shrimply_project_document::project::Project;
@@ -9,6 +11,23 @@ pub(crate) fn temporary_sibling(path: &Path) -> Result<tempfile::TempPath, std::
         .prefix(".shrimply-export-")
         .tempfile_in(destination_directory(path))
         .map(tempfile::NamedTempFile::into_temp_path)
+}
+
+/// Publish only a complete PNG, keeping the previous file on cancellation or error.
+pub fn save_frame(path: &Path, png: &[u8], cancelled: &AtomicBool) -> Result<(), String> {
+    let mut file = tempfile::Builder::new()
+        .prefix(".shrimply-frame-")
+        .tempfile_in(destination_directory(path))
+        .map_err(|error| format!("Could not prepare frame export: {error}"))?;
+    file.write_all(png)
+        .and_then(|()| file.as_file().sync_all())
+        .map_err(|error| format!("Could not write the frame: {error}"))?;
+    if cancelled.load(Ordering::Acquire) {
+        return Err("Frame capture cancelled".into());
+    }
+    file.persist(path)
+        .map_err(|error| format!("Could not save the frame: {error}"))?;
+    Ok(())
 }
 
 pub(crate) fn destination_directory(path: &Path) -> &Path {

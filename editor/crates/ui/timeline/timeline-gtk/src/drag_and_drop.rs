@@ -7,7 +7,7 @@ use shrimply_components_gtk::drag_drop::ProjectFileDrag;
 use shrimply_timeline_nori::external_content::PROJECT_FILE_DRAG_MIME;
 
 use super::TimelineRuntime;
-use super::external_content::{self, Origin, Placement};
+use super::external_content::{self, Origin};
 
 pub(super) fn setup(area: &gtk::GLArea, runtime: Rc<RefCell<TimelineRuntime>>) {
     ProjectFileDrag::register_deserializer(PROJECT_FILE_DRAG_MIME);
@@ -71,15 +71,8 @@ pub(super) fn setup(area: &gtk::GLArea, runtime: Rc<RefCell<TimelineRuntime>>) {
         let area = area.clone();
         move |_, value, x, y| {
             position.set(None);
-            external_content::from_value(value).is_some_and(|content| {
-                external_content::insert(
-                    &area,
-                    &runtime,
-                    content,
-                    Origin::Drop,
-                    Placement::Timeline { x, y },
-                )
-            })
+            external_content::from_value(value)
+                .is_some_and(|content| external_content::insert(&area, &runtime, content, x, y))
         }
     });
     area.add_controller(target);

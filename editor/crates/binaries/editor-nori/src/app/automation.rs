@@ -518,6 +518,7 @@ fn parse_key(value: &str) -> Result<(Key, ModifiersState), String> {
             "Right" => NamedKey::ArrowRight,
             "Home" => NamedKey::Home,
             "End" => NamedKey::End,
+            "F5" => NamedKey::F5,
             "F6" => NamedKey::F6,
             "F11" => NamedKey::F11,
             key if key.chars().count() == 1 => return Ok((Key::Character(key.into()), modifiers)),

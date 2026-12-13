@@ -33,38 +33,92 @@ pub(crate) fn value_row(
         VALUE_GAP,
         [
             Item::stretch(vec2(0., content.height())),
-            Item::fixed(vec2(width + suffix, 30.)),
+            Item::fixed(vec2(
+                width + suffix,
+                30_f32.max(FontId::body().line_height()),
+            )),
         ],
     )
 }
 
-/// Keep a consistent label column across a form. On a narrow row, reserve
-/// room for the editor before spending any extra space on a long label.
-pub fn form_row(bounds: Rect, title: &str) -> [Rect; 2] {
-    use crate::canvas::{FontId, vec2};
-    if title.is_empty() {
-        return [
-            Rect::from_min_size(bounds.min, vec2(0., bounds.height())),
-            bounds,
-        ];
+/// A form label and its control share a row until either column would
+/// truncate. Measure before allocating, then reuse the same split for paint.
+#[derive(Clone, Copy, Default)]
+pub struct FormRow {
+    label_width: f32,
+    pub extra_height: f32,
+}
+
+impl FormRow {
+    pub fn control_height(theme: &impl crate::Theme) -> f32 {
+        theme
+            .sheet_style()
+            .control_height
+            .max(crate::canvas::FontId::body().line_height().ceil())
     }
-    let font = FontId::body();
-    let gap = FORM_GAP.min(bounds.width());
-    let space = bounds.width() - gap;
-    // GTK control labels request 13 average character widths.
-    let column = (font.width("abcdefghijklmnopqrstuvwxyz") * 0.5).round();
-    let natural = font.width(title).ceil() + 1.;
-    let label = column
-        .max(natural)
-        .min((space - column).max(natural).min(space * 0.5));
-    row(
-        bounds,
-        gap,
-        [
-            Item::fixed(vec2(label, bounds.height())),
-            Item::stretch(vec2(0., bounds.height())),
-        ],
-    )
+
+    pub fn entry(width: f32, title: &str) -> Self {
+        Self::columns(width, title, None)
+    }
+
+    pub fn measure(width: f32, title: &str, minimum_field: f32) -> Self {
+        Self::columns(width, title, Some(minimum_field))
+    }
+
+    fn columns(width: f32, title: &str, minimum_field: Option<f32>) -> Self {
+        use crate::canvas::FontId;
+        if title.is_empty() {
+            return Self::default();
+        }
+        let font = FontId::body();
+        let space = (width - FORM_GAP).max(0.);
+        // GTK control labels request 13 average character widths.
+        let column = (font.width("abcdefghijklmnopqrstuvwxyz") * 0.5).round();
+        let natural = font.width(title).ceil() + 1.;
+        let label_width = column
+            .max(natural)
+            .min((space - column).max(natural).min(space * 0.5));
+        let stacked =
+            label_width < natural || space - label_width < minimum_field.unwrap_or(column);
+        Self {
+            label_width,
+            extra_height: if stacked {
+                font.line_height().ceil() + FORM_GAP
+            } else {
+                0.
+            },
+        }
+    }
+
+    pub fn slots(self, bounds: Rect) -> [Rect; 2] {
+        use crate::canvas::vec2;
+        // Fixed-height hosts cannot make room for a second line.
+        if self.extra_height > 0.
+            && bounds.height() >= self.extra_height + crate::canvas::FontId::body().line_height()
+        {
+            let mut label = bounds;
+            label.max.y = bounds.top() + self.extra_height - FORM_GAP;
+            let mut field = bounds;
+            field.min.y += self.extra_height;
+            return [label, field];
+        }
+        row(
+            bounds,
+            if self.label_width == 0. {
+                0.
+            } else {
+                FORM_GAP.min(bounds.width())
+            },
+            [
+                Item::fixed(vec2(self.label_width, bounds.height())),
+                Item::stretch(vec2(0., bounds.height())),
+            ],
+        )
+    }
+}
+
+pub fn form_row(bounds: Rect, title: &str) -> [Rect; 2] {
+    FormRow::measure(bounds.width(), title, 0.).slots(bounds)
 }
 
 #[derive(Clone, Copy)]

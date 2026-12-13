@@ -81,14 +81,8 @@ impl Dialog {
             ..Choice::new(text(&schema, "submit_label"), Command::ChooseExport).selector("export")
         });
         self.panel = Some(settings::Panel {
-            category: settings::Page::Export,
-            pages: Vec::new(),
-            properties: None,
-            layout: None,
-            fields: Vec::new(),
             groups,
-            server_config: false,
-            header_action: None,
+            ..settings::Panel::standalone(settings::Page::Export)
         });
     }
 }

@@ -731,17 +731,24 @@ impl App {
                 && (layout.preview.contains(position)
                     || layout.rail.is_some_and(|rail| rail.contains(position)))
                 && let Screen::Editor(editor) = &self.screen
-                && !editor.fullscreen
             {
                 use shrimply_preview_render_core::playback::toolbar;
-                let choices = toolbar::context_menu(&editor.session.preferences, false)
-                    .into_iter()
-                    .map(|item| Choice {
-                        selected: item.checked.unwrap_or(false),
-                        ..Choice::new(item.label, super::Command::PreviewControls)
-                            .selector(item.action.id())
-                    })
-                    .collect();
+                #[cfg(not(target_arch = "wasm32"))]
+                let can_capture = editor.frame.is_some() && self.can_capture();
+                #[cfg(target_arch = "wasm32")]
+                let can_capture = false;
+                let choices = toolbar::context_menu(
+                    &editor.session.preferences,
+                    cfg!(not(target_arch = "wasm32")),
+                )
+                .into_iter()
+                .map(|item| Choice {
+                    selected: item.checked.unwrap_or(false),
+                    enabled: item.checked.is_some() || can_capture,
+                    ..Choice::new(item.label, super::Command::Preview(item.action))
+                        .selector(item.action.id())
+                })
+                .collect();
                 self.command_menu(
                     MenuAnchor::Context(position, None),
                     choices,
@@ -1027,11 +1034,11 @@ impl App {
             let layout = self.launcher_layout(self.logical_size());
             return vertical(
                 layout.projects.contains(position)
-                    && launcher.model.project_count() as f32 * view::PROJECT_ROW
+                    && launcher.model.project_count() as f32 * layout.project_stride
                         > layout.projects.height()
                     || !layout.compact
                         && layout.sources.contains(position)
-                        && launcher.model.sources().count() as f32 * view::SOURCE_ROW
+                        && launcher.model.sources().count() as f32 * layout.source_stride
                             > layout.sources.height(),
             );
         }
@@ -1208,7 +1215,7 @@ impl App {
             {
                 let max = nori::virtual_list::VirtualList::max_offset(
                     launcher.model.sources().count(),
-                    view::SOURCE_ROW,
+                    layout.source_stride,
                     layout.sources.height(),
                 );
                 launcher.sources.scroll(-delta.y, max, false);
@@ -1487,13 +1494,13 @@ impl App {
     }
 
     fn scroll_projects(&mut self, delta: f32, gesture: bool) {
-        let viewport = self.launcher_layout(self.logical_size()).projects.height();
+        let layout = self.launcher_layout(self.logical_size());
         let behavior = self.appearance().style.scroll_behavior();
         if let Screen::Launcher(launcher) = &mut self.screen {
             let max = nori::virtual_list::VirtualList::max_offset(
                 launcher.model.project_count(),
-                view::PROJECT_ROW,
-                viewport,
+                layout.project_stride,
+                layout.projects.height(),
             );
             launcher.projects.set_scroll_behavior(behavior);
             if !gesture && self.ui.auto_scroll.is_none() {
@@ -1501,7 +1508,7 @@ impl App {
             } else {
                 launcher
                     .projects
-                    .scroll(delta, max, gesture && !launcher.refreshing);
+                    .scroll(delta, max, gesture && !launcher.refreshing());
             }
         }
     }
@@ -1645,12 +1652,11 @@ impl App {
             }
             return;
         }
-        #[cfg(target_arch = "wasm32")]
         if primary
-            && matches!(&key,Key::Character(k) if k.eq_ignore_ascii_case("v"))
-            && (self.text_action().is_some() || self.code_focused())
+            && !self.ui.modifiers.alt_key()
+            && let Key::Character(name) = &key
+            && self.clipboard_key(name)
         {
-            self.read_clipboard();
             return;
         }
         if self.graph_key(&key) || self.code_key(&key, text) || self.preview_key(&key, true, repeat)
@@ -1822,6 +1828,15 @@ impl App {
                 return;
             }
         }
+        if key == Key::Named(NamedKey::Enter)
+            && !self.primary()
+            && self.accepts_text()
+            && !self.code_focused()
+            && self.text_field().is_some_and(TextField::is_multiline)
+        {
+            self.edit_text(&key, text);
+            return;
+        }
         if self.ui.dialog.is_none()
             && self.accepts_text()
             && !self.code_focused()
@@ -1840,13 +1855,6 @@ impl App {
                 Key::Named(NamedKey::Escape) => {
                     self.finish_edit(false);
                     self.ui.controls.focus(None);
-                    return;
-                }
-                Key::Named(NamedKey::Enter)
-                    if !self.primary()
-                        && self.text_field().is_some_and(TextField::is_multiline) =>
-                {
-                    self.edit_text(&key, text);
                     return;
                 }
                 Key::Named(NamedKey::Enter) => {
@@ -2190,10 +2198,10 @@ impl App {
                 return;
             }
             Command::CopyPreviewText => {
-                if let Some(text) = editor.preview_selection()
-                    && let Err(error) = crate::window::clipboard::copy(&text)
-                {
-                    self.report(error);
+                if let Some(text) = editor.preview_selection() {
+                    self.submit_clipboard(clipboard::Request::Write(
+                        clipboard::CopyText::Selection(text),
+                    ));
                 }
                 return;
             }
@@ -2227,7 +2235,7 @@ impl App {
                     editor
                         .timeline
                         .enqueue_external_files(vec![path], Some(point - tracks.min))
-                        .map(|_| ())
+                        .map(|started| self.confirm_remux(started))
                 } else {
                     editor.add_bin_files(vec![path])
                 }

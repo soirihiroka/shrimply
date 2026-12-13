@@ -307,7 +307,7 @@ pub async fn synthesize_async(
     server_url: &str,
     cancellation: &shrimply_compute_client::CancellationToken,
     request: &SpeechRequest,
-    mut on_progress: impl FnMut(&str) -> bool,
+    on_progress: impl FnMut(&str) -> bool,
 ) -> Result<Speech, String> {
     let server_url = server_url.trim();
     if server_url.is_empty() {
@@ -331,6 +331,18 @@ pub async fn synthesize_async(
         .header(CONTENT_TYPE, MESSAGE_PACK)
         .body(body);
     let (request, _job) = cancellation.manage_async(request)?;
+    let response = receive_speech(request, &endpoint, cancellation, on_progress);
+    #[cfg(target_arch = "wasm32")]
+    let response = cancellation.until_cancelled(response);
+    response.await
+}
+
+async fn receive_speech(
+    request: reqwest::RequestBuilder,
+    endpoint: &str,
+    cancellation: &shrimply_compute_client::CancellationToken,
+    mut on_progress: impl FnMut(&str) -> bool,
+) -> Result<Speech, String> {
     let response = request.send().await.map_err(|error| {
         tracing::error!(%endpoint, %error, "Text-to-speech request failed before response headers");
         format!("Compute server connection failed: {error}")

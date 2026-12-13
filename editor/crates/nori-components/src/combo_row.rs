@@ -3,9 +3,19 @@ use crate::{
     Button, Component, Frame, Icon, Label, Role, Theme,
     button::Radius,
     canvas::{FontId, Rect, Stroke, StrokeKind, vec2},
-    layout::{Item, VALUE_GAP, row, row_content, value_row},
+    layout::{FormRow, Item, VALUE_GAP, row, row_content, value_row},
 };
 use std::hash::Hash;
+
+const MIN_PADDING: f32 = 4.;
+
+fn arrow_size(style: nori_theme::DropdownStyle) -> f32 {
+    if matches!(style.placement, nori_theme::DropdownPlacement::OverSelected) {
+        20.
+    } else {
+        Icon::SIZE
+    }
+}
 
 #[must_use]
 pub struct ComboRow<'a, A> {
@@ -39,30 +49,48 @@ impl<'a, A> ComboRow<'a, A> {
         self.button = self.button.disabled(disabled);
         self
     }
-}
-impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for ComboRow<'_, A> {
-    fn draw(self, ui: &mut Frame<'_, A, T>, slot: Rect) {
-        let style = ui.theme.dropdown_style();
-        let font = FontId::body();
+    pub fn preferred_height(&self, theme: &impl Theme, width: f32) -> f32 {
+        if self.expanded {
+            let split = self.form(theme.dropdown_style(), width);
+            if split.extra_height > 0. {
+                return split.extra_height
+                    + FormRow::control_height(theme).max(FontId::body().line_height() + 12.);
+            }
+        }
+        let label = self.slots(theme.dropdown_style(), Rect::from_xywh(0., 0., width, 30.))[0];
+        Label::new(self.button.label)
+            .subtitle(self.subtitle)
+            .row_height(label.width())
+    }
+
+    fn form(&self, style: nori_theme::DropdownStyle, width: f32) -> FormRow {
+        let value = FontId::body().semibold().width(self.value).ceil();
+        FormRow::measure(
+            width,
+            self.button.label,
+            value + arrow_size(style) + crate::layout::FORM_GAP + 2. * MIN_PADDING,
+        )
+    }
+
+    fn slots(&self, style: nori_theme::DropdownStyle, slot: Rect) -> [Rect; 4] {
         let title = self.button.label;
-        let action = self.button.action;
+        let font = FontId::body();
         let content = if self.expanded {
             slot
         } else {
             row_content(slot)
         };
-        let paired = matches!(style.placement, nori_theme::DropdownPlacement::OverSelected);
-        let arrow_size = if paired { 20. } else { Icon::SIZE };
+        let arrow_size = arrow_size(style);
         let gap = if self.expanded || style.trigger_padding.is_some() {
-            6.
+            crate::layout::FORM_GAP
         } else {
             VALUE_GAP
         };
         let (label, trigger, padding) = if self.expanded {
-            let [label, trigger] = crate::layout::form_row(content, title);
+            let [label, trigger] = self.form(style, content.width()).slots(content);
             let available =
                 trigger.width() - arrow_size - gap - font.semibold().width(self.value).ceil();
-            (label, trigger, (available * 0.5).clamp(4., 10.))
+            (label, trigger, (available * 0.5).clamp(MIN_PADDING, 10.))
         } else {
             let padding = style.trigger_padding.unwrap_or_default();
             let [label, trigger] = value_row(
@@ -82,9 +110,20 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for ComboRow<'_, A> {
                 Item::square(arrow_size),
             ],
         );
+        [label, trigger, value, arrow]
+    }
+}
+impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for ComboRow<'_, A> {
+    fn draw(self, ui: &mut Frame<'_, A, T>, slot: Rect) {
+        let style = ui.theme.dropdown_style();
+        let font = FontId::body();
+        let title = self.button.label;
+        let action = self.button.action;
+        let paired = matches!(style.placement, nori_theme::DropdownPlacement::OverSelected);
+        let [label, trigger, value, arrow] = self.slots(style, slot);
         let caption = Label::new(title).subtitle(self.subtitle).font(font);
         let button = if self.expanded {
-            caption.paint(&ui.painter, label, ui.foreground().alpha_multiply(0.65));
+            caption.paint_row(&ui.painter, label, ui.foreground().alpha_multiply(0.65));
             self.button
                 .style(crate::ButtonStyle::SURFACE)
                 .radius(Radius::Fixed(9.))
@@ -106,7 +145,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for ComboRow<'_, A> {
                         );
                     }
                     if !self.expanded {
-                        caption.paint(painter, label, color);
+                        caption.paint_row(painter, label, color);
                     }
                     painter.system_text_ellipsized(
                         value,

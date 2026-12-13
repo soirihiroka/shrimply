@@ -105,9 +105,7 @@ pub struct Scene {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) video_recording_commands:
         std::collections::VecDeque<crate::recording::VideoRecordingCommand>,
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) active_caption_speech: Option<crate::caption_speech::Job>,
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) caption_speech_updates: std::collections::VecDeque<crate::caption_speech::Update>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) active_transcription: Option<crate::transcription::Job>,
@@ -128,11 +126,11 @@ pub struct Scene {
     resize_drag: Option<ResizeDrag>,
     transition_drag: Option<TransitionDrag>,
     clip_transition_drag: Option<ClipTransitionDrag>,
-    clipboard: Option<TimelineClipboard>,
+    clipboard: Option<Rc<TimelineClipboard>>,
     stabilization_handler: Option<fn(&project::VideoItem)>,
     pub property_clipboard: shrimply_property_transfer::SharedClipboard,
     #[cfg(target_arch = "wasm32")]
-    pub media_info: HashMap<String, Arc<import::MediaInfo>>,
+    pub media_info: HashMap<std::path::PathBuf, Arc<import::MediaInfo>>,
     import_preview: Option<TimelineImportPreview>,
     #[cfg(not(target_arch = "wasm32"))]
     text_drop_preview: Option<crate::external_content::TextPreview>,
@@ -418,9 +416,7 @@ impl Scene {
             active_video_recording: None,
             #[cfg(not(target_arch = "wasm32"))]
             video_recording_commands: std::collections::VecDeque::new(),
-            #[cfg(not(target_arch = "wasm32"))]
             active_caption_speech: None,
-            #[cfg(not(target_arch = "wasm32"))]
             caption_speech_updates: std::collections::VecDeque::new(),
             #[cfg(not(target_arch = "wasm32"))]
             active_transcription: None,
@@ -531,13 +527,14 @@ impl Scene {
     fn tracks_pending(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
         if self.media_refresh.beats.get()
-            || self.active_caption_speech.is_some()
             || self.active_transcription.is_some()
             || !self.external_downloads.is_empty()
         {
             return true;
         }
-        self.redraw_pending() || self.source_events.pending()
+        self.active_caption_speech.is_some()
+            || self.redraw_pending()
+            || self.source_events.pending()
     }
 
     fn redraw_pending(&self) -> bool {

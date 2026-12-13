@@ -176,15 +176,22 @@ impl GeneratedVisual for PreparedShape {
         operations: &[VectorOperation],
     ) -> Result<ika::gpu::canvas::Canvas, String> {
         let canvas = generated::ika_canvas(render_size, canvas_size);
+        generated::VectorDrawing::draw_on(self, &canvas, operations)?;
+        Ok(canvas)
+    }
+}
+
+impl generated::VectorDrawing for PreparedShape {
+    fn draw_on(&self, canvas: &Canvas, operations: &[VectorOperation]) -> Result<(), String> {
         let mut work = 1_048_576;
         let path = geometry::path(&self.shape);
         let path = draw::shake(&path, &effects::shaky_paths(operations), &mut work)?;
-        generated::draw_ika_operations(&canvas, operations, &mut || {
+        generated::draw_ika_operations(canvas, operations, &mut || {
             canvas.save();
             canvas.translate(self.content_offset);
             let result = if let Some(transition) = self.transition {
                 draw_transition(
-                    &canvas,
+                    canvas,
                     &self.shape,
                     &path,
                     transition,
@@ -192,13 +199,12 @@ impl GeneratedVisual for PreparedShape {
                     &mut work,
                 )
             } else {
-                draw_shape(&canvas, &self.shape, &path, 1.);
+                draw_shape(canvas, &self.shape, &path, 1.);
                 Ok(())
             };
             canvas.restore();
             result
-        })?;
-        Ok(canvas)
+        })
     }
 }
 

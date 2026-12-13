@@ -3,6 +3,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Shrimply</title>
+<link rel="icon" type="image/svg+xml" href="./shrimply.svg">
 <style>
 html,body{margin:0;height:100%;overflow:hidden;background:Canvas;color:CanvasText;color-scheme:light dark}
 canvas{display:block;width:100% !important;height:100% !important;touch-action:none;outline:none}
@@ -11,7 +12,6 @@ canvas{display:block;width:100% !important;height:100% !important;touch-action:n
 <script type="module">
 import init from "./shrimply-nori.js"
 const fail = error => { document.body.textContent = String(error) }
-window.addEventListener("unhandledrejection", e => fail(e.reason))
 await init().catch(fail)
 </script>
 </html>

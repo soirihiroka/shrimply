@@ -9,21 +9,19 @@ use shrimply_components_gtk::{drag_drop::ProjectFileDrag, ui::I18nAlertDialogExt
 use super::TimelineRuntime;
 use super::interaction::show_error_dialog;
 
-use shrimply_timeline_nori::external_content::ExternalDrop;
+use shrimply_timeline_nori::external_content::{ExternalDrop, uri_paths};
 
 pub(super) enum Content {
     Text(String),
     Files(Vec<PathBuf>),
     ProjectFile(String),
     Mask(String),
-    Image(glib::Bytes),
     Texture(gdk::Texture),
     Url(String),
 }
 
 #[derive(Clone, Copy)]
 pub(super) enum Origin {
-    Clipboard,
     Drop,
     Hover,
 }
@@ -35,11 +33,8 @@ impl Content {
             Self::ProjectFile(payload) => ExternalDrop::ProjectFile(payload),
             Self::Mask(mask) => ExternalDrop::Mask(mask),
             Self::Url(url) => ExternalDrop::ImageUrl(url),
-            Self::Files(paths) => ExternalDrop::Files(stage_clipboard_paths(paths, origin)?),
-            Self::Image(_) | Self::Texture(_) if matches!(origin, Origin::Hover) => {
-                ExternalDrop::NativeImage
-            }
-            Self::Image(bytes) => ExternalDrop::ImageBytes(bytes.as_ref().to_vec()),
+            Self::Files(paths) => ExternalDrop::Files(paths),
+            Self::Texture(_) if matches!(origin, Origin::Hover) => ExternalDrop::NativeImage,
             Self::Texture(texture) => {
                 ExternalDrop::ImageBytes(texture.save_to_png_bytes().as_ref().to_vec())
             }
@@ -47,24 +42,15 @@ impl Content {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(super) enum Placement {
-    Playhead,
-    Timeline { x: f64, y: f64 },
-}
-
 pub(super) fn insert(
     area: &gtk::GLArea,
     runtime: &Rc<RefCell<TimelineRuntime>>,
     content: Content,
-    origin: Origin,
-    placement: Placement,
+    x: f64,
+    y: f64,
 ) -> bool {
-    let point = match placement {
-        Placement::Playhead => None,
-        Placement::Timeline { x, y } => Some(super::vec2(x as f32, y as f32)),
-    };
-    let result = content.normalize(origin).and_then(|content| {
+    let point = Some(super::vec2(x as f32, y as f32));
+    let result = content.normalize(Origin::Drop).and_then(|content| {
         runtime
             .borrow_mut()
             .scene
@@ -162,19 +148,6 @@ pub(super) fn confirm_source_deletion(
     );
 }
 
-fn stage_clipboard_paths(paths: Vec<PathBuf>, origin: Origin) -> Result<Vec<PathBuf>, String> {
-    if !matches!(origin, Origin::Clipboard) {
-        return Ok(paths);
-    }
-    paths
-        .into_iter()
-        .map(|path| {
-            shrimply_timeline_nori::external_content::store_clipboard_visual_file(&path)
-                .map(|stored| stored.unwrap_or(path))
-        })
-        .collect()
-}
-
 pub(super) fn from_value(value: &glib::Value) -> Option<Content> {
     value
         .get::<gdk::FileList>()
@@ -221,19 +194,12 @@ fn content_from_files(files: impl IntoIterator<Item = gio::File>) -> Option<Cont
     }
 }
 
-pub(super) fn content_from_text(text: String) -> Content {
+fn content_from_text(text: String) -> Content {
     let paths = uri_paths(&text);
     if !paths.is_empty() {
         return Content::Files(paths);
     }
     Content::Text(text)
-}
-
-pub(super) fn supported_uri_paths(text: &str) -> Vec<PathBuf> {
-    uri_paths(text)
-        .into_iter()
-        .filter(|path| shrimply_timeline_nori::import::file_kind(path).is_some())
-        .collect()
 }
 
 fn file_path(file: &gio::File) -> Option<PathBuf> {
@@ -243,16 +209,4 @@ fn file_path(file: &gio::File) -> Option<PathBuf> {
             .ok()
             .map(|(path, _)| path)
     })
-}
-
-fn uri_paths(text: &str) -> Vec<PathBuf> {
-    text.lines()
-        .filter_map(|line| {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') || line == "copy" || line == "cut" {
-                return None;
-            }
-            glib::filename_from_uri(line).ok().map(|(path, _)| path)
-        })
-        .collect()
 }

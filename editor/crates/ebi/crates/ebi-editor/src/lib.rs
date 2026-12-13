@@ -170,6 +170,8 @@ impl Press {
 }
 
 pub struct EditorBuffer {
+    #[cfg(feature = "surface")]
+    identity: u64,
     plain: bool,
     word_wrap: bool,
     text: Text,
@@ -199,6 +201,12 @@ pub struct EditorBuffer {
 impl EditorBuffer {
     pub fn new(source: String, names: Vec<String>) -> Self {
         Self {
+            #[cfg(feature = "surface")]
+            identity: {
+                use std::sync::atomic::{AtomicU64, Ordering};
+                static NEXT: AtomicU64 = AtomicU64::new(1);
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            },
             plain: false,
             word_wrap: true,
             text: Text {

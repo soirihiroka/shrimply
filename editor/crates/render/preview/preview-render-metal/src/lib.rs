@@ -83,6 +83,10 @@ pub struct Frame {
 unsafe impl Send for Frame {}
 
 impl Frame {
+    pub fn capture_rgba(&self) -> Result<RgbaFrame, String> {
+        capture::rgba(&self.buffer, self.size)
+    }
+
     pub fn scope_texture(&self, target: &ItemAddress) -> Option<&PreviewTexture> {
         let (item, texture) = self.scope.as_ref()?;
         (item.as_ref() == target).then_some(texture)
@@ -95,15 +99,16 @@ impl Frame {
 }
 
 impl shrimply_preview_render_core::playback::PreviewFrameCapture for Frame {
-    fn text_capture(&self) -> Option<shrimply_preview_render_core::playback::TextCapture> {
-        if self.contains_live_input {
-            return None;
-        }
+    fn contains_live_input(&self) -> bool {
+        self.contains_live_input
+    }
+
+    fn png_capture(&self) -> shrimply_preview_render_core::playback::PngCapture {
         let frame = Mutex::new(self.clone());
-        Some(Arc::new(move || {
+        Arc::new(move || {
             let frame = frame.lock().expect("Metal preview capture poisoned");
-            capture::rgba(&frame.buffer, frame.size)?.png()
-        }))
+            frame.capture_rgba()?.png()
+        })
     }
 }
 
@@ -136,9 +141,7 @@ impl Presenter {
     /// Read CPU pixels only when the user explicitly captures the displayed frame.
     pub fn capture_rgba(&self) -> Result<Option<RgbaFrame>, String> {
         match &self.frame {
-            Some(PresentedFrame::Image(frame)) => {
-                capture::rgba(&frame.buffer, frame.size).map(Some)
-            }
+            Some(PresentedFrame::Image(frame)) => frame.capture_rgba().map(Some),
             Some(PresentedFrame::Clear(size)) => Ok(Some(RgbaFrame::transparent(*size))),
             None => Ok(None),
         }

@@ -103,10 +103,15 @@ mod desktop {
 
     use shrimply_preview_provider_nori::accuracy::LOCAL_SCRUB_WINDOW_SECONDS;
     const OCR_SERVER_CHECK_INTERVAL: Duration = Duration::from_secs(10);
-    pub use pipeline::TextCapture;
+    pub use pipeline::PngCapture;
 
     pub trait PreviewFrameCapture {
-        fn text_capture(&self) -> Option<TextCapture>;
+        /// Retain an immutable frame without reading pixels until called.
+        fn png_capture(&self) -> PngCapture;
+        fn contains_live_input(&self) -> bool;
+        fn text_capture(&self) -> Option<PngCapture> {
+            (!self.contains_live_input()).then(|| self.png_capture())
+        }
     }
 
     pub struct PreviewMediaUpdate<F> {

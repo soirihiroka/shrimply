@@ -8,7 +8,6 @@ shrimply-compute-client.workspace=true
 serde_json.workspace = true
 shrimply-components-core.workspace = true
 libc.workspace = true
-rusqlite = { workspace = true, features = ["bundled"] }
 panko = { workspace = true }
 panko-core = { workspace = true }
 shrimply-project-document.workspace = true
@@ -19,9 +18,10 @@ tracing.workspace = true
 windows = { workspace = true, features = ["Win32_System_SystemInformation", "Win32_System_Threading"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+rusqlite = { workspace = true, features = ["bundled"] }
 shrimply-blender-core = { workspace = true }
 shrimply-recent-projects = { workspace = true }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-sqlite-wasm-rs = { version = "0.6", features = ["wasm-bindgen"] }
+web-sys = { version = "0.3", features = ["Window", "Storage"] }
 wasm-bindgen-futures="0.4"

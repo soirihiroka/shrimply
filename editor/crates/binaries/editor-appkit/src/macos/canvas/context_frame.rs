@@ -13,7 +13,7 @@ use objc2_uniform_type_identifiers::UTTypePNG;
 use shrimply_export_core::job::{Job, Outcome, Update};
 use shrimply_preview_render_core::capture::RgbaFrame;
 use shrimply_timeline_nori::{VideoFrameSelection, video_selection};
-use std::{io::Write, path::PathBuf, sync::atomic::Ordering};
+use std::{path::PathBuf, sync::atomic::Ordering};
 
 enum Destination {
     Clipboard,
@@ -128,13 +128,7 @@ impl CanvasView {
                 .to_file_path()
                 .ok_or("Frames must be saved to a local file.")?;
             if preview {
-                if !path
-                    .extension()
-                    .and_then(|extension| extension.to_str())
-                    .is_some_and(|extension| extension.eq_ignore_ascii_case("png"))
-                {
-                    path.set_extension("png");
-                }
+                path = shrimply_export_core::output::ensure_extension(path, "png");
                 if let Some(folder) = path.parent() {
                     shrimply_editor_state::preferences::set_preview_image_folder(
                         &self.ivars().session.preferences,
@@ -185,24 +179,7 @@ impl CanvasView {
                 match destination {
                     Destination::Clipboard => Ok(Captured::Clipboard(png)),
                     Destination::File(path, _scope) => {
-                        let parent = path.parent().ok_or("Frame destination has no directory.")?;
-                        let mut temporary = tempfile::Builder::new()
-                            .prefix(".shrimply-frame-")
-                            .suffix(".png")
-                            .tempfile_in(parent)
-                            .map_err(|error| format!("Could not prepare frame export: {error}"))?;
-                        temporary
-                            .write_all(&png)
-                            .and_then(|()| temporary.as_file().sync_all())
-                            .map_err(|error| {
-                                format!("Could not write the selected frame: {error}")
-                            })?;
-                        if cancelled.load(Ordering::Acquire) {
-                            return Err("Frame capture cancelled".into());
-                        }
-                        temporary.persist(path).map_err(|error| {
-                            format!("Could not save the selected frame: {error}")
-                        })?;
+                        shrimply_export_core::output::save_frame(&path, &png, &cancelled)?;
                         Ok(Captured::File)
                     }
                 }

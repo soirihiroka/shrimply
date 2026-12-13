@@ -345,7 +345,7 @@ pub enum Change {
 pub struct Keymap(BTreeMap<String, Option<String>>);
 
 impl Keymap {
-    pub(crate) fn load(conn: Option<&rusqlite::Connection>) -> Self {
+    pub(crate) fn load(conn: Option<&crate::Connection>) -> Self {
         Self(conn.map_or_else(BTreeMap::new, |conn| {
             serde_json::from_str(&read_string_or_default(conn, SETTINGS_KEY, "{}", |value| {
                 serde_json::from_str::<BTreeMap<String, Option<String>>>(value).is_ok()
@@ -428,6 +428,9 @@ pub fn change(store: &SharedPreferences, change: Change) -> Result<(), String> {
         .conn
         .as_mut()
         .ok_or_else(|| text("Shortcut settings are unavailable.").into_owned())?;
+    #[cfg(target_arch = "wasm32")]
+    let transaction = conn;
+    #[cfg(not(target_arch = "wasm32"))]
     let transaction = conn
         .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
         .map_err(save_error)?;
@@ -471,6 +474,7 @@ pub fn change(store: &SharedPreferences, change: Change) -> Result<(), String> {
         &serde_json::to_string(&next.0).expect("serialize shortcut settings"),
     )
     .map_err(save_error)?;
+    #[cfg(not(target_arch = "wasm32"))]
     transaction.commit().map_err(save_error)?;
     if next == state.shortcuts {
         return Ok(());
@@ -487,7 +491,7 @@ fn conflict_error(command: Command) -> String {
     )
 }
 
-fn save_error(error: rusqlite::Error) -> String {
+fn save_error(error: impl std::fmt::Display) -> String {
     text_args(
         "Could not save shortcuts: %{error}",
         &[("error", error.to_string())],

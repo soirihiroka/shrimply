@@ -1,4 +1,4 @@
-use super::{Accent, Choice, Command, Dialog, Input, Page};
+use super::{Accent, Choice, Command, Dialog, NumberTarget, Page};
 use panko::Color;
 use serde_json::{Value, json};
 use shrimply_editor_state::preferences::PreferencePage;
@@ -11,8 +11,15 @@ pub struct Category {
     pub color: String,
 }
 
+pub struct PageLayout {
+    pub width: f32,
+    pub text: nori_ui::canvas::TextEnvironment,
+    pub appearance: crate::app::Appearance,
+    pub groups: Vec<Vec<std::ops::Range<f32>>>,
+}
+
 pub struct Panel {
-    pub(in crate::app) layout: Option<(f32, nori_ui::canvas::TextEnvironment)>,
+    pub layout: Option<PageLayout>,
     pub category: Page,
     pub pages: Vec<Category>,
     pub(in crate::app) properties: Option<Box<super::properties::Properties>>,
@@ -31,6 +38,19 @@ pub struct Group {
 }
 
 impl Panel {
+    pub(in crate::app) fn standalone(category: Page) -> Self {
+        Self {
+            category,
+            pages: Vec::new(),
+            properties: None,
+            fields: Vec::new(),
+            groups: Vec::new(),
+            layout: None,
+            server_config: false,
+            header_action: None,
+        }
+    }
+
     pub fn choices(&self) -> Vec<Choice> {
         if self.pages.is_empty() {
             return Vec::new();
@@ -90,6 +110,10 @@ impl Group {
 }
 
 pub enum Row {
+    Fields {
+        cells: Vec<(usize, String)>,
+        remove: usize,
+    },
     Combo {
         title: String,
         choice: usize,
@@ -99,7 +123,7 @@ pub enum Row {
         lock: usize,
         edits: [usize; 2],
         property: std::rc::Rc<crate::app::Property>,
-        label_height: f32,
+        split: nori_ui::layout::FormRow,
     },
     Entry {
         title: String,
@@ -143,6 +167,53 @@ pub enum Row {
         subtitle: String,
         controls: Vec<RowControl>,
     },
+}
+
+impl Row {
+    pub(in crate::app) fn spin(
+        choices: &mut Vec<Choice>,
+        title: &str,
+        subtitle: &str,
+        key: Option<&str>,
+        enabled: bool,
+        config: shrimply_components_core::number::NumberConfig,
+        target: NumberTarget,
+    ) -> Self {
+        use shrimply_components_core::number::{accepted_value, format_value};
+        let value = config.fallback;
+        let edit = choices.len();
+        let steps = [(-1, "Decrease", "decrease"), (1, "Increase", "increase")].map(
+            |(sign, label, suffix)| {
+                let next = accepted_value(
+                    &config,
+                    value + config.drag_step * panko_core::fraction_from_integer(sign),
+                );
+                let mut choice =
+                    Choice::new(format!("{label} {title}"), target.command(next.to_string()))
+                        .enabled(enabled && value != next);
+                if let Some(key) = key {
+                    choice = choice.selector(format!("{key}.{suffix}"));
+                }
+                choice
+            },
+        );
+        let mut choice = Choice::new(
+            title,
+            Command::Spin(format_value(&config, value), config, target),
+        )
+        .enabled(enabled);
+        if let Some(key) = key {
+            choice = choice.selector(key);
+        }
+        choices.push(choice);
+        choices.extend(steps);
+        Self::Spin {
+            title: title.into(),
+            subtitle: subtitle.into(),
+            edit,
+            steps: [edit + 1, edit + 2],
+        }
+    }
 }
 
 pub enum RowControl {
@@ -442,7 +513,7 @@ pub(in crate::app) fn rows_for(control: &Value, choices: &mut Vec<Choice>) -> Ve
         "editor" if control["number"].is_object() => {
             let number = &control["number"];
             let read = |key| number[key].as_i64().expect("shared numeric setting");
-            use shrimply_components_core::number::{NumberConfig, format_value};
+            use shrimply_components_core::number::NumberConfig;
             let scaled = |key| panko_core::fraction_new(read(key), read("scale"));
             let value = scaled("value");
             let config = NumberConfig {
@@ -452,40 +523,15 @@ pub(in crate::app) fn rows_for(control: &Value, choices: &mut Vec<Choice>) -> Ve
                 digits: read("digits") as usize,
                 ..NumberConfig::new(value)
             };
-            let edit = choices.len();
-            let request = &control["editor"]["command"];
-            choices.push(setting(
+            return vec![Row::spin(
+                choices,
                 title,
-                Command::SettingsEditor(
-                    title.into(),
-                    format_value(&config, value),
-                    request.clone(),
-                    Input::Number(config),
-                ),
-            ));
-            let steps = [(-1, "Decrease", "decrease"), (1, "Increase", "increase")].map(
-                |(sign, label, suffix)| {
-                    let next = (read("value") + sign * read("step"))
-                        .clamp(read("minimum"), read("maximum"));
-                    let mut request = request.clone();
-                    request["values"] =
-                        json!([panko_core::fraction_new(next, read("scale")).to_string()]);
-                    let mut choice =
-                        Choice::new(format!("{label} {title}"), Command::SettingsApply(request))
-                            .enabled(enabled && read("value") != next);
-                    if let Some(key) = key {
-                        choice = choice.selector(format!("{key}.{suffix}"));
-                    }
-                    choices.push(choice);
-                    choices.len() - 1
-                },
-            );
-            return vec![Row::Spin {
-                title: title.into(),
-                subtitle: subtitle.into(),
-                edit,
-                steps,
-            }];
+                subtitle,
+                key,
+                enabled,
+                config,
+                NumberTarget::Setting(control["editor"]["command"].clone()),
+            )];
         }
         "editor" if control["color"].is_object() => {
             let color: Color<u8> =
@@ -493,11 +539,10 @@ pub(in crate::app) fn rows_for(control: &Value, choices: &mut Vec<Choice>) -> Ve
             use shrimply_components_core::color::{color_hex, color_label};
             let choice = setting(
                 &color_label(color, true),
-                Command::SettingsEditor(
+                Command::EditColor(
                     title.into(),
                     color_hex(color, true),
                     control["editor"]["command"].clone(),
-                    Input::Color,
                 ),
             );
             vec![push_button(choices, choice, "", Some(color))]
@@ -555,7 +600,7 @@ fn action_button(choices: &mut Vec<Choice>, action: &Value) -> RowControl {
     push_button(choices, choice, icon, None)
 }
 
-pub(super) fn push_button(
+pub(in crate::app) fn push_button(
     choices: &mut Vec<Choice>,
     choice: Choice,
     icon: &str,

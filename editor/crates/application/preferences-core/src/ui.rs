@@ -19,10 +19,11 @@ pub enum PreferencePage {
 }
 
 impl PreferencePage {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 5 + (!cfg!(target_arch = "wasm32")) as usize] = [
         Self::Appearance,
         Self::Performance,
         Self::Cache,
+        #[cfg(not(target_arch = "wasm32"))]
         Self::Trust,
         Self::Integrations,
         Self::Servers,

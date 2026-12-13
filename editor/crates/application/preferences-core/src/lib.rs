@@ -1,5 +1,6 @@
 use panko::Color;
 use panko_core::{Fraction, Time};
+#[cfg(not(target_arch = "wasm32"))]
 use rusqlite::{Connection, OptionalExtension, params};
 use shrimply_project_document::project::DEFAULT_TEXT_FONT_FAMILY;
 pub use shrimply_project_document::project::FontFamily;
@@ -11,6 +12,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::str::FromStr;
+#[cfg(target_arch = "wasm32")]
+use web_sys::Storage as Connection;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub mod cli;
@@ -540,7 +543,12 @@ pub fn open_with_defaults() -> SharedPreferences {
 
 #[cfg(target_arch = "wasm32")]
 pub fn open_with_defaults() -> SharedPreferences {
-    thread_local! {static STORE:SharedPreferences=Rc::new(RefCell::new(PreferencesStore::new_with_conn(None)));}
+    thread_local! {
+        static STORE:SharedPreferences={
+            let storage=web_sys::window().and_then(|window|window.local_storage().ok().flatten());
+            Rc::new(RefCell::new(PreferencesStore::new_with_conn(storage)))
+        };
+    }
     STORE.with(Clone::clone)
 }
 
@@ -1174,6 +1182,7 @@ pub fn set_last_tts_model(store: &SharedPreferences, model: &str) {
     notify_listeners(state);
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn preview_image_folder(store: &SharedPreferences) -> Option<std::path::PathBuf> {
     let state = store.borrow();
     let conn = state.conn.as_ref()?;
@@ -1400,14 +1409,19 @@ fn read_string_or_default(
     default: &str,
     valid: impl Fn(&str) -> bool,
 ) -> String {
-    match conn
+    #[cfg(target_arch = "wasm32")]
+    let stored = conn
+        .get_item(&format!("shrimply.{key}"))
+        .map_err(|error| format!("{error:?}"));
+    #[cfg(not(target_arch = "wasm32"))]
+    let stored = conn
         .query_row(
             "SELECT CAST(value AS TEXT) FROM key_values WHERE key = ?1",
             params![key],
             |row| row.get::<_, String>(0),
         )
-        .optional()
-    {
+        .optional();
+    match stored {
         Ok(Some(value)) if valid(&value) => value,
         Ok(_) => {
             if let Err(error) = write_string(conn, key, default) {
@@ -1425,6 +1439,13 @@ fn read_string_or_default(
     }
 }
 
+#[cfg(target_arch = "wasm32")]
+fn write_string(conn: &Connection, key: &str, value: &str) -> Result<(), String> {
+    conn.set_item(&format!("shrimply.{key}"), value)
+        .map_err(|error| format!("{error:?}"))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 fn write_string(conn: &Connection, key: &str, value: &str) -> rusqlite::Result<usize> {
     conn.execute(
         "INSERT INTO key_values (key, value) VALUES (?1, ?2)

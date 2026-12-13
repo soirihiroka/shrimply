@@ -41,7 +41,7 @@ use shrimply_rpc::editing::{
     self as editing_rpc,
     editing_service_server::{EditingService, EditingServiceServer},
 };
-use shrimply_timeline_edit::selection_state::{self, SharedSelectionState};
+use shrimply_timeline_edit::selection_state::{self, EditorSelection, SharedSelectionState};
 use shrimply_visual_core::transparent_fill::analysis::{
     self as transparent_fill_jobs, Status as TransparentFillStatus,
 };
@@ -82,67 +82,6 @@ struct Work {
     command: BridgeCommand,
     response: oneshot::Sender<Result<Value, String>>,
     canceled: Arc<AtomicBool>,
-}
-
-struct EditorSelection {
-    items: Vec<shrimply_project_document::project::ItemAddress>,
-    focused_item: Option<shrimply_project_document::project::ItemAddress>,
-    tracks: Vec<shrimply_project_document::project::TrackAddress>,
-    focused_track: Option<shrimply_project_document::project::TrackAddress>,
-    gap: Option<selection_state::TrackAddressGap>,
-    active_scope: shrimply_project_document::project::SequenceScopeId,
-}
-
-impl EditorSelection {
-    fn capture(selection: &SharedSelectionState, project: &Project) -> Self {
-        Self {
-            items: selection_state::selected_item_addresses(selection, project),
-            focused_item: selection_state::focused_item_address(selection, project),
-            tracks: selection_state::selected_track_addresses(selection, project),
-            focused_track: selection_state::focused_track_address(selection, project),
-            gap: selection_state::selected_gap_address(selection, project),
-            active_scope: selection_state::active_scope(selection),
-        }
-    }
-
-    fn reconcile(mut self, project: &Project) -> Self {
-        self.items.retain(|address| project.item(address).is_some());
-        self.focused_item = self
-            .focused_item
-            .filter(|address| self.items.contains(address));
-        self.tracks
-            .retain(|address| project.track(address).is_some());
-        self.focused_track = self
-            .focused_track
-            .filter(|address| self.tracks.contains(address));
-        self.gap = self.gap.filter(|gap| project.track(&gap.track).is_some());
-        if project.sequence_id_for_scope(&self.active_scope).is_none() {
-            self.active_scope = shrimply_project_document::project::SequenceScopeId::root();
-        }
-        self
-    }
-
-    fn restore(self, selection: &SharedSelectionState, project: &Project) {
-        let items = self.items;
-        let focused_item = self.focused_item;
-        let tracks = self.tracks;
-        let focused_track = self.focused_track;
-        if !items.is_empty() {
-            selection_state::set_selected_item_addresses(selection, project, items, focused_item);
-        } else if !tracks.is_empty() {
-            selection_state::set_selected_track_addresses(
-                selection,
-                project,
-                tracks,
-                focused_track,
-            );
-        } else if self.gap.is_some() {
-            selection_state::set_selected_gap_address(selection, project, self.gap);
-        } else {
-            selection_state::set_selected_items(selection, Vec::new(), None);
-            selection_state::set_active_scope(selection, self.active_scope);
-        }
-    }
 }
 
 struct Server {

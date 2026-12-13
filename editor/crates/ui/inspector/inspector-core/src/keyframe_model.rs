@@ -22,6 +22,7 @@ pub struct KeyframeClipboard {
     len: usize,
 }
 
+#[derive(Clone)]
 pub struct KeyframeClipboardCache(RefCell<Option<KeyframeClipboard>>);
 
 impl KeyframeClipboardCache {

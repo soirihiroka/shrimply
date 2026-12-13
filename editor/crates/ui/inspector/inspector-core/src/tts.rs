@@ -14,8 +14,7 @@ use std::{
 };
 
 use panko_core::{fraction_as_f64, fraction_denominator, fraction_numerator, fraction_snapped};
-#[cfg(not(target_arch = "wasm32"))]
-use shrimply_audio_engine::recording::GeneratedOpus;
+use shrimply_audio_engine::GeneratedAudio;
 use shrimply_editor_state::player_state;
 use shrimply_project_document::project::{self, AudioSource, ItemAddress, Time, TrackRef};
 use shrimply_tts::{
@@ -26,17 +25,8 @@ use crate::{InspectorController, InspectorTarget};
 
 static MODEL_CATALOGS: OnceLock<Mutex<HashMap<String, Vec<TtsModel>>>> = OnceLock::new();
 
-#[cfg(target_arch = "wasm32")]
-struct GeneratedWav {
-    file: project::Asset,
-    duration: Time,
-}
-
 pub struct TtsGeneration {
-    #[cfg(target_arch = "wasm32")]
-    audio: GeneratedWav,
-    #[cfg(not(target_arch = "wasm32"))]
-    audio: GeneratedOpus,
+    audio: GeneratedAudio,
     speed_factor: Fraction,
 }
 
@@ -88,13 +78,15 @@ pub enum TtsEditorControl {
     },
 }
 
+#[cfg(target_arch = "wasm32")]
+pub type ReferenceAudio = project::Asset;
+#[cfg(not(target_arch = "wasm32"))]
+pub type ReferenceAudio = PathBuf;
+
 pub enum TtsInputEdit {
     Text(String),
     Select(String),
-    #[cfg(target_arch = "wasm32")]
-    Audio(Option<shrimply_project_document::project::Asset>),
-    #[cfg(not(target_arch = "wasm32"))]
-    Audio(Option<PathBuf>),
+    Audio(Option<ReferenceAudio>),
     Toggle(bool),
     Number(Fraction),
     TableCell {
@@ -400,9 +392,26 @@ fn generate_in(
     let request = shrimply_tts::speech_request(model, settings)?;
     let speech = shrimply_tts::synthesize(server_url, cancellation, &request, progress)?;
     Ok(TtsGeneration {
-        audio: GeneratedOpus::save(directory, &request.filename, &speech.wav)?,
+        audio: GeneratedAudio::save(directory, &request.filename, &speech.wav)?,
         speed_factor: speech.speed_factor,
     })
+}
+
+fn commit_speech(project: &mut project::Project, message: &str, live: bool) -> Result<(), String> {
+    let commit = if live {
+        project::commit_optimistic_coalesced_edit
+    } else {
+        project::commit_edit_checked
+    };
+    #[cfg(target_arch = "wasm32")]
+    if !live {
+        let mut indexed = project.clone();
+        indexed.index_assets()?;
+        commit(&indexed, message)?;
+        *project = indexed;
+        return Ok(());
+    }
+    commit(project, message)
 }
 
 impl InspectorController {
@@ -421,11 +430,7 @@ impl InspectorController {
             return Ok(());
         }
         let previous = std::mem::replace(current, settings);
-        let result = if live {
-            project::commit_optimistic_coalesced_edit(&project, "edit-tts")
-        } else {
-            project::commit_edit_checked(&project, "edit-tts")
-        };
+        let result = commit_speech(&mut project, "edit-tts", live);
         if result.is_err() {
             *shrimply_editing_api::inspector::tts_settings_mut(&mut project, address)
                 .expect("TTS settings still belong to the edited item") = previous;
@@ -478,14 +483,7 @@ impl InspectorController {
         if settings.model.as_deref() == Some(model.id.as_str()) {
             shrimply_tts::apply_speed_factor(settings, model, generation.speed_factor);
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            item.file = generation.audio.path().to_path_buf().into();
-        }
-        #[cfg(target_arch = "wasm32")]
-        {
-            item.file = generation.audio.file;
-        }
+        item.file = generation.audio.asset();
         item.track_id = 0;
         item.time_offset = Time::ZERO;
         item.source_duration = generation.audio.duration;
@@ -493,8 +491,8 @@ impl InspectorController {
             generated_end,
             next_start,
         );
-        let duration = project.duration();
-        if let Err(error) = project::commit_edit_checked(&project, "generate-tts") {
+        let result = commit_speech(&mut project, "generate-tts", false);
+        if let Err(error) = result {
             *project
                 .audio_item_mut(address)
                 .expect("generated speech still belongs to the edited item") = previous;
@@ -502,6 +500,7 @@ impl InspectorController {
         }
         #[cfg(not(target_arch = "wasm32"))]
         generation.audio.keep();
+        let duration = project.duration();
         drop(project);
         player_state::refresh_project(
             &self.player_state,

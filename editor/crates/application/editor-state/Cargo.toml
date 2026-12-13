@@ -12,6 +12,7 @@ shrimply-profiling = { workspace = true }
 shrimply-manim-state = { workspace = true }
 panko-core = { workspace = true }
 shrimply-player-core.workspace = true
+shrimply-timeline-edit.workspace = true
 shrimply-preferences-core = { workspace = true }
 shrimply-project-types.workspace = true
 shrimply-project-document = { workspace = true, features = ["editor", "preview"] }

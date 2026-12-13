@@ -5,9 +5,14 @@ use ika::gpu::{
 };
 #[cfg(not(target_arch = "wasm32"))]
 use nori_winit::popup::{PopupLayout, PopupSpace, PopupWindow};
-use panko::{Affine2, Color, Vec2};
-use shrimply_components_nori::Rect;
-use winit::event_loop::ActiveEventLoop;
+use panko::Color;
+#[cfg(not(target_arch = "wasm32"))]
+use {
+    panko::{Affine2, Vec2},
+    shrimply_components_nori::Rect,
+    std::sync::Arc,
+    winit::{event_loop::ActiveEventLoop, window::Window},
+};
 #[cfg(not(target_arch = "wasm32"))]
 struct Popup {
     window: Arc<PopupWindow>,
@@ -18,8 +23,6 @@ struct Popup {
     clear: Color,
     backdrop: Option<wgpu::TextureView>,
 }
-use std::sync::Arc;
-use winit::window::Window;
 
 #[cfg(target_os = "macos")]
 pub use shrimply_preview_render_metal::Frame as VideoFrame;
@@ -38,6 +41,7 @@ pub struct Gpu {
     popup: Option<Popup>,
     presenter: SurfacePresenter,
     pub renderer: GpuRenderer,
+    #[cfg(not(target_arch = "wasm32"))]
     pub adapter: wgpu::AdapterInfo,
     pub transparent_surface: bool,
     #[cfg(not(target_arch = "wasm32"))]
@@ -152,6 +156,7 @@ impl Gpu {
             #[cfg(not(target_arch = "wasm32"))]
             popup: None,
             renderer: GpuRenderer::new(device, queue, presenter.format()),
+            #[cfg(not(target_arch = "wasm32"))]
             adapter: adapter.get_info(),
             transparent_surface: alpha_mode.is_some(),
             #[cfg(not(target_arch = "wasm32"))]

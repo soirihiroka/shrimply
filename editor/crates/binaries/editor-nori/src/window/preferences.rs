@@ -1,8 +1,9 @@
 use crate::app::Event;
 #[cfg(target_os = "linux")]
 use gio::prelude::*;
+#[cfg(target_os = "linux")]
 use ika::fonts::typography::SubpixelOrder;
-use nori_ui::WindowButtons;
+use nori_ui::{WindowButtons, canvas::TextOptions};
 use panko::Color;
 use winit::event_loop::EventLoopProxy;
 
@@ -20,7 +21,7 @@ pub struct Preferences {
     pub titlebar: nori_winit::Titlebar,
     dark: Option<bool>,
     accent: Option<Color<u8>>,
-    subpixel: Option<SubpixelOrder>,
+    pub text: TextOptions,
     #[cfg(target_os = "linux")]
     monitor: gio::Cancellable,
     #[cfg(target_os = "linux")]
@@ -47,7 +48,7 @@ impl Preferences {
             titlebar: Default::default(),
             dark: None,
             accent: None,
-            subpixel: None,
+            text: TextOptions::default(),
             #[cfg(target_os = "linux")]
             monitor: gio::Cancellable::new(),
             #[cfg(target_os = "linux")]
@@ -184,7 +185,16 @@ impl Preferences {
                         })
                     })
             });
-        self.subpixel = if interface("font-antialiasing").as_deref() == Some("rgba") {
+        let scale = portal
+            .get(TEXT_SCALE)
+            .cloned()
+            .or_else(|| get(&ui, TEXT_SCALE))
+            .and_then(|v| v.get::<f64>())
+            .map(|v| v as f32)
+            .filter(|scale| scale.is_finite() && *scale > 0.)
+            .unwrap_or(1.);
+        self.text = TextOptions::new(scale);
+        self.text.subpixel = if interface("font-antialiasing").as_deref() == Some("rgba") {
             match interface("font-rgba-order").as_deref() {
                 Some("rgb") => Some(SubpixelOrder::Rgb),
                 Some("bgr") => Some(SubpixelOrder::Bgr),
@@ -203,9 +213,6 @@ impl Preferences {
     pub fn accent_color(&self) -> Option<Color<u8>> {
         self.accent
     }
-    pub fn subpixel_order(&self) -> Option<SubpixelOrder> {
-        self.subpixel
-    }
 }
 
 #[cfg(target_os = "linux")]
@@ -214,6 +221,11 @@ impl Drop for Preferences {
         self.monitor.cancel();
     }
 }
+
+#[cfg(target_os = "linux")]
+const INTERFACE: &str = "org.gnome.desktop.interface";
+#[cfg(target_os = "linux")]
+const TEXT_SCALE: &str = "text-scaling-factor";
 
 #[cfg(target_os = "linux")]
 fn watch_appearance(
@@ -233,12 +245,13 @@ fn watch_appearance(
         Some(SETTINGS),
         Some("SettingChanged"),
         Some(PATH),
-        Some(APPEARANCE),
+        None,
         gio::DBusSignalFlags::NONE,
         move |signal| {
-            if let Some((_, key, value)) = signal
+            if let Some((group, key, value)) = signal
                 .parameters
                 .get::<(String, String, gio::glib::Variant)>()
+                && (group == APPEARANCE || (group == INTERFACE && key == TEXT_SCALE))
             {
                 changes
                     .lock()
@@ -255,15 +268,21 @@ fn watch_appearance(
         PATH,
         SETTINGS,
         "ReadAll",
-        Some(&(&[APPEARANCE][..],).to_variant()),
+        Some(&(&[APPEARANCE, INTERFACE][..],).to_variant()),
         None,
         gio::DBusCallFlags::NONE,
         -1,
         Some(cancel),
     ) && let Some((mut groups,)) =
         reply.get::<(std::collections::HashMap<String, AppearanceSettings>,)>()
-        && let Some(values) = groups.remove(APPEARANCE)
     {
+        let mut values = groups.remove(APPEARANCE).unwrap_or_default();
+        if let Some(scale) = groups
+            .get_mut(INTERFACE)
+            .and_then(|ui| ui.remove(TEXT_SCALE))
+        {
+            values.insert(TEXT_SCALE.into(), scale);
+        }
         *portal.lock().expect("appearance settings poisoned") = values;
     }
     Some(subscription)
@@ -275,7 +294,7 @@ fn schemas() -> [Option<gio::Settings>; 4] {
     [
         "org.gnome.desktop.wm.preferences",
         "org.gnome.desktop.peripherals.mouse",
-        "org.gnome.desktop.interface",
+        INTERFACE,
         "org.gnome.desktop.background",
     ]
     .map(|name| {

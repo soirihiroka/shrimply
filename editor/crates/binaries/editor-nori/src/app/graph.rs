@@ -1,6 +1,7 @@
 //! Keep graph navigation and selection bound to a specific inspector timeline.
+use super::clipboard::{CopyText, Request};
 use super::*;
-use crate::{editor::expression::Expression, window::clipboard};
+use crate::editor::expression::Expression;
 use nori::input::TouchChange;
 use nori_ui::layout::RevealedList;
 use panko_core::Time;
@@ -60,6 +61,16 @@ impl Property {
 }
 
 impl Editor {
+    fn graph_control(&self, index: usize, property: &Property) -> Result<&Graph, String> {
+        self.inspector_state
+            .graphs
+            .rows
+            .active
+            .get(&index)
+            .filter(|row| row.property.same_control(property))
+            .ok_or_else(|| "The keyframe graph is no longer available".into())
+    }
+
     pub(super) fn sync_controls(&mut self, tab: Option<usize>) -> Result<(), String> {
         let graphs = &mut self.inspector_state.graphs;
         let mut status = Ok(());
@@ -271,14 +282,7 @@ impl App {
         menu: Menu,
     ) -> Result<(), String> {
         let editor = self.active_editor()?;
-        let row = editor
-            .inspector_state
-            .graphs
-            .rows
-            .active
-            .get(&index)
-            .filter(|row| row.property.same_control(property))
-            .ok_or("The keyframe graph is no longer available")?;
+        let row = editor.graph_control(index, property)?;
         let control = &row.property.control;
         let target = &property.target;
         match menu {
@@ -321,6 +325,7 @@ impl App {
         let control = &property.control;
         let mut popup = None;
         let mut confirmation = None;
+        let mut clipboard = Vec::new();
         for action in input.into_actions(row.core.active_component()) {
             row.edit
                 .apply(controller, target, action.action, |action| {
@@ -379,19 +384,36 @@ impl App {
                             popup = Some((x, y, items));
                         }
                         Event::PasteRequested(time) => {
-                            if clipboard::paste()?.trim_end()
-                                == keyframe_model::KEYFRAME_CLIPBOARD_MARKER
-                            {
-                                let count =
-                                    controller.paste_control_keyframes(target, control, time)?;
-                                confirmation = graph::confirmation(count, true);
-                            }
+                            let property = property.clone();
+                            let snapshot = controller.with_keyframe_clipboard_snapshot();
+                            let project = Rc::downgrade(&editor.session.project);
+                            clipboard.push(Request::ReadText(Box::new(move |app, text| {
+                                if text.trim_end() != keyframe_model::KEYFRAME_CLIPBOARD_MARKER {
+                                    return Ok(());
+                                }
+                                let editor = app.active_editor()?;
+                                if !project.ptr_eq(&Rc::downgrade(&editor.session.project)) {
+                                    return Ok(());
+                                }
+                                let row = editor.graph_control(i, &property)?;
+                                let count = snapshot.paste_control_keyframes(
+                                    &property.target,
+                                    &row.property.control,
+                                    time,
+                                )?;
+                                if let Some(text) = graph::confirmation(count, true) {
+                                    app.status = text;
+                                }
+                                Ok(())
+                            })));
                         }
                         Event::CopyRequested(times) => {
                             let count =
                                 controller.copy_control_keyframes(target, control, &times)?;
                             if count > 0 {
-                                clipboard::copy(keyframe_model::KEYFRAME_CLIPBOARD_MARKER)?;
+                                clipboard.push(Request::Write(CopyText::Selection(
+                                    keyframe_model::KEYFRAME_CLIPBOARD_MARKER.into(),
+                                )));
                             }
                             confirmation = graph::confirmation(count, false);
                         }
@@ -408,6 +430,9 @@ impl App {
         if let Some((x, y, items)) = popup {
             let at = row.plot.min + Vec2::new(x as f32, y as f32);
             self.context_menu(Action::Graph(i), at, items);
+        }
+        for request in clipboard {
+            self.submit_clipboard(request);
         }
         if let Some(text) = confirmation {
             self.status = text;

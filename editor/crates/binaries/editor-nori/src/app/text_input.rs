@@ -1,5 +1,4 @@
 use super::{Action, App, Screen, TextField};
-use crate::window::clipboard;
 use nori_ui::text_entry::Movement;
 use panko::Vec2;
 use web_time::Instant;
@@ -211,6 +210,7 @@ impl App {
                         .is_some()
                         .then_some(&editor.search)
                 }),
+            #[cfg(not(target_arch = "wasm32"))]
             _ => None,
         }
     }
@@ -238,6 +238,14 @@ impl App {
             return;
         }
         if let Some(dialog) = &mut self.ui.dialog {
+            if dialog.caption.is_some()
+                && let Some(Action::Field(i)) = self.ui.controls.focused()
+            {
+                if let Err(error) = dialog.caption_text(i) {
+                    self.report(error);
+                }
+                return;
+            }
             if dialog.creation.is_some() {
                 dialog.validate_creation();
                 return;
@@ -334,29 +342,6 @@ impl App {
                     field.undo(shift || value.eq_ignore_ascii_case("y"));
                     true
                 }
-                "c" | "x" if !field.is_password() && !field.selection().is_empty() => {
-                    match clipboard::copy(field.selected_text()) {
-                        Ok(()) if !field.is_read_only() && value.eq_ignore_ascii_case("x") => {
-                            field.insert("");
-                            true
-                        }
-                        Ok(()) => false,
-                        Err(error) => {
-                            tracing::warn!(%error, "Text clipboard");
-                            false
-                        }
-                    }
-                }
-                "v" if !field.is_read_only() => match clipboard::paste() {
-                    Ok(text) => {
-                        field.insert(&text);
-                        true
-                    }
-                    Err(error) => {
-                        tracing::warn!(%error, "Text clipboard");
-                        false
-                    }
-                },
                 _ => false,
             },
             Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown)
@@ -493,6 +478,7 @@ impl App {
                     .or_else(|| editor.property_edit.as_mut().map(|edit| &mut edit.field))
                     .or(Some(&mut editor.search))
             }
+            #[cfg(not(target_arch = "wasm32"))]
             _ => None,
         }
     }

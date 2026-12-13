@@ -1,7 +1,11 @@
 //! A retained tree. Construction and removal own lifetimes, layout positions
 //! children, and only dirty leaves record an Ika display list. Signal reads in
 //! these three phases subscribe independently.
-use super::*;
+use super::{
+    layer::{Content, Inputs},
+    *,
+};
+use crate::canvas::TextEnvironment;
 use nori_signals::{Reaction, Runtime, Scope, untrack};
 use std::{cell::Cell, rc::Weak};
 
@@ -18,12 +22,13 @@ type Reconcile<A, T, P> = dyn FnMut(&mut Vec<View<A, T, P>>);
 #[must_use = "retain the view while it is mounted"]
 pub struct View<A, T, P = ()> {
     node: Node<A, T, P>,
+    inputs: Option<Box<Inputs<T, P>>>,
     bounds: Rect,
 }
 
 enum Node<A, T, P> {
     Leaf {
-        layer: Box<Layer<A, P>>,
+        layer: Box<Content<A>>,
         paint: Box<Paint<A, T, P>>,
         _owner: Scope,
     },
@@ -35,7 +40,7 @@ struct Group<A, T, P> {
     reconcile: Option<Box<Reconcile<A, T, P>>>,
     structure: Subscription,
     layout: Subscription,
-    text: Option<crate::canvas::TextEnvironment>,
+    text: Option<TextEnvironment>,
     arrange: Box<Arrange>,
 }
 
@@ -106,12 +111,12 @@ impl Mount {
         Subscription::new(&self.runtime, move || redraw())
     }
 
-    pub fn layer<A: Copy + Hash + Eq, K: PartialEq>(&self) -> Layer<A, K> {
+    pub fn layer<A: Copy + Hash + Eq, K: PartialEq, T>(&self) -> Layer<A, K, T> {
         Layer::new(self.subscription())
     }
 
     /// Setup runs once. Reads in the returned paint function subscribe only
-    /// this leaf. Non-reactive paint inputs (such as a theme) go in props.
+    /// this leaf. The theme is tracked automatically. Other non-reactive inputs go in props.
     pub fn component<A, T, P, F>(&self, setup: impl FnOnce(&mut Scope) -> F) -> View<A, T, P>
     where
         A: Copy + Eq + Hash,
@@ -122,8 +127,9 @@ impl Mount {
         let paint = untrack(|| setup(&mut scope));
         View {
             bounds: Rect::default(),
+            inputs: None,
             node: Node::Leaf {
-                layer: Box::new(self.layer()),
+                layer: Box::new(Content::new(self.subscription())),
                 paint: Box::new(paint),
                 _owner: scope,
             },
@@ -155,6 +161,7 @@ impl Mount {
     ) -> View<A, T, P> {
         View {
             bounds: Rect::default(),
+            inputs: None,
             node: Node::Group(Box::new(Group {
                 children,
                 arrange: Box::new(layout),
@@ -253,6 +260,10 @@ impl<A, T, P> View<A, T, P> {
 
     /// Resolve structure and geometry independently of GPU or platform setup.
     pub fn layout(&mut self, scratch: FrameScratch<'_>, bounds: Rect) {
+        self.arrange(scratch, bounds, &TextEnvironment::current());
+    }
+
+    fn arrange(&mut self, scratch: FrameScratch<'_>, bounds: Rect, text: &TextEnvironment) {
         let mut changed = self.bounds != bounds;
         self.bounds = bounds;
         let Node::Group(group) = &mut self.node else {
@@ -264,35 +275,38 @@ impl<A, T, P> View<A, T, P> {
             group.structure.track(|| reconcile(&mut group.children));
             changed = true;
         }
-        let text = crate::canvas::TextEnvironment::current();
-        if changed || group.layout.dirty() || group.text.as_ref() != Some(&text) {
-            group.text = Some(text);
+        if changed || group.layout.dirty() || group.text.as_ref() != Some(text) {
+            group.text = Some(text.clone());
             let placements = scratch.slice(group.children.len(), Rect::default());
             group.layout.track(|| (group.arrange)(bounds, placements));
             for (child, &rect) in group.children.iter_mut().zip(placements.iter()) {
-                child.layout(scratch, rect);
+                child.arrange(scratch, rect, text);
             }
         } else {
             for child in &mut group.children {
-                child.layout(scratch, child.bounds);
+                child.arrange(scratch, child.bounds, text);
             }
         }
     }
 }
 
-impl<A: Copy + Eq + Hash, T: Theme + Copy, P: PartialEq + Clone> View<A, T, P> {
+impl<A: Copy + Eq + Hash, T: Theme + Copy + PartialEq, P: PartialEq + Clone> View<A, T, P> {
     pub fn draw(&mut self, frame: &mut Frame<'_, A, T>, bounds: Rect, props: &P) {
-        frame.compose(|frame| self.layout(frame.scratch, bounds));
-        self.paint(frame, props);
+        let revision = frame.compose(|frame| {
+            let text = TextEnvironment::current();
+            self.arrange(frame.scratch, bounds, &text);
+            Inputs::revision(&mut self.inputs, &frame.theme, props, text)
+        });
+        self.paint(frame, props, revision);
     }
 
-    fn paint(&mut self, frame: &mut Frame<'_, A, T>, props: &P) {
+    fn paint(&mut self, frame: &mut Frame<'_, A, T>, props: &P, revision: u64) {
         if self.bounds.size().min_element() <= 0. {
             return;
         }
         match &mut self.node {
             Node::Leaf { layer, paint, .. } => {
-                layer.draw(frame, self.bounds, props.clone(), |ui, rect| {
+                layer.draw(frame, self.bounds, revision, |ui, rect| {
                     paint(ui, rect, props)
                 })
             }
@@ -300,14 +314,14 @@ impl<A: Copy + Eq + Hash, T: Theme + Copy, P: PartialEq + Clone> View<A, T, P> {
                 group.structure.attach(frame.controls);
                 group.layout.attach(frame.controls);
                 for child in &mut group.children {
-                    child.paint(frame, props);
+                    child.paint(frame, props, revision);
                 }
             }
         }
     }
 }
 
-impl<A: Copy + Eq + Hash, T: Theme + Copy> Component<A, T> for &mut View<A, T> {
+impl<A: Copy + Eq + Hash, T: Theme + Copy + PartialEq> Component<A, T> for &mut View<A, T> {
     fn draw(self, frame: &mut Frame<'_, A, T>, bounds: Rect) {
         View::draw(self, frame, bounds, &());
     }

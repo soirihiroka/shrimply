@@ -1,5 +1,3 @@
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) mod clipboard;
 mod preferences;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod wallpaper;
@@ -39,27 +37,4 @@ pub fn builder(title: &str) -> WindowBuilder {
         // GtkWindow's resize band and corner extension in logical pixels.
         .client_decorations(ResizeBorder::new(12.0).corner_extent(24.0))
         .transparent(cfg!(any(target_os = "linux", target_os = "macos", windows)))
-}
-#[cfg(target_arch = "wasm32")]
-
-pub(crate) mod clipboard {
-    use wasm_bindgen_futures::{JsFuture, spawn_local};
-    thread_local! {pub static TEXT:std::cell::RefCell<Option<String>>=const{std::cell::RefCell::new(None)};}
-    pub fn copy(text: &str) -> Result<(), String> {
-        let write = web_sys::window()
-            .unwrap()
-            .navigator()
-            .clipboard()
-            .write_text(text);
-        spawn_local(async move {
-            if let Err(error) = JsFuture::from(write).await {
-                web_sys::console::error_1(&error)
-            }
-        });
-        Ok(())
-    }
-    pub fn paste() -> Result<String, String> {
-        TEXT.take()
-            .ok_or_else(|| "Paste from the system clipboard with Ctrl+V".into())
-    }
 }

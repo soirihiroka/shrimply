@@ -66,3 +66,9 @@ pub use scroll_effect::ScrollViewEffects;
 pub use scrollbar::{ScrollOverlay, ScrollViewBar};
 pub use text_field::{EditableLabel, TextField};
 pub use toggle::Switch;
+
+fn next_revision() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}

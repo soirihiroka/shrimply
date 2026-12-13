@@ -16,7 +16,7 @@ use crate::CompositeAccuracy;
 
 const SETTLED_RENDER_RETRY_DELAY: Duration = Duration::from_millis(100);
 
-pub type TextCapture = Arc<dyn Fn() -> Result<Vec<u8>, String> + Send + Sync>;
+pub type PngCapture = Arc<dyn Fn() -> Result<Vec<u8>, String> + Send + Sync>;
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 enum Job {
@@ -96,7 +96,7 @@ pub(super) struct Pipeline {
     created_at: Instant,
     queue: DependencyQueue<Job, (), ()>,
     active: Active,
-    capture: Option<TextCapture>,
+    capture: Option<PngCapture>,
     still_since: Option<Instant>,
     ocr_enabled: bool,
     text_reset_pending: bool,
@@ -201,7 +201,7 @@ impl Pipeline {
         revision: u64,
         accuracy: CompositeAccuracy,
         settled: bool,
-        capture: Option<TextCapture>,
+        capture: Option<PngCapture>,
     ) {
         let Some(target) = self.target else {
             return;
@@ -495,7 +495,7 @@ fn queue_post_render(queue: &mut DependencyQueue<Job, (), ()>, dependency: Optio
     queue.queue(Job::Ocr, (), [(Job::Settle, ())], 1);
 }
 
-fn start_ocr(server: &str, capture: TextCapture) -> Result<Request, String> {
+fn start_ocr(server: &str, capture: PngCapture) -> Result<Request, String> {
     let server = server.to_owned();
     let cancellation = CancellationToken::new(&server)?;
     let worker_cancellation = cancellation.clone();

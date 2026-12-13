@@ -87,7 +87,20 @@ fn apply_ready<T>(
             apply_pending(&mut candidate, &target, start, collision, &info)
         };
         #[cfg(target_arch = "wasm32")]
-        let next_result = apply_pending(&mut candidate, &target, start, collision, &info);
+        let next_result = if !info.caption_cues.is_empty()
+            && let Target::Timeline(Some(track)) = &target
+            && track.kind() == project::ItemKind::Caption
+        {
+            apply_pending(
+                &mut candidate,
+                &Target::Tracks(vec![track.clone()]),
+                start,
+                collision,
+                &info,
+            )
+        } else {
+            apply_pending(&mut candidate, &target, start, collision, &info)
+        };
         let (mut next, end) =
             next_result.map_err(|error| format!("{}: {error}", info.source.display()))?;
         if registered && !next.video && !next.audio && !next.captions {

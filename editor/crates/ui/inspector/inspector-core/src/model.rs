@@ -367,6 +367,14 @@ impl InspectorController {
         }
     }
 
+    /// Pin the current copy while an asynchronous paste checks the system marker.
+    pub fn with_keyframe_clipboard_snapshot(&self) -> Self {
+        Self {
+            keyframe_clipboard: Rc::new((*self.keyframe_clipboard).clone()),
+            ..self.clone()
+        }
+    }
+
     pub fn with_property_clipboard(
         mut self,
         clipboard: shrimply_property_transfer::SharedClipboard,

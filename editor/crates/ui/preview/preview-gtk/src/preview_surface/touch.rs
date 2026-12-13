@@ -53,15 +53,7 @@ pub(super) fn attach(preview: &PreviewController) {
             };
             apply_response(&area, &state, output.response);
             if let Some(redo) = output.history {
-                player_state::change_history(
-                    &project,
-                    &player,
-                    if redo {
-                        crate::project::redo
-                    } else {
-                        crate::project::undo
-                    },
-                );
+                shrimply_editor_state::change_history(&project, &player, &selection, redo);
             }
             area.queue_render();
         }

@@ -978,11 +978,7 @@ impl CanvasView {
             }
             shrimply_timeline_nori::caption_speech::Update::Finished(summary) => {
                 self.close_caption_speech_alert();
-                if summary.failed > 0
-                    || summary.skipped > 0
-                    || summary.unattempted > 0
-                    || summary.cancelled
-                {
+                if summary.needs_summary() {
                     return Err(summary.to_string());
                 }
             }

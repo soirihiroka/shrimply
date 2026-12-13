@@ -72,9 +72,7 @@ impl Choice {
         ) {
             return Some(&self.label);
         }
-        if let ChoiceAction::Run(Command::SettingsEditor(_, value, _, Input::Number(_))) =
-            &self.action
-        {
+        if let ChoiceAction::Run(Command::Spin(value, ..)) = &self.action {
             Some(value)
         } else {
             None
@@ -131,6 +129,7 @@ impl Choice {
 pub enum Page {
     Category(PreferencePage),
     CreateProject,
+    CaptionSpeech,
     Export,
     Shortcuts(&'static str),
     Properties(&'static str),
@@ -157,6 +156,7 @@ impl Page {
             Self::Search => "search-settings",
             Self::CreateProject => "create-project",
             Self::Export => "export",
+            Self::CaptionSpeech => "caption-speech",
         }
     }
 }
@@ -206,9 +206,21 @@ impl Accent {
 }
 
 #[derive(Clone)]
-pub enum Input {
-    Color,
-    Number(shrimply_components_core::number::NumberConfig),
+pub(super) enum NumberTarget {
+    Setting(Value),
+    Caption(usize),
+}
+impl NumberTarget {
+    fn command(&self, value: String) -> Command {
+        match self {
+            Self::Setting(request) => {
+                let mut request = request.clone();
+                request["values"] = json!([value]);
+                Command::SettingsApply(request)
+            }
+            Self::Caption(i) => Command::Caption(caption::Edit::Value(*i, value)),
+        }
+    }
 }
 
 #[derive(Default)]
@@ -256,6 +268,14 @@ impl App {
         }
     }
 
+    #[cfg(target_arch = "wasm32")]
+    fn video_cache_bytes(&self) -> usize {
+        ika::video::BrowserDecoder::cached_bytes(match &self.screen {
+            Screen::Editor(editor) => editor.media.decoder.as_ref(),
+            _ => None,
+        })
+    }
+
     pub(super) fn show_settings(&mut self, page: Page) {
         let store = self.settings_store();
         let mut dialog = match page {
@@ -291,6 +311,8 @@ impl App {
                     self.settings.offset = 0.0;
                 }
                 self.settings.page = Some(category);
+                #[cfg(target_arch = "wasm32")]
+                { self.settings.bridge.video_cache_bytes = self.video_cache_bytes(); }
                 let document = if category == PreferencePage::Appearance {
                     preferences::remote::appearance_document(&store)
                 } else {
@@ -322,7 +344,9 @@ impl App {
                 self.open_settings_dropdown(page, choices);
                 return;
             }
-            Page::CreateProject | Page::Export => unreachable!("standalone panel has no sidebar"),
+            Page::CreateProject | Page::CaptionSpeech | Page::Export => {
+                unreachable!("standalone panel has no sidebar")
+            }
             Page::Search => {
                 self.toggle_settings_search();
                 return;
@@ -354,10 +378,7 @@ impl App {
         };
         let bounds = if pointer {
             if dialog.number_edit.is_some()
-                || !matches!(
-                    choice.action,
-                    ChoiceAction::Run(Command::SettingsEditor(..))
-                )
+                || !matches!(choice.action, ChoiceAction::Run(Command::Spin(..)))
             {
                 return false;
             }
@@ -432,8 +453,7 @@ impl App {
             }
             return;
         }
-        let ChoiceAction::Run(Command::SettingsEditor(_, _, request, Input::Number(config))) =
-            &dialog.choices[index].action
+        let ChoiceAction::Run(Command::Spin(_, config, target)) = &dialog.choices[index].action
         else {
             unreachable!()
         };
@@ -445,25 +465,13 @@ impl App {
         if value == config.fallback {
             return;
         }
-        let mut request = request.clone();
-        request["values"] = json!([value.to_string()]);
-        if dialog.export_page.is_some() {
-            dialog.update_export(&request);
-            return;
-        }
-        let Page::Category(category) = dialog.panel.as_ref().expect("numeric preference").category
-        else {
-            unreachable!("numeric preference outside settings")
+        let result = match target.command(value.to_string()) {
+            Command::SettingsApply(request) => self.settings_apply(request),
+            Command::Caption(edit) => self.edit_caption(edit),
+            _ => unreachable!("numeric target"),
         };
-        let store = self.settings_store();
-        match self.settings.bridge.apply(&store, &request) {
-            Ok(document) => {
-                let next = model::dialog(category, &document);
-                let dialog = self.ui.dialog.as_mut().expect("open settings");
-                dialog.panel = next.panel;
-                dialog.choices = next.choices;
-            }
-            Err(err) => self.report(err),
+        if let Err(error) = result {
+            self.report(error);
         }
     }
 
@@ -614,8 +622,19 @@ impl App {
             self.ui.dialog = Some(dialog);
             return Ok(());
         }
+        #[cfg(target_arch = "wasm32")]
+        if request["action"] == "http_cache_clear" {
+            ika::video::BrowserDecoder::clear_cache(match &mut self.screen {
+                Screen::Editor(editor) => editor.media.decoder.as_mut(),
+                _ => None,
+            })?;
+            self.show_settings(Page::Category(PreferencePage::Cache));
+            return Ok(());
+        }
         let document = if let Some(code) = request["copy_code"].as_str() {
-            crate::window::clipboard::copy(code)?;
+            self.submit_clipboard(clipboard::Request::Write(clipboard::CopyText::Selection(
+                code.to_owned(),
+            )));
             self.settings.bridge.snapshot(&store)
         } else if let Some(url) = request["browser_link"].as_str() {
             commands::open_external(url)?;
@@ -699,6 +718,7 @@ impl App {
             self.ui.modal_parents.truncate(index);
         } else if let Some(previous) = self.ui.dialog.as_mut().filter(|d| d.panel.is_some()) {
             if same(previous) {
+                dialog.settings_section = previous.settings_section.take();
                 dialog.scroll.offset = previous.scroll.offset;
             }
             dialog.inherit_navigation(previous);
@@ -728,7 +748,13 @@ impl App {
         if previous.number_edit.is_some() || self.settings_search_active() {
             return false;
         }
-        if !(self.settings.bridge.has_pending_changes()
+        let pending = self.settings.bridge.has_pending_changes();
+        #[cfg(target_arch = "wasm32")]
+        let pending = pending || page == PreferencePage::Cache && {
+            let bytes = self.video_cache_bytes();
+            std::mem::replace(&mut self.settings.bridge.video_cache_bytes, bytes) != bytes
+        };
+        if !(pending
             || page == PreferencePage::Servers && self.settings.bridge.poll_servers())
         {
             return false;
@@ -750,51 +776,36 @@ impl App {
         true
     }
 
-    pub(super) fn settings_input(
+    pub(super) fn apply_color(
         &mut self,
         mut request: Value,
-        kind: Input,
         input: Option<&str>,
     ) -> Result<(), String> {
-        let input = input.unwrap_or_default().trim();
-        match kind {
-            Input::Color => {
-                let color = panko::parse_css_color(input).ok_or("Enter a CSS color")?;
-                request["values"] = json!([
-                    color.r.to_string(),
-                    color.g.to_string(),
-                    color.b.to_string(),
-                    color.a.to_string()
-                ]);
-            }
-            Input::Number(_) => unreachable!("spin rows commit inline"),
-        }
+        let color =
+            panko::parse_css_color(input.unwrap_or_default().trim()).ok_or("Enter a CSS color")?;
+        request["values"] = json!([
+            color.r.to_string(),
+            color.g.to_string(),
+            color.b.to_string(),
+            color.a.to_string()
+        ]);
         self.settings_apply(request)
     }
 
-    pub(super) fn open_settings_editor(
-        &mut self,
-        title: String,
-        value: String,
-        request: Value,
-        kind: Input,
-    ) {
+    pub(super) fn edit_color(&mut self, title: String, value: String, request: Value) {
         let category = self.settings.page.unwrap_or(PreferencePage::Appearance);
-        let color = matches!(kind, Input::Color);
-        let dialog = Dialog::new(
-            title,
-            vec![Choice::new("Apply", Command::SettingsInput(request, kind))],
-        )
-        .return_to(category);
-        self.ui.dialog = Some(if color {
-            dialog.color(
+        self.ui.dialog = Some(
+            Dialog::new(
+                title,
+                vec![Choice::new("Apply", Command::ApplyColor(request))],
+            )
+            .return_to(category)
+            .color(
                 panko::parse_css_color(&value).expect("settings RGBA"),
                 true,
                 false,
-            )
-        } else {
-            dialog.input(value)
-        });
+            ),
+        );
     }
 
     pub(super) fn open_settings_choices(&mut self, title: String, values: Value) {

@@ -58,17 +58,11 @@ impl Dialog {
             tags: Vec::new(),
         }));
         dialog.panel = Some(Panel {
-            category: Page::CreateProject,
-            pages: Vec::new(),
-            properties: None,
             fields: vec![
                 TextField::new(text("Untitled Project").into_owned()),
                 TextField::new(String::new()),
             ],
-            groups: Vec::new(),
-            layout: None,
-            server_config: false,
-            header_action: None,
+            ..Panel::standalone(Page::CreateProject)
         });
         dialog.mount_creation();
         dialog
@@ -102,7 +96,7 @@ impl Dialog {
                         ..Choice::new(label, Command::SetProjectOption(field, index))
                     })
                     .collect();
-                choices.push(Choice::new(label, Command::ProjectOptions(items)).selector(id));
+                choices.push(Choice::new(label, Command::Options(items)).selector(id));
                 Row::Combo {
                     title: text(title).into_owned(),
                     choice,

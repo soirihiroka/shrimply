@@ -1,5 +1,6 @@
 //! Native file selection. Keep the parent alive until the platform releases
 //! the handle. Send results to the requesting window through its event loop.
+pub mod clipboard;
 use raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 pub use rfd::AsyncFileDialog as FileDialog;
 use std::{path::PathBuf, sync::Arc};

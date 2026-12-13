@@ -1,8 +1,9 @@
-use super::{Action, App, Event, Screen, TextField, launcher};
+#[cfg(not(target_arch = "wasm32"))]
+use super::Event;
+use super::{Action, App, Screen, TextField, launcher};
 use nori::virtual_list::VirtualList;
 use nori_signals::{ReadSignal, Runtime, WriteSignal};
 use nori_ui::{ControlEvent, Layer, Mount, canvas::Rect};
-use shrimply_components_nori::theme::Style;
 use std::time::Duration;
 
 const SEARCH_DELAY: Duration = Duration::from_millis(150);
@@ -14,14 +15,13 @@ pub struct LauncherScreen {
     pub search: TextField,
     pub source_rows: ReadSignal<Vec<SourceRow>>,
     pub project_rows: ReadSignal<Vec<ProjectRow>>,
-    pub toolbar_layer: Layer<Action, (Style, Rect, u64)>,
-    pub sidebar_layer: Layer<Action, (Style, Rect, f32)>,
-    pub project_layer: Layer<Action, (Style, f32, f32, bool)>,
-    pub refresh_indicator: ReadSignal<bool>,
+    pub toolbar_layer: Layer<Action, (Rect, u64)>,
+    pub sidebar_layer: Layer<Action, (Rect, f32)>,
+    pub project_layer: Layer<Action, (f32, f32, bool, bool)>,
+    catalog_load: Option<nori_signals::Task<Result<launcher::ProjectCatalog, String>>>,
     set_sources: WriteSignal<Vec<SourceRow>>,
     set_projects: WriteSignal<Vec<ProjectRow>>,
-    set_refresh_indicator: WriteSignal<bool>,
-    pub refreshing: bool,
+    #[cfg(not(target_arch = "wasm32"))]
     refresh_queued: bool,
     search_deadline: Option<Instant>,
 }
@@ -73,7 +73,6 @@ impl LauncherScreen {
         let model = launcher::Launcher::default();
         let (source_rows, set_sources) = runtime.create_signal(source_rows(&model));
         let (project_rows, set_projects) = runtime.create_signal(project_rows(&model));
-        let (refresh_indicator, set_refresh_indicator) = runtime.create_signal(false);
         Self {
             model,
             projects: VirtualList::default(),
@@ -86,9 +85,8 @@ impl LauncherScreen {
             toolbar_layer: mount.layer(),
             sidebar_layer: mount.layer(),
             project_layer: mount.layer(),
-            refresh_indicator,
-            set_refresh_indicator,
-            refreshing: false,
+            catalog_load: None,
+            #[cfg(not(target_arch = "wasm32"))]
             refresh_queued: false,
             search_deadline: None,
         }
@@ -99,9 +97,8 @@ impl LauncherScreen {
         self.set_projects.set(project_rows(&self.model));
     }
 
-    pub fn set_catalog(&mut self, catalog: launcher::ProjectCatalog) {
-        self.model.set_catalog(catalog);
-        self.refresh_rows();
+    pub fn refreshing(&self) -> bool {
+        self.catalog_load.is_some()
     }
 
     pub fn update_search(&mut self) {
@@ -150,51 +147,78 @@ impl App {
         }
     }
 
-    pub(super) fn refresh_catalog(&mut self) {
-        let Screen::Launcher(launcher) = &mut self.screen else {
-            return;
-        };
-        if launcher.refreshing {
-            launcher.refresh_queued = true;
-            return;
-        }
-        launcher.refreshing = true;
-        launcher.set_refresh_indicator.set(true);
-        let load = launcher.model.begin_project_load();
-        #[cfg(target_arch = "wasm32")]
-        {
-            let catalog = self.browser.catalog();
-            self.finish_catalog(load, Ok(catalog));
-            return;
-        }
-        let proxy = self.proxy.clone();
-        #[cfg(not(target_arch = "wasm32"))]
-        std::thread::spawn(move || {
-            let _ = proxy.send_event(Event::Catalog(load, launcher::load_projects()));
-        });
-    }
-
-    pub(super) fn finish_catalog(
-        &mut self,
-        load: u64,
-        result: Result<launcher::ProjectCatalog, String>,
-    ) {
+    fn publish_catalog(&mut self, catalog: launcher::ProjectCatalog) {
         if let Screen::Launcher(launcher) = &mut self.screen {
-            launcher.refreshing = false;
-            launcher.set_refresh_indicator.set(false);
-            if std::mem::take(&mut launcher.refresh_queued) {
-                self.refresh_catalog();
+            #[cfg(not(target_arch = "wasm32"))]
+            if launcher.refresh_queued {
                 return;
             }
-            match launcher.model.finish_project_load(load, result) {
-                Ok(true) => {
-                    launcher.refresh_rows();
-                    self.cancel_pressed_project();
-                }
-                Err(error) => tracing::warn!(%error, "Could not refresh the project catalog"),
-                _ => {}
-            }
+            launcher.model.set_catalog(catalog);
+            launcher.refresh_rows();
+            self.cancel_pressed_project();
         }
+    }
+
+    pub(super) fn refresh_catalog(&mut self) {
+        #[cfg(target_arch = "wasm32")]
+        self.publish_catalog(self.browser.catalog());
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let publish = self.complete_later();
+            let Screen::Launcher(launcher) = &mut self.screen else {
+                return;
+            };
+            if launcher.refreshing() {
+                launcher.refresh_queued = true;
+                return;
+            }
+            let empty = launcher.model.catalog_is_empty();
+            launcher.catalog_load = Some(self.reactive.task_async(async move {
+                use nori_signals::run_blocking;
+                if !empty {
+                    return run_blocking(launcher::load_projects).await;
+                }
+                // Offer local projects immediately while remote listings are in flight.
+                let (local, snapshot) = run_blocking(|| {
+                    launcher::local_catalog().map(|local| {
+                        let snapshot = (!local.servers.is_empty()).then(|| local.clone());
+                        (local, snapshot)
+                    })
+                })
+                .await?;
+                if let Some(snapshot) = snapshot {
+                    publish(Box::new(move |app| {
+                        app.publish_catalog(snapshot);
+                        Ok(())
+                    }));
+                }
+                Ok(run_blocking(move || launcher::load_remote(local)).await)
+            }));
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn poll_catalog(&mut self) -> bool {
+        let Screen::Launcher(launcher) = &mut self.screen else {
+            return false;
+        };
+        let Some(result) = launcher
+            .catalog_load
+            .as_ref()
+            .and_then(nori_signals::Task::try_take)
+        else {
+            return false;
+        };
+        launcher.catalog_load = None;
+        if std::mem::take(&mut launcher.refresh_queued) {
+            self.refresh_catalog();
+            return false;
+        }
+        match result {
+            Ok(catalog) => self.publish_catalog(catalog),
+            Err(error) => tracing::warn!(%error, "Could not refresh the project catalog"),
+        }
+        true
     }
 
     #[cfg(not(target_arch = "wasm32"))]

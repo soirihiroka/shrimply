@@ -45,6 +45,7 @@ pub fn configure_worker(url: String) -> Result<(), String> {
 
 struct Connection {
     worker: Worker,
+    cached_bytes: Rc<Cell<u32>>,
     pending: Requests,
     failure: Rc<RefCell<Option<String>>>,
     _message: Closure<dyn FnMut(MessageEvent)>,
@@ -70,10 +71,16 @@ fn connection(lane: usize) -> Result<Rc<Connection>, String> {
         options.set_type(WorkerType::Module);
         let worker = Worker::new_with_options(&url, &options).map_err(js_error)?;
         let pending = Requests::default();
+        let cached_bytes = Rc::<Cell<u32>>::default();
         let message = {
+            let cached_bytes = cached_bytes.clone();
             let pending = pending.clone();
             Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
                 let reply = event.data();
+                if let Some(bytes) = reply.as_f64() {
+                    cached_bytes.set(bytes as u32);
+                    return;
+                }
                 if let Ok(id) = integer(&reply, "request")
                     && let Some(sender) = pending.borrow_mut().remove(&id)
                 {
@@ -108,6 +115,7 @@ fn connection(lane: usize) -> Result<Rc<Connection>, String> {
         worker.set_onerror(Some(error.as_ref().unchecked_ref()));
         let connection = Rc::new(Connection {
             worker,
+            cached_bytes,
             pending,
             failure,
             _message: message,
@@ -464,6 +472,7 @@ pub struct BrowserDecoder {
     gpu: Option<VideoGpu>,
     direct_video_frame: Option<bool>,
     scrub_cache: ScrubCache,
+    hold_last_frame: bool,
 }
 
 struct VideoGpu {
@@ -496,6 +505,38 @@ struct DecodedSample {
 }
 
 impl BrowserDecoder {
+    /// Allow an interactive preview to keep displaying the current clip while decoding.
+    pub fn for_preview() -> Self {
+        let mut decoder = Self::default();
+        decoder.hold_last_frame = true;
+        decoder
+    }
+
+    pub fn cached_bytes(decoder: Option<&Self>) -> usize {
+        WORKERS.with_borrow(|workers| {
+            workers
+                .iter()
+                .flatten()
+                .map(|worker| worker.cached_bytes.get() as usize)
+                .sum::<usize>()
+        }) + decoder.map_or(0, |decoder| decoder.scrub_cache.bytes)
+    }
+
+    pub fn clear_cache(decoder: Option<&mut Self>) -> Result<(), String> {
+        if let Some(decoder) = decoder {
+            decoder.scrub_cache = ScrubCache::default();
+        }
+        WORKERS.with_borrow(|workers| {
+            for worker in workers.iter().flatten() {
+                worker
+                    .worker
+                    .post_message(&message("clearCache", 0)?.into())
+                    .map_err(js_error)?;
+            }
+            Ok(())
+        })
+    }
+
     pub fn set_webgpu(&mut self, device: wgpu::Device, queue: wgpu::Queue, enable_prores: bool) {
         self.clear();
         self.gpu = Some(VideoGpu {
@@ -637,7 +678,7 @@ impl BrowserDecoder {
                             .is_some_and(|frame| frame.covers(micros));
                     slot.last_error = reply
                         .and_then(|reply| {
-                            let decoded = DecodedSample::receive(
+                            let mut decoded = DecodedSample::receive(
                                 reply,
                                 source,
                                 self.gpu.as_mut(),
@@ -645,6 +686,12 @@ impl BrowserDecoder {
                                 slot.current.as_ref(),
                                 requested_at,
                             )?;
+                            // During catch-up the worker can return an intermediate picture.
+                            // Never reuse it as an exact match for the original target.
+                            if requested_at.is_some_and(|time| time >= decoded.next_timestamp) {
+                                decoded.requested_at = None;
+                                slot.target = None;
+                            }
                             if speculative && !decoded.covers(micros) {
                                 slot.lookahead = Some(decoded);
                             } else {
@@ -653,7 +700,7 @@ impl BrowserDecoder {
                                 late_frame = advancing
                                     && !cache_frame
                                     && requested_at.is_some_and(|time| {
-                                        time < micros
+                                        time <= micros
                                             && micros - time
                                                 <= (super::LOCAL_FORWARD_DECODE_SECONDS * 1_000_000)
                                                     as f64
@@ -808,7 +855,9 @@ impl BrowserDecoder {
         if let Some(error) = &slot.last_error {
             return Err(error.clone());
         }
-        if playback && !exact && !late_frame || mode == Mode::Export && slot.queued.is_some() {
+        if playback && !self.hold_last_frame && !exact && !late_frame
+            || mode == Mode::Export && slot.queued.is_some()
+        {
             return Ok(None);
         }
         Ok(slot.current.as_ref().map(|frame| frame.frame.clone()))

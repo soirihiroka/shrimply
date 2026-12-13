@@ -18,6 +18,63 @@ pub struct TrackAddressGap {
     pub end: Time,
 }
 
+/// Stable addresses survive document replacement, unlike track and item indices.
+pub struct EditorSelection {
+    items: Vec<ItemAddress>,
+    focused_item: Option<ItemAddress>,
+    tracks: Vec<TrackAddress>,
+    focused_track: Option<TrackAddress>,
+    gap: Option<TrackAddressGap>,
+    active_scope: SequenceScopeId,
+}
+
+impl EditorSelection {
+    pub fn capture(selection: &SharedSelectionState, project: &Project) -> Self {
+        Self {
+            items: selected_item_addresses(selection, project),
+            focused_item: focused_item_address(selection, project),
+            tracks: selected_track_addresses(selection, project),
+            focused_track: focused_track_address(selection, project),
+            gap: selected_gap_address(selection, project),
+            active_scope: active_scope(selection),
+        }
+    }
+
+    pub fn reconcile(mut self, project: &Project) -> Self {
+        self.items.retain(|address| project.item(address).is_some());
+        self.focused_item = self
+            .focused_item
+            .filter(|address| self.items.contains(address));
+        self.tracks
+            .retain(|address| project.track(address).is_some());
+        self.focused_track = self
+            .focused_track
+            .filter(|address| self.tracks.contains(address));
+        self.gap = self.gap.filter(|gap| project.track(&gap.track).is_some());
+        if project.sequence_id_for_scope(&self.active_scope).is_none() {
+            self.active_scope = SequenceScopeId::root();
+        }
+        self
+    }
+
+    pub fn restore(self, selection: &SharedSelectionState, project: &Project) {
+        let items = self.items;
+        let focused_item = self.focused_item;
+        let tracks = self.tracks;
+        let focused_track = self.focused_track;
+        if !items.is_empty() {
+            set_selected_item_addresses(selection, project, items, focused_item);
+        } else if !tracks.is_empty() {
+            set_selected_track_addresses(selection, project, tracks, focused_track);
+        } else if self.gap.is_some() {
+            set_selected_gap_address(selection, project, self.gap);
+        } else {
+            set_selected_items(selection, Vec::new(), None);
+            set_active_scope(selection, self.active_scope);
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct SelectionState {
     selected_item_addresses: Vec<ItemAddress>,

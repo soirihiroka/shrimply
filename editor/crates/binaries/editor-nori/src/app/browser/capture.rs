@@ -139,7 +139,7 @@ impl App {
                     }
                     Err(e) => {
                         app.browser.recording = None;
-                        Err(error(e))
+                        Err(picker_error(e))
                     }
                 }
             }));

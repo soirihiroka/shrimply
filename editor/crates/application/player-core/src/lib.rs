@@ -9,8 +9,7 @@ use web_time::{Duration, Instant};
 
 use panko_core::{Fraction, frame_index, time_from_frame, time_from_signed_frame};
 use shrimply_project_document::project::{
-    ItemAddress, Project, SequenceScopeId, Time, TrackAddress, default_playback_speed,
-    scaled_time_delta,
+    ItemAddress, SequenceScopeId, Time, TrackAddress, default_playback_speed, scaled_time_delta,
 };
 
 pub type SharedPlayerState = Rc<RefCell<PlayerState>>;
@@ -487,33 +486,4 @@ fn update(state: &SharedPlayerState, change: impl FnOnce(&mut PlayerState) -> Op
             "player listener end {label} event={event:?}"
         ));
     }
-}
-
-pub fn change_history(
-    project: &Rc<RefCell<Project>>,
-    player: &SharedPlayerState,
-    change: fn(&mut Project) -> bool,
-) {
-    if !change(&mut project.borrow_mut()) {
-        return;
-    }
-    let (duration, frame_rate) = {
-        let project = project.borrow();
-        (project.duration(), project.fps)
-    };
-    refresh_project(
-        player,
-        ProjectChange {
-            duration: Some(duration),
-            frame_rate: Some(frame_rate),
-            audio: true,
-            audio_beats: true,
-            audio_waveforms: true,
-            video: true,
-            live_preview: false,
-            captions: true,
-            inspector: true,
-            ..Default::default()
-        },
-    );
 }

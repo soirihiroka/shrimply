@@ -2,7 +2,6 @@ use hashbrown::{HashMap, HashSet};
 use std::hash::Hash;
 use std::ops::Range;
 use std::sync::{Arc, Mutex};
-use std::thread;
 use std::time::Duration;
 
 use cached::{Cached, stores::LruCache};
@@ -98,7 +97,7 @@ where
                 }
             };
             #[cfg(not(target_arch = "wasm32"))]
-            thread::spawn(move || pollster::block_on(worker));
+            std::thread::spawn(move || pollster::block_on(worker));
             #[cfg(target_arch = "wasm32")]
             wasm_bindgen_futures::spawn_local(worker);
         }

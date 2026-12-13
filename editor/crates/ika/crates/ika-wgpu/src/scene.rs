@@ -236,6 +236,12 @@ struct LayerOptions {
     inherited: bool,
     depth: Option<[u32; 2]>,
     retain: bool,
+    reuse: Option<wgpu::TextureView>,
+}
+
+struct RetainedLayer {
+    view: wgpu::TextureView,
+    image: Arc<wgpu::BindGroup>,
 }
 
 #[derive(Default)]
@@ -338,7 +344,7 @@ pub struct GpuRenderer {
     white: Arc<wgpu::BindGroup>,
     images: Cache<(u64, wgpu::TextureFormat), CachedImage>,
     sampled_tiles: Cache<TileKey, wgpu::BindGroup>,
-    retained_layers: Cache<TileKey, wgpu::BindGroup>,
+    retained_layers: Cache<TileKey, RetainedLayer>,
     input_textures: HashMap<u64, Arc<wgpu::BindGroup>>,
     #[cfg(target_arch = "wasm32")]
     video_uploads: Cache<([u32; 2], usize), VideoUpload, std::rc::Rc<VideoUpload>>,
@@ -1194,6 +1200,7 @@ impl GpuRenderer {
                     commands,
                     size,
                     identity,
+                    replaces,
                     uv,
                     sampling,
                 } => {
@@ -1202,13 +1209,16 @@ impl GpuRenderer {
                         sampling,
                         TileSampling::Retained | TileSampling::RetainedLinear
                     );
-                    let image = if let Some(image) = frame.tiles.get(&key).cloned().or_else(|| {
-                        if retained {
-                            self.retained_layers.get(&key)
-                        } else {
-                            self.sampled_tiles.get(&key)
-                        }
-                    }) {
+                    let image = if let Some(image) = frame.tiles.get(&key) {
+                        image.clone()
+                    } else if let Some(image) = if retained {
+                        self.retained_layers
+                            .get(&key)
+                            .map(|layer| layer.image.clone())
+                    } else {
+                        self.sampled_tiles.get(&key)
+                    } {
+                        frame.tiles.insert(key, image.clone());
                         image
                     } else {
                         let area = (size[0] as usize).saturating_mul(size[1] as usize);
@@ -1236,34 +1246,63 @@ impl GpuRenderer {
                                 sampling,
                                 TileSampling::CachedResolve4x | TileSampling::CachedMask4x
                             ) && area <= TileSampling::CACHE_PIXEL_LIMIT;
+                        // A prior submission is ordered before this one by the queue.
+                        // Within one submission all child passes precede their parent:
+                        // never repaint a texture already referenced by a sibling.
+                        // Removing the old key before descending also lets a nested
+                        // replay of that revision resolve to its own texture.
+                        let reuse = replaces
+                            .filter(|_| retained)
+                            .map(|id| (id, sampling))
+                            .filter(|old| !frame.tiles.contains_key(old))
+                            .and_then(|old| self.retained_layers.remove(&old))
+                            .filter(|layer| {
+                                let texture = layer.view.texture();
+                                [texture.width(), texture.height()] == size
+                            });
                         let (_, view) = self.collect_layer(
                             commands,
                             tile,
                             LayerOptions {
                                 retain,
+                                reuse: reuse.as_ref().map(|layer| layer.view.clone()),
                                 ..Default::default()
                             },
                             frame,
                             encoder,
                         )?;
-                        let sampler = if sampling == TileSampling::Retained {
-                            &self.sampler
-                        } else if sampling == TileSampling::Repeat {
-                            &self.repeat_sampler
-                        } else {
-                            &self.linear_sampler
-                        };
-                        let image =
-                            Arc::new(bind_image(&self.device, &self.image_layout, sampler, &view));
-                        if retain {
-                            let pixel_bytes = self.format.block_copy_size(None).unwrap_or(4);
-                            let cache = if retained {
-                                &mut self.retained_layers
-                            } else {
-                                &mut self.sampled_tiles
+                        let binding = || {
+                            let sampler = match sampling {
+                                TileSampling::Retained => &self.sampler,
+                                TileSampling::Repeat => &self.repeat_sampler,
+                                _ => &self.linear_sampler,
                             };
-                            cache.insert(key, image.clone(), area * pixel_bytes as usize);
-                        }
+                            Arc::new(bind_image(&self.device, &self.image_layout, sampler, &view))
+                        };
+                        let bytes = area * self.format.block_copy_size(None).unwrap_or(4) as usize;
+                        let image = if retained {
+                            tracing::trace!(
+                                width = size[0],
+                                height = size[1],
+                                recycled = reuse.is_some(),
+                                "Ika retained repaint"
+                            );
+                            let layer = reuse.unwrap_or_else(|| {
+                                Arc::new(RetainedLayer {
+                                    image: binding(),
+                                    view: view.clone(),
+                                })
+                            });
+                            let image = layer.image.clone();
+                            self.retained_layers.insert(key, layer, bytes);
+                            image
+                        } else {
+                            let image = binding();
+                            if retain {
+                                self.sampled_tiles.insert(key, image.clone(), bytes);
+                            }
+                            image
+                        };
                         frame.tiles.insert(key, image.clone());
                         image
                     };
@@ -1327,7 +1366,7 @@ impl GpuRenderer {
                         LayerOptions {
                             inherited,
                             depth: depth.then_some(child_region.size),
-                            retain: false,
+                            ..Default::default()
                         },
                         frame,
                         encoder,
@@ -1399,6 +1438,7 @@ impl GpuRenderer {
             inherited,
             depth,
             retain,
+            reuse,
         }: LayerOptions,
         frame: &mut FrameData,
         encoder: &mut wgpu::CommandEncoder,
@@ -1417,7 +1457,9 @@ impl GpuRenderer {
             return Err("surface materials require a 2D layer".into());
         }
         let pass = frame.passes.len();
-        let view = if retain {
+        let view = if let Some(view) = reuse {
+            view
+        } else if retain {
             texture_2d(
                 &self.device,
                 "Ika retained display list",

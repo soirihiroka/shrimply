@@ -106,10 +106,11 @@ impl InspectorGraphEdit {
             }
             FrameGraphAction::HistoryRequested { redo } => {
                 self.finish(controller)?;
-                player_state::change_history(
+                shrimply_editor_state::change_history(
                     &controller.project,
                     &controller.player_state,
-                    if redo { project::redo } else { project::undo },
+                    &controller.selection_state,
+                    redo,
                 );
                 Ok(())
             }

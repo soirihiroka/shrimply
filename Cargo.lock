@@ -4095,6 +4095,7 @@ dependencies = [
  "pollster",
  "shrimply-resource-pipeline",
  "shrimply-slang-build",
+ "tracing",
  "wgpu",
 ]
 
@@ -5339,8 +5340,12 @@ dependencies = [
 name = "nori-sys"
 version = "0.1.0"
 dependencies = [
+ "objc2-app-kit 0.3.2",
+ "objc2-foundation 0.3.2",
  "raw-window-handle",
  "rfd",
+ "rustix 1.1.6",
+ "x11rb",
 ]
 
 [[package]]
@@ -8362,6 +8367,7 @@ dependencies = [
  "easyfft",
  "ffmpeg-next",
  "hashbrown 0.17.2",
+ "hound",
  "libc",
  "ndarray",
  "ndk-context",
@@ -8681,6 +8687,7 @@ dependencies = [
  "shrimply-audio-engine",
  "shrimply-blender-core",
  "shrimply-components-core",
+ "shrimply-editing-api",
  "shrimply-editing-runtime",
  "shrimply-editor-state",
  "shrimply-fcpxml-parser",
@@ -8936,7 +8943,6 @@ dependencies = [
  "shrimply-tts",
  "shrimply-video-recording",
  "shrimply-visual-core",
- "tempfile",
  "tracing",
  "uuid",
 ]
@@ -8996,6 +9002,7 @@ dependencies = [
 name = "shrimply-editor-nori"
 version = "0.2.1"
 dependencies = [
+ "async-channel",
  "chrono",
  "ffmpeg-next",
  "getrandom 0.4.3",
@@ -9078,6 +9085,7 @@ dependencies = [
  "shrimply-profiling",
  "shrimply-project-document",
  "shrimply-project-types",
+ "shrimply-timeline-edit",
  "tracing",
  "uuid",
 ]
@@ -9271,7 +9279,6 @@ dependencies = [
  "async-channel",
  "ebi-lang",
  "hashbrown 0.17.2",
- "hound",
  "ika",
  "ika-fonts",
  "js-sys",
@@ -9851,9 +9858,9 @@ dependencies = [
  "shrimply-i18n",
  "shrimply-project-document",
  "shrimply-recent-projects",
- "sqlite-wasm-rs",
  "tracing",
  "wasm-bindgen-futures",
+ "web-sys",
  "windows 0.101.0",
 ]
 
@@ -10601,9 +10608,12 @@ dependencies = [
  "shrimply-tts",
  "shrimply-video-recording",
  "shrimply-visual-modifiers",
+ "tokio",
  "tokio-util",
  "tracing",
+ "url",
  "uuid",
+ "wasm-bindgen-futures",
 ]
 
 [[package]]
@@ -11071,9 +11081,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a6cd504cecbfe7eef649988840f9a6cb768d11085efec138f8e99f160632d867"
 dependencies = [
  "cc",
- "js-sys",
  "rsqlite-vfs",
- "wasm-bindgen",
 ]
 
 [[package]]

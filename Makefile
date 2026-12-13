@@ -280,7 +280,7 @@ include editor/crates/ebi/web/wasm.mk
 NORI_WEB_TARGET := wasm32-unknown-unknown
 NORI_WEB_DIR ?= $(CARGO_TARGET_DIR)/nori-web
 NORI_WEB_OUT ?= $(NORI_WEB_DIR)/site
-WEB_PROFILE ?= dev
+WEB_PROFILE ?= release
 NORI_BINDGEN_VERSION = $(shell awk '/^name = "wasm-bindgen"$$/{getline; gsub(/"/,"",$$3); print $$3; exit}' Cargo.lock)
 WASM_BINDGEN ?= $(or $(wildcard editor/crates/ebi/target/web-tools/$(NORI_BINDGEN_VERSION)/wasm-bindgen),wasm-bindgen)
 NORI_WEB_ARGS = --locked -p $(NORI_PACKAGE) --target-dir "$(NORI_WEB_DIR)"
@@ -292,8 +292,8 @@ nori-web-check: | prepare-winit
 nori-web: | prepare-winit
 	$(call wasm_cargo,build $(NORI_WEB_ARGS) --config profile.dev.debug=0 --profile "$(WEB_PROFILE)")
 	"$(WASM_BINDGEN)" --target web --remove-name-section --out-dir "$(NORI_WEB_OUT)" "$(NORI_WEB_DIR)/$(NORI_WEB_TARGET)/$(if $(filter dev,$(WEB_PROFILE)),debug,$(WEB_PROFILE))/$(NORI_BIN).wasm"
-	$(MAKE) -C editor/crates/ika/crates/ika-video web OUTPUT="$(abspath $(NORI_WEB_OUT))"
-	cp editor/crates/binaries/editor-nori/web/index.html editor/crates/ika-icons/catalogs/*-LICENSE "$(NORI_WEB_OUT)/"
+	$(MAKE) -C editor/crates/ika/crates/ika-video web WEBM_EXPORT=1 BUILD="$(abspath $(NORI_WEB_DIR))/codec" OUTPUT="$(abspath $(NORI_WEB_OUT))"
+	cp editor/crates/binaries/editor-nori/web/index.html docs/source/_static/shrimply.svg editor/crates/ika-icons/catalogs/*-LICENSE "$(NORI_WEB_OUT)/"
 	uv run --no-project --python 3.13 python packaging/nori-web-font.py "$(NORI_WEB_OUT)"
 
 dev-nori-web: nori-web

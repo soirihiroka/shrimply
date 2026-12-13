@@ -1,5 +1,4 @@
 use super::*;
-use crate::window::clipboard;
 use shrimply_code_editor_ffi::nori::CodeField;
 use shrimply_code_editor_ffi::{Command, KeyInput, Modifiers, Pointer, utf16_at_byte};
 use shrimply_inspector_ffi::CategoryIcon;
@@ -252,7 +251,6 @@ impl App {
         {
             return false;
         }
-        let mut error = None;
         let mut save = false;
         let mut handled = true;
         self.edit_code(|draft| {
@@ -322,16 +320,6 @@ impl App {
                     return;
                 }
                 Character(name) if primary => match name.to_ascii_lowercase().as_str() {
-                    "c" | "x" => {
-                        error = editor
-                            .write_clipboard(name.eq_ignore_ascii_case("x"), clipboard::copy)
-                            .err();
-                        return;
-                    }
-                    "v" => {
-                        error = clipboard::paste().map(|s| editor.paste_clipboard(&s)).err();
-                        return;
-                    }
                     "s" if !shift => {
                         save = true;
                         Format
@@ -367,9 +355,6 @@ impl App {
             && let Some(draft) = editor.code.current_mut()
         {
             draft.save(&editor.inspector);
-        }
-        if let Some(error) = error {
-            self.report(error);
         }
         handled
     }

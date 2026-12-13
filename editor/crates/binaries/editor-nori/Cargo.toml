@@ -28,6 +28,7 @@ panko-core.workspace = true
 panko-interpolation.workspace = true
 uuid.workspace = true
 shrimply-timeline-nori.workspace = true
+shrimply-tts.workspace = true
 serde_json.workspace = true
 serde = { workspace = true, features = ["derive"] }
 shrimply-components-core.workspace = true
@@ -65,7 +66,6 @@ shrimply-asset.workspace = true
 shrimply-background.workspace = true
 shrimply-visual-core.workspace = true
 shrimply-visual-modifiers.workspace = true
-shrimply-tts.workspace = true
 panko-media.workspace = true
 shrimply-media-import.workspace = true
 shrimply-code-editor-ffi = {workspace=true,features=["nori-field"]}
@@ -74,9 +74,10 @@ getrandom = { version = "0.4", features = ["wasm_js"] }
 uuid = { workspace = true, features = ["js"] }
 wasm-bindgen = "0.2"
 wasm-bindgen-futures = "0.4"
-web-sys = { version = "0.3", features = ["DomException", "Blob", "File", "Url", "Storage", "Location", "AudioContext","HtmlAudioElement", "AudioBuffer","MediaStreamAudioDestinationNode","MediaElementAudioSourceNode", "AudioContextState", "AudioNode", "AudioDestinationNode", "AudioBufferSourceNode","AudioParam","GainNode","AudioScheduledSourceNode","ClipboardEvent","DataTransfer", "FileSystemFileHandle", "Clipboard", "HtmlCanvasElement", "HtmlVideoElement", "HtmlMediaElement", "ImageBitmap", "Window", "Document", "console"] }
+web-sys = { version = "0.3", features = ["DomException", "Blob", "File", "FilePropertyBag", "Url", "Storage", "Location", "AudioContext","HtmlAudioElement", "AudioBuffer","MediaStreamAudioDestinationNode","MediaElementAudioSourceNode", "AudioContextState", "AudioNode", "AudioDestinationNode", "AudioBufferSourceNode","AudioParam","GainNode","AudioScheduledSourceNode","ClipboardEvent","DataTransfer", "FileSystemFileHandle", "Clipboard", "HtmlCanvasElement", "HtmlVideoElement", "HtmlMediaElement", "ImageBitmap", "Window", "Document", "console"] }
 
 [target.'cfg(any(target_os = "linux", windows, target_os = "macos"))'.dependencies]
+async-channel.workspace = true
 shrimply-project-document = { workspace = true, features = ["preview"] }
 chrono = "0.4"
 pollster = "1"

@@ -1,5 +1,5 @@
+use super::Connection;
 use super::{SharedPreferences, notify_listeners, read_string_or_default, write_string};
-use rusqlite::Connection;
 use serde_json::{Value, json};
 
 const KEY: &str = "editor_layout";

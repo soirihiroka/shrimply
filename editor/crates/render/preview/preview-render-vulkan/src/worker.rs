@@ -25,12 +25,13 @@ pub struct ScopeFrame {
 }
 
 impl shrimply_preview_render_core::playback::PreviewFrameCapture for Frame {
-    fn text_capture(&self) -> Option<shrimply_preview_render_core::playback::TextCapture> {
-        if self.contains_live_input {
-            return None;
-        }
+    fn contains_live_input(&self) -> bool {
+        self.contains_live_input
+    }
+
+    fn png_capture(&self) -> shrimply_preview_render_core::playback::PngCapture {
         let frame = self.clone();
-        Some(Arc::new(move || frame.png()))
+        Arc::new(move || frame.png())
     }
 }
 

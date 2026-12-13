@@ -193,9 +193,15 @@ pub(super) mod native {
 
 // Polling temporarily owns a strong task reference. Keep completion tied
 // to the caller's handle even if the future replaces itself during a poll.
+#[derive(Default)]
+struct Completion {
+    #[cfg(target_arch = "wasm32")]
+    queued: std::cell::Cell<Option<super::Work>>,
+}
+
 pub(super) struct Operation {
     task: LocalTask,
-    _owner: Rc<()>,
+    _owner: Rc<Completion>,
 }
 
 impl Runtime {
@@ -204,12 +210,33 @@ impl Runtime {
         future: impl Future<Output = T> + 'static,
         complete: impl FnOnce(T) + 'static,
     ) -> Operation {
-        let owner = Rc::new(());
+        let owner = Rc::new(Completion::default());
+        #[cfg(target_arch = "wasm32")]
+        let scheduler = Rc::downgrade(&self.0);
         let current = Rc::downgrade(&owner);
         let task = self.spawn_local(async move {
             let result = future.await;
+            // Native futures are already polled at the start of flush.
+            #[cfg(not(target_arch = "wasm32"))]
             if current.strong_count() != 0 {
                 complete(result);
+            }
+            #[cfg(target_arch = "wasm32")]
+            if let Some(owner) = current.upgrade()
+                && let Some(scheduler) = scheduler.upgrade()
+            {
+                // Promise callbacks run between frames. Publish in the next
+                // signal batch and wake even a task with no signal readers.
+                // Only the owner retains the result while delivery is queued.
+                owner.queued.set(Some(Box::new(move || complete(result))));
+                scheduler.writes.borrow_mut().push(Box::new(move || {
+                    if let Some(owner) = current.upgrade()
+                        && let Some(apply) = owner.queued.take()
+                    {
+                        apply();
+                    }
+                }));
+                scheduler.schedule();
             }
         });
         Operation {
@@ -229,6 +256,59 @@ pub struct AsyncAction {
 }
 
 impl Runtime {
+    /// Serialize commands that share one destination, such as clipboard writes.
+    /// Repeating the last outstanding request is a no-op. A different request
+    /// keeps its place in line. Drop the callback to cancel and discard the queue.
+    pub fn queued_action<T: Clone + PartialEq + 'static>(
+        &self,
+        handler: impl AsyncFn(T) + 'static,
+    ) -> impl Fn(T) + 'static {
+        self.queued_action_by(|request: &T| Some(request.clone()), handler)
+    }
+
+    /// Move each event into the async handler. Only adjacent requests with
+    /// matching Some keys coalesce. Return None for edits that must run once
+    /// per gesture, or for events carrying unique, non-cloneable resources.
+    pub fn queued_action_by<T: 'static, K: PartialEq + 'static>(
+        &self,
+        key: impl Fn(&T) -> Option<K> + 'static,
+        handler: impl AsyncFn(T) + 'static,
+    ) -> impl Fn(T) + 'static {
+        let runtime = self.clone();
+        let active = std::cell::Cell::new(None);
+        let queue = Rc::new(RefCell::new(std::collections::VecDeque::new()));
+        let handler = Rc::new(handler);
+        move |request| {
+            assert_write_phase();
+            let key = key(&request);
+            let mut requests = queue.borrow_mut();
+            if key.is_some() && requests.back().is_some_and(|(last, _)| *last == key) {
+                return;
+            }
+            requests.push_back((key, Some(request)));
+            if requests.len() > 1 {
+                return;
+            }
+            drop(requests);
+            let pending = Rc::downgrade(&queue);
+            let handler = handler.clone();
+            active.set(Some(runtime.spawn_local(async move {
+                // Retain just the key while running, including during reentrant
+                // dispatch. Never hold a queue borrow across a user callback.
+                while let Some(request) = pending
+                    .upgrade()
+                    .and_then(|q| q.borrow_mut().front_mut()?.1.take())
+                {
+                    handler(request).await;
+                    let Some(queue) = pending.upgrade() else {
+                        break;
+                    };
+                    queue.borrow_mut().pop_front();
+                }
+            })));
+        }
+    }
+
     pub fn action(&self) -> AsyncAction {
         let (pending, set_pending) = self.create_signal(false);
         AsyncAction {

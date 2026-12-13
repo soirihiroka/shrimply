@@ -578,6 +578,8 @@ pub enum Command<'a, C> {
         commands: &'a [C],
         size: [u32; 2],
         identity: u64,
+        /// Earlier revision whose same-size backing can be repainted.
+        replaces: Option<u64>,
         uv: Option<Affine2>,
         sampling: TileSampling,
     },

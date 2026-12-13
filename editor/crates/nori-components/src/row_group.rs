@@ -50,7 +50,7 @@ impl RowGroup {
         &self,
         rows: &'a [R],
         height: impl Fn(&R) -> f32,
-    ) -> impl Iterator<Item = (&'a R, std::ops::Range<f32>)> {
+    ) -> impl ExactSizeIterator<Item = (&'a R, std::ops::Range<f32>)> {
         let mut top = 0.;
         rows.iter().map(move |row| {
             let range = top..top + height(row);
@@ -65,10 +65,23 @@ impl RowGroup {
         card: Rect,
         rows: &[R],
         height: impl Fn(&R) -> f32,
-        mut draw: impl FnMut(&mut Frame<'_, A, T>, &R, Rect),
+        draw: impl FnMut(&mut Frame<'_, A, T>, &R, Rect),
     ) {
+        self.show_layout(ui, card, self.layout(rows, height), draw);
+    }
+
+    /// Paint previously measured positions. Reuse these ranges for focus,
+    /// scrolling and input so wrapped rows keep a single allocation.
+    pub fn show_layout<A: Copy + Eq + Hash, T: Theme, R>(
+        &self,
+        ui: &mut Frame<'_, A, T>,
+        card: Rect,
+        rows: impl ExactSizeIterator<Item = (R, std::ops::Range<f32>)>,
+        mut draw: impl FnMut(&mut Frame<'_, A, T>, R, Rect),
+    ) {
+        let count = rows.len();
         self.card(ui, card, self.style.separator.is_some(), |ui, content| {
-            for (i, (entry, range)) in self.layout(rows, height).enumerate() {
+            for (i, (entry, range)) in rows.enumerate() {
                 let top = card.top() + range.start;
                 if top >= content.bottom() {
                     break;
@@ -88,11 +101,11 @@ impl RowGroup {
                 };
                 let previous = std::mem::replace(
                     &mut ui.controls.row_radii,
-                    [edge(i == 0), edge(i + 1 == rows.len())],
+                    [edge(i == 0), edge(i + 1 == count)],
                 );
                 if let Some(separator) = self.style.separator {
                     draw(ui, entry, slot);
-                    if i + 1 < rows.len() {
+                    if i + 1 < count {
                         let y = slot.bottom() + (self.style.gap - 1.) * 0.5;
                         ui.painter.rect_filled(
                             Rect::from_xywh(slot.left(), y, slot.width(), 1.),

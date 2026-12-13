@@ -5,6 +5,8 @@ use ika::{
     video::{self, BrowserSample, BrowserVideo},
 };
 use panko_core::Time;
+use shrimply_visual_modifiers::{ModifierEffect, RasterModifierEffect};
+use ika::gpu::scene::LayerEffect;
 use shrimply_media_import::{self as import, FileKind, MediaInfo, VisualMediaKind};
 use shrimply_project_document::project::{self, Project};
 use std::{collections::HashMap, path::PathBuf};
@@ -20,8 +22,13 @@ pub struct Source {
     stream: Option<String>,
 }
 
-fn error(e: JsValue) -> String {
-    format!("{e:?}")
+pub(crate) fn error(e: JsValue) -> String {
+    js_sys::Reflect::get(&e, &"message".into())
+        .ok()
+        .and_then(|message| message.as_string())
+        .or_else(|| e.as_string())
+        .filter(|message| !message.is_empty())
+        .unwrap_or_else(|| "Browser operation failed".into())
 }
 
 thread_local! {
@@ -79,6 +86,7 @@ impl Source {
                 let context = AUDIO.with(Clone::clone)?;
                 let data = JsFuture::from(file.array_buffer()).await.map_err(error)?;
                 asset = project::Asset::from_bytes(&path, js_sys::Uint8Array::new(&data).to_vec());
+                asset.browser_mime = Some(file.type_().into());
                 let audio: web_sys::AudioBuffer = JsFuture::from(
                     context
                         .decode_audio_data(&data.unchecked_into())
@@ -122,18 +130,134 @@ impl Source {
     }
 }
 
+fn color_layer(
+    effect: &RasterModifierEffect,
+    evaluation: &shrimply_project_evaluation::VisualEvaluation,
+    expressions: &mut shrimply_project_evaluation::TransformExpressionCache,
+) -> Option<LayerEffect> {
+    use ika::compositing::PixelEffect;
+    use shrimply_visual_core::color_effects as color;
+    Some(LayerEffect::Pixel(match effect {
+        RasterModifierEffect::ColorCorrection(m) => PixelEffect::ColorCorrection(color::color_correction(m, evaluation, expressions)),
+        RasterModifierEffect::Invert(m) => PixelEffect::Invert { amount: color::invert(m, evaluation, expressions) },
+        RasterModifierEffect::Posterize(m) => PixelEffect::Posterize { levels: color::posterize(m, evaluation, expressions).round() as u32 },
+        RasterModifierEffect::ChannelMixer(m) => {
+            let matrix = color::channel_mixer(m, evaluation, expressions);
+            PixelEffect::ChannelMixer { red: matrix.row(0).to_array(), green: matrix.row(1).to_array(), blue: matrix.row(2).to_array() }
+        }
+        RasterModifierEffect::ColorizeDuotone(m) => {
+            let (shadow, highlight) = color::colorize_duotone(m, evaluation, expressions);
+            PixelEffect::Duotone { shadow, highlight }
+        }
+        RasterModifierEffect::Threshold(m) => {
+            let (low, high, amount) = color::threshold(m, evaluation, expressions);
+            PixelEffect::Threshold { low, high, amount }
+        }
+        _ => return None,
+    }))
+}
+
+struct Layers<'a> {
+    canvas: &'a Canvas,
+    count: usize,
+}
+impl Drop for Layers<'_> {
+    fn drop(&mut self) {
+        for _ in 0..self.count {
+            self.canvas.restore();
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct Media {
     pub sources: HashMap<PathBuf, Source>,
-    decoder: Option<video::BrowserDecoder>,
+    pub(crate) decoder: Option<video::BrowserDecoder>,
     expressions: shrimply_project_evaluation::TransformExpressionCache,
     bitmaps: HashMap<u32, Bitmap>,
     frames: Vec<Rc<video::BrowserFrame>>,
     playing: HashMap<uuid::Uuid, Voice>,
 }
 impl Media {
-    pub fn missing(&self) -> bool {
-        self.decoder.as_ref().is_some_and(|d| d.missing_frame())
+    pub fn validate_video_export(&self, doc: &Project) -> Result<(), String> {
+        use project::VideoItemContent as Content;
+        for item in doc
+            .video_tracks
+            .iter()
+            .filter(|t| t.enabled)
+            .flat_map(|t| &t.items)
+        {
+            match &item.content {
+                Content::Text(_) | Content::Shape(_) => {}
+                Content::Background(bg)
+                    if matches!(
+                        bg.generator,
+                        shrimply_background::BackgroundGenerator::SolidColor(_)
+                    ) => {}
+                Content::Media
+                | Content::Image
+                | Content::AnimatedImage
+                | Content::Svg
+                | Content::Gif
+                | Content::Live(_)
+                    if self.sources.get(item.file.path()).is_some_and(|s| {
+                        s.video.is_some() || s.image.is_some() || s.texture.is_some()
+                    }) => {}
+                _ => {
+                    return Err(format!(
+                        "Visual source is offline or cannot be exported in this browser: {}",
+                        item.file.display()
+                    ));
+                }
+            }
+            use project::VisualTransitionKind as Kind;
+            if item.transitions.to_next.is_some()
+                || [
+                    item.transitions.intro.as_ref(),
+                    item.transitions.outro.as_ref(),
+                ]
+                .into_iter()
+                .flatten()
+                .any(|effect| {
+                    matches!(
+                        effect.kind,
+                        Kind::Wipe
+                            | Kind::Iris
+                            | Kind::ClockWipe
+                            | Kind::Blur
+                            | Kind::Pixelate
+                            | Kind::Dissolve
+                            | Kind::TriangularFold
+                            | Kind::StreakWipe
+                            | Kind::Circles
+                    )
+                })
+            {
+                return Err("Clip and raster transitions require native rendering".into());
+            }
+            if item.alpha_mask_video.is_some()
+                || item.compositing.alpha_mask.is_some()
+                || item.motion_blur.enabled
+                || item.stabilization_method() != project::VideoStabilizationMethod::Off
+            {
+                return Err(
+                    "Alpha masks, motion blur and stabilization require native rendering".into(),
+                );
+            }
+            for modifier in item.modifiers.iter().filter(|m| m.enabled) {
+                let supported = match &modifier.effect {
+                    ModifierEffect::Vector(_) | ModifierEffect::Rasterize(_) => matches!(item.content, Content::Shape(_) | Content::Text(_)),
+                    ModifierEffect::Raster(effect) => color_layer(effect,
+                        &shrimply_project_evaluation::VisualEvaluation::for_item(doc, item, item.start),
+                        &mut Default::default()).is_some(),
+                    _ => false,
+                };
+                if modifier.alpha_mask.is_some() || !supported {
+                    return Err("This project uses modifiers that require native rendering".into());
+                }
+            }
+        }
+        Ok(())
     }
     pub fn pending(&self) -> bool {
         self.decoder.as_ref().is_some_and(|d| d.pending())
@@ -145,16 +269,21 @@ impl Media {
         canvas: &Canvas,
         gpu: &GpuRenderer,
         bounds: Rect,
+        export: Option<&mut Option<video::BrowserDecoder>>,
     ) -> Result<(), String> {
         let now = state.position;
-        let mode = if state.playing {
+        let exporting = export.is_some();
+        let mode = if exporting {
+            video::Mode::Export
+        } else if state.playing {
             video::Mode::Playback
         } else {
             video::Mode::Scrub
         };
+        let decoder_slot = export.unwrap_or(&mut self.decoder);
         self.frames.clear();
         let mut used = Vec::new();
-        if let Some(decoder) = &mut self.decoder {
+        if let Some(decoder) = decoder_slot.as_mut() {
             decoder.begin_frame();
         }
         canvas.save();
@@ -176,6 +305,12 @@ impl Media {
                 let local = now.saturating_sub(item.start);
                 if !item.visibility.value_at(local).get() {
                     continue;
+                }
+                if exporting
+                    && item.compositing.blend_mode.value_at(local)
+                        != project::LayerBlendMode::Normal
+                {
+                    return Err("Layer blend modes require native rendering".into());
                 }
                 use project::VideoItemContent;
                 use shrimply_project_evaluation::{
@@ -205,12 +340,22 @@ impl Media {
                     item.source_width as f32,
                     item.source_height as f32,
                 ));
+                // Restore in stack order, including on early return from a missing source.
+                let mut layers = Layers { canvas, count: 0 };
+                for modifier in item.modifiers.iter().rev().filter(|m| m.enabled && m.alpha_mask.is_none()) {
+                    if let ModifierEffect::Raster(effect) = &modifier.effect
+                        && let Some(layer) = color_layer(effect, &evaluation, &mut self.expressions)
+                    {
+                        canvas.save_layer_with(1., layer);
+                        layers.count += 1;
+                    }
+                }
                 match &item.content {
                     VideoItemContent::Shape(_) | VideoItemContent::Text(_) => {
-                        use ika::gpu::{canvas::Operation, scene::TileSampling};
+                        use ika::gpu::canvas::Operation;
                         let mut operations = Vec::new();
                         for modifier in item.modifiers.iter().filter(|v| v.enabled) {
-                            if let shrimply_visual_modifiers::ModifierEffect::Vector(effect) =
+                            if let ModifierEffect::Vector(effect) =
                                 &modifier.effect
                             {
                                 operations.extend(vector_modifiers::operation(
@@ -234,18 +379,10 @@ impl Media {
                             0,
                             Operation::Transform(matrix * prepared.offset.matrix).into(),
                         );
-                        let tile = prepared.visual.record(size, size, &operations)?.into_tile();
-                        canvas.image_tile(
-                            ika_rect(Rect::from_xywh(
-                                0.,
-                                0.,
-                                size.width as f32,
-                                size.height as f32,
-                            )),
-                            &tile,
-                            TileSampling::RetainedLinear,
-                            opacity,
-                        );
+                        if opacity < 1. {
+                            operations.insert(0, Operation::Opacity(opacity).into());
+                        }
+                        prepared.visual.draw_on(canvas, &operations)?;
                         continue;
                     }
                     VideoItemContent::Background(background) => {
@@ -275,8 +412,8 @@ impl Media {
                 };
                 let mut frame = None;
                 if let Some(video) = &source.video {
-                    let decoder = self.decoder.get_or_insert_with(|| {
-                        let mut decoder = video::BrowserDecoder::default();
+                    let decoder = decoder_slot.get_or_insert_with(|| {
+                        let mut decoder = video::BrowserDecoder::for_preview();
                         decoder.set_webgpu(gpu.device().clone(), gpu.queue().clone(), true);
                         decoder.begin_frame();
                         decoder
@@ -344,7 +481,7 @@ impl Media {
         })();
         canvas.restore();
         self.bitmaps.retain(|id, _| used.contains(id));
-        if let Some(decoder) = &mut self.decoder {
+        if let Some(decoder) = decoder_slot.as_mut() {
             decoder.end_frame();
         }
         result
@@ -359,7 +496,22 @@ impl Drop for Source {
     }
 }
 
+type PlaybackError = Rc<std::cell::RefCell<Option<String>>>;
+
+fn watch_playback(promise: js_sys::Promise, failure: &PlaybackError) {
+    // pause() cancels a pending play(). Only report failures for a live voice.
+    let failure = Rc::downgrade(failure);
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Err(reason) = JsFuture::from(promise).await
+            && let Some(failure) = failure.upgrade()
+        {
+            *failure.borrow_mut() = Some(error(reason));
+        }
+    });
+}
+
 struct Voice {
+    failure: PlaybackError,
     gain: web_sys::GainNode,
     input: Input,
     speed: f64,
@@ -384,7 +536,7 @@ impl Drop for Voice {
                 let _ = node.disconnect();
             }
             Input::Buffer(node) => {
-                let _ = node.stop();
+                let _ = web_sys::AudioScheduledSourceNode::stop(node);
             }
         }
     }
@@ -395,18 +547,77 @@ impl Media {
         self.playing.clear();
     }
 
-    pub fn export_audio(&mut self) -> Result<web_sys::MediaStreamAudioDestinationNode, String> {
-        self.stop_audio();
-        let audio = AUDIO.with(Clone::clone)?;
-        let _ = audio.resume().map_err(error)?;
-        audio.create_media_stream_destination().map_err(error)
+    pub fn export_audio(&self, project: &Project) -> Result<js_sys::Array, String> {
+        use js_sys::Array;
+        let tracks = Array::new();
+        for track in project.audio_tracks.iter().filter(|t| t.enabled) {
+            for item in track.items.iter().filter(|item| item.enabled) {
+                if item.transitions.to_next.is_some() {
+                    return Err("Audio crossfades require native rendering".into());
+                }
+                if item.track_id != 0 || item.modifiers.iter().any(|m| m.enabled) {
+                    return Err(
+                        "Alternate audio streams and audio modifiers require native rendering"
+                            .into(),
+                    );
+                }
+                if item.repeat_strategy == project::RepeatStrategy::PingPong {
+                    return Err("Ping-pong audio requires native rendering".into());
+                }
+                let data = self
+                    .sources
+                    .get(item.file.path())
+                    .and_then(|source| {
+                        source
+                            .audio
+                            .clone()
+                            .map(JsValue::from)
+                            .or_else(|| source.stream.as_deref().map(JsValue::from_str))
+                    })
+                    .ok_or_else(|| {
+                        format!(
+                            "Audio is offline or requires rendering: {}",
+                            item.file.display()
+                        )
+                    })?;
+                let offset = project::audio_source_time_at(item, item.start)
+                    .ok_or("Audio has no source time")?;
+                let speed = panko_core::fraction_as_f64(item.playback_speed);
+                if speed <= 0. {
+                    return Err("Reverse audio export is unavailable".into());
+                }
+                let levels = Array::new();
+                let mut time = item.start;
+                let mut previous = None;
+                while time < item.end {
+                    let volume = audio_volume(track, item, time);
+                    if previous != Some(volume) {
+                        levels.push(&Array::of2(&time.as_secs_f64().into(), &volume.into()));
+                        previous = Some(volume);
+                    }
+                    time = time.saturating_add(project.frame_step());
+                }
+                let clip = Array::of5(
+                    &data,
+                    &item.start.as_secs_f64().into(),
+                    &item.end.as_secs_f64().into(),
+                    &offset.as_secs_f64().into(),
+                    &speed.into(),
+                );
+                clip.push(&levels);
+                if item.repeat_strategy == project::RepeatStrategy::Repeat {
+                    clip.push(&item.source_duration.as_secs_f64().into());
+                }
+                tracks.push(&clip);
+            }
+        }
+        Ok(tracks)
     }
 
     pub fn audio(
         &mut self,
         project: &Project,
         state: player_state::Snapshot,
-        destination: Option<&web_sys::MediaStreamAudioDestinationNode>,
     ) -> Result<(), String> {
         if !state.playing {
             self.stop_audio();
@@ -433,28 +644,45 @@ impl Media {
                 }
                 let context = AUDIO.with(Clone::clone)?;
                 let now = context.current_time();
-                let volume = panko_media::math::audio::decibels_to_amplitude(
-                    track.gain_db + item.gain.decibels.value_at(time.saturating_sub(item.start)),
-                );
+                let volume = audio_volume(track, item, time);
                 active.push(item.id);
-                if let Some(voice) = self.playing.get(&item.id) {
+                if let Some(voice) = self.playing.get_mut(&item.id) {
+                    if let Some(failure) = voice.failure.borrow_mut().take() {
+                        return Err(failure);
+                    }
                     voice.gain.gain().set_value(volume);
-                    let expected = voice.offset + (now - voice.started) * speed;
-                    if voice.speed == speed && (offset - expected).abs() < 0.1 {
-                        continue;
+                    match &voice.input {
+                        Input::Stream(el, _) if source.stream.as_ref() == Some(&el.src()) => {
+                            if voice.speed != speed {
+                                el.set_playback_rate(speed);
+                                voice.speed = speed;
+                            }
+                            if !el.seeking() && el.ready_state() >= 2 && (offset - el.current_time()).abs() >= 0.1 {
+                                let ended = el.ended();
+                                el.set_current_time(offset);
+                                if ended {
+                                    watch_playback(el.play().map_err(error)?, &voice.failure);
+                                }
+                            }
+                            continue;
+                        }
+                        Input::Buffer(node) if voice.speed == speed && node.buffer().as_ref() == source.audio.as_ref() => {
+                            let expected = voice.offset + (now - voice.started) * speed;
+                            if (offset - expected).abs() < 0.1 {
+                                continue;
+                            }
+                        }
+                        _ => {}
                     }
                 }
+                let failure = PlaybackError::default();
                 if context.state() == web_sys::AudioContextState::Suspended {
-                    let _ = context.resume().map_err(error)?;
+                    watch_playback(context.resume().map_err(error)?, &failure);
                 }
                 let gain = context.create_gain().map_err(error)?;
                 gain.gain().set_value(volume);
-                if let Some(dest) = destination {
-                    gain.connect_with_audio_node(dest).map_err(error)?;
-                } else {
-                    gain.connect_with_audio_node(&context.destination())
-                        .map_err(error)?;
-                }
+                gain.connect_with_audio_node(&context.destination())
+                    .map_err(error)?;
                 let input = if let Some(buffer) = &source.audio {
                     let node = context.create_buffer_source().map_err(error)?;
                     node.set_buffer(Some(buffer));
@@ -469,7 +697,7 @@ impl Media {
                     node.connect_with_audio_node(&gain).map_err(error)?;
                     el.set_current_time(offset);
                     el.set_playback_rate(speed);
-                    let _ = el.play().map_err(error)?;
+                    watch_playback(el.play().map_err(error)?, &failure);
                     Input::Stream(el, node)
                 } else {
                     continue;
@@ -477,6 +705,7 @@ impl Media {
                 self.playing.insert(
                     item.id,
                     Voice {
+                        failure,
                         gain,
                         input,
                         speed,
@@ -489,4 +718,10 @@ impl Media {
         self.playing.retain(|id, _| active.contains(id));
         Ok(())
     }
+}
+
+fn audio_volume(track: &project::AudioTrack, item: &project::AudioItem, time: Time) -> f32 {
+    panko_media::math::audio::decibels_to_amplitude(
+        track.gain_db + item.gain.decibels.value_at(time.saturating_sub(item.start)),
+    ) * item.transition_gain(time)
 }

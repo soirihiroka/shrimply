@@ -104,7 +104,7 @@ pub fn local_projects() -> Result<Vec<ProjectEntry>, String> {
         .collect())
 }
 
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct ProjectSource {
     pub url: String,
     pub name: String,
@@ -137,6 +137,7 @@ fn project_sources() -> Vec<ProjectSource> {
         .collect()
 }
 
+#[derive(Clone)]
 pub struct ProjectCatalog {
     pub projects: Vec<ProjectEntry>,
     pub servers: Vec<ProjectSource>,
@@ -173,7 +174,7 @@ mod desktop {
         Ok(catalog)
     }
 
-    fn load_remote(mut catalog: ProjectCatalog) -> ProjectCatalog {
+    pub fn load_remote(mut catalog: ProjectCatalog) -> ProjectCatalog {
         std::thread::scope(|scope| {
             let tasks = catalog
                 .servers

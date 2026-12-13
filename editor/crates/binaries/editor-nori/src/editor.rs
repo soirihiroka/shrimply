@@ -362,13 +362,14 @@ impl Editor {
         }
         // The desktop scene is drawn directly and has no external event consumer.
         #[cfg(not(target_arch = "wasm32"))]
-        drop(self.timeline.drain_external_import_events());
+        {
+            drop(self.timeline.drain_external_import_events());
+            // Keep the originals after a lossless remux.
+            while self.timeline.take_source_deletion().is_some() {}
+        }
         redraw |= match bounds.tracks {
             Some(bounds) => self.timeline.needs_redraw(bounds.size()),
-            #[cfg(not(target_arch = "wasm32"))]
-            None => self.timeline.maintain_recording(),
-            #[cfg(target_arch = "wasm32")]
-            None => false,
+            None => self.timeline.update_media(),
         };
 
         #[cfg(not(target_arch = "wasm32"))]
@@ -731,6 +732,7 @@ impl ProjectPreview<'_> {
                 canvas,
                 &gpu.renderer,
                 content_rect,
+                None,
             );
             canvas.restore();
             if let Err(e) = result {

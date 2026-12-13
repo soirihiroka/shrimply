@@ -44,26 +44,27 @@ impl<'a, A, C> ValueRow<'a, A, C> {
         self.button = self.button.disabled(disabled);
         self
     }
-}
+    const PREFIX_WIDTH: f32 = Icon::SIZE + 6.;
+    pub fn preferred_height(&self, width: f32) -> f32 {
+        let (_, [label, _]) = self.slots(Rect::from_xywh(0., 0., width, 30.));
+        Label::new(self.button.label)
+            .subtitle(self.subtitle)
+            .row_height(label.width())
+    }
 
-impl<A: Copy + Eq + Hash, T: Theme, C: Component<A, T>> Component<A, T> for ValueRow<'_, A, C> {
-    fn draw(self, ui: &mut Frame<'_, A, T>, slot: Rect) {
-        let title = self.button.label;
-        let action = self.button.action;
-        let (_, ink) = ui.paint_button(self.button, slot);
-        if let Some(target) = ui.last_target(action) {
-            target.value = Some(self.value.into());
-        }
-        let font = self.font.unwrap_or_else(|| FontId::body().resolve());
-
+    fn slots(&self, slot: Rect) -> (ika_fonts::typography::TextStyle, [Rect; 2]) {
+        let font = self
+            .font
+            .clone()
+            .unwrap_or_else(|| FontId::body().resolve());
         let prefix_width = if self.prefix.is_some() {
-            Icon::SIZE + 6.
+            Self::PREFIX_WIDTH
         } else {
             0.
         };
-        let [label, field] = value_row(
+        let slots = value_row(
             row_content(slot),
-            title,
+            self.button.label,
             self.subtitle,
             crate::canvas::text_layout_with_style(self.value, &font, None, false)
                 .size
@@ -72,6 +73,19 @@ impl<A: Copy + Eq + Hash, T: Theme, C: Component<A, T>> Component<A, T> for Valu
                 + prefix_width,
             Icon::SIZE + VALUE_GAP,
         );
+        (font, slots)
+    }
+}
+
+impl<A: Copy + Eq + Hash, T: Theme, C: Component<A, T>> Component<A, T> for ValueRow<'_, A, C> {
+    fn draw(self, ui: &mut Frame<'_, A, T>, slot: Rect) {
+        let title = self.button.label;
+        let action = self.button.action;
+        let (font, [label, field]) = self.slots(slot);
+        let (_, ink) = ui.paint_button(self.button, slot);
+        if let Some(target) = ui.last_target(action) {
+            target.value = Some(self.value.into());
+        }
         let [mut value, trailing] = row(
             field,
             VALUE_GAP,
@@ -82,11 +96,11 @@ impl<A: Copy + Eq + Hash, T: Theme, C: Component<A, T>> Component<A, T> for Valu
         );
         Label::new(title)
             .subtitle(self.subtitle)
-            .paint(&ui.painter, label, ink);
+            .paint_row(&ui.painter, label, ink);
         if let Some(icon) = self.prefix {
             let area = Rect::from_min_size(value.min, vec2(Icon::SIZE, value.height()));
             icon.paint(&ui.painter, area, ink);
-            value.min.x = (value.left() + prefix_width).min(value.right());
+            value.min.x = (value.left() + Self::PREFIX_WIDTH).min(value.right());
         }
         ui.painter
             .with_clip_rect(value)

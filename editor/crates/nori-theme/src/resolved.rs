@@ -2,13 +2,14 @@
 use crate::{ButtonAppearance, Colors, Style, Tokens};
 use panko::Color;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct ResolvedTheme {
     pub style: Style,
     pub colors: Colors,
     pub radius: f32,
     pub window_radius: f32,
     list_radius: f32,
+    material_seed: Option<Color<u8>>,
     pub(crate) material: Option<panko::perceptual::material::Expressive>,
     pub bordered_surfaces: bool,
     pub tonal_buttons: bool,
@@ -36,7 +37,7 @@ impl ResolvedTheme {
             } else {
                 accent.l.min(0.5)
             };
-            Color::from_oklaba(lightness, accent.a, accent.b, 1.0).into()
+            Color::from_oklaba(lightness, accent.a, accent.b, colors.accent_bg.a).into()
         } else {
             colors.accent_bg
         };
@@ -46,12 +47,46 @@ impl ResolvedTheme {
             radius: shell.corner_radius,
             window_radius: shell.window_radius,
             list_radius: shell.list_radius,
-            material: tokens.material,
+            material_seed: tokens.material_seed,
+            material: tokens
+                .material_seed
+                .map(|seed| crate::presets::material_roles(colors.dark, seed)),
             bordered_surfaces: shell.bordered_surfaces,
             tonal_buttons: shell.tonal_buttons,
             button_appearance: tokens.button,
             standalone_accent,
         }
+    }
+
+    /// A dark overlay for controls on top of media. Resolve locally so that
+    /// adjacent views and the window's configured color scheme are unaffected.
+    pub fn on_screen_display(self) -> Self {
+        let mut tokens = self.style.tokens(true, self.material_seed);
+        // A seeded palette has its own dark primary. Keep explicit overrides.
+        if let Some(palette) = &mut tokens.palette
+            && self
+                .material
+                .is_none_or(|m| self.colors.accent_bg != m.primary)
+        {
+            palette.accent_bg = self.colors.accent_bg;
+            palette.accent_fg = self.colors.accent_fg;
+        }
+        let mut colors = if let Some(palette) = tokens.palette {
+            Colors::new(true).with_platform_palette(palette)
+        } else {
+            // libadwaita _common.scss %osd. The thumb still inherits the
+            // window's view background. Only the foreground roles change.
+            Colors {
+                dark: true,
+                accent_bg: Color::<f32>::WHITE.alpha_multiply(0.75),
+                accent_fg: Color::<f32>::BLACK.alpha_multiply(0.75),
+                scrollbar_outline: Color::<f32>::BLACK.alpha_multiply(0.5),
+                ..self.colors
+            }
+        };
+        colors.window_bg = Color::<f32>::BLACK.alpha_multiply(0.7);
+        colors.window_fg = Color::<f32>::WHITE.alpha_multiply(0.9);
+        Self::from_tokens(self.style, tokens, colors)
     }
 
     pub fn window_active(mut self, active: bool) -> Self {

@@ -218,14 +218,35 @@ EMSCRIPTEN_KEEPALIVE int ika_video_premultiplied(const IkaVideo *v) {
 EMSCRIPTEN_KEEPALIVE const uint8_t *ika_video_config(const IkaVideo *v) { return v->stream->codecpar->extradata; }
 EMSCRIPTEN_KEEPALIVE int ika_video_config_size(const IkaVideo *v) { return v->stream->codecpar->extradata_size; }
 
-EMSCRIPTEN_KEEPALIVE int ika_video_seek(IkaVideo *video, double microseconds) {
+static double presentation_us(const IkaVideo *video, int64_t pts) {
+    if (pts == AV_NOPTS_VALUE)
+        return NAN;
+    return (double)av_rescale_q(pts - video->first_pts, video->stream->time_base, AV_TIME_BASE_Q);
+}
+
+static int64_t seek_timestamp(const IkaVideo *video, double microseconds) {
     // Rounding up can skip the containing frame when the next tick is a keyframe.
     const int64_t position = av_rescale_q_rnd((int64_t)microseconds, AV_TIME_BASE_Q,
                                               video->stream->time_base, AV_ROUND_DOWN);
     if (position > INT64_MAX - FFMAX(video->first_pts, 0))
+        return AV_NOPTS_VALUE;
+    return video->first_pts + position;
+}
+
+EMSCRIPTEN_KEEPALIVE int ika_video_can_advance(const IkaVideo *video, double previous, double target) {
+    const int64_t end = seek_timestamp(video, target);
+    if (end == AV_NOPTS_VALUE)
+        return 0;
+    const AVIndexEntry *entry = avformat_index_get_entry_from_timestamp(
+        video->stream, end, AVSEEK_FLAG_BACKWARD);
+    return entry && presentation_us(video, entry->timestamp) > previous;
+}
+
+EMSCRIPTEN_KEEPALIVE int ika_video_seek(IkaVideo *video, double microseconds) {
+    const int64_t position = seek_timestamp(video, microseconds);
+    if (position == AV_NOPTS_VALUE)
         return AVERROR(EINVAL);
-    const int result = av_seek_frame(video->format, video->stream->index,
-                                    video->first_pts + position, AVSEEK_FLAG_BACKWARD);
+    const int result = av_seek_frame(video->format, video->stream->index, position, AVSEEK_FLAG_BACKWARD);
     if (result >= 0) {
         av_packet_unref(video->packet);
         video->eof = 0;
@@ -246,11 +267,6 @@ EMSCRIPTEN_KEEPALIVE int ika_video_packet(IkaVideo *video) {
     return result == AVERROR_EOF ? 0 : result;
 }
 
-static double presentation_us(const IkaVideo *video, int64_t pts) {
-    if (pts == AV_NOPTS_VALUE)
-        return NAN;
-    return (double)av_rescale_q(pts - video->first_pts, video->stream->time_base, AV_TIME_BASE_Q);
-}
 EMSCRIPTEN_KEEPALIVE double ika_packet_time(const IkaVideo *v) {
     int64_t pts = v->packet->pts;
     if (pts == AV_NOPTS_VALUE &&

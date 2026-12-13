@@ -19,5 +19,5 @@ cairo = { workspace = true, optional = true }
 ttf-parser = { version = "0.25.1", optional = true }
 tempfile = { workspace = true, optional = true }
 quick-xml = { workspace = true, optional = true }
-parley = { workspace = true, optional = true }
+parley = { workspace = true, optional = true, features = ["complex-scripts"] }
 skrifa = { version = "0.50", optional = true }

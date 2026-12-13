@@ -141,21 +141,25 @@ pub struct AlphaPattern {
 
 /// Immutable, independently recorded vector content rasterized on the destination device.
 #[derive(Clone)]
-pub struct VectorTile(Arc<DisplayList>, u64);
+pub struct VectorTile {
+    list: Arc<DisplayList>,
+    identity: u64,
+    replaces: Option<u64>,
+}
 
 impl PartialEq for VectorTile {
     fn eq(&self, other: &Self) -> bool {
-        self.1 == other.1
+        self.identity == other.identity
     }
 }
 
 impl VectorTile {
     pub fn is_valid(&self) -> bool {
-        self.0.error.is_none()
+        self.list.error.is_none()
     }
 
     pub fn retained_bytes(&self) -> usize {
-        self.0.bytes
+        self.list.bytes
     }
 }
 
@@ -274,7 +278,7 @@ impl Item {
                 g.retained_bytes().saturating_add(match self {
                     Self::Image(_, bitmap, _) => bitmap.pixels.len(),
                     Self::AlphaPattern(_, pattern) => pattern.pixels.len(),
-                    Self::Tile(_, tile, ..) => tile.0.bytes,
+                    Self::Tile(_, tile, ..) => tile.list.bytes,
                     _ => 0,
                 })
             }
@@ -371,9 +375,10 @@ impl DrawCommand for Item {
             },
             Self::Tile(geometry, tile, uv, sampling) => Command::Tile {
                 geometry,
-                commands: tile.0.items(),
-                size: tile.0.size,
-                identity: tile.1,
+                commands: tile.list.items(),
+                size: tile.list.size,
+                identity: tile.identity,
+                replaces: tile.replaces,
                 uv: *uv,
                 sampling: *sampling,
             },
@@ -816,10 +821,20 @@ impl Canvas {
 
     /// Finish an independent recording. Tile pixels are produced on the destination device.
     pub fn into_tile(self) -> VectorTile {
-        VectorTile(
-            Arc::new(self.finish().0),
-            NEXT_IMAGE.fetch_add(1, Ordering::Relaxed),
-        )
+        self.into_tile_replacing(None)
+    }
+
+    /// Re-record a retained layer. The new list has its own identity, so a
+    /// snapshot of the old one can still be replayed, including in this frame.
+    pub fn into_tile_replacing(self, previous: Option<&VectorTile>) -> VectorTile {
+        let replaces = previous
+            .filter(|old| old.list.size == self.size)
+            .map(|old| old.identity);
+        VectorTile {
+            list: Arc::new(self.finish().0),
+            identity: NEXT_IMAGE.fetch_add(1, Ordering::Relaxed),
+            replaces,
+        }
     }
 
     pub fn into_display_list(self) -> Result<(DisplayList, usize), String> {
@@ -906,7 +921,7 @@ impl Canvas {
 
     /// Draw a supersampled coverage tile with a color supplied at composition time.
     pub fn tint_tile(&self, bounds: Rect, tile: &VectorTile, color: Color) -> bool {
-        let area = tile.0.size[0] as usize * tile.0.size[1] as usize;
+        let area = tile.list.size[0] as usize * tile.list.size[1] as usize;
         {
             let mut recording = self.recording.borrow_mut();
             // Keep room for vector artwork in the same frame, including cold icons.
@@ -928,7 +943,7 @@ impl Canvas {
     }
 
     fn record_tile(&self, tile: &VectorTile) -> bool {
-        if let Some(error) = &tile.0.error {
+        if let Some(error) = &tile.list.error {
             let _ = self
                 .recording
                 .borrow_mut()
@@ -936,7 +951,7 @@ impl Canvas {
                 .get_or_insert_with(|| error.clone());
             return false;
         }
-        !tile.0.items().is_empty() && self.recording.borrow_mut().charge(tile.0.work)
+        !tile.list.items().is_empty() && self.recording.borrow_mut().charge(tile.list.work)
     }
 
     /// Fill the device clip outside a local path's ordinary fill coverage.

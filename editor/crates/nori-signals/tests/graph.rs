@@ -269,3 +269,87 @@ fn blocking_work_resumes_on_the_ui_thread_with_one_wake_per_turn() {
     assert_eq!(value.get(), 42);
     assert!(!action.pending());
 }
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn local_resources_preserve_settled_state_and_cancel_stale_requests() {
+    let runtime = Runtime::new(|| {});
+    let mut request = runtime.resource_async(async { Rc::new(1) });
+    let read = request.read();
+    assert_eq!(read.get(), None);
+    runtime.flush();
+    assert_eq!(read.get().as_deref(), Some(&1));
+
+    let (send, receive) = async_channel::bounded(1);
+    request.reload_async(async move { receive.recv().await.unwrap() });
+    runtime.flush();
+    assert_eq!(read.get().as_deref(), Some(&1));
+    send.try_send(Rc::new(2)).unwrap();
+    request.reload_async(async { Rc::new(3) });
+    runtime.flush();
+    assert_eq!(read.get().as_deref(), Some(&3));
+
+    let mut scope = runtime.scope();
+    let abandoned = scope.resource_async(async { 4 });
+    drop(scope);
+    let message = runtime.task_async(async { Rc::new(Cell::new(5)) });
+    runtime.flush();
+    assert_eq!(abandoned.get(), None);
+    assert_eq!(message.try_take().unwrap().get(), 5);
+    assert!(message.try_take().is_none());
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn queued_actions_preserve_order_coalesce_repeats_and_cancel_with_the_owner() {
+    let runtime = Runtime::new(|| {});
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let (tx, rx) = async_channel::unbounded();
+    let submit = runtime.queued_action({
+        let seen = seen.clone();
+        async move |request: u32| {
+            seen.borrow_mut().push(request);
+            rx.recv().await.unwrap();
+        }
+    });
+    submit(1);
+    submit(1);
+    runtime.flush();
+    submit(2);
+    submit(2);
+    submit(1);
+    assert_eq!(*seen.borrow(), [1]);
+    tx.try_send(()).unwrap();
+    runtime.flush();
+    assert_eq!(*seen.borrow(), [1, 2]);
+    tx.try_send(()).unwrap();
+    tx.try_send(()).unwrap();
+    runtime.flush();
+    assert_eq!(*seen.borrow(), [1, 2, 1]);
+    submit(3);
+    submit(4);
+    runtime.flush();
+    drop(submit);
+    assert!(tx.is_closed());
+    runtime.flush();
+    assert_eq!(*seen.borrow(), [1, 2, 1, 3]);
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn queued_edits_move_payloads_and_do_not_merge_identical_gestures() {
+    struct Edit(Option<u32>, u32);
+    let runtime = Runtime::new(|| {});
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let submit = runtime.queued_action_by(|edit: &Edit| edit.0, {
+        let seen = seen.clone();
+        async move |edit: Edit| seen.borrow_mut().push(edit.1)
+    });
+    submit(Edit(Some(1), 1));
+    submit(Edit(Some(1), 2));
+    submit(Edit(None, 3));
+    submit(Edit(None, 3));
+    submit(Edit(Some(1), 4));
+    runtime.flush();
+    assert_eq!(*seen.borrow(), [1, 3, 3, 4]);
+}

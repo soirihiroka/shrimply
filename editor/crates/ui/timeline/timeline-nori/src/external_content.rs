@@ -78,12 +78,14 @@ use shrimply_editing_api::imports::dragged_bin_files;
 
 pub(crate) use shrimply_media_import::OwnedFile;
 
-pub fn classify_external_text(text: String) -> ExternalText {
-    let url = text
-        .lines()
+fn image_url(text: &str) -> Option<&str> {
+    text.lines()
         .map(str::trim)
         .find(|line| line.starts_with("https://") || line.starts_with("http://"))
-        .map(str::to_owned);
+}
+
+pub fn classify_external_text(text: String) -> ExternalText {
+    let url = image_url(&text).map(str::to_owned);
     url.map_or(ExternalText::Text(text), ExternalText::ImageUrl)
 }
 
@@ -110,6 +112,63 @@ fn download_image(url: &str) -> Result<(OwnedFile, String), String> {
     Ok((file, source))
 }
 
+/// URI lists can contain comments and GNOME's copy/cut operation header.
+pub fn uri_paths(text: &str) -> Vec<PathBuf> {
+    text.lines()
+        .filter_map(|line| {
+            let url = url::Url::parse(line.trim()).ok()?;
+            (url.scheme() == "file")
+                .then(|| url.to_file_path().ok())
+                .flatten()
+        })
+        .collect()
+}
+
+/// Staged data belongs to this paste until the import queue accepts it.
+/// Never take ownership of a file supplied by the clipboard owner.
+pub enum ClipboardContent {
+    Text(String),
+    Files {
+        paths: Vec<PathBuf>,
+        owned: Vec<OwnedFile>,
+    },
+}
+
+impl ClipboardContent {
+    pub fn image(bytes: &[u8]) -> Result<Self, String> {
+        let path = store_clipboard_image(bytes)?;
+        Ok(Self::Files {
+            paths: vec![path.clone()],
+            owned: vec![OwnedFile::new(path)],
+        })
+    }
+
+    pub fn text(text: String, file_list: bool) -> Result<Self, String> {
+        let mut paths = uri_paths(&text);
+        if paths.is_empty() && (!file_list || image_url(&text).is_some()) {
+            return Ok(Self::Text(text));
+        }
+        if file_list {
+            paths.retain(|path| crate::import::file_kind(path).is_some());
+        }
+        Self::files(paths)
+    }
+
+    pub fn files(mut paths: Vec<PathBuf>) -> Result<Self, String> {
+        validate_dropped_files(&paths)?;
+        let mut owned = Vec::new();
+        for path in &mut paths {
+            if let Some(staged) = store_clipboard_visual_file(path)?
+                && staged != *path
+            {
+                *path = staged.clone();
+                owned.push(OwnedFile::new(staged));
+            }
+        }
+        Ok(Self::Files { paths, owned })
+    }
+}
+
 pub fn store_clipboard_image(bytes: &[u8]) -> Result<PathBuf, String> {
     validate_clipboard_image_length(bytes.len())?;
     let invalid = |error| format!("clipboard image is invalid: {error}");
@@ -133,7 +192,7 @@ pub fn validate_clipboard_image_length(length: usize) -> Result<(), String> {
     Ok(())
 }
 
-pub fn store_clipboard_visual_file(path: &Path) -> Result<Option<PathBuf>, String> {
+fn store_clipboard_visual_file(path: &Path) -> Result<Option<PathBuf>, String> {
     use crate::import::VisualMediaKind;
     let Some(kind) = crate::import::image_kind(path) else {
         return Ok(None);
@@ -189,7 +248,9 @@ fn store_clipboard_bytes(bytes: &[u8], extension: &str) -> Result<PathBuf, Strin
     fs::create_dir_all(&directory)
         .map_err(|error| format!("could not create clipboard media directory: {error}"))?;
     let path = directory.join(format!("{}.{}", uuid::Uuid::new_v4(), extension));
+    let partial = OwnedFile::new(path.clone());
     fs::write(&path, bytes).map_err(|error| format!("could not store clipboard image: {error}"))?;
+    partial.keep();
     Ok(path)
 }
 
@@ -240,12 +301,27 @@ impl crate::scene::Scene {
         self.update_drop_preview(path.clone(), point)
     }
 
-    pub fn paste_context_text(&mut self, text: String) -> Result<(), String> {
-        if text == crate::TIMELINE_CLIPBOARD_MARKER {
-            return self.paste_context_clipboard();
+    pub fn paste_content(
+        &mut self,
+        paste: &crate::scene::ClipboardPaste,
+        content: ClipboardContent,
+    ) -> Result<Option<crate::import_queue::ImportStart>, String> {
+        match content {
+            ClipboardContent::Text(text) => {
+                self.paste_text_at(paste, text)?;
+                Ok(None)
+            }
+            ClipboardContent::Files { paths, owned } => {
+                self.check_paste(paste)?;
+                let destination =
+                    crate::import_queue::destination(&self.project.borrow(), paste.placement)?;
+                self.enqueue_files(paths, owned, destination).map(Some)
+            }
         }
-        self.perform_external_drop(ExternalDrop::plain_text(text), None)
-            .map(drop)
+    }
+
+    pub fn paste_context_text(&mut self, text: String) -> Result<(), String> {
+        self.paste_text_at(&self.clipboard_paste(), text)
     }
 
     fn drop_project_files(
@@ -275,12 +351,7 @@ impl crate::scene::Scene {
         point: Option<Vec2>,
     ) -> Result<crate::import_queue::ImportStart, String> {
         let destination = self.external_files_destination(point)?;
-        self.external_imports.enqueue_destination(
-            paths,
-            &self.project.borrow(),
-            destination,
-            self.default_visual_duration,
-        )
+        self.enqueue_files(paths, Vec::new(), destination)
     }
 
     pub fn external_files_destination(
@@ -300,13 +371,27 @@ impl crate::scene::Scene {
         destination: crate::import_queue::Destination,
     ) -> Result<crate::import_queue::ImportStart, String> {
         let paths = files.iter().map(|file| file.path().to_path_buf()).collect();
+        self.enqueue_files(paths, files, destination)
+    }
+
+    fn enqueue_files(
+        &mut self,
+        paths: Vec<PathBuf>,
+        files: Vec<OwnedFile>,
+        mut destination: crate::import_queue::Destination,
+    ) -> Result<crate::import_queue::ImportStart, String> {
+        if !files.is_empty() && files.len() == paths.len() {
+            destination = destination.staged_sources();
+        }
         let started = self.external_imports.enqueue_destination(
             paths,
             &self.project.borrow(),
-            destination.staged_sources(),
+            destination,
             self.default_visual_duration,
         )?;
-        self.external_owned_files.insert(started.batch, files);
+        if !files.is_empty() {
+            self.external_owned_files.insert(started.batch, files);
+        }
         Ok(started)
     }
 
@@ -391,7 +476,14 @@ impl crate::scene::Scene {
         url: String,
         point: Option<Vec2>,
     ) -> crate::import_queue::BatchId {
-        let placement = self.external_placement(point);
+        self.download_at(url, self.external_placement(point))
+    }
+
+    pub(crate) fn download_at(
+        &mut self,
+        url: String,
+        placement: crate::import_queue::Placement,
+    ) -> crate::import_queue::BatchId {
         let batch = self.external_imports.reserve_batch();
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
@@ -431,7 +523,7 @@ impl crate::scene::Scene {
                     }) {
                         Ok(_) => changed = true,
                         Err(error) => {
-                            self.remove_external_owned_files(pending.batch);
+                            self.external_owned_files.remove(&pending.batch);
                             self.external_import_events.push_back(ExternalImportEvent {
                                 batch: pending.batch,
                                 retained_paths: None,
@@ -511,10 +603,6 @@ impl crate::scene::Scene {
         self.external_imports.take_source_deletion()
     }
 
-    fn remove_external_owned_files(&mut self, batch: crate::import_queue::BatchId) {
-        self.external_owned_files.remove(&batch);
-    }
-
     pub fn mask_drop_target(&self, modifier_id: uuid::Uuid, point: Vec2) -> bool {
         if !self.drop_surface_target(point) {
             return false;
@@ -570,120 +658,18 @@ impl crate::scene::Scene {
     }
 
     pub fn insert_external_text(&mut self, text: String, point: Option<Vec2>) -> bool {
-        if text.is_empty() {
+        let Some(point) = point else {
+            return self.insert_text_at_playhead(text, player_state::current_time(&self.player));
+        };
+        let Some(preview) = self.text_preview(text, point) else {
             return false;
-        }
-        let preview = match point {
-            Some(point) => {
-                let Some(preview) = self.text_preview(text.clone(), point) else {
-                    return false;
-                };
-                Some(preview)
-            }
-            None => None,
         };
-        let frame_step = self.project.borrow().frame_step();
-        let start = preview
-            .as_ref()
-            .map_or_else(
-                || player_state::snapshot(&self.player).position,
-                |preview| preview.start,
-            )
-            .snapped(frame_step);
-        let end = preview.as_ref().map_or_else(
-            || {
-                start
-                    .saturating_add(self.default_visual_duration)
-                    .snapped(frame_step)
-            },
-            |preview| preview.end,
-        );
-        let text = preview
-            .as_ref()
-            .map_or(text, |preview| preview.text.clone());
-        let mut project = self.project.borrow_mut();
-        let (kind, track_index) = preview
-            .as_ref()
-            .map(|preview| (preview.kind, preview.track_index))
-            .unwrap_or_else(|| {
-                let track_index = project
-                    .video_tracks
-                    .iter()
-                    .position(|track| {
-                        track
-                            .items
-                            .iter()
-                            .all(|item| item.end <= start || item.start >= end)
-                    })
-                    .unwrap_or_else(|| {
-                        project.video_tracks.push(project::VideoTrack::default());
-                        project.video_tracks.len() - 1
-                    });
-                (TrackKind::Video, track_index)
-            });
-        if end <= start {
-            return false;
-        }
-        let item_index = match kind {
-            TrackKind::Comment => {
-                let Some(track) = project.comment_tracks.get_mut(track_index) else {
-                    return false;
-                };
-                crate::items::insert_sorted(
-                    &mut track.items,
-                    project::CommentItem::new(start, end, text),
-                )
-            }
-            TrackKind::Caption => {
-                let Some(track) = project.caption_tracks.get_mut(track_index) else {
-                    return false;
-                };
-                crate::items::insert_sorted(
-                    &mut track.items,
-                    project::CaptionItem::new(start, end, text),
-                )
-            }
-            TrackKind::Video => {
-                let canvas_size = project.canvas_size;
-                let Some(track) = project.video_tracks.get_mut(track_index) else {
-                    return false;
-                };
-                let mut item = project::VideoItem::text_item(canvas_size, start, end);
-                let project::VideoItemContent::Text(content) = &mut item.content else {
-                    unreachable!("text item constructor returned another item type");
-                };
-                content.text =
-                    shrimply_property_model::timeline_value::TimelineValue::new_const(text);
-                content.font_families = vec![self.default_text_font_family.clone()];
-                crate::items::insert_sorted(&mut track.items, item)
-            }
-            TrackKind::Audio => return false,
-        };
-        let selected = crate::items::ItemKey {
-            kind,
-            track_index,
-            item_index,
-        };
-        let duration = project.duration();
-        project::commit_edit(&project, "insert-external-text");
-        drop(project);
-        crate::scene::pointer::set_timeline_selection(
-            &self.project.borrow(),
-            &self.selection,
-            vec![selected],
-            Some(selected),
-        );
-        player_state::refresh_project(
-            &self.player,
-            player_state::ProjectChange {
-                duration: Some(duration),
-                video: kind == TrackKind::Video,
-                captions: kind == TrackKind::Caption,
-                inspector: true,
-                ..Default::default()
-            },
-        );
-        true
+        self.insert_text_range(
+            preview.text,
+            Some((preview.kind, preview.track_index)),
+            preview.start,
+            preview.end,
+        )
     }
 }
 

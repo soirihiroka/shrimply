@@ -3,7 +3,7 @@ use std::{cell::RefCell, rc::Rc};
 use adw::prelude::*;
 use gtk::{gio, glib};
 use shrimply_components_gtk::{tr, ui::I18nAlertDialogExt};
-use shrimply_timeline_nori::caption_speech::{Handle, Options, Plan, Summary, Update};
+use shrimply_timeline_nori::caption_speech::{Handle, Options, Plan, Update};
 
 use crate::{preferences::store as preferences_store, runtime::TimelineRuntime};
 
@@ -159,7 +159,7 @@ fn show_progress(
             Some(Update::Finished(summary)) => {
                 dialog.close();
                 area.queue_render();
-                if needs_summary(&summary) {
+                if summary.needs_summary() {
                     super::interaction::show_error_dialog(
                         &area,
                         "Speech generation finished",
@@ -176,8 +176,4 @@ fn show_progress(
             None => glib::ControlFlow::Continue,
         }
     });
-}
-
-fn needs_summary(summary: &Summary) -> bool {
-    summary.failed > 0 || summary.skipped > 0 || summary.unattempted > 0 || summary.cancelled
 }

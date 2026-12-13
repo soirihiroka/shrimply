@@ -1,6 +1,5 @@
 use panko_core::Fraction;
-#[cfg(not(target_arch = "wasm32"))]
-use shrimply_editing_runtime::attached::BuildVersion;
+use shrimply_editing_api::protocol::BuildVersion;
 #[cfg(not(target_arch = "wasm32"))]
 pub use shrimply_editing_runtime::attached::restart_local_service;
 use shrimply_launcher_ffi::{LOCAL_SOURCE, ProjectFilter, project_filters};
@@ -8,7 +7,7 @@ use shrimply_project_document::project;
 use shrimply_project_service::catalog::search;
 pub use shrimply_project_service::catalog::{ProjectCatalog, ProjectEntry, ProjectSource};
 #[cfg(not(target_arch = "wasm32"))]
-pub use shrimply_project_service::catalog::{list as load_projects, local_catalog};
+pub use shrimply_project_service::catalog::{list as load_projects, load_remote, local_catalog};
 use shrimply_project_types::CanvasSize;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -19,6 +18,14 @@ use crate::editor::project_menu::Action;
 mod crash_dump;
 #[cfg(not(target_arch = "wasm32"))]
 pub use crash_dump::{EDITOR_STOPPED_HEADING, EditorExit, EditorProcess, SHOW_DUMP_LABEL};
+
+pub fn version() -> String {
+    BuildVersion::display_current()
+}
+
+pub fn about_version() -> &'static str {
+    BuildVersion::application_version()
+}
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use launch::*;
@@ -67,14 +74,6 @@ mod launch {
             .map_err(|error| format!("could not launch {}: {error}", executable.display()))?;
         std::thread::spawn(move || child.wait());
         Ok(())
-    }
-
-    pub fn version() -> String {
-        BuildVersion::display_current()
-    }
-
-    pub fn about_version() -> &'static str {
-        BuildVersion::application_version()
     }
 
     pub const EDITOR_OPEN_CANCELED_EXIT_CODE: u8 = 2;
@@ -201,6 +200,11 @@ impl Launcher {
 
     pub fn project_by_key(&self, key: &str) -> Option<&ProjectEntry> {
         self.projects.iter().find(|project| project.key() == key)
+    }
+
+    /// Whether the catalog itself is empty, independent of the active filters.
+    pub fn catalog_is_empty(&self) -> bool {
+        self.projects.is_empty() && self.servers.is_empty()
     }
 
     pub fn project_count(&self) -> usize {
@@ -373,13 +377,4 @@ mod files {
             .collect();
         format!("{label} ({})", patterns.join(" "))
     }
-}
-#[cfg(target_arch = "wasm32")]
-pub fn version() -> String {
-    env!("CARGO_PKG_VERSION").to_owned()
-}
-
-#[cfg(target_arch = "wasm32")]
-pub fn about_version() -> &'static str {
-    env!("CARGO_PKG_VERSION")
 }

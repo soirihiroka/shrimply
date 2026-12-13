@@ -277,10 +277,11 @@ impl Scene {
             match action {
                 TouchAction::History { redo } => {
                     self.cancel_touch_drag();
-                    player_state::change_history(
+                    shrimply_editor_state::change_history(
                         &self.project,
                         &self.player,
-                        if redo { project::redo } else { project::undo },
+                        &self.selection,
+                        redo,
                     );
                 }
                 TouchAction::Press(point) => {
@@ -487,7 +488,6 @@ impl Scene {
         {
             changed |= self.maintain_recording();
             changed |= self.poll_drop_preview();
-            changed |= self.poll_caption_speech();
             changed |= self.poll_transcription();
             changed |= self.sync_waveforms();
             if self.media_refresh.beats.replace(false) {
@@ -499,6 +499,7 @@ impl Scene {
                 changed = true;
             }
         }
+        changed |= self.poll_caption_speech();
         if changed {
             self.media_refresh.redraw.set(true);
         }

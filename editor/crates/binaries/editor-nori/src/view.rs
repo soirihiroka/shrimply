@@ -12,7 +12,7 @@ pub(crate) mod settings;
 
 use controls::icon;
 
-pub use launcher::{Layout as LauncherLayout, PROJECT_ROW, SOURCE_ROW};
+pub use launcher::{Layout as LauncherLayout, Metrics as LauncherMetrics};
 
 use crate::{
     app::{Action, App, Screen},
@@ -155,7 +155,6 @@ pub fn draw(
                 preview = revision.controls.revision(
                     &mut ui,
                     preview,
-                    appearance,
                     playback,
                     revision.rail_visible.get(),
                 );
@@ -254,7 +253,6 @@ pub fn draw(
                 &mut ui,
                 editor::Context {
                     size,
-                    appearance,
                     scale,
                     chrome: (leading, trailing),
                     gpu,

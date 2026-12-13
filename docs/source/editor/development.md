@@ -14,6 +14,32 @@ $ make build
 `make dev` builds and launches GTK and logs to `target/shrimply-dev.log`.
 Use `make nori-dev` to run the Nori launcher from a local debug build.
 
+## Nori in the browser
+
+Use `make dev-nori-web` to run the same launcher and editor at
+`http://127.0.0.1:8080`. The web build needs the Rust `wasm32-unknown-unknown`
+target, Clang, Emscripten, Bun, uv and a `wasm-bindgen` CLI matching the version
+in `Cargo.lock`. It can reuse the CLI from an Ebi web build.
+
+`make nori-web-check` checks the browser target. `make nori-web` builds the
+optimized static site in `target/nori-web/site`. Serve the whole directory over
+HTTPS or loopback, including the codec worker, fonts and licenses. Use Chromium
+with WebGPU and File System Access enabled. Grant local font and capture access
+when prompted. File permissions and media links belong to the browser profile
+and site origin. Reopen projects there or relink missing media in File Properties.
+
+Browser export uses WebCodecs and FFmpeg to write WebM with VP8 and Opus.
+Advanced effects that require the native renderer must be exported on desktop.
+
+Speech generation uses the configured compute server. The browser keeps generated
+audio in IndexedDB alongside the project’s media links. Keep that site data when
+moving or backing up a project. A copy of the project file alone omits this audio.
+
+Both servers accept requests from any browser origin. The project server supports
+native gRPC and gRPC-Web with the same authentication. The compute server uses
+HTTP and MessagePack without a login. Any website that can reach it can submit
+jobs and change its compute device.
+
 ## Nori components
 
 Keep a `nori_ui::Tree` per window. Build components once and read signals in
@@ -50,12 +76,33 @@ retained layers on the Ika canvas. Request another frame while it returns
 `true`. Otherwise include `tree.controls().next_redraw()` in the window's wake
 deadlines so a blinking cursor can sleep between fades.
 
+A retained view compares its theme and props once for the whole subtree.
+Give a custom theme `Copy` and `PartialEq`, with equality covering every
+value that affects rendering. You can also pass a reference to an immutable
+theme. Keep application data in props and signals. Nori tracks the theme,
+font environment and input state separately. A shape change updates hit
+geometry even when all colors stay the same.
+
+Use `frame.with_theme(theme, |local| …)` for a subtree such as fullscreen
+playback controls. Text measurement, drawing and corner shapes use the
+local theme. Siblings keep the parent's theme. For direct layer composition,
+`layer.draw(frame, bounds, &props, render)` borrows props and keeps a copy
+only when their value changes.
+
 Use `Mount::component` for persistent state and cleanup, `Mount::keyed` for
-lists, and `Mount::loading` for a pending branch. On native hosts,
+lists, and `Mount::loading` for a pending branch. Bind a future to the component
+with `scope.resource_async(fetch())`. Read the returned signal in a view to
+switch from a loading indicator to the result. For refreshable data, keep
+`let mut data = runtime.resource_async(fetch())` on the owner, subscribe to
+`data.read()` and call `data.reload_async(fetch())` to replace a request.
+The last settled value stays visible while refreshing. Use
+`runtime.task_async(future)` and `try_take()` for a single consumer that
+needs to move the result out. These APIs work on both native and web hosts.
+
+On native hosts,
 `Scope::resource` runs work on a worker and returns a read signal. The wake
 callback must schedule a UI-thread flush. Use `Runtime::resource_with` to
-install prepared assets on the UI thread before notifying readers. A reload
-keeps the last result visible until its replacement settles.
+install prepared assets on the UI thread before notifying readers.
 
 Use `Button::on_click_async` when a button owns an operation. The same
 handler runs for pointer, keyboard and accessibility activation. For example,
@@ -91,12 +138,35 @@ to return a worker result to the UI. Only the closure and result need to be
 `Send`. On native hosts the wake callback passed to `Runtime::new`
 must be `Send + Sync` and schedule a later UI-thread flush.
 
+When several commands write to the same destination, store the callback from
+`runtime.queued_action(handler)`.
+It runs one request at a time and ignores consecutive duplicates while they
+are outstanding. Use `runtime.queued_action_by(key, handler)` to move event
+payloads into the handler without cloning them. Return `Some(key)` to merge
+adjacent repeats or `None` to preserve every gesture. Dropping the callback
+cancels the active future and discards waiting requests.
+
+The editor uses one queue for timeline clipboard reads, writes, preview
+text and frame copies. Copy Frame reserves its position before encoding
+starts, so an immediate Paste waits for that image. Each paste captures its
+own playhead and project when invoked. Native file staging runs on a worker
+and the UI applies the result before the next redraw.
+
 Create children once during setup and draw them inside the parent's paint
 callback with `ui.draw(&mut child, bounds)`. When a child reads a signal, a
 change invalidates that child and its enclosing layers. Unchanged siblings
 reuse their GPU tiles. Keep modal boundaries outside those layers. Each
 frame's `tree.controls().layer_stats()` counts newly recorded and reused
 layers. Reusing a parent skips its descendants, so they don't count twice.
+
+Apply the host’s text scale with `nori_ui::canvas::TextOptions::new(scale).scope(|| …)`
+around measurement, rendering and any worker preflight. Nori tracks these
+settings separately from display pixel density and invalidates retained text
+when they change. Theme fonts such as `FontId::body()` scale automatically.
+Use `sp(550.)` for a text-dependent breakpoint or `FontId::proportional(sp(18.))`
+for a custom UI size. Keep fixed canvas annotations in logical pixels.
+Measure rows at the available width and reuse that layout for scrolling,
+hit testing and drawing.
 
 Use `ToggleGroup` for mutually exclusive icon buttons. Its `.tabs()` variant
 shows labels when space permits. Send `ControlEvent::FocusNext` for Tab and

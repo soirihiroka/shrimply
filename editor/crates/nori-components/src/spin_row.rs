@@ -2,7 +2,7 @@
 use crate::{
     Button, ButtonStyle, Component, EditableLabel, Frame, Icon, Label, Theme,
     button::Radius,
-    canvas::{Rect, vec2},
+    canvas::{FontId, Rect, vec2},
     layout::{Item, row},
     text_entry::TextEntry,
 };
@@ -17,19 +17,35 @@ pub struct SpinRow<'a, A> {
     pub disabled: bool,
 }
 
-impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for SpinRow<'_, A> {
-    fn draw(self, ui: &mut Frame<'_, A, T>, bounds: Rect) {
+impl<A> SpinRow<'_, A> {
+    pub fn preferred_height(title: &str, subtitle: &str, width: f32) -> f32 {
+        let label = Self::slots(Rect::from_xywh(0., 0., width, 34.))[0];
+        Label::new(title)
+            .subtitle(subtitle)
+            .row_height(label.width())
+    }
+
+    fn slots(bounds: Rect) -> [Rect; 4] {
         let content = crate::layout::row_content(bounds);
-        let [label, value, minus, plus] = row(
+        row(
             content,
             10.,
             [
                 Item::stretch(vec2(0., content.height())),
-                Item::fixed(vec2(76_f32.min(content.width() * 0.32), 34.)),
+                Item::fixed(vec2(
+                    crate::canvas::sp(76.).min(content.width() * 0.32),
+                    34_f32.max(FontId::body().line_height()),
+                )),
                 Item::square(30.),
                 Item::square(30.),
             ],
-        );
+        )
+    }
+}
+
+impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for SpinRow<'_, A> {
+    fn draw(self, ui: &mut Frame<'_, A, T>, bounds: Rect) {
+        let [label, value, minus, plus] = Self::slots(bounds);
         let amount = ui.edit_transition(self.edit, self.draft.as_ref().map(|_| self.edit));
         if amount < 1. {
             ui.row_surface(self.edit, self.title, bounds, self.disabled, 1. - amount);
@@ -37,7 +53,11 @@ impl<A: Copy + Eq + std::hash::Hash, T: Theme> Component<A, T> for SpinRow<'_, A
         if amount > 0. {
             ui.row_focus(bounds, ui.theme.entry_style(false), amount);
         }
-        ui.draw(Label::new(self.title).subtitle(self.subtitle), label);
+        Label::new(self.title).subtitle(self.subtitle).paint_row(
+            &ui.painter,
+            label,
+            ui.foreground(),
+        );
         ui.with_activation_area(self.edit, bounds, |ui| {
             ui.draw(
                 EditableLabel::new(self.value, self.edit)

@@ -1,11 +1,15 @@
 use super::*;
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_export_core::job::{Outcome, Update};
-use shrimply_inspector_core::{InspectorTarget, MediaSyncAction};
+use shrimply_inspector_core::InspectorTarget;
+#[cfg(not(target_arch = "wasm32"))]
+use shrimply_inspector_core::MediaSyncAction;
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_project_types::{DEFAULT_CANVAS_SIZE, DEFAULT_PROJECT_FPS};
 use shrimply_timeline_nori::{
     self as timeline, ContextMenuRequest, TrackAddMenuEntry, TrackAddOutcome,
 };
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 
 pub(super) const EXPORT_PROGRESS_TITLE: &str = "Exporting";
@@ -59,6 +63,8 @@ impl About {
         dialog
     }
 }
+
+use super::clipboard::{CopyText, Request};
 
 impl App {
     pub(super) fn activate(&mut self, action: Action, event_loop: &ActiveEventLoop) {
@@ -281,9 +287,7 @@ impl App {
                 }
             }
             Action::CopyPerformance => {
-                crate::window::clipboard::copy(
-                    &shrimply_components_core::performance::report_json(),
-                )?;
+                self.submit_clipboard(Request::Write(CopyText::Performance));
             }
             Action::ClearPerformance => {
                 let editor = self.active_editor()?;
@@ -371,6 +375,11 @@ impl App {
                     self.ui.dialog = Some(dialog);
                     return self.submit_creation();
                 }
+                if let ChoiceAction::Run(Command::Caption(edit)) = &choice.action {
+                    let edit = edit.clone();
+                    self.ui.dialog = Some(dialog);
+                    return self.edit_caption(edit);
+                }
                 if dialog.export_page.is_some() {
                     match &choice.action {
                         ChoiceAction::Run(Command::ChooseExport) => {
@@ -415,7 +424,10 @@ impl App {
                 }
                 if let ChoiceAction::Run(Command::About(target)) = choice.action {
                     let result = match target {
-                        About::Version => crate::window::clipboard::copy(launcher::about_version()),
+                        About::Version => {
+                            self.submit_clipboard(Request::Write(CopyText::Version));
+                            Ok(())
+                        }
                         About::Link(url) => open_external(url),
                         page => {
                             let mut next = if page == About::Overview {
@@ -448,7 +460,7 @@ impl App {
                     return result;
                 }
                 let options = match &choice.action {
-                    ChoiceAction::Run(Command::ProjectOptions(items)) => Some(items.clone()),
+                    ChoiceAction::Run(Command::Options(items)) => Some(items.clone()),
                     ChoiceAction::Run(Command::SettingsChoices(_, values))
                         if dialog.panel.is_some() =>
                     {
@@ -714,6 +726,17 @@ impl App {
     }
 
     pub(super) fn dismiss(&mut self, event_loop: &ActiveEventLoop) {
+        #[cfg(target_arch = "wasm32")]
+        if self.export.is_some()
+            && self
+                .ui
+                .dialog
+                .as_ref()
+                .is_some_and(|d| d.title == EXPORT_PROGRESS_TITLE)
+        {
+            self.cancel_export();
+            return;
+        }
         if self.close_dropdown() {
             return;
         }
@@ -725,12 +748,36 @@ impl App {
             }
             return;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(ChoiceAction::Run(Command::ConfirmRemux(batch))) = self
+            .ui
+            .dialog
+            .as_ref()
+            .and_then(|d| d.choices.first())
+            .map(|c| &c.action)
+        {
+            let batch = *batch;
+            if let Err(error) = self
+                .active_editor()
+                .and_then(|ed| ed.timeline.confirm_import_remux(batch, false))
+            {
+                self.report(error);
+                return;
+            }
+        }
         if !self.ui.modal_parents.is_empty()
             && self.ui.dialog.as_ref().is_some_and(|d| {
                 d.settings_return.is_none() && !d.panel.as_ref().is_some_and(|p| p.server_config)
             })
         {
             self.pop_modal();
+            return;
+        }
+        if let Some(dialog) = self.ui.dialog.as_mut()
+            && let Some(job) = dialog.speech_job.as_mut()
+        {
+            job.cancel();
+            dialog.message = shrimply_i18n::text("Cancelling…").into_owned();
             return;
         }
         if self.ui.presenter.is_some() {
@@ -886,6 +933,9 @@ impl App {
             PathAction::New(_) | PathAction::SaveAs | PathAction::ImportProject => {
                 shrimply_project_document::project::with_project_extension(path.clone())
             }
+            PathAction::SaveFrame(_) => {
+                shrimply_export_core::output::ensure_extension(path.clone(), "png")
+            }
             PathAction::Export(extension) => {
                 shrimply_export_core::output::ensure_extension(path.clone(), extension)
             }
@@ -951,9 +1001,7 @@ impl App {
             #[cfg(target_arch = "wasm32")]
             Project::OpenProject => self.open_path(PathAction::Open),
             #[cfg(target_arch = "wasm32")]
-            Project::Save => {
-                self.file_task(shrimply_project_document::project::save(), |_, ()| Ok(()))
-            }
+            Project::Save => self.attach_generated_audio(true)?,
             Project::SaveAs => self.open_path(PathAction::SaveAs),
             Project::Preferences => self.activate_checked(Action::Settings, event_loop)?,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1001,18 +1049,25 @@ impl App {
             return Ok(());
         }
         match command {
-            Command::PreviewControls => {
-                shrimply_preview_render_core::playback::toolbar::ContextAction::ShowPreviewControls
-                    .activate(&self.active_editor()?.session.preferences);
+            Command::Preview(action) => {
+                if let Some(_request) = action.activate(&self.active_editor()?.session.preferences)
+                {
+                    #[cfg(not(target_arch = "wasm32"))]
+                    self.capture_frame(None, _request)?;
+                    #[cfg(target_arch = "wasm32")]
+                    unreachable!("native preview action");
+                }
             }
             #[cfg(not(target_arch = "wasm32"))]
             Command::Scope(mode) => self.active_editor()?.scope.select(mode),
             Command::RecoverScript(path, discard) => {
-                self.active_editor()?.code.recover(&path, discard)?;
-                if discard {
+                if let Some(text) = self.active_editor()?.code.recover(&path, discard)? {
+                    self.submit_clipboard(Request::Write(CopyText::Selection(text)));
+                } else {
                     self.close(event_loop)?;
                 }
             }
+            Command::Caption(edit) => self.edit_caption(edit)?,
             Command::SetProjectOption(field, index) => self.set_project_option(field, index)?,
             Command::BinAction(shrimply_inspector_core::InspectorControlAction::AddBinFile) => {
                 self.open_path(PathAction::ImportBin)
@@ -1040,8 +1095,9 @@ impl App {
                 let _ = request.response.send(request.review.approve(kind));
             }
             Command::History(_)
+            | Command::Spin(..)
             | Command::CreateProject
-            | Command::ProjectOptions(_)
+            | Command::Options(_)
             | Command::ProjectSetting(_)
             | Command::PropertyOptions(_)
             | Command::About(_) => {
@@ -1084,11 +1140,15 @@ impl App {
                 }
             }
 
-            Command::CopyLog(path) => {
-                let text = std::fs::read_to_string(&path)
-                    .map_err(|e| format!("{}: {e}", path.display()))?;
-                crate::window::clipboard::copy(&text)?;
+            #[cfg(not(target_arch = "wasm32"))]
+            Command::ConfirmRemux(batch) => {
+                self.active_editor()?
+                    .timeline
+                    .confirm_import_remux(batch, true)?;
+                self.pop_modal();
             }
+            #[cfg(not(target_arch = "wasm32"))]
+            Command::CopyLog(path) => self.submit_clipboard(Request::Write(CopyText::Log(path))),
             Command::ShowDump(path) => open_external(path)?,
             Command::Speed => {
                 let percentage = input
@@ -1150,14 +1210,10 @@ impl App {
                 self.delete_project(entry)?;
                 #[cfg(not(target_arch = "wasm32"))]
                 launcher::delete_project(&entry)?;
-                #[cfg(not(target_arch = "wasm32"))]
-                if let Screen::Launcher(launcher) = &mut self.screen {
-                    launcher.set_catalog(launcher::local_catalog()?);
-                }
                 self.refresh_catalog();
             }
             Command::SettingsApply(request) => self.settings_apply(request)?,
-            Command::SettingsInput(request, kind) => self.settings_input(request, kind, input)?,
+            Command::ApplyColor(request) => self.apply_color(request, input)?,
             Command::SettingsForm(model) => self.open_form(model)?,
             Command::UseServer(url) => {
                 if let Some(form) = self.ui.dialog.as_mut().and_then(|d| d.form.as_mut()) {
@@ -1168,9 +1224,7 @@ impl App {
                 }
             }
             Command::OpenFonts(name, google) => self.open_fonts((name, google), None),
-            Command::SettingsEditor(title, value, request, kind) => {
-                self.open_settings_editor(title, value, request, kind)
-            }
+            Command::EditColor(title, value, request) => self.edit_color(title, value, request),
             Command::SettingsChoices(title, values) => {
                 self.open_settings_choices(title, values);
             }
@@ -1220,6 +1274,8 @@ impl App {
                 .delete_context_folded_track()?,
             #[cfg(target_arch = "wasm32")]
             Command::CancelExport => self.cancel_export(),
+            #[cfg(target_arch = "wasm32")]
+            Command::RepairCopy(source, project) => self.repair_copy(source, project),
             #[cfg(not(target_arch = "wasm32"))]
             Command::CancelExport => {
                 if let Some(job) = &self.export {
@@ -1262,6 +1318,9 @@ impl App {
                     .import_track_file_at(path, &targets, position)?;
                 self.pending_add = None;
             }
+            PathAction::SaveFrame(snapshot) => {
+                self.start_capture(Rc::unwrap_or_clone(snapshot), Some(path))?
+            }
             PathAction::Export(_) => {
                 if self
                     .ui
@@ -1282,6 +1341,9 @@ impl App {
                 self.load_event(event, event_loop);
             }
             PathAction::MediaSync(sync) => sync.select_location(&path)?,
+            PathAction::CaptionAudio(i) => {
+                self.edit_caption(caption::Edit::Audio(i, Some(path)))?
+            }
             PathAction::SpeechAudio(property) => {
                 self.active_editor()?.inspector.apply_speech_control(
                     &property.target,
@@ -1306,13 +1368,12 @@ impl App {
             }
         };
         match request {
-            ContextMenuRequest::SetTimelineClipboardMarker => {}
+            ContextMenuRequest::SetTimelineClipboardMarker => {
+                self.submit_clipboard(Request::Write(CopyText::Marker))
+            }
             ContextMenuRequest::PasteFromClipboard => {
-                let result = self
-                    .active_editor()
-                    .and_then(|editor| editor.timeline.paste_context_clipboard());
-                if let Err(error) = result {
-                    self.report(error);
+                if let Screen::Editor(editor) = &self.screen {
+                    self.submit_clipboard(Request::Paste(editor.timeline.clipboard_paste()));
                 }
             }
             ContextMenuRequest::DeleteTracks { clip_count } => {
@@ -1336,6 +1397,23 @@ impl App {
                     )
                     .message(format!("{clip_count} clips will be removed.")),
                 );
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            ContextMenuRequest::CopyFrame(selection) | ContextMenuRequest::SaveFrame(selection) => {
+                use shrimply_preview_render_core::playback::toolbar::ContextRequest;
+                let action = if matches!(request, ContextMenuRequest::SaveFrame(_)) {
+                    ContextRequest::SaveImage
+                } else {
+                    ContextRequest::CopyImage
+                };
+                if let Err(error) = self.capture_frame(Some(selection), action) {
+                    self.report(error);
+                }
+            }
+            ContextMenuRequest::GenerateSpeech => {
+                if let Err(error) = self.open_caption() {
+                    self.report(error);
+                }
             }
             ContextMenuRequest::AdjustClipSpeed => {
                 let Ok(editor) = self.active_editor() else {
@@ -1378,7 +1456,15 @@ impl App {
         });
     }
 
+    pub(super) fn can_capture(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.capture.is_none() && self.ui.file_picker.is_none();
+        #[cfg(target_arch = "wasm32")]
+        false
+    }
+
     pub(super) fn take_timeline_requests(&mut self) -> bool {
+        let can_capture = self.can_capture();
         let Screen::Editor(editor) = &mut self.screen else {
             return false;
         };
@@ -1412,10 +1498,15 @@ impl App {
                     if let timeline::ContextMenuEntry::Action(item) = *entry
                         && context_supported(item.action)
                     {
+                        let enabled = item.enabled
+                            && (!matches!(
+                                item.action,
+                                ContextMenuAction::CopyFrame | ContextMenuAction::SaveFrame
+                            ) || can_capture);
                         choices.push(Choice {
                             selected: item.checked.unwrap_or(false),
                             ..Choice::new(menu.label(item), Command::Timeline(item.action))
-                                .enabled(item.enabled)
+                                .enabled(enabled)
                                 .selector(item.key())
                         });
                     }
@@ -1513,13 +1604,17 @@ impl App {
 }
 
 fn context_supported(action: ContextMenuAction) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    if matches!(
+        action,
+        ContextMenuAction::CopyFrame | ContextMenuAction::SaveFrame
+    ) {
+        return false;
+    }
     !matches!(
         action,
-        ContextMenuAction::CopyFrame
-            | ContextMenuAction::SaveFrame
-            | ContextMenuAction::Transcribe
+        ContextMenuAction::Transcribe
             | ContextMenuAction::RemoveSilences
-            | ContextMenuAction::GenerateSpeech
             | ContextMenuAction::RecordVideo
             | ContextMenuAction::SelectRecordingSource(_)
     )

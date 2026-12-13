@@ -3,10 +3,9 @@ use super::*;
 #[cfg(not(target_arch = "wasm32"))]
 use crate::gpu::VideoStream;
 use panko_core::Time;
-use shrimply_inspector_core::{
-    InspectorTarget,
-    preview::{self, Preview},
-};
+#[cfg(not(target_arch = "wasm32"))]
+use shrimply_inspector_core::InspectorTarget;
+use shrimply_inspector_core::preview::{self, Preview};
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_preview_render_core::CaptureTarget;
 
@@ -246,6 +245,7 @@ impl Transport<'_> {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 use shrimply_project_document::project::Project;
 
 #[cfg(not(target_arch = "wasm32"))]

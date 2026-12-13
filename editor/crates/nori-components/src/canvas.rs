@@ -152,9 +152,9 @@ impl FontId {
 
     pub(crate) fn resolve(self) -> TextStyle {
         let mut font = TYPOGRAPHY.with_borrow(|typography| typography.resolve(self.role).clone());
-        if let Some(size) = self.size {
-            font.size = size.max(1.0);
-        }
+        // Explicit pixels are used for canvas annotations such as timeline
+        // ticks. Role-based UI fonts follow the host's text size preference.
+        font.size = self.size.unwrap_or_else(|| sp(font.size)).max(1.);
         if let Some(weight) = self.weight {
             font.weight = weight;
         }
@@ -300,14 +300,14 @@ impl PreparedText {
 
 thread_local! {
     static TYPOGRAPHY: RefCell<Arc<Typography>> = RefCell::default();
-    static SUBPIXEL_ORDER: Cell<Option<SubpixelOrder>> = const { Cell::new(None) };
+    static TEXT_OPTIONS: Cell<TextOptions> = Cell::default();
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub struct TextEnvironment {
     typography: Arc<Typography>,
     epoch: ika_fonts::FontEpoch,
-    subpixel: Option<SubpixelOrder>,
+    options: TextOptions,
 }
 
 impl TextEnvironment {
@@ -315,7 +315,7 @@ impl TextEnvironment {
         Self {
             typography,
             epoch: portable::epoch(),
-            subpixel: SUBPIXEL_ORDER.get(),
+            options: TEXT_OPTIONS.get(),
         }
     }
     pub fn current() -> Self {
@@ -323,15 +323,44 @@ impl TextEnvironment {
     }
 }
 
-pub fn with_subpixel_order<R>(order: Option<SubpixelOrder>, draw: impl FnOnce() -> R) -> R {
-    struct Restore(Option<SubpixelOrder>);
-    impl Drop for Restore {
-        fn drop(&mut self) {
-            SUBPIXEL_ORDER.set(self.0);
+/// Host text settings, separate from the display's device pixel ratio.
+/// Scope the same options around layout, painting and worker preflight.
+#[derive(Clone, Copy, PartialEq)]
+pub struct TextOptions {
+    scale: f32,
+    pub subpixel: Option<SubpixelOrder>,
+}
+
+impl Default for TextOptions {
+    fn default() -> Self {
+        Self::new(1.)
+    }
+}
+
+impl TextOptions {
+    pub fn new(scale: f32) -> Self {
+        assert!(scale.is_finite() && scale > 0.);
+        Self {
+            scale,
+            subpixel: None,
         }
     }
-    let _restore = Restore(SUBPIXEL_ORDER.replace(order));
-    draw()
+
+    pub fn scope<R>(self, draw: impl FnOnce() -> R) -> R {
+        struct Restore(TextOptions);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                TEXT_OPTIONS.set(self.0);
+            }
+        }
+        let _restore = Restore(TEXT_OPTIONS.replace(self));
+        draw()
+    }
+}
+
+/// Scale-independent pixels, following AdwLengthUnit::SP.
+pub fn sp(value: f32) -> f32 {
+    value * TEXT_OPTIONS.get().scale
 }
 
 /// Apply the provider's typography during text measurement and drawing.
@@ -537,9 +566,12 @@ impl<'a> TimelinePainter<'a> {
     }
 
     pub fn themed(canvas: &'a Canvas, theme: &impl crate::Theme) -> Self {
-        let mut painter = Self::new(canvas);
-        painter.continuous = theme.continuous_corners();
-        painter
+        Self::new(canvas).with_theme(theme)
+    }
+
+    pub(crate) fn with_theme(mut self, theme: &impl crate::Theme) -> Self {
+        self.continuous = theme.continuous_corners();
+        self
     }
 
     /// Fully rounded controls keep circular ends regardless of the theme.
@@ -677,8 +709,9 @@ impl<'a> TimelinePainter<'a> {
         self.canvas.save();
         self.canvas.translate(origin);
         let scale = self.canvas.pixel_scale();
-        let lcd = SUBPIXEL_ORDER
+        let lcd = TEXT_OPTIONS
             .get()
+            .subpixel
             .zip(self.text_background)
             .filter(|_| aligned && scale.x.fract() == 0.0 && scale.y.fract() == 0.0);
         for run in layout.runs.get_or_init(|| prepare_runs(&layout.paragraph)) {

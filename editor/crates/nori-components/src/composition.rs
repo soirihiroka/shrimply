@@ -495,6 +495,23 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         })
     }
 
+    /// Apply a local theme to a subtree, including text layout and corner shapes.
+    /// The parent painter and theme remain unchanged.
+    pub fn with_theme<U: Theme, R>(
+        &mut self,
+        theme: U,
+        draw: impl FnOnce(&mut Frame<'_, A, U>) -> R,
+    ) -> R {
+        Frame {
+            painter: self.painter.clone().with_theme(&theme),
+            scratch: self.scratch,
+            theme,
+            pointer: self.pointer,
+            controls: self.controls,
+        }
+        .compose(draw)
+    }
+
     /// Run composition and layout with the active theme's typography.
     pub fn compose<R>(&mut self, compose: impl FnOnce(&mut Self) -> R) -> R {
         crate::canvas::with_typography(self.theme.typography(), || compose(self))

@@ -1,7 +1,7 @@
 //! Floating alerts measure text and responses before choosing their layout.
 use crate::{
     Frame, Modal, Theme,
-    canvas::{FontId, Paragraph, Rect, Vec2, vec2},
+    canvas::{FontId, Paragraph, Rect, Vec2, sp, vec2},
 };
 use nori_theme::{AlertStyle, Responses};
 use std::hash::Hash;
@@ -26,7 +26,13 @@ impl AlertDialog {
         message: &str,
         responses: impl Iterator<Item = &'b str>,
     ) -> Self {
-        let style = theme.alert_style(parent.height() <= 360.);
+        let mut style = theme.alert_style(parent.height() <= 360.);
+        // AdwAlertDialog uses a fixed minimum and scalable preferred/maximum widths.
+        let minimum = style.width[0];
+        style.width = style.width.map(|width| sp(width).max(minimum));
+        style.response_height = style
+            .response_height
+            .max(FontId::label().line_height() + 8.);
         let mut count = 0;
         let mut natural = 60_f32;
         for label in responses {
@@ -36,8 +42,8 @@ impl AlertDialog {
         assert!(count > 0, "an alert requires a close response");
         natural += style.response_padding * 2.;
         let wide = natural * count as f32 + style.response_gap * (count - 1) as f32;
-        let title_font = FontId::proportional(style.title_size).weight(style.title_weight);
-        let body_font = FontId::proportional(style.body_size);
+        let title_font = FontId::proportional(sp(style.title_size)).weight(style.title_weight);
+        let body_font = FontId::proportional(sp(style.body_size));
         let padding = style.inset * 2.;
         let preferred = if count > 1 && wide + padding > style.width[1] {
             title_font.width(title).max(natural)
@@ -67,10 +73,16 @@ impl AlertDialog {
             title,
             title_font,
             inner,
-            (style.title_size * 1.25).ceil(),
+            sp(style.title_size * 1.25).ceil(),
             style.centered,
         );
-        let message = Paragraph::new(message, body_font, inner, style.line_height, style.centered);
+        let message = Paragraph::new(
+            message,
+            body_font,
+            inner,
+            sp(style.line_height),
+            style.centered,
+        );
         let height = style.top
             + if style.icon > 0. {
                 style.icon + 12.

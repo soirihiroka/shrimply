@@ -1,5 +1,6 @@
 // Browser-only capture and muxing. Nori owns the track, position and project edits.
 let active
+let stopping=false
 let publish
 function features(track) {
     const settings = track.getSettings()
@@ -61,15 +62,19 @@ export async function configure(settings) {
 }
 
 export async function capture(video,id,settings,duration,started) {
+    stopping=false
     const device=id && id!=="default" ? {deviceId:{exact:id}} : true
     const stream=id==="screen" ? await navigator.mediaDevices.getDisplayMedia({video:true}) :
         await navigator.mediaDevices.getUserMedia(video?{video:device}:{audio:device})
     let timer
     try {
+        if (stopping) throw new DOMException("Recording cancelled", "AbortError")
         const mimeType=video && MediaRecorder.isTypeSupported("video/mp4") ? "video/mp4" : undefined
-        active=record(stream,{mimeType})
+        active={stream}
         await configure(settings)
         await enumerate()
+        if (stopping) throw new DOMException("Recording cancelled", "AbortError")
+        active=record(stream,{mimeType})
         started()
         for (const track of stream.getTracks()) track.onended=stopCapture
         if (duration>0) timer=setTimeout(stopCapture,duration*1000)
@@ -83,24 +88,129 @@ export async function capture(video,id,settings,duration,started) {
     }
 }
 export function stopCapture(){
-    if (active && active.recorder.state!=="inactive") active.recorder.stop()
+    stopping=true
+    if (active?.recorder && active.recorder.state!=="inactive") active.recorder.stop()
 }
 
-export function encode(canvas,fps,bitrate,audio) {
-    const stream=canvas ? canvas.captureStream(fps) : new MediaStream()
-    if (audio) for (const track of audio.stream.getAudioTracks()) stream.addTrack(track)
-    return record(stream,{mimeType:canvas?"video/webm":"audio/webm",videoBitsPerSecond:bitrate})
+
+// Only compressed packets cross into libavformat. The WebGPU surface feeds WebCodecs directly.
+async function mix(tracks, duration, signal) {
+    const context = new OfflineAudioContext(2, Math.ceil(duration * 48000), 48000)
+    const decoded = new Map()
+    for (const [source, start, end, offset, rate, levels, loopEnd] of tracks) {
+        signal.throwIfAborted()
+        const node = context.createBufferSource()
+        if (typeof source === "string" && !decoded.has(source)) {
+            const response = await fetch(source, {signal})
+            decoded.set(source, await context.decodeAudioData(await response.arrayBuffer()))
+        }
+        node.buffer = decoded.get(source) ?? source
+        if (loopEnd) {
+            node.loop = true
+            node.loopEnd = loopEnd
+        }
+        node.playbackRate.value = rate
+        const gain = context.createGain()
+        for (const [time, value] of levels) gain.gain.setValueAtTime(value, time)
+        node.connect(gain).connect(context.destination)
+        node.start(start, offset)
+        node.stop(end)
+    }
+    signal.throwIfAborted()
+    return context.startRendering()
 }
-export async function finish(job,handle){
-    if (job.recorder.state!=="inactive") job.recorder.stop()
-    const blob=await job.result
-    if (!handle) return
-    const writer=await handle.createWritable()
+
+export async function encode(handle, size, fps, bitrate, tracks, duration) {
+    const {default: load} = await import(new URL("ika-ffmpeg.js", document.baseURI))
+    const codec = await load()
+    const job = {codec, cursor:0, pending:0, frames:0, packets:0}
+    const fail = error => { job.error ??= error }
+    const output = index => (chunk) => {
+        if (job.error) return
+        const ptr = codec._malloc(chunk.byteLength)
+        try {
+            if (!ptr) throw new Error("Insufficient packet memory")
+            chunk.copyTo(codec.HEAPU8.subarray(ptr,ptr+chunk.byteLength))
+            if (codec._ika_mux_packet(job.mux,index,chunk.type==="key",ptr,chunk.byteLength,
+                    chunk.timestamp,chunk.duration ?? 0,job.buffer?.length ?? 0)<0) throw new Error("WebM packet write failed")
+            if (size && index===0) job.packets++
+        } catch (error) { fail(error) }
+        finally { codec._free(ptr) }
+    }
     try {
-        await writer.write(blob)
-        await writer.close()
+        if (size) {
+            const config = {codec:"vp8", width:size[0], height:size[1], framerate:fps, bitrate}
+            if (!(await VideoEncoder.isConfigSupported(config)).supported)
+                throw new Error("VP8 encoding unavailable at this resolution")
+            job.video = new VideoEncoder({output:output(0), error:fail})
+            job.video.configure(config)
+        }
+        if (tracks.length) {
+            job.audio = new AudioEncoder({output:output(size?1:0), error:fail})
+            job.audio.configure({codec:"opus", sampleRate:48000, numberOfChannels:2, bitrate:128000})
+        }
+        job.writer = await handle.createWritable()
+        codec.ikaPosition = 0
+        codec.ikaWrite = data => {
+            job.pending++
+            job.writer.write({type:"write",position:codec.ikaPosition,data})
+                .catch(fail).finally(()=>job.pending--)
+            codec.ikaPosition += data.length
+        }
+        job.mux = codec._ika_mux_open(size?.[0] ?? 0,size?.[1] ?? 0,!!job.audio)
+        if (!job.mux) throw new Error("Could not open the WebM muxer")
+        if (job.audio) {
+            job.mixer = new AbortController()
+            mix(tracks, duration, job.mixer.signal).then(buffer => { job.buffer = buffer }, fail)
+        }
+        return job
     } catch (error) {
-        await writer.abort().catch(()=>{})
+        await finish(job,false)
         throw error
+    }
+}
+
+export function ready(job) {
+    if (job.error) throw job.error
+    if (job.audio && !job.buffer) return false
+    return job.pending<16 && (job.video?.encodeQueueSize ?? 0)<4 && (job.audio?.encodeQueueSize ?? 0)<16
+}
+
+export function submit(job, canvas, timestamp, end) {
+    if (canvas) {
+        const frame=new VideoFrame(canvas,{alpha:"discard",timestamp,duration:end-timestamp})
+        try { job.video.encode(frame,{keyFrame:job.frames++ % 120===0}) }
+        finally { frame.close() }
+    }
+    const {buffer}=job
+    // One Opus packet covers 20 ms at 48 kHz.
+    while (buffer && job.cursor < buffer.length && job.cursor*1e6 < end*buffer.sampleRate) {
+        const data = new Float32Array(2*960)
+        for (let channel=0;channel<2;channel++)
+            buffer.copyFromChannel(data.subarray(channel*960,(channel+1)*960),channel,job.cursor)
+        const samples = new AudioData({format:"f32-planar",sampleRate:buffer.sampleRate,
+            numberOfChannels:2,numberOfFrames:960,timestamp:job.cursor*1e6/buffer.sampleRate,data})
+        try { job.audio.encode(samples) }
+        finally { samples.close() }
+        job.cursor+=960
+    }
+}
+
+export async function finish(job,save) {
+    try {
+        if (!save) {
+            job.mixer?.abort()
+            return
+        }
+        await Promise.all([job.video?.flush(),job.audio?.flush()])
+        if (job.error) throw job.error
+        if (job.video && (!job.frames || job.frames!==job.packets)) throw new Error("Incomplete video export")
+        if (job.codec._ika_mux_finish(job.mux)<0) throw new Error("WebM finalization failed")
+        await job.writer.close()
+        job.writer=null
+    } finally {
+        for (const encoder of [job.video,job.audio]) if (encoder && encoder.state!=="closed") encoder.close()
+        if (job.mux) job.codec._ika_mux_close(job.mux)
+        if (job.writer) await job.writer.abort().catch(()=>{})
     }
 }

@@ -1,6 +1,6 @@
 use super::*;
 use crate::app::{About, FocusTarget};
-use nori_ui::{ButtonColor, RowGroup, button::Radius};
+use nori_ui::{ButtonColor, RowGroup, button::Radius, canvas::sp};
 use shrimply_components_core::about;
 
 const TOP: f32 = 12.;
@@ -9,7 +9,11 @@ const ICON_AREA: f32 = 134.;
 const NAME_HEIGHT: f32 = 32.;
 const DEVELOPER_HEIGHT: f32 = 20.;
 const LABEL_GAP: f32 = 6.;
-const VERSION_AREA: f32 = 57.;
+const VERSION_MARGIN: f32 = 3.;
+
+fn version_height() -> f32 {
+    30_f32.max(FontId::body().semibold().line_height() + 8.)
+}
 
 fn section(choice: &crate::app::Choice) -> u8 {
     match choice.about_target() {
@@ -48,10 +52,11 @@ pub(super) fn draw(
     let height = chrome
         + TOP
         + ICON_AREA
-        + NAME_HEIGHT
-        + DEVELOPER_HEIGHT
+        + sp(NAME_HEIGHT + DEVELOPER_HEIGHT)
         + 2. * LABEL_GAP
-        + VERSION_AREA
+        + VERSION_MARGIN
+        + version_height()
+        + 24.
         + actions;
     Modal::new(vec2(360., height))
         .background(ui.colors().background)
@@ -119,11 +124,12 @@ fn draw_page(dialog: &mut Dialog, page: About, ui: &mut Ui<'_>, panel: Rect) {
             for (label, font, h) in [
                 (
                     about::NAME,
-                    FontId::proportional(26.).semibold(),
+                    FontId::proportional(sp(26.)).semibold(),
                     NAME_HEIGHT,
                 ),
                 (about::DEVELOPER, FontId::body(), DEVELOPER_HEIGHT),
             ] {
+                let h = sp(h);
                 ui.painter.text(
                     vec2(center, y + h * 0.5),
                     Align2::CENTER_CENTER,
@@ -134,24 +140,25 @@ fn draw_page(dialog: &mut Dialog, page: About, ui: &mut Ui<'_>, panel: Rect) {
                 y += h + LABEL_GAP;
             }
             let version = &dialog.choices[0].label;
-            let version_top = y + 3. - origin;
-            dialog.focus_order[0].range = Some(version_top..version_top + 30.);
+            let version_top = y + VERSION_MARGIN - origin;
+            dialog.focus_order[0].range = Some(version_top..version_top + version_height());
             ui.draw(
                 Button::new(version, Action::Choice(0))
                     .radius(Radius::Full)
                     .style(ButtonStyle::SURFACE)
                     .color(ButtonColor::Primary),
                 Rect::from_center_size(
-                    vec2(center, y + 18.),
+                    vec2(center, y + VERSION_MARGIN + version_height() * 0.5),
                     vec2(
                         (FontId::body().semibold().width(version) + 36.).min(width),
-                        30.,
+                        version_height(),
                     ),
                 ),
             );
-            y += VERSION_AREA;
+            y += VERSION_MARGIN + version_height() + 24.;
         } else if page != About::Credits {
-            let text = nori_ui::Paragraph::new(&dialog.message, FontId::body(), width, 20., false);
+            let text =
+                nori_ui::Paragraph::new(&dialog.message, FontId::body(), width, sp(20.), false);
             text.draw(&ui.painter, vec2(left, y), fg);
             y += text.extent();
             if !dialog.message.is_empty() {
@@ -160,23 +167,12 @@ fn draw_page(dialog: &mut Dialog, page: About, ui: &mut Ui<'_>, panel: Rect) {
         }
         if page == About::Credits {
             for &(section, entries) in about::CREDIT_SECTIONS {
-                ui.painter.text(
-                    vec2(left, y + 11.),
-                    Align2::LeftCenter,
-                    section,
-                    FontId::body().semibold(),
-                    fg,
-                );
-                y += 28.;
-                for entry in entries {
-                    ui.painter.text(
-                        vec2(left, y + 11.),
-                        Align2::LeftCenter,
-                        *entry,
-                        FontId::body(),
-                        fg,
-                    );
-                    y += 22.;
+                for (label, font) in std::iter::once((section, FontId::body().semibold()))
+                    .chain(entries.iter().map(|&name| (name, FontId::body())))
+                {
+                    let line = nori_ui::Paragraph::new(label, font, width, sp(22.), false);
+                    line.draw(&ui.painter, vec2(left, y), fg);
+                    y += line.extent();
                 }
                 y += GROUP_SPACING;
             }

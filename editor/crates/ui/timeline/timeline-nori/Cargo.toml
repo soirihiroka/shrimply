@@ -17,6 +17,7 @@ panko-core = { workspace = true }
 shrimply-project-document = { workspace = true, features = ["editor"] }
 shrimply-property-transfer = { workspace = true }
 shrimply-resource-pipeline = { workspace = true }
+shrimply-editor-state.workspace = true
 shrimply-player-core.workspace = true
 shrimply-preferences-core.workspace = true
 shrimply-timeline-edit = { workspace = true }
@@ -37,10 +38,11 @@ lyon_path = "1"
 shrimply-timeline-snap = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+url.workspace = true
 ika = { workspace = true, features = ["media"] }
 shrimply-video-recording.workspace = true
 shrimply-compute-client = { workspace = true }
-shrimply-editor-state = { workspace = true }
+tokio.workspace = true
 shrimply-editing-api = { workspace = true, features = ["local"] }
 shrimply-project-service.workspace = true
 shrimply-transcription = { workspace = true }
@@ -48,3 +50,4 @@ tokio-util = { workspace = true, features = ["rt"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 shrimply-editing-api.workspace = true
+wasm-bindgen-futures = "0.4"

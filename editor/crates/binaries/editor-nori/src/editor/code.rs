@@ -132,7 +132,11 @@ impl Scripts {
         Ok(())
     }
 
-    pub fn recover(&mut self, path: &std::path::Path, discard: bool) -> Result<(), String> {
+    pub fn recover(
+        &mut self,
+        path: &std::path::Path,
+        discard: bool,
+    ) -> Result<Option<String>, String> {
         let draft = self
             .drafts
             .get(path)
@@ -141,10 +145,10 @@ impl Scripts {
         if discard {
             self.drafts.remove(path);
             self.mounted = None;
+            Ok(None)
         } else {
-            crate::window::clipboard::copy(draft.view.editor.source())?;
+            Ok(Some(draft.view.editor.source().to_owned()))
         }
-        Ok(())
     }
 
     pub fn draw(&mut self, ui: &mut Ui<'_>, mut bounds: Rect) {

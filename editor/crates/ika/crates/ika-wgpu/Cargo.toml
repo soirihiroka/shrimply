@@ -5,13 +5,14 @@ edition = "2024"
 license = "GPL-3.0-or-later"
 
 [features]
-scene = ["dep:bytemuck", "dep:ika-2d", "dep:ika-compositing", "dep:naga", "dep:pollster", "dep:shrimply-resource-pipeline", "dep:shrimply-slang-build"]
+scene = ["dep:tracing", "dep:bytemuck", "dep:ika-2d", "dep:ika-compositing", "dep:naga", "dep:pollster", "dep:shrimply-resource-pipeline", "dep:shrimply-slang-build"]
 
 [build-dependencies]
 naga = { workspace = true, optional = true, features = ["wgsl-out"] }
 shrimply-slang-build = { workspace = true, optional = true }
 
 [dependencies]
+tracing = { workspace = true, optional = true }
 bytemuck = { workspace = true, optional = true, features = ["derive"] }
 naga = { workspace = true, optional = true }
 panko.workspace = true

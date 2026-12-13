@@ -28,6 +28,8 @@ pub struct Asset {
     reader: Option<Arc<ReaderSource>>,
     #[cfg(target_arch = "wasm32")]
     browser_length: Option<u64>,
+    #[cfg(target_arch = "wasm32")]
+    pub browser_mime: Option<Arc<str>>,
     metadata: Option<Arc<MetadataSource>>,
 }
 
@@ -176,6 +178,8 @@ impl Asset {
             reader: None,
             #[cfg(target_arch = "wasm32")]
             browser_length: None,
+            #[cfg(target_arch = "wasm32")]
+            browser_mime: None,
             metadata: None,
         }
     }

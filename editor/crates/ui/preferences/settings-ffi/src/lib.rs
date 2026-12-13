@@ -109,6 +109,8 @@ enum ServerConfig {
 
 #[derive(Default)]
 pub struct Preferences {
+    #[cfg(target_arch = "wasm32")]
+    pub video_cache_bytes: usize,
     shortcuts: Option<shortcuts::ShortcutSettings>,
     search_query: String,
     preferences: preferences::remote::PreferencesUi,
@@ -237,41 +239,37 @@ impl Preferences {
             .as_array_mut()
             .expect("preference pages");
         #[cfg(target_arch = "wasm32")]
-        pages.retain(|page| {
-            !matches!(
-                page["id"].as_str(),
-                Some("preferences:trust" | "preferences:cache" | "preferences:project_servers")
-            )
-        });
+        let (label, bytes) = ("Video", self.video_cache_bytes as u64);
         #[cfg(not(target_arch = "wasm32"))]
-        {
+        let (label, bytes) = {
             let trust = pages
                 .iter_mut()
                 .find(|page| page["id"] == "preferences:trust")
                 .expect("Trust settings page");
             *trust = self.trust.page();
-            let cache = pages
-                .iter_mut()
-                .find(|page| page["id"] == "preferences:cache")
-                .expect("Cache settings page");
             let project_media_bytes = shrimply_project_service::MediaCache::shared()
                 .and_then(|cache| cache.cached_bytes().map_err(|error| error.to_string()))
                 .unwrap_or_default();
             let bytes = shrimply_asset::remote::cached_bytes() as u64 + project_media_bytes;
+            ("Downloaded assets", bytes)
+        };
+            let cache = pages
+                .iter_mut()
+                .find(|page| page["id"] == "preferences:cache")
+                .expect("Cache settings page");
             *cache = preferences::remote::page(
                 preferences::PreferencePage::Cache,
                 vec![json!({
                     "widget":"group",
-                    "label":shrimply_i18n::text("Downloaded assets"),
+                    "label":shrimply_i18n::text(label),
                         "controls":[{"widget":"text","label":shrimply_i18n::text("Cached"),
-                        "display":format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0)),
+                        "display":if bytes > 0 && bytes < 1024 * 1024 {format!("{} KiB", bytes.div_ceil(1024))} else {format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))},
                         "editable":false}],
                     "header_action":{"widget":"button","label":shrimply_i18n::text("Clear cache"),
                         "icon":"user-trash-symbolic","enabled":bytes != 0,
                         "command":{"action":"http_cache_clear"}}
                 })],
             );
-        }
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(picker) = self.fonts.snapshot(
             &[preferences::snapshot(store).default_text_font_family],

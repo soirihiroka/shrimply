@@ -18,6 +18,16 @@ pub struct Gutter {
 
 mod paint;
 
+/// Identity and edit position of the active document or find field.
+/// A delayed edit is valid only while this value is unchanged.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub struct InputStamp {
+    id: u64,
+    revision: u64,
+    anchor: usize,
+    caret: usize,
+}
+
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct InlineSnapshot {
     pub revision: u64,
@@ -324,6 +334,16 @@ impl Editor {
         } else {
             edit(&mut self.buffer)
         }
+    }
+
+    pub fn input_stamp(&self) -> Option<InputStamp> {
+        let input = self.input();
+        input.composition.is_none().then_some(InputStamp {
+            id: input.identity,
+            revision: input.revision,
+            anchor: input.text.anchor,
+            caret: input.text.caret,
+        })
     }
 
     pub fn input_text(&self) -> &str {

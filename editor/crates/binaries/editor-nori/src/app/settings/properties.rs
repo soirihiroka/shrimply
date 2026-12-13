@@ -79,20 +79,6 @@ impl Properties {
     }
 }
 
-impl Panel {
-    pub(crate) fn layout_changed(&mut self, width: f32) -> bool {
-        if self.properties.is_none() && self.category != Page::CreateProject {
-            return false;
-        }
-        let next = (width, nori_ui::canvas::TextEnvironment::current());
-        if self.layout.as_ref() == Some(&next) {
-            return false;
-        }
-        self.layout = Some(next);
-        true
-    }
-}
-
 impl Row {
     pub(in crate::app) fn dimensions(
         title: String,
@@ -127,7 +113,7 @@ impl Row {
             lock,
             edits,
             property,
-            label_height: 0.,
+            split: Default::default(),
         }
     }
     pub(in crate::app) fn tags(values: &[String], field: usize, choices: &mut Vec<Choice>) -> Self {
@@ -159,7 +145,7 @@ impl Row {
         }
     }
 
-    fn detail(
+    pub(in crate::app) fn detail(
         fields: &mut Vec<TextField>,
         label: String,
         value: String,

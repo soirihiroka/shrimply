@@ -2,12 +2,11 @@
 use super::*;
 mod capture;
 mod export;
-use crate::editor::browser::Source;
+use crate::editor::browser::{Source, error};
 pub(super) use export::Export;
 use js_sys::{Array, Promise, Reflect};
 use shrimply_media_import::MediaInfo;
 use shrimply_project_document::project::{self, ProjectPreparation, creation::NewProject};
-use std::cell::RefCell;
 use std::path::Path;
 use wasm_bindgen::{JsCast, JsValue, prelude::*};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
@@ -24,20 +23,22 @@ extern "C" {
     #[wasm_bindgen(catch)]
     async fn access(handle: &Handle) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch)]
-    async fn remember(handle: &Handle, entry: JsValue) -> Result<JsValue, JsValue>;
+    async fn remember(
+        handle: &Handle,
+        entry: JsValue,
+        copy_from: Option<&str>,
+    ) -> Result<JsValue, JsValue>;
     fn listen(canvas: &web_sys::HtmlCanvasElement, drop: &Closure<dyn Fn(Promise, f32, f32)>);
 }
-
-type Completion = Box<dyn FnOnce(&mut App) -> Result<(), String>>;
 
 #[derive(Default)]
 pub(super) struct Files {
     pub(super) busy: bool,
-    completions: Rc<RefCell<Vec<Completion>>>,
     recent: Vec<(launcher::ProjectEntry, Handle)>,
     current: Option<Handle>,
     key: String,
     recording: Option<capture::Recording>,
+    revision: u64,
 }
 
 impl Files {
@@ -49,49 +50,60 @@ impl Files {
     }
 }
 
-pub(super) fn error(e: JsValue) -> String {
+fn picker_error(e: JsValue) -> String {
     if e.dyn_ref::<web_sys::DomException>()
         .is_some_and(|ex| ex.name() == "AbortError")
     {
         String::new()
     } else {
-        format!("{e:?}")
+        error(e)
     }
 }
 
-async fn prepare(handle: Handle) -> Result<project::PreparedProject, String> {
+async fn prepare(handle: Handle) -> Result<(Handle, ProjectPreparation), String> {
     access(&handle).await.map_err(error)?;
     if project::has_unpublished_edits() {
         project::save().await?;
     }
-    match project::prepare_project(handle).await? {
-        ProjectPreparation::Ready(p) => Ok(p),
-        ProjectPreparation::FrameGridRepair(_) => {
-            Err("This project needs frame grid repair before opening.".into())
-        }
+    let prepared = project::prepare_project(handle.clone()).await?;
+    Ok((handle, prepared))
+}
+
+fn clipboard() -> Result<web_sys::Clipboard, String> {
+    let clipboard = web_sys::window().unwrap().navigator().clipboard();
+    if clipboard.is_undefined() || clipboard.is_null() {
+        return Err("Clipboard access requires a secure browser context".into());
     }
+    Ok(clipboard)
+}
+
+pub(super) async fn clipboard_text() -> Result<String, String> {
+    JsFuture::from(clipboard()?.read_text())
+        .await
+        .map_err(error)?
+        .as_string()
+        .ok_or_else(|| "No clipboard text".into())
+}
+
+pub(super) async fn copy_text(text: &str) -> Result<(), String> {
+    JsFuture::from(clipboard()?.write_text(text))
+        .await
+        .map(drop)
+        .map_err(error)
 }
 
 impl App {
-    pub(super) fn complete_later(&self) -> impl Fn(Completion) + Clone + use<> {
-        let queue = self.browser.completions.clone();
-        let proxy = self.proxy.clone();
-        move |result| {
-            queue.borrow_mut().push(result);
-            let _ = proxy.send_event(Event::Wake);
-        }
-    }
-
     pub(super) fn poll_files(&mut self) {
         self.poll_capture();
-        let pending = self.browser.completions.take();
-        for callback in pending {
-            if let Err(e) = callback(self)
-                && !e.is_empty()
-            {
+        if self.export.is_none()
+            && !self.browser.busy
+            && self.browser.recording.is_none()
+            && self.browser.revision != project::history_revision()
+        {
+            self.browser.revision = project::history_revision();
+            if let Err(e) = self.attach_generated_audio(false) {
                 self.report(e);
             }
-            self.window().request_redraw();
         }
     }
 
@@ -100,7 +112,8 @@ impl App {
         task: impl Future<Output = Result<T, String>> + 'static,
         finish: impl FnOnce(&mut App, T) -> Result<(), String> + 'static,
     ) {
-        if self.browser.busy {
+        if self.browser.busy || self.browser.recording.is_some() || self.export.is_some() {
+            self.report("Finish the current operation first");
             return;
         }
         self.browser.busy = true;
@@ -140,7 +153,11 @@ impl App {
         });
     }
 
-    async fn remember_file(handle: &Handle, project: &project::Project) -> Result<String, String> {
+    async fn remember_file(
+        handle: &Handle,
+        project: &project::Project,
+        copy_from: Option<&str>,
+    ) -> Result<String, String> {
         let entry = launcher::ProjectEntry {
             name: project.name.clone(),
             tags: project.tags.clone(),
@@ -151,27 +168,63 @@ impl App {
         let value =
             js_sys::JSON::parse(&serde_json::to_string(&entry).expect("project catalog entry"))
                 .unwrap();
-        remember(handle, value)
+        remember(handle, value, copy_from)
             .await
             .map_err(error)?
             .as_string()
             .ok_or("Project storage unavailable".into())
     }
 
+    pub(super) fn repair_copy(&mut self, source: Handle, doc: Rc<project::Project>) {
+        self.file_task(
+            async move {
+                let name = source.name();
+                let stem = Path::new(&name).file_stem().unwrap().to_string_lossy();
+                let handle = pick(&format!("{stem}-fix.shrimp"), true, false)
+                    .await
+                    .map_err(picker_error)?
+                    .dyn_into::<Handle>()
+                    .map_err(error)?;
+                if JsFuture::from(handle.is_same_entry(&source))
+                    .await
+                    .map_err(error)?
+                    .is_truthy()
+                {
+                    return Err("Choose a different file for the repaired copy".into());
+                }
+                let mut project = Rc::unwrap_or_clone(doc);
+                project.ensure_ids();
+                project.normalize_media_relative_transforms();
+                let mut prepared = project::create_project_file(handle.clone(), project).await?;
+                let project = prepared.document_mut();
+                let original = Self::remember_file(&source, project, None).await?;
+                Self::remember_file(&handle, project, Some(&original)).await?;
+                Ok((handle, ProjectPreparation::Ready(prepared)))
+            },
+            Self::open_file,
+        );
+    }
+
     fn open_file(
         &mut self,
-        (handle, mut prepared): (Handle, project::PreparedProject),
+        (handle, prepared): (Handle, ProjectPreparation),
     ) -> Result<(), String> {
+        let mut prepared = match prepared {
+            ProjectPreparation::Ready(p) => p,
+            ProjectPreparation::FrameGridRepair(doc) => {
+                self.ui.dialog = Some(Dialog::repair(Command::RepairCopy(handle, Rc::new(doc))));
+                return Ok(());
+            }
+        };
         let duration = preferences::snapshot(&self.preferences).default_visual_duration;
         self.file_task(
             async move {
                 let doc = prepared.document_mut();
-                let key = Self::remember_file(&handle, doc).await?;
+                let key = Self::remember_file(&handle, doc, None).await?;
                 let mut missing = Vec::new();
                 let mut sources = Vec::new();
                 for (name, asset) in doc.asset_files.iter() {
-                    let id = format!("{key}:{}", doc.asset_id(name));
-                    let stored = lookup(&id).await.map_err(error)?;
+                    let stored = stored_file(&key, doc, name).await?;
                     let result = async {
                         let file = resolve(stored).await?;
                         Source::open(file, asset.path().to_owned(), duration).await
@@ -181,15 +234,21 @@ impl App {
                         missing.push(name.clone());
                         continue;
                     };
-                    sources.push((name.clone(), source, info));
+                    sources.push(entry(name.clone(), source, info));
                 }
                 for (name, _, info) in &sources {
-                    Arc::make_mut(&mut doc.asset_files).insert(name.clone(), info.source.clone());
+                    Arc::make_mut(&mut doc.asset_files)
+                        .insert(name.clone(), info.snapshot.asset().clone());
                 }
                 doc.bind_project_files();
                 Ok((handle, prepared, key, sources, missing))
             },
             |app, (handle, prepared, key, sources, missing)| {
+                if project::has_unpublished_edits() {
+                    return Err(
+                        "The current project changed while opening. Save and try again.".into(),
+                    );
+                }
                 let session = EditorSession::new(
                     project::activate_project(prepared),
                     app.preferences.clone(),
@@ -220,13 +279,7 @@ impl App {
             .ok_or("Missing recent project")?
             .1
             .clone();
-        self.file_task(
-            async move {
-                let p = prepare(handle.clone()).await?;
-                Ok((handle, p))
-            },
-            Self::open_file,
-        );
+        self.file_task(prepare(handle), Self::open_file);
         Ok(())
     }
 
@@ -246,54 +299,52 @@ impl App {
                                 .into_document();
                         let handle = pick(&format!("{}.shrimp", project.name), true, false)
                             .await
-                            .map_err(error)?
+                            .map_err(picker_error)?
                             .dyn_into::<Handle>()
                             .map_err(error)?;
                         if project::has_unpublished_edits() {
                             project::save().await?;
                         }
                         let p = project::create_project_file(handle.clone(), project).await?;
-                        Ok((handle, p))
+                        Ok((handle, ProjectPreparation::Ready(p)))
                     },
                     Self::open_file,
                 );
             }
             PathAction::Open => self.file_task(
                 async {
-                    let selected = pick("", true, false).await.map_err(error)?;
+                    let selected = pick("", true, false).await.map_err(picker_error)?;
                     let handle = Array::from(&selected)
                         .get(0)
                         .dyn_into::<Handle>()
                         .map_err(error)?;
-                    let p = prepare(handle.clone()).await?;
-                    Ok((handle, p))
+                    prepare(handle).await
                 },
                 Self::open_file,
             ),
             PathAction::SaveAs => {
                 let name = self.browser.current.as_ref().unwrap().name();
                 let old = self.browser.key.clone();
-                let project = project::committed_project().unwrap();
+                let current = self.browser.current.clone().unwrap();
                 self.file_task(
                     async move {
                         let handle = pick(&name, true, false)
                             .await
-                            .map_err(error)?
+                            .map_err(picker_error)?
                             .dyn_into::<Handle>()
                             .map_err(error)?;
-                        let key = Self::remember_file(&handle, &project).await?;
-                        if key != old {
-                            for name in project.asset_files.keys() {
-                                let id = project.asset_id(name);
-                                let value = lookup(&format!("{old}:{id}")).await.map_err(error)?;
-                                if !value.is_undefined() {
-                                    store_file(&format!("{key}:{id}"), &value)
-                                        .await
-                                        .map_err(error)?;
-                                }
-                            }
+                        if JsFuture::from(handle.is_same_entry(&current))
+                            .await
+                            .map_err(error)?
+                            .is_truthy()
+                        {
+                            project::save().await?;
+                            return Ok((handle, old));
                         }
-                        project::save_as(handle.clone()).await?;
+                        let key = project::save_to(Some(handle.clone()), async |target, doc| {
+                            Self::remember_file(target, doc, Some(&old)).await
+                        })
+                        .await?;
                         Ok((handle, key))
                     },
                     |app, (handle, key)| {
@@ -311,7 +362,7 @@ impl App {
                         pick("", false, multiple)
                             .await
                             .map(|v| Array::from(&v))
-                            .map_err(error)
+                            .map_err(picker_error)
                     },
                     move |app, files| app.import_files(other, files, None, None),
                 )
@@ -383,13 +434,7 @@ impl App {
                             && let Some(handle) = files.get(0).dyn_ref::<Handle>().cloned()
                             && project::is_project_path(Path::new(&handle.name()))
                         {
-                            app.file_task(
-                                async move {
-                                    let p = prepare(handle.clone()).await?;
-                                    Ok((handle, p))
-                                },
-                                Self::open_file,
-                            );
+                            app.file_task(prepare(handle), Self::open_file);
                             return Ok(());
                         }
                         let point = Vec2::new(x, y);
@@ -421,6 +466,8 @@ extern "C" {
     async fn lookup(key: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch,js_name=storeFile)]
     async fn store_file(key: &str, file: &JsValue) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch,js_name=storeFiles)]
+    async fn store_files(bindings: &Array) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch,js_name=removeProject)]
     async fn remove_project(key: &str) -> Result<JsValue, JsValue>;
     #[wasm_bindgen(catch,js_name=sampleColor)]
@@ -440,19 +487,109 @@ async fn resolve(value: JsValue) -> Result<File, String> {
         .map_err(|_| "Choose a media file".into())
 }
 
+fn media_key(key: &str, doc: &project::Project, name: &str) -> String {
+    format!(
+        "{key}:{}:{}",
+        doc.asset_id(name),
+        doc.asset_files[name].path().display()
+    )
+}
+
+async fn stored_file(key: &str, doc: &project::Project, name: &str) -> Result<JsValue, String> {
+    let id = media_key(key, doc, name);
+    let mut stored = lookup(&id).await.map_err(error)?;
+    if stored.is_undefined() {
+        let legacy = format!("{key}:{}", doc.asset_id(name));
+        stored = lookup(&legacy).await.map_err(error)?;
+        if !stored.is_undefined() {
+            store_file(&id, &stored).await.map_err(error)?;
+        }
+    }
+    Ok(stored)
+}
+
+type Entry = (String, Source, Arc<MediaInfo>);
+fn entry(name: String, source: Source, mut info: MediaInfo) -> Entry {
+    info.source = info.source.with_project_path(name.clone());
+    (name, source, Arc::new(info))
+}
+
 impl Editor {
-    fn add_sources(&mut self, entries: Vec<(String, Source, MediaInfo)>) {
-        for (name, source, mut info) in entries {
-            info.source = info.source.with_project_path(name.clone());
-            self.media
-                .sources
-                .insert(info.source.path().to_path_buf(), source);
-            self.timeline.media_info.insert(name, Arc::new(info));
+    fn add_sources(&mut self, entries: Vec<Entry>) {
+        for (_, source, info) in entries {
+            let path = info.source.path().to_owned();
+            if info.source.has_bound_reader() {
+                project::media_stored(&path);
+            }
+            self.media.sources.insert(path.clone(), source);
+            self.timeline.media_info.insert(path, info);
         }
     }
 }
 
 impl App {
+    pub(super) fn attach_generated_audio(&mut self, save: bool) -> Result<(), String> {
+        let Screen::Editor(editor) = &self.screen else {
+            return Ok(());
+        };
+        let project = editor.session.project.borrow();
+        let mut pending = Vec::new();
+        for (name, asset) in project.asset_files.iter() {
+            if asset.has_bound_reader() && !editor.media.sources.contains_key(asset.path()) {
+                let bytes = asset.read()?;
+                let options = web_sys::FilePropertyBag::new();
+                if let Some(mime) = &asset.browser_mime {
+                    options.set_type(mime);
+                }
+                let file = File::new_with_u8_array_sequence_and_options(
+                    &Array::of1(&js_sys::Uint8Array::from(bytes.as_slice())),
+                    &asset.path().to_string_lossy(),
+                    &options,
+                )
+                .map_err(error)?;
+                pending.push((
+                    media_key(&self.browser.key, &project, name),
+                    name.clone(),
+                    asset.path().to_owned(),
+                    file,
+                ));
+            }
+        }
+        drop(project);
+        if pending.is_empty() {
+            if save {
+                self.file_task(project::save(), |_, ()| Ok(()));
+            }
+            return Ok(());
+        }
+        self.file_task(
+            async move {
+                let mut sources = Vec::new();
+                let bindings = Array::new();
+                for (key, name, path, file) in pending {
+                    bindings.push(&Array::of2(&key.into(), &file));
+                    let (source, info) = Source::open(file, path, project::Time::ZERO).await?;
+                    sources.push(entry(name, source, info));
+                }
+                store_files(&bindings).await.map_err(|e| {
+                    format!(
+                        "Could not store audio. {}\nRetry Save before closing.",
+                        error(e)
+                    )
+                })?;
+                Ok(sources)
+            },
+            move |app, sources| {
+                app.active_editor()?.add_sources(sources);
+                if save {
+                    app.file_task(project::save(), |_, ()| Ok(()));
+                }
+                Ok(())
+            },
+        );
+        Ok(())
+    }
+
     pub(super) fn delete_project(&mut self, entry: launcher::ProjectEntry) -> Result<(), String> {
         let key = entry
             .path
@@ -470,7 +607,7 @@ impl App {
     }
     pub(super) fn sample_screen(&mut self) {
         self.file_task(
-            async { sample_color().await.map_err(error) },
+            async { sample_color().await.map_err(picker_error) },
             |app, color| {
                 if let Some(dialog) = &mut app.ui.dialog {
                     dialog.input = Some(TextField::new(
@@ -499,6 +636,40 @@ impl App {
         {
             return Err("Drop media on a timeline track".into());
         }
+        if matches!(
+            action,
+            PathAction::SpeechAudio(_) | PathAction::CaptionAudio(_)
+        ) {
+            self.file_task(
+                async move {
+                    let value = files.get(0);
+                    let file = resolve(value).await?;
+                    let path = PathBuf::from(uuid::Uuid::new_v4().to_string()).join(file.name());
+                    let (_, info) = Source::open(file, path, project::Time::ZERO).await?;
+                    if info.visual_kind.is_some() || info.audio_streams != 1 {
+                        return Err("Choose an audio file for the speech reference".into());
+                    }
+                    Ok(info.source)
+                },
+                move |app, asset| match action {
+                    PathAction::CaptionAudio(i) => {
+                        app.edit_caption(caption::Edit::Audio(i, Some(asset)))
+                    }
+                    PathAction::SpeechAudio(property) => {
+                        let editor = app.active_editor()?;
+                        editor.inspector.apply_speech_control(
+                            &property.target,
+                            &property.control,
+                            shrimply_inspector_core::tts::Change::Audio(Some(asset)),
+                        )?;
+                        editor.reload_document();
+                        Ok(())
+                    }
+                    _ => unreachable!(),
+                },
+            );
+            return Ok(());
+        }
         let recorded = recording.is_some();
         let duration = self.active_editor()?.timeline.default_visual_duration;
         let mut candidate = self.active_editor()?.session.project.borrow().clone();
@@ -513,11 +684,17 @@ impl App {
                 for value in files.iter() {
                     let file = resolve(value.clone()).await?;
                     let mut path = PathBuf::from(file.name());
-                    if candidate.asset_files.values().any(|v| v.path() == path) {
+                    if relink.is_some() || candidate.asset_files.values().any(|v| v.path() == path)
+                    {
                         path = PathBuf::from(uuid::Uuid::new_v4().to_string()).join(path);
                     }
                     let (source, info) = Source::open(file, path, duration).await?;
                     let name = if let Some(name) = &relink {
+                        if shrimply_media_import::file_kind(candidate.asset_files[name].path())
+                            != shrimply_media_import::file_kind(info.source.path())
+                        {
+                            return Err("Choose a replacement of the same media type".into());
+                        }
                         let origin = candidate.asset_origin(name).clone();
                         candidate.replace_asset_backing(name, info.source.clone(), origin)?;
                         name.clone()
@@ -532,10 +709,10 @@ impl App {
                         )?;
                         asset.project_path().unwrap().to_owned()
                     };
-                    store_file(&format!("{key}:{}", candidate.asset_id(&name)), &value)
+                    store_file(&media_key(&key, &candidate, &name), &value)
                         .await
                         .map_err(error)?;
-                    entries.push((name, source, info));
+                    entries.push(entry(name, source, info));
                 }
                 Ok((candidate, entries))
             },
@@ -549,14 +726,10 @@ impl App {
                     None
                 };
                 let editor = app.active_editor()?;
-                let names = entries
-                    .iter()
-                    .map(|(name, _, _)| name.clone())
-                    .collect::<Vec<_>>();
                 if let Some(address) = recording.and_then(|r| r.address) {
-                    let (name, _, info) = &entries[0];
+                    let (_, _, info) = &entries[0];
                     let mut candidate = candidate;
-                    let source = info.source.clone().with_project_path(name.clone());
+                    let source = info.source.clone();
                     match candidate
                         .item_mut(&address)
                         .ok_or("Live clip no longer exists")?
@@ -598,14 +771,7 @@ impl App {
                         editor.add_sources(entries);
                     }
                     PathAction::ImportTrack => {
-                        let infos = entries
-                            .iter()
-                            .map(|(name, _, info)| {
-                                let mut info = info.clone();
-                                info.source = info.source.with_project_path(name.clone());
-                                Arc::new(info)
-                            })
-                            .collect();
+                        let infos = entries.iter().map(|(_, _, info)| info.clone()).collect();
                         editor.timeline.import_media(
                             candidate,
                             infos,
@@ -614,21 +780,6 @@ impl App {
                                 .as_ref()
                                 .map(|(keys, time)| (keys.as_slice(), *time)),
                         )?;
-                        editor.add_sources(entries);
-                    }
-                    PathAction::SpeechAudio(property) => {
-                        let asset = candidate.asset_files[&names[0]]
-                            .clone()
-                            .with_project_path(names[0].clone());
-                        let previous = editor.session.project.replace(candidate);
-                        if let Err(e) = editor.inspector.apply_speech_control(
-                            &property.target,
-                            &property.control,
-                            shrimply_inspector_core::tts::Change::Audio(Some(asset)),
-                        ) {
-                            editor.session.project.replace(previous);
-                            return Err(e);
-                        }
                         editor.add_sources(entries);
                     }
                     _ => return Err("This setting needs a native file path".into()),
@@ -651,42 +802,6 @@ impl App {
 }
 
 impl App {
-    pub(super) fn read_clipboard(&self) {
-        let read = web_sys::window()
-            .unwrap()
-            .navigator()
-            .clipboard()
-            .read_text();
-        let done = self.complete_later();
-        let target = self.text_action();
-        let code = self.code_focused();
-        spawn_local(async move {
-            let result = JsFuture::from(read).await;
-            done(Box::new(move |app| {
-                let text = result
-                    .map_err(error)?
-                    .as_string()
-                    .ok_or("No clipboard text")?;
-                if target != app.text_action() || code != app.code_focused() {
-                    return Ok(());
-                }
-                crate::window::clipboard::TEXT.set(Some(text));
-                let original = app.ui.modifiers;
-                app.ui
-                    .modifiers
-                    .insert(winit::keyboard::ModifiersState::CONTROL);
-                let key = winit::keyboard::Key::Character("v".into());
-                if code {
-                    app.code_key(&key, None);
-                } else {
-                    app.edit_text(&key, None);
-                }
-                app.ui.modifiers = original;
-                crate::window::clipboard::TEXT.take();
-                Ok(())
-            }));
-        });
-    }
     pub(super) fn show_media_folder(&mut self, _path: &Path) {
         self.report("Browser file handles do not grant access to the containing folder.");
     }

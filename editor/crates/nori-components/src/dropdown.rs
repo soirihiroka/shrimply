@@ -134,6 +134,7 @@ pub struct DropdownState {
     pub highlighted: Option<usize>,
     pub search: Option<Box<crate::text_entry::TextEntry>>,
     pub bounds: Option<Rect>,
+    text: Option<crate::canvas::TextEnvironment>,
     label_width: f32,
     surface_height: f32,
     // Preserve the initial anchor even if filtering removes the selected choice.
@@ -175,6 +176,11 @@ impl DropdownState {
     /// Keep the native allocation across menu pages, even if the transition
     /// is skipped by reduced motion or a delayed frame.
     pub fn inherit_surface(&mut self, previous: &Self) {
+        if self.text.is_none() {
+            self.text.clone_from(&previous.text);
+        } else if self.text != previous.text {
+            return;
+        }
         self.label_width = self.label_width.max(previous.label_width);
         self.surface_height = self.surface_height.max(previous.surface_height);
     }
@@ -358,7 +364,19 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         state: &mut DropdownState,
         surface: impl FnOnce(Rect, Rect, Option<Rect>, f32) -> Result<Option<DropdownSurface<'s>>, E>,
     ) -> Result<(), E> {
+        let text = crate::canvas::TextEnvironment::current();
+        if state.text.as_ref() != Some(&text) {
+            state.text = Some(text);
+            state.label_width = 0.;
+            state.surface_height = 0.;
+            // Re-reveal the current selection even if the viewport stays
+            // capped while the number of visible rows changes.
+            state.viewport = 0.;
+        }
         let mut style = frame.theme.dropdown_style();
+        let line = FontId::body().line_height();
+        style.row_height = style.row_height.max(line + style.row_gap);
+        style.search_height = style.search_height.max(line);
         if self.context {
             style.placement = DropdownPlacement::BelowStart;
             style.gap = 0.;

@@ -1,5 +1,4 @@
 use std::sync::Arc;
-#[cfg(not(target_arch = "wasm32"))]
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 #[cfg(not(target_arch = "wasm32"))]
@@ -22,6 +21,8 @@ struct State {
     cancelled: AtomicBool,
     finished: AtomicBool,
     heartbeat_started: AtomicBool,
+    #[cfg(target_arch = "wasm32")]
+    waiter: Mutex<Option<std::task::Waker>>,
     #[cfg(not(target_arch = "wasm32"))]
     heartbeat_thread: Mutex<Option<thread::Thread>>,
 }
@@ -44,6 +45,8 @@ impl CancellationToken {
                 cancelled: AtomicBool::new(false),
                 finished: AtomicBool::new(false),
                 heartbeat_started: AtomicBool::new(false),
+                #[cfg(target_arch = "wasm32")]
+                waiter: Mutex::default(),
                 #[cfg(not(target_arch = "wasm32"))]
                 heartbeat_thread: Mutex::new(None),
             }),
@@ -65,7 +68,13 @@ impl CancellationToken {
             return;
         }
         #[cfg(target_arch = "wasm32")]
-        send_control(&self.state, reqwest::Method::DELETE, "");
+        {
+            let waiter = self.state.waiter.lock().unwrap().take();
+            if let Some(waiter) = waiter {
+                waiter.wake();
+            }
+            send_control(&self.state, reqwest::Method::DELETE, "");
+        }
         #[cfg(not(target_arch = "wasm32"))]
         {
             wake_heartbeat(&self.state);
@@ -118,6 +127,28 @@ impl CancellationToken {
         ))
     }
 
+    // Dropping a pending reqwest fetch also aborts it. The server may no longer
+    // be reachable when the user cancels, so do not wait for its response.
+    #[cfg(target_arch = "wasm32")]
+    pub async fn until_cancelled<T>(
+        &self,
+        task: impl Future<Output = Result<T, String>>,
+    ) -> Result<T, String> {
+        let mut task = std::pin::pin!(task);
+        let result = std::future::poll_fn(|cx| {
+            let mut waiter = self.state.waiter.lock().unwrap();
+            if self.is_cancelled() {
+                return std::task::Poll::Ready(Err("Compute job cancelled".into()));
+            }
+            *waiter = Some(cx.waker().clone());
+            drop(waiter);
+            task.as_mut().poll(cx)
+        })
+        .await;
+        self.state.waiter.lock().unwrap().take();
+        result
+    }
+
     fn start(&self) -> Result<ManagedJobGuard, String> {
         if self.is_cancelled() {
             return Err("Compute job cancelled".to_string());
@@ -167,13 +198,18 @@ fn send_control(state: &State, method: reqwest::Method, suffix: &str) {
         state.server_url, state.job_id, suffix
     );
     wasm_bindgen_futures::spawn_local(async move {
-        if let Err(error) = reqwest::Client::new()
-            .request(method, endpoint)
-            .timeout(REQUEST_TIMEOUT)
-            .send()
-            .await
-            .and_then(reqwest::Response::error_for_status)
-        {
+        let result = async {
+            reqwest::Client::new()
+                .request(method, endpoint)
+                .timeout(REQUEST_TIMEOUT)
+                .send()
+                .await?
+                .error_for_status()?
+                .bytes()
+                .await
+        }
+        .await;
+        if let Err(error) = result {
             tracing::warn!(error=%error.without_url(),"Compute job control failed");
         }
     });

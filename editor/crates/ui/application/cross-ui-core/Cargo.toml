@@ -20,6 +20,7 @@ shrimply-playback-performance = { workspace = true }
 shrimply-property-transfer = { workspace = true }
 shrimply-project-document = { workspace = true, features = ["editor", "preview"] }
 shrimply-project-types = { workspace = true }
+shrimply-editing-api.workspace = true
 shrimply-editor-state.workspace = true
 shrimply-resource-pipeline.workspace = true
 shrimply-timeline-edit = { workspace = true }

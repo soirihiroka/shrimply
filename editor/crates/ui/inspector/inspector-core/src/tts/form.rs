@@ -59,6 +59,30 @@ fn selector(path: &str, label: &str, value: &str, choices: Vec<TtsChoice>) -> Co
 }
 
 impl Control {
+    pub fn speech_input_edit(&self, part: &Part, change: Change<'_>) -> Result<Edit, String> {
+        Ok(match (part, change) {
+            (Part::Text(_), Change::Value(value)) => Edit::Text(value.into()),
+            (Part::Value, Change::Value(value)) => match self.kind {
+                Kind::Selector => Edit::Select(value.into()),
+                Kind::Boolean => Edit::Toggle(value.parse().map_err(|_| "Invalid toggle value")?),
+                Kind::Number => Edit::Number(
+                    shrimply_components_core::number::parse_fraction(value)
+                        .ok_or("Invalid speech parameter")?,
+                ),
+                _ => return Err("Unsupported speech input".into()),
+            },
+            (Part::Cell { row, column, .. }, Change::Value(value)) => Edit::TableCell {
+                row: *row,
+                column: *column,
+                value: value.into(),
+            },
+            (Part::Audio(_), Change::Audio(audio)) => Edit::Audio(audio),
+            (Part::Add, Change::Activate) => Edit::AddTableRow,
+            (Part::Remove(row), Change::Activate) => Edit::RemoveTableRow(*row),
+            _ => return Err("Invalid speech input".into()),
+        })
+    }
+
     pub fn speech_status(message: &str, busy: bool) -> Self {
         Control::new(Kind::ReadOnly, "/source/status", message)
             .busy(busy)
@@ -228,10 +252,7 @@ impl EditorPresentation {
 pub enum Change<'a> {
     Value(&'a str),
     Activate,
-    #[cfg(target_arch = "wasm32")]
-    Audio(Option<shrimply_project_document::project::Asset>),
-    #[cfg(not(target_arch = "wasm32"))]
-    Audio(Option<PathBuf>),
+    Audio(Option<super::ReferenceAudio>),
 }
 
 impl InspectorController {
@@ -261,29 +282,7 @@ impl InspectorController {
                 preferences::set_last_tts_model(self.preferences(), value);
             }
             (Binding::Input { model, key, part }, change) => {
-                let edit = match (part, change) {
-                    (Part::Text(_), Change::Value(value)) => Edit::Text(value.into()),
-                    (Part::Value, Change::Value(value)) => match control.kind {
-                        Kind::Selector => Edit::Select(value.into()),
-                        Kind::Boolean => {
-                            Edit::Toggle(value.parse().map_err(|_| "Invalid toggle value")?)
-                        }
-                        Kind::Number => Edit::Number(
-                            shrimply_components_core::number::parse_fraction(value)
-                                .ok_or("Invalid speech parameter")?,
-                        ),
-                        _ => return Err("Unsupported speech input".into()),
-                    },
-                    (Part::Cell { row, column, .. }, Change::Value(value)) => Edit::TableCell {
-                        row: *row,
-                        column: *column,
-                        value: value.into(),
-                    },
-                    (Part::Audio(_), Change::Audio(audio)) => Edit::Audio(audio),
-                    (Part::Add, Change::Activate) => Edit::AddTableRow,
-                    (Part::Remove(row), Change::Activate) => Edit::RemoveTableRow(*row),
-                    _ => return Err("Invalid speech input".into()),
-                };
+                let edit = control.speech_input_edit(part, change)?;
                 // Text retains its local draft. A provisional number drag needs
                 // a player revision for the undo transaction to observe it.
                 if self.edit_tts_input(target, model, key, edit)? && control.kind != Kind::Number {

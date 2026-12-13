@@ -2,7 +2,7 @@
 use shrimply_project_evaluation::{
     TransformExpressionCache, VisualEvaluation, resolve_color, resolve_scalar, resolve_vec2,
 };
-use shrimply_render_core::{ColorCorrectionParams, effects::PixelEffect};
+use shrimply_render_core::effects::PixelEffect;
 use shrimply_visual_modifiers::{
     alpha_outline::AlphaOutlineModifier,
     bulge_pinch::BulgePinchModifier,
@@ -156,7 +156,7 @@ pub fn invert(
     evaluation: &VisualEvaluation,
     expressions: &mut TransformExpressionCache,
 ) -> PixelEffect {
-    PixelEffect::Invert(resolve_scalar(&modifier.amount, evaluation, expressions).clamp(0.0, 1.0))
+    PixelEffect::Invert(crate::color_effects::invert(modifier, evaluation, expressions))
 }
 
 pub fn color_correction(
@@ -164,18 +164,7 @@ pub fn color_correction(
     evaluation: &VisualEvaluation,
     expressions: &mut TransformExpressionCache,
 ) -> PixelEffect {
-    let mut resolve = |value| resolve_scalar(value, evaluation, expressions);
-    PixelEffect::ColorCorrection(ColorCorrectionParams {
-        exposure: resolve(&modifier.exposure).clamp(-10.0, 10.0),
-        gamma: resolve(&modifier.gamma).clamp(0.01, 10.0),
-        temperature: resolve(&modifier.temperature).clamp(-1.0, 1.0),
-        tint: resolve(&modifier.tint).clamp(-1.0, 1.0),
-        brightness: resolve(&modifier.brightness).clamp(-1.0, 1.0),
-        contrast: resolve(&modifier.contrast).clamp(-1.0, 1.0),
-        hue_turns: resolve(&modifier.hue_degrees) / 360.0,
-        saturation: resolve(&modifier.saturation).clamp(0.0, 2.0),
-        value: resolve(&modifier.value).clamp(0.0, 2.0),
-    })
+    PixelEffect::ColorCorrection(crate::color_effects::color_correction(modifier, evaluation, expressions))
 }
 
 pub fn gaussian_blur(
@@ -203,9 +192,7 @@ pub fn posterize(
     evaluation: &VisualEvaluation,
     expressions: &mut TransformExpressionCache,
 ) -> PixelEffect {
-    PixelEffect::Posterize(
-        resolve_scalar(&modifier.levels, evaluation, expressions).clamp(2.0, 256.0),
-    )
+    PixelEffect::Posterize(crate::color_effects::posterize(modifier, evaluation, expressions))
 }
 
 pub fn mirror(modifier: &MirrorModifier) -> PixelEffect {
@@ -414,18 +401,7 @@ pub fn channel_mixer(
     evaluation: &VisualEvaluation,
     expressions: &mut TransformExpressionCache,
 ) -> PixelEffect {
-    let mut resolve = |value| resolve_scalar(value, evaluation, expressions).clamp(-2.0, 2.0);
-    PixelEffect::ChannelMixer(panko::Mat3::from_cols_array(&[
-        resolve(&modifier.rr),
-        resolve(&modifier.gr),
-        resolve(&modifier.br),
-        resolve(&modifier.rg),
-        resolve(&modifier.gg),
-        resolve(&modifier.bg),
-        resolve(&modifier.rb),
-        resolve(&modifier.gb),
-        resolve(&modifier.bb),
-    ]))
+    PixelEffect::ChannelMixer(crate::color_effects::channel_mixer(modifier, evaluation, expressions))
 }
 
 pub fn colorize_duotone(
@@ -433,10 +409,8 @@ pub fn colorize_duotone(
     evaluation: &VisualEvaluation,
     expressions: &mut TransformExpressionCache,
 ) -> PixelEffect {
-    PixelEffect::ColorizeDuotone(shrimply_render_core::ColorizeDuotoneParams {
-        shadow: resolve_color(&modifier.shadow_color, evaluation, expressions).into(),
-        highlight: resolve_color(&modifier.highlight_color, evaluation, expressions).into(),
-    })
+    let (shadow, highlight) = crate::color_effects::colorize_duotone(modifier, evaluation, expressions);
+    PixelEffect::ColorizeDuotone(shrimply_render_core::ColorizeDuotoneParams { shadow, highlight })
 }
 
 pub fn threshold(
@@ -444,13 +418,8 @@ pub fn threshold(
     evaluation: &VisualEvaluation,
     expressions: &mut TransformExpressionCache,
 ) -> PixelEffect {
-    let low = resolve_color(&modifier.low_color, evaluation, expressions);
-    let high = resolve_color(&modifier.high_color, evaluation, expressions);
-    PixelEffect::Threshold(shrimply_render_core::ThresholdParams {
-        low: low.into(),
-        high: high.into(),
-        threshold: resolve_scalar(&modifier.threshold, evaluation, expressions).clamp(0.0, 1.0),
-    })
+    let (low, high, threshold) = crate::color_effects::threshold(modifier, evaluation, expressions);
+    PixelEffect::Threshold(shrimply_render_core::ThresholdParams { low, high, threshold })
 }
 
 pub fn edge_detection(

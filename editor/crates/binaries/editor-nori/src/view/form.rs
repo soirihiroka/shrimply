@@ -15,13 +15,21 @@ impl Layout {
     pub fn new(form: &Form, ui: &Ui<'_>, width: f32) -> Self {
         let count = form.fields.len() + usize::from(form.discovery.is_object());
         let group = RowGroup::form(&ui.theme);
-        let entry = if ui.theme.entry_style(false).filled_row.is_some() {
+        let minimum: f32 = if ui.theme.entry_style(false).filled_row.is_some() {
             56.
         } else {
             52.
         };
+        let entry =
+            minimum.max(FontId::body().line_height() + FontId::supporting().line_height() + 12.);
         let fields_height = group.extent(count, entry);
-        let feedback = Paragraph::new(&form.feedback, FontId::body(), width, 20., false);
+        let feedback = Paragraph::new(
+            &form.feedback,
+            FontId::body(),
+            width,
+            nori_ui::canvas::sp(20.),
+            false,
+        );
         Self {
             count,
             fields_height,

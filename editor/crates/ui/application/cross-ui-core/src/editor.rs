@@ -220,7 +220,8 @@ impl EditorSession {
             change_history(
                 &self.project,
                 &self.player_state,
-                if redo { project::redo } else { project::undo },
+                &self.selection_state,
+                redo,
             );
         } else if action == project_menu::Action::Save && cfg!(not(target_arch = "wasm32")) {
             #[cfg(not(target_arch = "wasm32"))]
@@ -529,7 +530,7 @@ impl EditorSession {
     }
 }
 
-pub use shrimply_editor_state::player_state::change_history;
+pub use shrimply_editor_state::change_history;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use storage::*;

@@ -146,6 +146,8 @@ impl SurfacePresenter {
                 .configure(renderer.device(), &self.configuration);
             self.configured = true;
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let start = tracing::enabled!(tracing::Level::TRACE).then(std::time::Instant::now);
         let surface_texture = match self.surface.get_current_texture() {
             wgpu::CurrentSurfaceTexture::Success(texture) => texture,
             wgpu::CurrentSurfaceTexture::Suboptimal(texture) => {
@@ -163,6 +165,8 @@ impl SurfacePresenter {
                 return Err("Ika surface texture failed validation".into());
             }
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        let acquired = start.map(|t| t.elapsed()).unwrap_or_default();
         let target = surface_texture.texture.create_view(&Default::default());
         Canvas::render_composite(size, canvases, renderer, &target, clear)?;
         if let Some((origin, view)) = snapshot {
@@ -180,8 +184,21 @@ impl SurfacePresenter {
             encoder.copy_texture_to_texture(source, view.texture().as_image_copy(), extent);
             renderer.queue().submit([encoder.finish()]);
         }
+        #[cfg(not(target_arch = "wasm32"))]
+        let submitted = start.map(|t| t.elapsed()).unwrap_or_default();
         before_present();
         renderer.queue().present(surface_texture);
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(start) = start {
+            // Host wall times, including any compositor backpressure. GPU
+            // execution is asynchronous and is never waited on for tracing.
+            tracing::trace!(
+                acquire_us = acquired.as_micros() as u64,
+                encode_submit_us = (submitted - acquired).as_micros() as u64,
+                present_us = (start.elapsed() - submitted).as_micros() as u64,
+                "Ika surface"
+            );
+        }
         Ok(true)
     }
 

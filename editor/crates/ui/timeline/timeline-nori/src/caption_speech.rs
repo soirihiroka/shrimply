@@ -5,7 +5,7 @@ use std::sync::{
     mpsc::{self, TryRecvError},
 };
 
-use shrimply_audio_engine::recording::GeneratedOpus;
+use shrimply_audio_engine::GeneratedAudio;
 use shrimply_player_core::{self as player_state, ProjectChange};
 
 use crate::{
@@ -85,6 +85,12 @@ pub struct Summary {
     pub details: Vec<String>,
 }
 
+impl Summary {
+    pub fn needs_summary(&self) -> bool {
+        self.failed > 0 || self.skipped > 0 || self.unattempted > 0 || self.cancelled
+    }
+}
+
 impl std::fmt::Display for Summary {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
@@ -116,12 +122,14 @@ pub enum Update {
 #[derive(Clone)]
 pub struct Handle {
     cancelled: Arc<AtomicBool>,
-    active_request: Arc<Mutex<Option<shrimply_compute_client::CancellationToken>>>,
+    active_request: Arc<Mutex<Option<shrimply_tts::CancellationToken>>>,
 }
 
 impl Handle {
     pub fn cancel(&self) {
-        self.cancelled.store(true, Ordering::Relaxed);
+        if self.cancelled.swap(true, Ordering::Relaxed) {
+            return;
+        }
         if let Some(request) = self
             .active_request
             .lock()
@@ -147,7 +155,7 @@ impl Drop for Job {
 
 struct GeneratedSpeech {
     job: CaptionSpeechJob,
-    file: GeneratedOpus,
+    file: GeneratedAudio,
     settings: shrimply_tts::TtsSettings,
 }
 
@@ -174,6 +182,7 @@ enum Message {
     Done(RunResult),
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 pub fn models(server_url: &str) -> Result<Vec<shrimply_tts::TtsModel>, String> {
     let models = shrimply_tts::models(server_url)?
         .into_iter()
@@ -227,12 +236,7 @@ impl Scene {
         if options.server_url.trim().is_empty() {
             return Err("Compute server is not configured".into());
         }
-        if !options
-            .model
-            .inputs
-            .iter()
-            .any(|input| input.purpose() == Some(shrimply_tts::InputPurpose::Duration))
-        {
+        if !shrimply_tts::is_caption_model(&options.model) {
             return Err("The selected model does not support caption timing".into());
         }
         if options.settings.model.as_deref() != Some(options.model.id.as_str()) {
@@ -246,13 +250,34 @@ impl Scene {
         let worker = handle.clone();
         let skipped = plan.skipped;
         let revision = plan.revision;
-        std::thread::Builder::new()
-            .name("timeline-caption-speech".into())
-            .spawn(move || {
-                let result = run_generation(plan.jobs, skipped, options, worker, &sender);
-                let _ = sender.send(Message::Done(result));
-            })
-            .map_err(|error| format!("Could not start speech generation: {error}"))?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let directory = crate::project::project_directory();
+        let generate = async move {
+            let result = run_generation(
+                plan.jobs,
+                skipped,
+                options,
+                worker,
+                &sender,
+                #[cfg(not(target_arch = "wasm32"))]
+                &directory,
+            )
+            .await;
+            let _ = sender.send(Message::Done(result));
+        };
+        #[cfg(target_arch = "wasm32")]
+        wasm_bindgen_futures::spawn_local(generate);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|e| format!("Could not start speech network runtime: {e}"))?;
+            std::thread::Builder::new()
+                .name("timeline-caption-speech".into())
+                .spawn(move || runtime.block_on(generate))
+                .map_err(|error| format!("Could not start speech generation: {error}"))?;
+        }
         self.active_caption_speech = Some(Job {
             receiver,
             handle: handle.clone(),
@@ -339,7 +364,7 @@ impl Scene {
                 )
                 .source_duration(speech.file.duration)
                 .source(AudioSource::Tts(Box::new(speech.settings)))
-                .file(speech.file.path().to_owned())
+                .file(speech.file.asset())
                 .build();
                 (item, speech.file)
             })
@@ -349,7 +374,11 @@ impl Scene {
         let collision_failures = original_successes.saturating_sub(items.len());
         let mut summary = summary(&result, items.len(), collision_failures);
         if items.is_empty() {
-            return Err(summary.to_string());
+            return if summary.cancelled {
+                Ok(summary)
+            } else {
+                Err(summary.to_string())
+            };
         }
 
         let mut candidate = self.project.borrow().clone();
@@ -377,9 +406,12 @@ impl Scene {
                 item_index,
             });
         }
+        #[cfg(target_arch = "wasm32")]
+        candidate.index_assets()?;
         crate::project::commit_edit_checked(&candidate, "generate-speech")?;
         let duration = candidate.duration();
         *self.project.borrow_mut() = candidate;
+        #[cfg(not(target_arch = "wasm32"))]
         for (_, file) in items {
             file.keep();
         }
@@ -449,25 +481,20 @@ fn jobs_for_track(project: &Project, track_index: usize) -> Vec<CaptionSpeechJob
         .collect()
 }
 
-fn run_generation(
+async fn run_generation(
     jobs: Vec<CaptionSpeechJob>,
     skipped: usize,
     options: Options,
     handle: Handle,
     sender: &mpsc::Sender<Message>,
+    #[cfg(not(target_arch = "wasm32"))] directory: &std::path::Path,
 ) -> RunResult {
     let total = jobs.len();
     let mut generated = Vec::new();
     let mut failures = Vec::new();
     for (index, job) in jobs.into_iter().enumerate() {
         if handle.cancelled.load(Ordering::Relaxed) {
-            return RunResult {
-                generated,
-                failures,
-                skipped,
-                unattempted: total.saturating_sub(index),
-                cancelled: true,
-            };
+            break;
         }
         let mut settings = options.settings.clone();
         shrimply_tts::set_text(&mut settings, &options.model, job.text.clone());
@@ -476,14 +503,13 @@ fn run_generation(
             &options.model,
             job.end.saturating_sub(job.start).seconds,
         );
-        let cancellation =
-            match shrimply_compute_client::CancellationToken::new(&options.server_url) {
-                Ok(cancellation) => cancellation,
-                Err(error) => {
-                    failures.push(GenerationFailure { job, error });
-                    continue;
-                }
-            };
+        let cancellation = match shrimply_tts::CancellationToken::new(&options.server_url) {
+            Ok(cancellation) => cancellation,
+            Err(error) => {
+                failures.push(GenerationFailure { job, error });
+                continue;
+            }
+        };
         *handle
             .active_request
             .lock()
@@ -495,13 +521,7 @@ fn run_generation(
                 .lock()
                 .expect("caption speech active request poisoned")
                 .take();
-            return RunResult {
-                generated,
-                failures,
-                skipped,
-                unattempted: total.saturating_sub(index),
-                cancelled: true,
-            };
+            break;
         }
         let preview = preview(&job.text, PREVIEW_LENGTH);
         let _ = sender.send(Message::Progress {
@@ -510,8 +530,9 @@ fn run_generation(
             message: "Sending request…".into(),
             preview: preview.clone(),
         });
-        let result = shrimply_tts::speech_request(&options.model, &settings).and_then(|request| {
-            let speech = shrimply_tts::synthesize(
+        let result = async {
+            let request = shrimply_tts::speech_request(&options.model, &settings)?;
+            let speech = shrimply_tts::synthesize_async(
                 &options.server_url,
                 &cancellation,
                 &request,
@@ -524,19 +545,25 @@ fn run_generation(
                     });
                     !handle.cancelled.load(Ordering::Relaxed)
                 },
-            )?;
-            let file = GeneratedOpus::save(
-                &crate::project::project_directory(),
-                &request.filename,
-                &speech.wav,
-            )?;
-            Ok((file, speech.speed_factor))
-        });
+            )
+            .await?;
+            #[cfg(target_arch = "wasm32")]
+            let file = GeneratedAudio::from_wav(&request.filename, speech.wav)?;
+            #[cfg(not(target_arch = "wasm32"))]
+            let file = GeneratedAudio::save(directory, &request.filename, &speech.wav)?;
+            Ok::<_, String>((file, speech.speed_factor))
+        }
+        .await;
         handle
             .active_request
             .lock()
             .expect("caption speech active request poisoned")
             .take();
+        // A server can still return a completed chunk after cancellation.
+        // Drop its staged file and preserve only previously completed chunks.
+        if handle.cancelled.load(Ordering::Relaxed) {
+            break;
+        }
         match result {
             Ok((file, speed)) => {
                 shrimply_tts::apply_speed_factor(&mut settings, &options.model, speed);
@@ -546,31 +573,23 @@ fn run_generation(
                     settings,
                 });
             }
-            Err(_) if handle.cancelled.load(Ordering::Relaxed) => {
-                return RunResult {
-                    generated,
-                    failures,
-                    skipped,
-                    unattempted: total.saturating_sub(index),
-                    cancelled: true,
-                };
-            }
             Err(error) => failures.push(GenerationFailure {
                 job,
                 error: shorten_error(&error),
             }),
         }
     }
+    let unattempted = total - generated.len() - failures.len();
     RunResult {
         generated,
         failures,
         skipped,
-        unattempted: 0,
-        cancelled: false,
+        unattempted,
+        cancelled: unattempted != 0,
     }
 }
 
-fn resolve_overlaps(items: &mut Vec<(AudioItem, GeneratedOpus)>, frame_step: Time) {
+fn resolve_overlaps(items: &mut Vec<(AudioItem, GeneratedAudio)>, frame_step: Time) {
     loop {
         items.sort_by_key(|(item, _)| (item.start, item.end, item.id));
         let Some(index) = items

@@ -180,9 +180,10 @@ impl<'a> TextField<'a> {
         }
         let mut title = self.slots(area, entry)[1];
         let center = title.center().y;
-        let y = center + (title.top() + 13.5 - center) * raised;
-        title.min.y = y - 10.;
-        title.max.y = y + 10.;
+        let caption = FontId::supporting().line_height();
+        let y = center + (title.top() + 6. + caption * 0.5 - center) * raised;
+        title.min.y = y - caption * 0.5;
+        title.max.y = y + caption * 0.5;
         let normal = self.font.resolve().size;
         let size = normal + (FontId::supporting().resolve().size - normal) * raised;
         let color = if focused {
@@ -193,7 +194,7 @@ impl<'a> TextField<'a> {
         frame
             .painter
             .system_text_ellipsized(title, label, FontId::proportional(size), color);
-        area.min.y += 22. * raised;
+        area.min.y += (7. + caption) * raised;
         area.max.y -= 5. * raised;
         if disabled {
             frame.draw(self, area);

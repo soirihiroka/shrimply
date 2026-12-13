@@ -198,14 +198,24 @@ impl PreparedText {
         masks: &[TextMaskOperation],
     ) -> Result<Canvas, String> {
         let canvas = generated::ika_canvas(render_size, canvas_size);
+        self.draw_with_masks(&canvas, operations, masks)?;
+        Ok(canvas)
+    }
+
+    fn draw_with_masks(
+        &self,
+        canvas: &Canvas,
+        operations: &[VectorOperation],
+        masks: &[TextMaskOperation],
+    ) -> Result<(), String> {
         let effects = effects::shaky_paths(operations);
         let mut work = 1_048_576;
         let trace = self.canvas_size.height.max(1) as f32 * (2. / 1080.);
-        generated::draw_ika_operations(&canvas, operations, &mut || {
+        generated::draw_ika_operations(canvas, operations, &mut || {
             canvas.save();
             canvas.translate(self.content_offset);
             let draw = TextRendering {
-                canvas: &canvas,
+                canvas,
                 text: &self.draw,
                 transition: self.transition,
                 trace,
@@ -213,14 +223,19 @@ impl PreparedText {
             let result = draw.record(&effects, masks, &mut work);
             canvas.restore();
             result
-        })?;
-        Ok(canvas)
+        })
     }
 }
 
 pub struct MaskedTextFrame<T, M> {
     pub frame: T,
     pub masks: M,
+}
+
+impl generated::VectorDrawing for MaskedTextFrame<PreparedText, Vec<TextMaskOperation>> {
+    fn draw_on(&self, canvas: &Canvas, operations: &[VectorOperation]) -> Result<(), String> {
+        self.frame.draw_with_masks(canvas, operations, &self.masks)
+    }
 }
 
 impl<T: std::borrow::Borrow<PreparedText>, M: AsRef<[TextMaskOperation]>> GeneratedVisual

@@ -4,7 +4,9 @@ use crate::timeline_operation::{SequenceTimeline, TimelineOperationContext};
 
 /// Captures the copied items and destination before an asynchronous native clipboard read.
 pub struct ClipboardPaste {
-    clipboard: Option<TimelineClipboard>,
+    clipboard: Option<Rc<TimelineClipboard>>,
+    project: std::rc::Weak<RefCell<Project>>,
+    pub(crate) placement: crate::import_queue::Placement,
     scope: project::SequenceScopeId,
 }
 
@@ -107,26 +109,28 @@ impl Scene {
     pub fn clipboard_paste(&self) -> ClipboardPaste {
         ClipboardPaste {
             clipboard: self.clipboard.clone(),
+            project: Rc::downgrade(&self.project),
+            placement: self.external_placement(None),
             scope: self.context.scope.clone(),
         }
     }
 
-    pub fn paste_context_clipboard(&mut self) -> Result<(), String> {
-        self.paste_clipboard(self.clipboard_paste())
+    pub(crate) fn check_paste(&self, paste: &ClipboardPaste) -> Result<(), String> {
+        if !paste.project.ptr_eq(&Rc::downgrade(&self.project)) {
+            return Err("The project changed while reading the clipboard".into());
+        }
+        Ok(())
     }
 
-    pub fn paste_clipboard(&mut self, paste: ClipboardPaste) -> Result<(), String> {
+    pub fn paste_clipboard(&mut self, paste: &ClipboardPaste) -> Result<(), String> {
+        self.check_paste(paste)?;
         let clipboard = paste
             .clipboard
             .as_ref()
             .ok_or("Timeline clipboard is empty")?;
         let mut edited = self.project.borrow().clone();
-        let result = items::paste_items(
-            &mut edited,
-            clipboard,
-            &paste.scope,
-            player_state::current_time(&self.player),
-        );
+        let result =
+            items::paste_items(&mut edited, clipboard, &paste.scope, paste.placement.start);
         if result.selection.is_empty() {
             return Err("Timeline clipboard could not be pasted into this scope".into());
         }
@@ -402,5 +406,123 @@ impl Scene {
             self.commit_context_edit(edited, "selected-item-speed", None)?;
         }
         Ok(())
+    }
+}
+
+impl Scene {
+    pub fn paste_text_at(&mut self, paste: &ClipboardPaste, text: String) -> Result<(), String> {
+        if text == crate::TIMELINE_CLIPBOARD_MARKER {
+            return self.paste_clipboard(paste);
+        }
+        self.check_paste(paste)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        let text = match crate::external_content::classify_external_text(text) {
+            crate::external_content::ExternalText::ImageUrl(url) => {
+                self.download_at(url, paste.placement);
+                return Ok(());
+            }
+            crate::external_content::ExternalText::Text(text) => text,
+        };
+        self.insert_text_at_playhead(text, paste.placement.start)
+            .then_some(())
+            .ok_or_else(|| "Text cannot be inserted at this timeline position".into())
+    }
+
+    pub(crate) fn insert_text_at_playhead(&mut self, text: String, start: Time) -> bool {
+        let step = self.project.borrow().frame_step();
+        let start = start.snapped(step);
+        let end = start
+            .saturating_add(self.default_visual_duration)
+            .snapped(step);
+        self.insert_text_range(text, None, start, end)
+    }
+
+    pub(crate) fn insert_text_range(
+        &mut self,
+        text: String,
+        target: Option<(TrackKind, usize)>,
+        start: Time,
+        end: Time,
+    ) -> bool {
+        if text.is_empty() || end <= start {
+            return false;
+        }
+        let mut project = self.project.borrow_mut();
+        let (kind, track_index) = target.unwrap_or_else(|| {
+            let track_index = project
+                .video_tracks
+                .iter()
+                .position(|track| {
+                    track
+                        .items
+                        .iter()
+                        .all(|item| item.end <= start || item.start >= end)
+                })
+                .unwrap_or_else(|| {
+                    project.video_tracks.push(project::VideoTrack::default());
+                    project.video_tracks.len() - 1
+                });
+            (TrackKind::Video, track_index)
+        });
+        let item_index = match kind {
+            TrackKind::Comment => {
+                let Some(track) = project.comment_tracks.get_mut(track_index) else {
+                    return false;
+                };
+                crate::items::insert_sorted(
+                    &mut track.items,
+                    project::CommentItem::new(start, end, text),
+                )
+            }
+            TrackKind::Caption => {
+                let Some(track) = project.caption_tracks.get_mut(track_index) else {
+                    return false;
+                };
+                crate::items::insert_sorted(
+                    &mut track.items,
+                    project::CaptionItem::new(start, end, text),
+                )
+            }
+            TrackKind::Video => {
+                let canvas_size = project.canvas_size;
+                let Some(track) = project.video_tracks.get_mut(track_index) else {
+                    return false;
+                };
+                let mut item = project::VideoItem::text_item(canvas_size, start, end);
+                let project::VideoItemContent::Text(content) = &mut item.content else {
+                    unreachable!("text item constructor returned another item type");
+                };
+                content.text =
+                    shrimply_property_model::timeline_value::TimelineValue::new_const(text);
+                content.font_families = vec![self.default_text_font_family.clone()];
+                crate::items::insert_sorted(&mut track.items, item)
+            }
+            TrackKind::Audio => return false,
+        };
+        let selected = crate::items::ItemKey {
+            kind,
+            track_index,
+            item_index,
+        };
+        let duration = project.duration();
+        project::commit_edit(&project, "insert-external-text");
+        drop(project);
+        crate::scene::pointer::set_timeline_selection(
+            &self.project.borrow(),
+            &self.selection,
+            vec![selected],
+            Some(selected),
+        );
+        player_state::refresh_project(
+            &self.player,
+            player_state::ProjectChange {
+                duration: Some(duration),
+                video: kind == TrackKind::Video,
+                captions: kind == TrackKind::Caption,
+                inspector: true,
+                ..Default::default()
+            },
+        );
+        true
     }
 }
