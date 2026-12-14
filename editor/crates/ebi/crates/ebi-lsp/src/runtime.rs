@@ -21,7 +21,7 @@ struct State {
     error: Option<String>,
     address: Value,
     parameters: Vec<Parameter>,
-    temporal_layout: Vec<Receipt>,
+    temporal_layout: Vec<Value>,
 }
 #[derive(Default, Deserialize)]
 #[serde(default)]
@@ -91,13 +91,16 @@ pub(crate) fn hover(
             sections.push(format!("Resolved value:\n```json\n{display}\n```"));
         }
         if let Some(anim) = &anim {
-            sections.extend(features::animation_sizes(
-                state.temporal_layout.iter().filter(|r| {
-                    r.origin
-                        .as_ref()
-                        .is_some_and(|o| same(&o.location.source) && anim.matches(o))
-                }),
-            ));
+            let receipts: Vec<Receipt> = state
+                .temporal_layout
+                .into_iter()
+                .filter_map(|v| serde_json::from_value(v).ok())
+                .collect();
+            sections.extend(features::animation_sizes(receipts.iter().filter(|r| {
+                r.origin
+                    .as_ref()
+                    .is_some_and(|o| same(&o.location.source) && anim.matches(o))
+            })));
         }
         if sections.is_empty() {
             continue;

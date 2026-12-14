@@ -63,6 +63,9 @@ pub(super) fn item(
     }
     with_docs(item, docs)
 }
+const SNIPPET_FORMAT: u8 = 2;
+const INLAY_TYPE: u8 = 1;
+
 pub(super) fn edit_item(
     mut item: Value,
     range: &Value,
@@ -71,7 +74,7 @@ pub(super) fn edit_item(
 ) -> Value {
     item["textEdit"] = json!({"range": range, "newText": text.into()});
     if snippet {
-        item["insertTextFormat"] = json!(2);
+        item["insertTextFormat"] = json!(SNIPPET_FORMAT);
     }
     item
 }
@@ -381,7 +384,10 @@ fn literal_completion(
                 resolve_native(module, len, &call.callee, offset)
             {
                 let p = param_at(
-                    &native.parameters[usize::from(recv)..],
+                    native
+                        .parameters
+                        .get(usize::from(recv)..)
+                        .unwrap_or_default(),
                     call.named.as_deref(),
                     call.index,
                     |p| p.name,
@@ -1008,7 +1014,7 @@ pub(crate) fn inlay_hints(ws: &mut Workspace, uri: &str, range: &Value) -> Resul
             ": {}",
             ebi_lang::editing::type_display::compact(&module.checked, ty)
         );
-        let mut hint = json!({"position":pos,"label":label,"kind":1,"paddingRight":false,"tooltip":markdown(crate::type_display::tooltip(module, ty))});
+        let mut hint = json!({"position":pos,"label":label,"kind":INLAY_TYPE,"paddingRight":false,"tooltip":markdown(crate::type_display::tooltip(module, ty))});
         if let Some(annotation) = crate::type_display::annotation(module, ty) {
             hint["textEdits"] =
                 json!([{"range":{"start":pos,"end":pos},"newText":format!(": {annotation}")}]);

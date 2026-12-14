@@ -23,6 +23,6 @@ else is omitted.
 | Disabled clips | Not imported | Preserved as gaps. |
 | Missing media, remote URLs, image sequences, and other generators | Not imported | Preserved as gaps. |
 | Freeze frames (zero speed), speed ramps, and other effects | Not imported | Omitted. |
-| Non-dissolve transitions | Not imported | Skipped. |
+| Non-dissolve transitions | Not imported | Become straight cuts. |
 | Markers and timeline starting timecode | Not imported | Omitted. |
 | OTIO bundles (`.otioz`, `.otiod`) | Not imported | Not accepted; export a plain `.otio` timeline with separate media files. |

@@ -11,7 +11,7 @@ use ebi_lang::{
     core::code::Highlight,
     editing::{
         Completion, CompletionCandidate, CompletionScope, closing_delimiter, expression_completion,
-        function_hover, is_ident_char, parse_source,
+        function_hover, parse_source,
     },
     formatter::{FormatOptions, format_editor_source, newline_edit, tag_indent_edit},
     parser::Recovery,
@@ -1148,8 +1148,12 @@ fn line_at(source: &str, offset: usize) -> Range<usize> {
     start..end
 }
 
+pub(crate) fn is_word_char(ch: char) -> bool {
+    ch == '_' || ch.is_alphanumeric()
+}
+
 fn identifier(grapheme: &str) -> bool {
-    grapheme.chars().next().is_some_and(is_ident_char)
+    grapheme.chars().next().is_some_and(is_word_char)
 }
 
 fn diagnostic_range(source: &str, range: Range<usize>) -> Range<usize> {

@@ -60,7 +60,7 @@ the track, or the sequence are skipped.
 | Normal and Screen blend modes | Supported | Other blend modes become Normal. |
 | Crop | Approximate | An animated rectangular crop comes across. Rounded, circular, or colored padding becomes a plain rectangle. A crop after rotation can follow the unrotated source. |
 | Gaussian blur | Approximate | Blurring only color, or only alpha, is kept. Any other channel choice blurs the whole image. |
-| Chroma key | Approximate | Key color, variance, and similarity come across, including animation on variance and similarity. An animated key color becomes one color. Other key settings use Shrimply's defaults. |
+| Chroma key | Approximate | Key color and variance (mapped to Shrimply's similarity, including animation) come across. An animated key color becomes one color. Other key settings use Shrimply's defaults. |
 | Saturation | Supported | Imported as color correction, including animation. |
 | Hue shift | Supported | Imported as color correction, including animation. |
 | Lift / gamma / gain | Approximate | The red channel becomes brightness, gamma, and value. Differences between channels are dropped. |
@@ -72,8 +72,8 @@ the track, or the sequence are skipped.
 
 | Kdenlive mask | Status | What you get |
 | --- | --- | --- |
-| Rectangle and ellipse Alpha Shapes | Approximate | Covers Crop, Gaussian Blur, Chroma Key, Saturation, Hue Shift, and Lift / Gamma / Gain. A group of those effects shares one Shrimply mask. |
-| Other mask shapes, modes, nested groups, or groups with other effects | Not imported | Left out. |
+| Rectangle and ellipse Alpha Shapes | Approximate | Covers Crop, Gaussian Blur, Chroma Key, Saturation, Hue Shift, and Lift / Gamma / Gain. The mask is applied to each modifier in the group. |
+| Other mask shapes, modes, nested groups, or groups with other effects | Not imported | Mask and grouped effects are left out. |
 
 ## Audio effects
 

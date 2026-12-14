@@ -1,6 +1,5 @@
 use crate::{Command, EditorBuffer, KeyInput, TextCore};
 use ebi_core::text::Utf16Index;
-use ebi_lang::editing::is_ident_char;
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
@@ -203,11 +202,11 @@ impl Find {
                 && (core.source[..bytes.start]
                     .chars()
                     .next_back()
-                    .is_some_and(is_ident_char)
+                    .is_some_and(crate::is_word_char)
                     || core.source[bytes.end..]
                         .chars()
                         .next()
-                        .is_some_and(is_ident_char))
+                        .is_some_and(crate::is_word_char))
             {
                 continue;
             }

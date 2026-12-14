@@ -265,47 +265,50 @@ fn execute(args: Args, video_export: Option<NativeExport>) -> Result<u8, String>
         source_format::check_lint(&args, entry, &sources, &mut lint)?;
     }
     if args.command == "lint" {
-        let ok = !args.warnings_denied(&lint, &[]);
-        if args.json {
-            let mut value = serde_json::to_value(&lint).map_err(|e| e.to_string())?;
-            (value["ok"], value["warning_count"]) = (ok.into(), lint.warning_count().into());
-            println!("{value}");
-        } else {
-            println!(
-                "Ebi lint: {} warning(s); source and imports type-check",
-                lint.warning_count()
-            );
-            print_warnings(&lint.diagnostics, &[]);
-        }
-        return Ok(u8::from(!ok));
+        return finish_report(
+            &args,
+            &lint,
+            &[],
+            |ok| {
+                let mut value = serde_json::to_value(&lint).map_err(|e| e.to_string())?;
+                (value["ok"], value["warning_count"]) = (ok.into(), lint.warning_count().into());
+                Ok(value)
+            },
+            || {
+                format!(
+                    "Ebi lint: {} warning(s); source and imports type-check",
+                    lint.warning_count()
+                )
+            },
+        );
     }
     if args.command == "duration" {
         let r = engine
             .duration_json(entry, &sources, &args.sets)
             .map_err(diag)?;
-        let ok = !args.warnings_denied(&lint, &r.performance);
-        if args.json {
-            println!(
-                "{}",
-                attach_report(
+        return finish_report(
+            &args,
+            &lint,
+            &r.performance,
+            |ok| {
+                Ok(attach_report(
                     json!({"ok": ok, "seconds": r.duration.to_string(), "indefinite": r.indefinite, "frames": r.frames, "viewport": r.viewport, "dependencies": r.dependencies}),
                     &r.statistics,
                     &r.performance,
                     &lint.diagnostics,
-                )
-            );
-        } else {
-            if r.indefinite {
-                println!(
-                    "forever ({}s compiled prefix, {} frames)",
-                    r.duration, r.frames
-                );
-            } else {
-                println!("{}s ({} frames)", r.duration, r.frames);
-            }
-            print_warnings(&lint.diagnostics, &r.performance);
-        }
-        return Ok(u8::from(!ok));
+                ))
+            },
+            || {
+                if r.indefinite {
+                    format!(
+                        "forever ({}s compiled prefix, {} frames)",
+                        r.duration, r.frames
+                    )
+                } else {
+                    format!("{}s ({} frames)", r.duration, r.frames)
+                }
+            },
+        );
     }
 
     let prepared = engine
@@ -505,6 +508,23 @@ pub(crate) fn atomic_file<T>(
     let output = write(&mut temp)?;
     temp.persist(target).map_err(|e| e.to_string())?;
     Ok(output)
+}
+
+fn finish_report(
+    args: &Args,
+    lint: &ebi_lang::LintReport,
+    perf: &[ebi_lang::PerformanceWarning],
+    json_out: impl FnOnce(bool) -> Result<Value, String>,
+    summary: impl FnOnce() -> String,
+) -> Result<u8, String> {
+    let ok = !args.warnings_denied(lint, perf);
+    if args.json {
+        println!("{}", json_out(ok)?);
+    } else {
+        println!("{}", summary());
+        print_warnings(&lint.diagnostics, perf);
+    }
+    Ok(u8::from(!ok))
 }
 
 fn print_warnings(

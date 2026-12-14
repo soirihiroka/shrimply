@@ -113,9 +113,11 @@ impl Server<'_> {
             "textDocument/didOpen"
             | "textDocument/didChange"
             | "textDocument/didSave"
-            | "textDocument/didClose" => self
-                .handle_doc_notification(&method[13..], params)
-                .unwrap_or_else(|msg| vec![log(msg)]),
+            | "textDocument/didClose" => {
+                let action = method.strip_prefix("textDocument/").unwrap_or(method);
+                self.handle_doc_notification(action, params)
+                    .unwrap_or_else(|msg| vec![log(msg)])
+            }
             "workspace/didChangeWatchedFiles" => {
                 let uris: Vec<_> = params["changes"]
                     .as_array()
@@ -249,7 +251,8 @@ impl Server<'_> {
             | "textDocument/formatting"
             | "textDocument/semanticTokens/full" => {
                 let pos = &params["position"];
-                let r = doc_uri(params).and_then(|uri| match &method[13..] {
+                let doc_method = method.strip_prefix("textDocument/").unwrap_or(method);
+                let r = doc_uri(params).and_then(|uri| match doc_method {
                     "completion" => features::completion(
                         &self.workspace,
                         uri,
@@ -266,12 +269,13 @@ impl Server<'_> {
                     }
                     "definition" => features::definition(&self.workspace, uri, pos),
                     "signatureHelp" => features::signature(&self.workspace, uri, pos),
+                    "documentSymbol" => features::document_symbols(&self.workspace, uri),
                     "inlayHint" => {
                         features::inlay_hints(&mut self.workspace, uri, &params["range"])
                     }
                     "formatting" => features::formatting(&self.workspace, uri, &params["options"]),
                     "semanticTokens/full" => features::semantic_tokens(&self.workspace, uri),
-                    _ => features::document_symbols(&self.workspace, uri),
+                    _ => unreachable!("matched textDocument method: {method}"),
                 });
                 reply(id, BAD_PARAMS, r)
             }
