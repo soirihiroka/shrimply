@@ -313,8 +313,7 @@ impl Drop for Blur {
 }
 
 use wayland_protocols_plasma::appmenu::client::{
-    org_kde_kwin_appmenu::OrgKdeKwinAppmenu,
-    org_kde_kwin_appmenu_manager::OrgKdeKwinAppmenuManager,
+    org_kde_kwin_appmenu::OrgKdeKwinAppmenu, org_kde_kwin_appmenu_manager::OrgKdeKwinAppmenuManager,
 };
 
 delegate_noop!(State: ignore OrgKdeKwinAppmenuManager);

@@ -190,12 +190,7 @@ fn waveform(
             let accent = ui.theme.colors.accent_bg;
             let (key, samples) = wave.gpu_pyramid();
             ui.painter.canvas().audio_waveform(
-                ika::draw::rect([
-                    bounds.left(),
-                    bounds.top(),
-                    bounds.right(),
-                    bounds.bottom(),
-                ]),
+                ika::draw::rect([bounds.left(), bounds.top(), bounds.right(), bounds.bottom()]),
                 ika::gpu::canvas::AudioWaveform {
                     values: ika::gpu::scene::LayerValues::with_key(
                         Arc::clone(key),

@@ -137,8 +137,7 @@ impl SurfacePresenter {
                         self.configured = false;
                         texture
                     }
-                    wgpu::CurrentSurfaceTexture::Lost
-                    | wgpu::CurrentSurfaceTexture::Outdated => {
+                    wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
                         self.configured = false;
                         return Ok(false);
                     }

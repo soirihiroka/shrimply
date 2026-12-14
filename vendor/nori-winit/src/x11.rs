@@ -227,13 +227,8 @@ pub(crate) fn set_appmenu_properties(native: &Window, service: &str, path: &str)
             .reply()
             .ok()?
             .atom;
-        let _ = connection.change_property8(
-            PropMode::REPLACE,
-            window,
-            atom,
-            utf8,
-            value.as_bytes(),
-        );
+        let _ =
+            connection.change_property8(PropMode::REPLACE, window, atom, utf8, value.as_bytes());
     }
     let _ = connection.flush();
     Some(window)

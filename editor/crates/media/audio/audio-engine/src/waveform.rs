@@ -21,6 +21,7 @@ const SAMPLE_RATE: u32 = 48_000;
 
 pub type WaveformMap = HashMap<uuid::Uuid, Option<Waveform>>;
 
+type GpuPyramid = (Arc<str>, Arc<[f32]>);
 static NEXT_WAVEFORM_ID: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone, Debug)]
@@ -29,7 +30,7 @@ pub struct Waveform {
     pub peaks: Arc<[u8]>,
     pub max_peak: u8,
     peak_pyramid: Arc<[Vec<u8>]>,
-    gpu_pyramid: Arc<OnceLock<(Arc<str>, Arc<[f32]>)>>,
+    gpu_pyramid: Arc<OnceLock<GpuPyramid>>,
 }
 
 pub fn chunks_per_second(fps: Fraction) -> u32 {
@@ -192,8 +193,7 @@ impl Waveform {
     /// Flattened 1D max-mip pyramid normalized to `0.0..=1.0` for the GPU waveform shader.
     pub fn gpu_pyramid(&self) -> (&Arc<str>, &Arc<[f32]>) {
         let (key, samples) = self.gpu_pyramid.get_or_init(|| {
-            let total = self.peaks.len()
-                + self.peak_pyramid.iter().map(Vec::len).sum::<usize>();
+            let total = self.peaks.len() + self.peak_pyramid.iter().map(Vec::len).sum::<usize>();
             let inv = 1.0 / f32::from(u8::MAX);
             let mut flat = Vec::with_capacity(total);
             flat.extend(self.peaks.iter().map(|&p| f32::from(p) * inv));

@@ -33,7 +33,6 @@ use std::{num::NonZeroU64, sync::Arc};
 
 include!(concat!(env!("OUT_DIR"), "/kernels.rs"));
 
-
 #[derive(Clone)]
 pub struct Submission {
     device: Arc<Device>,
@@ -546,4 +545,3 @@ fn set_layer_params(args: &mut Arguments, p: &Nv12LayerParams) -> Result<(), Str
         .set_val("p.kind", p.kind as u32)?;
     Ok(())
 }
-

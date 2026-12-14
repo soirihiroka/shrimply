@@ -522,8 +522,8 @@ fn draw_audio_body(
             ((t.as_secs_f64() - shift - left_secs) / vis_span) as f32
         }
     };
-    let fade_curve = |interp: panko_interpolation::Interpolation| {
-        if interp == panko_interpolation::Interpolation::Linear {
+    let fade_curve = |interp: crate::project::Interpolation| {
+        if interp == crate::project::Interpolation::Linear {
             0.0
         } else {
             let mid = interp.value(0.5);
@@ -536,25 +536,36 @@ fn draw_audio_body(
             }
         }
     };
-    let (in_start, in_end, in_curve) = item.transitions.intro.as_ref().map_or((0.0, 0.0, 0.0), |t| {
-        (
-            time_to_u(item.start),
-            time_to_u(item.start.saturating_add(t.duration)),
-            fade_curve(t.interpolation),
-        )
-    });
-    let (out_start, out_end, out_curve) = item.transitions.outro.as_ref().map_or((1.0, 1.0, 0.0), |t| {
-        (
-            time_to_u(item.end.saturating_sub(t.duration)),
-            time_to_u(item.end),
-            fade_curve(t.interpolation),
-        )
-    });
+    let (in_start, in_end, in_curve) =
+        item.transitions
+            .intro
+            .as_ref()
+            .map_or((0.0, 0.0, 0.0), |t| {
+                (
+                    time_to_u(item.start),
+                    time_to_u(item.start.saturating_add(t.duration)),
+                    fade_curve(t.interpolation),
+                )
+            });
+    let (out_start, out_end, out_curve) =
+        item.transitions
+            .outro
+            .as_ref()
+            .map_or((1.0, 1.0, 0.0), |t| {
+                (
+                    time_to_u(item.end.saturating_sub(t.duration)),
+                    time_to_u(item.end),
+                    fade_curve(t.interpolation),
+                )
+            });
     let (key, samples) = waveform.gpu_pyramid();
     batch.draws.push(crate::draw_state::WaveformDraw::Gpu {
         x: visible_clip_x,
         width: visible_clip_width,
-        values: ika::gpu::scene::LayerValues::with_key(std::sync::Arc::clone(key), std::sync::Arc::clone(samples)),
+        values: ika::gpu::scene::LayerValues::with_key(
+            std::sync::Arc::clone(key),
+            std::sync::Arc::clone(samples),
+        ),
         bin_count: waveform.peaks.len() as u32,
         bin_range: [bin_start, bin_end],
         fades: [in_start, in_end, out_start, out_end],

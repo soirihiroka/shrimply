@@ -11,10 +11,10 @@
 use super::*;
 use crate::gpu;
 use crate::shaders::backdrop_blur as blur_bindings;
-pub(crate) use crate::shaders::builtin_materials::{SHADOW, WAVEFORM};
 use crate::shaders::builtin_materials::{
     ALL as BUILTIN_SHADERS, EGGSHELL, GLASS, HATCHES, LAYER, MARBLE, PAPER, RIPPLE,
 };
+pub(crate) use crate::shaders::builtin_materials::{SHADOW, WAVEFORM};
 use crate::shaders::material_layer::{self as bindings, SurfaceUniforms};
 use shrimply_resource_pipeline::fingerprint::digest_bytes;
 use std::sync::OnceLock;

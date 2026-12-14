@@ -12,23 +12,17 @@ use shrimply_preview_render_core::playback::toolbar;
 use shrimply_timeline_nori::{TimelineTools, ToolState, tools};
 use std::{rc::Rc, sync::Arc};
 
-macro_rules! ptr_eq {
-    ($name:ident, $ptr:ident) => {
-        pub(super) struct $name<T: ?Sized>(pub $ptr<T>);
-        impl<T: ?Sized> Clone for $name<T> {
-            fn clone(&self) -> Self {
-                Self($ptr::clone(&self.0))
-            }
-        }
-        impl<T: ?Sized> PartialEq for $name<T> {
-            fn eq(&self, other: &Self) -> bool {
-                $ptr::ptr_eq(&self.0, &other.0)
-            }
-        }
-    };
+pub(super) struct PtrRc<T: ?Sized>(pub Rc<T>);
+impl<T: ?Sized> Clone for PtrRc<T> {
+    fn clone(&self) -> Self {
+        Self(Rc::clone(&self.0))
+    }
 }
-ptr_eq!(PtrRc, Rc);
-ptr_eq!(PtrArc, Arc);
+impl<T: ?Sized> PartialEq for PtrRc<T> {
+    fn eq(&self, other: &Self) -> bool {
+        Rc::ptr_eq(&self.0, &other.0)
+    }
+}
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct PreviewOverlayKey {

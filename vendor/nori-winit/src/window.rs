@@ -658,9 +658,7 @@ impl WindowHost {
 #[cfg(target_os = "macos")]
 fn configure_macos_window(window: &Window, custom_titlebar: bool) {
     use objc2::MainThreadMarker;
-    use objc2_app_kit::{
-        NSToolbar, NSView, NSViewLayerContentsPlacement, NSWindowToolbarStyle,
-    };
+    use objc2_app_kit::{NSToolbar, NSView, NSViewLayerContentsPlacement, NSWindowToolbarStyle};
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     let Ok(handle) = window.window_handle() else {

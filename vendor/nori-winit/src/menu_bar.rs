@@ -58,9 +58,8 @@ impl WindowHost {
                 _wayland: Some(wayland),
             });
         }
-        crate::x11::set_appmenu_properties(self.native(), service, path).map(|_| {
-            LinuxAppMenuHandle { _wayland: None }
-        })
+        crate::x11::set_appmenu_properties(self.native(), service, path)
+            .map(|_| LinuxAppMenuHandle { _wayland: None })
     }
 }
 
@@ -230,7 +229,12 @@ pub(crate) mod macos {
             })
         }
 
-        pub fn update(&self, app_name: &str, app_items: &[NativeMenuItem], menus: &[NativeMenuItem]) {
+        pub fn update(
+            &self,
+            app_name: &str,
+            app_items: &[NativeMenuItem],
+            menus: &[NativeMenuItem],
+        ) {
             let Some(mtm) = MainThreadMarker::new() else {
                 return;
             };
@@ -308,7 +312,13 @@ pub(crate) mod macos {
                 "m",
                 None,
             ));
-            window_menu.addItem(&selector_item(mtm, "Zoom", Some(sel!(performZoom:)), "", None));
+            window_menu.addItem(&selector_item(
+                mtm,
+                "Zoom",
+                Some(sel!(performZoom:)),
+                "",
+                None,
+            ));
             window_menu.addItem(&selector_item(
                 mtm,
                 "Enter Full Screen",

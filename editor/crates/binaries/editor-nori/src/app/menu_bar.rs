@@ -2,10 +2,10 @@
 //! desktops (KDE Plasma Wayland `org_kde_kwin_appmenu` & X11 `com.canonical.dbusmenu`).
 
 use super::*;
-use shrimply_timeline_nori::scene::KeyAction;
-use winit::keyboard::Key;
 use nori_winit::menu_bar::{MenuShortcut, NativeMenuItem};
 use shrimply_editor_state::preferences::shortcuts::{self, Command as Shortcut};
+use shrimply_timeline_nori::scene::KeyAction;
+use winit::keyboard::Key;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct MenuBarKey {
@@ -42,10 +42,7 @@ pub(super) struct SystemMenuBar {
 }
 
 impl SystemMenuBar {
-    pub(super) fn new(
-        window: &WindowHost,
-        proxy: EventLoopProxy<Event>,
-    ) -> Option<Self> {
+    pub(super) fn new(window: &WindowHost, proxy: EventLoopProxy<Event>) -> Option<Self> {
         #[cfg(target_os = "macos")]
         {
             let _ = window;
@@ -71,10 +68,7 @@ impl SystemMenuBar {
     }
 }
 
-fn shortcut_for(
-    keymap: &shortcuts::Keymap,
-    command: Shortcut,
-) -> Option<MenuShortcut> {
+fn shortcut_for(keymap: &shortcuts::Keymap, command: Shortcut) -> Option<MenuShortcut> {
     let chord = keymap.bindings(command, settings::PLATFORM).next()?;
     let key = chord.key.to_lowercase().to_string();
     Some(MenuShortcut {
@@ -117,7 +111,12 @@ impl App {
             inspector_open,
             timeline_open,
         };
-        if self.ui.menu_bar.as_ref().is_some_and(|m| m.key == Some(key)) {
+        if self
+            .ui
+            .menu_bar
+            .as_ref()
+            .is_some_and(|m| m.key == Some(key))
+        {
             return;
         }
         let keymap = shortcuts::keymap(&self.preferences);
@@ -140,7 +139,13 @@ impl App {
 
         use project_menu::Action as Project;
         let app_items = vec![
-            action("About Shrimply", MenuCommand::Project(Project::About), true, false, None),
+            action(
+                "About Shrimply",
+                MenuCommand::Project(Project::About),
+                true,
+                false,
+                None,
+            ),
             NativeMenuItem::Separator,
             action(
                 "Settings…",
@@ -162,24 +167,84 @@ impl App {
             label: shrimply_i18n::text("New Track").into_owned(),
             enabled: editing,
             items: vec![
-                action("Comment Track", MenuCommand::Project(Project::NewCommentTrack), editing, false, None),
-                action("Caption Track", MenuCommand::Project(Project::NewCaptionTrack), editing, false, None),
-                action("Video Track", MenuCommand::Project(Project::NewVideoTrack), editing, false, None),
-                action("Audio Track", MenuCommand::Project(Project::NewAudioTrack), editing, false, None),
+                action(
+                    "Comment Track",
+                    MenuCommand::Project(Project::NewCommentTrack),
+                    editing,
+                    false,
+                    None,
+                ),
+                action(
+                    "Caption Track",
+                    MenuCommand::Project(Project::NewCaptionTrack),
+                    editing,
+                    false,
+                    None,
+                ),
+                action(
+                    "Video Track",
+                    MenuCommand::Project(Project::NewVideoTrack),
+                    editing,
+                    false,
+                    None,
+                ),
+                action(
+                    "Audio Track",
+                    MenuCommand::Project(Project::NewAudioTrack),
+                    editing,
+                    false,
+                    None,
+                ),
             ],
         };
 
         let mut file_items = vec![
-            action("New Project", MenuCommand::Project(Project::NewProject), true, false, Some(Shortcut::NewProject)),
-            action("Open Project…", MenuCommand::Project(Project::OpenProject), true, false, Some(Shortcut::OpenProject)),
+            action(
+                "New Project",
+                MenuCommand::Project(Project::NewProject),
+                true,
+                false,
+                Some(Shortcut::NewProject),
+            ),
+            action(
+                "Open Project…",
+                MenuCommand::Project(Project::OpenProject),
+                true,
+                false,
+                Some(Shortcut::OpenProject),
+            ),
             NativeMenuItem::Separator,
             new_track,
             NativeMenuItem::Separator,
-            action("Save", MenuCommand::Project(Project::Save), editing, false, Some(Shortcut::Save)),
-            action("Save As…", MenuCommand::Project(Project::SaveAs), editing, false, Some(Shortcut::SaveAs)),
-            action("Export…", MenuCommand::Export, editing && !key.export_open, false, Some(Shortcut::Export)),
+            action(
+                "Save",
+                MenuCommand::Project(Project::Save),
+                editing,
+                false,
+                Some(Shortcut::Save),
+            ),
+            action(
+                "Save As…",
+                MenuCommand::Project(Project::SaveAs),
+                editing,
+                false,
+                Some(Shortcut::SaveAs),
+            ),
+            action(
+                "Export…",
+                MenuCommand::Export,
+                editing && !key.export_open,
+                false,
+                Some(Shortcut::Export),
+            ),
             NativeMenuItem::Separator,
-            action("Close Window", MenuCommand::Project(Project::Close), !key.export_open, false, Some(Shortcut::Close)),
+            action(
+                "Close Window",
+                MenuCommand::Project(Project::Close),
+                !key.export_open,
+                false,
+                Some(Shortcut::Close),
+            ),
         ];
         #[cfg(target_os = "linux")]
         {
@@ -194,25 +259,91 @@ impl App {
         }
 
         let edit_items = vec![
-            action("Undo", MenuCommand::Project(Project::Undo), can_undo, false, Some(Shortcut::Undo)),
-            action("Redo", MenuCommand::Project(Project::Redo), can_redo, false, Some(Shortcut::Redo)),
+            action(
+                "Undo",
+                MenuCommand::Project(Project::Undo),
+                can_undo,
+                false,
+                Some(Shortcut::Undo),
+            ),
+            action(
+                "Redo",
+                MenuCommand::Project(Project::Redo),
+                can_redo,
+                false,
+                Some(Shortcut::Redo),
+            ),
             NativeMenuItem::Separator,
             action("Cut", MenuCommand::Cut, editing, false, Some(Shortcut::Cut)),
-            action("Copy", MenuCommand::Copy, editing, false, Some(Shortcut::Copy)),
-            action("Paste", MenuCommand::Paste, editing, false, Some(Shortcut::Paste)),
+            action(
+                "Copy",
+                MenuCommand::Copy,
+                editing,
+                false,
+                Some(Shortcut::Copy),
+            ),
+            action(
+                "Paste",
+                MenuCommand::Paste,
+                editing,
+                false,
+                Some(Shortcut::Paste),
+            ),
             NativeMenuItem::Separator,
-            action("Split", MenuCommand::Split, editing, false, Some(Shortcut::Split)),
-            action("Group", MenuCommand::Group, editing, false, Some(Shortcut::Group)),
-            action("Ungroup", MenuCommand::Ungroup, editing, false, Some(Shortcut::Ungroup)),
+            action(
+                "Split",
+                MenuCommand::Split,
+                editing,
+                false,
+                Some(Shortcut::Split),
+            ),
+            action(
+                "Group",
+                MenuCommand::Group,
+                editing,
+                false,
+                Some(Shortcut::Group),
+            ),
+            action(
+                "Ungroup",
+                MenuCommand::Ungroup,
+                editing,
+                false,
+                Some(Shortcut::Ungroup),
+            ),
         ];
 
         let mut view_items = vec![
-            action("Inspector", MenuCommand::Inspector, editing, inspector_open, Some(Shortcut::Inspector)),
-            action("Timeline", MenuCommand::Timeline, editing, timeline_open, Some(Shortcut::Timeline)),
+            action(
+                "Inspector",
+                MenuCommand::Inspector,
+                editing,
+                inspector_open,
+                Some(Shortcut::Inspector),
+            ),
+            action(
+                "Timeline",
+                MenuCommand::Timeline,
+                editing,
+                timeline_open,
+                Some(Shortcut::Timeline),
+            ),
             NativeMenuItem::Separator,
-            action("Fullscreen", MenuCommand::Fullscreen, editing, false, Some(Shortcut::Fullscreen)),
+            action(
+                "Fullscreen",
+                MenuCommand::Fullscreen,
+                editing,
+                false,
+                Some(Shortcut::Fullscreen),
+            ),
             NativeMenuItem::Separator,
-            action("Restart Local Service", MenuCommand::Project(Project::RestartService), editing, false, None),
+            action(
+                "Restart Local Service",
+                MenuCommand::Project(Project::RestartService),
+                editing,
+                false,
+                None,
+            ),
         ];
         #[cfg(target_os = "linux")]
         {
@@ -317,7 +448,9 @@ impl App {
                         MenuCommand::Copy => Shortcut::Copy,
                         _ => Shortcut::Paste,
                     };
-                    let result = editor.timeline.key_action(KeyAction::from_shortcut(shortcut));
+                    let result = editor
+                        .timeline
+                        .key_action(KeyAction::from_shortcut(shortcut));
                     self.timeline_result(result);
                 }
             }
@@ -328,7 +461,9 @@ impl App {
                         MenuCommand::Group => Shortcut::Group,
                         _ => Shortcut::Ungroup,
                     };
-                    let result = editor.timeline.key_action(KeyAction::from_shortcut(shortcut));
+                    let result = editor
+                        .timeline
+                        .key_action(KeyAction::from_shortcut(shortcut));
                     self.timeline_result(result);
                 }
             }
@@ -405,7 +540,14 @@ mod linux_dbus {
                                 OwnedValue::from(zbus::zvariant::Str::from("separator")),
                             );
                             props.insert("visible".to_string(), OwnedValue::from(true));
-                            nodes.insert(id, Node { id, props, children: Vec::new() });
+                            nodes.insert(
+                                id,
+                                Node {
+                                    id,
+                                    props,
+                                    children: Vec::new(),
+                                },
+                            );
                             ids.push(id);
                         }
                         NativeMenuItem::Action {
@@ -448,7 +590,14 @@ mod linux_dbus {
                                     props.insert("shortcut".to_string(), val);
                                 }
                             }
-                            nodes.insert(nid, Node { id: nid, props, children: Vec::new() });
+                            nodes.insert(
+                                nid,
+                                Node {
+                                    id: nid,
+                                    props,
+                                    children: Vec::new(),
+                                },
+                            );
                             ids.push(nid);
                         }
                         NativeMenuItem::Submenu {
@@ -470,7 +619,14 @@ mod linux_dbus {
                                 "children-display".to_string(),
                                 OwnedValue::from(zbus::zvariant::Str::from("submenu")),
                             );
-                            nodes.insert(id, Node { id, props, children });
+                            nodes.insert(
+                                id,
+                                Node {
+                                    id,
+                                    props,
+                                    children,
+                                },
+                            );
                             ids.push(id);
                         }
                     }
@@ -547,7 +703,10 @@ mod linux_dbus {
             _property_names: Vec<String>,
         ) -> (u32, LayoutNode) {
             let state = self.state.lock().unwrap();
-            (state.revision, state.layout_node(parent_id, recursion_depth))
+            (
+                state.revision,
+                state.layout_node(parent_id, recursion_depth),
+            )
         }
 
         fn get_group_properties(
@@ -626,7 +785,8 @@ mod linux_dbus {
                 // On X11, only export DBusMenu if a global menu registrar is active.
                 if let LinuxAppMenuTarget::X11(_) = target {
                     let dbus = zbus::fdo::DBusProxy::new(&conn).await.ok()?;
-                    let name = zbus::names::BusName::try_from("com.canonical.AppMenu.Registrar").ok()?;
+                    let name =
+                        zbus::names::BusName::try_from("com.canonical.AppMenu.Registrar").ok()?;
                     if !dbus.name_has_owner(name).await.unwrap_or(false) {
                         return None;
                     }
@@ -671,7 +831,8 @@ mod linux_dbus {
                             let _ = DBusMenu::layout_updated(iface.signal_emitter(), rev, 0).await;
                         }
                     }
-                }).ok()
+                })
+                .ok()
             } else {
                 None
             };

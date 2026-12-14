@@ -269,7 +269,13 @@ pub(crate) fn draw(
                 };
                 let sheet = nori_ui::Sheet::with_response(ui, bounds, bounds, false, response);
                 nori_ui::Sheet::title(ui, sheet.header, &dialog.title, ui.colors().background);
-                let corner = |at_edge: bool| if at_edge { ui.colors().dialog_radius * 0.75 } else { 0. };
+                let corner = |at_edge: bool| {
+                    if at_edge {
+                        ui.colors().dialog_radius * 0.75
+                    } else {
+                        0.
+                    }
+                };
                 draw_page(
                     dialog,
                     ui,
@@ -365,7 +371,13 @@ fn navigation(
             theme.colors.window_bg
         };
         nori_ui::Sheet::title(ui, sheet.header, &dialog.title, background);
-        let corner = |at_edge: bool| if at_edge { ui.colors().dialog_radius * 0.75 } else { 0. };
+        let corner = |at_edge: bool| {
+            if at_edge {
+                ui.colors().dialog_radius * 0.75
+            } else {
+                0.
+            }
+        };
         draw_page(
             dialog,
             ui,

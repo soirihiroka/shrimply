@@ -3,7 +3,8 @@ pub use operations::{Operation, repeat_offsets};
 
 use crate::gpu::{transformed_corners, u32_vec2};
 use crate::scene::{
-    Brush, Clip, Command, DrawCommand, Geometry, GpuRenderer, Image, LayerEffect, Material, Region,
+    Brush, Clip, Command, DrawCommand, Geometry, GpuRenderer, Image, LayerEffect, LayerValues,
+    Material, Region,
 };
 pub use crate::scene::{ImageSampling, TileSampling};
 use ika_2d::{self as draw, Corners, FillRule, Mesh, Path, Rect, StrokeOptions};
@@ -1254,14 +1255,12 @@ impl Canvas {
     /// and monotone cubic Hermite interpolation when zoomed in.
     pub fn audio_waveform(&self, bounds: Rect, waveform: AudioWaveform) {
         let (p1, p3, mode) = match waveform.style {
-            AudioWaveformStyle::Timeline {
-                fades,
-                fade_curves,
-            } => (fades, [fade_curves[0], fade_curves[1], 0., 0.], 0.),
-            AudioWaveformStyle::Centered {
-                secondary,
-                split,
-            } => (secondary.to_array(), [split, 0., 0., 0.], 1.),
+            AudioWaveformStyle::Timeline { fades, fade_curves } => {
+                (fades, [fade_curves[0], fade_curves[1], 0., 0.], 0.)
+            }
+            AudioWaveformStyle::Centered { secondary, split } => {
+                (secondary.to_array(), [split, 0., 0., 0.], 1.)
+            }
         };
         let material = Material {
             wgsl: crate::scene::materials::WAVEFORM,
@@ -1278,9 +1277,17 @@ impl Canvas {
             ],
             backdrop: None,
         };
-        self.draw_box(bounds, Corners::ZERO, Brush::solid(Color::WHITE), |geometry| {
-            Item::Draw(geometry, DrawKind::Material(material, Some(waveform.values)))
-        });
+        self.draw_box(
+            bounds,
+            Corners::Round(0.),
+            Brush::solid(Color::WHITE),
+            |geometry| {
+                Item::Draw(
+                    geometry,
+                    DrawKind::Material(material, Some(waveform.values)),
+                )
+            },
+        );
     }
 
     pub fn mesh(&self, mesh: impl Into<Arc<Mesh>>, brush: Brush, pattern: Option<AlphaPattern>) {

@@ -80,7 +80,11 @@ impl WindowHost {
     /// Returns the chosen `NativeMenuItem::Action::id`, or `None` if dismissed.
     #[cfg(target_os = "macos")]
     pub fn show_context_menu(&self, point: Vec2, items: &[NativeMenuItem]) -> Option<usize> {
-        crate::menu_bar::macos::show_context_menu(self.native(), point + self.content_origin(), items)
+        crate::menu_bar::macos::show_context_menu(
+            self.native(),
+            point + self.content_origin(),
+            items,
+        )
     }
 }
 
@@ -380,4 +384,3 @@ mod macos_popup {
         }
     }
 }
-
