@@ -203,7 +203,7 @@ const NAMED_KEYS: &[(char, &str)] = &[
     (PAGE_DOWN, "Page Down"),
 ];
 
-fn named_key(key: char) -> Option<String> {
+pub fn named_key(key: char) -> Option<String> {
     NAMED_KEYS
         .iter()
         .find_map(|&(c, name)| (c == key).then(|| name.to_owned()))

@@ -33,8 +33,8 @@ float sample_envelope(float bin, float span, uint n0) {
     uint actual_level = 0u;
     uint off = waveform_level_offset(target_level, n0, len, actual_level);
     float stride = float(1u << actual_level);
-    float lo_f = (bin - 0.5 * span) / stride;
-    float hi_f = (bin + 0.5 * span) / stride;
+    float lo_f = (bin - 0.5 * span + 0.5) / stride - 0.5;
+    float hi_f = (bin + 0.5 * span + 0.5) / stride - 0.5;
     int lo_i = int(floor(lo_f));
     int hi_i = int(floor(hi_f));
     float edge_lo = lerp(peak_at(off, len, lo_i), peak_at(off, len, lo_i + 1), lo_f - float(lo_i));
@@ -50,13 +50,13 @@ float sample_envelope(float bin, float span, uint n0) {
 
 // Fritsch-Carlson monotone cubic Hermite spline (C1 continuous, overshoot-free) + analytic slope.
 float sample_cubic(float bin, uint n0, out float dh_dbin) {
-    if (n0 <= 1u) {
-        dh_dbin = 0.0;
-        return peak_at(0u, n0, 0);
-    }
     if (bin < -0.5 || bin > float(n0) - 0.5) {
         dh_dbin = 0.0;
         return 0.0;
+    }
+    if (n0 <= 1u) {
+        dh_dbin = 0.0;
+        return peak_at(0u, n0, 0);
     }
     float clamped = clamp(bin, 0.0, float(n0 - 1u));
     int i = min(int(floor(clamped)), int(n0) - 2);
@@ -108,6 +108,7 @@ float4 material(SurfaceInput input) {
     let bin = lerp(p2.x, p2.y, input.uv.x);
     let px_x = max(abs(ddx(input.local.x)), 1e-4);
     let px_y = max(abs(ddy(input.local.y)), 1e-4);
+    let du_dx = max(abs(ddx(input.uv.x)), 1e-6);
     let bins_per_px = max(abs(ddx(bin)), 1e-6);
     let bins_per_logical_x = bins_per_px / px_x;
     let zoom_blend = smoothstep(1.25, 0.35, bins_per_px);
@@ -123,7 +124,7 @@ float4 material(SurfaceInput input) {
             gain *= apply_curve((input.uv.x - p1.x) / (p1.y - p1.x), p3.x);
         }
         if (p1.w > p1.z) {
-            gain *= apply_curve((p1.w - input.uv.x) / (p1.w - p1.z), p3.y);
+            gain *= 1.0 - apply_curve((input.uv.x - p1.z) / (p1.w - p1.z), p3.y);
         }
     }
     float peak = raw_peak * gain;
@@ -163,8 +164,7 @@ float4 material(SurfaceInput input) {
 
     float4 ink = p0;
     if (centered && p3.x < 1.5) {
-        let split_px = max(abs(ddx(input.uv.x)), 1e-6);
-        let split_t = saturate((input.uv.x - p3.x) / split_px + 0.5);
+        let split_t = saturate((input.uv.x - p3.x) / du_dx + 0.5);
         ink = lerp(p0, p1, split_t);
     }
     return float4(ink.rgb, ink.a * coverage);

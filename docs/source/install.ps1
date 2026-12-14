@@ -3,45 +3,46 @@
     if ([Environment]::OSVersion.Platform -ne 'Win32NT' -or ![Environment]::Is64BitOperatingSystem) {
         throw 'Shrimply requires 64-bit Windows.'
     }
-
-    $catalog = Invoke-RestMethod https://soirihiroka.github.io/shrimply-winget/catalog.json
-    $version = $catalog.PSObject.Properties.Name | Sort-Object -Descending | Select-Object -First 1
-    if ($version -notmatch '^\d{8}\.\d{6}$') { throw 'Invalid Shrimply catalog version.' }
-    $build = $catalog.$version
-    if ($build.url -cnotmatch '^https://github\.com/soirihiroka/shrimply/releases/download/dev-[\w.-]+/shrimply-windows-x86_64\.zip$') {
-        throw 'Unexpected Shrimply download URL.'
+    if (!(Get-Command winget.exe -ErrorAction SilentlyContinue)) {
+        throw 'Install or update App Installer from the Microsoft Store to get WinGet.'
     }
 
-    $root = Join-Path $env:LOCALAPPDATA 'Programs\Shrimply Dev'
-    $install = Join-Path $root $version
-    $exe = Join-Path $install 'shrimply.exe'
+    $url = 'https://soirihiroka.github.io/shrimply-winget/'
+    $sources = winget.exe source export
+    if ($LASTEXITCODE) { throw 'Could not read WinGet sources.' }
+    $source = $sources | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object Name -eq shrimply
+    if ($source -and ($source.Arg -cne $url -or $source.Type -ne 'Microsoft.PreIndexed.Package')) {
+        throw 'A different WinGet source is already named shrimply.'
+    }
 
-    if (!(Test-Path -LiteralPath $exe -PathType Leaf)) {
-        Write-Host "Downloading Shrimply Dev $version..."
-        $stage = Join-Path $root ([IO.Path]::GetRandomFileName())
-        $zip = Join-Path $stage 'shrimply.zip'
-        $app = Join-Path $stage 'app'
-        [IO.Directory]::CreateDirectory($stage) | Out-Null
-        try {
-            $ProgressPreference = 'SilentlyContinue'
-            Invoke-WebRequest -UseBasicParsing -Uri $build.url -OutFile $zip
-            if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $build.sha256) {
-                throw 'Shrimply ZIP checksum mismatch.'
+    if (!$source -or !(Test-Path 'Cert:\LocalMachine\TrustedPeople\824313E51B64C69D1AB2063877510AA2C20D5CA0')) {
+        Write-Host 'Approve the administrator prompt to trust the Shrimply catalog certificate and register its WinGet source.'
+        $setup = {
+            param($url, $addSource)
+            $ErrorActionPreference = 'Stop'
+            $cert = Invoke-WebRequest -UseBasicParsing -Uri ($url + 'catalog.cer')
+            $stream = $cert.RawContentStream
+            if ((Get-FileHash -InputStream $stream -Algorithm SHA256).Hash -ne '125eb197b73a3c87c3d6fb0b9525f0c1da6736fe8cd248cd452dbe8a86ad7160') {
+                throw 'Shrimply WinGet catalog certificate checksum mismatch.'
             }
-            Expand-Archive -LiteralPath $zip -DestinationPath $app
-            if (!(Test-Path -LiteralPath (Join-Path $app 'shrimply.exe') -PathType Leaf)) {
-                throw 'The Shrimply ZIP is missing shrimply.exe.'
+            $store = [Security.Cryptography.X509Certificates.X509Store]::new('TrustedPeople', 'LocalMachine')
+            $store.Open('ReadWrite')
+            try {
+                $store.Add([Security.Cryptography.X509Certificates.X509Certificate2]::new($stream.ToArray()))
+            } finally {
+                $store.Close()
             }
-            [IO.Directory]::Move($app, $install)
-        } finally {
-            Remove-Item -LiteralPath $stage -Recurse -Force
+            if ($addSource) {
+                winget.exe source add --name shrimply --arg $url --type Microsoft.PreIndexed.Package
+                if ($LASTEXITCODE) { throw 'Could not add the Shrimply WinGet source.' }
+            }
         }
+        $powershell = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
+        $command = "& { $setup } '$url' $([int](!$source))"
+        $process = Start-Process $powershell -Verb RunAs -Wait -PassThru -ArgumentList "-NoProfile -Command `"$command`""
+        if ($process.ExitCode) { throw 'Shrimply WinGet source setup failed.' }
     }
 
-    $link = Join-Path ([Environment]::GetFolderPath('Programs')) 'Shrimply Dev.lnk'
-    $shortcut = (New-Object -ComObject WScript.Shell).CreateShortcut($link)
-    $shortcut.TargetPath = $exe
-    $shortcut.WorkingDirectory = $install
-    $shortcut.Save()
-    Write-Host "Shrimply Dev $version is ready. Open Shrimply Dev from the Start menu."
+    winget.exe install --source shrimply --id Soirihiroka.Shrimply.Dev --exact --scope user
+    if ($LASTEXITCODE) { throw "WinGet exited with code $LASTEXITCODE." }
 }

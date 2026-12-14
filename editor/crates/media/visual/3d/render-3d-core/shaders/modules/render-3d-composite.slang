@@ -67,7 +67,8 @@ public interface ICompositeSampler {
 
 public float4 shared_sample_composite<T : ICompositeSampler>(T sampler, float2 uv, float lod) {
     float4 s = sampler.composite_sample(uv, lod);
-    return float4(srgb_to_linear_rgb(s.rgb) * s.a, s.a);
+    float3 straight = s.a > 1e-5 ? saturate(s.rgb / s.a) : float3(0.0);
+    return float4(srgb_to_linear_rgb(straight) * s.a, s.a);
 }
 
 public bool shared_environment_enabled(SCENE_UNIFORMS scene) {
