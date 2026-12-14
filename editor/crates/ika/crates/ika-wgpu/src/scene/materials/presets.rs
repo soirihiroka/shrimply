@@ -89,12 +89,7 @@ impl Hatches {
             HATCHES,
             &[
                 self.color.to_array(),
-                [
-                    self.density,
-                    sin,
-                    self.width,
-                    super::flag(self.cross),
-                ],
+                [self.density, sin, self.width, super::flag(self.cross)],
                 [self.length, self.roughness, cos, 0.],
             ],
             None,

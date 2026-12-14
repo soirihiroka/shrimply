@@ -24,8 +24,14 @@ impl Scene {
             default_visual_duration: self.default_visual_duration,
             default_text_font_family: &self.default_text_font_family,
         };
-        let Some(item) =
-            shrimply_timeline_edit::insert_track_add(&mut edited, key, action, position, settings, None)?
+        let Some(item) = shrimply_timeline_edit::insert_track_add(
+            &mut edited,
+            key,
+            action,
+            position,
+            settings,
+            None,
+        )?
         else {
             return Ok(TrackAddOutcome::Unchanged);
         };

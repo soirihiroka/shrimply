@@ -555,21 +555,22 @@ impl Renderer {
         if values.samples.is_empty() {
             return Ok(None);
         }
-        let buffer = gpu::cache_try_get_or_insert(&mut self.values, Arc::clone(&values.key), || {
-            let bytes = std::mem::size_of_val(&*values.samples);
-            if bytes > device.limits().max_storage_buffer_binding_size as usize {
-                return Err("Ika layer data exceeds the WebGPU storage binding limit".into());
-            }
-            Ok((
-                gpu::buffer_init(
-                    device,
-                    "Ika immutable layer values",
-                    &values.samples,
-                    wgpu::BufferUsages::STORAGE,
-                ),
-                bytes,
-            ))
-        })?;
+        let buffer =
+            gpu::cache_try_get_or_insert(&mut self.values, Arc::clone(&values.key), || {
+                let bytes = std::mem::size_of_val(&*values.samples);
+                if bytes > device.limits().max_storage_buffer_binding_size as usize {
+                    return Err("Ika layer data exceeds the WebGPU storage binding limit".into());
+                }
+                Ok((
+                    gpu::buffer_init(
+                        device,
+                        "Ika immutable layer values",
+                        &values.samples,
+                        wgpu::BufferUsages::STORAGE,
+                    ),
+                    bytes,
+                ))
+            })?;
         Ok(Some(buffer.as_ref().clone()))
     }
 

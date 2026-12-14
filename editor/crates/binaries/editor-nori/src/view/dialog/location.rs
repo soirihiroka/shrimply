@@ -2,14 +2,9 @@ use super::*;
 use nori_ui::{Label, Role, Sheet, SheetResponse};
 
 pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Pointer) {
-    show_modal(
-        dialog,
-        Modal::new(vec2(620., 500.)),
-        ui,
-        body,
-        pointer,
-        |dialog, ui, panel| {
-            let browser = dialog.location.as_mut().expect("directory");
+    modal(dialog, vec2(620., 500.)).show(ui, body, pointer, |ui, panel| {
+        dialog.modal_bounds = Some(ui.surface_bounds(panel));
+        let browser = dialog.location.as_mut().expect("directory");
             let input = dialog.input.as_mut().expect("location");
             let label = browser.picker.accept_label.as_str();
             let enabled = !input.text().is_empty();
@@ -126,6 +121,5 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
                 }
             });
             nori_ui::ScrollView::new(viewport).overlay(ui, &mut dialog.scroll);
-        },
-    );
+    });
 }

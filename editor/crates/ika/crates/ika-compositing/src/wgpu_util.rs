@@ -202,13 +202,14 @@ pub fn bgl_texture(
     filterable: bool,
     multisampled: bool,
 ) -> wgpu::BindGroupLayoutEntry {
-    bgl_entry(binding, visibility, texture_binding(filterable, multisampled))
+    bgl_entry(
+        binding,
+        visibility,
+        texture_binding(filterable, multisampled),
+    )
 }
 
-pub fn bgl_sampler(
-    binding: u32,
-    visibility: wgpu::ShaderStages,
-) -> wgpu::BindGroupLayoutEntry {
+pub fn bgl_sampler(binding: u32, visibility: wgpu::ShaderStages) -> wgpu::BindGroupLayoutEntry {
     bgl_entry(
         binding,
         visibility,
@@ -239,10 +240,7 @@ pub fn pipeline_layout(
     })
 }
 
-pub fn bg_entry<'a>(
-    binding: u32,
-    resource: wgpu::BindingResource<'a>,
-) -> wgpu::BindGroupEntry<'a> {
+pub fn bg_entry<'a>(binding: u32, resource: wgpu::BindingResource<'a>) -> wgpu::BindGroupEntry<'a> {
     wgpu::BindGroupEntry { binding, resource }
 }
 
@@ -458,9 +456,11 @@ pub fn map_buffer_sync(
     submission: Option<wgpu::SubmissionIndex>,
 ) -> Result<(), String> {
     let (sender, receiver) = std::sync::mpsc::sync_channel(1);
-    buffer.slice(..).map_async(wgpu::MapMode::Read, move |result| {
-        let _ = sender.send(result);
-    });
+    buffer
+        .slice(..)
+        .map_async(wgpu::MapMode::Read, move |result| {
+            let _ = sender.send(result);
+        });
     device
         .poll(wgpu::PollType::Wait {
             submission_index: submission,

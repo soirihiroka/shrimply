@@ -56,13 +56,10 @@ pub(super) fn draw(
         + version_height()
         + 24.
         + actions;
-    show_modal(
-        dialog,
-        Modal::new(vec2(360., height)).background(ui.colors().background),
-        ui,
-        body,
-        pointer,
-        |dialog, ui, panel| {
+    modal(dialog, vec2(360., height))
+        .background(ui.colors().background)
+        .show(ui, body, pointer, |ui, panel| {
+            dialog.modal_bounds = Some(ui.surface_bounds(panel));
             let mut slide = std::mem::take(&mut dialog.slide);
             let mut previous = dialog.previous_page.take();
             let detail = page != About::Overview;
@@ -80,8 +77,7 @@ pub(super) fn draw(
             if detail || running {
                 dialog.previous_page = previous;
             }
-        },
-    );
+        });
 }
 
 fn draw_page(dialog: &mut Dialog, page: About, ui: &mut Ui<'_>, panel: Rect) {

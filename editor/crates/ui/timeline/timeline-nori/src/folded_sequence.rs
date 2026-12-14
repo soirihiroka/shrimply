@@ -130,8 +130,11 @@ fn find_projected_hit<T: FoldedTiming, R>(
     let origin = view.timeline_x();
     for track_index in 0..T::tracks(project).len() {
         let parent_row = crate::rows::row_for_track(project, T::KIND, track_index)?;
-        if let ControlFlow::Break(hit) =
-            visit_expanded_raw::<T, R>(project, track_index, parent_row, |row, path, track, host, _| {
+        if let ControlFlow::Break(hit) = visit_expanded_raw::<T, R>(
+            project,
+            track_index,
+            parent_row,
+            |row, path, track, host, _| {
                 if row != target_row {
                     return ControlFlow::Continue(());
                 }
@@ -147,8 +150,8 @@ fn find_projected_hit<T: FoldedTiming, R>(
                     }
                 }
                 ControlFlow::Continue(())
-            })
-        {
+            },
+        ) {
             return Some(hit);
         }
     }
@@ -191,11 +194,19 @@ pub fn hit_projected_item(
     let row = track_row_at_y(y + view.scroll_y)?;
     let hit = |key, start, end| Some(ProjectedItemHit { key, start, end });
     find_projected_hit::<VisualTrack, _>(project, view, x, row, |path, tid, item, s, e| {
-        hit(VisualTrack::make_item_address(path.to_vec(), tid, item.id), s, e)
+        hit(
+            VisualTrack::make_item_address(path.to_vec(), tid, item.id),
+            s,
+            e,
+        )
     })
     .or_else(|| {
         find_projected_hit::<AudioTrack, _>(project, view, x, row, |path, tid, item, s, e| {
-            hit(AudioTrack::make_item_address(path.to_vec(), tid, item.id), s, e)
+            hit(
+                AudioTrack::make_item_address(path.to_vec(), tid, item.id),
+                s,
+                e,
+            )
         })
     })
 }
@@ -589,10 +600,18 @@ pub fn update_drag(drag: &mut FoldedDrag, target: Time, minimum_duration: Time) 
 pub fn reference(project: &Project, key: ItemKey) -> Option<SequenceReference> {
     match key.kind {
         TrackKind::Video => VisualTrack::folded_reference(
-            project.video_tracks.get(key.track_index)?.items.get(key.item_index)?,
+            project
+                .video_tracks
+                .get(key.track_index)?
+                .items
+                .get(key.item_index)?,
         ),
         TrackKind::Audio => AudioTrack::folded_reference(
-            project.audio_tracks.get(key.track_index)?.items.get(key.item_index)?,
+            project
+                .audio_tracks
+                .get(key.track_index)?
+                .items
+                .get(key.item_index)?,
         ),
         TrackKind::Comment | TrackKind::Caption => None,
     }

@@ -1,6 +1,5 @@
 #![cfg(target_os = "android")]
 
-use ika_fonts::native::fontconfig;
 use jni::{
     EnvUnowned,
     errors::ThrowRuntimeExAndDefault,
@@ -75,10 +74,10 @@ pub extern "system" fn Java_dev_shrimply_app_NoriActivity_initialize<'caller>(
                 .expect("initialize Android application directories");
             let cache_dir = shrimply_path_core::cache_directory().expect("Android cache directory");
             shrimply_asset::remote::set_disk_cache_directory(cache_dir.join("google-fonts-ebi"));
-            let resources =
+            let resources: ika_fonts::HostFontResources =
                 serde_json::from_str(&fonts.try_to_string(env)?).expect("Android system fonts");
-            fontconfig::initialize(&resources, &cache_dir.join("fontconfig"))
-                .expect("initialize shared native font resources");
+            ika_fonts::initialize_host_fonts(&resources)
+                .expect("initialize shared host font resources");
             Ok(())
         })
         .resolve::<ThrowRuntimeExAndDefault>();

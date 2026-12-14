@@ -46,15 +46,10 @@ pub(super) fn selector(
 }
 
 pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Pointer) {
-    super::dialog::show_modal(
-        dialog,
-        nori_ui::Modal::new(vec2(1180., 760.)),
-        ui,
-        body,
-        pointer,
-        |dialog, ui, bounds| {
-            let fonts = dialog.fonts.as_mut().expect("font browser");
-            let sheet = nori_ui::Sheet::show(ui, bounds, bounds, false, Action::Dismiss);
+    super::dialog::modal(dialog, vec2(1180., 760.)).show(ui, body, pointer, |ui, bounds| {
+        let fonts = dialog.fonts.as_mut().expect("font browser");
+        dialog.modal_bounds = Some(ui.surface_bounds(bounds));
+        let sheet = nori_ui::Sheet::show(ui, bounds, bounds, false, Action::Dismiss);
             let search = Rect::from_center_size(
                 sheet.header.center(),
                 vec2(sheet.header.width().min(400.), 34.),
@@ -196,6 +191,5 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
             dialog.scroll.set_extent(height, area.height());
             ui.controls.animating |= loading;
             nori_ui::ScrollView::new(area).overlay(ui, &mut dialog.scroll);
-        },
-    );
+    });
 }

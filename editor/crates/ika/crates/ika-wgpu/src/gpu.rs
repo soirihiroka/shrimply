@@ -1,8 +1,6 @@
 //! WebGPU helpers built on `ika_compositing::wgpu_util`, plus `ika-wgpu`-specific utilities.
 
 use bytemuck::Pod;
-use shrimply_resource_pipeline::cache::Cache;
-use std::{hash::Hash, sync::Arc};
 pub(crate) use ika_compositing::wgpu_util::{
     Stage, bg_buf, bg_entry, bg_sampler, bg_tex, bgl_buffer, bgl_entry, bgl_sampler, bgl_texture,
     bind_group, bind_group_layout, blend_component, buffer, buffer_init_bytes, color_attachment,
@@ -10,6 +8,8 @@ pub(crate) use ika_compositing::wgpu_util::{
     render_pass, render_pipeline, sampler, texture_binding, texture_view_2d, uniform_blend,
     wgsl_module,
 };
+use shrimply_resource_pipeline::cache::Cache;
+use std::{hash::Hash, sync::Arc};
 
 pub(crate) const QUAD_INDICES: [u32; 6] = [0, 1, 2, 2, 3, 0];
 

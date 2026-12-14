@@ -6,21 +6,14 @@ use crate::app::{Appearance, Dialog};
 use nori_ui::Pointer;
 use nori_ui::{Modal, TextField};
 
-pub(super) fn show_modal(
-    dialog: &mut Dialog,
-    modal: Modal,
-    ui: &mut Ui<'_>,
-    body: Rect,
-    pointer: Pointer,
-    draw: impl FnOnce(&mut Dialog, &mut Ui<'_>, Rect),
-) {
+pub(super) fn modal(dialog: &Dialog, size: Vec2) -> Modal {
+    modal_timing(dialog, Modal::new(size))
+}
+
+fn modal_timing(dialog: &Dialog, modal: Modal) -> Modal {
     modal
         .opening_elapsed(dialog.opened_at.elapsed())
         .exit_elapsed(dialog.closed_at.map(|closed| closed.elapsed()))
-        .show(ui, body, pointer, |ui, panel| {
-            dialog.modal_bounds = Some(ui.surface_bounds(panel));
-            draw(dialog, ui, panel);
-        });
 }
 
 pub(super) fn draw(
@@ -34,48 +27,38 @@ pub(super) fn draw(
 ) {
     #[cfg(target_arch = "wasm32")]
     if dialog.picker.is_some() {
-        show_modal(
-            dialog,
-            Modal::new(vec2(960., 480.)),
-            ui,
-            body,
-            pointer,
-            draw_picker,
-        );
+        modal(dialog, vec2(960., 480.)).show(ui, body, pointer, |ui, panel| {
+            dialog.modal_bounds = Some(ui.surface_bounds(panel));
+            draw_picker(dialog, ui, panel)
+        });
         return;
     }
     if dialog.expression.is_some() {
         if let Screen::Editor(editor) = screen {
-            show_modal(
-                dialog,
-                Modal::new(vec2(720., 460.)),
-                ui,
-                body,
-                pointer,
-                |dialog, ui, panel| {
-                    let Some(view) = &mut dialog.expression else {
-                        return;
-                    };
-                    let index = view.index;
-                    let sheet = nori_ui::Sheet::show(ui, panel, panel, false, Action::Dismiss);
-                    nori_ui::Sheet::title(ui, sheet.header, "Expression", ui.colors().dialog);
-                    let rect = sheet.content;
-                    let id = Action::Code(crate::editor::code::CodeId::Expression(index));
-                    if dialog.closed_at.is_some() {
-                        view.layer.paint_last(ui, rect.min);
-                    } else if let Some(expr) = editor
-                        .inspector_state
-                        .graphs
-                        .expressions
-                        .active
-                        .get_mut(&index)
-                    {
-                        view.layer.draw(ui, rect, &(), |ui, rect| {
-                            expr.field.show(ui, rect, id, "Expression")
-                        });
-                    }
-                },
-            );
+            modal(dialog, vec2(720., 460.)).show(ui, body, pointer, |ui, panel| {
+                dialog.modal_bounds = Some(ui.surface_bounds(panel));
+                let Some(view) = &mut dialog.expression else {
+                    return;
+                };
+                let index = view.index;
+                let sheet = nori_ui::Sheet::show(ui, panel, panel, false, Action::Dismiss);
+                nori_ui::Sheet::title(ui, sheet.header, "Expression", ui.colors().dialog);
+                let rect = sheet.content;
+                let id = Action::Code(crate::editor::code::CodeId::Expression(index));
+                if dialog.closed_at.is_some() {
+                    view.layer.paint_last(ui, rect.min);
+                } else if let Some(expr) = editor
+                    .inspector_state
+                    .graphs
+                    .expressions
+                    .active
+                    .get_mut(&index)
+                {
+                    view.layer.draw(ui, rect, &(), |ui, rect| {
+                        expr.field.show(ui, rect, id, "Expression")
+                    });
+                }
+            });
         }
         return;
     }
@@ -121,8 +104,8 @@ pub(super) fn draw(
                 }),
     );
     let style = alert.style;
-    let modal = alert.modal();
-    show_modal(dialog, modal, ui, body, pointer, |dialog, ui, viewport| {
+    modal_timing(dialog, alert.modal()).show(ui, body, pointer, |ui, viewport| {
+        dialog.modal_bounds = Some(ui.surface_bounds(viewport));
         dialog.scroll.set_extent(alert.size.y, viewport.height());
         let panel = Rect::from_min_size(viewport.min - vec2(0., dialog.scroll.offset), alert.size);
         dialog.focus_order.clear();

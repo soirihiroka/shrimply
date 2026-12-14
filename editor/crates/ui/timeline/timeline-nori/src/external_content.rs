@@ -181,10 +181,20 @@ fn store_clipboard_visual_file(path: &Path) -> Result<Option<PathBuf>, String> {
     }
     let mut bytes = Vec::new();
     File::open(path)
-        .map_err(|error| format!("could not open clipboard visual {}: {error}", path.display()))?
+        .map_err(|error| {
+            format!(
+                "could not open clipboard visual {}: {error}",
+                path.display()
+            )
+        })?
         .take((MAX_CLIPBOARD_IMAGE_BYTES + 1) as u64)
         .read_to_end(&mut bytes)
-        .map_err(|error| format!("could not read clipboard visual {}: {error}", path.display()))?;
+        .map_err(|error| {
+            format!(
+                "could not read clipboard visual {}: {error}",
+                path.display()
+            )
+        })?;
     validate_clipboard_image_length(bytes.len())?;
     if matches!(
         kind,

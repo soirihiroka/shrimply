@@ -603,7 +603,7 @@ impl DragPreview for TransformHandler {
         let changed = self.drag.take().is_some_and(|drag| drag.changed);
         self.snap_scene = None;
         self.snap_feedback = SnapResult::default();
-        cancel_snapshot(edits, self.target, &mut self.snapshot, changed)
+        cancel_snapshot(edits, self.target, self.snapshot.take(), changed, false)
     }
 }
 

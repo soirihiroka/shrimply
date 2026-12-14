@@ -445,7 +445,10 @@ fn measure<N: PlanNode>(
                     if count > 1 && occupied.is_none() {
                         return Err("finite repeat requires a finite cycle; an infinite child never reaches the next repetition".into());
                     }
-                    Size::both(opt_add(repeat_span(occupied, style.gap, count, true)?, padding)?)
+                    Size::both(opt_add(
+                        repeat_span(occupied, style.gap, count, true)?,
+                        padding,
+                    )?)
                 }
                 None => {
                     if repeat_gap.is_none_or(|v| v <= zero)

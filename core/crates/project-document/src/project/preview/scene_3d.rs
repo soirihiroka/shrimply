@@ -589,7 +589,7 @@ impl DragPreview for SceneHandler {
         cancel_snapshot(
             edits,
             self.item_target,
-            self.snapshot.clone(),
+            changed.then(|| self.snapshot.clone()),
             changed,
             true,
         )

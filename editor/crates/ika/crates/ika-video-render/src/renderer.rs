@@ -292,7 +292,10 @@ impl Renderer {
             },
         );
         if levels > 1 {
-            let mut encoder = self.device.device.create_command_encoder(&Default::default());
+            let mut encoder = self
+                .device
+                .device
+                .create_command_encoder(&Default::default());
             self.generate_mips(&mut encoder, &texture, levels);
             self.device.queue.submit(Some(encoder.finish()));
         }

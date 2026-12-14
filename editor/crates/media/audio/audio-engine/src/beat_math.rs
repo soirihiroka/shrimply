@@ -3,7 +3,7 @@ use rayon::prelude::*;
 use super::beat::BeatAnalysis;
 
 pub(crate) fn detect_beats(samples: &[f32], sample_rate: u32) -> Option<BeatAnalysis> {
-    use easyfft::dyn_size::realfft::DynRealFft;
+    use easyfft::const_size::realfft::RealFft;
 
     const FFT_SIZE: usize = 2_048;
     const HOP_SIZE: usize = 512;
@@ -13,14 +13,14 @@ pub(crate) fn detect_beats(samples: &[f32], sample_rate: u32) -> Option<BeatAnal
     if sample_rate == 0 || samples.len() < FFT_SIZE * 2 {
         return None;
     }
-    let window: Vec<f32> = (0..FFT_SIZE)
-        .map(|i| 0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / (FFT_SIZE - 1) as f32).cos())
-        .collect();
+    let window = std::array::from_fn::<f32, FFT_SIZE, _>(|i| {
+        0.5 - 0.5 * (std::f32::consts::TAU * i as f32 / (FFT_SIZE - 1) as f32).cos()
+    });
     let max_bin = (8_000_u64 * FFT_SIZE as u64 / u64::from(sample_rate))
         .clamp(1, (FFT_SIZE / 2) as u64) as usize;
     let mut previous = vec![0.0_f32; max_bin + 1];
     let mut onset = Vec::with_capacity(samples.len() / HOP_SIZE);
-    let mut frame = vec![0.0_f32; FFT_SIZE];
+    let mut frame = [0.0_f32; FFT_SIZE];
     for start in (0..=samples.len() - FFT_SIZE).step_by(HOP_SIZE) {
         for (dst, (&s, &w)) in frame
             .iter_mut()
@@ -71,7 +71,7 @@ pub(crate) fn detect_beats(samples: &[f32], sample_rate: u32) -> Option<BeatAnal
         .into_par_iter()
         .map(|lag| {
             let bpm = frames_per_min as f32 / (lag * HOP_SIZE) as f32;
-            autocorr(&normalized, lag) * log_gauss(bpm / 120.0, 0.5)
+            autocorr(&normalized, lag) * (-0.5 * ((bpm / 120.0).log2() / 0.5).powi(2)).exp()
         })
         .collect();
     let best_idx = argmax(&corr_values)?;
@@ -194,30 +194,33 @@ fn dynamic_period_curve(
         .iter()
         .map(|&log_lag| 0.2 * (-0.5 * ((log_lag - log_global) / 0.75).powi(2)).exp())
         .collect();
-    let scores: Vec<Vec<f32>> = anchors
-        .par_iter()
-        .map(|&anchor| {
+    let mut scores = vec![0.0_f32; anchors.len() * lag_count];
+    scores
+        .par_chunks_mut(lag_count)
+        .zip(&anchors)
+        .for_each(|(row, &anchor)| {
             let window = &onset[anchor.saturating_sub(half_window)
                 ..anchor.saturating_add(half_window).min(onset.len())];
-            let mut row: Vec<f32> = (min_lag..=max_lag)
-                .map(|lag| autocorr(window, lag))
-                .collect();
-            let peak = row.iter().copied().fold(0.0_f32, f32::max);
+            let mut peak = 0.0_f32;
+            for (slot, lag) in row.iter_mut().zip(min_lag..=max_lag) {
+                let v = autocorr(window, lag);
+                *slot = v;
+                peak = peak.max(v);
+            }
             for (score, &bonus) in row.iter_mut().zip(&prior) {
                 if peak > f32::EPSILON {
                     *score /= peak;
                 }
                 *score += bonus;
             }
-            row
-        })
-        .collect();
+        });
 
-    let mut cumulative = scores[0].clone();
+    let mut cumulative = scores[..lag_count].to_vec();
     let mut next = vec![0.0_f32; lag_count];
-    let mut predecessors = vec![vec![0_u16; lag_count]; anchors.len()];
+    let mut predecessors = vec![0_u16; anchors.len() * lag_count];
     for anchor in 1..anchors.len() {
-        let pred_row = &mut predecessors[anchor];
+        let score_row = &scores[anchor * lag_count..(anchor + 1) * lag_count];
+        let pred_row = &mut predecessors[anchor * lag_count..(anchor + 1) * lag_count];
         for i in 0..lag_count {
             let log_lag = log_lags[i];
             let (mut best_p, mut best_score) = (0_usize, f32::NEG_INFINITY);
@@ -229,7 +232,7 @@ fn dynamic_period_curve(
                     best_p = p;
                 }
             }
-            next[i] = scores[anchor][i] + best_score;
+            next[i] = score_row[i] + best_score;
             pred_row[i] = best_p as u16;
         }
         std::mem::swap(&mut cumulative, &mut next);
@@ -240,7 +243,7 @@ fn dynamic_period_curve(
     for anchor in (0..anchors.len()).rev() {
         anchor_periods[anchor] = min_lag + lag_idx;
         if anchor > 0 {
-            lag_idx = usize::from(predecessors[anchor][lag_idx]);
+            lag_idx = usize::from(predecessors[anchor * lag_count + lag_idx]);
         }
     }
 
@@ -268,10 +271,6 @@ fn autocorr(slice: &[f32], lag: usize) -> f32 {
         .map(|(a, b)| a * b)
         .sum::<f32>()
         / (slice.len() - lag) as f32
-}
-
-fn log_gauss(ratio: f32, sigma: f32) -> f32 {
-    (-0.5 * (ratio.log2() / sigma).powi(2)).exp()
 }
 
 fn argmax(values: &[f32]) -> Option<usize> {

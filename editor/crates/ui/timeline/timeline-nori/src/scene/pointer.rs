@@ -120,8 +120,10 @@ pub(crate) fn handle_timeline_input(
                     runtime.scroll.overscroll = None;
                     continue;
                 }
-                let pages =
-                    crate::math::scrollbar_wheel_pages(primary_delta(scroll.delta.x, scroll.delta.y));
+                let pages = crate::math::scrollbar_wheel_pages(primary_delta(
+                    scroll.delta.x,
+                    scroll.delta.y,
+                ));
                 if runtime
                     .scroll
                     .horizontal

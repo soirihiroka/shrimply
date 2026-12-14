@@ -353,7 +353,10 @@ impl Scene {
                 Update::Failed("Speech generation worker stopped unexpectedly".into())
             }
             Some(Ok(value)) => {
-                let job = self.active_caption_speech.take().expect("active job exists");
+                let job = self
+                    .active_caption_speech
+                    .take()
+                    .expect("active job exists");
                 if player_state::snapshot(&self.player).revision != job.revision {
                     Update::Failed("The project changed while speech was being generated".into())
                 } else {
@@ -379,7 +382,9 @@ impl Scene {
                 let start = speech.job.start.snapped(frame_step);
                 let item = AudioItem::builder(
                     start,
-                    start.saturating_add(speech.file.duration).snapped(frame_step),
+                    start
+                        .saturating_add(speech.file.duration)
+                        .snapped(frame_step),
                 )
                 .source_duration(speech.file.duration)
                 .source(AudioSource::Tts(Box::new(speech.settings)))

@@ -59,6 +59,7 @@ impl FillMode {
 struct WorkerState {
     project: Project,
     sessions: HashMap<AudioSourceKey, AudioRenderSession>,
+    scratch: streaming::MixScratch,
     mode: FillMode,
     sample_rate: u32,
     tempo: Option<streaming::TempoFilter>,
@@ -116,28 +117,22 @@ fn drain_commands(
     command_rx: &Receiver<AudioCommand>,
     wait: Option<Option<Duration>>,
 ) -> bool {
-    if let Some(timeout) = wait {
-        let first = match timeout {
-            None => command_rx.recv().ok(),
-            Some(duration) => match command_rx.recv_timeout(duration) {
-                Ok(cmd) => Some(cmd),
-                Err(RecvTimeoutError::Timeout) => return false,
-                Err(RecvTimeoutError::Disconnected) => return true,
-            },
-        };
-        let Some(cmd) = first else {
-            return true;
-        };
-        if state.handle_command(cmd) {
-            return true;
-        }
-    }
-    while let Ok(cmd) = command_rx.try_recv() {
-        if state.handle_command(cmd) {
-            return true;
-        }
-    }
-    false
+    let first = match wait {
+        None => None,
+        Some(None) => match command_rx.recv() {
+            Ok(cmd) => Some(cmd),
+            Err(_) => return true,
+        },
+        Some(Some(d)) => match command_rx.recv_timeout(d) {
+            Ok(cmd) => Some(cmd),
+            Err(RecvTimeoutError::Timeout) => return false,
+            Err(RecvTimeoutError::Disconnected) => return true,
+        },
+    };
+    first
+        .into_iter()
+        .chain(command_rx.try_iter())
+        .any(|cmd| state.handle_command(cmd))
 }
 
 fn worker_loop(
@@ -149,6 +144,7 @@ fn worker_loop(
     let mut state = WorkerState {
         project,
         sessions: HashMap::new(),
+        scratch: streaming::MixScratch::default(),
         mode: FillMode::Idle,
         sample_rate,
         tempo: None,
@@ -183,6 +179,7 @@ fn step(state: &mut WorkerState, shared: &OutputState) -> Result<Option<Duration
                     frame,
                     transport.end_frame.saturating_sub(frame) as usize,
                     state.sample_rate,
+                    &mut state.scratch,
                 )?;
                 store_chunk(state.sample_rate, shared, &transport, frame, samples);
             }
@@ -229,6 +226,7 @@ fn step(state: &mut WorkerState, shared: &OutputState) -> Result<Option<Duration
                 *next_timeline_frame,
                 timeline_frames,
                 state.sample_rate,
+                &mut state.scratch,
             )?;
             let mut samples = if *speed == default_playback_speed() {
                 source
@@ -312,6 +310,7 @@ fn playback_worker_reanchors_tempo_after_missing_device_buffers() {
     let mut state = WorkerState {
         project: Project::default(),
         sessions: HashMap::new(),
+        scratch: streaming::MixScratch::default(),
         mode: FillMode::Play {
             transport,
             speed,

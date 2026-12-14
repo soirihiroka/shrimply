@@ -1,7 +1,7 @@
 use super::decoration::*;
 use crate::audio::waveform;
 use crate::draw_state::{
-    LiveRecordingDraw, NaturalEndMarker, PreviewTimeMode, TimedItemBox, TimelineDraw, WaveformState,
+    LiveRecordingDraw, NaturalEndMarker, PreviewTimeMode, TimelineDraw, WaveformState,
 };
 use crate::geometry::rect;
 use crate::import::VisualMediaKind;
@@ -91,21 +91,16 @@ pub fn draw_video_item(
 ) -> (f64, f64) {
     let (clip_x, clip_width) = item_rect(marker.start, marker.end, draw.timeline_x, draw.view);
     let bounds = rect(clip_x, y, clip_width, TRACK_HEIGHT);
-    draw_timed_item_box(
-        draw.painter,
-        TimedItemBox {
-            marker,
-            bounds,
-            fill: Color::BLUE5,
-            timeline_x: draw.timeline_x,
-            view: draw.view,
-            selected,
-            selected_border_color: Color::BLUE1,
-        },
-        draw.border_color,
-    );
+    draw_timed_item_box(draw, marker, bounds, Color::BLUE5, selected, Color::BLUE1);
     draw_item_icon(draw.painter, bounds, icon, Color::BLUE1);
-    draw_natural_end_marker(draw.painter, marker, draw.timeline_x, y, draw.view, Color::BLUE1);
+    draw_natural_end_marker(
+        draw.painter,
+        marker,
+        draw.timeline_x,
+        y,
+        draw.view,
+        Color::BLUE1,
+    );
     (clip_x, clip_width)
 }
 
@@ -286,8 +281,10 @@ pub fn draw_source_events(
         }
         None
     });
-    draw.painter
-        .stroke_segments(segments, Stroke::new(1.0, Color::BLUE1.alpha_multiply(0.65)));
+    draw.painter.stroke_segments(
+        segments,
+        Stroke::new(1.0, Color::BLUE1.alpha_multiply(0.65)),
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -479,17 +476,12 @@ fn draw_audio_body(
             }
         };
         draw_timed_item_box(
-            draw.painter,
-            TimedItemBox {
-                marker,
-                bounds: rect(clip_x, y, clip_width, TRACK_HEIGHT),
-                fill: fill_color,
-                timeline_x: draw.timeline_x,
-                view: draw.view,
-                selected,
-                selected_border_color: accent,
-            },
-            draw.border_color,
+            draw,
+            marker,
+            rect(clip_x, y, clip_width, TRACK_HEIGHT),
+            fill_color,
+            selected,
+            accent,
         );
         draw_natural_end_marker(draw.painter, marker, draw.timeline_x, y, draw.view, accent);
     }
@@ -566,13 +558,9 @@ fn draw_audio_body(
         .map_or(f64::NEG_INFINITY, |t| {
             item.start.saturating_add(t.duration).as_secs_f64()
         });
-    let outro_start_secs = item
-        .transitions
-        .outro
-        .as_ref()
-        .map_or(f64::INFINITY, |t| {
-            item.end.saturating_sub(t.duration).as_secs_f64()
-        });
+    let outro_start_secs = item.transitions.outro.as_ref().map_or(f64::INFINITY, |t| {
+        item.end.saturating_sub(t.duration).as_secs_f64()
+    });
     let vis_right = visible_clip_x + visible_clip_width;
     for (column, height) in (first..end_col).zip(columns) {
         let bar_left = (draw.timeline_x + column as f64).max(visible_clip_x);

@@ -14,7 +14,16 @@ impl crate::scene::Scene {
             VideoFrameSelection::Items => selection_state::selected_items(&self.selection)
                 .iter()
                 .filter(|k| k.kind == TrackKind::Video)
-                .filter_map(|k| Some(project.video_tracks.get(k.track_index)?.items.get(k.item_index)?.id))
+                .filter_map(|k| {
+                    Some(
+                        project
+                            .video_tracks
+                            .get(k.track_index)?
+                            .items
+                            .get(k.item_index)?
+                            .id,
+                    )
+                })
                 .collect(),
             VideoFrameSelection::Tracks => selection_state::selected_tracks(&self.selection)
                 .iter()
@@ -23,12 +32,19 @@ impl crate::scene::Scene {
                 .flat_map(|t| t.items.iter().map(|i| i.id))
                 .collect(),
         };
-        (project, player_state::snapshot(&self.player).position, item_ids)
+        (
+            project,
+            player_state::snapshot(&self.player).position,
+            item_ids,
+        )
     }
 }
 
 /// Preserve track ordering, enabled state, canvas settings and nested sequence dependencies.
-pub fn selected_video_project(project: &Project, item_ids: &[uuid::Uuid]) -> Result<Project, String> {
+pub fn selected_video_project(
+    project: &Project,
+    item_ids: &[uuid::Uuid],
+) -> Result<Project, String> {
     if item_ids.is_empty() {
         return Err("No video is selected.".into());
     }

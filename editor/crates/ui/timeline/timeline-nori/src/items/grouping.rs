@@ -23,7 +23,9 @@ pub fn group_item_addresses(
     selected_items: &[ItemAddress],
 ) -> Option<Vec<ItemAddress>> {
     assert!(
-        selected_items.iter().all(|a| context.contains_item(project, a)),
+        selected_items
+            .iter()
+            .all(|a| context.contains_item(project, a)),
         "grouped items must belong to their operation context"
     );
     if selected_items.len() < 2 {
@@ -66,7 +68,9 @@ pub fn expand_grouped_item_addresses(
     selected_items: &[ItemAddress],
 ) -> Vec<ItemAddress> {
     assert!(
-        selected_items.iter().all(|a| context.contains_item(project, a)),
+        selected_items
+            .iter()
+            .all(|a| context.contains_item(project, a)),
         "grouped items must belong to their operation context"
     );
     let mut group_ids = HashSet::new();
@@ -105,8 +109,14 @@ pub fn fold_items(project: &mut Project, selected_items: &[ItemKey]) -> Option<V
     if keys.len() < 2 || keys.len() != selected_items.len() {
         return None;
     }
-    let origin = keys.iter().filter_map(|k| item_times(project, *k).map(|t| t.0)).min()?;
-    let end = keys.iter().filter_map(|k| item_times(project, *k).map(|t| t.1)).max()?;
+    let origin = keys
+        .iter()
+        .filter_map(|k| item_times(project, *k).map(|t| t.0))
+        .min()?;
+    let end = keys
+        .iter()
+        .filter_map(|k| item_times(project, *k).map(|t| t.1))
+        .max()?;
     let duration = end.saturating_sub(origin);
     if duration <= Time::ZERO {
         return None;

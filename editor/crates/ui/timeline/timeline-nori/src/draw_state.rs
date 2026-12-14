@@ -71,17 +71,6 @@ impl NaturalEndMarker {
 }
 
 #[derive(Clone, Copy)]
-pub struct TimedItemBox {
-    pub marker: NaturalEndMarker,
-    pub bounds: Rect,
-    pub fill: Color,
-    pub timeline_x: f64,
-    pub view: TimelineViewState,
-    pub selected: bool,
-    pub selected_border_color: Color,
-}
-
-#[derive(Clone, Copy)]
 pub enum PreviewTimeMode {
     Move,
     Resize,
@@ -115,7 +104,6 @@ pub struct TimelineImportPreview {
     pub duration: Time,
     pub visual_kind: Option<import::VisualMediaKind>,
     pub preview: import::ImportPreview,
-    pub y: f64,
 }
 
 #[derive(Clone)]

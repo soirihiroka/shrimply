@@ -1,5 +1,7 @@
-//! Portable font registration, layout, and glyph outlines.
+//! Pure-Rust font registration, layout, hinting, COLR vector paint, and glyph outlines.
 mod layout;
+pub mod shaping;
+
 #[cfg(target_arch = "wasm32")]
 pub use layout::configure_web_fonts;
 #[cfg(any(feature = "catalog", all(target_arch = "wasm32", feature = "portable")))]
@@ -9,21 +11,27 @@ pub use layout::preload_system_fonts;
 #[cfg(feature = "system")]
 pub use layout::system_outlines;
 pub use layout::{
-    LayoutOptions, epoch, family_available, layout, layout_with, register_font_faces,
+    LayoutOptions, configure_default_families, epoch, family_available, layout, layout_with,
+    register_font_faces,
 };
-pub use parley::layout::{Affinity, Cursor, Selection};
+pub use parley::layout::{Affinity, Alignment, Cursor, Selection};
 pub use skrifa::bitmap::{BitmapData, BitmapGlyph, Origin as BitmapOrigin};
 
 use crate::{ShapedText, TextSegment, typography};
 use parley::{Brush, FontData, GlyphRun, Layout, PositionedLayoutItem};
 use skrifa::{
     FontRef, MetadataProvider,
+    color::{Brush as ColrBrush, ColorPainter, CompositeMode, Transform as ColrTransform},
     instance::{LocationRef, NormalizedCoord, Size},
-    outline::{DrawSettings, OutlinePen},
+    outline::{DrawSettings, Engine, HintingInstance, HintingOptions, OutlinePen, SmoothMode, Target},
+    raw::TableProvider,
 };
 use std::sync::Arc;
 
 pub type Paragraph = parley::Layout<()>;
+
+/// Maximum physical ppem where smooth vertical hinting improves stem sharpness.
+const MAX_HINTED_PPEM: f32 = 48.0;
 
 pub fn ui_layout(text: &str, style: &typography::TextStyle) -> Result<Paragraph, String> {
     ui_paragraph(text, style, None)
@@ -46,11 +54,7 @@ pub fn ui_text_block(
     centered: bool,
 ) -> Result<Paragraph, String> {
     use parley::StyleProperty;
-    let slant = match style.style {
-        typography::FontStyle::Normal => parley::FontStyle::Normal,
-        typography::FontStyle::Italic => parley::FontStyle::Italic,
-        typography::FontStyle::Oblique => parley::FontStyle::Oblique(None),
-    };
+    let slant = parley_style(style.style);
     let mut paragraph = layout(
         &crate::Font::from(&style.families),
         text,
@@ -78,6 +82,14 @@ pub fn ui_text_block(
         paragraph.break_all_lines(width);
     }
     Ok(paragraph)
+}
+
+pub(crate) fn parley_style(style: typography::FontStyle) -> parley::FontStyle {
+    match style {
+        typography::FontStyle::Normal => parley::FontStyle::Normal,
+        typography::FontStyle::Italic => parley::FontStyle::Italic,
+        typography::FontStyle::Oblique => parley::FontStyle::Oblique(None),
+    }
 }
 
 pub fn validate(bytes: &[u8]) -> Result<(), String> {
@@ -119,6 +131,13 @@ pub fn outlines(layout: &Layout<()>, max_bytes: usize) -> Result<Arc<ShapedText>
     )))
 }
 
+/// One vector fill layer emitted by a COLRv0/COLRv1 color glyph for GPU rendering.
+#[derive(Clone, Debug)]
+pub struct ColorLayer {
+    pub outline: Vec<TextSegment>,
+    pub color: [f32; 4],
+}
+
 /// A styled outline batch or a glyph that needs its font's paint or bitmap tables.
 pub enum GlyphDrawing<'a> {
     Outline(&'a [TextSegment]),
@@ -130,6 +149,7 @@ pub struct RasterGlyph<'a> {
     pub id: u32,
     pub position: [f32; 2],
     pub size: f32,
+    pub coords: Arc<[NormalizedCoord]>,
 }
 
 impl RasterGlyph<'_> {
@@ -142,6 +162,53 @@ impl RasterGlyph<'_> {
             .metrics(Size::unscaled(), LocationRef::default())
             .units_per_em;
         Some((bitmap, self.size / f32::from(upem)))
+    }
+
+    /// Extract COLRv0/COLRv1 vector layers in layout coordinates for GPU rendering.
+    pub fn colr_layers(&self, foreground: [f32; 4]) -> Option<Result<Vec<ColorLayer>, String>> {
+        let face = parse_face(self.font).ok()?;
+        let color_glyph = face.color_glyphs().get(self.id.into())?;
+        let upem = face
+            .metrics(Size::unscaled(), LocationRef::default())
+            .units_per_em;
+        if upem == 0 {
+            return Some(Err("color font has zero units per em".into()));
+        }
+        let scale = self.size / f32::from(upem);
+        let palette: Vec<[f32; 4]> = face
+            .cpal()
+            .ok()
+            .and_then(|cpal| cpal.color_records_array()?.ok())
+            .map(|records| {
+                records
+                    .iter()
+                    .map(|c| {
+                        [
+                            f32::from(c.red) / 255.,
+                            f32::from(c.green) / 255.,
+                            f32::from(c.blue) / 255.,
+                            f32::from(c.alpha) / 255.,
+                        ]
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        let mut painter = ColrVecPainter {
+            face,
+            coords: self.coords.as_ref(),
+            palette: &palette,
+            foreground,
+            scale,
+            origin: self.position,
+            transforms: vec![ColrTransform::default()],
+            clip_glyphs: Vec::new(),
+            layers: Vec::new(),
+        };
+        match color_glyph.paint(LocationRef::new(self.coords.as_ref()), &mut painter) {
+            Ok(()) if !painter.layers.is_empty() => Some(Ok(painter.layers)),
+            Ok(()) => None,
+            Err(e) => Some(Err(format!("COLR glyph paint: {e}"))),
+        }
     }
 
     pub fn fallback_outline(&self) -> Result<Vec<TextSegment>, String> {
@@ -158,11 +225,178 @@ impl RasterGlyph<'_> {
             pen.draw(
                 &outline,
                 Size::new(self.size),
-                LocationRef::default(),
+                LocationRef::new(self.coords.as_ref()),
                 "glyph outline",
             )?;
         }
         Ok(pen.outline)
+    }
+}
+
+struct ColrVecPainter<'a> {
+    face: FontRef<'a>,
+    coords: &'a [NormalizedCoord],
+    palette: &'a [[f32; 4]],
+    foreground: [f32; 4],
+    scale: f32,
+    origin: [f32; 2],
+    transforms: Vec<ColrTransform>,
+    clip_glyphs: Vec<Option<skrifa::GlyphId>>,
+    layers: Vec<ColorLayer>,
+}
+
+impl ColrVecPainter<'_> {
+    fn resolve_color(&self, palette_index: u16, alpha: f32) -> [f32; 4] {
+        let base = if palette_index == u16::MAX {
+            self.foreground
+        } else {
+            self.palette
+                .get(usize::from(palette_index))
+                .copied()
+                .unwrap_or(self.foreground)
+        };
+        [base[0], base[1], base[2], (base[3] * alpha).clamp(0., 1.)]
+    }
+
+    fn brush_color(&self, brush: &ColrBrush<'_>) -> [f32; 4] {
+        match brush {
+            ColrBrush::Solid {
+                palette_index,
+                alpha,
+            } => self.resolve_color(*palette_index, *alpha),
+            ColrBrush::LinearGradient { color_stops, .. }
+            | ColrBrush::RadialGradient { color_stops, .. }
+            | ColrBrush::SweepGradient { color_stops, .. } => {
+                let mid = color_stops.get(color_stops.len() / 2);
+                mid.map_or(self.foreground, |s| {
+                    self.resolve_color(s.palette_index, s.alpha)
+                })
+            }
+        }
+    }
+
+    fn emit_glyph(&mut self, glyph_id: skrifa::GlyphId, color: [f32; 4]) {
+        if color[3] <= 0. {
+            return;
+        }
+        let Some(outline) = self.face.outline_glyphs().get(glyph_id) else {
+            return;
+        };
+        let t = self.transforms.last().copied().unwrap_or_default();
+        let mut pen = TransformPen {
+            outline: Vec::new(),
+            current: [0.; 2],
+            transform: t,
+            scale: f64::from(self.scale),
+            origin: self.origin.map(f64::from),
+        };
+        if outline
+            .draw(
+                DrawSettings::unhinted(Size::unscaled(), LocationRef::new(self.coords)),
+                &mut pen,
+            )
+            .is_ok()
+            && !pen.outline.is_empty()
+        {
+            self.layers.push(ColorLayer {
+                outline: pen.outline,
+                color,
+            });
+        }
+    }
+}
+
+fn mul_colr(a: ColrTransform, b: ColrTransform) -> ColrTransform {
+    ColrTransform {
+        xx: a.xx * b.xx + a.xy * b.yx,
+        yx: a.yx * b.xx + a.yy * b.yx,
+        xy: a.xx * b.xy + a.xy * b.yy,
+        yy: a.yx * b.xy + a.yy * b.yy,
+        dx: a.xx * b.dx + a.xy * b.dy + a.dx,
+        dy: a.yx * b.dx + a.yy * b.dy + a.dy,
+    }
+}
+
+impl ColorPainter for ColrVecPainter<'_> {
+    fn push_transform(&mut self, transform: ColrTransform) {
+        let cur = self.transforms.last().copied().unwrap_or_default();
+        self.transforms.push(mul_colr(cur, transform));
+    }
+    fn pop_transform(&mut self) {
+        if self.transforms.len() > 1 {
+            self.transforms.pop();
+        }
+    }
+    fn push_clip_glyph(&mut self, glyph_id: skrifa::GlyphId) {
+        self.clip_glyphs.push(Some(glyph_id));
+    }
+    fn push_clip_box(&mut self, _clip_box: skrifa::raw::types::BoundingBox<f32>) {
+        self.clip_glyphs.push(None);
+    }
+    fn pop_clip(&mut self) {
+        self.clip_glyphs.pop();
+    }
+    fn fill(&mut self, brush: ColrBrush<'_>) {
+        if let Some(glyph_id) = self.clip_glyphs.iter().rev().flatten().next().copied() {
+            let color = self.brush_color(&brush);
+            self.emit_glyph(glyph_id, color);
+        }
+    }
+    fn fill_glyph(
+        &mut self,
+        glyph_id: skrifa::GlyphId,
+        _brush_transform: Option<ColrTransform>,
+        brush: ColrBrush<'_>,
+    ) {
+        let color = self.brush_color(&brush);
+        self.emit_glyph(glyph_id, color);
+    }
+    fn push_layer(&mut self, _composite_mode: CompositeMode) {}
+}
+
+struct TransformPen {
+    outline: Vec<TextSegment>,
+    current: [f64; 2],
+    transform: ColrTransform,
+    scale: f64,
+    origin: [f64; 2],
+}
+
+impl TransformPen {
+    fn pt(&self, x: f32, y: f32) -> [f64; 2] {
+        let tx = f64::from(self.transform.xx * x + self.transform.xy * y + self.transform.dx);
+        let ty = f64::from(self.transform.yx * x + self.transform.yy * y + self.transform.dy);
+        [
+            self.origin[0] + tx * self.scale,
+            self.origin[1] - ty * self.scale,
+        ]
+    }
+}
+
+impl OutlinePen for TransformPen {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.current = self.pt(x, y);
+        self.outline.push(TextSegment::Move(self.current));
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.current = self.pt(x, y);
+        self.outline.push(TextSegment::Line(self.current));
+    }
+    fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
+        let c = self.pt(cx, cy);
+        let end = self.pt(x, y);
+        let cubic = |p: [f64; 2]| std::array::from_fn(|i| p[i] + (c[i] - p[i]) * (2. / 3.));
+        self.outline
+            .push(TextSegment::Curve(cubic(self.current), cubic(end), end));
+        self.current = end;
+    }
+    fn curve_to(&mut self, ax: f32, ay: f32, bx: f32, by: f32, x: f32, y: f32) {
+        let (a, b) = (self.pt(ax, ay), self.pt(bx, by));
+        self.current = self.pt(x, y);
+        self.outline.push(TextSegment::Curve(a, b, self.current));
+    }
+    fn close(&mut self) {
+        self.outline.push(TextSegment::Close);
     }
 }
 
@@ -247,6 +481,7 @@ pub struct OutlineGlyph<'a> {
     pub position: [f32; 2],
     pub key: GlyphKey,
     glyph: skrifa::outline::OutlineGlyph<'a>,
+    collection: skrifa::outline::OutlineGlyphCollection<'a>,
 }
 
 impl OutlineGlyph<'_> {
@@ -254,6 +489,7 @@ impl OutlineGlyph<'_> {
         let size = f32::from_bits(self.key.size);
         pen.offset = origin.map(f64::from);
         pen.skew = f32::from_bits(self.key.skew);
+        pen.scale = 1.;
         pen.draw(
             &self.glyph,
             Size::new(size),
@@ -272,10 +508,49 @@ impl OutlineGlyph<'_> {
         Ok(())
     }
 
-    /// Extract a local outline only on a cache miss.
+    /// Extract a local unhinted outline (exact scalable geometry).
     pub fn outline(&self) -> Result<Vec<TextSegment>, String> {
         let mut pen = Pen::default();
         self.append(&mut pen, [0.; 2])?;
+        Ok(pen.outline)
+    }
+
+    /// Extract a local outline with FreeType-equivalent smooth light vertical hinting
+    /// at UI sizes while preserving exact subpixel advance widths for GPU coverage AA.
+    pub fn outline_hinted(&self, scale: f32) -> Result<Vec<TextSegment>, String> {
+        let size = f32::from_bits(self.key.size);
+        let ppem = size * scale;
+        if !scale.is_finite()
+            || scale <= 0.
+            || ppem > MAX_HINTED_PPEM
+            || self.key.embolden
+            || self.key.skew != 0
+        {
+            return self.outline();
+        }
+        let options = HintingOptions {
+            engine: Engine::AutoFallback,
+            target: Target::Smooth {
+                mode: SmoothMode::Light,
+                symmetric_rendering: true,
+                preserve_linear_metrics: true,
+            },
+        };
+        let Ok(hinter) = HintingInstance::new(
+            &self.collection,
+            Size::new(ppem),
+            LocationRef::new(self.key.coords.as_ref()),
+            options,
+        ) else {
+            return self.outline();
+        };
+        let mut pen = Pen {
+            scale: 1. / f64::from(scale),
+            ..Pen::default()
+        };
+        self.glyph
+            .draw(DrawSettings::hinted(&hinter, false), &mut pen)
+            .map_err(|e| format!("hinted glyph outline: {e}"))?;
         Ok(pen.outline)
     }
 }
@@ -287,7 +562,7 @@ pub fn visit_glyphs<B: Brush>(
     walk_glyphs(glyphs, false, visit)
 }
 
-fn parse_face(font: &FontData) -> Result<FontRef<'_>, String> {
+pub(crate) fn parse_face(font: &FontData) -> Result<FontRef<'_>, String> {
     FontRef::from_index(font.data.as_ref(), font.index).map_err(|e| format!("text font: {e}"))
 }
 
@@ -304,6 +579,11 @@ fn walk_glyphs<B: Brush>(
     let size = Size::new(run.font_size());
     let colors = face.color_glyphs();
     let bitmaps = face.bitmap_strikes();
+    let coords: Arc<[NormalizedCoord]> = run
+        .normalized_coords()
+        .iter()
+        .map(|c| NormalizedCoord::from_bits(c.to_bits()))
+        .collect();
     let mut key = GlyphKey {
         font: font.data.id(),
         face: font.index,
@@ -314,11 +594,7 @@ fn walk_glyphs<B: Brush>(
             .map_or(0., |angle| angle.to_radians().tan())
             .to_bits(),
         embolden: synthesis.embolden(),
-        coords: run
-            .normalized_coords()
-            .iter()
-            .map(|c| NormalizedCoord::from_bits(c.to_bits()))
-            .collect(),
+        coords: coords.clone(),
     };
     for glyph in glyphs.positioned_glyphs() {
         let id = glyph.id.into();
@@ -334,6 +610,7 @@ fn walk_glyphs<B: Brush>(
                 id: glyph.id,
                 position,
                 size: run.font_size(),
+                coords: coords.clone(),
             }))?;
             continue;
         }
@@ -347,6 +624,7 @@ fn walk_glyphs<B: Brush>(
             key: key.clone(),
             position,
             glyph: outline.ok_or("color and bitmap glyphs require an outline font")?,
+            collection: outlines.clone(),
         }))?;
     }
     Ok(())
@@ -395,23 +673,36 @@ pub(crate) fn exact_outline(
         .then(|| ShapedText::from_outlines(pen.bounds, pen.outline, pen.offset[0], [0.; 2])))
 }
 
-#[derive(Default)]
-struct Pen {
-    outline: Vec<TextSegment>,
+pub(crate) struct Pen {
+    pub(crate) outline: Vec<TextSegment>,
     current: [f64; 2],
-    offset: [f64; 2],
-    skew: f32,
-    bounds: [f64; 4],
+    pub(crate) offset: [f64; 2],
+    pub(crate) skew: f32,
+    pub(crate) scale: f64,
+    pub(crate) bounds: [f64; 4],
+}
+
+impl Default for Pen {
+    fn default() -> Self {
+        Self {
+            outline: Vec::new(),
+            current: [0.; 2],
+            offset: [0.; 2],
+            skew: 0.,
+            scale: 1.,
+            bounds: [0.; 4],
+        }
+    }
 }
 
 impl Pen {
-    fn check_budget(&self, max_bytes: usize) -> Result<(), String> {
+    pub(crate) fn check_budget(&self, max_bytes: usize) -> Result<(), String> {
         (self.outline.len() <= max_bytes / size_of::<TextSegment>())
             .then_some(())
             .ok_or_else(|| "text exceeds its glyph outline byte budget".into())
     }
 
-    fn draw<'a>(
+    pub(crate) fn draw<'a>(
         &mut self,
         glyph: &skrifa::outline::OutlineGlyph<'_>,
         size: Size,
@@ -426,8 +717,8 @@ impl Pen {
 
     fn point(&mut self, x: f32, y: f32) -> [f64; 2] {
         let point = [
-            self.offset[0] + f64::from(x + self.skew * y),
-            self.offset[1] - f64::from(y),
+            self.offset[0] + f64::from(x + self.skew * y) * self.scale,
+            self.offset[1] - f64::from(y) * self.scale,
         ];
         for (axis, value) in point.into_iter().enumerate() {
             self.bounds[axis] = self.bounds[axis].min(value);

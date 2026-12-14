@@ -89,11 +89,7 @@ thread_local! {
 }
 
 fn canonical_bits(value: f64) -> u64 {
-    if value == 0.0 {
-        0
-    } else {
-        value.to_bits()
-    }
+    if value == 0.0 { 0 } else { value.to_bits() }
 }
 
 fn coord(value: f64) -> Result<f32, String> {
@@ -127,7 +123,11 @@ impl Flow {
             let pad = coord(self.padding)?;
             let _ = coord(self.gap)?;
             let pad2 = pad + pad;
-            let w = if self.fit { pad2.min(lim) } else { lim.max(pad2) };
+            let w = if self.fit {
+                pad2.min(lim)
+            } else {
+                lim.max(pad2)
+            };
             let h = match self.height {
                 Some(h) => coord(h)?.max(pad2),
                 None => pad2,

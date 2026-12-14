@@ -701,7 +701,8 @@ mod desktop {
             origin: AssetOrigin,
         ) -> Result<ImportStart, String> {
             crate::external_content::validate_dropped_files(&paths)?;
-            let sync = destination.sync_sources && origin == AssetOrigin::Imported && shared_project();
+            let sync =
+                destination.sync_sources && origin == AssetOrigin::Imported && shared_project();
             Ok(self.push_for(
                 batch,
                 origin,

@@ -48,9 +48,9 @@ impl Scene {
         }
         self.media_refresh.redraw.set(true);
         self.poll_drop_preview();
-        self.drop_preview.as_ref().is_none_or(|p| {
-            !matches!(p.inspection, Some(ProjectFileInspection::Ready(Err(_))))
-        })
+        self.drop_preview
+            .as_ref()
+            .is_none_or(|p| !matches!(p.inspection, Some(ProjectFileInspection::Ready(Err(_)))))
     }
 
     pub(crate) fn take_project_file_inspection(
@@ -80,7 +80,9 @@ impl Scene {
         } else {
             &project
         };
-        let first = paths.first().expect("decoded project file drag is nonempty");
+        let first = paths
+            .first()
+            .expect("decoded project file drag is nonempty");
         let asset = if let Some(asset) = project.asset_files.get(first) {
             asset.clone().with_project_path(first.as_str())
         } else {
@@ -135,7 +137,10 @@ impl Scene {
         let Some(drop) = self.drop_preview.as_mut() else {
             return false;
         };
-        let changed = drop.inspection.as_mut().is_some_and(ProjectFileInspection::poll);
+        let changed = drop
+            .inspection
+            .as_mut()
+            .is_some_and(ProjectFileInspection::poll);
         if matches!(drop.inspection, Some(ProjectFileInspection::Ready(Err(_)))) {
             self.import_preview = None;
             return changed;
@@ -143,15 +148,12 @@ impl Scene {
         let Some(point) = drop.point else {
             return false;
         };
-        let spec = if let Some(info) = drop.inspection.as_ref().and_then(ProjectFileInspection::info)
+        let spec = if let Some(info) = drop
+            .inspection
+            .as_ref()
+            .and_then(ProjectFileInspection::info)
         {
-            placement::PreviewSpec {
-                source: info.source.clone(),
-                duration: info.duration,
-                visual_kind: info.visual_kind,
-                video_streams: info.video_streams,
-                audio_streams: info.audio_streams,
-            }
+            placement::PreviewSpec::from_info(info)
         } else {
             let (visual_kind, video_streams, audio_streams) = match drop.kind {
                 import::FileKind::Visual(import::VisualMediaKind::Video)

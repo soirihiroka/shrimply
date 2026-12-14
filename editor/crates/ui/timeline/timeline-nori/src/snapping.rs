@@ -57,7 +57,11 @@ pub struct Request<'a> {
     pub dragged_group: Option<&'a crate::items::DraggedGroup>,
     pub resize_drag: Option<&'a crate::items::ResizeDrag>,
     #[cfg(not(target_arch = "wasm32"))]
-    pub beats: Option<(&'a crate::audio::beat::BeatMap, u64, crate::TimelineViewState)>,
+    pub beats: Option<(
+        &'a crate::audio::beat::BeatMap,
+        u64,
+        crate::TimelineViewState,
+    )>,
     pub playhead: Time,
     pub distance: Option<Time>,
 }

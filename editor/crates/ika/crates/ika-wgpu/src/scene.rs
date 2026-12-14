@@ -335,8 +335,12 @@ impl GpuRenderer {
             [AddressMode::Repeat; 2],
         );
         let white = image_view(&device, &queue, [1, 1], &[255; 4], RGBA);
-        let materials =
-            materials::Renderer::new(&device, &scene_layout, linear_sampler.clone(), white.clone());
+        let materials = materials::Renderer::new(
+            &device,
+            &scene_layout,
+            linear_sampler.clone(),
+            white.clone(),
+        );
         let meshes = mesh::Renderer::new(&device, linear_sampler.clone(), white.clone());
         let white = Arc::new(bind_resource(
             &device,
@@ -571,7 +575,14 @@ impl GpuRenderer {
                 label: Some("Ika frame"),
             });
         let uses_backdrop = commands.iter().any(DrawCommand::reads_backdrop);
-        self.collect(commands, region, uses_backdrop, frame, &mut root, &mut encoder)?;
+        self.collect(
+            commands,
+            region,
+            uses_backdrop,
+            frame,
+            &mut root,
+            &mut encoder,
+        )?;
         check_pass_draws(None, false, &root)?;
         frame.passes.push(Pass {
             depth: None,
@@ -1230,8 +1241,11 @@ impl GpuRenderer {
                     )?;
                     if let LayerEffect::Pixel(effect) = effect {
                         effect.validate()?;
-                        let filtered =
-                            self.scratch_target(scratch::Kind::FilteredLayer, child_target.size, pass);
+                        let filtered = self.scratch_target(
+                            scratch::Kind::FilteredLayer,
+                            child_target.size,
+                            pass,
+                        );
                         view = filtered.view.clone();
                         scratch = Some(filtered);
                         frame.passes[pass].filter = Some((effect, view.clone()));

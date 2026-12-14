@@ -47,9 +47,7 @@ impl<T: Send + 'static> Query<T> {
     }
 
     fn is_done_or_ready(&self) -> bool {
-        self.0
-            .as_ref()
-            .is_none_or(|rx| !rx.is_empty() || rx.is_closed())
+        !self.is_pending() || self.is_ready()
     }
 
     fn poll(&mut self, closed: impl FnOnce() -> String) -> Option<Result<T, String>> {

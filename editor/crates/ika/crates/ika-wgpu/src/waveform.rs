@@ -140,7 +140,13 @@ impl Waveform {
                 wgpu::BindingResource::TextureView(view),
                 options,
             ),
-            None => self.submit_bg(device, queue, &self.pipeline.pipeline, &self.empty_bg, options),
+            None => self.submit_bg(
+                device,
+                queue,
+                &self.pipeline.pipeline,
+                &self.empty_bg,
+                options,
+            ),
         }
     }
 
@@ -200,9 +206,16 @@ impl Waveform {
         bindings: &wgpu::BindGroup,
         options: Options,
     ) -> Result<(), String> {
-        let flags = u32::from(options.mode == Mode::Parade) | (u32::from(options.premultiplied) << 2);
+        let flags =
+            u32::from(options.mode == Mode::Parade) | (u32::from(options.premultiplied) << 2);
         let mut encoder = device.create_command_encoder(&Default::default());
-        gpu::dispatch_compute(&mut encoder, None, pipeline, bindings, [Self::COLUMNS, 1, 1]);
+        gpu::dispatch_compute(
+            &mut encoder,
+            None,
+            pipeline,
+            bindings,
+            [Self::COLUMNS, 1, 1],
+        );
         queue.write_buffer(&self.options, 0, WaveformParameters::new(flags).as_bytes());
         crate::submit(queue, encoder)?;
         Ok(())

@@ -389,8 +389,43 @@ fn write_output<T: Sample + FromSample<f32>>(
         }
     }
     let mut peaks = [0.0; CHANNELS];
+    let is_playback = matches!(transport.kind, TransportKind::Playback { .. });
+    let mut chunk_idx = samples.map_or(0, |w| {
+        if cursor < w.start_frame {
+            0
+        } else {
+            w.chunks
+                .partition_point(|(start, _)| *start <= cursor)
+                .saturating_sub(1)
+        }
+    });
     for frame in output.chunks_mut(channels) {
-        let (left, right) = next_frame(transport, samples, &mut cursor);
+        let (left, right) = if cursor >= transport.end_frame {
+            (0.0, 0.0)
+        } else {
+            let sample = samples.and_then(|w| {
+                if cursor < w.start_frame {
+                    return None;
+                }
+                while let Some((c_start, data)) = w.chunks.get(chunk_idx) {
+                    let c_end = c_start.saturating_add((data.len() / CHANNELS) as u64);
+                    if cursor < *c_start {
+                        return None;
+                    }
+                    if cursor < c_end {
+                        let off = (cursor - *c_start) as usize * CHANNELS;
+                        return Some((data[off], data[off + 1]));
+                    }
+                    chunk_idx += 1;
+                }
+                None
+            });
+            // Playback underruns occupy device time. Audition waits for the mix.
+            if sample.is_some() || is_playback {
+                cursor += 1;
+            }
+            sample.unwrap_or((0.0, 0.0))
+        };
         write_frame(frame, left, right);
         for (peak, sample) in peaks.iter_mut().zip([left, right]) {
             let amp = sample.abs();
@@ -406,6 +441,7 @@ fn write_output<T: Sample + FromSample<f32>>(
     output_state.levels.record(peaks);
 }
 
+#[cfg(test)]
 fn next_frame(
     transport: &Transport,
     window: Option<&PlaybackWindow>,
@@ -415,7 +451,6 @@ fn next_frame(
         return (0.0, 0.0);
     }
     let samples = window.and_then(|w| w.sample_at(*cursor));
-    // Playback underruns occupy device time. Audition waits for the mix.
     if samples.is_some() || matches!(transport.kind, TransportKind::Playback { .. }) {
         *cursor += 1;
     }

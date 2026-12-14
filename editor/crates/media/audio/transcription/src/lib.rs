@@ -31,22 +31,19 @@ pub fn prepare_transcription_chunks(
     for &(start, end) in ranges {
         let start_frame = start.as_sample_frame(SAMPLE_RATE);
         let frame_count = end.as_sample_frame(SAMPLE_RATE).saturating_sub(start_frame) as usize;
-        let samples: Vec<f32> = mix_project_range(
-            project,
-            &mut sessions,
-            start_frame,
-            frame_count,
-            SAMPLE_RATE,
-        )
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|frame| {
-            let sample = (frame[0] + frame[1]) * 0.5;
-            if sample.is_finite() { sample } else { 0.0 }
-        })
-        .collect();
-        if samples.iter().any(|sample| sample.abs() > f32::EPSILON) {
+        let mut samples =
+            mix_project_range(project, &mut sessions, start_frame, frame_count, SAMPLE_RATE);
+        let mono_len = samples.len() / 2;
+        let mut has_signal = false;
+        for i in 0..mono_len {
+            let s = (samples[i * 2] + samples[i * 2 + 1]) * 0.5;
+            let clean = if s.is_finite() { s } else { 0.0 };
+            has_signal |= clean.abs() > f32::EPSILON;
+            samples[i] = clean;
+        }
+        if has_signal {
+            samples.truncate(mono_len);
+            samples.shrink_to_fit();
             chunks.push(PreparedTranscriptionChunk {
                 start,
                 end,

@@ -1,6 +1,4 @@
-use crate::items::{
-    ALL_TRACK_KINDS, MediaTrack, TimelineItem, TimelineTrack, dispatch_track_kind,
-};
+use crate::items::{ALL_TRACK_KINDS, MediaTrack, TimelineItem, TimelineTrack, dispatch_track_kind};
 use crate::project::{AudioTrack, Project, TrackAddress, TrackKey, TrackKind, VisualTrack};
 use crate::renderer::Color;
 use uuid::Uuid;
@@ -156,14 +154,24 @@ pub(crate) fn row_count(project: &Project) -> usize {
     }
     let (mut path, mut stack) = (Vec::new(), Vec::new());
     for track in &project.video_tracks {
-        visit_nested::<VisualTrack>(project, &track.items, &mut path, 1, &mut stack, &mut |_, _, _| {
-            count += 1
-        });
+        visit_nested::<VisualTrack>(
+            project,
+            &track.items,
+            &mut path,
+            1,
+            &mut stack,
+            &mut |_, _, _| count += 1,
+        );
     }
     for track in &project.audio_tracks {
-        visit_nested::<AudioTrack>(project, &track.items, &mut path, 1, &mut stack, &mut |_, _, _| {
-            count += 1
-        });
+        visit_nested::<AudioTrack>(
+            project,
+            &track.items,
+            &mut path,
+            1,
+            &mut stack,
+            &mut |_, _, _| count += 1,
+        );
     }
     count
 }
@@ -199,13 +207,14 @@ fn push_root_track(
         return;
     }
     path.clear();
-    let mut push = |p: &[Uuid], id: Uuid, depth: usize, make: fn(Vec<Uuid>, Uuid) -> TrackAddress| {
-        entries.push(LayoutRow::Real(TrackRow {
-            address: make(p.to_vec(), id),
-            root_key: None,
-            depth,
-        }));
-    };
+    let mut push =
+        |p: &[Uuid], id: Uuid, depth: usize, make: fn(Vec<Uuid>, Uuid) -> TrackAddress| {
+            entries.push(LayoutRow::Real(TrackRow {
+                address: make(p.to_vec(), id),
+                root_key: None,
+                depth,
+            }));
+        };
     match kind {
         TrackKind::Video => visit_nested::<VisualTrack>(
             project,
@@ -384,7 +393,11 @@ pub fn row_for_track(project: &Project, kind: TrackKind, track_index: usize) -> 
 
 pub fn row_for_address(project: &Project, address: &TrackAddress) -> Option<usize> {
     if project.expanded_sequence_paths.is_empty() && address.is_root() {
-        return row_for_track(project, address.kind(), track_index_in_path(project, address)?);
+        return row_for_track(
+            project,
+            address.kind(),
+            track_index_in_path(project, address)?,
+        );
     }
     TrackLayout::build(project, &[]).row_for_address(address)
 }

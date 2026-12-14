@@ -105,8 +105,12 @@ impl AudioScope {
                     gpu::bg_buf(bindings::PARAMETERS_BINDING, &self.params),
                     gpu::bg_tex(bindings::PLOT_BINDING, &self.output),
                 ];
-                let analyze_bg =
-                    gpu::bind_group(device, "Audio analyze", &self.analyze.layout, &resources[..3]);
+                let analyze_bg = gpu::bind_group(
+                    device,
+                    "Audio analyze",
+                    &self.analyze.layout,
+                    &resources[..3],
+                );
                 let draw_bg = gpu::bind_group(device, "Audio draw", &self.draw.layout, &resources);
                 (buf, analyze_bg, draw_bg)
             };

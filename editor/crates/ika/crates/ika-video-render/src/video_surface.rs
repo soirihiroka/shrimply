@@ -25,8 +25,17 @@ impl Renderer {
         width: u32,
         height: u32,
     ) -> Result<(Buffer, Submission), String> {
-        let packed = plane_bytes(frame, 0, width as usize * 4, height as usize, width as usize * 4)?;
-        Ok((self.upload(&packed)?, Submission::empty(self.device.clone())))
+        let packed = plane_bytes(
+            frame,
+            0,
+            width as usize * 4,
+            height as usize,
+            width as usize * 4,
+        )?;
+        Ok((
+            self.upload(&packed)?,
+            Submission::empty(self.device.clone()),
+        ))
     }
 
     pub(crate) fn import_video(
@@ -60,7 +69,8 @@ impl Renderer {
             Pixel::NV12 | Pixel::P010LE => {
                 let is_10bit = frame.format() == Pixel::P010LE;
                 let (bpp, y_pitch, uv_pitch, uv_h) = yuv_layout(width, height, is_10bit);
-                let y_bytes = plane_bytes(frame, 0, width as usize * bpp, height as usize, y_pitch)?;
+                let y_bytes =
+                    plane_bytes(frame, 0, width as usize * bpp, height as usize, y_pitch)?;
                 let uv_bytes = plane_bytes(
                     frame,
                     1,

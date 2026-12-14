@@ -54,12 +54,18 @@ impl PixelData {
     fn fill_f32_chunk(&self, start_channel: usize, dst: &mut [f32]) {
         match self {
             Self::Rgba8(p) => {
-                for (o, &v) in dst.iter_mut().zip(&p[start_channel..start_channel + dst.len()]) {
+                for (o, &v) in dst
+                    .iter_mut()
+                    .zip(&p[start_channel..start_channel + dst.len()])
+                {
                     *o = f32::from(v) / 255.;
                 }
             }
             Self::Rgba16(p) => {
-                for (o, &v) in dst.iter_mut().zip(&p[start_channel..start_channel + dst.len()]) {
+                for (o, &v) in dst
+                    .iter_mut()
+                    .zip(&p[start_channel..start_channel + dst.len()])
+                {
                     *o = f32::from(v) / 65535.;
                 }
             }
@@ -250,7 +256,10 @@ impl Raster {
             let row_start = y * src_w * 4;
             let row_end = row_start + src_w * 4;
             if let Some(linear) = &linear {
-                for (d, &s) in dst.iter_mut().zip(linear[row_start..row_end].as_chunks::<4>().0) {
+                for (d, &s) in dst
+                    .iter_mut()
+                    .zip(linear[row_start..row_end].as_chunks::<4>().0)
+                {
                     let c = Color::from(s);
                     *d = if opaque { c } else { c.premultiply() };
                 }
@@ -358,7 +367,11 @@ impl Raster {
                 set_gamma(&mut destination, 1.);
             }
             let gray = source.color_space == DataColorSpace::Gray;
-            let layout = if gray { Layout::GrayAlpha } else { Layout::Rgba };
+            let layout = if gray {
+                Layout::GrayAlpha
+            } else {
+                Layout::Rgba
+            };
             let options = TransformOptions {
                 allow_extended_range_rgb_xyz: true,
                 ..Default::default()
@@ -381,7 +394,11 @@ impl Raster {
                 self.0.pixels.fill_f32_chunk(offset, src);
                 let input: &[f32] = if gray {
                     let g = &mut gray_buf[..len / 2];
-                    for (pair, p) in g.as_chunks_mut::<2>().0.iter_mut().zip(src.as_chunks::<4>().0)
+                    for (pair, p) in g
+                        .as_chunks_mut::<2>()
+                        .0
+                        .iter_mut()
+                        .zip(src.as_chunks::<4>().0)
                     {
                         *pair = [p[0], p[3]];
                     }
@@ -392,7 +409,11 @@ impl Raster {
                 transform
                     .transform(input, dst)
                     .map_err(|error| format!("Apply raster color transform: {error:?}"))?;
-                for (out, orig) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0)
+                for (out, orig) in dst
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(src.as_chunks::<4>().0)
                 {
                     out[3] = orig[3];
                 }

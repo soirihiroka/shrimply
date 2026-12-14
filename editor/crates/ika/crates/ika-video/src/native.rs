@@ -245,10 +245,9 @@ impl Decoder {
         };
         if slot.requested != Some(target) {
             let generation = if mode != Mode::Playback
-                || slot
-                    .requested
-                    .is_none_or(|previous| previous.mode != mode || !within_forward_window(previous.time, time))
-            {
+                || slot.requested.is_none_or(|previous| {
+                    previous.mode != mode || !within_forward_window(previous.time, time)
+                }) {
                 slot.result = slot.result.take().filter(Result::is_ok);
                 slot.generation.fetch_add(1, Ordering::AcqRel) + 1
             } else {

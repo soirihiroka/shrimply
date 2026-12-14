@@ -1467,10 +1467,10 @@ impl FfmpegSession {
         self.initialized = true;
 
         let hw_ctx = hw_frames_context(frame);
-        let (software_format, initial_pool_size) = hw_ctx.map_or(
-            (sys::AVPixelFormat::AV_PIX_FMT_NONE, 0),
-            |ctx| (ctx.sw_format, ctx.initial_pool_size),
-        );
+        let (software_format, initial_pool_size) = hw_ctx
+            .map_or((sys::AVPixelFormat::AV_PIX_FMT_NONE, 0), |ctx| {
+                (ctx.sw_format, ctx.initial_pool_size)
+            });
         unsafe {
             let context = self.decoder.info().as_ptr();
             let raw_frame = frame.as_ptr();

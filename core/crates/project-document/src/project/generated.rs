@@ -189,12 +189,12 @@ timeline_struct! {
         tl ellipse_inner_radius_percent: f32 = 0.0,
         tl ellipse_completion_degrees: f32 = 360.0,
         tl fill: Color<u8> = Color::<u8>::from_rgb(53, 132, 228),
-        tl outline_color: Color<u8> = Color::<u8>::BLACK,
+        tl outline_color: Color<u8> = Color::<u8>::TRANSPARENT,
         tl outline_width: f32 = 0.0,
         tl corner_radius: f32 = 0.0,
         #[serde(deserialize_with = "deserialize_timeline_value")]
         tl rounding_strategy: ShapeRoundingStrategy = ShapeRoundingStrategy::Continuous,
-        tl shadow_color: Color<u8> = Color::<u8>::BLACK,
+        tl shadow_color: Color<u8> = Color::<u8>::TRANSPARENT,
         tl shadow_distance: f32 = 0.0,
         tl shadow_direction_degrees: f32 = 90.0,
         tl shadow_width: f32 = 0.0,
@@ -223,12 +223,12 @@ timeline_struct! {
         tl direction: TextDirection = TextDirection::Horizontal,
         tl font_size: f32 = 64.0,
         tl color: Color<u8> = Color::<u8>::WHITE,
-        tl background_color: Color<u8> = Color::<u8>::BLACK,
+        tl background_color: Color<u8> = Color::<u8>::TRANSPARENT,
         tl background_roundness: f32 = 0.0,
         tl background_padding: panko::Vec2 = panko::Vec2::ZERO,
-        tl outline_color: Color<u8> = Color::<u8>::BLACK,
+        tl outline_color: Color<u8> = Color::<u8>::TRANSPARENT,
         tl outline_width: f32 = 0.0,
-        tl shadow_color: Color<u8> = Color::<u8>::BLACK,
+        tl shadow_color: Color<u8> = Color::<u8>::TRANSPARENT,
         tl shadow_distance: f32 = 0.0,
         tl shadow_direction_degrees: f32 = 90.0,
         tl shadow_width: f32 = 0.0,
@@ -342,6 +342,8 @@ impl VisualItem {
                 font_families: vec![FontFamily::GoogleFonts {
                     name: DEFAULT_TEXT_FONT_FAMILY.to_string(),
                 }],
+                outline_color: TimelineValue::new_const(Color::<u8>::BLACK),
+                shadow_color: TimelineValue::new_const(Color::<u8>::BLACK),
                 ..TextItem::default()
             })),
         )
@@ -352,7 +354,11 @@ impl VisualItem {
             start,
             end,
             Self::centered_transform(canvas_size, panko::Vec2::splat(150.0)),
-            VisualSource::Shape(Box::default()),
+            VisualSource::Shape(Box::new(ShapeItem {
+                outline_color: TimelineValue::new_const(Color::<u8>::BLACK),
+                shadow_color: TimelineValue::new_const(Color::<u8>::BLACK),
+                ..ShapeItem::default()
+            })),
         )
     }
 

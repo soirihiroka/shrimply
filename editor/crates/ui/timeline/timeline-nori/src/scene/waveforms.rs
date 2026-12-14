@@ -92,7 +92,11 @@ impl Waveforms {
         if self.inspected == id {
             return;
         }
-        if self.job.as_ref().is_some_and(|j| Some(j.item) == self.inspected) {
+        if self
+            .job
+            .as_ref()
+            .is_some_and(|j| Some(j.item) == self.inspected)
+        {
             self.cancel();
         }
         self.inspected = id;

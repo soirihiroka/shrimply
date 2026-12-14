@@ -150,7 +150,13 @@ pub fn apply(project: &mut Project, info: &MediaInfo, preview: &ImportPreview) -
         let Some(track) = project.video_tracks.get_mut(track_index) else {
             continue;
         };
-        let item_index = insert_imported(&mut track.items, item, preview.start, preview.end, overwrite);
+        let item_index = insert_imported(
+            &mut track.items,
+            item,
+            preview.start,
+            preview.end,
+            overwrite,
+        );
         selection.push(ItemKey {
             kind: TrackKind::Video,
             track_index,
@@ -170,7 +176,13 @@ pub fn apply(project: &mut Project, info: &MediaInfo, preview: &ImportPreview) -
         let Some(track) = project.audio_tracks.get_mut(track_index) else {
             continue;
         };
-        let item_index = insert_imported(&mut track.items, item, preview.start, preview.end, overwrite);
+        let item_index = insert_imported(
+            &mut track.items,
+            item,
+            preview.start,
+            preview.end,
+            overwrite,
+        );
         selection.push(ItemKey {
             kind: TrackKind::Audio,
             track_index,

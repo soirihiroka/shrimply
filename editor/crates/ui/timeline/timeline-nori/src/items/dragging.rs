@@ -174,8 +174,12 @@ fn resolve_dragged_group(
                 fill_placement_indicators(&placements, &mut group.blocked_indicators);
             }
             if let Some((start, offsets, new_tracks, valid)) = previous {
-                (group.target_start, group.track_offsets, group.new_tracks, group.valid_drop) =
-                    (start, offsets, new_tracks, valid);
+                (
+                    group.target_start,
+                    group.track_offsets,
+                    group.new_tracks,
+                    group.valid_drop,
+                ) = (start, offsets, new_tracks, valid);
             }
             group.preview_status = DragPreviewStatus::Blocked;
         }

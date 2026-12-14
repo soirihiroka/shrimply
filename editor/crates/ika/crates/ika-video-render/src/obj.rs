@@ -273,7 +273,8 @@ impl Renderer {
                     .map_err(|e| e.to_string())?;
                 let mut half_pixels = Vec::with_capacity(decoded.pixels.len() * 4);
                 for p in &decoded.pixels {
-                    half_pixels.extend_from_slice(&p.map(|v| f16::from_f32(v).to_bits()).to_array());
+                    half_pixels
+                        .extend_from_slice(&p.map(|v| f16::from_f32(v).to_bits()).to_array());
                 }
                 let texture = self.upload_mipmapped_texture(
                     "3D environment",
@@ -306,10 +307,11 @@ impl Renderer {
             )?;
         }
         if region_outline {
-            self.obj
-                .as_mut()
-                .unwrap()
-                .ensure_outline(&self.device, (width, height), float_bytes)?;
+            self.obj.as_mut().unwrap().ensure_outline(
+                &self.device,
+                (width, height),
+                float_bytes,
+            )?;
         }
 
         let mut uniforms = plan.uniforms;

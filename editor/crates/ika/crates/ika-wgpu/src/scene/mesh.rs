@@ -171,7 +171,12 @@ impl Renderer {
         })?;
         let owned_buffers = stages.map(|shader| {
             shader.as_ref().map(|stage| {
-                gpu::buffer_init(device, "Ika mesh arguments", stage.words, BufferUsages::STORAGE)
+                gpu::buffer_init(
+                    device,
+                    "Ika mesh arguments",
+                    stage.words,
+                    BufferUsages::STORAGE,
+                )
             })
         });
         let word_buf = |i: usize| owned_buffers[i].as_ref().unwrap_or(&self.empty_words);

@@ -319,8 +319,16 @@ fn hit_transition_for_target(
             continue;
         };
         let (in_span, numerator, denom) = match side {
-            TransitionSide::Intro => (x > edge_x + ITEM_RESIZE_HANDLE_WIDTH && x <= hx, hx - x, hx - edge_x),
-            TransitionSide::Outro => (x >= hx && x < edge_x - ITEM_RESIZE_HANDLE_WIDTH, x - hx, edge_x - hx),
+            TransitionSide::Intro => (
+                x > edge_x + ITEM_RESIZE_HANDLE_WIDTH && x <= hx,
+                hx - x,
+                hx - edge_x,
+            ),
+            TransitionSide::Outro => (
+                x >= hx && x < edge_x - ITEM_RESIZE_HANDLE_WIDTH,
+                x - hx,
+                edge_x - hx,
+            ),
         };
         if in_span && local_y <= TRACK_HEIGHT * numerator / denom.max(f64::EPSILON) {
             return Some(make(side, TransitionHitAction::Body));

@@ -24,13 +24,17 @@ pub(super) struct Target {
 impl GpuRenderer {
     fn shader_pipeline(&mut self, key: [u8; 32], wgsl: &str) -> Arc<wgpu::ComputePipeline> {
         let device = &self.device;
-        gpu::cache_try_get_or_insert::<_, _, std::convert::Infallible>(&mut self.shaders, key, || {
-            let module = gpu::wgsl_module(device, "Ika pixel shader", wgsl);
-            Ok((
-                gpu::compute_pipeline(device, "Ika shader texture", None, &module, "main"),
-                wgsl.len(),
-            ))
-        })
+        gpu::cache_try_get_or_insert::<_, _, std::convert::Infallible>(
+            &mut self.shaders,
+            key,
+            || {
+                let module = gpu::wgsl_module(device, "Ika pixel shader", wgsl);
+                Ok((
+                    gpu::compute_pipeline(device, "Ika shader texture", None, &module, "main"),
+                    wgsl.len(),
+                ))
+            },
+        )
         .unwrap()
     }
 

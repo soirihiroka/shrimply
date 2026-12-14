@@ -476,7 +476,9 @@ impl ScrubCache {
     // Recycle only the frame this insertion would evict. A cursor or
     // current composition that can replay the old pixels holds another Rc.
     fn recycle(&mut self, size: [u32; 2], usage: wgpu::TextureUsages) -> Option<wgpu::TextureView> {
-        let incoming = (size[0] as usize).saturating_mul(size[1] as usize).saturating_mul(4);
+        let incoming = (size[0] as usize)
+            .saturating_mul(size[1] as usize)
+            .saturating_mul(4);
         let oldest = self.samples.front()?;
         if self.bytes + incoming <= SCRUB_CACHE_BYTES && self.samples.len() < SCRUB_CACHE_FRAMES {
             return None;
@@ -722,10 +724,13 @@ impl BrowserDecoder {
         let id = self.id;
         let slot = match self.slots.get_mut(consumer) {
             Some(slot) => slot,
-            None => self.slots.entry(consumer.to_owned()).or_insert_with(|| Cursor {
-                worker_key: format!("{id}:{consumer}"),
-                ..Default::default()
-            }),
+            None => self
+                .slots
+                .entry(consumer.to_owned())
+                .or_insert_with(|| Cursor {
+                    worker_key: format!("{id}:{consumer}"),
+                    ..Default::default()
+                }),
         };
         if slot.source != source.0.id {
             if slot.source != 0 {
@@ -1082,7 +1087,14 @@ impl DecodedSample {
                     })?
                 });
                 Some((
-                    av1::Grain::decode(&mut gpu.av1, &gpu.device, &gpu.queue, data, size, recycled)?,
+                    av1::Grain::decode(
+                        &mut gpu.av1,
+                        &gpu.device,
+                        &gpu.queue,
+                        data,
+                        size,
+                        recycled,
+                    )?,
                     false,
                 ))
             } else if let Ok(packet) = get(&reply, "prores")?.dyn_into::<Uint8Array>() {
@@ -1106,8 +1118,10 @@ impl DecodedSample {
                 gpu.packet_scratch.resize(packet.length() as usize, 0);
                 packet.copy_to(&mut gpu.packet_scratch);
                 Some((
-                    gpu.braw
-                        .decode(&gpu.packet_scratch, &shrimply_braw::DevelopOptions::default())?,
+                    gpu.braw.decode(
+                        &gpu.packet_scratch,
+                        &shrimply_braw::DevelopOptions::default(),
+                    )?,
                     false,
                 ))
             } else {
@@ -1126,7 +1140,8 @@ impl DecodedSample {
                 rotation: source.metadata().rotation,
             }))
         } else if let Ok(bytes) = get(&reply, "rgba")?.dyn_into::<Uint8Array>() {
-            let mut rgba = unsafe { Arc::<[u8]>::new_zeroed_slice(bytes.length() as usize).assume_init() };
+            let mut rgba =
+                unsafe { Arc::<[u8]>::new_zeroed_slice(bytes.length() as usize).assume_init() };
             bytes.copy_to(Arc::get_mut(&mut rgba).expect("unique RGBA buffer"));
             BrowserSample::Software {
                 id: next_id(),

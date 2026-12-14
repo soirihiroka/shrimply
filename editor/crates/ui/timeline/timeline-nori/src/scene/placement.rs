@@ -9,6 +9,18 @@ pub(super) struct PreviewSpec {
     pub audio_streams: usize,
 }
 
+impl PreviewSpec {
+    pub(super) fn from_info(info: &import::MediaInfo) -> Self {
+        Self {
+            source: info.source.clone(),
+            duration: info.duration,
+            visual_kind: info.visual_kind,
+            video_streams: info.video_streams,
+            audio_streams: info.audio_streams,
+        }
+    }
+}
+
 fn project_drop_row(project: &Project, y: f64) -> Result<Option<usize>, &'static str> {
     if project.expanded_sequence_paths.is_empty() {
         let count = crate::rows::row_count(project);
@@ -89,7 +101,6 @@ impl Scene {
                 target,
                 placement.collision,
             ),
-            y,
         });
         true
     }
@@ -133,16 +144,7 @@ impl Scene {
         let Some(info) = self.bin_info(&paths[0]) else {
             return false;
         };
-        self.set_import_preview(
-            point,
-            PreviewSpec {
-                source: info.source.clone(),
-                duration: info.duration,
-                visual_kind: info.visual_kind,
-                video_streams: info.video_streams,
-                audio_streams: info.audio_streams,
-            },
-        )
+        self.set_import_preview(point, PreviewSpec::from_info(&info))
     }
 
     #[cfg(target_arch = "wasm32")]

@@ -49,6 +49,7 @@ pub(super) fn folder_icon(expanded: bool) -> Icon {
 struct VisibleTrack<'a, T> {
     track_index: usize,
     track: &'a T,
+    address: TrackAddress,
     y: f64,
     tiny: TinyItems<'a>,
 }
@@ -78,10 +79,11 @@ fn for_visible_tracks<'a, Track, Item: TimelineItem>(
             continue;
         }
         let y = row_screen_y(row, draw.view);
+        let address = track_address(track);
         draw_selected_track_fill(
             draw.painter,
             input.selected_tracks,
-            &track_address(track),
+            &address,
             draw.timeline_x,
             y,
             draw.timeline_width,
@@ -90,6 +92,7 @@ fn for_visible_tracks<'a, Track, Item: TimelineItem>(
         let mut ctx = VisibleTrack {
             track_index,
             track,
+            address,
             y,
             tiny: TinyItems::new(draw.scratch, draw.timeline_x, draw.timeline_width),
         };
@@ -133,16 +136,14 @@ fn for_visible_tracks<'a, Track, Item: TimelineItem>(
 
 pub fn draw_tracks<'a>(draw: &TimelineDraw<'a>, input: TrackDrawInput<'a>, rows: (usize, usize)) {
     let mut clip_transitions: Vec<ClipTransitionDraw> = Vec::new();
-    let push_clip_transition = |clips: &mut Vec<ClipTransitionDraw>,
-                                address: ItemAddress,
-                                cut: Time,
-                                duration: Time| {
-        let drag_duration = input
-            .clip_transition_drag
-            .filter(|drag| drag.outgoing == address)
-            .map(|drag| drag.target_duration);
-        clips.push((address, cut, duration, drag_duration));
-    };
+    let push_clip_transition =
+        |clips: &mut Vec<ClipTransitionDraw>, address: ItemAddress, cut: Time, duration: Time| {
+            let drag_duration = input
+                .clip_transition_drag
+                .filter(|drag| drag.outgoing == address)
+                .map(|drag| drag.target_duration);
+            clips.push((address, cut, duration, drag_duration));
+        };
 
     for_visible_tracks(
         draw,
@@ -245,7 +246,12 @@ pub fn draw_tracks<'a>(draw: &TimelineDraw<'a>, input: TrackDrawInput<'a>, rows:
                     input.transition_drag,
                 );
                 if let Some(transition) = item.transitions.to_next.as_ref() {
-                    push_clip_transition(&mut clip_transitions, address, item.end, transition.duration);
+                    push_clip_transition(
+                        &mut clip_transitions,
+                        address,
+                        item.end,
+                        transition.duration,
+                    );
                 }
             });
             tiny.draw_fill(draw.painter, y, Color::BLUE5);
@@ -257,11 +263,7 @@ pub fn draw_tracks<'a>(draw: &TimelineDraw<'a>, input: TrackDrawInput<'a>, rows:
                 y,
                 Color::BLUE1,
             );
-            let target = TrackAddress::Video {
-                sequence_path: Vec::new(),
-                track_id,
-            };
-            draw_cross_track_folded_previews(draw, input, &target, y);
+            draw_cross_track_folded_previews(draw, input, &ctx.address, y);
         },
     );
 
@@ -337,11 +339,7 @@ pub fn draw_tracks<'a>(draw: &TimelineDraw<'a>, input: TrackDrawInput<'a>, rows:
                 y,
                 Color::GREEN1,
             );
-            let target = TrackAddress::Audio {
-                sequence_path: Vec::new(),
-                track_id,
-            };
-            draw_cross_track_folded_previews(draw, input, &target, y);
+            draw_cross_track_folded_previews(draw, input, &ctx.address, y);
             if let Some(recording) = input
                 .live_recording
                 .filter(|r| r.key.kind == TrackKind::Audio && r.key.track_index == ctx.track_index)

@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex, mpsc};
 use std::time::Duration;
@@ -16,7 +16,7 @@ use shrimply_resource_pipeline::fingerprint;
 use uuid::Uuid;
 
 const SAMPLE_RATE: u32 = 22_050;
-const ANALYSIS_CHUNK_SECONDS: i64 = 30;
+const ANALYSIS_CHUNK_FRAMES: u64 = 30 * SAMPLE_RATE as u64;
 const MIN_CONFIDENCE: f32 = 0.35;
 const CACHE_VERSION: u32 = 2;
 
@@ -227,12 +227,7 @@ pub fn timeline_markers(
         }
     };
     for beat_index in first_beat..last_beat {
-        let frame = analysis.beat_frames[beat_index];
-        let source_nanos = Time::from_fraction(
-            frame.min(i64::MAX as u64) as i64,
-            i64::from(analysis.sample_rate),
-        )
-        .as_nanos_i128();
+        let source_nanos = frame_nanos(analysis.beat_frames[beat_index], analysis.sample_rate);
         let kind = if analysis.bar_phase == Some((beat_index % 4) as u8) {
             MarkerKind::Bar
         } else {
@@ -277,19 +272,16 @@ fn cache_path(item: &AudioItem) -> Result<PathBuf, String> {
         .join(format!("{key}.json")))
 }
 
-fn load_cached(path: &Path) -> Option<Option<BeatAnalysis>> {
-    fs::read(path)
-        .ok()
-        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-}
-
 fn load_or_analyze(
     item: &AudioItem,
     is_cancelled: &impl Fn() -> bool,
     cancelled_flag: Arc<AtomicBool>,
 ) -> Result<Option<BeatAnalysis>, String> {
     let path = cache_path(item)?;
-    if let Some(analysis) = load_cached(&path) {
+    if let Some(analysis) = fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+    {
         return Ok(analysis);
     }
     let analysis = analyze(item, is_cancelled, cancelled_flag)?;
@@ -312,20 +304,17 @@ fn analyze(
         SAMPLE_RATE,
         move || cancelled_flag.load(Ordering::Relaxed),
     )?;
-    let mut mono = Vec::with_capacity(source.source_duration.as_sample_frame(SAMPLE_RATE) as usize);
-    let mut start = Time::ZERO;
-    while start < source.source_duration {
+    let start_frame = source.start.as_sample_frame(SAMPLE_RATE);
+    let total_frames = source.source_duration.as_sample_frame(SAMPLE_RATE);
+    let end_frame = start_frame.saturating_add(total_frames);
+    let mut mono = Vec::with_capacity(total_frames as usize);
+    let mut cursor = start_frame;
+    while cursor < end_frame {
         if is_cancelled() {
             return Err("beat analysis cancelled".to_string());
         }
-        let duration = source
-            .source_duration
-            .saturating_sub(start)
-            .min(Time::from_seconds(ANALYSIS_CHUNK_SECONDS));
-        if duration <= Time::ZERO {
-            break;
-        }
-        let samples = renderer.render(&source, start, duration)?;
+        let count = (end_frame - cursor).min(ANALYSIS_CHUNK_FRAMES) as usize;
+        let samples = renderer.render_frames(&source, cursor, count)?;
         mono.extend(
             samples
                 .as_chunks::<2>()
@@ -333,7 +322,7 @@ fn analyze(
                 .iter()
                 .map(|ch| (ch[0] + ch[1]) * 0.5),
         );
-        start = start.saturating_add(duration);
+        cursor += count as u64;
     }
     if is_cancelled() {
         return Err("beat analysis cancelled".to_string());

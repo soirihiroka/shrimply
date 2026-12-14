@@ -145,7 +145,7 @@ pub fn load(
         let samples = renderer.render_frames(&clip, start, length)?;
         accumulate_peaks(
             &mut peaks,
-            stereo_peaks(&samples),
+            stereo_peaks(samples),
             start,
             SAMPLE_RATE,
             density,

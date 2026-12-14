@@ -248,15 +248,11 @@ pub(crate) fn draw(
     // footer row there. It must not remain in the scroll or tab order.
     let footer_action = form && matches!(style.dismiss, nori_ui::theme::DismissPlacement::Footer);
     let size = modal_size(panel, ui.theme, parent, appearance, form, footer_action);
-    super::dialog::show_modal(
-        dialog,
-        nori_ui::Modal::new(size)
-            .margin(style.margin)
-            .background(ui.colors().background),
-        ui,
-        parent,
-        pointer,
-        |dialog, ui, bounds| {
+    super::dialog::modal(dialog, size)
+        .margin(style.margin)
+        .background(ui.colors().background)
+        .show(ui, parent, pointer, |ui, bounds| {
+            dialog.modal_bounds = Some(ui.surface_bounds(bounds));
             if standalone {
                 use nori_ui::SheetResponse;
                 let response = if export || footer_action {
@@ -305,8 +301,7 @@ pub(crate) fn draw(
                     nori_ui::NavigationPage::Both => {}
                 }
             }
-        },
-    );
+        });
 }
 
 fn navigation(

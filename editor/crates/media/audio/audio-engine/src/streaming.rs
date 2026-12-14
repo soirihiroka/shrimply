@@ -138,6 +138,7 @@ struct FfmpegState {
     decoder: ffmpeg::decoder::Audio,
     resampler: ffmpeg::software::resampling::Context,
     next_resampled_frame: Option<u64>,
+    scratch: codec::ResampleScratch,
 }
 
 enum AudioDecoderBackend {
@@ -148,6 +149,13 @@ enum AudioDecoderBackend {
     Ffmpeg(Box<FfmpegState>),
 }
 
+#[derive(Default)]
+pub(crate) struct MixScratch {
+    track: Vec<f32>,
+    item: Vec<f32>,
+    sequence_stack: Vec<uuid::Uuid>,
+}
+
 pub fn mix_project_range(
     project: &Project,
     sessions: &mut HashMap<AudioSourceKey, AudioRenderSession>,
@@ -155,11 +163,19 @@ pub fn mix_project_range(
     frame_count: usize,
     sample_rate: u32,
 ) -> Vec<f32> {
-    mix_project_range_result(project, sessions, start_frame, frame_count, sample_rate)
-        .unwrap_or_else(|error| {
-            tracing::warn!("Could not mix project audio: {error}");
-            vec![0.0; frame_count * CHANNELS]
-        })
+    let mut scratch = MixScratch::default();
+    mix_project_range_result(
+        project,
+        sessions,
+        start_frame,
+        frame_count,
+        sample_rate,
+        &mut scratch,
+    )
+    .unwrap_or_else(|error| {
+        tracing::warn!("Could not mix project audio: {error}");
+        vec![0.0; frame_count * CHANNELS]
+    })
 }
 
 pub(crate) fn mix_project_range_result(
@@ -168,41 +184,46 @@ pub(crate) fn mix_project_range_result(
     start_frame: u64,
     frame_count: usize,
     sample_rate: u32,
+    scratch: &mut MixScratch,
 ) -> Result<Vec<f32>, String> {
-    if frame_count == 0 || project.audio_tracks.is_empty() {
-        return Ok(vec![0.0; frame_count * CHANNELS]);
+    let mut mixed = vec![0.0; frame_count * CHANNELS];
+    if frame_count > 0 && !project.audio_tracks.is_empty() {
+        mix_tracks_into(
+            project,
+            project.audio_tracks.iter(),
+            sessions,
+            &mut mixed,
+            start_frame,
+            sample_rate,
+            scratch,
+            false,
+        )?;
     }
-    mix_tracks_into(
-        project,
-        project.audio_tracks.iter(),
-        sessions,
-        start_frame,
-        frame_count,
-        sample_rate,
-        &mut Vec::new(),
-        false,
-    )
+    Ok(mixed)
 }
 
-fn mix_project_selected_range(
+pub(super) fn mix_project_selected_into(
     project: &Project,
     sessions: &mut HashMap<AudioSourceKey, AudioRenderSession>,
     indices: &[usize],
     start_frame: u64,
     frame_count: usize,
     sample_rate: u32,
-) -> Vec<f32> {
-    mix_tracks_into(
+    out: &mut Vec<f32>,
+    scratch: &mut MixScratch,
+) {
+    out.resize(frame_count * CHANNELS, 0.0);
+    out.fill(0.0);
+    let _ = mix_tracks_into(
         project,
         indices.iter().map(|&i| &project.audio_tracks[i]),
         sessions,
+        out,
         start_frame,
-        frame_count,
         sample_rate,
-        &mut Vec::new(),
+        scratch,
         true,
-    )
-    .unwrap_or_else(|_| vec![0.0; frame_count * CHANNELS])
+    );
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -210,36 +231,64 @@ fn mix_tracks_into<'a>(
     project: &Project,
     tracks: impl Iterator<Item = &'a AudioTrack>,
     sessions: &mut HashMap<AudioSourceKey, AudioRenderSession>,
+    mixed: &mut [f32],
     start_frame: u64,
-    frame_count: usize,
     sample_rate: u32,
-    sequence_stack: &mut Vec<uuid::Uuid>,
+    scratch: &mut MixScratch,
     ignore_errors: bool,
-) -> Result<Vec<f32>, String> {
-    let mut mixed = vec![0.0; frame_count * CHANNELS];
-    let mut track_scratch = vec![0.0; mixed.len()];
-    let end_frame = start_frame.saturating_add(frame_count as u64);
+) -> Result<(), String> {
+    let end_frame = start_frame.saturating_add((mixed.len() / CHANNELS) as u64);
     for track in tracks {
-        track_scratch.fill(0.0);
-        if let Err(error) = mix_track_range(
+        if !track.enabled {
+            continue;
+        }
+        let gain_db = track
+            .gain_db
+            .clamp(AUDIO_TRACK_GAIN_MIN_DB, AUDIO_TRACK_GAIN_MAX_DB);
+        if gain_db == 0.0 {
+            if let Err(error) = mix_track_range(
+                project,
+                track,
+                sessions,
+                mixed,
+                start_frame,
+                end_frame,
+                sample_rate,
+                scratch,
+            ) {
+                if ignore_errors {
+                    tracing::warn!("Could not mix audio track: {error}");
+                } else {
+                    return Err(error);
+                }
+            }
+            continue;
+        }
+        let mut track_buf = std::mem::take(&mut scratch.track);
+        track_buf.resize(mixed.len(), 0.0);
+        track_buf.fill(0.0);
+        let result = mix_track_range(
             project,
             track,
             sessions,
-            &mut track_scratch,
+            &mut track_buf,
             start_frame,
             end_frame,
             sample_rate,
-            sequence_stack,
-        ) {
+            scratch,
+        );
+        let gain = super::effects::db_gain(gain_db);
+        mix_samples_scaled(mixed, 0, &track_buf, gain);
+        scratch.track = track_buf;
+        if let Err(error) = result {
             if ignore_errors {
                 tracing::warn!("Could not mix audio track: {error}");
             } else {
                 return Err(error);
             }
         }
-        mix_samples(&mut mixed, 0, &track_scratch);
     }
-    Ok(mixed)
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -251,7 +300,7 @@ fn mix_track_range(
     start_frame: u64,
     end_frame: u64,
     sample_rate: u32,
-    sequence_stack: &mut Vec<uuid::Uuid>,
+    scratch: &mut MixScratch,
 ) -> Result<(), String> {
     if !track.enabled {
         return Ok(());
@@ -289,8 +338,9 @@ fn mix_track_range(
         let cached_item = super::modifier_cache::effective_item(render_item)?;
         let render_item = cached_item.as_ref().unwrap_or(render_item);
 
-        let mut samples = if let AudioSource::FoldedSequence(reference) = &render_item.source {
-            mix_folded_sequence_item(
+        let mut item_buf = std::mem::take(&mut scratch.item);
+        let range = if let AudioSource::FoldedSequence(reference) = &render_item.source {
+            let res = mix_folded_sequence_item(
                 project,
                 render_item,
                 *reference,
@@ -298,12 +348,21 @@ fn mix_track_range(
                 overlap_start,
                 overlap_end,
                 sample_rate,
-                sequence_stack,
-            )?
+                scratch,
+                &mut item_buf,
+            );
+            match res {
+                Ok(len) => 0..len,
+                Err(e) => {
+                    scratch.item = item_buf;
+                    return Err(e);
+                }
+            }
         } else {
             if !matches!(render_item.source, AudioSource::Generator(_))
                 && render_item.file.as_os_str().is_empty()
             {
+                scratch.item = item_buf;
                 continue;
             }
             let session = match sessions.entry(AudioSourceKey::new(render_item)) {
@@ -314,33 +373,44 @@ fn mix_track_range(
                 Entry::Vacant(entry) => {
                     shrimply_profiling::increment("Volume decoder cache / Miss");
                     let _m = shrimply_profiling::measure("Volume sampling / Open decoder");
-                    let session = AudioRenderSession::new(render_item, sample_rate)
-                        .map_err(|e| format!("could not open audio item {}: {e}", item.id))?;
+                    let session = match AudioRenderSession::new(render_item, sample_rate) {
+                        Ok(s) => s,
+                        Err(e) => {
+                            scratch.item = item_buf;
+                            return Err(format!("could not open audio item {}: {e}", item.id));
+                        }
+                    };
                     entry.insert(session)
                 }
             };
             let needed = overlap_end.saturating_sub(overlap_start) as usize;
             let _m = shrimply_profiling::measure("Volume sampling / Decode item");
-            session
-                .render_processed_item_frames(render_item, overlap_start, needed)
-                .map_err(|e| format!("could not render audio item {}: {e}", item.id))?
+            match session.render_processed_item_frames(
+                render_item,
+                overlap_start,
+                needed,
+                &mut item_buf,
+            ) {
+                Ok(r) => r,
+                Err(e) => {
+                    scratch.item = item_buf;
+                    return Err(format!("could not render audio item {}: {e}", item.id));
+                }
+            }
         };
 
+        let slice = &mut item_buf[range];
         for transition in [incoming_tx, outgoing_tx].into_iter().flatten() {
-            apply_audio_clip_transition_gain(&mut samples, transition, overlap_start, sample_rate);
+            apply_audio_clip_transition_gain(slice, transition, overlap_start, sample_rate);
         }
-        mix_samples(
+        mix_samples_scaled(
             mixed,
             overlap_start.saturating_sub(start_frame) as usize,
-            &samples,
+            slice,
+            1.0,
         );
+        scratch.item = item_buf;
     }
-    let gain = super::effects::db_gain(
-        track
-            .gain_db
-            .clamp(AUDIO_TRACK_GAIN_MIN_DB, AUDIO_TRACK_GAIN_MAX_DB),
-    );
-    mixed.iter_mut().for_each(|sample| *sample *= gain);
     Ok(())
 }
 
@@ -427,9 +497,10 @@ fn mix_folded_sequence_item(
     start_frame: u64,
     end_frame: u64,
     sample_rate: u32,
-    sequence_stack: &mut Vec<uuid::Uuid>,
-) -> Result<Vec<f32>, String> {
-    if sequence_stack.contains(&reference.sequence_id) {
+    scratch: &mut MixScratch,
+    output: &mut Vec<f32>,
+) -> Result<usize, String> {
+    if scratch.sequence_stack.contains(&reference.sequence_id) {
         return Err(format!(
             "cyclic folded sequence reference involving {}",
             reference.sequence_id
@@ -459,7 +530,9 @@ fn mix_folded_sequence_item(
             })
             .collect();
         let Some(start) = source_frames.iter().flatten().copied().min() else {
-            return Ok(vec![0.0; frame_count * CHANNELS]);
+            output.resize(frame_count * CHANNELS, 0.0);
+            output.fill(0.0);
+            return Ok(frame_count * CHANNELS);
         };
         let end = source_frames
             .iter()
@@ -474,38 +547,54 @@ fn mix_folded_sequence_item(
             Some(source_frames),
         )
     };
-    sequence_stack.push(reference.sequence_id);
-    let nested = mix_tracks_into(
-        project,
-        sequence.audio_tracks.iter(),
-        sessions,
-        source_start,
-        source_count,
-        sample_rate,
-        sequence_stack,
-        false,
-    );
-    sequence_stack.pop();
-    let mut output = match (nested?, remapped) {
-        (nested, None) => nested,
-        (nested, Some(source_frames)) => {
-            let mut output = vec![0.0; source_frames.len() * CHANNELS];
-            for (frame, source) in source_frames.into_iter().enumerate() {
-                if let Some(src) = source {
-                    let src = src.saturating_sub(source_start) as usize * CHANNELS;
-                    if src + 1 < nested.len() {
-                        output[frame * CHANNELS..frame * CHANNELS + CHANNELS]
-                            .copy_from_slice(&nested[src..src + CHANNELS]);
-                    }
+    scratch.sequence_stack.push(reference.sequence_id);
+    if let Some(source_frames) = remapped {
+        let mut nested = vec![0.0; source_count * CHANNELS];
+        let res = mix_tracks_into(
+            project,
+            sequence.audio_tracks.iter(),
+            sessions,
+            &mut nested,
+            source_start,
+            sample_rate,
+            scratch,
+            false,
+        );
+        scratch.sequence_stack.pop();
+        res?;
+        output.resize(source_frames.len() * CHANNELS, 0.0);
+        output.fill(0.0);
+        for (frame, source) in source_frames.into_iter().enumerate() {
+            if let Some(src) = source {
+                let src = src.saturating_sub(source_start) as usize * CHANNELS;
+                if src + 1 < nested.len() {
+                    output[frame * CHANNELS..frame * CHANNELS + CHANNELS]
+                        .copy_from_slice(&nested[src..src + CHANNELS]);
                 }
             }
-            output
         }
-    };
-    let local_start = timeline_start.saturating_sub(item.start);
-    super::effects::Processor::new(item, sample_rate)?.process(&mut output, item, local_start)?;
-    apply_transition_gain(&mut output, item, start_frame, sample_rate);
-    Ok(output)
+    } else {
+        output.resize(frame_count * CHANNELS, 0.0);
+        output.fill(0.0);
+        let res = mix_tracks_into(
+            project,
+            sequence.audio_tracks.iter(),
+            sessions,
+            output,
+            source_start,
+            sample_rate,
+            scratch,
+            false,
+        );
+        scratch.sequence_stack.pop();
+        res?;
+    }
+    if modifier_hash(item) != 0 {
+        let local_start = timeline_start.saturating_sub(item.start);
+        super::effects::Processor::new(item, sample_rate)?.process(output, item, local_start)?;
+    }
+    apply_transition_gain(output, item, start_frame, sample_rate);
+    Ok(output.len())
 }
 
 pub fn mix_project_offline(
@@ -534,8 +623,7 @@ pub fn mix_project_offline(
 pub struct OfflineProjectMix<'a> {
     project: &'a Project,
     tracks: Vec<(&'a AudioTrack, HashMap<AudioSourceKey, AudioRenderSession>)>,
-    track_scratch: Vec<f32>,
-    sequence_stack: Vec<uuid::Uuid>,
+    scratch: MixScratch,
     sample_rate: u32,
     timeline_start: u64,
     total_frames: u64,
@@ -557,8 +645,7 @@ impl<'a> OfflineProjectMix<'a> {
             project,
             total_work: total_frames.saturating_mul(tracks.len() as u64),
             tracks,
-            track_scratch: Vec::new(),
-            sequence_stack: Vec::new(),
+            scratch: MixScratch::default(),
             sample_rate,
             timeline_start: 0,
             total_frames,
@@ -580,21 +667,18 @@ impl<'a> OfflineProjectMix<'a> {
         let frames = (self.total_frames - self.timeline_start).min(OFFLINE_MIX_CHUNK_FRAMES);
         let end = self.timeline_start + frames;
         let mut mixed = vec![0.0; frames as usize * CHANNELS];
-        self.track_scratch.resize(mixed.len(), 0.0);
         for (track, sessions) in &mut self.tracks {
-            self.track_scratch.fill(0.0);
-            self.sequence_stack.clear();
-            mix_track_range(
+            self.scratch.sequence_stack.clear();
+            mix_tracks_into(
                 self.project,
-                track,
+                std::iter::once(*track),
                 sessions,
-                &mut self.track_scratch,
+                &mut mixed,
                 self.timeline_start,
-                end,
                 self.sample_rate,
-                &mut self.sequence_stack,
+                &mut self.scratch,
+                false,
             )?;
-            mix_samples(&mut mixed, 0, &self.track_scratch);
             self.completed = self.completed.saturating_add(frames);
             if !progress(self.completed, self.total_work) {
                 return Err("Export cancelled".to_string());
@@ -605,17 +689,13 @@ impl<'a> OfflineProjectMix<'a> {
     }
 }
 
-pub struct OfflineAudioRenderer {
+pub(crate) struct OfflineAudioRenderer {
     session: AudioRenderSession,
-    sample_rate: u32,
     cached_item: Option<AudioItem>,
+    buf: Vec<f32>,
 }
 
 impl OfflineAudioRenderer {
-    pub fn new(item: &AudioItem, sample_rate: u32) -> Result<Self, String> {
-        Self::new_with_interrupt(item, sample_rate, || false)
-    }
-
     pub(crate) fn new_with_interrupt(
         item: &AudioItem,
         sample_rate: u32,
@@ -625,29 +705,9 @@ impl OfflineAudioRenderer {
         let render_item = cached_item.as_ref().unwrap_or(item);
         Ok(Self {
             session: AudioRenderSession::new_with_interrupt(render_item, sample_rate, cancelled)?,
-            sample_rate,
             cached_item,
+            buf: Vec::new(),
         })
-    }
-
-    pub fn render(
-        &mut self,
-        item: &AudioItem,
-        start: Time,
-        duration: Time,
-    ) -> Result<Vec<f32>, String> {
-        let timeline_start = self
-            .cached_item
-            .as_ref()
-            .unwrap_or(item)
-            .start
-            .saturating_add(start)
-            .as_sample_frame(self.sample_rate);
-        self.render_frames(
-            item,
-            timeline_start,
-            duration.as_sample_frame(self.sample_rate) as usize,
-        )
     }
 
     pub(crate) fn render_frames(
@@ -655,14 +715,19 @@ impl OfflineAudioRenderer {
         item: &AudioItem,
         timeline_start: u64,
         count: usize,
-    ) -> Result<Vec<f32>, String> {
+    ) -> Result<&[f32], String> {
         let item = self.cached_item.as_ref().unwrap_or(item);
-        self.session
-            .render_processed_item_frames(item, timeline_start, count)
+        let range = self.session.render_processed_item_frames(
+            item,
+            timeline_start,
+            count,
+            &mut self.buf,
+        )?;
+        Ok(&self.buf[range])
     }
 }
 
-pub fn retain_project_sessions(
+pub(crate) fn retain_project_sessions(
     project: &Project,
     sessions: &mut HashMap<AudioSourceKey, AudioRenderSession>,
 ) {
@@ -727,7 +792,8 @@ impl AudioRenderSession {
         item: &AudioItem,
         timeline_start_frame: u64,
         frame_count: usize,
-    ) -> Result<Vec<f32>, String> {
+        samples: &mut Vec<f32>,
+    ) -> Result<std::ops::Range<usize>, String> {
         let compatible = matches!(
             (&self.source, &item.source),
             (SessionSource::Generator { .. }, AudioSource::Generator(_))
@@ -798,7 +864,7 @@ impl AudioRenderSession {
             .saturating_add(warmup)
             .saturating_add(extra_latency);
 
-        let mut samples = match (&mut self.source, &item.source) {
+        match (&mut self.source, &item.source) {
             (
                 SessionSource::Generator {
                     next_source_frame,
@@ -814,33 +880,35 @@ impl AudioRenderSession {
                 phase,
                 input_start,
                 input_frames,
+                samples,
             ),
             (SessionSource::Decoder(dec), _) => {
                 let _m = shrimply_profiling::measure("Volume sampling / Decode samples");
-                dec.decode_item_frames_padded(item, input_start, input_frames)?
+                dec.decode_item_frames_padded(item, input_start, input_frames, samples)?;
             }
             _ => return Err("audio render session source changed unexpectedly".to_string()),
-        };
+        }
 
         let local_start =
             time_from_sample_frame(input_start, self.sample_rate).saturating_sub(item.start);
         {
             let _m = shrimply_profiling::measure("Volume sampling / Apply effects");
-            self.effects.process(&mut samples, item, local_start)?;
+            self.effects.process(samples, item, local_start)?;
         }
-        apply_transition_gain(&mut samples, item, input_start, self.sample_rate);
+        apply_transition_gain(samples, item, input_start, self.sample_rate);
 
-        let discard = warmup.saturating_add(extra_latency);
-        if discard > 0 {
-            samples.drain(..discard.saturating_mul(CHANNELS).min(samples.len()));
+        let discard = warmup.saturating_add(extra_latency).saturating_mul(CHANNELS);
+        let end = discard.saturating_add(frame_count * CHANNELS);
+        if samples.len() < end {
+            samples.resize(end, 0.0);
         }
-        samples.resize(frame_count * CHANNELS, 0.0);
         self.processed_until_frame = Some(timeline_start_frame.saturating_add(frame_count as u64));
         self.effect_input_until_frame = Some(input_start.saturating_add(input_frames as u64));
-        Ok(samples)
+        Ok(discard..end)
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn generate_frames(
     generator: &AudioGenerator,
     item: &AudioItem,
@@ -849,7 +917,8 @@ fn generate_frames(
     phase: &mut f32,
     start_frame: u64,
     frame_count: usize,
-) -> Vec<f32> {
+    output: &mut Vec<f32>,
+) {
     if *next_source_frame != Some(start_frame) {
         *phase = 0.0;
     }
@@ -872,31 +941,46 @@ fn generate_frames(
             seed_at(Time::ZERO),
         )
     });
-    let mut output = Vec::with_capacity(frame_count.saturating_mul(CHANNELS));
-    for frame in 0..frame_count {
-        let timeline_frame = start_frame.saturating_add(frame as u64);
-        let local_frame = (i128::from(timeline_frame) - i128::from(item_start))
-            .clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
-        let (step, pulse_width, seed) = fixed.unwrap_or_else(|| {
-            let t = Time::from_fraction(local_frame, i64::from(sr));
-            (freq_step(t), generator.pulse_width.value_at(t), seed_at(t))
-        });
-        let sample = match generator.waveform {
-            AudioWaveform::Sine => crate::math::audio_sine_sample(*phase),
-            AudioWaveform::SquarePulse => {
-                crate::math::audio_square_pulse_sample(*phase, step, pulse_width)
+    output.clear();
+    output.reserve(frame_count.saturating_mul(CHANNELS));
+    macro_rules! fill_wave {
+        ($eval:expr) => {
+            for frame in 0..frame_count {
+                let timeline_frame = start_frame.saturating_add(frame as u64);
+                let local_frame = (i128::from(timeline_frame) - i128::from(item_start))
+                    .clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
+                let (step, pulse_width, seed) = fixed.unwrap_or_else(|| {
+                    let t = Time::from_fraction(local_frame, i64::from(sr));
+                    (freq_step(t), generator.pulse_width.value_at(t), seed_at(t))
+                });
+                let sample = $eval(*phase, step, pulse_width, seed, local_frame);
+                *phase = (*phase + step).fract();
+                output.extend([sample, sample]);
             }
-            AudioWaveform::Triangle => crate::math::audio_triangle_sample(*phase),
-            AudioWaveform::Sawtooth => crate::math::audio_sawtooth_sample(*phase, step),
-            AudioWaveform::WhiteNoise => crate::math::audio_white_noise_sample(seed, local_frame),
-            AudioWaveform::PinkNoise => crate::math::audio_pink_noise_sample(seed, local_frame),
-            AudioWaveform::BrownNoise => crate::math::audio_brown_noise_sample(seed, local_frame),
         };
-        *phase = (*phase + step).fract();
-        output.extend([sample, sample]);
+    }
+    match generator.waveform {
+        AudioWaveform::Sine => fill_wave!(|p, _, _, _, _| crate::math::audio_sine_sample(p)),
+        AudioWaveform::SquarePulse => {
+            fill_wave!(|p, s, pw, _, _| crate::math::audio_square_pulse_sample(p, s, pw));
+        }
+        AudioWaveform::Triangle => {
+            fill_wave!(|p, _, _, _, _| crate::math::audio_triangle_sample(p));
+        }
+        AudioWaveform::Sawtooth => {
+            fill_wave!(|p, s, _, _, _| crate::math::audio_sawtooth_sample(p, s));
+        }
+        AudioWaveform::WhiteNoise => {
+            fill_wave!(|_, _, _, seed, f| crate::math::audio_white_noise_sample(seed, f));
+        }
+        AudioWaveform::PinkNoise => {
+            fill_wave!(|_, _, _, seed, f| crate::math::audio_pink_noise_sample(seed, f));
+        }
+        AudioWaveform::BrownNoise => {
+            fill_wave!(|_, _, _, seed, f| crate::math::audio_brown_noise_sample(seed, f));
+        }
     }
     *next_source_frame = Some(start_frame.saturating_add(frame_count as u64));
-    output
 }
 
 impl AudioDecoderSession {
@@ -962,6 +1046,7 @@ impl AudioDecoderSession {
                     decoder: opened.decoder,
                     resampler: opened.resampler,
                     next_resampled_frame: None,
+                    scratch: codec::ResampleScratch::new(),
                 }))
             }
         };
@@ -980,19 +1065,20 @@ impl AudioDecoderSession {
         item: &AudioItem,
         timeline_start_frame: u64,
         frame_count: usize,
-    ) -> Result<Vec<f32>, String> {
+        samples: &mut Vec<f32>,
+    ) -> Result<(), String> {
         let available = item
             .end
             .as_sample_frame(self.sample_rate)
             .saturating_sub(timeline_start_frame) as usize;
         let decoded = frame_count.min(available);
-        let mut samples = if decoded == 0 {
-            Vec::new()
+        if decoded == 0 {
+            samples.clear();
         } else {
-            self.decode_item_frames(item, timeline_start_frame, decoded)?
-        };
+            self.decode_item_frames(item, timeline_start_frame, decoded, samples)?;
+        }
         samples.resize(frame_count * CHANNELS, 0.0);
-        Ok(samples)
+        Ok(())
     }
 
     fn decode_item_frames(
@@ -1000,9 +1086,12 @@ impl AudioDecoderSession {
         item: &AudioItem,
         timeline_start_frame: u64,
         frame_count: usize,
-    ) -> Result<Vec<f32>, String> {
+        samples: &mut Vec<f32>,
+    ) -> Result<(), String> {
         if playback_speed_is_zero(item.playback_speed) {
-            return Ok(vec![0.0; frame_count * CHANNELS]);
+            samples.clear();
+            samples.resize(frame_count * CHANNELS, 0.0);
+            return Ok(());
         }
         let playback_speed = playback_speed_or_default(item.playback_speed);
         let timeline_start = time_from_sample_frame(timeline_start_frame, self.sample_rate);
@@ -1013,7 +1102,9 @@ impl AudioDecoderSession {
         let Some((source_start_time, source_end_time)) =
             contiguous_source_range(item, timeline_start, timeline_end)
         else {
-            return self.decode_repeated_item_frames(item, timeline_start_frame, frame_count);
+            *samples =
+                self.decode_repeated_item_frames(item, timeline_start_frame, frame_count)?;
+            return Ok(());
         };
         let source_start = source_start_time.as_sample_frame(self.sample_rate);
         let source_end = source_end_time.as_sample_frame(self.sample_rate);
@@ -1033,7 +1124,8 @@ impl AudioDecoderSession {
                     .max(1) as usize,
             )
         };
-        let mut samples = self.decode_frames(decode_start, source_frames)?;
+        samples.resize(source_frames * CHANNELS, 0.0);
+        self.decode_frames_into(decode_start, samples.as_chunks_mut::<CHANNELS>().0)?;
         if backwards {
             samples.reverse();
             for frame in samples.as_chunks_mut::<CHANNELS>().0 {
@@ -1043,26 +1135,22 @@ impl AudioDecoderSession {
         let processing_speed = playback_speed.abs();
         if processing_speed == default_playback_speed() {
             samples.resize(frame_count * CHANNELS, 0.0);
-            return Ok(samples);
+            return Ok(());
         }
         if item.speed_method == AudioSpeedMethod::PreservePitch
             && let Some(adjusted) = try_tempo_adjust(
                 item,
-                &samples,
+                samples,
                 processing_speed,
                 self.sample_rate,
                 frame_count,
             )
         {
-            return Ok(adjusted);
+            *samples = adjusted;
+            return Ok(());
         }
-        Ok(naive_speed_samples(&samples, processing_speed, frame_count))
-    }
-
-    fn decode_frames(&mut self, start_frame: u64, frame_count: usize) -> Result<Vec<f32>, String> {
-        let mut samples = vec![0.0; frame_count * CHANNELS];
-        self.decode_frames_into(start_frame, samples.as_chunks_mut::<CHANNELS>().0)?;
-        Ok(samples)
+        *samples = naive_speed_samples(samples, processing_speed, frame_count);
+        Ok(())
     }
 
     fn decode_frames_into(
@@ -1264,28 +1352,20 @@ fn receive_available(
 ) -> Result<usize, String> {
     let _m = shrimply_profiling::measure("Audio decode / Receive frames");
     let mut received = 0;
-    let mut decoded = ffmpeg::frame::Audio::empty();
-    let mut resampled = ffmpeg::frame::Audio::empty();
-    let mut resampled_cap = 0;
-    while ff.decoder.receive_frame(&mut decoded).is_ok() {
-        codec::ensure_frame_layout(&mut decoded);
+    while ff.decoder.receive_frame(&mut ff.scratch.decoded).is_ok() {
+        codec::ensure_frame_layout(&mut ff.scratch.decoded);
         let ts_frame = decoded_start_frame(
             ff.stream_time_base,
             ff.stream_start_time,
             sample_rate,
-            &decoded,
+            &ff.scratch.decoded,
         );
-        codec::resample_into(
-            &mut ff.resampler,
-            &decoded,
-            &mut resampled,
-            &mut resampled_cap,
-        )?;
+        let resampled = ff.scratch.resample_decoded(&mut ff.resampler)?;
         let start = ff
             .next_resampled_frame
             .or(ts_frame)
             .unwrap_or_else(|| buffer.end_frame());
-        let count = buffer.append_frame(start, &resampled);
+        let count = buffer.append_frame(start, resampled);
         if count > 0 {
             ff.next_resampled_frame = Some(start.saturating_add(count as u64));
             received += count;
@@ -1309,11 +1389,17 @@ fn decoded_start_frame(
     u64::try_from(total.saturating_add(den / 2).checked_div(den)?).ok()
 }
 
-fn mix_samples(mixed: &mut [f32], destination_frame: usize, samples: &[f32]) {
+fn mix_samples_scaled(mixed: &mut [f32], destination_frame: usize, samples: &[f32], gain: f32) {
     let dst = destination_frame * CHANNELS;
-    let count = (mixed.len().saturating_sub(dst) / CHANNELS).min(samples.len() / CHANNELS);
-    for i in 0..count * CHANNELS {
-        mixed[dst + i] += samples[i];
+    let len = mixed.len().saturating_sub(dst).min(samples.len()) / CHANNELS * CHANNELS;
+    if gain == 1.0 {
+        for (d, &s) in mixed[dst..dst + len].iter_mut().zip(&samples[..len]) {
+            *d += s;
+        }
+    } else {
+        for (d, &s) in mixed[dst..dst + len].iter_mut().zip(&samples[..len]) {
+            *d += s * gain;
+        }
     }
 }
 
@@ -1327,32 +1413,41 @@ fn apply_transition_gain(
     if chunks.is_empty() {
         return;
     }
-    let chunk_start = time_from_sample_frame(timeline_start_frame, sample_rate);
-    let chunk_end = time_from_sample_frame(
-        timeline_start_frame.saturating_add(chunks.len() as u64),
-        sample_rate,
-    );
-    let overlaps_intro = item.transitions.intro.as_ref().is_some_and(|t| {
-        t.duration > Time::ZERO
-            && chunk_start <= item.start.saturating_add(t.duration)
-            && chunk_end >= item.start
-    });
-    let overlaps_outro = item.transitions.outro.as_ref().is_some_and(|t| {
-        t.duration > Time::ZERO
-            && chunk_start <= item.end
-            && chunk_end >= item.end.saturating_sub(t.duration)
-    });
-    if !overlaps_intro && !overlaps_outro {
-        return;
+    let chunk_end_frame = timeline_start_frame.saturating_add(chunks.len() as u64);
+    let mut apply_range = |start: Time, end: Time| {
+        let s = start
+            .as_sample_frame(sample_rate)
+            .max(timeline_start_frame)
+            .min(chunk_end_frame);
+        let e = end
+            .as_sample_frame(sample_rate)
+            .saturating_add(1)
+            .max(timeline_start_frame)
+            .min(chunk_end_frame);
+        let lo = (s - timeline_start_frame) as usize;
+        let hi = (e - timeline_start_frame) as usize;
+        for (i, ch) in chunks[lo..hi].iter_mut().enumerate() {
+            let pos = time_from_sample_frame(s + i as u64, sample_rate);
+            let gain = item.transition_gain(pos);
+            ch[0] *= gain;
+            ch[1] *= gain;
+        }
+    };
+    if let Some(t) = item
+        .transitions
+        .intro
+        .as_ref()
+        .filter(|t| t.duration > Time::ZERO)
+    {
+        apply_range(item.start, item.start.saturating_add(t.duration));
     }
-    for (frame, ch) in chunks.iter_mut().enumerate() {
-        let pos = time_from_sample_frame(
-            timeline_start_frame.saturating_add(frame as u64),
-            sample_rate,
-        );
-        let gain = item.transition_gain(pos);
-        ch[0] *= gain;
-        ch[1] *= gain;
+    if let Some(t) = item
+        .transitions
+        .outro
+        .as_ref()
+        .filter(|t| t.duration > Time::ZERO)
+    {
+        apply_range(item.end.saturating_sub(t.duration), item.end);
     }
 }
 
@@ -1462,6 +1557,7 @@ pub(super) struct TempoFilter {
     next_sample: i64,
     speed: Fraction,
     until_first_output: Option<Vec<f32>>,
+    out_frame: ffmpeg::frame::Audio,
 }
 
 impl TempoFilter {
@@ -1507,6 +1603,7 @@ impl TempoFilter {
             next_sample: 0,
             speed: playback_speed,
             until_first_output: Some(Vec::new()),
+            out_frame: ffmpeg::frame::Audio::empty(),
         })
     }
 
@@ -1536,11 +1633,12 @@ impl TempoFilter {
         }
         let mut sink = self.graph.get("out").expect("validated audio sink");
         let mut output = Vec::new();
-        let mut frame = ffmpeg::frame::Audio::empty();
         loop {
-            match sink.sink().frame(&mut frame) {
+            match sink.sink().frame(&mut self.out_frame) {
                 Ok(()) => {
-                    if let Err(error) = codec::append_frame_f32(&frame, 0, true, &mut output) {
+                    if let Err(error) =
+                        codec::append_frame_f32(&self.out_frame, 0, true, &mut output)
+                    {
                         tracing::warn!("Skipping resampled audio frame: {error}");
                     }
                 }

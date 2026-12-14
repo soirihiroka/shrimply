@@ -108,14 +108,18 @@ impl Choice {
                 None,
             ),
             Command::ThemeColor(accent) => {
-                let fallback = if matches!(accent, Accent::MaterialSeed)
-                    && appearance.system_accent.is_some()
-                {
-                    "System"
-                } else {
-                    "Default"
+                let (color, fallback) = match accent {
+                    Accent::Primary => (appearance.colors.primary, "Default"),
+                    Accent::MaterialSeed => (
+                        appearance.colors.material_seed,
+                        if appearance.system_accent.is_some() {
+                            "System"
+                        } else {
+                            "Default"
+                        },
+                    ),
                 };
-                let label = accent.saved(appearance.colors).map_or_else(
+                let label = color.map_or_else(
                     || fallback.into(),
                     |color| shrimply_components_core::color::color_label(color, false),
                 );
@@ -179,20 +183,6 @@ pub enum Accent {
 }
 
 impl Accent {
-    fn saved(self, colors: ThemeColors) -> Option<Color<u8>> {
-        match self {
-            Self::Primary => colors.primary,
-            Self::MaterialSeed => colors.material_seed,
-        }
-    }
-
-    fn key(self) -> NoriAppearance {
-        match self {
-            Self::Primary => NoriAppearance::Primary,
-            Self::MaterialSeed => NoriAppearance::MaterialSeed,
-        }
-    }
-
     fn effective_color(self, appearance: Appearance) -> Color<u8> {
         match self {
             Self::Primary => appearance.colors.primary.unwrap_or_else(|| {
@@ -257,25 +247,28 @@ impl Settings {
     }
 
     fn poll_servers(&mut self) -> bool {
-        let mut changed = self.bridge.poll_servers();
+        let changed = self.bridge.poll_servers();
+        #[cfg(target_arch = "wasm32")]
+        return changed;
         #[cfg(not(target_arch = "wasm32"))]
         {
-            changed |= self.servers.versions_ready()
+            changed
+                || self.servers.versions_ready()
                 || self
                     .project_config
                     .as_ref()
-                    .is_some_and(project_servers::Config::storage_ready);
+                    .is_some_and(project_servers::Config::storage_ready)
         }
-        changed
     }
 
     fn has_pending_changes(&self) -> bool {
-        let mut pending = self.bridge.has_pending_changes();
+        let pending = self.bridge.has_pending_changes();
+        #[cfg(target_arch = "wasm32")]
+        return pending;
         #[cfg(not(target_arch = "wasm32"))]
         {
-            pending |= self.servers.pending();
+            pending || self.servers.pending()
         }
-        pending
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1025,7 +1018,11 @@ impl App {
                     .ok_or("Enter an opaque CSS color")?,
             )
         };
-        preferences::set_nori_appearance(&self.preferences, accent.key(), input)?;
+        let key = match accent {
+            Accent::Primary => NoriAppearance::Primary,
+            Accent::MaterialSeed => NoriAppearance::MaterialSeed,
+        };
+        preferences::set_nori_appearance(&self.preferences, key, input)?;
         self.set_appearance.update(|current| {
             let mut updated = *current;
             match accent {

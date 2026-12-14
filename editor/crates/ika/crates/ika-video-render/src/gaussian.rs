@@ -271,8 +271,7 @@ impl State {
         if self.target.as_ref().is_some_and(|t| t.size == size) {
             return;
         }
-        let usage =
-            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        let usage = wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
         let (_, accumulation) = wgpu_util::texture_view_2d(
             device,
             "3DGS accumulation",

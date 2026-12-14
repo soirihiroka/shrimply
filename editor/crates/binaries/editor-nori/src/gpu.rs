@@ -68,7 +68,7 @@ impl Gpu {
             ..Default::default()
         }))
         .map_err(|error| error.to_string())?;
-        Self::with_surface(surface, &adapter, device, queue)
+        Self::with_surface(surface, &instance, &adapter, device, queue)
     }
 
     #[cfg(target_arch = "wasm32")]

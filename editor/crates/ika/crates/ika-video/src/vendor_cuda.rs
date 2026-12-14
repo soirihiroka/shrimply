@@ -52,7 +52,11 @@ impl CudaFrames {
             pool: NonNull::new(context).ok_or("Allocate vendor CUDA frame pool")?,
             handles: HashMap::new(),
         };
-        let raw = unsafe { &mut *(*context.pool.as_ptr()).data.cast::<sys::AVHWFramesContext>() };
+        let raw = unsafe {
+            &mut *(*context.pool.as_ptr())
+                .data
+                .cast::<sys::AVHWFramesContext>()
+        };
         raw.format = sys::AVPixelFormat::AV_PIX_FMT_CUDA;
         raw.sw_format = sys::AVPixelFormat::AV_PIX_FMT_RGBA64LE;
         raw.width = i32::try_from(width).map_err(|error| error.to_string())?;

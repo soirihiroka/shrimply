@@ -51,7 +51,11 @@ pub fn ripple_trim_item_addresses(
         .collect();
     let ranges: Vec<_> = selected
         .iter()
-        .filter_map(|a| context.timeline_item_times(project, a).map(|(s, _)| (s, cut)))
+        .filter_map(|a| {
+            context
+                .timeline_item_times(project, a)
+                .map(|(s, _)| (s, cut))
+        })
         .collect();
     let intervals = ripple_intervals_from_ranges(&ranges);
     if intervals.is_empty() {
@@ -62,7 +66,8 @@ pub fn ripple_trim_item_addresses(
         let local_cut = project
             .timeline_time_to_sequence(&address.track(), cut)?
             .snapped(frame_step);
-        dispatch_item_mut!(project.item_mut(address)?, |item| item.trim_start(local_cut));
+        dispatch_item_mut!(project.item_mut(address)?, |item| item
+            .trim_start(local_cut));
     }
     ripple_context_tracks(context, project, &intervals, None)?;
     Some(AddressRippleResult {
@@ -117,8 +122,12 @@ fn local_intervals(
     let ranges = intervals
         .iter()
         .map(|iv| {
-            let a = project.timeline_time_to_sequence(track, iv.start)?.snapped(step);
-            let b = project.timeline_time_to_sequence(track, iv.end)?.snapped(step);
+            let a = project
+                .timeline_time_to_sequence(track, iv.start)?
+                .snapped(step);
+            let b = project
+                .timeline_time_to_sequence(track, iv.end)?
+                .snapped(step);
             Some((a.min(b), a.max(b)))
         })
         .collect::<Option<Vec<_>>>()?;

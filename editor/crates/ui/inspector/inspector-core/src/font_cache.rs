@@ -464,7 +464,7 @@ mod installed {
             .lock()
             .expect("active font registry lock died");
         if !active.contains_key(&family.name) {
-            ika_fonts::native::register_application_fonts(&family.paths)?;
+            ika_fonts::register_application_fonts(&family.paths)?;
             active.insert(family.name, family.directory);
         }
         Ok(())

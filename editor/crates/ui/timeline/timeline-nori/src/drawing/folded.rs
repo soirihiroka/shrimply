@@ -270,7 +270,13 @@ fn draw_expanded_tracks<T: FoldedTiming, S>(
                 }
             }
             finish_track(&mut state, y, &mut clip_transitions);
-            flush_clip_transitions(draw, &mut clip_transitions, input.focused_transition, y, accent);
+            flush_clip_transitions(
+                draw,
+                &mut clip_transitions,
+                input.focused_transition,
+                y,
+                accent,
+            );
             draw_track_divider(
                 draw.painter,
                 draw.timeline_x,

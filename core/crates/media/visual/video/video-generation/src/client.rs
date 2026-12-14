@@ -226,13 +226,12 @@ enum GenerationEvent {
     },
 }
 
-fn response_content_type(response: &reqwest::blocking::Response) -> String {
+fn response_content_type(response: &reqwest::blocking::Response) -> &str {
     response
         .headers()
         .get(CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .unwrap_or_default()
-        .to_string()
 }
 
 fn check_response(
@@ -240,7 +239,6 @@ fn check_response(
     expected_content_type: &str,
 ) -> Result<reqwest::blocking::Response, String> {
     let status = response.status();
-    let content_type = response_content_type(&response);
     if !status.is_success() {
         let body = response.bytes().map_err(|error| error.to_string())?;
         let message = rmp_serde::from_slice::<ErrorEnvelope>(&body)
@@ -248,6 +246,7 @@ fn check_response(
             .unwrap_or_else(|_| status.to_string());
         return Err(format!("Server returned {status}: {message}"));
     }
+    let content_type = response_content_type(&response);
     if !content_type.starts_with(expected_content_type) {
         return Err(format!(
             "Server returned {content_type:?}, expected {expected_content_type}"

@@ -62,7 +62,7 @@ pub fn input_devices() -> Result<Vec<(String, String)>, String> {
 }
 
 pub fn set_live_audio_peak_db(item_id: Uuid, peak_db: f32) {
-    if let Ok(mut peaks) = LIVE_AUDIO_PEAKS.lock() {
+    if let Ok(mut peaks) = LIVE_AUDIO_PEAKS.try_lock() {
         peaks.insert(item_id, peak_db);
     }
 }
@@ -536,33 +536,41 @@ fn build_monitor_output_stream(
     let device = host
         .default_output_device()
         .ok_or("No default output device")?;
-    let config = device
-        .default_output_config()
-        .map_err(|e| e.to_string())?
-        .config();
+    let supported = device.default_output_config().map_err(|e| e.to_string())?;
+    let config = supported.config();
     let channels = (config.channels as usize).max(1);
-    let stream = device
-        .build_output_stream(
-            config,
-            move |out: &mut [f32], _| {
-                if !shared.monitor.load(Ordering::Relaxed) {
-                    out.fill(0.0);
-                    return;
-                }
-                let Ok(mut ring) = shared.monitor_ring.lock() else {
-                    out.fill(0.0);
-                    return;
-                };
-                for frame in out.chunks_mut(channels) {
-                    let left = ring.pop_front().unwrap_or(0.0);
-                    let right = ring.pop_front().unwrap_or(left);
-                    write_frame(frame, left, right);
-                }
-            },
-            |error| tracing::debug!("Live mic monitor stream error: {error}"),
-            None,
-        )
-        .map_err(|e| e.to_string())?;
+    macro_rules! build_mon {
+        ($ty:ty) => {
+            device.build_output_stream(
+                config,
+                move |out: &mut [$ty], _| {
+                    let silence = <$ty>::from_sample(0.0_f32);
+                    if !shared.monitor.load(Ordering::Relaxed) {
+                        out.fill(silence);
+                        return;
+                    }
+                    let Ok(mut ring) = shared.monitor_ring.try_lock() else {
+                        out.fill(silence);
+                        return;
+                    };
+                    for frame in out.chunks_mut(channels) {
+                        let left = ring.pop_front().unwrap_or(0.0);
+                        let right = ring.pop_front().unwrap_or(left);
+                        write_frame(frame, left, right);
+                    }
+                },
+                |error| tracing::debug!("Live mic monitor stream error: {error}"),
+                None,
+            )
+        };
+    }
+    let stream = match supported.sample_format() {
+        cpal::SampleFormat::F32 => build_mon!(f32),
+        cpal::SampleFormat::I16 => build_mon!(i16),
+        cpal::SampleFormat::U16 => build_mon!(u16),
+        other => return Err(format!("Unsupported audio monitor sample format {other:?}")),
+    }
+    .map_err(|e| e.to_string())?;
     stream.play().map_err(|e| e.to_string())?;
     Ok(stream)
 }
@@ -665,7 +673,7 @@ fn process_live_input(shared: &LiveMicShared, agc_gain_db: &mut f32, buf: &mut [
     }
     if monitor
         && !buf.is_empty()
-        && let Ok(mut ring) = shared.monitor_ring.lock()
+        && let Ok(mut ring) = shared.monitor_ring.try_lock()
     {
         let keep = &buf[buf.len().saturating_sub(MAX_MONITOR_SAMPLES)..];
         let overflow = ring

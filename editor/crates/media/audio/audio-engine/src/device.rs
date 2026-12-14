@@ -15,29 +15,6 @@ use super::{AtomicF32, CHANNELS, frames_for_ms};
 
 const SCRUB_PREVIEW_MS: u64 = 120;
 
-/// Initialize the application resources used by CPAL's native AAudio host.
-///
-/// # Safety
-/// Both pointers must belong to this process and remain valid for its lifetime.
-/// `context` must be a retained global reference to the Android application.
-#[cfg(target_os = "android")]
-pub unsafe fn initialize_android_context(
-    vm: *mut std::ffi::c_void,
-    context: *mut std::ffi::c_void,
-) {
-    static INITIALIZED: std::sync::Once = std::sync::Once::new();
-    assert!(
-        !vm.is_null() && !context.is_null(),
-        "Android audio host requires live application resources"
-    );
-    INITIALIZED.call_once(|| unsafe { ndk_context::initialize_android_context(vm, context) });
-    assert_eq!(
-        ndk_context::android_context().vm(),
-        vm,
-        "Android audio VM changed"
-    );
-}
-
 pub(super) fn connect_host() -> Result<cpal::Host, String> {
     #[cfg(target_os = "linux")]
     {

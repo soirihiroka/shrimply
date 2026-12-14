@@ -146,7 +146,13 @@ pub(crate) fn draw_track_label_pane(
                     stylesheet,
                 );
             } else {
-                draw_track_toggle_icon(&row_painter, frame.content_bounds, key.kind, checked, btn_color);
+                draw_track_toggle_icon(
+                    &row_painter,
+                    frame.content_bounds,
+                    key.kind,
+                    checked,
+                    btn_color,
+                );
             }
         }
     }
@@ -208,7 +214,10 @@ fn draw_folded_track_label(
     painter.stroke_segments(
         [
             [vec2(branch_x, y as f32), vec2(branch_x, center_y)],
-            [vec2(branch_x, center_y), vec2(branch_x + BRANCH_LENGTH, center_y)],
+            [
+                vec2(branch_x, center_y),
+                vec2(branch_x + BRANCH_LENGTH, center_y),
+            ],
         ],
         Stroke::new(1.0, track_kind_label_color(kind)),
     );

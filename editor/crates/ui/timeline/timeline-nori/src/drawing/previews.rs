@@ -443,10 +443,13 @@ pub(super) fn draw_cut_preview(
     }
     let stroke = Stroke::new(2.0, Color::new(0.94, 0.84, 0.30, 1.0));
     let segments = cut.keys.iter().flat_map(|key| {
-        layout.row_for_address(&key.track()).into_iter().flat_map(move |row| {
-            let start_y = row_screen_y(row, view);
-            dashed_vertical_segments(cut_x, start_y, start_y + TRACK_HEIGHT, 6.0, 4.0)
-        })
+        layout
+            .row_for_address(&key.track())
+            .into_iter()
+            .flat_map(move |row| {
+                let start_y = row_screen_y(row, view);
+                dashed_vertical_segments(cut_x, start_y, start_y + TRACK_HEIGHT, 6.0, 4.0)
+            })
     });
     painter.stroke_segments(segments, stroke);
 }
@@ -478,7 +481,10 @@ pub(super) fn draw_virtual_track_ghosts(
         );
         painter.system_text(
             vec2((timeline_x + 8.0) as f32, (y + 11.0) as f32),
-            text_args("New %{kind}", &[("kind", text(key.kind.label()).into_owned())]),
+            text_args(
+                "New %{kind}",
+                &[("kind", text(key.kind.label()).into_owned())],
+            ),
             FontId::proportional(LABEL_FONT_SIZE),
             color.alpha_multiply(0.92),
         );

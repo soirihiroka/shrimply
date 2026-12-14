@@ -1,7 +1,7 @@
 //! Budgeted SVG filter plans lowered to Ika's resolved-layer effects.
 
 use crate::{
-    draw::{Corners, Rect},
+    draw::{self, Corners, Rect},
     gpu::{
         canvas::Canvas,
         scene::{Composite, LayerEffect, LayerLight, LayerValues, LightSource},
@@ -269,7 +269,7 @@ impl Plan {
             }],
         };
         for filter in filters {
-            let region = super::usvg_rect(filter.rect().to_rect());
+            let region = draw::svg::rect(filter.rect().to_rect());
             let source = plan.add(Some(region), Operation::Pass(Some(plan.output)))?;
             let mut ctx = Lowerer {
                 plan: &mut plan,
@@ -279,7 +279,7 @@ impl Plan {
                 refs: HashMap::new(),
             };
             for (index, prim) in filter.primitives().iter().enumerate() {
-                let crop = region.intersection(&super::usvg_rect(prim.rect().to_rect()));
+                let crop = region.intersection(&draw::svg::rect(prim.rect().to_rect()));
                 let op = ctx.lower(filter, index, prim)?;
                 ctx.plan.output = ctx.plan.add(
                     crop,
@@ -323,10 +323,16 @@ impl Plan {
         if let Operation::Source = stage.operation {
             return content(None);
         }
+        if let Operation::Leaf(LeafOp::Flood(c)) = stage.operation {
+            if let Some(crop) = stage.crop {
+                canvas.rect(crop, Corners::SQUARE, c);
+            }
+            return;
+        }
         match stage.crop {
             Some(crop) => canvas.mask(
                 || self.operation(canvas, &stage.operation, Some(crop), content),
-                || canvas.rect(crop, Corners::Round(0.), Color::WHITE),
+                || canvas.rect(crop, Corners::SQUARE, Color::WHITE),
             ),
             None => self.operation(canvas, &stage.operation, None, content),
         }
@@ -412,11 +418,7 @@ impl Plan {
                     }
                 }
             }
-            Operation::Leaf(LeafOp::Flood(c)) => {
-                if let Some(r) = crop {
-                    canvas.rect(r, Corners::Round(0.), *c);
-                }
-            }
+            Operation::Leaf(LeafOp::Flood(_)) => unreachable!("flood handled directly"),
             Operation::Leaf(LeafOp::Turbulence(freq, oct, [fractal, linear, stitch], lattice)) => {
                 if let Some(b) = crop {
                     run(

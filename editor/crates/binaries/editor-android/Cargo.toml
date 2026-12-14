@@ -8,7 +8,7 @@ name = "shrimply_android"
 crate-type = ["cdylib"]
 
 [target.'cfg(target_os = "android")'.dependencies]
-ika-fonts = { workspace = true, features = ["fontconfig"] }
+ika-fonts = { workspace = true, features = ["system"] }
 ika-video-render.workspace = true
 jni = "0.22"
 rustls-platform-verifier.workspace = true

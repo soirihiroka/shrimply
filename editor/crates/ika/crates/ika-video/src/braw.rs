@@ -246,11 +246,11 @@ impl BrawSession {
         let (full_w, full_h) = self.dimensions();
         let factor = scale.factor();
         let expected = ((full_w / factor).max(1), (full_h / factor).max(1));
-        if let Some(hit) = self
-            .cursor
-            .cached_hit(index, cached, controls, &self.source, |frame| {
-                (frame.1.native().width(), frame.1.native().height()) == expected
-            })?
+        if let Some(hit) =
+            self.cursor
+                .cached_hit(index, cached, controls, &self.source, |frame| {
+                    (frame.1.native().width(), frame.1.native().height()) == expected
+                })?
         {
             return Ok(NextFrame::Frame(hit));
         }

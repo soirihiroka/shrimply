@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::{Arc, Condvar, Mutex, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::thread;
 
 use hashbrown::HashMap;
@@ -10,8 +10,8 @@ use shrimply_project_document::project::{Project, Time};
 use uuid::Uuid;
 
 use super::{
-    AudioRenderSession, AudioSourceKey, CHANNELS, OFFLINE_MIX_CHUNK_FRAMES,
-    mix_project_selected_range,
+    AudioRenderSession, AudioSourceKey, CHANNELS, MixScratch, OFFLINE_MIX_CHUNK_FRAMES,
+    mix_project_selected_into,
 };
 
 const VOLUME_PEAK_CACHE_CHUNK_FRAMES: usize = 120;
@@ -36,7 +36,7 @@ enum CachedMouthAnalysis {
 #[derive(Default)]
 struct MouthAnalysisCacheState {
     latest_audio_revisions: HashMap<Arc<[Uuid]>, u64>,
-    latest_ranges: HashMap<(u128, Vec<usize>, bool), MouthAnalysisKey>,
+    latest_ranges: HashMap<(u128, Vec<usize>), MouthAnalysisKey>,
     values: HashMap<MouthAnalysisKey, CachedMouthAnalysis>,
 }
 
@@ -47,20 +47,8 @@ impl MouthAnalysisCacheState {
     }
 }
 
-struct MouthQuery<'a> {
-    project: Arc<Project>,
-    track_ids: &'a Arc<[Uuid]>,
-    indices: &'a [usize],
-    item_id: u128,
-    audio_revision: u64,
-    start: Time,
-    end: Time,
-    position: Time,
-    blocking: bool,
-}
-
 struct MouthAnalysisService {
-    cache: Arc<(Mutex<MouthAnalysisCacheState>, Condvar)>,
+    cache: Arc<Mutex<MouthAnalysisCacheState>>,
     commands: mpsc::Sender<(MouthAnalysisKey, Arc<Project>)>,
 }
 
@@ -68,7 +56,6 @@ static MOUTH_ANALYSIS_SERVICE: OnceLock<MouthAnalysisService> = OnceLock::new();
 
 pub struct FrameAudioSampler {
     sample_rate: u32,
-    blocking_mouth: bool,
     revision: Option<u64>,
     audio_revision: u64,
     track_ids: Arc<[Uuid]>,
@@ -85,18 +72,9 @@ impl Default for FrameAudioSampler {
 
 impl FrameAudioSampler {
     pub fn preview(sample_rate: u32) -> Self {
-        Self::new(sample_rate, false)
-    }
-
-    pub fn export(sample_rate: u32) -> Self {
-        Self::new(sample_rate, true)
-    }
-
-    fn new(sample_rate: u32, blocking_mouth: bool) -> Self {
         let sample_rate = sample_rate.max(1);
         Self {
             sample_rate,
-            blocking_mouth,
             revision: None,
             audio_revision: 0,
             track_ids: Arc::from([]),
@@ -119,8 +97,7 @@ impl FrameAudioSampler {
                 .iter()
                 .zip(&project.audio_tracks)
                 .any(|(&id, track)| id != track.id);
-        let revision_changed = self.revision != Some(revision);
-        if revision_changed || tracks_changed {
+        if self.revision != Some(revision) || tracks_changed {
             let shared_project = Arc::new(project.clone());
             self.revision = Some(revision);
             self.audio_revision = mouth_audio_revision(project);
@@ -135,21 +112,20 @@ impl FrameAudioSampler {
         let shared_project = Arc::clone(self.project.as_ref().expect("audio sampler initialized"));
         let volume = self.sample_volume(&shared_project, position, revision);
         let track_ids = Arc::clone(&self.track_ids);
-        let (audio_revision, blocking) = (self.audio_revision, self.blocking_mouth);
+        let audio_revision = self.audio_revision;
         let mouth = FrameMouthMixer::resolving(
             shared_project.audio_tracks.len(),
             move |indices, item_id, start, end| {
-                mouth_analysis_service().resolve(MouthQuery {
-                    project: Arc::clone(&shared_project),
-                    track_ids: &track_ids,
+                mouth_analysis_service().resolve(
+                    &shared_project,
+                    &track_ids,
                     indices,
                     item_id,
                     audio_revision,
                     start,
                     end,
                     position,
-                    blocking,
-                })
+                )
             },
         );
         FrameAudioAnalysis { volume, mouth }
@@ -252,10 +228,7 @@ fn mouth_audio_revision(project: &Project) -> u64 {
 
 fn mouth_analysis_service() -> &'static MouthAnalysisService {
     MOUTH_ANALYSIS_SERVICE.get_or_init(|| {
-        let cache = Arc::new((
-            Mutex::new(MouthAnalysisCacheState::default()),
-            Condvar::new(),
-        ));
+        let cache = Arc::new(Mutex::new(MouthAnalysisCacheState::default()));
         let (commands, receiver) = mpsc::channel();
         let worker_cache = Arc::clone(&cache);
         thread::Builder::new()
@@ -268,8 +241,7 @@ fn mouth_analysis_service() -> &'static MouthAnalysisService {
 
 impl MouthAnalysisService {
     fn set_project(&self, track_ids: &Arc<[Uuid]>, audio_revision: u64) {
-        let (lock, changed) = &*self.cache;
-        let mut state = lock.lock().expect("mouth analysis cache poisoned");
+        let mut state = self.cache.lock().expect("mouth analysis cache poisoned");
         state
             .latest_audio_revisions
             .insert(Arc::clone(track_ids), audio_revision);
@@ -279,80 +251,80 @@ impl MouthAnalysisService {
         state
             .latest_ranges
             .retain(|_, k| k.track_ids != *track_ids || k.audio_revision == audio_revision);
-        changed.notify_all();
     }
 
-    fn resolve(&self, query: MouthQuery<'_>) -> MouthValue {
-        let start_frame = query.start.as_sample_frame(LIP_SYNC_SAMPLE_RATE);
-        let end_frame = query.end.as_sample_frame(LIP_SYNC_SAMPLE_RATE);
-        if query.indices.is_empty() || end_frame <= start_frame {
+    #[allow(clippy::too_many_arguments)]
+    fn resolve(
+        &self,
+        project: &Arc<Project>,
+        track_ids: &Arc<[Uuid]>,
+        indices: &[usize],
+        item_id: u128,
+        audio_revision: u64,
+        start: Time,
+        end: Time,
+        position: Time,
+    ) -> MouthValue {
+        let start_frame = start.as_sample_frame(LIP_SYNC_SAMPLE_RATE);
+        let end_frame = end.as_sample_frame(LIP_SYNC_SAMPLE_RATE);
+        if indices.is_empty() || end_frame <= start_frame {
             return MouthValue::Ready(MouthShape::X);
         }
         let key = MouthAnalysisKey {
-            audio_revision: query.audio_revision,
-            track_ids: Arc::clone(query.track_ids),
-            indices: query.indices.to_vec(),
+            audio_revision,
+            track_ids: Arc::clone(track_ids),
+            indices: indices.to_vec(),
             start_frame,
             end_frame,
         };
-        let (lock, changed) = &*self.cache;
-        let mut state = lock.lock().expect("mouth analysis cache poisoned");
-        if state.latest_audio_revisions.get(query.track_ids) != Some(&query.audio_revision) {
+        let mut state = self.cache.lock().expect("mouth analysis cache poisoned");
+        if state.latest_audio_revisions.get(track_ids) != Some(&audio_revision) {
             return MouthValue::Pending;
         }
-        if let Some(prev) = state.latest_ranges.insert(
-            (query.item_id, query.indices.to_vec(), query.blocking),
-            key.clone(),
-        ) && prev != key
+        if let Some(prev) = state
+            .latest_ranges
+            .insert((item_id, indices.to_vec()), key.clone())
+            && prev != key
             && !state.latest_ranges.values().any(|latest| latest == &prev)
             && matches!(state.values.get(&prev), Some(CachedMouthAnalysis::Pending))
         {
             state.values.remove(&prev);
-            changed.notify_all();
         }
         if !state.values.contains_key(&key) {
             state
                 .values
                 .insert(key.clone(), CachedMouthAnalysis::Pending);
             self.commands
-                .send((key.clone(), query.project))
+                .send((key.clone(), Arc::clone(project)))
                 .expect("mouth analysis worker stopped unexpectedly");
         }
-        loop {
-            match state.values.get(&key) {
-                Some(CachedMouthAnalysis::Ready(cues)) => {
-                    let range_start = time_from_sample_frame(
-                        start_frame.min(i64::MAX as u64),
-                        LIP_SYNC_SAMPLE_RATE,
-                    );
-                    let pos = query.position.saturating_sub(range_start);
-                    let idx = cues.partition_point(|cue| cue.start <= pos);
-                    let shape = idx
-                        .checked_sub(1)
-                        .and_then(|i| cues.get(i))
-                        .filter(|cue| pos < cue.end)
-                        .map_or(MouthShape::X, |cue| cue.shape);
-                    return MouthValue::Ready(shape);
-                }
-                Some(CachedMouthAnalysis::Failed(error)) => {
-                    return MouthValue::Failed(error.clone());
-                }
-                Some(CachedMouthAnalysis::Pending) if query.blocking => {
-                    state = changed.wait(state).expect("mouth analysis cache poisoned");
-                }
-                _ => return MouthValue::Pending,
+        match state.values.get(&key) {
+            Some(CachedMouthAnalysis::Ready(cues)) => {
+                let range_start =
+                    time_from_sample_frame(start_frame.min(i64::MAX as u64), LIP_SYNC_SAMPLE_RATE);
+                let pos = position.saturating_sub(range_start);
+                let idx = cues.partition_point(|cue| cue.start <= pos);
+                let shape = idx
+                    .checked_sub(1)
+                    .and_then(|i| cues.get(i))
+                    .filter(|cue| pos < cue.end)
+                    .map_or(MouthShape::X, |cue| cue.shape);
+                MouthValue::Ready(shape)
             }
+            Some(CachedMouthAnalysis::Failed(error)) => MouthValue::Failed(error.clone()),
+            _ => MouthValue::Pending,
         }
     }
 }
 
 fn mouth_analysis_worker(
     commands: mpsc::Receiver<(MouthAnalysisKey, Arc<Project>)>,
-    cache: Arc<(Mutex<MouthAnalysisCacheState>, Condvar)>,
+    cache: Arc<Mutex<MouthAnalysisCacheState>>,
 ) {
-    let (lock, changed) = &*cache;
+    let mut mix_buf = Vec::new();
+    let mut scratch = MixScratch::default();
     while let Ok((key, project)) = commands.recv() {
-        if !lock
+        if !cache
             .lock()
             .expect("mouth analysis cache poisoned")
             .is_pending(&key)
@@ -360,12 +332,19 @@ fn mouth_analysis_worker(
             continue;
         }
         let result = if key.indices.iter().all(|&i| i < project.audio_tracks.len()) {
-            render_mouth_samples(&project, &key.indices, key.start_frame, key.end_frame)
-                .and_then(|samples| shrimply_lip_sync::analyze(&samples))
+            render_mouth_samples(
+                &project,
+                &key.indices,
+                key.start_frame,
+                key.end_frame,
+                &mut mix_buf,
+                &mut scratch,
+            )
+            .and_then(|samples| shrimply_lip_sync::analyze(&samples))
         } else {
             Err("mouth analysis track selection is out of range".into())
         };
-        let mut state = lock.lock().expect("mouth analysis cache poisoned");
+        let mut state = cache.lock().expect("mouth analysis cache poisoned");
         if state.is_pending(&key) {
             state.values.insert(
                 key,
@@ -377,7 +356,6 @@ fn mouth_analysis_worker(
         } else {
             state.values.remove(&key);
         }
-        changed.notify_all();
     }
 }
 
@@ -386,6 +364,8 @@ fn render_mouth_samples(
     indices: &[usize],
     start_frame: u64,
     end_frame: u64,
+    mix_buf: &mut Vec<f32>,
+    scratch: &mut MixScratch,
 ) -> Result<Vec<i16>, String> {
     let frame_count = usize::try_from(end_frame.saturating_sub(start_frame))
         .map_err(|_| "project audio is too long for lip-sync analysis".to_string())?;
@@ -397,15 +377,17 @@ fn render_mouth_samples(
     let mut timeline_frame = start_frame;
     while timeline_frame < end_frame {
         let frames = (end_frame - timeline_frame).min(OFFLINE_MIX_CHUNK_FRAMES) as usize;
-        let samples = mix_project_selected_range(
+        mix_project_selected_into(
             project,
             &mut sessions,
             indices,
             timeline_frame,
             frames,
             LIP_SYNC_SAMPLE_RATE,
+            mix_buf,
+            scratch,
         );
-        output.extend(samples.as_chunks::<CHANNELS>().0.iter().map(|ch| {
+        output.extend(mix_buf.as_chunks::<CHANNELS>().0.iter().map(|ch| {
             let mono = (ch[0] + ch[1]) * 0.5;
             (mono.clamp(-1.0, 1.0) * i16::MAX as f32).round() as i16
         }));
@@ -568,6 +550,9 @@ fn volume_worker_loop(
     let mut revision: Option<u64> = None;
     let mut sessions = HashMap::new();
     let mut cache_jobs: VecDeque<CacheJob> = VecDeque::new();
+    let mut mix_buf = Vec::new();
+    let mut scratch = MixScratch::default();
+    let mut peaks = Vec::with_capacity(VOLUME_PEAK_CACHE_CHUNK_FRAMES);
     loop {
         let first = if cache_jobs.is_empty() {
             match commands.recv() {
@@ -616,15 +601,17 @@ fn volume_worker_loop(
                         } else {
                             &mut fallback_sessions
                         };
-                        let mixed = mix_project_selected_range(
+                        mix_project_selected_into(
                             &req.project,
                             active_sessions,
                             &req.indices,
                             req.start_frame,
                             req.frame_count,
                             sample_rate,
+                            &mut mix_buf,
+                            &mut scratch,
                         );
-                        let peak = panko_media::peak_amplitude(&mixed);
+                        let peak = panko_media::peak_amplitude(&mix_buf);
                         state.lock().expect("volume peak cache poisoned").store(
                             req.revision,
                             req.frame_index,
@@ -682,6 +669,9 @@ fn volume_worker_loop(
                     first_frame,
                     job.frame_count,
                     sample_rate,
+                    &mut mix_buf,
+                    &mut scratch,
+                    &mut peaks,
                 );
             }
             cache_jobs.push_back(job);
@@ -700,6 +690,9 @@ fn cache_volume_chunk(
     first_frame: usize,
     frame_count: usize,
     sample_rate: u32,
+    mix_buf: &mut Vec<f32>,
+    scratch: &mut MixScratch,
+    peaks: &mut Vec<f32>,
 ) {
     let _m = shrimply_profiling::measure("Volume peak cache / Build timeline");
     let chunk_frames = (frame_count - first_frame).min(VOLUME_PEAK_CACHE_CHUNK_FRAMES);
@@ -715,22 +708,32 @@ fn cache_volume_chunk(
     let end_sample = spans.last().expect("chunk spans non-empty").1;
     let count = usize::try_from(end_sample.saturating_sub(start_sample))
         .expect("volume peak cache chunk exceeds addressable memory");
-    let mixed =
-        mix_project_selected_range(project, sessions, indices, start_sample, count, sample_rate);
+    mix_project_selected_into(
+        project,
+        sessions,
+        indices,
+        start_sample,
+        count,
+        sample_rate,
+        mix_buf,
+        scratch,
+    );
     let sample_offset = |frame: u64| {
         usize::try_from(frame.saturating_sub(start_sample))
             .expect("volume peak cache offset overflow")
             .checked_mul(CHANNELS)
             .expect("volume peak cache sample offset overflow")
     };
-    let peaks: Vec<_> = spans
-        .into_iter()
-        .map(|(s, e)| panko_media::peak_amplitude(&mixed[sample_offset(s)..sample_offset(e)]))
-        .collect();
+    peaks.clear();
+    peaks.extend(
+        spans
+            .into_iter()
+            .map(|(s, e)| panko_media::peak_amplitude(&mix_buf[sample_offset(s)..sample_offset(e)])),
+    );
     let mut state = state.lock().expect("volume peak cache poisoned");
     if state.revision == Some(revision)
         && let Some(values) = state.values.get_mut(indices)
     {
-        values[first_frame..first_frame + peaks.len()].copy_from_slice(&peaks);
+        values[first_frame..first_frame + peaks.len()].copy_from_slice(peaks);
     }
 }

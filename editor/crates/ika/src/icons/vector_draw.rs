@@ -90,7 +90,15 @@ fn icon_tile(name: &str, stylesheet: Option<&str>, size: [u32; 2]) -> Result<Vec
         }
         let canvas = Canvas::new(size);
         let bounds = draw::rect_size([size[0] as f32, size[1] as f32]);
-        record_resolved(&canvas, name, source, tree_key, bounds, Color::WHITE, stylesheet)?;
+        record_resolved(
+            &canvas,
+            name,
+            source,
+            tree_key,
+            bounds,
+            Color::WHITE,
+            stylesheet,
+        )?;
         let tile = canvas.into_tile();
         cache.insert(key, tile.clone(), tile.retained_bytes());
         Ok(tile)

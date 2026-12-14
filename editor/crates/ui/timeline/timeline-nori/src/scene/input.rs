@@ -61,7 +61,8 @@ impl Scene {
         PointerState {
             position: self.pointer.pos,
             modifiers: self.pointer.modifiers,
-            capture_requested: self.pointer.middle_down && self.view.drag_mode == DragMode::MiddlePan,
+            capture_requested: self.pointer.middle_down
+                && self.view.drag_mode == DragMode::MiddlePan,
             software_position: self.pointer.software_cursor.as_ref().map(|c| c.position),
         }
     }

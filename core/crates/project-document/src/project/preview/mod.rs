@@ -251,15 +251,15 @@ pub(super) trait DragPreview {
 
 pub(super) struct DragProvider<P>(pub(super) P);
 
-pub(super) fn cancel_snapshot<T: Clone + 'static>(
+pub(super) fn cancel_snapshot<T: 'static>(
     edits: &mut dyn PreviewEditSink,
     target: PreviewTarget,
-    snapshot: T,
+    snapshot: Option<T>,
     changed: bool,
     redraw: bool,
 ) -> PreviewResponse {
     if changed {
-        *target_mut::<T>(edits, target) = snapshot;
+        *target_mut::<T>(edits, target) = snapshot.expect("changed drag has a snapshot");
     }
     finish_drag_response(changed, false, redraw)
 }

@@ -114,12 +114,16 @@ pub fn register_font_faces(faces: &[Arc<Vec<u8>>], max_bytes: usize) -> Result<(
     Ok(())
 }
 
-#[cfg(target_arch = "wasm32")]
-pub fn configure_web_fonts(sans: &str, monospace: &str) {
+pub fn configure_default_families(sans: &str, monospace: &str) {
     DEFAULTS.get_or_init(|| {
         REVISION.fetch_add(1, Ordering::Release);
         (sans.to_owned(), monospace.to_owned())
     });
+}
+
+#[cfg(target_arch = "wasm32")]
+pub fn configure_web_fonts(sans: &str, monospace: &str) {
+    configure_default_families(sans, monospace);
 }
 
 fn usable_family_id(collection: &mut Collection, family: &str) -> Option<FamilyId> {

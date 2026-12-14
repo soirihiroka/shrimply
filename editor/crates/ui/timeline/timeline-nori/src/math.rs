@@ -262,11 +262,7 @@ pub fn touch_transform(
     scale: f32,
     minimum: f64,
 ) {
-    if !scale.is_finite()
-        || scale <= 0.0
-        || !previous.is_finite()
-        || !center.is_finite()
-    {
+    if !scale.is_finite() || scale <= 0.0 || !previous.is_finite() || !center.is_finite() {
         return;
     }
     zoom_and_pan_x(

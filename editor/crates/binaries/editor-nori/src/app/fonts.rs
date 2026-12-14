@@ -16,8 +16,10 @@ pub(super) struct Destination {
     replace: Option<usize>,
 }
 use shrimply_components_nori::font_grid::{self, FontLoader, FontSpecimen};
-use shrimply_inspector_core::font_cache::FontSource;
-use shrimply_inspector_core::{font_cache, font_selector::Browser};
+use shrimply_inspector_core::{
+    font_cache::{self, FontSource},
+    font_selector::Browser,
+};
 use winit::keyboard::{Key, NamedKey};
 #[cfg(not(target_arch = "wasm32"))]
 use {

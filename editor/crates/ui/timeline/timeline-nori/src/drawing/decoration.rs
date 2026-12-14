@@ -1,4 +1,4 @@
-use crate::draw_state::{NaturalEndMarker, TimedItemBox, TimelineDraw};
+use crate::draw_state::{NaturalEndMarker, TimelineDraw};
 use crate::geometry::rect;
 use crate::items::TrackKind;
 use crate::math::{item_rect, time_to_x};
@@ -228,37 +228,44 @@ pub fn marker_real_span(marker: NaturalEndMarker) -> Option<(Time, Time)> {
     (start < end).then_some((start, end))
 }
 
-pub fn draw_timed_item_box(painter: &TimelinePainter, item: TimedItemBox, default_border: Color) {
-    if item.bounds.width() <= 0.0 || item.bounds.height() <= 0.0 {
+pub fn draw_timed_item_box(
+    draw: &TimelineDraw<'_>,
+    marker: NaturalEndMarker,
+    bounds: Rect,
+    fill: Color,
+    selected: bool,
+    selected_border: Color,
+) {
+    if bounds.width() <= 0.0 || bounds.height() <= 0.0 {
         return;
     }
-    let real_span = marker_real_span(item.marker);
-    let fill = if real_span.is_some() {
-        item.fill.alpha_multiply(0.45)
+    let real_span = marker_real_span(marker);
+    let base_fill = if real_span.is_some() {
+        fill.alpha_multiply(0.45)
     } else {
-        item.fill
+        fill
     };
-    painter.rect_filled(item.bounds, 0, fill);
+    draw.painter.rect_filled(bounds, 0, base_fill);
     if let Some((real_start, real_end)) = real_span {
-        let (real_x, real_width) = item_rect(real_start, real_end, item.timeline_x, item.view);
-        painter.rect_filled(
+        let (real_x, real_width) = item_rect(real_start, real_end, draw.timeline_x, draw.view);
+        draw.painter.rect_filled(
             rect(
                 real_x,
-                f64::from(item.bounds.min.y),
+                f64::from(bounds.min.y),
                 real_width,
-                f64::from(item.bounds.height()),
+                f64::from(bounds.height()),
             ),
             0,
-            item.fill,
+            fill,
         );
     }
     draw_item_border(
-        painter,
-        item.bounds,
-        if item.selected {
-            item.selected_border_color
+        draw.painter,
+        bounds,
+        if selected {
+            selected_border
         } else {
-            default_border
+            draw.border_color
         },
     );
 }
@@ -360,8 +367,16 @@ pub fn draw_item_transitions(
         let boundary_x = time_to_x(boundary_time.as_secs_f64(), x, view);
         let boundary = vec2(boundary_x as f32, top);
         let points = match side {
-            TransitionSide::Intro => [vec2(start_x as f32, top), vec2(start_x as f32, bottom), boundary],
-            TransitionSide::Outro => [boundary, vec2(end_x as f32, top), vec2(end_x as f32, bottom)],
+            TransitionSide::Intro => [
+                vec2(start_x as f32, top),
+                vec2(start_x as f32, bottom),
+                boundary,
+            ],
+            TransitionSide::Outro => [
+                boundary,
+                vec2(end_x as f32, top),
+                vec2(end_x as f32, bottom),
+            ],
         };
         let selected = focused.is_some_and(|(f, s)| f == key && *s == side);
         painter.convex_polygon(

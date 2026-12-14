@@ -159,52 +159,45 @@ fn bake_inner(
     }
     let root = project_cache_directory().join("modifiers");
     fs::create_dir_all(&root).map_err(|error| format!("could not create cache folder: {error}"))?;
-    let temporary = root.join(format!(
-        ".{}-{}",
-        modifier_id.simple(),
-        Uuid::new_v4().simple()
-    ));
-    fs::create_dir(&temporary)
+    let temporary = tempfile::Builder::new()
+        .prefix(&format!(".{}-", modifier_id.simple()))
+        .tempdir_in(&root)
         .map_err(|error| format!("could not create temporary cache folder: {error}"))?;
-    let result = (|| {
-        let total = duration.as_sample_frame(SAMPLE_RATE);
-        let samples = super::streaming::mix_project_offline(&project, SAMPLE_RATE, |done, _| {
-            context.report(Progress {
-                completed: done,
-                total,
-            })
-        })?;
-        if context.is_cancelled() {
-            return Err("audio cache bake cancelled".to_string());
-        }
-        let path = temporary.join(media_name(settings.format));
-        let codec = match settings.format {
-            CacheFormat::Opus => EncodeCodec::Opus {
-                bit_rate: settings.opus_quality.bitrate(),
-            },
-            CacheFormat::Flac => EncodeCodec::Flac,
-        };
-        encode_audio(&path, &samples, SAMPLE_RATE, codec)?;
-        let manifest = Manifest {
-            version: CACHE_VERSION,
-            kind: "audio".to_string(),
-            format: settings.format,
-            duration,
-            sample_rate: SAMPLE_RATE,
-            channels: CHANNELS as u32,
-        };
-        fs::write(
-            temporary.join(MANIFEST_NAME),
-            serde_json::to_vec(&manifest)
-                .map_err(|error| format!("could not encode audio cache manifest: {error}"))?,
-        )
-        .map_err(|error| format!("could not write audio cache manifest: {error}"))?;
-        CACHE.commit(&modifier_id, context, &temporary)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_dir_all(&temporary);
+    let total = duration.as_sample_frame(SAMPLE_RATE);
+    let samples = super::streaming::mix_project_offline(&project, SAMPLE_RATE, |done, _| {
+        context.report(Progress {
+            completed: done,
+            total,
+        })
+    })?;
+    if context.is_cancelled() {
+        return Err("audio cache bake cancelled".to_string());
     }
-    result
+    let path = temporary.path().join(media_name(settings.format));
+    let codec = match settings.format {
+        CacheFormat::Opus => EncodeCodec::Opus {
+            bit_rate: settings.opus_quality.bitrate(),
+        },
+        CacheFormat::Flac => EncodeCodec::Flac,
+    };
+    encode_audio(&path, &samples, SAMPLE_RATE, codec)?;
+    let manifest = Manifest {
+        version: CACHE_VERSION,
+        kind: "audio".to_string(),
+        format: settings.format,
+        duration,
+        sample_rate: SAMPLE_RATE,
+        channels: CHANNELS as u32,
+    };
+    fs::write(
+        temporary.path().join(MANIFEST_NAME),
+        serde_json::to_vec(&manifest)
+            .map_err(|error| format!("could not encode audio cache manifest: {error}"))?,
+    )
+    .map_err(|error| format!("could not write audio cache manifest: {error}"))?;
+    CACHE.commit(&modifier_id, context, temporary.path())?;
+    let _ = temporary.keep();
+    Ok(())
 }
 
 fn ready_entry(modifier_id: Uuid) -> Result<ReadyEntry, String> {
@@ -213,11 +206,12 @@ fn ready_entry(modifier_id: Uuid) -> Result<ReadyEntry, String> {
         .map_err(|error| format!("audio cache is missing its manifest: {error}"))?;
     let manifest: Manifest = serde_json::from_slice(&bytes)
         .map_err(|error| format!("audio cache manifest is invalid: {error}"))?;
-    if manifest.version != CACHE_VERSION || manifest.kind != "audio" {
-        return Err("audio cache version is unsupported; invalidate and rebake it".to_string());
-    }
-    if manifest.sample_rate != SAMPLE_RATE || manifest.channels != CHANNELS as u32 {
-        return Err("audio cache layout is unsupported; invalidate and rebake it".to_string());
+    if manifest.version != CACHE_VERSION
+        || manifest.kind != "audio"
+        || manifest.sample_rate != SAMPLE_RATE
+        || manifest.channels != CHANNELS as u32
+    {
+        return Err("audio cache format is unsupported; invalidate and rebake it".to_string());
     }
     let path = directory.join(media_name(manifest.format));
     if !path.is_file() {

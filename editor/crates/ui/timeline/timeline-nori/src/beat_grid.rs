@@ -122,7 +122,11 @@ fn markers(
         }
     }
     let prio = |kind| usize::from(kind == MarkerKind::Bar);
-    markers.sort_by(|l, r| l.time.cmp(&r.time).then_with(|| prio(r.kind).cmp(&prio(l.kind))));
+    markers.sort_by(|l, r| {
+        l.time
+            .cmp(&r.time)
+            .then_with(|| prio(r.kind).cmp(&prio(l.kind)))
+    });
     markers.dedup_by(|right, left| {
         if right.time == left.time && right.track_index == left.track_index {
             if prio(right.kind) > prio(left.kind) {

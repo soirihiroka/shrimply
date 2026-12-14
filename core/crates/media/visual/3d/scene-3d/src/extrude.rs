@@ -30,37 +30,38 @@ pub fn signed_area(contour: &[Vec2]) -> f32 {
         .sum()
 }
 
-fn edge_normal(from: Vec2, to: Vec2, area: f32, use_area_sign: bool) -> Vec2 {
-    let edge = (to - from).normalize_or_zero();
-    if !use_area_sign || area > 0.0 {
-        Vec2::new(edge.y, -edge.x)
-    } else {
-        Vec2::new(-edge.y, edge.x)
-    }
-}
-
-pub fn contour_outward(contour: &[Vec2], use_area_sign: bool) -> Option<Vec<Vec2>> {
+fn edge_normals(contour: &[Vec2], use_area_sign: bool) -> Option<Vec<Vec2>> {
     let area = signed_area(contour);
-    (area.abs() > f32::EPSILON).then(|| {
-        (0..contour.len())
-            .map(|i| {
-                let a = edge_normal(
-                    contour[(i + contour.len() - 1) % contour.len()],
-                    contour[i],
-                    area,
-                    use_area_sign,
-                );
-                let b = edge_normal(
-                    contour[i],
-                    contour[(i + 1) % contour.len()],
-                    area,
-                    use_area_sign,
-                );
-                let dir = (a + b).normalize_or_zero();
-                dir * (1.0 / dir.dot(a).abs().max(0.5)).min(MAX_BEVEL_MITER)
+    (contour.len() >= 3 && area.is_finite() && area != 0.0).then(|| {
+        let ccw = !use_area_sign || area > 0.0;
+        contour
+            .iter()
+            .zip(contour.iter().cycle().skip(1))
+            .map(|(&from, &to)| {
+                let edge = (to - from).normalize_or_zero();
+                if ccw {
+                    Vec2::new(edge.y, -edge.x)
+                } else {
+                    Vec2::new(-edge.y, edge.x)
+                }
             })
             .collect()
     })
+}
+
+fn outward_from_edges(edges: &[Vec2]) -> Vec<Vec2> {
+    (0..edges.len())
+        .map(|i| {
+            let a = edges[(i + edges.len() - 1) % edges.len()];
+            let b = edges[i];
+            let dir = (a + b).normalize_or_zero();
+            dir * (1.0 / dir.dot(a).abs().max(0.5)).min(MAX_BEVEL_MITER)
+        })
+        .collect()
+}
+
+pub fn contour_outward(contour: &[Vec2], use_area_sign: bool) -> Option<Vec<Vec2>> {
+    Some(outward_from_edges(&edge_normals(contour, use_area_sign)?))
 }
 
 pub fn safe_roundness(contours: &[Vec<Vec2>], requested: f32, use_area_sign: bool) -> f32 {
@@ -152,19 +153,12 @@ impl MeshBuilder {
         smoothness: u32,
         smooth_edges: bool,
     ) {
-        let Some(outward) = contour_outward(contour, smooth_edges) else {
+        let Some(edges) = edge_normals(contour, smooth_edges) else {
             return;
         };
-        let area = signed_area(contour);
-        let edges: Option<Vec<Vec2>> = smooth_edges.then(|| {
-            contour
-                .iter()
-                .zip(contour.iter().cycle().skip(1))
-                .map(|(&from, &to)| edge_normal(from, to, area, true))
-                .collect()
-        });
-        let vertex_normal = |index: usize, face_edge: usize| match &edges {
-            Some(edges) => {
+        let outward = outward_from_edges(&edges);
+        let vertex_normal = |index: usize, face_edge: usize| {
+            if smooth_edges {
                 let prev = edges[(index + edges.len() - 1) % edges.len()];
                 let next = edges[index];
                 if prev.dot(next) >= SMOOTH_NORMAL_DOT_THRESHOLD {
@@ -172,12 +166,16 @@ impl MeshBuilder {
                 } else {
                     edges[face_edge]
                 }
+            } else {
+                outward[index]
             }
-            None => outward[index],
         };
-        let face_outward = |index: usize| match &edges {
-            Some(edges) => edges[index],
-            None => outward[index],
+        let face_outward = |index: usize| {
+            if smooth_edges {
+                edges[index]
+            } else {
+                outward[index]
+            }
         };
         let bevel_segments = if roundness > 0.0 { smoothness } else { 0 };
         let side_z = half_depth - roundness;

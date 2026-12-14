@@ -83,11 +83,6 @@ pub(crate) fn boundary_contours(
 }
 
 #[cfg(test)]
-fn contour_outward(contour: &[Vec2]) -> Option<Vec<Vec2>> {
-    shrimply_scene_3d::extrude::contour_outward(contour, false)
-}
-
-#[cfg(test)]
 use shrimply_scene_3d::extrude::signed_area;
 
 #[cfg(test)]
@@ -149,9 +144,10 @@ mod tests {
         assert!(contours.iter().any(|contour| signed_area(contour) < 0.0));
         for contour in contours {
             let sign = signed_area(&contour).signum();
-            let normals = contour_outward(&contour).expect("nondegenerate contour");
+            let normals = shrimply_scene_3d::extrude::contour_outward(&contour, false)
+                .expect("nondegenerate contour");
             for (point, normal) in contour.iter().zip(normals) {
-                assert!(normal.dot(Vec2::new(point.x, point.y) * sign) > 0.0);
+                assert!(normal.dot(*point * sign) > 0.0);
             }
         }
     }

@@ -177,22 +177,7 @@ impl ResampleScratch {
         resampler: &mut ffmpeg::software::resampling::Context,
         input: &frame::Audio,
     ) -> Result<&frame::Audio, String> {
-        let in_rate = resampler.input().rate.max(1);
-        let out_def = *resampler.output();
-        let needed = (input.samples() as u128 * u128::from(out_def.rate))
-            .div_ceil(u128::from(in_rate))
-            .saturating_add(256)
-            .min(usize::MAX as u128) as usize;
-        if needed > self.cap {
-            self.resampled = frame::Audio::new(out_def.format, needed, out_def.channel_layout);
-            self.resampled.set_rate(out_def.rate);
-            self.cap = needed;
-        } else {
-            self.resampled.set_samples(self.cap);
-        }
-        resampler
-            .run(input, &mut self.resampled)
-            .map_err(|error| format!("could not resample audio: {error}"))?;
+        resample_into(resampler, input, &mut self.resampled, &mut self.cap)?;
         Ok(&self.resampled)
     }
 
@@ -200,24 +185,34 @@ impl ResampleScratch {
         &mut self,
         resampler: &mut ffmpeg::software::resampling::Context,
     ) -> Result<&frame::Audio, String> {
-        let in_rate = resampler.input().rate.max(1);
-        let out_def = *resampler.output();
-        let needed = (self.decoded.samples() as u128 * u128::from(out_def.rate))
-            .div_ceil(u128::from(in_rate))
-            .saturating_add(256)
-            .min(usize::MAX as u128) as usize;
-        if needed > self.cap {
-            self.resampled = frame::Audio::new(out_def.format, needed, out_def.channel_layout);
-            self.resampled.set_rate(out_def.rate);
-            self.cap = needed;
-        } else {
-            self.resampled.set_samples(self.cap);
-        }
-        resampler
-            .run(&self.decoded, &mut self.resampled)
-            .map_err(|error| format!("could not resample audio: {error}"))?;
+        resample_into(resampler, &self.decoded, &mut self.resampled, &mut self.cap)?;
         Ok(&self.resampled)
     }
+}
+
+fn resample_into(
+    resampler: &mut ffmpeg::software::resampling::Context,
+    input: &frame::Audio,
+    output: &mut frame::Audio,
+    cap: &mut usize,
+) -> Result<(), String> {
+    let in_rate = resampler.input().rate.max(1);
+    let out_def = *resampler.output();
+    let needed = (input.samples() as u128 * u128::from(out_def.rate))
+        .div_ceil(u128::from(in_rate))
+        .saturating_add(256)
+        .min(usize::MAX as u128) as usize;
+    if needed > *cap {
+        *output = frame::Audio::new(out_def.format, needed, out_def.channel_layout);
+        output.set_rate(out_def.rate);
+        *cap = needed;
+    } else {
+        output.set_samples(*cap);
+    }
+    resampler
+        .run(input, output)
+        .map(|_| ())
+        .map_err(|error| format!("could not resample audio: {error}"))
 }
 
 fn decode_stereo(input_path: &Path, output_rate: Option<u32>) -> Result<(Vec<f32>, u32), String> {
