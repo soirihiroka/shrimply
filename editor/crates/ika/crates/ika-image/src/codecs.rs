@@ -178,7 +178,7 @@ pub fn encode_opaque_jpeg(
     quality: u8,
 ) -> Result<Vec<u8>, String> {
     validate_size([width, height], MAX_PIXELS)?;
-    if rgba.len() != width as usize * height as usize * 4 {
+    if crate::rgba_len([width, height]) != Some(rgba.len()) {
         return Err("invalid RGBA frame length".into());
     }
     let image = image::ImageBuffer::<image::Rgba<u8>, _>::from_raw(width, height, rgba)

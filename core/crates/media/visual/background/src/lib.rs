@@ -1,26 +1,14 @@
-use hashbrown::HashSet;
 use panko::Vec2;
 use serde::{Deserialize, Serialize};
 use shrimply_property_model::{
     Color,
     timeline_value::{
-        KeyframeSpan, TimelineBool, TimelineStepVariant, TimelineValue, TimelineVisitor,
-        TimelineVisitorMut, VisitTimelines, deserialize_timeline_value, impl_visit_timelines,
-        timeline_struct,
+        TimelineBool, TimelineStepVariant, TimelineVisitor, TimelineVisitorMut, VisitTimelines,
+        deserialize_timeline_value, impl_visit_timelines, timeline_struct,
     },
 };
 
-pub const DEFAULT_GRID_SPACING: f32 = 64.0;
-pub const DEFAULT_GRID_LINE_WIDTH: f32 = 2.0;
-pub const DEFAULT_CENTERED_LINE_COUNT: u32 = 96;
-pub const DEFAULT_CENTERED_LINE_WIDTH: f32 = 3.0;
-pub const DEFAULT_CENTERED_LINE_LENGTH: f32 = 512.0;
-pub const DEFAULT_CENTERED_LINE_OFFSET: f32 = 128.0;
-pub const DEFAULT_CENTERED_LINE_OFFSET_RANDOMNESS: f32 = 64.0;
-pub const DEFAULT_CENTERED_LINE_FADE_LENGTH: f32 = 192.0;
-pub const DEFAULT_PERLIN_SCALE: f32 = 256.0;
-pub const DEFAULT_CHECKER_SIZE: f32 = 64.0;
-pub const DEFAULT_VORONOI_SIZE: f32 = 96.0;
+const DEFAULT_PERLIN_SCALE: f32 = 256.0;
 
 macro_rules! step_enum {
     (pub enum $name:ident { $( $(#[$attr:meta])* $var:ident ($key:expr, $label:expr) ),+ $(,)? } default = $def:ident) => {
@@ -136,45 +124,6 @@ dispatch_background!(
     Voronoi,
 );
 
-impl BackgroundGenerator {
-    pub fn number(&self, id: uuid::Uuid) -> Option<&TimelineValue<f32>> {
-        self.timeline(id)
-    }
-    pub fn number_mut(&mut self, id: uuid::Uuid) -> Option<&mut TimelineValue<f32>> {
-        self.timeline_mut(id)
-    }
-    pub fn number2(&self, id: uuid::Uuid) -> Option<&TimelineValue<Vec2>> {
-        self.timeline(id)
-    }
-    pub fn number2_mut(&mut self, id: uuid::Uuid) -> Option<&mut TimelineValue<Vec2>> {
-        self.timeline_mut(id)
-    }
-    pub fn color(&self, id: uuid::Uuid) -> Option<&TimelineValue<Color<u8>>> {
-        self.timeline(id)
-    }
-    pub fn color_mut(&mut self, id: uuid::Uuid) -> Option<&mut TimelineValue<Color<u8>>> {
-        self.timeline_mut(id)
-    }
-    pub fn integer(&self, id: uuid::Uuid) -> Option<&TimelineValue<u32>> {
-        self.timeline(id)
-    }
-    pub fn integer_mut(&mut self, id: uuid::Uuid) -> Option<&mut TimelineValue<u32>> {
-        self.timeline_mut(id)
-    }
-    pub fn boolean(&self, id: uuid::Uuid) -> Option<&TimelineValue<TimelineBool>> {
-        self.timeline(id)
-    }
-    pub fn boolean_mut(&mut self, id: uuid::Uuid) -> Option<&mut TimelineValue<TimelineBool>> {
-        self.timeline_mut(id)
-    }
-    pub fn ensure_ids(&mut self, seen: &mut HashSet<uuid::Uuid>) {
-        VisitTimelines::ensure_ids(self, seen);
-    }
-    pub fn keyframe_span(&self) -> KeyframeSpan {
-        VisitTimelines::keyframe_span(self)
-    }
-}
-
 timeline_struct! {
     pub struct SolidColor {
         tl color: Color<u8> = Color::<u8>::BLACK,
@@ -224,8 +173,8 @@ timeline_struct! {
         tl background_color: Color<u8> = Color::<u8>::BLACK,
         tl horizontal_color: Color<u8> = Color::<u8>::from_rgba(255, 255, 255, 96),
         tl vertical_color: Color<u8> = Color::<u8>::from_rgba(255, 255, 255, 96),
-        tl spacing: Vec2 = Vec2::splat(DEFAULT_GRID_SPACING),
-        tl line_width: Vec2 = Vec2::splat(DEFAULT_GRID_LINE_WIDTH),
+        tl spacing: Vec2 = Vec2::splat(64.0),
+        tl line_width: Vec2 = Vec2::splat(2.0),
         #[serde(alias = "speed")]
         tl position: Vec2 = Vec2::ZERO,
         tl rotation_degrees: f32 = 0.0,
@@ -254,17 +203,17 @@ timeline_struct! {
         tl center: Vec2 = Vec2::splat(0.5),
         #[serde(default)]
         tl rotation_degrees: f32 = 0.0,
-        tl line_count: u32 = DEFAULT_CENTERED_LINE_COUNT,
-        tl line_width: f32 = DEFAULT_CENTERED_LINE_WIDTH,
+        tl line_count: u32 = 96,
+        tl line_width: f32 = 3.0,
         tl line_width_randomness: f32 = 0.4,
-        tl line_length: f32 = DEFAULT_CENTERED_LINE_LENGTH,
+        tl line_length: f32 = 512.0,
         tl line_length_randomness: f32 = 0.5,
-        tl line_offset: f32 = DEFAULT_CENTERED_LINE_OFFSET,
-        tl line_offset_randomness: f32 = DEFAULT_CENTERED_LINE_OFFSET_RANDOMNESS,
+        tl line_offset: f32 = 128.0,
+        tl line_offset_randomness: f32 = 64.0,
         #[serde(alias = "angular_uniformity")]
         tl angular_randomness: f32 = 0.5,
         #[serde(alias = "inner_fade")]
-        tl fade_length: f32 = DEFAULT_CENTERED_LINE_FADE_LENGTH,
+        tl fade_length: f32 = 192.0,
         tl seed: u32 = 0,
     }
 }
@@ -360,7 +309,7 @@ timeline_struct! {
     pub struct Checkerboard {
         tl color_a: Color<u8> = Color::<u8>::from_rgb(32, 32, 32),
         tl color_b: Color<u8> = Color::<u8>::WHITE,
-        tl cell_size: Vec2 = Vec2::splat(DEFAULT_CHECKER_SIZE),
+        tl cell_size: Vec2 = Vec2::splat(64.0),
         tl edge_softness: f32 = 0.0,
         #[serde(alias = "speed")]
         tl position: Vec2 = Vec2::ZERO,
@@ -389,7 +338,7 @@ timeline_struct! {
         tl color_a: Color<u8> = Color::<u8>::BLACK,
         tl color_b: Color<u8> = Color::<u8>::WHITE,
         tl edge_color: Color<u8> = Color::<u8>::BLACK,
-        tl cell_size: f32 = DEFAULT_VORONOI_SIZE,
+        tl cell_size: f32 = 96.0,
         tl jitter: f32 = 1.0,
         tl edge_width: f32 = 2.0,
         #[serde(alias = "drift")]

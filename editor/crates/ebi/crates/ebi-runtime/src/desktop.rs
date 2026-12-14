@@ -412,7 +412,7 @@ fn run_worker(
             }
         }
         let input_dirty = batch.configuration.is_some();
-        if let Some((serial, configuration)) = batch.configuration {
+        if let Some((serial, configuration)) = batch.configuration.take() {
             (input_serial, raw) = (serial, configuration);
         }
         let source_dirty = batch.has(SOURCE)

@@ -15,114 +15,121 @@ fn manim_item<'a>(
     Ok((item, manim))
 }
 
+struct ManimSnapshot {
+    source: Asset,
+    source_revision: u64,
+    scene: String,
+    input_parameters: std::collections::BTreeMap<String, ManimParameterValue>,
+    parameters: Option<Vec<ManimParameter>>,
+    error: Option<String>,
+}
+
+fn snapshot_manim(
+    project: &Project,
+    address: &shrimply_editing_api::protocol::ClipAddress,
+    action: &str,
+) -> Result<ManimSnapshot, String> {
+    let (item, manim) = manim_item(project, address, action)?;
+    let rev = item.file.snapshot()?.revision();
+    Ok(ManimSnapshot {
+        source: item.file.clone(),
+        source_revision: rev,
+        scene: manim.scene.clone(),
+        input_parameters: manim.parameters.clone(),
+        parameters: shrimply_editor_state::manim_status::parameters(
+            item.id,
+            rev,
+            &manim.scene,
+            &manim.parameters,
+        ),
+        error: shrimply_editor_state::manim_status::error(
+            item.id,
+            rev,
+            &manim.scene,
+            &manim.parameters,
+        ),
+    })
+}
+
 pub(super) async fn get_manim_clip(
     live: &Rc<RefCell<Project>>,
     request: GetManimClipRequest,
-    canceled: Arc<AtomicBool>,
+    canceled: CancelToken,
 ) -> Result<Value, String> {
     let address = &request.address;
-    let (source, source_revision, scene, input_parameters, parameters, error) = {
-        let project = live.borrow();
-        let (item, manim) = manim_item(&project, address, "get_manim_clip")?;
-        let rev = item.file.snapshot()?.revision();
-        (
-            item.file.clone(),
-            rev,
-            manim.scene.clone(),
-            manim.parameters.clone(),
-            shrimply_editor_state::manim_status::parameters(
-                item.id,
-                rev,
-                &manim.scene,
-                &manim.parameters,
-            ),
-            shrimply_editor_state::manim_status::error(
-                item.id,
-                rev,
-                &manim.scene,
-                &manim.parameters,
-            ),
-        )
-    };
-    let scenes = discover_manim_scenes(source.clone(), canceled.clone()).await?;
-    if canceled.load(Ordering::Acquire) {
-        return Err("editing API client canceled Manim inspection".into());
-    }
+    let snap = snapshot_manim(&live.borrow(), address, "get_manim_clip")?;
+    let source = snap.source.clone();
+    let scenes = run_cancellable("Manim scene discovery", &canceled, move || {
+        shrimply_manim_bridge::discover_scenes(&source)
+    })
+    .await?;
     {
         let project = live.borrow();
         let (item, manim) = manim_item(&project, address, "Manim inspection")?;
-        if item.file.snapshot()?.revision() != source_revision
-            || manim.scene != scene
-            || manim.parameters != input_parameters
+        if item.file.snapshot()?.revision() != snap.source_revision
+            || manim.scene != snap.scene
+            || manim.parameters != snap.input_parameters
         {
             return Err("Manim clip changed while it was being inspected; retry".into());
         }
     }
-    let parameters_ready = parameters.is_some();
-    let parameters = parameters
-        .unwrap_or_default()
-        .into_iter()
-        .map(serde_json::to_value)
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(text)?;
+    let parameters_ready = snap.parameters.is_some();
+    let parameters = to_json_vec(snap.parameters.unwrap_or_default())?;
     to_json(&ManimClipResponse {
         address: request.address,
-        source: source.path().to_string_lossy().into_owned(),
-        source_revision,
-        scene,
+        source: snap.source.path().to_string_lossy().into_owned(),
+        source_revision: snap.source_revision,
+        scene: snap.scene,
         scenes,
         parameters_ready,
         parameters,
-        error,
+        error: snap.error,
     })
 }
 
 pub(super) async fn set_manim_clip(
-    live: &Rc<RefCell<Project>>,
-    player: &SharedPlayerState,
+    context: &execute::Context<'_>,
     request: SetManimClipRequest,
-    canceled: Arc<AtomicBool>,
+    canceled: CancelToken,
 ) -> Result<Value, String> {
     if request.scene.is_none() && request.parameters.is_empty() {
         return Err("set_manim_clip requires a scene or parameter change".into());
     }
+    let project_path = active_project_path();
     let address = &request.address;
-    let (original, source, source_revision, current_scene, definitions) = {
-        let project = live.borrow();
-        let (item, manim) = manim_item(&project, address, "set_manim_clip")?;
-        let rev = item.file.snapshot()?.revision();
+    let (original, snap) = {
+        let project = context.project.borrow();
         (
             content_revision(&project)?,
-            item.file.clone(),
-            rev,
-            manim.scene.clone(),
-            shrimply_editor_state::manim_status::parameters(
-                item.id,
-                rev,
-                &manim.scene,
-                &manim.parameters,
-            ),
+            snapshot_manim(&project, address, "set_manim_clip")?,
         )
     };
     if let Some(scene) = &request.scene {
-        let scenes = discover_manim_scenes(source, canceled.clone()).await?;
+        let source = snap.source.clone();
+        let scenes = run_cancellable("Manim scene discovery", &canceled, move || {
+            shrimply_manim_bridge::discover_scenes(&source)
+        })
+        .await?;
         if !scenes.contains(scene) {
             return Err(format!("Manim scene {scene:?} was not found in the source"));
         }
-        if scene != &current_scene && !request.parameters.is_empty() {
+        if scene != &snap.scene && !request.parameters.is_empty() {
             return Err(
                 "set the Manim scene first, render it, then set its reflected parameters".into(),
             );
         }
     }
-    if canceled.load(Ordering::Acquire) {
-        return Err("editing API client canceled the Manim edit".into());
-    }
-
+    ensure_project_unchanged(
+        context.project,
+        &project_path,
+        &original,
+        &canceled,
+        "Manim edit",
+    )?;
     let parameter_values = if request.parameters.is_empty() {
         Vec::new()
     } else {
-        let definitions = definitions.ok_or(
+        let definitions = snap.parameters.ok_or(
             "Manim parameters are not ready; render the current scene with view_frame, then retry",
         )?;
         request
@@ -142,14 +149,11 @@ pub(super) async fn set_manim_clip(
             .collect::<Result<Vec<_>, String>>()?
     };
 
-    let mut project = live.borrow().clone();
-    if content_revision(&project)? != original {
-        return Err("project changed while the Manim edit was being prepared; retry".into());
-    }
+    let mut project = context.project.borrow().clone();
     let item = project
         .video_item_mut(address)
         .expect("validated Manim clip must still exist in an unchanged project");
-    if item.file.snapshot()?.revision() != source_revision {
+    if item.file.snapshot()?.revision() != snap.source_revision {
         return Err("Manim source changed while the edit was being prepared; retry".into());
     }
     let VideoItemContent::Manim(manim) = &mut item.content else {
@@ -176,25 +180,24 @@ pub(super) async fn set_manim_clip(
     if !changed {
         return Err("requested Manim values are already set".into());
     }
-
-    document::commit_edit_saved(&project, "editing API set Manim clip")?;
-    *live.borrow_mut() = project;
-    player_state::refresh_project(
-        player,
-        ProjectChange {
-            video: true,
-            inspector: true,
-            ..Default::default()
-        },
-    );
-    single_op_edit_response(
-        &live.borrow(),
-        player,
+    context
+        .commit(
+            project,
+            &original,
+            "editing API set Manim clip",
+            Some(ProjectChange {
+                video: true,
+                inspector: true,
+                ..Default::default()
+            }),
+            &canceled,
+        )
+        .await?;
+    single_item_edit_response(
+        &context.project.borrow(),
+        context.player,
         "set_manim_clip",
-        shrimply_editing_api::edit::MutationResult {
-            changed_item_ids: vec![address.item_id()],
-            ..Default::default()
-        },
+        address.item_id(),
     )
 }
 
@@ -202,31 +205,16 @@ pub(super) fn reload_manim_source(
     live: &Rc<RefCell<Project>>,
     request: ReloadManimSourceRequest,
 ) -> Result<Value, String> {
-    let source = {
-        let project = live.borrow();
-        let (item, _) = manim_item(&project, &request.address, "reload_manim_source")?;
-        item.file.clone()
-    };
+    let source = manim_item(&live.borrow(), &request.address, "reload_manim_source")?
+        .0
+        .file
+        .clone();
     shrimply_manim_bridge::invalidate_ir_cache(&source)?;
     source.mark_dirty()?;
     to_json(&ReloadManimSourceResponse {
         address: request.address,
         source_revision: source.snapshot()?.revision(),
     })
-}
-
-async fn discover_manim_scenes(
-    source: Asset,
-    canceled: Arc<AtomicBool>,
-) -> Result<Vec<String>, String> {
-    run_blocking("Manim scene discovery", move || {
-        if canceled.load(Ordering::Acquire) {
-            Err("editing API client canceled Manim scene discovery".into())
-        } else {
-            shrimply_manim_bridge::discover_scenes(&source)
-        }
-    })
-    .await
 }
 
 fn manim_parameter_value(

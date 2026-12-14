@@ -21,12 +21,17 @@ pub(super) fn list(project: &Project, prefix: Option<&str>) -> Result<Value, Str
     Ok(json!({"files":files}))
 }
 
-pub(super) fn read(project: &Project, path: &str) -> Result<Value, String> {
+pub(crate) fn require_exists<'a>(project: &'a Project, path: &str) -> Result<&'a str, String> {
     validate_text_path(path)?;
-    let text = project
+    project
         .text_files
         .get(path)
-        .ok_or_else(|| format!("project text file {path:?} does not exist"))?;
+        .map(|text| text.as_ref())
+        .ok_or_else(|| format!("project text file {path:?} does not exist"))
+}
+
+pub(super) fn read(project: &Project, path: &str) -> Result<Value, String> {
+    let text = require_exists(project, path)?;
     Ok(json!({"path":path,"digest":digest(text),"text":text}))
 }
 

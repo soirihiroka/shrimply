@@ -12,8 +12,8 @@ use crate::present::{
     DEG_SYM, POS_3D, SectionBuilder, UNIT, action_button, enum_choice, int_range, json, num, range,
 };
 use crate::{
-    ControlKind, InspectorControl, InspectorControlAction, InspectorController, InspectorItem,
-    InspectorRuntime, InspectorTarget, NumberMapping, NumberSpec,
+    InspectorControl, InspectorControlAction, InspectorController, InspectorItem, InspectorRuntime,
+    InspectorTarget, NumberMapping, NumberSpec,
 };
 
 const SCALAR_COMMIT: &str = "edit-scene-3d-scalar";

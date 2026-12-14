@@ -187,54 +187,44 @@ pub fn probe(binary: &Path) -> Result<(), String> {
     session.shutdown()
 }
 
+fn metadata_cache() -> std::sync::MutexGuard<'static, HashMap<DiscoveryKey, Metadata>> {
+    METADATA_CACHE
+        .lock()
+        .expect("Blender metadata cache lock poisoned")
+}
+
 pub fn discover(binary: &Path, blend: &Path) -> Result<Metadata, String> {
     let blend = shrimply_trust_core::require(blend)?;
     let blend = blend.as_path();
-    let key = DiscoveryKey::new(binary, blend);
-    if let Some(metadata) = METADATA_CACHE
-        .lock()
-        .expect("Blender metadata cache lock poisoned")
-        .get(&key)
-        .cloned()
-    {
+    let key = DiscoveryKey {
+        binary: FileStamp::of(binary),
+        blend: FileStamp::of(blend),
+    };
+    if let Some(metadata) = metadata_cache().get(&key).cloned() {
         return Ok(metadata);
     }
     let mut session = Session::spawn(binary, Some(blend))?;
     let metadata = session.metadata.clone();
     session.shutdown()?;
-    let mut cache = METADATA_CACHE
-        .lock()
-        .expect("Blender metadata cache lock poisoned");
+    let mut cache = metadata_cache();
     cache.retain(|cached, _| cached.binary.path != binary || cached.blend.path != blend);
     cache.insert(key, metadata.clone());
     Ok(metadata)
 }
 
 pub fn invalidate_metadata(blend: &Path) {
-    METADATA_CACHE
-        .lock()
-        .expect("Blender metadata cache lock poisoned")
-        .retain(|key, _| key.blend.path != blend);
-}
-
-impl DiscoveryKey {
-    fn new(binary: &Path, blend: &Path) -> Self {
-        Self {
-            binary: FileStamp::of(binary),
-            blend: FileStamp::of(blend),
-        }
-    }
+    metadata_cache().retain(|key, _| key.blend.path != blend);
 }
 
 impl Session {
     pub fn open(binary: &Path, blend: &Path) -> Result<Self, String> {
-        Self::spawn(binary, Some(blend))
+        require_support()?;
+        let blend = shrimply_trust_core::require(blend)?;
+        Self::spawn(binary, Some(&blend))
     }
 
     fn spawn(binary: &Path, blend: Option<&Path>) -> Result<Self, String> {
         require_support()?;
-        let blend = blend.map(shrimply_trust_core::require).transpose()?;
-        let blend = blend.as_deref();
         if !binary.is_file() {
             return Err(format!(
                 "Blender binary does not exist: {}",
@@ -322,12 +312,10 @@ impl Session {
             Response::Hello { protocol } => {
                 return Err(format!("unsupported Blender worker protocol {protocol}"));
             }
-            Response::Error { message } => return Err(message),
             _ => return Err("Blender worker did not send its protocol handshake".into()),
         }
         session.metadata = match session.receive()? {
             Response::Metadata { scenes } => Metadata { scenes },
-            Response::Error { message } => return Err(message),
             _ => return Err("Blender worker did not send scene metadata".into()),
         };
         Ok(session)
@@ -356,20 +344,13 @@ impl Session {
                 byte_len,
                 pixel_format,
             } => {
-                let expected = usize::try_from(width)
-                    .ok()
-                    .and_then(|width| usize::try_from(height).ok().map(|height| (width, height)))
-                    .and_then(|(width, height)| width.checked_mul(height))
-                    .and_then(|pixels| pixels.checked_mul(4))
-                    .ok_or_else(|| "Blender frame dimensions overflow".to_string())?;
-                let byte_len = usize::try_from(byte_len)
-                    .map_err(|_| "Blender frame is too large for this system".to_string())?;
-                if byte_len != expected || byte_len > MAX_FRAME_BYTES {
+                let expected = (u64::from(width) * u64::from(height)).checked_mul(4);
+                if expected != Some(byte_len) || byte_len > MAX_FRAME_BYTES as u64 {
                     return Err(format!(
                         "Blender sent {byte_len} bytes for a {width}x{height} RGBA frame"
                     ));
                 }
-                let mut pixels = vec![0; byte_len];
+                let mut pixels = vec![0; byte_len as usize];
                 self.socket
                     .read_exact(&mut pixels)
                     .map_err(|error| format!("read Blender frame pixels: {error}"))?;
@@ -379,12 +360,11 @@ impl Session {
                     }
                 }
                 let row_bytes = width as usize * 4;
-                for top in 0..height as usize / 2 {
-                    let bottom = height as usize - top - 1;
-                    let bottom_start = bottom * row_bytes;
-                    let (before_bottom, bottom_and_after) = pixels.split_at_mut(bottom_start);
-                    before_bottom[top * row_bytes..(top + 1) * row_bytes]
-                        .swap_with_slice(&mut bottom_and_after[..row_bytes]);
+                if row_bytes > 0 {
+                    let mut rows = pixels.chunks_exact_mut(row_bytes);
+                    while let (Some(top), Some(bottom)) = (rows.next(), rows.next_back()) {
+                        top.swap_with_slice(bottom);
+                    }
                 }
                 Ok(RenderedFrame {
                     pixels,
@@ -392,7 +372,6 @@ impl Session {
                     height,
                 })
             }
-            Response::Error { message } => Err(message),
             _ => Err("unexpected Blender worker response while rendering".into()),
         }
     }
@@ -421,9 +400,12 @@ impl Session {
         self.socket
             .read_exact(&mut bytes)
             .map_err(|error| format!("read Blender worker response: {error}"))?;
-        let response = serde_json::from_slice(&bytes)
-            .map_err(|error| format!("decode Blender worker response: {error}"))?;
-        Ok(response)
+        match serde_json::from_slice(&bytes)
+            .map_err(|error| format!("decode Blender worker response: {error}"))?
+        {
+            Response::Error { message } => Err(message),
+            response => Ok(response),
+        }
     }
 
     fn shutdown(&mut self) -> Result<(), String> {

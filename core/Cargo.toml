@@ -46,6 +46,7 @@ cached = { version = "4", default-features = false, features = ["ahash"] }
 cairo = { package = "cairo-rs", version = "0.22" }
 ebi-core = { path = "../editor/crates/ebi/crates/ebi-core" }
 ffmpeg-next = "9"
+flate2 = "1"
 fraction = "0.17"
 gdk = { package = "gdk4", version = "0.11", features = ["v4_22"] }
 glib = "0.22"

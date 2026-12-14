@@ -625,30 +625,33 @@ impl Preferences {
                     _ => return Err("Preference value has the wrong type".into()),
                 }
             }
-            C::ServerAdd { url } | C::ServerEdit { url, .. } => {
-                let previous = match command {
-                    C::ServerEdit { previous, .. } => Some(previous),
-                    _ => None,
-                };
+            C::ServerAdd { url } => {
                 let updated = preferences::normalize_server_url(&url).map_err(str::to_owned)?;
-                let activate = previous
-                    .as_deref()
-                    .is_none_or(|p| preferences::snapshot(store).compute_server_url == p);
                 preferences::update_server_urls(
                     store,
                     preferences::KEY_COMPUTE_SERVER_URLS,
                     |s| &mut s.compute_server_urls,
-                    previous.as_deref(),
+                    None,
                     Some(updated.clone()),
                 )?;
-                if activate {
+                preferences::set_compute_server_url(store, &updated);
+            }
+            C::ServerEdit { previous, url } => {
+                let updated = preferences::normalize_server_url(&url).map_err(str::to_owned)?;
+                let was_active = preferences::snapshot(store).compute_server_url == previous;
+                preferences::update_server_urls(
+                    store,
+                    preferences::KEY_COMPUTE_SERVER_URLS,
+                    |s| &mut s.compute_server_urls,
+                    Some(&previous),
+                    Some(updated.clone()),
+                )?;
+                if was_active {
                     preferences::set_compute_server_url(store, &updated);
                 }
-                if let Some(prev) = previous.as_deref() {
-                    self.forget_server(prev);
-                    if self.inference_config.as_deref() == Some(prev) {
-                        self.inference_config = Some(updated);
-                    }
+                self.forget_server(&previous);
+                if self.inference_config.as_deref() == Some(previous.as_str()) {
+                    self.inference_config = Some(updated);
                 }
             }
             C::ServerRemove { url } => {
@@ -677,26 +680,27 @@ impl Preferences {
                     self.request_server(url, None);
                 }
             }
-            C::ServerCheck { url } | C::ServerDevice { url, .. } => {
+            C::ServerCheck { url } => {
                 require_server(&url)?;
                 if self.requests.contains_key(&url) {
                     return Err("Server request is already running".into());
                 }
-                let device = match command {
-                    C::ServerDevice { device, .. } => {
-                        let available = self
-                            .servers
-                            .get(&url)
-                            .and_then(|r| r.as_ref().ok())
-                            .is_some_and(|s| s.torch.devices.iter().any(|d| d.id == device));
-                        if !available {
-                            return Err("Compute device is no longer available".into());
-                        }
-                        Some(device)
-                    }
-                    _ => None,
-                };
-                self.request_server(url, device);
+                self.request_server(url, None);
+            }
+            C::ServerDevice { url, device } => {
+                require_server(&url)?;
+                if self.requests.contains_key(&url) {
+                    return Err("Server request is already running".into());
+                }
+                let available = self
+                    .servers
+                    .get(&url)
+                    .and_then(|r| r.as_ref().ok())
+                    .is_some_and(|s| s.torch.devices.iter().any(|d| d.id == device));
+                if !available {
+                    return Err("Compute device is no longer available".into());
+                }
+                self.request_server(url, Some(device));
             }
             #[cfg(not(target_arch = "wasm32"))]
             cmd @ (C::TrustPick { .. }

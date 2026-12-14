@@ -33,8 +33,62 @@ pub(super) enum Gradient {
     Radial { inverse: Affine2, focus: Vec2 },
 }
 
+#[derive(Clone)]
+pub enum BrushStops {
+    Solid([f32; 5]),
+    Gradient(Vec<[f32; 5]>),
+}
+
+impl BrushStops {
+    fn capacity_bytes(&self) -> usize {
+        match self {
+            Self::Solid(_) => 0,
+            Self::Gradient(stops) => stops.capacity() * size_of::<[f32; 5]>(),
+        }
+    }
+}
+
+impl std::ops::Deref for BrushStops {
+    type Target = [[f32; 5]];
+
+    fn deref(&self) -> &Self::Target {
+        match self {
+            Self::Solid(stop) => std::slice::from_ref(stop),
+            Self::Gradient(stops) => stops,
+        }
+    }
+}
+
+impl std::ops::DerefMut for BrushStops {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        match self {
+            Self::Solid(stop) => std::slice::from_mut(stop),
+            Self::Gradient(stops) => stops,
+        }
+    }
+}
+
+impl<'a> IntoIterator for &'a BrushStops {
+    type Item = &'a [f32; 5];
+    type IntoIter = std::slice::Iter<'a, [f32; 5]>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+impl<'a> IntoIterator for &'a mut BrushStops {
+    type Item = &'a mut [f32; 5];
+    type IntoIter = std::slice::IterMut<'a, [f32; 5]>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter_mut()
+    }
+}
+
+#[derive(Clone)]
 pub struct Brush {
-    pub stops: Vec<[f32; 5]>,
+    pub stops: BrushStops,
     pub(super) gradient: Gradient,
     pub(super) spread: Spread,
 }
@@ -64,12 +118,16 @@ impl Brush {
 
     pub fn solid(color: Color) -> Self {
         let [r, g, b, a] = color.to_array();
-        Self::linear(vec![[r, g, b, a, 0.]], [0.; 3], Spread::Pad)
+        Self {
+            stops: BrushStops::Solid([r, g, b, a, 0.]),
+            gradient: Gradient::Linear([0.; 3]),
+            spread: Spread::Pad,
+        }
     }
 
     pub fn linear(stops: Vec<[f32; 5]>, axis: [f32; 3], spread: Spread) -> Self {
         Self {
-            stops,
+            stops: BrushStops::Gradient(stops),
             gradient: Gradient::Linear(axis),
             spread,
         }
@@ -78,7 +136,7 @@ impl Brush {
     pub fn radial(stops: Vec<[f32; 5]>, inverse: Affine2, focus: Vec2, spread: Spread) -> Self {
         let focus = panko::math::gradient::radial_focus(focus);
         Self {
-            stops,
+            stops: BrushStops::Gradient(stops),
             gradient: Gradient::Radial { inverse, focus },
             spread,
         }
@@ -202,7 +260,7 @@ impl Geometry {
 
     pub fn retained_bytes(&self) -> usize {
         ika_2d::mesh_bytes(&self.mesh)
-            + self.brush.stops.capacity() * size_of::<[f32; 5]>()
+            + self.brush.stops.capacity_bytes()
             + self.clips.capacity() * size_of::<Clip>()
     }
 
@@ -210,7 +268,7 @@ impl Geometry {
         self.depth.is_some()
             && self.normal.is_none()
             && self.opacity == 1.
-            && matches!(self.brush.stops.as_slice(), [[_, _, _, 1., _]])
+            && matches!(&*self.brush.stops, [[_, _, _, 1., _]])
             && self
                 .clips
                 .iter()
@@ -293,8 +351,6 @@ pub enum TileSampling {
     Repeat,
     Resolve2x,
     Resolve4x,
-    /// Retain the resolved texture across frames. The artwork must be immutable.
-    CachedResolve4x,
     CachedMask4x,
 }
 
@@ -306,7 +362,7 @@ impl TileSampling {
         match self {
             Self::Retained | Self::RetainedMask | Self::RetainedLinear | Self::Repeat => 1,
             Self::Resolve2x => 2,
-            Self::Resolve4x | Self::CachedResolve4x | Self::CachedMask4x => 4,
+            Self::Resolve4x | Self::CachedMask4x => 4,
         }
     }
 }

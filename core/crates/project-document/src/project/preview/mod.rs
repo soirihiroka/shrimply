@@ -17,8 +17,8 @@ use shrimply_preview_provider_nori::{
     draw_control_rect, draw_keypoint,
 };
 use shrimply_property_model::timeline_value::{
-    TimelineBase, TimelineCurveKeyframe, TimelineExpressionValue, TimelineKeyframe, TimelineValue,
-    TimelineValueType,
+    CurveEditPolicy, CurveKeyframeInsert, TimelineBase, TimelineCurveKeyframe,
+    TimelineExpressionValue, TimelineKeyframe, TimelineValue, TimelineValueType, edit_curve_value,
 };
 use uuid::Uuid;
 
@@ -251,6 +251,19 @@ pub(super) trait DragPreview {
 
 pub(super) struct DragProvider<P>(pub(super) P);
 
+pub(super) fn cancel_snapshot<T: Clone + 'static>(
+    edits: &mut dyn PreviewEditSink,
+    target: PreviewTarget,
+    snapshot: T,
+    changed: bool,
+    redraw: bool,
+) -> PreviewResponse {
+    if changed {
+        *target_mut::<T>(edits, target) = snapshot;
+    }
+    finish_drag_response(changed, false, redraw)
+}
+
 impl<P: DragPreview> PreviewProvider for DragProvider<P> {
     fn on_draw(&mut self, painter: &PreviewCanvas, context: &dyn PreviewContext) {
         self.0.draw(painter, context);
@@ -342,58 +355,33 @@ impl EditableCurveValue for f32 {
     }
 }
 
-impl EditableCurveValue for Vec2 {
-    fn is_finite_value(&self) -> bool {
-        self.is_finite()
-    }
-    fn approx_equal(&self, other: &Self) -> bool {
-        self.distance_squared(*other) <= f32::EPSILON
-    }
+macro_rules! impl_editable_vec {
+    ($($ty:ty),+ $(,)?) => {
+        $(impl EditableCurveValue for $ty {
+            fn is_finite_value(&self) -> bool { self.is_finite() }
+            fn approx_equal(&self, other: &Self) -> bool { self.distance_squared(*other) <= f32::EPSILON }
+        })+
+    };
 }
-
-impl EditableCurveValue for Vec3 {
-    fn is_finite_value(&self) -> bool {
-        self.is_finite()
-    }
-    fn approx_equal(&self, other: &Self) -> bool {
-        self.distance_squared(*other) <= f32::EPSILON
-    }
-}
+impl_editable_vec!(Vec2, Vec3);
 
 pub(super) fn set_value<T: EditableCurveValue>(
     value: &mut TimelineValue<T>,
     time: Time,
     next: T,
 ) -> bool {
-    if !editable(value) || !next.is_finite_value() {
-        return false;
-    }
-    match &mut value.base {
-        TimelineBase::Const(current) => {
-            if current.approx_equal(&next) {
-                return false;
-            }
-            *current = next;
-        }
-        TimelineBase::Keyframes(keyframes) => {
-            if let Some(keyframe) = keyframes.iter_mut().find(|k| k.time.approx_eq(time)) {
-                if keyframe.time == time && keyframe.value.approx_equal(&next) {
-                    return false;
-                }
-                keyframe.time = time;
-                keyframe.value = next;
-            } else {
-                keyframes.push(TimelineCurveKeyframe {
-                    id: Uuid::new_v4(),
-                    time,
-                    value: next,
-                    interpolation_to_next: Default::default(),
-                });
-            }
-            keyframes.sort_by_key(|k| k.time);
-        }
-    }
-    true
+    editable(value)
+        && next.is_finite_value()
+        && edit_curve_value(
+            value,
+            time,
+            next,
+            T::approx_equal,
+            CurveEditPolicy {
+                unchanged_keyframe_is_noop: true,
+                insert: CurveKeyframeInsert::Default,
+            },
+        )
 }
 
 mod alpha_mask;
@@ -609,16 +597,12 @@ impl VisualItem {
                 SHAPE_CONTENT_PREVIEW_FACET | SHAPE_APPEARANCE_PREVIEW_FACET => {
                     matches!(self.content, VisualSource::Shape(_))
                 }
-                TEXT_APPEARANCE_PREVIEW_FACET => {
-                    matches!(self.content, VisualSource::Text(_))
-                }
+                TEXT_APPEARANCE_PREVIEW_FACET => matches!(self.content, VisualSource::Text(_)),
                 PAINT_PREVIEW_FACET => matches!(self.content, VisualSource::Paint(_)),
                 _ => false,
             };
         }
-        self.modifiers
-            .iter()
-            .any(|modifier| modifier.id == target.owner_id())
+        self.modifiers.iter().any(|m| m.id == target.owner_id())
     }
 
     pub fn preview_provider(

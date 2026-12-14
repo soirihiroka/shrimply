@@ -69,19 +69,27 @@ impl App {
 
     fn preview_modifiers(&self) -> PreviewModifiers {
         let m = self.ui.modifiers;
-        [
-            (m.shift_key(), PreviewModifiers::SHIFT),
-            (m.control_key(), PreviewModifiers::CONTROL),
-            (m.alt_key(), PreviewModifiers::ALT),
-            (m.super_key(), PreviewModifiers::META),
-        ]
-        .into_iter()
-        .fold(
-            PreviewModifiers::NONE,
-            |acc, (on, bit)| {
-                if on { acc | bit } else { acc }
-            },
-        )
+        let mut out = PreviewModifiers::NONE;
+        if m.shift_key() {
+            out |= PreviewModifiers::SHIFT;
+        }
+        if m.control_key() {
+            out |= PreviewModifiers::CONTROL;
+        }
+        if m.alt_key() {
+            out |= PreviewModifiers::ALT;
+        }
+        if m.super_key() {
+            out |= PreviewModifiers::META;
+        }
+        out
+    }
+
+    fn stop_auto_scroll(&mut self, position: Option<Vec2>) {
+        self.ui.gesture = Gesture::None;
+        if let Some(position) = position {
+            self.motion(position);
+        }
     }
 
     fn preview_input(&self, position: Vec2, button: PreviewButton, clicks: u32) -> PointerInput {
@@ -456,7 +464,7 @@ impl App {
         self.finish_scrub(false);
         self.ime(winit::event::Ime::Disabled);
         self.cancel_drag();
-        self.ui.controls.dispatch(ControlEvent::Cancel);
+        self.ui.cancel_controls();
         self.end_pull(true);
         self.cancel_touch_scroll();
         self.ui.trackpad = None;
@@ -514,7 +522,7 @@ impl App {
             match &self.ui.gesture {
                 Gesture::Seek(_) | Gesture::StepRepeat(..) => {
                     self.end_transport();
-                    self.ui.controls.dispatch(ControlEvent::Cancel);
+                    self.ui.cancel_controls();
                     return;
                 }
                 Gesture::Divider(_) => {
@@ -523,9 +531,9 @@ impl App {
                     };
                     if divider.panel != crate::editor::Panel::Scopes
                         && let Screen::Editor(editor) = &mut self.screen
-                        && let Err(error) = editor.save_view()
                     {
-                        self.report(error);
+                        let res = editor.save_view();
+                        self.report_err(res);
                     }
                     return;
                 }
@@ -549,14 +557,12 @@ impl App {
             && let Some(scroll) = self.ui.gesture.auto_scroll()
         {
             if scroll.stop_on_release() {
-                self.ui.gesture = Gesture::None;
-                self.motion(position);
+                self.stop_auto_scroll(Some(position));
             }
             return;
         }
         if press && self.ui.gesture.auto_scroll().is_some() {
-            self.ui.gesture = Gesture::None;
-            self.motion(position);
+            self.stop_auto_scroll(Some(position));
             return;
         }
         if primary
@@ -795,9 +801,8 @@ impl App {
         if primary {
             if press {
                 let hit = self.ui.controls.hit(position);
-                if let Some((index, _)) =
-                    self.ui.dialog.as_ref().and_then(|d| d.number_edit.as_ref())
-                    && hit != Some(Action::Choice(*index))
+                if let Some(index) = self.ui.editing_number()
+                    && hit != Some(Action::Choice(index))
                 {
                     self.finish_number_edit(0);
                 }
@@ -1018,7 +1023,7 @@ impl App {
     fn scroll_axes(&mut self, position: Vec2) -> Option<ScrollAxes> {
         if self
             .text_hit(position)
-            .and_then(|a| self.named_field(a))
+            .and_then(|a| self.text_field_for(Some(a)))
             .is_some_and(TextField::can_scroll)
         {
             return Some(ScrollAxes::Vertical);
@@ -1399,7 +1404,7 @@ impl App {
                     )
                 )
                 && self.text_hit(point).is_none_or(|action| {
-                    self.named_field(action).is_some_and(|field| {
+                    self.text_field_for(Some(action)).is_some_and(|field| {
                         (field.is_read_only() || field.is_multiline())
                             && !field.scrollbar_hit(point)
                     })
@@ -1603,9 +1608,9 @@ impl App {
         if let Some(dialog) = &mut self.ui.dialog
             && matches!(dialog.settings_return, Some(settings::Page::Shortcuts(_)))
             && let Some(apply) = dialog.choices.first_mut()
-            && let ChoiceAction::Run(super::Command::SettingsApply(
+            && let super::Command::SettingsApply(
                 preferences::remote::SettingsCommand::ShortcutSet { chord: target, .. },
-            )) = &mut apply.action
+            ) = &mut apply.action
             && !matches!(
                 key,
                 Key::Named(NamedKey::Tab | NamedKey::Escape | NamedKey::Enter)
@@ -1645,8 +1650,8 @@ impl App {
         if self.accepts_text() && self.text_field().is_some_and(|field| field.composing()) {
             return;
         }
-        if let Some((index, _)) = self.ui.dialog.as_ref().and_then(|d| d.number_edit.as_ref()) {
-            let action = Action::Choice(*index);
+        if let Some(index) = self.ui.editing_number() {
+            let action = Action::Choice(index);
             match key {
                 Key::Named(NamedKey::Escape) => {
                     self.ui.dialog.as_mut().unwrap().number_edit = None;
@@ -1695,15 +1700,12 @@ impl App {
             && key == Key::Named(NamedKey::Escape)
         {
             self.cancel_drag();
-            self.ui.controls.dispatch(ControlEvent::Cancel);
+            self.ui.cancel_controls();
             self.window().set_cursor(CursorIcon::Default);
             return;
         }
         if self.ui.gesture.auto_scroll().is_some() && key == Key::Named(NamedKey::Escape) {
-            self.ui.gesture = Gesture::None;
-            if let Some(position) = self.ui.pointer.position {
-                self.motion(position);
-            }
+            self.stop_auto_scroll(self.ui.pointer.position);
             return;
         }
         if self.popup_active() {
@@ -1829,8 +1831,8 @@ impl App {
                     if matches!(key, Key::Named(NamedKey::ArrowUp | NamedKey::ArrowDown))
                         && let Screen::Editor(editor) = &mut self.screen
                         && let Some(edit) = &mut editor.property_edit
-                        && edit.step(key == Key::Named(NamedKey::ArrowUp))
                     {
+                        edit.step(key == Key::Named(NamedKey::ArrowUp));
                         return;
                     }
                     self.edit_text(&key, text);
@@ -2195,9 +2197,7 @@ impl App {
             }
             Screen::Loading(_) | Screen::Revision(_) => return,
         };
-        if let Err(error) = result {
-            self.report(error);
-        }
+        self.report_err(result);
     }
     pub(super) fn reveal_control(&mut self, action: Action) {
         if let Some(dialog) = &mut self.ui.dialog {
@@ -2312,12 +2312,10 @@ impl App {
     pub(super) fn set_paint_size(&mut self, value: f32) {
         if let Some(size) = self.paint_size() {
             let value = value.clamp(size.minimum, size.maximum);
-            if let Err(error) = self
+            let res = self
                 .active_editor()
-                .and_then(|editor| editor.paint_action(PaintAction::Size, Some(value)))
-            {
-                self.report(error);
-            }
+                .and_then(|editor| editor.paint_action(PaintAction::Size, Some(value)));
+            self.report_err(res);
         }
     }
 

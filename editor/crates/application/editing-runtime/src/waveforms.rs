@@ -3,16 +3,11 @@ use std::collections::HashSet;
 use shrimply_audio_engine::waveform;
 use shrimply_project_document::project::{AudioItem, AudioSource, Project};
 use shrimply_project_service::{ProjectClient, RequestError};
-use tokio::sync::{Semaphore, oneshot};
+use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 static WORKER: Semaphore = Semaphore::const_new(1);
-
-pub(super) struct Request {
-    pub item: Uuid,
-    pub reply: oneshot::Sender<Option<(AudioItem, u32)>>,
-}
 
 pub(super) async fn load(
     item: AudioItem,
@@ -60,7 +55,7 @@ pub(super) async fn load(
         Ok(bins)
     })
     .await
-    .map_err(|error| error.to_string())?
+    .map_err(crate::text)?
 }
 
 pub(super) fn publish_recordings(

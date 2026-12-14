@@ -1,5 +1,5 @@
 use crate::{
-    draw::{self, FillRule, Path, StrokeOptions},
+    draw::{self, Corners, FillRule, Path, StrokeOptions},
     fonts::portable::system_outlines,
     gpu::{
         canvas::{Canvas, PreparedFill},
@@ -7,7 +7,6 @@ use crate::{
     },
     with_layer, with_save,
 };
-use lyon_path::math::point;
 use panko::{Color, LayerBlendMode, Vec2};
 use panko_geometry::Rect;
 use shrimply_resource_pipeline::cache::Cache;
@@ -69,28 +68,36 @@ pub fn line(canvas: &Canvas, start: Vec2, end: Vec2, stroke: Stroke) {
 }
 
 pub fn polyline(canvas: &Canvas, points: &[Vec2], closed: bool, paint: Paint) {
-    let mut path = Path::builder();
-    if let Some((first, rest)) = points.split_first() {
-        path.begin(point(first.x, first.y));
-        for p in rest {
-            path.line_to(point(p.x, p.y));
-        }
-        path.end(closed);
-    }
-    paint_path(canvas, &path.build(), paint);
+    paint_path(canvas, &draw::polyline(points, closed), paint);
 }
 
 pub fn rect(canvas: &Canvas, bounds: Rect, corner_radius: f32, paint: Paint) {
-    paint_path(
-        canvas,
-        &draw::rounded_rect(path_rect(bounds), corner_radius),
-        paint,
-    );
+    let r = path_rect(bounds);
+    if let Some(fill) = paint.fill {
+        canvas.rect(r, Corners::Round(corner_radius), fill);
+    }
+    if let Some(s) = paint.stroke {
+        canvas.stroke(
+            &draw::rounded_rect(r, corner_radius),
+            s.color,
+            StrokeOptions::default().with_line_width(s.width),
+        );
+    }
 }
 
 pub fn circle(canvas: &Canvas, center: Vec2, radius: f32, paint: Paint) {
-    if radius > 0.0 {
-        paint_path(canvas, &draw::ellipse(center, Vec2::splat(radius)), paint);
+    if radius <= 0.0 {
+        return;
+    }
+    if let Some(fill) = paint.fill {
+        canvas.circle(center, radius, fill);
+    }
+    if let Some(s) = paint.stroke {
+        canvas.stroke(
+            &draw::ellipse(center, Vec2::splat(radius)),
+            s.color,
+            StrokeOptions::default().with_line_width(s.width),
+        );
     }
 }
 
@@ -128,10 +135,11 @@ fn draw_text(canvas: &Canvas, position: Vec2, text: &str, size: f32, color: Colo
     let mut h = DefaultHasher::new();
     (text, size.to_bits()).hash(&mut h);
     let key = (h.finish(), scale.to_bits(), crate::fonts::portable::epoch());
+    type LabelKey = (u64, u32, crate::fonts::FontEpoch);
+    type LabelEntry = (Box<str>, PreparedFill, [Vec2; 2]);
     thread_local! {
-        static LABELS: RefCell<
-            Cache<(u64, u32, crate::fonts::FontEpoch), (Box<str>, PreparedFill, [Vec2; 2])>,
-        > = RefCell::new(Cache::new(2 * 1024 * 1024, 128));
+        static LABELS: RefCell<Cache<LabelKey, LabelEntry>> =
+            RefCell::new(Cache::new(2 * 1024 * 1024, 128));
     }
     let label = LABELS.with_borrow_mut(|cache| {
         if let Some(label) = cache.get(&key)

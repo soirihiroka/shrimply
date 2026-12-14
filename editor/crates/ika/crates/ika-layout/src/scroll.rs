@@ -76,7 +76,8 @@ pub(crate) fn resolve(node: &mut impl Node) -> Result<(), String> {
     };
     validate(node, req)?;
     let (mut max, mut off) = (range(node)?, req.values);
-    for (ax, clipped) in node.clipped_axes().into_iter().enumerate() {
+    let clipped = node.clipped_axes();
+    for (ax, clipped) in clipped.into_iter().enumerate() {
         if !clipped {
             max[ax] = 0.;
         }
@@ -106,7 +107,7 @@ pub fn range(node: &impl Node) -> Result<[f64; 2], String> {
 }
 
 fn content_bounds(node: &impl Node) -> Result<[f64; 4], String> {
-    let local = if node.clipped_axes().into_iter().any(|c| c) {
+    let local = if node.clipped_axes() != [false, false] {
         viewport(node)?
     } else if matches!(node.kind(), Kind::Box | Kind::Code) {
         let mut b = [0.0f64; 4];

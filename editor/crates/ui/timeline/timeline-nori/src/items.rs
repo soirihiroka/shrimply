@@ -24,7 +24,7 @@ pub use shrimply_timeline_edit::{insert_sorted, next_group_id};
 use uuid::Uuid;
 
 use super::x_to_time;
-use super::{RULER_HEIGHT, TRACK_HEIGHT, TimelineSelection, TimelineViewState, row_y, timeline_x};
+use super::{RULER_HEIGHT, TRACK_HEIGHT, TimelineSelection, TimelineViewState, row_y};
 
 pub(crate) const ALL_TRACK_KINDS: [TrackKind; 4] = [
     TrackKind::Comment,
@@ -120,7 +120,7 @@ pub(crate) use placement::original_track_index;
 use placement::{
     ItemPlacement, add_collision_tracks, can_place_dragged_group, collides_with_project_by,
     dragged_group_placements, fill_collision_indicators_by, fill_placement_indicators,
-    insert_new_tracks, new_track_indices, placements_collide, time_ranges_collide,
+    insert_new_tracks, placements_collide, time_ranges_collide,
 };
 pub use placement::{
     NewItemGroup, NewItemTarget, TrackFootprintItem, choose_track_base, place_new_items,
@@ -246,14 +246,6 @@ pub struct DraggedGroup {
     pub(crate) hover_track: Option<(usize, DragTrackRow)>,
 }
 
-#[derive(Clone)]
-pub struct DragPosition {
-    target_start: Time,
-    track_offsets: [isize; 4],
-    new_tracks: Vec<(TrackKind, usize)>,
-    valid_drop: bool,
-}
-
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub enum DragPreviewStatus {
     Clear,
@@ -366,11 +358,4 @@ struct CopiedItem {
     start_offset: Time,
     duration: Time,
     item: ProjectItem,
-}
-
-pub struct PasteResult {
-    pub selection: Vec<ItemAddress>,
-    pub captions: bool,
-    pub video: bool,
-    pub audio: bool,
 }

@@ -916,13 +916,13 @@ impl<'a, 's> Runtime<'a, 's> {
             .map_err(|e| self.error("S140", format!("{context}: {e}"), span))?;
         Ok(value)
     }
-    pub(super) fn function_scope(&self, group: &FunctionGroup, module: &str) -> Env {
+    fn function_scope(&self, group: &FunctionGroup, module: &str) -> Env {
         group
             .captures
             .clone()
             .unwrap_or_else(|| self.globals.get(module).cloned().unwrap_or_default())
     }
-    pub(super) fn resolve_binding<'b>(&'b self, expr: &Expr, env: &'b Env) -> Option<&'b Binding> {
+    fn resolve_binding<'b>(&'b self, expr: &Expr, env: &'b Env) -> Option<&'b Binding> {
         match &expr.kind {
             ExprKind::Name(name) => env.get(name),
             ExprKind::Member(base, field) => {

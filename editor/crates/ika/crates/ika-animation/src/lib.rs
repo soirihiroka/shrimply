@@ -74,26 +74,4 @@ impl Easing {
 }
 
 /// A track can keep its natural interpolation interval across host crops.
-pub struct Timing {
-    pub start: Fraction,
-    pub end: Fraction,
-    pub interpolation: Option<(Fraction, Fraction)>,
-    pub cycle: Option<cycle::Cycle>,
-}
-
-impl Timing {
-    pub fn progress(&self, time: Fraction) -> Result<Fraction, String> {
-        let time = self.cycle.map_or(Ok(time), |cycle| cycle.time(time))?;
-        let (start, end) = self.interpolation.unwrap_or((self.start, self.end));
-        let time = if self.interpolation.is_some() {
-            time.max(self.start).min(self.end)
-        } else {
-            time
-        };
-        if time >= end {
-            Ok(Fraction::from(1))
-        } else {
-            math::progress(time, start, end)
-        }
-    }
-}
+pub type Timing = temporal::Interval;

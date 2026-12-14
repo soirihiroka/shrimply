@@ -46,19 +46,6 @@ float4 gaussian_vertical(StructuredBuffer<uint> input, uint index, uint width, u
   }
   return sum / total;
 }
-Color sample_premultiplied(StructuredBuffer<uint> input, uint width, uint height, float x,
-                           float y) {
-  x = clamp(x, 0.0f, float(width - 1u));
-  y = clamp(y, 0.0f, float(height - 1u));
-  uint x0 = uint(floor_f32(x)), y0 = uint(floor_f32(y)),
-       x1 = min(x0 + 1u, width - 1u), y1 = min(y0 + 1u, height - 1u);
-  float fx = x - float(x0), fy = y - float(y0);
-  Color tl = color_premultiply(color_from_rgba(input[y0 * width + x0])),
-        tr = color_premultiply(color_from_rgba(input[y0 * width + x1])),
-        bl = color_premultiply(color_from_rgba(input[y1 * width + x0])),
-        br = color_premultiply(color_from_rgba(input[y1 * width + x1]));
-  return color_lerp(color_lerp(tl, tr, fx), color_lerp(bl, br, fx), fy);
-}
 
 [shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)] void directional_blur(uint3 id : SV_DispatchThreadID,
                                    StructuredBuffer<uint> input, uniform uint width,

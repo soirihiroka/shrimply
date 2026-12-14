@@ -1,5 +1,5 @@
 use std::{
-    cell::{Cell, RefCell},
+    cell::RefCell,
     collections::BTreeMap,
     fs,
     path::{Path, PathBuf},
@@ -11,21 +11,20 @@ use std::{
 use shrimply_editing_api::{
     bridge::{Bridge, BridgeError},
     protocol::{
-        ApplyChanges, BridgeCommand, LiveSnapshot, MediaRewrites, SessionState, SessionUpdates,
-        SessionVersion,
+        ApplyChanges, BridgeCommand, LiveSnapshot, MediaRewrites, SessionMesh, SessionState,
+        SessionUpdates, SessionVersion,
     },
 };
 use shrimply_project_document::project::{self, Project, ProjectChanges, PublishError};
-use shrimply_project_service::{MediaCache, ProjectClient, ServerVersion, SharedWorkspace};
+use shrimply_project_service::{ServerVersion, SharedWorkspace};
 use uuid::Uuid;
 
 use super::{
-    SharedPlayerState, SharedSelectionState, content_revision, player_state, replace_live_project,
-    text,
+    SharedPlayerState, SharedSelectionState, WorkerChannel, content_revision, decode, player_state,
+    refresh_inspector, remote::RemoteMedia, replace_live_project, text,
 };
 
 mod version;
-pub use shrimply_editing_api::protocol::BuildVersion;
 pub use version::{MatchVersion, VersionMismatch, VersionPrompt};
 
 const INVENTORY_INTERVAL: Duration = Duration::from_secs(2);
@@ -73,32 +72,27 @@ pub fn open(
     action: Option<MatchVersion>,
     #[cfg(target_os = "android")] owner: &std::sync::OnceLock<crate::embedded::Lease>,
 ) -> Result<Option<Project>, OpenError> {
+    if let Some(action) = action
+        && !action.apply(path)?
+    {
+        return Ok(None);
+    }
     #[cfg(target_os = "android")]
     {
-        if let Some(action) = action {
-            action.apply_remote()?;
-        }
         check_remote(path, forced)?;
         let lease = crate::embedded::Lease::open(path)?;
-        let project = load(path)?;
+        let project = load_snapshot(path, Bridge::connect_or_launch(path).map_err(text)?)?;
         let _ = owner.set(lease);
         Ok(Some(project))
     }
     #[cfg(not(target_os = "android"))]
-    {
-        if let Some(action) = action
-            && !action.apply(path)?
-        {
-            return Ok(None);
-        }
-        Ok(Some(load_snapshot(path, connect_project(path, forced)?)?))
-    }
+    Ok(Some(load_snapshot(path, connect_project(path, forced)?)?))
 }
 
 #[cfg(not(target_os = "android"))]
 pub fn connect_project(path: &Path, forced: &[VersionMismatch]) -> Result<Bridge, OpenError> {
     check_remote(path, forced)?;
-    version::checked_bridge(path, forced)
+    version::check_bridge(path, Bridge::connect_or_launch(path)?, forced)
 }
 
 fn check_remote(path: &Path, forced: &[VersionMismatch]) -> Result<(), OpenError> {
@@ -109,10 +103,6 @@ fn check_remote(path: &Path, forced: &[VersionMismatch]) -> Result<(), OpenError
         return Err(OpenError::Version(Box::new(prompt)));
     }
     Ok(())
-}
-
-pub fn load(path: &Path) -> Result<Project, String> {
-    load_snapshot(path, Bridge::connect_or_launch(path).map_err(text)?)
 }
 
 #[cfg(not(target_os = "android"))]
@@ -133,13 +123,13 @@ pub fn restart_local_service(path: &Path) -> Result<(), String> {
 }
 
 pub fn load_snapshot(path: &Path, bridge: Bridge) -> Result<Project, String> {
-    let mut snapshot: LiveSnapshot = serde_json::from_value(
+    let mut snapshot = decode!(
+        LiveSnapshot,
         bridge
             .request_with_timeout(BridgeCommand::Snapshot, OPEN_TIMEOUT)
-            .map_err(text)?,
-    )
-    .map_err(text)?;
-    if let Some(media) = Media::open(path)? {
+            .map_err(text)?
+    );
+    if let Some(media) = RemoteMedia::open(path)? {
         media.bind(&mut snapshot.project)?;
     }
     snapshot.project.bind_project_files();
@@ -148,17 +138,15 @@ pub fn load_snapshot(path: &Path, bridge: Bridge) -> Result<Project, String> {
 }
 
 pub fn load_saved_snapshot(path: &Path) -> Result<Project, String> {
-    let Some(media) = Media::open(path)? else {
-        return project::load_project_snapshot(path);
-    };
-    let mut project = Arc::unwrap_or_clone(media.workspace.get(&media.client)?.project);
-    media.bind(&mut project)?;
-    Ok(project)
+    match RemoteMedia::open(path)? {
+        Some(media) => Ok(Arc::unwrap_or_clone(media.load_version()?.project)),
+        None => project::load_project_snapshot(path),
+    }
 }
 
 pub fn save_copy(path: &Path, project: &Project) -> Result<(), String> {
     let mut project = project.clone();
-    if let Some(media) = Media::open(&project::active_project_path())? {
+    if let Some(media) = RemoteMedia::open(&project::active_project_path())? {
         project.captured_http_assets.extend(
             media
                 .workspace
@@ -307,7 +295,7 @@ pub fn activate(path: &Path, project: &Project) {
 }
 
 fn publish(target: &Path, operation: &mut ApplyChanges) -> Result<MediaRewrites, PublishError> {
-    let bridge = reconnect(target).map_err(PublishError::Retry)?;
+    let bridge = version::reconnect(target).map_err(|e| PublishError::Retry(e.to_string()))?;
     let receipt = bridge
         .request(BridgeCommand::ApplyChanges(operation.clone()))
         .map_err(|error| match error {
@@ -330,30 +318,14 @@ fn publish(target: &Path, operation: &mut ApplyChanges) -> Result<MediaRewrites,
     })
 }
 
-struct Media {
-    workspace: SharedWorkspace,
-    client: ProjectClient,
-    cache: MediaCache,
-}
-
-impl Media {
-    fn open(path: &Path) -> Result<Option<Self>, String> {
-        let Some(workspace) = SharedWorkspace::open(path)? else {
-            return Ok(None);
-        };
-        let client = ProjectClient::new(&workspace.link().server)?;
-        let cache = workspace.media_cache()?;
-        Ok(Some(Self {
-            workspace,
-            client,
-            cache,
-        }))
-    }
-
-    fn bind(&self, project: &mut Project) -> Result<(), String> {
-        self.workspace
-            .bind_media(project, &self.client, &self.cache)
-    }
+struct PollState {
+    version: Option<SessionVersion>,
+    next_update: Instant,
+    next_inventory: Instant,
+    sync_error: Option<String>,
+    server_connected: Option<bool>,
+    server_version: Option<ServerVersion>,
+    file_sync_revision: Option<std::time::SystemTime>,
 }
 
 pub struct Editor {
@@ -362,17 +334,10 @@ pub struct Editor {
     selection: SharedSelectionState,
     presence_id: Uuid,
     name: String,
-    version: Cell<Option<SessionVersion>>,
-    media: Option<Media>,
-    next_update: Cell<Instant>,
-    next_inventory: Cell<Instant>,
-    sync_error: RefCell<Option<String>>,
-    server_connected: Cell<Option<bool>>,
-    server_version: RefCell<Option<ServerVersion>>,
-    file_sync_revision: Cell<Option<std::time::SystemTime>>,
+    media: Option<RemoteMedia>,
     accepted_server_version: Option<ServerVersion>,
-    send: async_channel::Sender<SessionUpdates>,
-    receive: async_channel::Receiver<(Instant, Result<SessionState, String>)>,
+    state: RefCell<PollState>,
+    worker: WorkerChannel<SessionUpdates, (Instant, Result<SessionState, String>)>,
 }
 
 impl Editor {
@@ -383,7 +348,7 @@ impl Editor {
         selection: SharedSelectionState,
         forced: &[VersionMismatch],
     ) -> Result<Self, String> {
-        let media = Media::open(target)?;
+        let media = RemoteMedia::open(target)?;
         let accepted_server_version = media.as_ref().and_then(|media| {
             forced.iter().rev().find_map(|m| match m {
                 VersionMismatch::Remote { server, service }
@@ -395,35 +360,30 @@ impl Editor {
             })
         });
         let target = target.to_path_buf();
-        let (send, requests) = async_channel::bounded::<SessionUpdates>(1);
-        let (responses, receive) = async_channel::bounded(1);
-        std::thread::spawn(move || {
-            let mut next_performance = Instant::now();
-            while let Ok(mut update) = requests.recv_blocking() {
-                let started = Instant::now();
-                let send_perf = started >= next_performance;
-                if send_perf {
-                    update.performance = Some(
-                        serde_json::to_value(shrimply_profiling::report())
-                            .expect("performance report is serializable"),
-                    );
-                }
-                let result = reconnect(&target)
-                    .and_then(|b| {
-                        b.request_with_timeout(
-                            BridgeCommand::SessionUpdates(Box::new(update)),
-                            REQUEST_TIMEOUT,
-                        )
-                        .map_err(text)
-                    })
-                    .and_then(|v| serde_json::from_value(v).map_err(text));
-                if send_perf && result.is_ok() {
-                    next_performance = started + PERFORMANCE_INTERVAL;
-                }
-                if responses.send_blocking((started, result)).is_err() {
-                    break;
-                }
+        let mut next_performance = Instant::now();
+        let worker = WorkerChannel::spawn(move |mut update: SessionUpdates| {
+            let started = Instant::now();
+            let send_perf = started >= next_performance;
+            if send_perf {
+                update.performance = Some(
+                    serde_json::to_value(shrimply_profiling::report())
+                        .expect("performance report is serializable"),
+                );
             }
+            let result = version::reconnect(&target)
+                .map_err(text)
+                .and_then(|b| {
+                    b.request_with_timeout(
+                        BridgeCommand::SessionUpdates(Box::new(update)),
+                        REQUEST_TIMEOUT,
+                    )
+                    .map_err(text)
+                })
+                .and_then(|v| serde_json::from_value(v).map_err(text));
+            if send_perf && result.is_ok() {
+                next_performance = started + PERFORMANCE_INTERVAL;
+            }
+            (started, result)
         });
         if let Some(media) = &media {
             shrimply_project_service::live::set_connection(
@@ -431,38 +391,51 @@ impl Editor {
                 media.client.clone(),
             );
         }
+        let now = Instant::now();
         Ok(Self {
             project,
             player,
             selection,
             presence_id: Uuid::new_v4(),
             name: super::peers::local_name(),
-            version: Cell::new(None),
             media,
-            next_update: Cell::new(Instant::now()),
-            next_inventory: Cell::new(Instant::now()),
-            sync_error: RefCell::new(None),
-            server_connected: Cell::new(None),
-            server_version: RefCell::new(None),
-            file_sync_revision: Cell::new(None),
             accepted_server_version,
-            send,
-            receive,
+            state: RefCell::new(PollState {
+                version: None,
+                next_update: now,
+                next_inventory: now,
+                sync_error: None,
+                server_connected: None,
+                server_version: None,
+                file_sync_revision: None,
+            }),
+            worker,
         })
+    }
+
+    fn publish_live_mesh(&self, connected: bool, mesh: SessionMesh) {
+        if self.media.is_some() {
+            shrimply_project_service::live::update_sync(
+                connected,
+                self.presence_id,
+                mesh.hosts,
+                mesh.streams,
+                mesh.recordings,
+                mesh.live_playback,
+            );
+        }
     }
 
     pub fn poll(&self) -> Option<String> {
         if let Some(media) = &self.media {
             let rev =
                 shrimply_project_service::file_sync::Store::new(media.workspace.link()).modified();
-            if self.file_sync_revision.replace(rev) != rev {
-                player_state::refresh_project(
-                    &self.player,
-                    player_state::ProjectChange {
-                        inspector: true,
-                        ..Default::default()
-                    },
-                );
+            let changed = {
+                let mut s = self.state.borrow_mut();
+                std::mem::replace(&mut s.file_sync_revision, rev) != rev
+            };
+            if changed {
+                refresh_inspector(&self.player);
             }
         }
         if project::take_rejected_remote_edit()
@@ -470,68 +443,64 @@ impl Editor {
         {
             let mut candidate = Arc::unwrap_or_clone(committed);
             candidate.copy_view_state_from(&self.project.borrow());
-            replace_live_project(&self.project, &self.player, &self.selection, candidate);
+            replace_live_project(
+                &self.project,
+                &self.player,
+                &self.selection,
+                candidate,
+                None,
+            );
         }
         let mut version_notice = None;
-        if let Ok((started, result)) = self.receive.try_recv() {
+        if let Ok((started, result)) = self.worker.receive.try_recv() {
             match result {
                 Err(error) => {
-                    self.sync_error.replace(Some(error));
-                    if self.media.is_some() {
-                        self.next_inventory.set(Instant::now());
-                        shrimply_project_service::live::update_sync(
-                            false,
-                            self.presence_id,
-                            Vec::new(),
-                            Vec::new(),
-                            Vec::new(),
-                            Vec::new(),
-                        );
+                    {
+                        let mut s = self.state.borrow_mut();
+                        s.sync_error = Some(error);
+                        if self.media.is_some() {
+                            s.next_inventory = Instant::now();
+                        }
                     }
+                    self.publish_live_mesh(false, SessionMesh::default());
                     player_state::set_collaborators(&self.player, Vec::new());
                 }
                 Ok(mut state) => {
                     let mesh = state.mesh.take().unwrap_or_default();
                     let connected = state.server_connected == Some(true);
-                    self.sync_error.replace(state.sync_error.take());
-                    if let Some(version) = state.server_version.take()
-                        && self
-                            .server_version
-                            .replace(Some(version.clone()))
-                            .is_some_and(|prev| !prev.same_build(&version))
-                        && !self
-                            .accepted_server_version
-                            .as_ref()
-                            .is_some_and(|acc| acc.same_build(&version))
-                        && let Some(media) = &self.media
-                    {
-                        let server = &media.workspace.link().server;
-                        version_notice = Some(
-                            match VersionPrompt::for_remote(server, version.clone()) {
-                                Some(prompt) => format!(
-                                    "The project server version changed. Reopen the project to check it.\n\n{prompt}"
-                                ),
-                                None => {
-                                    format!("The project server at {server} updated to {version}.")
-                                }
-                            },
-                        );
-                    }
-                    let recovered = self.server_connected.replace(state.server_connected)
-                        == Some(false)
-                        && connected;
-                    match self.sync_snapshot(started, state) {
-                        Ok(()) if self.media.is_some() => {
-                            shrimply_project_service::live::update_sync(
-                                connected,
-                                self.presence_id,
-                                mesh.hosts,
-                                mesh.streams,
-                                mesh.recordings,
-                                mesh.live_playback,
+                    let recovered = {
+                        let mut s = self.state.borrow_mut();
+                        s.sync_error = state.sync_error.take();
+                        if let Some(version) = state.server_version.take()
+                            && s.server_version
+                                .replace(version.clone())
+                                .is_some_and(|prev| !prev.same_build(&version))
+                            && !self
+                                .accepted_server_version
+                                .as_ref()
+                                .is_some_and(|acc| acc.same_build(&version))
+                            && let Some(media) = &self.media
+                        {
+                            let server = &media.workspace.link().server;
+                            version_notice = Some(
+                                match VersionPrompt::for_remote(server, version.clone()) {
+                                    Some(prompt) => format!(
+                                        "The project server version changed. Reopen the project to check it.\n\n{prompt}"
+                                    ),
+                                    None => {
+                                        format!(
+                                            "The project server at {server} updated to {version}."
+                                        )
+                                    }
+                                },
                             );
                         }
-                        Ok(()) => {}
+                        std::mem::replace(&mut s.server_connected, state.server_connected)
+                            == Some(false)
+                            && connected
+                    };
+                    match self.sync_snapshot(started, state) {
+                        Ok(()) => self.publish_live_mesh(connected, mesh),
                         Err(error) => {
                             tracing::debug!(%error, "Waiting to catch up with the editing service");
                         }
@@ -555,9 +524,14 @@ impl Editor {
             }
         }
         let now = Instant::now();
-        if now < self.next_update.get() {
-            return version_notice;
-        }
+        let (version, send_inventory) = {
+            let mut s = self.state.borrow_mut();
+            if now < s.next_update {
+                return version_notice;
+            }
+            s.next_update = now + UPDATE_INTERVAL;
+            (s.version, self.media.is_some() && now >= s.next_inventory)
+        };
         let presence = super::peers::capture(
             self.presence_id,
             &self.name,
@@ -565,35 +539,31 @@ impl Editor {
             &self.selection,
             &self.project.borrow(),
         );
-        self.next_update.set(now + UPDATE_INTERVAL);
-        let device_inventory =
-            (self.media.is_some() && now >= self.next_inventory.get()).then(|| {
-                let mesh = shrimply_project_service::live::snapshot();
-                shrimply_project_protocol::MeshHostDevices {
-                    host_id: mesh.local_host_id,
-                    host_name: mesh.local_host_name,
-                    supports_recording_finalization: true,
-                    supports_manual_recording: true,
-                    devices: mesh.local_devices.to_vec(),
-                }
-            });
-        let sends_inventory = device_inventory.is_some();
+        let device_inventory = send_inventory.then(|| {
+            let mesh = shrimply_project_service::live::snapshot();
+            shrimply_project_protocol::MeshHostDevices {
+                host_id: mesh.local_host_id,
+                host_name: mesh.local_host_name,
+                supports_recording_finalization: true,
+                supports_manual_recording: true,
+                devices: mesh.local_devices.to_vec(),
+            }
+        });
         let recording_requests = self.media.as_ref().map_or_else(Vec::new, |_| {
             shrimply_project_service::live::take_recording_requests(
                 !project::has_unpublished_edits(),
             )
         });
-        match self.send.try_send(SessionUpdates {
-            version: self
-                .version
-                .get()
-                .filter(|_| project::attached_publication_conflict().is_none()),
+        match self.worker.send.try_send(SessionUpdates {
+            version: version.filter(|_| project::attached_publication_conflict().is_none()),
             presence,
             performance: None,
             device_inventory,
             recording_requests,
         }) {
-            Ok(()) if sends_inventory => self.next_inventory.set(now + INVENTORY_INTERVAL),
+            Ok(()) if send_inventory => {
+                self.state.borrow_mut().next_inventory = now + INVENTORY_INTERVAL;
+            }
             Ok(()) => {}
             Err(error) => {
                 for req in error.into_inner().recording_requests {
@@ -605,7 +575,7 @@ impl Editor {
     }
 
     pub fn sync_error(&self) -> Option<String> {
-        self.sync_error.borrow().clone()
+        self.state.borrow().sync_error.clone()
     }
 
     fn sync_snapshot(&self, started: Instant, state: SessionState) -> Result<(), String> {
@@ -640,11 +610,17 @@ impl Editor {
                 }
                 project::adopt_attached_snapshot(&candidate, started)?;
                 if candidate_revision != revision {
-                    replace_live_project(&self.project, &self.player, &self.selection, candidate);
+                    replace_live_project(
+                        &self.project,
+                        &self.player,
+                        &self.selection,
+                        candidate,
+                        None,
+                    );
                 }
             }
         }
-        self.version.set(Some(state.version));
+        self.state.borrow_mut().version = Some(state.version);
         Ok(())
     }
 }
@@ -655,12 +631,4 @@ impl Drop for Editor {
             shrimply_project_service::live::clear();
         }
     }
-}
-
-fn reconnect(target: &Path) -> Result<Bridge, String> {
-    #[cfg(not(target_os = "android"))]
-    let bridge = version::reconnect(target).map_err(text);
-    #[cfg(target_os = "android")]
-    let bridge = Bridge::connect_or_launch(target).map_err(text);
-    bridge
 }

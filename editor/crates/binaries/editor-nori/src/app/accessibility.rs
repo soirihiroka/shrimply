@@ -130,29 +130,16 @@ impl App {
             match action {
                 Action::Code(id) => {
                     if let Some(draft) = self.code_field(id) {
-                        let editor = &draft.editor;
-                        let text = editor.input_text();
-                        let selection =
-                            [editor.anchor_utf16(), editor.caret_utf16()].map(|offset| {
-                                text[..ebi_editor::byte_at_utf16(text, offset)]
-                                    .chars()
-                                    .count()
-                            });
-                        update.text(&mut node, Key::Run(action), text, selection);
+                        update.text(
+                            &mut node,
+                            Key::Run(action),
+                            draft.editor.input_text(),
+                            draft.selection_chars(),
+                        );
                     }
                 }
-                action
-                    if matches!(
-                        action,
-                        Action::Field(_) | Action::InspectorText(_) | Action::ExpressionText(..)
-                    ) || Some(action) == active_text =>
-                {
-                    let field = if Some(action) == active_text {
-                        self.text_field()
-                    } else {
-                        self.named_field(action)
-                    };
-                    if let Some(field) = field {
+                action if action.is_named_text() || Some(action) == active_text => {
+                    if let Some(field) = self.text_field_for(Some(action)) {
                         if field.is_read_only() {
                             node.set_read_only();
                         }
@@ -363,13 +350,8 @@ impl App {
             }
             Request::SetTextSelection | Request::SetValue | Request::ReplaceSelectedText
                 if Some(action) == self.text_action()
-                    || matches!(
-                        action,
-                        Action::Field(_)
-                            | Action::InspectorText(_)
-                            | Action::ExpressionText(..)
-                            | Action::Code(_)
-                    ) =>
+                    || action.is_named_text()
+                    || matches!(action, Action::Code(_)) =>
             {
                 self.ui.controls.focus(Some(action));
                 if request.action != Request::SetTextSelection
@@ -385,20 +367,10 @@ impl App {
                     {
                         if matches!(action, Action::Code(_)) {
                             self.edit_code(|draft| {
-                                let [anchor, focus] = [
+                                draft.select_chars(
                                     selection.anchor.character_index,
                                     selection.focus.character_index,
-                                ]
-                                .map(|end| {
-                                    draft
-                                        .editor
-                                        .input_text()
-                                        .chars()
-                                        .take(end)
-                                        .map(char::len_utf16)
-                                        .sum()
-                                });
-                                draft.editor.select_utf16(anchor, focus);
+                                );
                             });
                         } else if let Some(field) = self.input_field() {
                             field.select_chars(

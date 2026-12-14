@@ -10,17 +10,7 @@ use std::sync::{
 };
 use uuid::Uuid;
 
-const BYTES_PER_PIXEL: usize = 4;
-#[cfg(all(
-    feature = "stream",
-    any(
-        target_os = "linux",
-        windows,
-        target_os = "macos",
-        target_os = "android"
-    )
-))]
-pub(crate) const PACKED_FRAME_PADDING: usize = 16;
+pub(crate) const BYTES_PER_PIXEL: usize = 4;
 
 static ENABLED: AtomicBool = AtomicBool::new(true);
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -71,21 +61,6 @@ pub enum PixelFormat {
     Bgra,
     BgraPremultiplied,
     Bgrx,
-}
-
-impl PixelFormat {
-    #[cfg(all(
-        feature = "stream",
-        any(
-            target_os = "linux",
-            windows,
-            target_os = "macos",
-            target_os = "android"
-        )
-    ))]
-    pub(crate) const fn has_alpha(self) -> bool {
-        !matches!(self, Self::Rgbx | Self::Bgrx)
-    }
 }
 
 pub enum LivePreviewPixels {
@@ -211,21 +186,6 @@ fn insert_weak<T: ?Sized>(entries: &mut Vec<Weak<T>>, entry: Weak<T>) -> bool {
     }
     entries.push(entry);
     true
-}
-
-#[cfg(all(
-    feature = "capture",
-    any(target_os = "linux", windows, target_os = "macos")
-))]
-fn collect_taps(guard: &mut State, item_id: Uuid) -> Vec<Arc<FrameTap>> {
-    let Some(entries) = guard.taps.get_mut(&item_id) else {
-        return Vec::new();
-    };
-    let live = collect_weak(entries);
-    if entries.is_empty() {
-        guard.taps.remove(&item_id);
-    }
-    live
 }
 
 pub fn generation() -> u64 {
@@ -372,72 +332,6 @@ impl ItemCapture {
             ),
         );
     }
-
-    #[cfg(all(
-        feature = "capture",
-        any(target_os = "linux", windows, target_os = "macos")
-    ))]
-    pub(crate) fn publish(
-        self,
-        (width, height): (u32, u32),
-        display_size: (u32, u32),
-        stride: i32,
-        format: PixelFormat,
-        bytes: &[u8],
-    ) {
-        if width == 0 || height == 0 {
-            return;
-        }
-        let (taps, display) = {
-            let mut guard = lock_state();
-            if guard.captures.get(&self.item_id) != Some(&self.serial) {
-                return;
-            }
-            (
-                collect_taps(&mut guard, self.item_id),
-                guard.item_preview_enabled(self.item_id),
-            )
-        };
-        if !taps.is_empty() {
-            if frame_layout(width, height, stride, bytes.len()).is_none() {
-                return;
-            }
-            let mut padded = Arc::<[u8]>::new_uninit_slice(bytes.len() + PACKED_FRAME_PADDING);
-            let (pixels, padding) = Arc::get_mut(&mut padded)
-                .expect("new capture allocation")
-                .split_at_mut(bytes.len());
-            pixels.write_copy_of_slice(bytes);
-            padding.fill(std::mem::MaybeUninit::new(0));
-            let source = CapturedFrame::Pixels {
-                width,
-                height,
-                display_size,
-                stride,
-                format,
-                bytes: unsafe { padded.assume_init() },
-            };
-            for tap in taps {
-                tap(source.clone());
-            }
-        }
-        if !display {
-            return;
-        }
-        let Some(rgba) = convert_to_rgba(width, height, stride, format, bytes) else {
-            return;
-        };
-        store_item_frame(
-            self.item_id,
-            self.serial,
-            build_frame(
-                width,
-                height,
-                display_size.0,
-                display_size.1,
-                LivePreviewPixels::Rgba(rgba),
-            ),
-        );
-    }
 }
 
 #[cfg(all(test, feature = "capture", any(target_os = "linux", windows)))]
@@ -535,69 +429,106 @@ fn build_frame(
         target_os = "android"
     )
 ))]
-#[derive(Clone, Copy)]
-pub(crate) struct FrameLayout {
-    pub bottom_up: bool,
-    pub stride: usize,
-    pub row_bytes: usize,
-    pub last_row: usize,
-    pub required: usize,
-}
+mod stream_pixels {
+    use super::{BYTES_PER_PIXEL, PixelFormat};
 
-#[cfg(all(
-    feature = "stream",
-    any(
-        target_os = "linux",
-        windows,
-        target_os = "macos",
-        target_os = "android"
-    )
-))]
-pub(crate) fn frame_layout(
-    width: u32,
-    height: u32,
-    stride: i32,
-    len: usize,
-) -> Option<FrameLayout> {
-    let bottom_up = stride < 0;
-    let stride = stride.unsigned_abs() as usize;
-    let row_bytes = (width as usize).checked_mul(BYTES_PER_PIXEL)?;
-    let last_row = (height.checked_sub(1)? as usize).checked_mul(stride)?;
-    let required = last_row.checked_add(row_bytes)?;
-    (row_bytes > 0 && stride >= row_bytes && len >= required).then_some(FrameLayout {
-        bottom_up,
-        stride,
-        row_bytes,
-        last_row,
-        required,
-    })
-}
+    pub(crate) const PACKED_FRAME_PADDING: usize = 16;
 
-#[cfg(all(
-    feature = "stream",
-    any(
-        target_os = "linux",
-        windows,
-        target_os = "macos",
-        target_os = "android"
-    )
-))]
-pub(crate) fn packed_rows(
-    width: u32,
-    height: u32,
-    stride: i32,
-    bytes: &[u8],
-) -> Option<impl Iterator<Item = &[u8]> + Clone> {
-    let layout = frame_layout(width, height, stride, bytes.len())?;
-    let height = height as usize;
-    Some((0..height).map(move |row| {
-        let source = if layout.bottom_up {
-            height - 1 - row
+    impl PixelFormat {
+        pub(crate) const fn has_alpha(self) -> bool {
+            !matches!(self, Self::Rgbx | Self::Bgrx)
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    pub(crate) struct FrameLayout {
+        pub bottom_up: bool,
+        pub stride: usize,
+        pub row_bytes: usize,
+        pub height: usize,
+        pub last_row: usize,
+        pub required: usize,
+    }
+
+    impl FrameLayout {
+        pub(crate) fn rows<'a>(self, bytes: &'a [u8]) -> impl Iterator<Item = &'a [u8]> + Clone {
+            (0..self.height).map(move |row| {
+                let source = if self.bottom_up {
+                    self.height - 1 - row
+                } else {
+                    row
+                };
+                &bytes[source * self.stride..source * self.stride + self.row_bytes]
+            })
+        }
+    }
+
+    pub(crate) fn frame_layout(
+        width: u32,
+        height: u32,
+        stride: i32,
+        len: usize,
+    ) -> Option<FrameLayout> {
+        let bottom_up = stride < 0;
+        let stride = stride.unsigned_abs() as usize;
+        let row_bytes = (width as usize).checked_mul(BYTES_PER_PIXEL)?;
+        let last_row = (height.checked_sub(1)? as usize).checked_mul(stride)?;
+        let required = last_row.checked_add(row_bytes)?;
+        (row_bytes > 0 && stride >= row_bytes && len >= required).then_some(FrameLayout {
+            bottom_up,
+            stride,
+            row_bytes,
+            height: height as usize,
+            last_row,
+            required,
+        })
+    }
+
+    pub(crate) fn copy_strided_into(
+        src: &[u8],
+        stride: usize,
+        row_bytes: usize,
+        height: usize,
+        dst: &mut Vec<u8>,
+    ) {
+        let total = row_bytes * height;
+        dst.clear();
+        dst.reserve(total);
+        if stride == row_bytes {
+            dst.extend_from_slice(&src[..total]);
         } else {
-            row
-        };
-        &bytes[source * layout.stride..source * layout.stride + layout.row_bytes]
-    }))
+            for row in 0..height {
+                let start = row * stride;
+                dst.extend_from_slice(&src[start..start + row_bytes]);
+            }
+        }
+    }
+
+    pub(crate) fn copy_strided_to_packed(
+        src: &[u8],
+        stride: usize,
+        row_bytes: usize,
+        height: usize,
+    ) -> Vec<u8> {
+        let mut out = Vec::new();
+        copy_strided_into(src, stride, row_bytes, height, &mut out);
+        out
+    }
+
+    pub(crate) fn copy_rows_into_plane(
+        layout: FrameLayout,
+        src: &[u8],
+        dst: &mut [u8],
+        dst_stride: usize,
+    ) {
+        if !layout.bottom_up && layout.stride == dst_stride {
+            dst[..layout.required].copy_from_slice(&src[..layout.required]);
+            return;
+        }
+        for (dst_row, src_row) in dst.chunks_mut(dst_stride).zip(layout.rows(src)) {
+            dst_row[..layout.row_bytes].copy_from_slice(src_row);
+        }
+    }
 }
 
 #[cfg(all(
@@ -609,87 +540,140 @@ pub(crate) fn packed_rows(
         target_os = "android"
     )
 ))]
-pub(crate) fn copy_strided_to_packed(
-    src: &[u8],
-    stride: usize,
-    row_bytes: usize,
-    height: usize,
-) -> Vec<u8> {
-    let total = row_bytes * height;
-    if stride == row_bytes {
-        return src[..total].to_vec();
-    }
-    let mut out = Vec::with_capacity(total);
-    for row in 0..height {
-        let start = row * stride;
-        out.extend_from_slice(&src[start..start + row_bytes]);
-    }
-    out
-}
+pub(crate) use stream_pixels::*;
 
 #[cfg(all(
     feature = "capture",
     any(target_os = "linux", windows, target_os = "macos")
 ))]
-#[inline(always)]
-fn transform_rows<'a>(
-    rows: impl Iterator<Item = &'a [u8]>,
-    out: &mut Vec<u8>,
-    mut map: impl FnMut(&mut [u8; BYTES_PER_PIXEL]),
-) {
-    for row in rows {
-        let offset = out.len();
-        out.extend_from_slice(row);
-        for pixel in out[offset..].as_chunks_mut::<BYTES_PER_PIXEL>().0 {
-            map(pixel);
-        }
-    }
-}
+mod capture_pixels {
+    use super::{
+        BYTES_PER_PIXEL, CapturedFrame, FrameTap, ItemCapture, PACKED_FRAME_PADDING, PixelFormat,
+        State, collect_weak, copy_strided_to_packed, frame_layout, lock_state,
+    };
+    use std::sync::Arc;
+    use uuid::Uuid;
 
-#[cfg(all(
-    feature = "capture",
-    any(target_os = "linux", windows, target_os = "macos")
-))]
-pub(crate) fn convert_to_rgba(
-    width: u32,
-    height: u32,
-    stride: i32,
-    format: PixelFormat,
-    bytes: &[u8],
-) -> Option<Vec<u8>> {
-    let layout = frame_layout(width, height, stride, bytes.len())?;
-    let h = height as usize;
-    if format == PixelFormat::Rgba && !layout.bottom_up {
-        return Some(copy_strided_to_packed(
-            bytes,
-            layout.stride,
-            layout.row_bytes,
-            h,
-        ));
+    fn collect_taps(guard: &mut State, item_id: Uuid) -> Vec<Arc<FrameTap>> {
+        let Some(entries) = guard.taps.get_mut(&item_id) else {
+            return Vec::new();
+        };
+        let live = collect_weak(entries);
+        if entries.is_empty() {
+            guard.taps.remove(&item_id);
+        }
+        live
     }
-    let total = layout.row_bytes.checked_mul(h)?;
-    let rows = packed_rows(width, height, stride, bytes)?;
-    let mut rgba = Vec::with_capacity(total);
-    match format {
-        PixelFormat::Rgba => {
-            for row in rows {
-                rgba.extend_from_slice(row);
+
+    impl ItemCapture {
+        pub(crate) fn publish(
+            self,
+            (width, height): (u32, u32),
+            display_size: (u32, u32),
+            stride: i32,
+            format: PixelFormat,
+            bytes: &[u8],
+        ) {
+            if width == 0 || height == 0 {
+                return;
+            }
+            let (taps, display) = {
+                let mut guard = lock_state();
+                if guard.captures.get(&self.item_id) != Some(&self.serial) {
+                    return;
+                }
+                (
+                    collect_taps(&mut guard, self.item_id),
+                    guard.item_preview_enabled(self.item_id),
+                )
+            };
+            if !taps.is_empty() {
+                if frame_layout(width, height, stride, bytes.len()).is_none() {
+                    return;
+                }
+                let mut padded = Arc::<[u8]>::new_uninit_slice(bytes.len() + PACKED_FRAME_PADDING);
+                let (pixels, padding) = Arc::get_mut(&mut padded)
+                    .expect("new capture allocation")
+                    .split_at_mut(bytes.len());
+                pixels.write_copy_of_slice(bytes);
+                padding.fill(std::mem::MaybeUninit::new(0));
+                let source = CapturedFrame::Pixels {
+                    width,
+                    height,
+                    display_size,
+                    stride,
+                    format,
+                    bytes: unsafe { padded.assume_init() },
+                };
+                for tap in taps {
+                    tap(source.clone());
+                }
+            }
+            if !display {
+                return;
+            }
+            let Some(rgba) = convert_to_rgba(width, height, stride, format, bytes) else {
+                return;
+            };
+            self.publish_rgba((width, height), display_size, rgba);
+        }
+    }
+
+    #[inline(always)]
+    fn transform_rows<'a>(
+        rows: impl Iterator<Item = &'a [u8]>,
+        out: &mut Vec<u8>,
+        mut map: impl FnMut(&mut [u8; BYTES_PER_PIXEL]),
+    ) {
+        for row in rows {
+            let offset = out.len();
+            out.extend_from_slice(row);
+            for pixel in out[offset..].as_chunks_mut::<BYTES_PER_PIXEL>().0 {
+                map(pixel);
             }
         }
-        PixelFormat::Rgbx => transform_rows(rows, &mut rgba, |pixel| pixel[3] = u8::MAX),
-        PixelFormat::Bgra => transform_rows(rows, &mut rgba, |pixel| pixel.swap(0, 2)),
-        PixelFormat::Bgrx => transform_rows(rows, &mut rgba, |pixel| {
-            pixel.swap(0, 2);
-            pixel[3] = u8::MAX;
-        }),
-        PixelFormat::BgraPremultiplied => transform_rows(rows, &mut rgba, |pixel| {
-            pixel.swap(0, 2);
-            match pixel[3] {
-                0 => *pixel = [0; 4],
-                u8::MAX => {}
-                _ => *pixel = panko::Color::from(*pixel).unpremultiply().to_array(),
-            }
-        }),
     }
-    Some(rgba)
+
+    fn convert_to_rgba(
+        width: u32,
+        height: u32,
+        stride: i32,
+        format: PixelFormat,
+        bytes: &[u8],
+    ) -> Option<Vec<u8>> {
+        let layout = frame_layout(width, height, stride, bytes.len())?;
+        if format == PixelFormat::Rgba && !layout.bottom_up {
+            return Some(copy_strided_to_packed(
+                bytes,
+                layout.stride,
+                layout.row_bytes,
+                layout.height,
+            ));
+        }
+        let total = layout.row_bytes.checked_mul(layout.height)?;
+        let rows = layout.rows(bytes);
+        let mut rgba = Vec::with_capacity(total);
+        match format {
+            PixelFormat::Rgba => {
+                for row in rows {
+                    rgba.extend_from_slice(row);
+                }
+            }
+            PixelFormat::Rgbx => transform_rows(rows, &mut rgba, |pixel| pixel[3] = u8::MAX),
+            PixelFormat::Bgra => transform_rows(rows, &mut rgba, |pixel| pixel.swap(0, 2)),
+            PixelFormat::Bgrx => transform_rows(rows, &mut rgba, |pixel| {
+                pixel.swap(0, 2);
+                pixel[3] = u8::MAX;
+            }),
+            PixelFormat::BgraPremultiplied => transform_rows(rows, &mut rgba, |pixel| {
+                pixel.swap(0, 2);
+                match pixel[3] {
+                    0 => *pixel = [0; 4],
+                    u8::MAX => {}
+                    _ => *pixel = panko::Color::from(*pixel).unpremultiply().to_array(),
+                }
+            }),
+        }
+        Some(rgba)
+    }
 }

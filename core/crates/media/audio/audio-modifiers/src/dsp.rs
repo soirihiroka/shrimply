@@ -80,7 +80,7 @@ impl<K: PartialEq + Copy, V: Copy> Cached<K, V> {
     }
 }
 
-struct FilterBank<const N: usize>([StateVariableFilter; N]);
+pub(crate) struct FilterBank<const N: usize>([StateVariableFilter; N]);
 
 impl<const N: usize> FilterBank<N> {
     fn from_scaled(sr: u32, specs: [(FilterResponse, f32, f32, f32); N], amount: f32) -> Self {

@@ -98,7 +98,7 @@ pub(super) fn apply_style_options(
         options.spans = spans(value)?;
     }
     if let Some(value) = a.get("theme") {
-        if let Some(out) = created.as_deref_mut() {
+        if let Some(out) = created {
             out.push(value.clone());
         }
         options.theme = Arc::new(theme(value)?);

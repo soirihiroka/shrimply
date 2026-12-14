@@ -63,36 +63,32 @@ pub(super) fn shortcut_prompt(page: Page, model: &FormTarget) -> Dialog {
     dialog
 }
 
+const COLOR_SCHEMES: [(Option<bool>, &str, &str); 3] = [
+    (None, "System", "system"),
+    (Some(false), "Light", "light"),
+    (Some(true), "Dark", "dark"),
+];
+
 impl Choice {
     pub(crate) fn tag(&self) -> &str {
-        let ChoiceAction::Run(Command::ProjectSetting(ProjectSetting::RemoveTag(tag))) =
-            &self.action
-        else {
+        let Command::ProjectSetting(ProjectSetting::RemoveTag(tag)) = &self.action else {
             unreachable!("tag pill command")
         };
         tag
     }
 
     pub(crate) fn number_text(&self) -> Option<&str> {
-        if matches!(
-            self.action,
-            ChoiceAction::Run(Command::ProjectSetting(ProjectSetting::Dimension(..)))
-        ) {
-            return Some(&self.label);
-        }
-        if let ChoiceAction::Run(Command::Spin(value, ..)) = &self.action {
-            Some(value)
-        } else {
-            None
+        match &self.action {
+            Command::ProjectSetting(ProjectSetting::Dimension(..)) => Some(&self.label),
+            Command::Spin(value, ..) => Some(value),
+            _ => None,
         }
     }
 
     pub(crate) fn combo(&self) -> bool {
         match self.action {
-            ChoiceAction::Run(Command::Settings(page)) => page.is_dropdown(),
-            ChoiceAction::Run(
-                Command::Options(_) | Command::SettingsChoices(..) | Command::PropertyOptions(_),
-            ) => true,
+            Command::Settings(page) => page.is_dropdown(),
+            Command::Options(_) | Command::PropertyOptions(_) => true,
             _ => false,
         }
     }
@@ -102,31 +98,24 @@ impl Choice {
         appearance: Appearance,
     ) -> (Cow<'_, str>, Option<Color<u8>>) {
         match self.action {
-            ChoiceAction::Run(Command::Settings(Page::Theme)) => {
-                (appearance.style.label().into(), None)
-            }
-            ChoiceAction::Run(Command::Settings(Page::ColorScheme)) => (
-                match appearance.dark_override {
-                    None => "System",
-                    Some(false) => "Light",
-                    Some(true) => "Dark",
-                }
-                .into(),
+            Command::Settings(Page::Theme) => (appearance.style.label().into(), None),
+            Command::Settings(Page::ColorScheme) => (
+                COLOR_SCHEMES
+                    .iter()
+                    .find(|(mode, ..)| *mode == appearance.dark_override)
+                    .map_or("System", |(_, label, _)| *label)
+                    .into(),
                 None,
             ),
-            ChoiceAction::Run(Command::ThemeColor(accent)) => {
-                let (color, fallback) = match accent {
-                    Accent::Primary => (appearance.colors.primary, "Default"),
-                    Accent::MaterialSeed => (
-                        appearance.colors.material_seed,
-                        if appearance.system_accent.is_some() {
-                            "System"
-                        } else {
-                            "Default"
-                        },
-                    ),
+            Command::ThemeColor(accent) => {
+                let fallback = if matches!(accent, Accent::MaterialSeed)
+                    && appearance.system_accent.is_some()
+                {
+                    "System"
+                } else {
+                    "Default"
                 };
-                let label = color.map_or_else(
+                let label = accent.saved(appearance.colors).map_or_else(
                     || fallback.into(),
                     |color| shrimply_components_core::color::color_label(color, false),
                 );
@@ -190,12 +179,26 @@ pub enum Accent {
 }
 
 impl Accent {
+    fn saved(self, colors: ThemeColors) -> Option<Color<u8>> {
+        match self {
+            Self::Primary => colors.primary,
+            Self::MaterialSeed => colors.material_seed,
+        }
+    }
+
+    fn key(self) -> NoriAppearance {
+        match self {
+            Self::Primary => NoriAppearance::Primary,
+            Self::MaterialSeed => NoriAppearance::MaterialSeed,
+        }
+    }
+
     fn effective_color(self, appearance: Appearance) -> Color<u8> {
         match self {
-            Accent::Primary => appearance.colors.primary.unwrap_or_else(|| {
+            Self::Primary => appearance.colors.primary.unwrap_or_else(|| {
                 Color::from_srgba(appearance.theme().colors.accent_bg.to_array())
             }),
-            Accent::MaterialSeed => appearance
+            Self::MaterialSeed => appearance
                 .colors
                 .material_seed
                 .or(appearance.system_accent)
@@ -210,7 +213,7 @@ impl Accent {
         }
     }
 
-    fn label(self) -> &'static str {
+    pub(super) const fn label(self) -> &'static str {
         match self {
             Self::Primary => "Primary Color",
             Self::MaterialSeed => "Material Palette Seed",
@@ -249,29 +252,30 @@ pub(super) struct Settings {
 }
 
 impl Settings {
+    fn current_page(&self) -> PreferencePage {
+        self.page.unwrap_or(PreferencePage::Appearance)
+    }
+
     fn poll_servers(&mut self) -> bool {
-        let changed = self.bridge.poll_servers();
-        #[cfg(target_arch = "wasm32")]
-        return changed;
+        let mut changed = self.bridge.poll_servers();
         #[cfg(not(target_arch = "wasm32"))]
         {
-            changed
-                || self.servers.versions_ready()
+            changed |= self.servers.versions_ready()
                 || self
                     .project_config
                     .as_ref()
-                    .is_some_and(project_servers::Config::storage_ready)
+                    .is_some_and(project_servers::Config::storage_ready);
         }
+        changed
     }
 
     fn has_pending_changes(&self) -> bool {
-        let pending = self.bridge.has_pending_changes();
-        #[cfg(target_arch = "wasm32")]
-        return pending;
+        let mut pending = self.bridge.has_pending_changes();
         #[cfg(not(target_arch = "wasm32"))]
         {
-            pending || self.servers.pending()
+            pending |= self.servers.pending();
         }
+        pending
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -384,7 +388,7 @@ impl Settings {
             command @ (SettingsCommand::ProjectServerDiscover
             | SettingsCommand::ProjectServerRemove { .. }
             | SettingsCommand::ProjectServerSignIn { .. }) => {
-                self.servers.apply(store, &command)?;
+                self.servers.apply(store, command)?;
             }
             command => {
                 #[cfg(not(target_arch = "wasm32"))]
@@ -405,6 +409,10 @@ impl Settings {
 }
 
 impl Dialog {
+    fn has_pages(&self) -> bool {
+        self.panel.as_ref().is_some_and(|p| !p.pages.is_empty())
+    }
+
     pub(super) fn inherit_navigation(&mut self, previous: &mut Self) {
         self.opened_at = previous.opened_at;
         self.navigation = previous.navigation;
@@ -468,12 +476,7 @@ impl App {
                 return;
             }
             Page::Category(category) => {
-                if self
-                    .ui
-                    .dialog
-                    .as_ref()
-                    .and_then(|dialog| dialog.panel.as_ref())
-                    .is_some_and(|panel| panel.server_config)
+                if self.ui.panel().is_some_and(|panel| panel.server_config)
                     && let Err(error) = self
                         .settings
                         .apply(&store, SettingsCommand::ServerConfigClose)
@@ -497,26 +500,34 @@ impl App {
                 model::panel_dialog(Page::Category(category), &document)
             }
             Page::Theme => {
+                let current = self.appearance().style;
                 let choices = Style::ALL
                     .into_iter()
                     .map(|style| {
-                        self.appearance_choice(style.label(), AppearanceSelection::Style(style))
+                        Choice::new(
+                            style.label(),
+                            Command::Appearance(AppearanceSelection::Style(style)),
+                        )
+                        .selector(style.id())
+                        .selected(style == current)
                     })
                     .collect();
                 self.open_settings_dropdown(page, choices);
                 return;
             }
             Page::ColorScheme => {
-                let choices = [
-                    ("System", None),
-                    ("Light", Some(false)),
-                    ("Dark", Some(true)),
-                ]
-                .into_iter()
-                .map(|(label, mode)| {
-                    self.appearance_choice(label, AppearanceSelection::ColorScheme(mode))
-                })
-                .collect();
+                let current = self.appearance().dark_override;
+                let choices = COLOR_SCHEMES
+                    .into_iter()
+                    .map(|(mode, label, id)| {
+                        Choice::new(
+                            label,
+                            Command::Appearance(AppearanceSelection::ColorScheme(mode)),
+                        )
+                        .selector(id)
+                        .selected(mode == current)
+                    })
+                    .collect();
                 self.open_settings_dropdown(page, choices);
                 return;
             }
@@ -553,9 +564,7 @@ impl App {
             return false;
         };
         let bounds = if pointer {
-            if dialog.number_edit.is_some()
-                || !matches!(choice.action, ChoiceAction::Run(Command::Spin(..)))
-            {
+            if dialog.number_edit.is_some() || !matches!(choice.action, Command::Spin(..)) {
                 return false;
             }
             let Some(target) = self
@@ -598,10 +607,8 @@ impl App {
         let Some((index, field)) = dialog.number_edit.take() else {
             return;
         };
-        if let ChoiceAction::Run(Command::ProjectSetting(ProjectSetting::Dimension(
-            property,
-            axis,
-        ))) = &dialog.choices[index].action
+        if let Command::ProjectSetting(ProjectSetting::Dimension(property, axis)) =
+            &dialog.choices[index].action
         {
             let Some(value) = parse_fraction(field.text().trim()) else {
                 return;
@@ -629,8 +636,7 @@ impl App {
             }
             return;
         }
-        let ChoiceAction::Run(Command::Spin(_, config, target)) = &dialog.choices[index].action
-        else {
+        let Command::Spin(_, config, target) = &dialog.choices[index].action else {
             unreachable!()
         };
         let value = parse_fraction(field.text().trim()).unwrap_or(config.fallback);
@@ -641,18 +647,18 @@ impl App {
         if value == config.fallback {
             return;
         }
-        let result = match target.command(value.to_string()) {
-            Command::SettingsApply(command) => self.apply_settings_command(command, None),
-            Command::ExportSet(key, value) => {
-                self.export_set(&key, &value);
+        let value = value.to_string();
+        let result = match target.clone() {
+            NumberTarget::Preference(id) => {
+                self.apply_settings_command(SettingsCommand::SetNumber { id, value }, None)
+            }
+            NumberTarget::Export(key) => {
+                self.export_set(&key, &serde_json::Value::String(value));
                 Ok(())
             }
-            Command::Caption(edit) => self.edit_caption(edit),
-            _ => unreachable!("numeric target"),
+            NumberTarget::Caption(i) => self.edit_caption(caption::Edit::Value(i, value)),
         };
-        if let Err(error) = result {
-            self.report(error);
-        }
+        self.report_err(result);
     }
 
     pub(super) fn settings_search_active(&self) -> bool {
@@ -665,12 +671,7 @@ impl App {
     }
 
     pub(super) fn toggle_settings_search(&mut self) {
-        if let Some(dialog) = self.ui.dialog.as_mut().filter(|dialog| {
-            dialog
-                .panel
-                .as_ref()
-                .is_some_and(|panel| !panel.pages.is_empty())
-        }) {
+        if let Some(dialog) = self.ui.dialog.as_mut().filter(|d| d.has_pages()) {
             if dialog.input.take().is_none() {
                 dialog.input = Some(TextField::new(String::new()));
             }
@@ -682,12 +683,7 @@ impl App {
     }
 
     pub(super) fn update_settings_search(&mut self) {
-        let Some(dialog) = self.ui.dialog.as_ref().filter(|dialog| {
-            dialog
-                .panel
-                .as_ref()
-                .is_some_and(|panel| !panel.pages.is_empty())
-        }) else {
+        let Some(dialog) = self.ui.dialog.as_ref().filter(|d| d.has_pages()) else {
             return;
         };
         let Some(query) = dialog.input.as_ref().map(TextField::text) else {
@@ -740,43 +736,45 @@ impl App {
 
     fn open_settings_dropdown(&mut self, page: Page, choices: Vec<Choice>) {
         let Some(anchor) = self.ui.dialog.as_ref().and_then(|dialog| {
-            dialog.choices.iter().position(|choice| {
-                matches!(choice.action, ChoiceAction::Run(Command::Settings(candidate)) if candidate == page)
-            })
+            dialog
+                .choices
+                .iter()
+                .position(|choice| matches!(choice.action, Command::Settings(c) if c == page))
         }) else {
             return;
         };
         self.present_dropdown(Action::Choice(anchor), choices);
     }
 
-    fn appearance_choice(&self, label: &str, selection: AppearanceSelection) -> Choice {
-        let store = self.preferences.clone();
-        let appearance = self.set_appearance.clone();
-        let proxy = self.proxy.clone();
+    pub(super) fn set_appearance_selection(
+        &mut self,
+        selection: AppearanceSelection,
+    ) -> Result<(), String> {
         let (key, value) = match selection {
             AppearanceSelection::Style(style) => (NoriAppearance::Style, style.id()),
             AppearanceSelection::ColorScheme(mode) => (
                 NoriAppearance::ColorScheme,
-                match mode {
-                    None => "system",
-                    Some(false) => "light",
-                    Some(true) => "dark",
-                },
+                COLOR_SCHEMES
+                    .iter()
+                    .find(|(candidate, ..)| *candidate == mode)
+                    .map_or("system", |(_, _, id)| *id),
             ),
         };
-        Choice::appearance(label, value, selection, move || {
-            if let Err(error) = preferences::set_nori_appearance(&store, key, value) {
-                let _ = proxy.send_event(Event::ReportError(error));
-                return;
-            }
-            appearance.update(|current| match selection {
-                AppearanceSelection::Style(style) => Appearance { style, ..*current },
-                AppearanceSelection::ColorScheme(mode) => Appearance {
-                    dark_override: mode,
-                    ..*current
-                },
-            });
-        })
+        preferences::set_nori_appearance(&self.preferences, key, value)?;
+        self.set_appearance.update(|current| match selection {
+            AppearanceSelection::Style(style) => Appearance { style, ..*current },
+            AppearanceSelection::ColorScheme(mode) => Appearance {
+                dark_override: mode,
+                ..*current
+            },
+        });
+        Ok(())
+    }
+
+    fn mount_settings_panel(&mut self, page: Page, document: &SettingsDocument) -> Option<Dialog> {
+        let mut dialog = model::panel_dialog(page, document);
+        self.restore_settings_panel(&mut dialog);
+        self.ui.dialog.replace(dialog)
     }
 
     pub(super) fn apply_settings_command(
@@ -793,9 +791,7 @@ impl App {
             .map(|p| p.category)
         {
             SHORTCUTS.apply(&store, &command)?;
-            let mut dialog = model::panel_dialog(page, &SHORTCUTS.snapshot(&store));
-            self.restore_settings_panel(&mut dialog);
-            self.ui.dialog = Some(dialog);
+            self.mount_settings_panel(page, &SHORTCUTS.snapshot(&store));
             return Ok(());
         }
         #[cfg(target_arch = "wasm32")]
@@ -835,15 +831,8 @@ impl App {
             }
             return Ok(());
         }
-        let category = self.settings.page.unwrap_or(PreferencePage::Appearance);
-        if document.server_config.is_some()
-            && self
-                .ui
-                .dialog
-                .as_ref()
-                .and_then(|d| d.panel.as_ref())
-                .is_some_and(|p| !p.server_config)
-        {
+        let category = self.settings.current_page();
+        if document.server_config.is_some() && self.ui.panel().is_some_and(|p| !p.server_config) {
             self.ui
                 .push_modal(model::panel_dialog(Page::Category(category), &document));
             return Ok(());
@@ -873,9 +862,7 @@ impl App {
             );
             return Ok(());
         }
-        let mut dialog = model::panel_dialog(Page::Category(category), &document);
-        self.restore_settings_panel(&mut dialog);
-        self.ui.dialog = Some(dialog);
+        self.mount_settings_panel(Page::Category(category), &document);
         Ok(())
     }
 
@@ -884,11 +871,7 @@ impl App {
         let Some(next) = dialog.panel.as_ref() else {
             return;
         };
-        let same = |d: &Dialog| {
-            d.panel.as_ref().is_some_and(|p| {
-                p.category == next.category && p.server_config == next.server_config
-            })
-        };
+        let same = |d: &Dialog| d.panel.as_ref().is_some_and(|p| p.same_page(next));
         if let Some(index) = self.ui.modal_parents.iter().rposition(same) {
             let parent = &mut self.ui.modal_parents[index];
             dialog.scroll.offset = parent.scroll.offset;
@@ -911,18 +894,16 @@ impl App {
             return true;
         }
         if self.ui.pointer.pressed
-            || !self.ui.dialog.as_ref().is_some_and(|dialog| {
-                dialog
-                    .panel
-                    .as_ref()
-                    .is_some_and(|p| matches!(p.category, Page::Category(_)))
-            })
+            || !self
+                .ui
+                .panel()
+                .is_some_and(|p| matches!(p.category, Page::Category(_)))
         {
             return false;
         }
         let store = self.preferences.clone();
         let previous = self.ui.dialog.as_ref().expect("open settings panel");
-        let page = self.settings.page.unwrap_or(PreferencePage::Appearance);
+        let page = self.settings.current_page();
         if previous.number_edit.is_some() || self.settings_search_active() {
             return false;
         }
@@ -944,15 +925,12 @@ impl App {
                 login: login.login,
                 success: commands::open_external(url).is_ok(),
             };
-            if let Err(error) = self.apply_settings_command(reply, None) {
-                self.report(error);
-            }
+            let res = self.apply_settings_command(reply, None);
+            self.report_err(res);
             return true;
         }
-        let mut dialog = model::panel_dialog(Page::Category(page), &document);
-        self.restore_settings_panel(&mut dialog);
-        self.ui.controls.dispatch(nori_ui::ControlEvent::Cancel);
-        self.ui.dialog = Some(dialog);
+        self.ui.cancel_controls();
+        self.mount_settings_panel(Page::Category(page), &document);
         true
     }
 
@@ -967,17 +945,11 @@ impl App {
     }
 
     pub(super) fn edit_color(&mut self, title: String, color: Color<u8>, id: PreferenceId) {
-        let category = self.settings.page.unwrap_or(PreferencePage::Appearance);
         self.ui.dialog = Some(
-            Dialog::new(title, vec![Choice::new("Apply", Command::ApplyColor(id))])
-                .return_to(category)
+            Dialog::single(title, "Apply", Command::ApplyColor(id))
+                .return_to(self.settings.current_page())
                 .color(color, true, false),
         );
-    }
-
-    pub(super) fn open_settings_choices(&mut self, title: String, values: Vec<Choice>) {
-        let page = self.settings.page.unwrap_or(PreferencePage::Appearance);
-        self.ui.dialog = Some(Dialog::new(title, values).return_to(page));
     }
 
     pub(super) fn dismiss_settings(&mut self) -> Result<bool, String> {
@@ -1007,17 +979,13 @@ impl App {
             }
             return Ok(true);
         }
-        if dialog
+        if let Some(panel) = dialog
             .panel
             .as_ref()
-            .is_some_and(|p| matches!(p.category, Page::Category(_)))
+            .filter(|p| matches!(p.category, Page::Category(_)))
         {
             let store = self.preferences.clone();
-            if dialog
-                .panel
-                .as_ref()
-                .is_some_and(|panel| panel.server_config)
-            {
+            if panel.server_config {
                 self.settings
                     .apply(&store, SettingsCommand::ServerConfigClose)?;
                 self.pop_modal();
@@ -1037,8 +1005,7 @@ impl App {
         input: Option<&str>,
     ) -> Result<(), String> {
         let Some(input) = input.map(str::trim) else {
-            let appearance = self.appearance();
-            let initial = accent.effective_color(appearance);
+            let initial = accent.effective_color(self.appearance());
             self.ui.dialog = Some(
                 Dialog::new(
                     accent.label(),
@@ -1058,11 +1025,7 @@ impl App {
                     .ok_or("Enter an opaque CSS color")?,
             )
         };
-        let key = match accent {
-            Accent::Primary => NoriAppearance::Primary,
-            Accent::MaterialSeed => NoriAppearance::MaterialSeed,
-        };
-        preferences::set_nori_appearance(&self.preferences, key, input)?;
+        preferences::set_nori_appearance(&self.preferences, accent.key(), input)?;
         self.set_appearance.update(|current| {
             let mut updated = *current;
             match accent {

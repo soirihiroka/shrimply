@@ -179,7 +179,8 @@ impl Checker<'_> {
             let (mut results, mut domains, mut substitutions, mut mutates) =
                 (Vec::new(), Vec::new(), None, false);
             let mut reachable = seed.clone();
-            let mut accept_clause = |sig: &Signature,
+            let mut accept_clause = |reachable: &mut Type,
+                                     sig: &Signature,
                                      result: Type,
                                      bindings: BTreeMap<String, Type>,
                                      params: Vec<Type>|
@@ -190,7 +191,7 @@ impl Checker<'_> {
                 substitutions = Some(bindings);
                 if accumulating {
                     accumulator_types.push(params[0].clone());
-                    reachable = self.union_types(
+                    *reachable = self.union_types(
                         [reachable.clone(), result.clone()],
                         "S106",
                         cb_expr.span,
@@ -217,7 +218,7 @@ impl Checker<'_> {
                             pending.push((sig, result, bindings, params));
                             continue;
                         }
-                        accept_clause(sig, result, bindings, params)?;
+                        accept_clause(&mut reachable, sig, result, bindings, params)?;
                         progressed = true;
                     }
                     checked_clauses = pending;
@@ -227,7 +228,7 @@ impl Checker<'_> {
                 }
             } else {
                 for (sig, result, bindings, params) in checked_clauses {
-                    accept_clause(sig, result, bindings, params)?;
+                    accept_clause(&mut reachable, sig, result, bindings, params)?;
                 }
             }
             if results.is_empty() {

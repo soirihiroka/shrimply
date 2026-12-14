@@ -15,28 +15,7 @@ impl Estimator {
     }
 
     pub fn estimate(&mut self, current: &RgbaImage) -> Result<Mat3, String> {
-        let tracks = self.tracks(current)?;
-        let previous: Vec<_> = tracks.iter().map(|t| [t[0], t[1]]).collect();
-        let current: Vec<_> = tracks.iter().map(|t| [t[2], t[3]]).collect();
-        if current.len() < super::MINIMUM_TRACKED_FEATURES {
-            return Err(format!(
-                "GPU optical flow retained only {} reliable affine tracks",
-                current.len()
-            ));
-        }
-        super::estimate_affine_from_points(&current, &previous)
-    }
-
-    pub fn tracks(&mut self, current: &RgbaImage) -> Result<Vec<[f32; 6]>, String> {
         let size = UVec2::new(current.width as u32, current.height as u32);
-        Ok(self.estimate_flow(current, size)?.reliable_tracks(size))
-    }
-
-    fn estimate_flow(
-        &mut self,
-        current: &RgbaImage,
-        size: UVec2,
-    ) -> Result<OpticalFlowField, String> {
         let current = self.renderer.upload(&current.data)?;
         let mut submissions = Vec::new();
         let field = self.renderer.optical_flow(
@@ -70,6 +49,17 @@ impl Estimator {
             read(&field.backward)?,
         )?;
         self.previous = current;
-        Ok(flow)
+        let tracks = flow.reliable_tracks(size);
+        if tracks.len() < super::MINIMUM_TRACKED_FEATURES {
+            return Err(format!(
+                "GPU optical flow retained only {} reliable affine tracks",
+                tracks.len()
+            ));
+        }
+        let (previous, current): (Vec<_>, Vec<_>) = tracks
+            .into_iter()
+            .map(|t| ([t[0], t[1]], [t[2], t[3]]))
+            .unzip();
+        super::estimate_affine_from_points(&current, &previous)
     }
 }

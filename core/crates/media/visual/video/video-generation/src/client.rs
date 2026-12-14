@@ -226,6 +226,36 @@ enum GenerationEvent {
     },
 }
 
+fn response_content_type(response: &reqwest::blocking::Response) -> String {
+    response
+        .headers()
+        .get(CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default()
+        .to_string()
+}
+
+fn check_response(
+    response: reqwest::blocking::Response,
+    expected_content_type: &str,
+) -> Result<reqwest::blocking::Response, String> {
+    let status = response.status();
+    let content_type = response_content_type(&response);
+    if !status.is_success() {
+        let body = response.bytes().map_err(|error| error.to_string())?;
+        let message = rmp_serde::from_slice::<ErrorEnvelope>(&body)
+            .map(|error| error.error.message)
+            .unwrap_or_else(|_| status.to_string());
+        return Err(format!("Server returned {status}: {message}"));
+    }
+    if !content_type.starts_with(expected_content_type) {
+        return Err(format!(
+            "Server returned {content_type:?}, expected {expected_content_type}"
+        ));
+    }
+    Ok(response)
+}
+
 pub fn models(server_url: &str) -> Result<Vec<VideoGenerationModel>, String> {
     let server_url = server_url.trim();
     if server_url.is_empty() {
@@ -245,31 +275,9 @@ pub fn models(server_url: &str) -> Result<Vec<VideoGenerationModel>, String> {
         .send()
         .map_err(|error| error.to_string())?;
     tracing::info!(%endpoint, status = %response.status(), "Received video-generation models response");
-    decode_models(response)
-}
-
-fn decode_models(
-    response: reqwest::blocking::Response,
-) -> Result<Vec<VideoGenerationModel>, String> {
-    let status = response.status();
-    let content_type = response
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default()
-        .to_string();
-    let body = response.bytes().map_err(|error| error.to_string())?;
-    if !status.is_success() {
-        let message = rmp_serde::from_slice::<ErrorEnvelope>(&body)
-            .map(|error| error.error.message)
-            .unwrap_or_else(|_| status.to_string());
-        return Err(format!("Server returned {status}: {message}"));
-    }
-    if !content_type.starts_with(MESSAGE_PACK) {
-        return Err(format!(
-            "Server returned {content_type:?}, expected {MESSAGE_PACK}"
-        ));
-    }
+    let body = check_response(response, MESSAGE_PACK)?
+        .bytes()
+        .map_err(|error| error.to_string())?;
     rmp_serde::from_slice::<ModelsResponse>(&body)
         .map(|response| response.models)
         .map_err(|error| format!("Invalid server response: {error}"))
@@ -296,30 +304,12 @@ pub fn generate(
         .header(CONTENT_TYPE, MESSAGE_PACK)
         .body(body);
     let (request, _job) = cancellation.manage(request)?;
-    let mut response = request.send().map_err(|error| {
+    let response = request.send().map_err(|error| {
         tracing::error!(%endpoint, %error, "Video-generation compute connection failed");
         format!("Compute server connection failed: {error}")
     })?;
-    let status = response.status();
-    let content_type = response
-        .headers()
-        .get(CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok())
-        .unwrap_or_default()
-        .to_string();
-    tracing::info!(%endpoint, %status, %content_type, "Received video-generation response headers");
-    if !status.is_success() {
-        let body = response.bytes().map_err(|error| error.to_string())?;
-        let message = rmp_serde::from_slice::<ErrorEnvelope>(&body)
-            .map(|error| error.error.message)
-            .unwrap_or_else(|_| status.to_string());
-        return Err(format!("Server returned {status}: {message}"));
-    }
-    if !content_type.starts_with(MESSAGE_PACK_STREAM) {
-        return Err(format!(
-            "Server returned {content_type:?}, expected {MESSAGE_PACK_STREAM}"
-        ));
-    }
+    tracing::info!(%endpoint, status = %response.status(), content_type = %response_content_type(&response), "Received video-generation response headers");
+    let mut response = check_response(response, MESSAGE_PACK_STREAM)?;
     let directory = destination.parent().unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(directory)
         .map_err(|error| format!("Could not create {}: {error}", directory.display()))?;

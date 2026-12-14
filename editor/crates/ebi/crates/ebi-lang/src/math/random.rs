@@ -56,7 +56,7 @@ pub(crate) fn methods() -> &'static [Builtin] {
             method(
                 "Random.chance",
                 "Sample a Boolean with the given probability of true, from 0 to 1.",
-                vec![req("probability", number)],
+                vec![req("probability", number.clone())],
                 Type::Bool,
             ),
             choose,

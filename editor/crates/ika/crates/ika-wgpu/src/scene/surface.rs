@@ -11,15 +11,6 @@ pub struct SurfacePresenter {
 }
 
 impl SurfacePresenter {
-    pub fn new(
-        surface: wgpu::Surface<'static>,
-        adapter: &wgpu::Adapter,
-        preferred_formats: &[wgpu::TextureFormat],
-        present_mode: wgpu::PresentMode,
-    ) -> Result<Self, String> {
-        Self::with_alpha_mode(surface, adapter, preferred_formats, present_mode, None)
-    }
-
     pub fn with_alpha_mode(
         surface: wgpu::Surface<'static>,
         adapter: &wgpu::Adapter,
@@ -85,7 +76,7 @@ impl SurfacePresenter {
             .filter(|v| v.texture().size() == extent && v.texture().format() == self.format())
             .cloned()
             .unwrap_or_else(|| {
-                crate::texture_2d(
+                crate::gpu::texture_view_2d(
                     device,
                     "Ika surface crop",
                     size,
@@ -93,7 +84,7 @@ impl SurfacePresenter {
                     1,
                     wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
                 )
-                .create_view(&Default::default())
+                .1
             });
         self.snapshot = Some((
             wgpu::Origin3d {
@@ -104,19 +95,6 @@ impl SurfacePresenter {
             view.clone(),
         ));
         Some(view)
-    }
-
-    pub fn invalidate(&mut self) {
-        self.configured = false;
-    }
-
-    pub fn present(
-        &mut self,
-        renderer: &mut GpuRenderer,
-        canvas: &Canvas,
-        clear: Color,
-    ) -> Result<bool, String> {
-        self.present_with(renderer, canvas, clear, || {})
     }
 
     /// Notify the window system only once the frame is ready to present.
@@ -163,22 +141,27 @@ impl SurfacePresenter {
         #[cfg(not(target_arch = "wasm32"))]
         let acquired = start.map(|t| t.elapsed()).unwrap_or_default();
         let target = surface_texture.texture.create_view(&Default::default());
-        canvas.render(renderer, &target, clear)?;
-        if let Some((origin, view)) = snapshot {
-            let extent = view.texture().size();
-            if extent.width > width.saturating_sub(origin.x)
-                || extent.height > height.saturating_sub(origin.y)
-            {
-                return Err("Ika surface crop exceeds target bounds".into());
-            }
-            let mut encoder = renderer
-                .device()
-                .create_command_encoder(&Default::default());
-            let mut source = surface_texture.texture.as_image_copy();
-            source.origin = origin;
-            encoder.copy_texture_to_texture(source, view.texture().as_image_copy(), extent);
-            renderer.queue().submit([encoder.finish()]);
-        }
+        let copy = snapshot
+            .map(|(origin, view)| {
+                let extent = view.texture().size();
+                if extent.width > width.saturating_sub(origin.x)
+                    || extent.height > height.saturating_sub(origin.y)
+                {
+                    return Err("Ika surface crop exceeds target bounds".to_string());
+                }
+                Ok((origin, view, extent))
+            })
+            .transpose()?;
+        canvas.render_with_copy(
+            renderer,
+            &target,
+            clear,
+            copy.as_ref().map(|(origin, view, extent)| {
+                let mut source = surface_texture.texture.as_image_copy();
+                source.origin = *origin;
+                (source, view.texture().as_image_copy(), *extent)
+            }),
+        )?;
         #[cfg(not(target_arch = "wasm32"))]
         let submitted = start.map(|t| t.elapsed()).unwrap_or_default();
         before_present();

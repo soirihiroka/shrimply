@@ -122,6 +122,26 @@ pub struct Video {
     samples: Decoded,
     generator: Option<shrimply_visual_core::background::Generator>,
     analysis: Option<shrimply_project_evaluation::FrameAudioAnalysis>,
+    used: Vec<u32>,
+    ancestors: Vec<uuid::Uuid>,
+    path: String,
+    key: String,
+}
+
+fn target_selection(target: &InspectorTarget, root_only: bool) -> Option<Selection<'_>> {
+    match target {
+        InspectorTarget::Item(address) if !root_only || address.sequence_path().is_empty() => {
+            Some(Selection::Item(address))
+        }
+        InspectorTarget::Track(track) if !root_only || track.sequence_path().is_empty() => {
+            Some(Selection::Track(track))
+        }
+        _ => None,
+    }
+}
+
+fn is_canvas_visual(item: &project::VideoItem) -> bool {
+    item.is_generated() || matches!(item.content, project::VideoItemContent::Ebi(_))
 }
 impl Video {
     pub fn inspection(target: InspectorTarget) -> Self {
@@ -175,15 +195,7 @@ impl Video {
         if self.rendered.is_none_or(|(last, _)| last != state) {
             return None;
         }
-        let selection = match target {
-            InspectorTarget::Item(address) if address.sequence_path().is_empty() => {
-                Selection::Item(address)
-            }
-            InspectorTarget::Track(track) if track.sequence_path().is_empty() => {
-                Selection::Track(track)
-            }
-            _ => return None,
-        };
+        let selection = target_selection(target, true)?;
         let active = sequence::active_tracks(&project.video_tracks, state.position, None);
         if active.iter().all(|item| selection.includes(item, 0)) {
             self.view()
@@ -262,15 +274,12 @@ impl Video {
         } else if let Some(address) = &target {
             let item = project.video_item(address).expect("resolved scope clip");
             // Generated visuals bake their transform into a canvas-sized source.
-            let size = if item.is_generated()
-                || matches!(item.content, project::VideoItemContent::Ebi(_))
-                || item.source_width == 0
-                || item.source_height == 0
-            {
-                [project.canvas_size.width, project.canvas_size.height]
-            } else {
-                [item.source_width, item.source_height]
-            };
+            let size =
+                if is_canvas_visual(item) || item.source_width == 0 || item.source_height == 0 {
+                    [project.canvas_size.width, project.canvas_size.height]
+                } else {
+                    [item.source_width, item.source_height]
+                };
             let canvas = Canvas::new(size);
             self.draw(sources, project, state, &canvas, gpu, Pass::Scope(address))?;
             // An inactive selection has no signal. Avoid allocating a full
@@ -433,7 +442,10 @@ impl Video {
             }
         }
         .ok_or("Missing preview frame audio analysis")?;
-        let mut used = Vec::new();
+        self.used.clear();
+        self.ancestors.clear();
+        self.path.clear();
+        self.key.clear();
         let samples = match pass {
             Pass::Scope(_) => Samples::Replay(&self.samples),
             Pass::Inspect(parent) => Samples::Replay(&parent.samples),
@@ -450,7 +462,7 @@ impl Video {
                     decoder: &mut self.decoder,
                     decoded: &mut self.samples,
                     generator: &mut self.generator,
-                    used: &mut used,
+                    used: &mut self.used,
                 }
             }
         };
@@ -475,21 +487,22 @@ impl Video {
             target: if let Pass::Scope(address) = pass {
                 Some(Selection::Item(address))
             } else {
-                match &self.target {
-                    Some(InspectorTarget::Item(address)) => Some(Selection::Item(address)),
-                    Some(InspectorTarget::Track(track)) => Some(Selection::Track(track)),
-                    _ => None,
-                }
+                self.target
+                    .as_ref()
+                    .and_then(|t| target_selection(t, false))
             },
             samples,
             scope_depth,
             audio,
             expressions: &mut self.expressions,
-            ancestors: Vec::new(),
-            path: String::new(),
-            key: String::new(),
+            ancestors: std::mem::take(&mut self.ancestors),
+            path: std::mem::take(&mut self.path),
+            key: std::mem::take(&mut self.key),
         };
         let result = frame.tracks(&project.video_tracks, now);
+        self.ancestors = frame.ancestors;
+        self.path = frame.path;
+        self.key = frame.key;
         canvas.restore();
         // Warm the nearest cut on the worker after submitting visible frame
         // requests. Seek, Inspect and export must never advance that cursor.
@@ -539,6 +552,7 @@ impl Video {
                 generator.truncate(self.samples.backgrounds.len());
             }
             self.samples.ebi_sources.retain(|_, (_, visited)| *visited);
+            let used = &self.used;
             self.samples.bitmaps.retain(|id, _| used.contains(id));
             if let Some(decoder) = self.decoder.as_mut() {
                 decoder.end_frame();
@@ -691,8 +705,7 @@ impl Composition<'_> {
             }
             let transform = resolve_transform(&item.transform, &evaluation, self.expressions);
             let (matrix, mut opacity) = if isolated {
-                let matrix = if (item.is_generated()
-                    || matches!(item.content, VideoItemContent::Ebi(_)))
+                let matrix = if is_canvas_visual(item)
                     && !matches!(item.content, VideoItemContent::Background(_))
                 {
                     transform.matrix()

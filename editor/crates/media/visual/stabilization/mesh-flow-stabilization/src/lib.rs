@@ -51,9 +51,10 @@ pub fn analyze_chunk(
         VideoChunk::open(input, track_id, chunk_index, chunk_seconds, overlap_seconds)?;
     let width = capture.width;
     let height = capture.height;
-    let mut previous = capture
+    let mut previous_gray = capture
         .read()?
-        .ok_or("MeshFlow could not read the first frame")?;
+        .ok_or("MeshFlow could not read the first frame")?
+        .gray()?;
     let mut tracker = None;
     let grid_width = options.mesh_columns.clamp(2, 32) + 1;
     let grid_height = options.mesh_rows.clamp(2, 32) + 1;
@@ -67,7 +68,8 @@ pub fn analyze_chunk(
         let Some(current) = capture.read()? else {
             break;
         };
-        let tracks = flow_klt::tracked_features(&mut tracker, &previous, &current)?;
+        let current_gray = current.gray()?;
+        let tracks = flow_klt::tracked_features(&mut tracker, &previous_gray, &current_gray)?;
         let (transform, residual, scene_cut) = panko_geometry::stabilization_mesh_motion(
             &tracks,
             grid_width as usize,
@@ -97,10 +99,7 @@ pub fn analyze_chunk(
                 .collect(),
         );
         transforms.push(transform);
-        previous = current;
-    }
-    if paths.is_empty() {
-        return Err("MeshFlow chunk contains no frames".to_string());
+        previous_gray = current_gray;
     }
     let weights = transforms
         .iter()
@@ -119,6 +118,18 @@ pub fn analyze_chunk(
     let crop_ratio = options
         .crop_ratio
         .clamp(MINIMUM_CROP_RATIO, MAXIMUM_CROP_RATIO);
+    let max_x = width.saturating_sub(1) as f32;
+    let max_y = height.saturating_sub(1) as f32;
+    let denom_x = grid_width.saturating_sub(1) as f32;
+    let denom_y = grid_height.saturating_sub(1) as f32;
+    let center = Vec2::new(max_x * 0.5, max_y * 0.5);
+    let crop_offsets: Vec<Vec2> = (0..vertices)
+        .map(|index| {
+            let x = (index % grid_width as usize) as f32 * max_x / denom_x;
+            let y = (index / grid_width as usize) as f32 * max_y / denom_y;
+            (crop_ratio - 1.0) * (Vec2::new(x, y) - center)
+        })
+        .collect();
     let source_offsets = paths[central.clone()]
         .iter()
         .zip(&smoothed[central])
@@ -126,20 +137,8 @@ pub fn analyze_chunk(
             observed
                 .iter()
                 .zip(smooth)
-                .enumerate()
-                .map(|(index, (observed, smooth))| {
-                    let column = index % grid_width as usize;
-                    let row = index / grid_width as usize;
-                    let x = column as f32 * width.saturating_sub(1) as f32
-                        / grid_width.saturating_sub(1) as f32;
-                    let y = row as f32 * height.saturating_sub(1) as f32
-                        / grid_height.saturating_sub(1) as f32;
-                    let center = Vec2::new(
-                        width.saturating_sub(1) as f32 * 0.5,
-                        height.saturating_sub(1) as f32 * 0.5,
-                    );
-                    *observed - *smooth + (crop_ratio - 1.0) * (Vec2::new(x, y) - center)
-                })
+                .zip(&crop_offsets)
+                .map(|((observed, smooth), crop)| *observed - *smooth + *crop)
                 .collect()
         })
         .collect();

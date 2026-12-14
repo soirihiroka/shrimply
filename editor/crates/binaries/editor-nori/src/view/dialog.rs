@@ -6,14 +6,21 @@ use crate::app::{Appearance, Dialog};
 use nori_ui::Pointer;
 use nori_ui::{Modal, TextField};
 
-pub(super) fn modal(dialog: &Dialog, size: Vec2) -> Modal {
-    modal_timing(dialog, Modal::new(size))
-}
-
-fn modal_timing(dialog: &Dialog, modal: Modal) -> Modal {
+pub(super) fn show_modal(
+    dialog: &mut Dialog,
+    modal: Modal,
+    ui: &mut Ui<'_>,
+    body: Rect,
+    pointer: Pointer,
+    draw: impl FnOnce(&mut Dialog, &mut Ui<'_>, Rect),
+) {
     modal
         .opening_elapsed(dialog.opened_at.elapsed())
         .exit_elapsed(dialog.closed_at.map(|closed| closed.elapsed()))
+        .show(ui, body, pointer, |ui, panel| {
+            dialog.modal_bounds = Some(ui.surface_bounds(panel));
+            draw(dialog, ui, panel);
+        });
 }
 
 pub(super) fn draw(
@@ -27,38 +34,48 @@ pub(super) fn draw(
 ) {
     #[cfg(target_arch = "wasm32")]
     if dialog.picker.is_some() {
-        modal(dialog, vec2(960., 480.)).show(ui, body, pointer, |ui, panel| {
-            dialog.modal_bounds = Some(ui.surface_bounds(panel));
-            draw_picker(dialog, ui, panel)
-        });
+        show_modal(
+            dialog,
+            Modal::new(vec2(960., 480.)),
+            ui,
+            body,
+            pointer,
+            draw_picker,
+        );
         return;
     }
     if dialog.expression.is_some() {
         if let Screen::Editor(editor) = screen {
-            modal(dialog, vec2(720., 460.)).show(ui, body, pointer, |ui, panel| {
-                dialog.modal_bounds = Some(ui.surface_bounds(panel));
-                let Some(view) = &mut dialog.expression else {
-                    return;
-                };
-                let index = view.index;
-                let sheet = nori_ui::Sheet::show(ui, panel, panel, false, Action::Dismiss);
-                nori_ui::Sheet::title(ui, sheet.header, "Expression", ui.colors().dialog);
-                let rect = sheet.content;
-                let id = Action::Code(crate::editor::code::CodeId::Expression(index));
-                if dialog.closed_at.is_some() {
-                    view.layer.paint_last(ui, rect.min);
-                } else if let Some(expr) = editor
-                    .inspector_state
-                    .graphs
-                    .expressions
-                    .active
-                    .get_mut(&index)
-                {
-                    view.layer.draw(ui, rect, &(), |ui, rect| {
-                        expr.field.show(ui, rect, id, "Expression")
-                    });
-                }
-            });
+            show_modal(
+                dialog,
+                Modal::new(vec2(720., 460.)),
+                ui,
+                body,
+                pointer,
+                |dialog, ui, panel| {
+                    let Some(view) = &mut dialog.expression else {
+                        return;
+                    };
+                    let index = view.index;
+                    let sheet = nori_ui::Sheet::show(ui, panel, panel, false, Action::Dismiss);
+                    nori_ui::Sheet::title(ui, sheet.header, "Expression", ui.colors().dialog);
+                    let rect = sheet.content;
+                    let id = Action::Code(crate::editor::code::CodeId::Expression(index));
+                    if dialog.closed_at.is_some() {
+                        view.layer.paint_last(ui, rect.min);
+                    } else if let Some(expr) = editor
+                        .inspector_state
+                        .graphs
+                        .expressions
+                        .active
+                        .get_mut(&index)
+                    {
+                        view.layer.draw(ui, rect, &(), |ui, rect| {
+                            expr.field.show(ui, rect, id, "Expression")
+                        });
+                    }
+                },
+            );
         }
         return;
     }
@@ -104,8 +121,8 @@ pub(super) fn draw(
                 }),
     );
     let style = alert.style;
-    modal_timing(dialog, alert.modal()).show(ui, body, pointer, |ui, viewport| {
-        dialog.modal_bounds = Some(ui.surface_bounds(viewport));
+    let modal = alert.modal();
+    show_modal(dialog, modal, ui, body, pointer, |dialog, ui, viewport| {
         dialog.scroll.set_extent(alert.size.y, viewport.height());
         let panel = Rect::from_min_size(viewport.min - vec2(0., dialog.scroll.offset), alert.size);
         dialog.focus_order.clear();
@@ -115,7 +132,7 @@ pub(super) fn draw(
             });
             if dialog.busy {
                 ui.draw(
-                    nori_ui::Spinner(dialog.opened_at.elapsed()),
+                    nori_ui::Spinner::default(),
                     Rect::from_center_size(extra.center(), vec2(activity, activity)),
                 );
             }
@@ -129,11 +146,10 @@ pub(super) fn draw(
                 ));
             }
             let mut focus = |action, bounds: Rect| {
-                dialog.focus_order.push(crate::app::FocusTarget {
+                dialog.push_focus(
                     action,
-                    range: Some(bounds.top() - panel.top()..bounds.bottom() - panel.top()),
-                    tab_stop: true,
-                })
+                    Some(bounds.top() - panel.top()..bounds.bottom() - panel.top()),
+                );
             };
             if let (Some(form), Some(layout)) = (dialog.form.as_deref_mut(), form_layout.as_ref()) {
                 layout.draw(form, ui, extra, &dialog.title, &mut focus);
@@ -164,7 +180,7 @@ pub(super) fn draw(
                 if choice.enabled {
                     focus(action, bounds);
                 }
-                let mut control = Button::new(&choice.label, action)
+                let control = Button::new(&choice.label, action)
                     .style(if choice.destructive() {
                         ButtonStyle::ERROR
                     } else if choice.primary {
@@ -174,10 +190,7 @@ pub(super) fn draw(
                     })
                     .radius(style.response_radius)
                     .disabled(!choice.enabled);
-                if let Some(callback) = choice.callback() {
-                    control = control.on_click(move || callback());
-                }
-                if choice.is_selected(appearance) {
+                if choice.selected {
                     ui.draw(
                         control
                             .selected(true)
@@ -219,7 +232,7 @@ pub(super) fn draw_picker(dialog: &mut Dialog, ui: &mut Ui<'_>, panel: Rect) {
         Vec2::splat(34.),
     );
     if session.sampling() {
-        ui.draw(nori_ui::Spinner(dialog.opened_at.elapsed()), start);
+        ui.draw(nori_ui::Spinner::default(), start);
     } else {
         ui.draw(
             Button::new("Pick a color from the screen", Action::SampleScreen)

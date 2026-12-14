@@ -107,21 +107,6 @@ pub struct AxisSnap {
     pub priority: u8,
 }
 
-#[derive(Clone, Copy, Default)]
-pub struct Snap2d {
-    pub x: Option<AxisSnap>,
-    pub y: Option<AxisSnap>,
-}
-
-impl Snap2d {
-    pub fn delta(self) -> Vec2 {
-        Vec2::new(
-            self.x.map_or(0.0, |snap| snap.delta),
-            self.y.map_or(0.0, |snap| snap.delta),
-        )
-    }
-}
-
 struct SnapSearch {
     nearest: Option<AxisSnap>,
     sources: [f32; 3],
@@ -353,26 +338,6 @@ pub fn nearest_rect_axis_snap(
         }
     }
     search.nearest
-}
-
-pub fn nearest_2d_snap(
-    x_sources: [f32; 3],
-    y_sources: [f32; 3],
-    x_targets: impl IntoIterator<Item = f32>,
-    y_targets: impl IntoIterator<Item = f32>,
-    radius: f32,
-) -> Snap2d {
-    let snap_axis = |sources: [f32; 3], targets: &mut dyn Iterator<Item = f32>| {
-        let mut search = SnapSearch::new(sources, AxisFeatures::ALL, radius);
-        for target in targets {
-            search.align(target, 0);
-        }
-        search.nearest
-    };
-    Snap2d {
-        x: snap_axis(x_sources, &mut x_targets.into_iter()),
-        y: snap_axis(y_sources, &mut y_targets.into_iter()),
-    }
 }
 
 fn rect_is_valid(rect: Rect) -> bool {

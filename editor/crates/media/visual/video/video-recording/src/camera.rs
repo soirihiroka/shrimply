@@ -1,8 +1,8 @@
 use super::{
     LiveSessionEvent, LiveVideoConfig,
     camera_controls::CameraOverrides,
-    elapsed_time, live_preview,
-    scaler::{FrameScaler, is_eagain},
+    elapsed_time, live_preview, positive_fps_parts,
+    scaler::{FrameScaler, drain_frames, ensure_frame, is_eagain},
     screen::CaptureRecorder,
     writer::CaptureFormat,
 };
@@ -10,7 +10,9 @@ use ffmpeg::{ffi, format, frame};
 use ffmpeg_next as ffmpeg;
 use panko_core::{Fraction, Time};
 use shrimply_project_types::{LiveTelemetryMap, RecordedFeatureTelemetry};
-use std::ffi::{CStr, CString};
+#[cfg(target_os = "linux")]
+use std::ffi::CStr;
+use std::ffi::CString;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, Ordering},
@@ -139,30 +141,20 @@ impl LiveCameraSession {
             .send(LiveCameraCommand::ApplyFeatures(updates));
     }
 
-    pub fn begin_recording(&self, fps: Fraction) {
-        let _ = self.commands.send(LiveCameraCommand::StartRecording(fps));
-    }
-
-    pub fn stop_recording(&self) {
-        let _ = self.commands.send(LiveCameraCommand::StopRecording);
-    }
-
     pub fn stop(&self) {
         self.stopped.store(true, Ordering::Relaxed);
         let _ = self.commands.send(LiveCameraCommand::Shutdown);
         self.preview.finish();
     }
-
-    pub fn try_event(&self) -> Result<LiveSessionEvent, mpsc::TryRecvError> {
-        self.events.try_recv()
-    }
 }
 
-impl Drop for LiveCameraSession {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
+crate::impl_live_session!(
+    LiveCameraSession,
+    events,
+    send = |this, cmd| drop(this.commands.send(cmd)),
+    start = |fps| LiveCameraCommand::StartRecording(fps),
+    stop_recording = LiveCameraCommand::StopRecording
+);
 
 fn record_telemetry_snapshot(
     log: &mut RecordedFeatureTelemetry,
@@ -178,14 +170,75 @@ fn record_telemetry_snapshot(
     }
 }
 
-fn emit_telemetry(
-    snapshot: LiveTelemetryMap,
-    last: &mut LiveTelemetryMap,
-    events: &mpsc::Sender<LiveSessionEvent>,
-) {
-    if snapshot != *last {
-        last.clone_from(&snapshot);
-        let _ = events.send(LiveSessionEvent::Telemetry(snapshot));
+struct TelemetryState<'a> {
+    overrides: CameraOverrides<'a>,
+    log: Option<(Instant, RecordedFeatureTelemetry)>,
+    last_poll: Instant,
+    last_sent: LiveTelemetryMap,
+}
+
+impl<'a> TelemetryState<'a> {
+    fn new(device_id: &'a str, initial_features: LiveTelemetryMap) -> Result<Self, String> {
+        let mut overrides = CameraOverrides::new(device_id);
+        overrides.replace(initial_features)?;
+        Ok(Self {
+            overrides,
+            log: None,
+            last_poll: Instant::now()
+                .checked_sub(TELEMETRY_POLL_INTERVAL)
+                .unwrap_or_else(Instant::now),
+            last_sent: LiveTelemetryMap::new(),
+        })
+    }
+
+    fn apply(&mut self, updates: LiveTelemetryMap) {
+        if let Err(error) = self.overrides.replace(updates) {
+            tracing::warn!(%error, "Could not update camera controls");
+        }
+    }
+
+    fn emit(&mut self, snapshot: LiveTelemetryMap, events: &mpsc::Sender<LiveSessionEvent>) {
+        if snapshot != self.last_sent {
+            self.last_sent.clone_from(&snapshot);
+            let _ = events.send(LiveSessionEvent::Telemetry(snapshot));
+        }
+    }
+
+    fn start_recording(&mut self, events: &mpsc::Sender<LiveSessionEvent>) {
+        let mut log = RecordedFeatureTelemetry::new();
+        if let Ok(snapshot) = self.overrides.read_features() {
+            record_telemetry_snapshot(&mut log, Time::ZERO, &snapshot, true);
+            self.emit(snapshot, events);
+        }
+        self.log = Some((Instant::now(), log));
+    }
+
+    fn poll(&mut self, events: &mpsc::Sender<LiveSessionEvent>) {
+        if self.last_poll.elapsed() < TELEMETRY_POLL_INTERVAL {
+            return;
+        }
+        self.last_poll = Instant::now();
+        if let Ok(snapshot) = self.overrides.read_features() {
+            if let Some((started, log)) = self.log.as_mut() {
+                record_telemetry_snapshot(log, elapsed_time(*started), &snapshot, false);
+            }
+            self.emit(snapshot, events);
+        }
+    }
+
+    fn finish_recording(&mut self, recorder: &mut CaptureRecorder) {
+        if let Some((started, mut log)) = self.log.take() {
+            if let Ok(snapshot) = self.overrides.read_features() {
+                record_telemetry_snapshot(&mut log, elapsed_time(started), &snapshot, false);
+            }
+            recorder.finish_with(|recording| recording.recorded_telemetry = log);
+        } else {
+            recorder.finish();
+        }
+    }
+
+    fn clear_log(&mut self) {
+        self.log = None;
     }
 }
 
@@ -200,41 +253,31 @@ fn open_camera_input(
     })
     .map_err(|error| error.to_string())?;
     let input_format = input_format()?;
-    let mut pairs: Vec<(&CStr, CString)> = Vec::new();
+    let mut options = ffmpeg::Dictionary::new();
     if let Some([w, h]) = config.resolution
         && w > 0
         && h > 0
     {
-        pairs.push((
-            c"video_size",
-            CString::new(format!("{w}x{h}")).map_err(|e| e.to_string())?,
-        ));
+        options.set("video_size", &format!("{w}x{h}"));
     }
     if let Some(fps) = config.camera_fps {
-        pairs.push((
-            c"framerate",
-            CString::new(format!(
-                "{}/{}",
-                panko_core::fraction_numerator(fps),
-                panko_core::fraction_denominator(fps),
-            ))
-            .map_err(|e| e.to_string())?,
-        ));
-    }
-    let mut options: *mut ffi::AVDictionary = std::ptr::null_mut();
-    for (key, value) in &pairs {
-        unsafe { ffi::av_dict_set(&mut options, key.as_ptr(), value.as_ptr(), 0) };
+        let (num, den) = positive_fps_parts(fps);
+        options.set("framerate", &format!("{num}/{den}"));
     }
     unsafe {
         let mut context = ffi::avformat_alloc_context();
         if context.is_null() {
-            ffi::av_dict_free(&mut options);
             return Err("Could not allocate the camera input".into());
         }
         (*context).flags |= ffi::AVFMT_FLAG_NONBLOCK;
-        let status =
-            ffi::avformat_open_input(&mut context, source.as_ptr(), input_format, &mut options);
-        ffi::av_dict_free(&mut options);
+        let mut raw_options = options.disown();
+        let status = ffi::avformat_open_input(
+            &mut context,
+            source.as_ptr(),
+            input_format,
+            &mut raw_options,
+        );
+        drop(ffmpeg::Dictionary::own(raw_options));
         if status < 0 {
             return Err(format!(
                 "Could not open camera: {}",
@@ -242,21 +285,6 @@ fn open_camera_input(
             ));
         }
         Ok(format::context::Input::wrap(context))
-    }
-}
-
-fn finish_recording(
-    recorder: &mut CaptureRecorder,
-    telemetry_log: &mut Option<(Instant, RecordedFeatureTelemetry)>,
-    overrides: &mut CameraOverrides<'_>,
-) {
-    if let Some((started, mut log)) = telemetry_log.take() {
-        if let Ok(snapshot) = overrides.read_features() {
-            record_telemetry_snapshot(&mut log, elapsed_time(started), &snapshot, false);
-        }
-        recorder.finish_with(|recording| recording.recorded_telemetry = log);
-    } else {
-        recorder.finish();
     }
 }
 
@@ -272,8 +300,7 @@ fn run_live_camera(
     if stopped.load(Ordering::Relaxed) {
         return Ok(());
     }
-    let mut overrides = CameraOverrides::new(device_id);
-    overrides.replace(initial_features)?;
+    let mut telemetry = TelemetryState::new(device_id, initial_features)?;
     let mut input = open_camera_input(device_id, config)?;
     let video = input
         .streams()
@@ -286,36 +313,20 @@ fn run_live_camera(
 
     let mut scaler = FrameScaler::new(c"bilinear")?;
     let mut recorder = CaptureRecorder::new(preview, events.clone());
-    let mut telemetry_log: Option<(Instant, RecordedFeatureTelemetry)> = None;
     let mut packet = ffmpeg::Packet::empty();
     let mut captured = frame::Video::empty();
     let mut converted = frame::Video::empty();
-    let mut last_telemetry_poll = Instant::now()
-        .checked_sub(TELEMETRY_POLL_INTERVAL)
-        .unwrap_or_else(Instant::now);
-    let mut last_telemetry = LiveTelemetryMap::new();
 
     while !stopped.load(Ordering::Relaxed) {
         while let Ok(command) = commands.try_recv() {
             match command {
-                LiveCameraCommand::ApplyFeatures(updates) => {
-                    if let Err(error) = overrides.replace(updates) {
-                        tracing::warn!(%error, "Could not update camera controls");
-                    }
-                }
+                LiveCameraCommand::ApplyFeatures(updates) => telemetry.apply(updates),
                 LiveCameraCommand::StartRecording(fps) => {
                     if recorder.begin(fps) {
-                        let mut log = RecordedFeatureTelemetry::new();
-                        if let Ok(snapshot) = overrides.read_features() {
-                            record_telemetry_snapshot(&mut log, Time::ZERO, &snapshot, true);
-                            emit_telemetry(snapshot, &mut last_telemetry, &events);
-                        }
-                        telemetry_log = Some((Instant::now(), log));
+                        telemetry.start_recording(&events);
                     }
                 }
-                LiveCameraCommand::StopRecording => {
-                    finish_recording(&mut recorder, &mut telemetry_log, &mut overrides);
-                }
+                LiveCameraCommand::StopRecording => telemetry.finish_recording(&mut recorder),
                 LiveCameraCommand::Shutdown => {
                     stopped.store(true, Ordering::Relaxed);
                     break;
@@ -325,15 +336,7 @@ fn run_live_camera(
         if stopped.load(Ordering::Relaxed) {
             break;
         }
-        if last_telemetry_poll.elapsed() >= TELEMETRY_POLL_INTERVAL {
-            last_telemetry_poll = Instant::now();
-            if let Ok(snapshot) = overrides.read_features() {
-                if let Some((started, log)) = telemetry_log.as_mut() {
-                    record_telemetry_snapshot(log, elapsed_time(*started), &snapshot, false);
-                }
-                emit_telemetry(snapshot, &mut last_telemetry, &events);
-            }
-        }
+        telemetry.poll(&events);
         match packet.read(&mut input) {
             Ok(()) => {}
             Err(error) if is_eagain(&error) => {
@@ -349,20 +352,16 @@ fn run_live_camera(
             continue;
         }
         decoder.send_packet(&packet).map_err(|e| e.to_string())?;
-        while !stopped.load(Ordering::Relaxed) {
-            match decoder.receive_frame(&mut captured) {
-                Ok(()) => {}
-                Err(error) if is_eagain(&error) => break,
-                Err(error) => return Err(error.to_string()),
+        drain_frames(&mut decoder, &mut captured, |captured| {
+            if stopped.load(Ordering::Relaxed) {
+                return Ok(false);
             }
             let (width, height) = (captured.width(), captured.height());
             if width < 2 || height < 2 {
-                continue;
+                return Ok(true);
             }
-            if (converted.width(), converted.height()) != (width, height) {
-                converted = frame::Video::new(format::Pixel::BGRA, width, height);
-            }
-            scaler.run(&captured, &mut converted)?;
+            ensure_frame(&mut converted, format::Pixel::BGRA, width, height);
+            scaler.run(&*captured, &mut converted)?;
             let stride =
                 i32::try_from(converted.stride(0)).map_err(|_| "Camera frame is too wide")?;
             recorder.push_frame(
@@ -377,10 +376,11 @@ fn run_live_camera(
                 None,
             );
             if !recorder.is_recording() {
-                telemetry_log = None;
+                telemetry.clear_log();
             }
-        }
+            Ok(!stopped.load(Ordering::Relaxed))
+        })?;
     }
-    finish_recording(&mut recorder, &mut telemetry_log, &mut overrides);
+    telemetry.finish_recording(&mut recorder);
     Ok(())
 }

@@ -99,7 +99,7 @@ impl Page {
                         Choice::new(property::value(control, 0), Command::Options(options))
                             .selector(key)
                             .push_to(choices);
-                    rows.push(Row::combo(title, choice));
+                    rows.push(Row::combo(title, "", choice));
                 }
                 Binding::Input {
                     part: part @ (Part::Text(_) | Part::Cell { .. }),
@@ -112,13 +112,7 @@ impl Page {
                         cells.push((field, title));
                         continue;
                     }
-                    rows.push(Row::Entry {
-                        title,
-                        field,
-                        add: String::new(),
-                        pills: vec![],
-                        height: 0.,
-                    });
+                    rows.push(Row::entry(title, field));
                 }
                 Binding::Input {
                     part: Part::Value, ..

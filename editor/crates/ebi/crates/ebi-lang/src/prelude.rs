@@ -252,7 +252,7 @@ macro_rules! params {
 }
 pub(crate) use params;
 
-macro_rules! builtins {
+macro_rules! register_builtins {
     (@kind pure $eval:expr) => { $crate::prelude::Execution::Native($eval) };
     (@kind access $eval:expr) => { $crate::prelude::Execution::Access($eval) };
     (@kind collection $eval:expr) => { $crate::prelude::Execution::Collection($eval) };
@@ -271,7 +271,7 @@ macro_rules! builtins {
                 $doc,
                 $crate::prelude::params![$($params)*],
                 $result,
-                $crate::prelude::builtins!(@kind $kind $eval),
+                $crate::prelude::register_builtins!(@kind $kind $eval),
             );
             $(b = b.with_check($check);)?
             $(let _ = stringify!($effect); b = b.state_effect();)?
@@ -279,7 +279,7 @@ macro_rules! builtins {
         )*
     };
 }
-pub(crate) use builtins;
+pub(crate) use register_builtins;
 
 /// Shared element layout and visual inputs. Specialized arguments declared later
 /// override a shared name (for example Line.width remains stroke thickness).
@@ -355,7 +355,7 @@ fn build_builtins() -> Vec<Builtin> {
     out.push(native::configuration_builtin(
         ebi_core::code::values::Native::Color,
     ));
-    builtins! { out;
+    register_builtins! { out;
         exec "Font"("source": Type::union_of([String, Type::list(String)])) -> Font, Execution::Font, "Load a font file or an ordered list of Google/system font families.";
         pure "Fraction"(?"numerator": num.clone(), ?"denominator": num.clone()) -> Fraction, native::fraction, "Construct an exact rational number from an integer numerator and a nonzero integer denominator.";
     }
@@ -393,7 +393,7 @@ fn build_builtins() -> Vec<Builtin> {
         true,
     ));
     let rate_type = Type::num(Dimension::Rate);
-    builtins! { out;
+    register_builtins! { out;
         pure "Box"(..common(), ?"children": Type::list(Element), ..[corner_radius_parameter()], ?"corner_style": ebi_core::CornerStyle::ty(), ?"material": ebi_core::Material::ty())
             -> Element, native::element, "A rectangular element and layout container. Use children to compose horizontal, vertical, or overlaid layouts.";
         pure "Path"(..path_params) -> Element, native::element, "Draw a continuous stroke of connected straight and circular segments.";

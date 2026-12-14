@@ -57,6 +57,22 @@ pub fn rect([x0, y0, x1, y1]: [f32; 4]) -> Rect {
     Rect::new(point(x0, y0), point(x1, y1))
 }
 
+pub fn rect_size([width, height]: [f32; 2]) -> Rect {
+    rect([0., 0., width, height])
+}
+
+pub fn polyline(points: &[panko::Vec2], closed: bool) -> Path {
+    let mut path = Path::builder();
+    if let Some((first, rest)) = points.split_first() {
+        path.begin(point(first.x, first.y));
+        for p in rest {
+            path.line_to(point(p.x, p.y));
+        }
+        path.end(closed);
+    }
+    path.build()
+}
+
 pub fn rounded_rect(bounds: Rect, radius: f32) -> Path {
     let mut path = Path::builder();
     if radius > 0. {

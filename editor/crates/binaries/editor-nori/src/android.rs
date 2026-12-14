@@ -10,31 +10,29 @@ mod window;
 static EVENTS: std::sync::OnceLock<winit::event_loop::EventLoopProxy<app::Event>> =
     std::sync::OnceLock::new();
 
-pub fn request_back() {
+fn send(event: app::Event) {
     if let Some(proxy) = EVENTS.get() {
-        let _ = proxy.send_event(app::Event::Back);
+        let _ = proxy.send_event(event);
     }
+}
+
+pub fn request_back() {
+    send(app::Event::Back);
 }
 
 pub fn back_progress(progress: f32, swipe_edge: i32) {
-    if let Some(proxy) = EVENTS.get() {
-        let _ = proxy.send_event(app::Event::BackProgress(
-            progress.clamp(0.0, 1.0),
-            swipe_edge as u8,
-        ));
-    }
+    send(app::Event::BackProgress(
+        progress.clamp(0.0, 1.0),
+        swipe_edge as u8,
+    ));
 }
 
 pub fn back_cancel() {
-    if let Some(proxy) = EVENTS.get() {
-        let _ = proxy.send_event(app::Event::BackCancel);
-    }
+    send(app::Event::BackCancel);
 }
 
 pub fn set_safe_insets(insets: [f32; 4]) {
-    if let Some(proxy) = EVENTS.get() {
-        let _ = proxy.send_event(app::Event::SafeInsets(insets));
-    }
+    send(app::Event::SafeInsets(insets));
 }
 
 #[unsafe(no_mangle)]

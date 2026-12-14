@@ -167,7 +167,7 @@ impl InspectorController {
         presentation: &AnalysisControlPresentation,
     ) -> bool {
         if action == InspectorControlAction::ToggleCameraAnalysis {
-            let Ok(item) = super::video_address(target) else {
+            let Ok(item) = crate::timeline::video_item_address(target) else {
                 return false;
             };
             let mut active = self.camera_analysis_transitions.borrow_mut();
@@ -180,7 +180,7 @@ impl InspectorController {
         let InspectorControlAction::ToggleTransparentFillAnalysis { modifier_id } = action else {
             return false;
         };
-        let Ok(item) = super::video_address(target).cloned() else {
+        let Ok(item) = crate::timeline::video_item_address(target).cloned() else {
             return false;
         };
         let generation = {
@@ -214,9 +214,12 @@ impl InspectorController {
             &self.transparent_fill_prepared_status(target, modifier_id)?,
         );
         let project = self.project.borrow();
-        let fill =
-            transparent_fill_modifier_at(&project, super::video_address(target)?, modifier_id)
-                .ok_or("Transparent Fill modifier is no longer available")?;
+        let fill = transparent_fill_modifier_at(
+            &project,
+            crate::timeline::video_item_address(target)?,
+            modifier_id,
+        )
+        .ok_or("Transparent Fill modifier is no longer available")?;
         Ok(analysis_status(status, !fill.points.is_empty()))
     }
 
@@ -250,7 +253,7 @@ impl InspectorController {
         target: &InspectorTarget,
         modifier_id: uuid::Uuid,
     ) -> Result<(), String> {
-        let address = super::video_address(target)?.clone();
+        let address = crate::timeline::video_item_address(target)?.clone();
         let active_run = {
             let prepared = self.transparent_fill_prepared_status(target, modifier_id)?;
             transparent_fill_analysis::active_run_prepared(&prepared)
@@ -301,7 +304,7 @@ impl InspectorController {
         target: &InspectorTarget,
         modifier_id: uuid::Uuid,
     ) -> Result<transparent_fill_analysis::PreparedStatus, String> {
-        let item = super::video_address(target)?.clone();
+        let item = crate::timeline::video_item_address(target)?.clone();
         let key = AnalysisTransitionKey {
             item: item.clone(),
             modifier_id,

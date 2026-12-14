@@ -100,7 +100,7 @@ impl Document {
             .iter()
             .enumerate()
             .skip(first)
-            .take_while(move |(_, &o)| o < end)
+            .take_while(move |&(_, &o)| o < end)
             .filter_map(move |(line, &o)| {
                 let begin = start.max(o);
                 let finish = end.min(

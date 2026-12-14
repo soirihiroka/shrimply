@@ -11,7 +11,7 @@ pub mod ruler;
 mod tracks;
 
 pub use crate::math::{item_rect, row_screen_y, row_y};
-use decoration::{Icon, draw_collaborator_selection, draw_icon};
+use decoration::{Icon, draw_collaborator_selection, draw_framed_rect, draw_icon};
 pub(crate) use decoration::{draw_label, draw_playhead};
 use previews::*;
 pub(crate) use previews::{MovePreview, active_virtual_tracks};
@@ -21,6 +21,7 @@ pub struct TimelineInput<'a, 'b> {
     pub scratch: nori_ui::frame::FrameScratch<'a>,
     pub painter: &'a TimelinePainter<'a>,
     pub project: &'a Project,
+    pub layout: &'a TrackLayout,
     pub waveforms: &'a WaveformMap,
     pub waveform_demand: &'a std::cell::RefCell<hashbrown::HashSet<uuid::Uuid>>,
     #[cfg(not(target_arch = "wasm32"))]
@@ -43,11 +44,8 @@ pub struct TimelineInput<'a, 'b> {
     pub clip_transition_drag: Option<&'a ClipTransitionDrag>,
     pub focused_transition: Option<(crate::project::ItemAddress, TransitionSide)>,
     pub import_preview: Option<&'a TimelineImportPreview>,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub text_drop_preview: Option<&'a external_content::TextPreview>,
     pub cut_preview: Option<&'a TimelineCut>,
     pub live_recording: Option<&'a LiveRecordingDraw>,
-    pub live_video_recording: Option<LiveVideoRecordingDraw>,
     pub view: TimelineViewState,
     pub virtual_tracks: &'a [(TrackKind, usize)],
     pub width: f64,
@@ -61,7 +59,7 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
     let painter = input.painter;
     let project = input.project;
     let view = input.view;
-    let timeline_x = timeline_x(view);
+    let timeline_x = view.timeline_x();
     let content_height = input.height.max(0.0);
     let theme = crate::theme::current();
     let blur_ruler = matches!(
@@ -69,7 +67,7 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
         crate::scene::RulerBackdrop::GaussianBlur
     ) && view.scroll_y > 0.0;
     let track_top = if blur_ruler { 0.0 } else { RULER_HEIGHT };
-    let layout = TrackLayout::build(project, input.virtual_tracks);
+    let layout = input.layout;
 
     Background::Fill(theme.view_bg).draw(
         painter.canvas(),
@@ -104,12 +102,13 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
     track_controls::draw_track_label_pane(
         painter,
         project,
-        &layout,
+        layout,
         input.virtual_tracks,
         input.selected_tracks,
         input.track_control_draw,
         view,
         track_top..content_height,
+        &theme,
     );
 
     let waveform_animating = {
@@ -132,12 +131,14 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
             waveform_chunks_per_second: input.waveform_chunks_per_second,
             view,
             animation_seconds: input.animation_seconds,
+            border_color: theme.sidebar_border,
         };
         draw_tracks(
             &draw,
             TrackDrawInput {
                 project,
-                layout: &layout,
+                layout,
+                theme,
                 selected_items: input.selected_items,
                 selected_nested_items: input.selected_nested_items,
                 move_preview: input.move_preview,
@@ -149,7 +150,6 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
                 clip_transition_drag: input.clip_transition_drag,
                 focused_transition: input.focused_transition.as_ref(),
                 live_recording: input.live_recording,
-                live_video_recording: input.live_video_recording,
                 visible_times: crate::math::visible_item_times(view, input.timeline_width),
             },
             rows,
@@ -157,7 +157,7 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
         if let Some(gap) = input.selected_gap {
             draw_selected_gap(
                 &track_painter,
-                &layout,
+                layout,
                 gap,
                 timeline_x,
                 input.timeline_width,
@@ -169,7 +169,7 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
             beat_grid::draw(
                 &track_painter,
                 project,
-                &layout,
+                layout,
                 input.beats,
                 view,
                 input.timeline_width,
@@ -187,20 +187,17 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
             );
         }
         if let Some(preview) = input.import_preview {
-            draw_import_preview(&draw, &layout, preview, input.virtual_tracks);
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(preview) = input.text_drop_preview {
-            draw_text_drop_preview(&draw, &layout, preview);
+            draw_import_preview(&draw, layout, preview, input.virtual_tracks);
         }
         if !input.virtual_tracks.is_empty() {
             draw_virtual_track_ghosts(
                 &track_painter,
-                &layout,
+                layout,
                 timeline_x,
                 input.timeline_width,
                 content_height,
                 view,
+                theme.sidebar_shade,
             );
         }
         if input.dragged_group.is_some()
@@ -214,7 +211,7 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
             draw_dragged_group(
                 &draw,
                 project,
-                &layout,
+                layout,
                 group,
                 input.virtual_tracks,
                 input.move_preview,
@@ -228,19 +225,19 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
             draw_dragged_folded_items(
                 &draw,
                 project,
-                &layout,
+                layout,
                 drag,
                 input.move_preview,
                 input.snap_moves,
             );
         }
         if let Some(resize) = input.resize_drag {
-            draw_resize_drag(&draw, project, &layout, input.virtual_tracks, resize);
+            draw_resize_drag(&draw, project, layout, input.virtual_tracks, resize);
         }
         if let Some(cut) = input.cut_preview {
             draw_cut_preview(
                 &track_painter,
-                &layout,
+                layout,
                 view,
                 cut,
                 timeline_x,
@@ -294,6 +291,7 @@ pub(crate) fn draw_performance_ranges(
     view: TimelineViewState,
     timeline_x: f64,
     timeline_width: f64,
+    view_fg: Color,
 ) {
     let painter = painter.with_clip_rect(rect(timeline_x, 0.0, timeline_width, RULER_HEIGHT));
     let y = RULER_HEIGHT - PERFORMANCE_MARKER_HEIGHT;
@@ -308,9 +306,7 @@ pub(crate) fn draw_performance_ranges(
             );
         }
     };
-    let visual = crate::theme::current()
-        .view_fg
-        .alpha_multiply(PERFORMANCE_VISUAL_ALPHA);
+    let visual = view_fg.alpha_multiply(PERFORMANCE_VISUAL_ALPHA);
     for range in crate::math::visible_markers(&snapshot.visual_ranges, view, timeline_width, |r| {
         (r.start, r.end)
     }) {
@@ -347,19 +343,18 @@ fn draw_selected_gap(
     if right <= left {
         return;
     }
-    let selected = rect(
-        left,
-        row_screen_y(row, view),
-        right - left,
-        (TRACK_HEIGHT - 1.0).max(1.0),
-    );
     let color = crate::rows::color(gap.track.kind);
-    painter.rect_filled(selected, 0, color.alpha_multiply(0.18));
-    painter.rect_stroke(
-        selected,
+    draw_framed_rect(
+        painter,
+        rect(
+            left,
+            row_screen_y(row, view),
+            right - left,
+            (TRACK_HEIGHT - 1.0).max(1.0),
+        ),
         0,
+        color.alpha_multiply(0.18),
         Stroke::new(2.0, color.alpha_multiply(0.9)),
-        StrokeKind::Inside,
     );
 }
 
@@ -370,6 +365,7 @@ pub(crate) fn draw_timeline_overscroll(
     content_height: f64,
     edge: TimelineOverscrollEdge,
     distance: f64,
+    view_fg: Color,
 ) {
     if timeline_width <= 0.0 || content_height <= RULER_HEIGHT {
         return;
@@ -384,7 +380,7 @@ pub(crate) fn draw_timeline_overscroll(
         ),
         edge,
         distance,
-        crate::theme::current().view_fg,
+        view_fg,
     );
 }
 
@@ -406,13 +402,12 @@ fn draw_selection(
     if right <= left || bottom <= top {
         return;
     }
-    let bounds = rect(left, top, right - left, bottom - top);
-    painter.rect_filled(bounds, 0, Color::new(0.38, 0.62, 0.98, 0.18));
-    painter.rect_stroke(
-        bounds,
+    draw_framed_rect(
+        painter,
+        rect(left, top, right - left, bottom - top),
         0,
+        Color::new(0.38, 0.62, 0.98, 0.18),
         Stroke::new(1.0, Color::new(0.50, 0.72, 1.0, 0.78)),
-        StrokeKind::Inside,
     );
 }
 
@@ -435,7 +430,7 @@ pub(crate) fn draw_collaborators(
         Color::new(0.96, 0.51, 0.58, 1.0),
         Color::new(0.55, 0.69, 1.0, 1.0),
     ];
-    let origin = timeline_x(view);
+    let origin = view.timeline_x();
     let right = f64::from(track_clip.max.x);
     let layout = TrackLayout::build(project, &[]);
     for peer in collaborators {
@@ -443,15 +438,14 @@ pub(crate) fn draw_collaborators(
         let tracks = painter.with_clip_rect(track_clip);
         for selected in &peer.selected_tracks {
             if let Some(row) = layout.row_for_address(selected) {
-                let bounds = rect(
-                    origin,
-                    row_screen_y(row, view),
-                    right - origin,
-                    TRACK_HEIGHT - 1.0,
-                );
                 draw_collaborator_selection(
                     &tracks,
-                    bounds,
+                    rect(
+                        origin,
+                        row_screen_y(row, view),
+                        right - origin,
+                        TRACK_HEIGHT - 1.0,
+                    ),
                     color,
                     TRACK_SELECTION_ALPHA,
                     local_tracks.contains(selected),
@@ -463,10 +457,9 @@ pub(crate) fn draw_collaborators(
                 && let Some((start, end)) = project.timeline_item_times(selected)
             {
                 let (left, width) = item_rect(start, end, origin, view);
-                let bounds = rect(left, row_screen_y(row, view), width, TRACK_HEIGHT - 1.0);
                 draw_collaborator_selection(
                     &tracks,
-                    bounds,
+                    rect(left, row_screen_y(row, view), width, TRACK_HEIGHT - 1.0),
                     color,
                     CLIP_SELECTION_ALPHA,
                     local_items.contains(selected),

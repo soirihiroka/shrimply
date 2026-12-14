@@ -1,5 +1,3 @@
-use std::time::Duration;
-
 pub const RULER_HEIGHT: f64 = 44.0;
 pub const TRACK_HEIGHT: f64 = 36.0;
 pub const ITEM_BORDER_STROKE_WIDTH: f32 = 2.0;
@@ -32,9 +30,6 @@ pub const MAX_SECONDS_PER_PIXEL: f64 = 60.0;
 pub const MAX_FRAME_PIXEL_WIDTH: f64 = 32.0;
 pub const CLICK_DRAG_TOLERANCE: f64 = 2.0;
 pub const SCROLL_PIXELS_PER_STEP: f64 = 120.0;
-pub const WAVEFORM_POLL_INTERVAL: Duration = Duration::from_millis(33);
-pub const BEAT_POLL_INTERVAL: Duration = Duration::from_millis(33);
 pub const RECORDING_DURATION_HEADROOM_SECONDS: i64 = 10;
-pub const VIDEO_RECORDING_POLL_INTERVAL: Duration = Duration::from_millis(33);
 pub const PERFORMANCE_MARKER_HEIGHT: f64 = 3.0;
 pub const PERFORMANCE_VISUAL_ALPHA: f32 = 0.42;

@@ -120,10 +120,7 @@ impl App {
                         json!({"text": input.display_text(),"composing":input.composing(),"caret":input.caret_bounds().map(rect), "selection_bytes": [selection.start, selection.end]})
                     }).or_else(||self.focused_code().filter(|_|self.code_focused()).map(|draft| {
                         let editor = &draft.editor;
-                        let text = editor.input_text();
-                        let selection = editor.selection_utf16();
-                        let bytes = [selection.start, selection.end].map(|index|ebi_editor::byte_at_utf16(text,index));
-                        json!({"text":text,"composing":editor.composition_utf16().is_some(),"caret":rect(draft.caret),"selection_bytes":bytes})
+                        json!({"text": editor.input_text(), "composing": editor.composition_utf16().is_some(), "caret": rect(draft.caret), "selection_bytes": draft.selection_bytes()})
                     }));
                 let preview_focus = if let Screen::Editor(editor) = &self.screen {
                     shrimply_editor_state::preview_focus::snapshot(&editor.session.preview_focus)
@@ -179,44 +176,49 @@ impl App {
                 let start = self.target(target)?;
                 let delta = Vec2::from_array(delta);
                 let scale = self.window().scale_factor();
-                if touch {
-                    let origin = self.window_host().content_origin();
-                    let event = |point: Vec2, phase| Touch {
-                        device_id: DeviceId::dummy(),
-                        phase,
-                        location: PhysicalPosition::new(
-                            f64::from(point.x + origin.x) * scale,
-                            f64::from(point.y + origin.y) * scale,
-                        ),
-                        force: None,
-                        id: 0,
-                    };
-                    self.touch(event(start, TouchPhase::Started), event_loop);
-                    self.redraw(event_loop);
-                    for index in 1..=4 {
-                        self.touch(
-                            event(start + delta * (index as f32 / 4.0), TouchPhase::Moved),
+                let origin = self.window_host().content_origin();
+                let button = if middle {
+                    MouseButton::Middle
+                } else {
+                    MouseButton::Left
+                };
+                let step = |app: &mut Self, point: Vec2, phase| {
+                    if touch {
+                        app.touch(
+                            Touch {
+                                device_id: DeviceId::dummy(),
+                                phase,
+                                location: PhysicalPosition::new(
+                                    f64::from(point.x + origin.x) * scale,
+                                    f64::from(point.y + origin.y) * scale,
+                                ),
+                                force: None,
+                                id: 0,
+                            },
                             event_loop,
                         );
-                        self.redraw(event_loop);
-                    }
-                    self.touch(event(start + delta, TouchPhase::Ended), event_loop);
-                } else {
-                    let button = if middle {
-                        MouseButton::Middle
                     } else {
-                        MouseButton::Left
-                    };
-                    self.motion(start);
-                    self.mouse(event_loop, button, true, false);
-                    self.redraw(event_loop);
-                    for index in 1..=4 {
-                        self.motion(start + delta * (index as f32 / 4.0));
-                        self.redraw(event_loop);
+                        match phase {
+                            TouchPhase::Started => {
+                                app.motion(point);
+                                app.mouse(event_loop, button, true, false);
+                            }
+                            TouchPhase::Moved => app.motion(point),
+                            TouchPhase::Ended => app.mouse(event_loop, button, false, false),
+                            TouchPhase::Cancelled => {}
+                        }
                     }
-                    self.mouse(event_loop, button, false, false);
+                    app.redraw(event_loop);
+                };
+                step(self, start, TouchPhase::Started);
+                for index in 1..=4 {
+                    step(
+                        self,
+                        start + delta * (index as f32 / 4.0),
+                        TouchPhase::Moved,
+                    );
                 }
-                self.redraw(event_loop);
+                step(self, start + delta, TouchPhase::Ended);
                 Ok(Value::Null)
             }
             Request::Scroll { target, delta } => {
@@ -237,19 +239,15 @@ impl App {
                 self.redraw(event_loop);
                 Ok(Value::Null)
             }
-            Request::Preedit { text, cursor } => {
+            Request::Preedit { .. } | Request::Type { .. } => {
                 if !self.accepts_text() {
                     return Err("No active text input".into());
                 }
-                self.ime(winit::event::Ime::Preedit(text, cursor));
-                self.redraw(event_loop);
-                Ok(Value::Null)
-            }
-            Request::Type { text } => {
-                if !self.accepts_text() {
-                    return Err("No active text input".into());
-                }
-                self.ime(winit::event::Ime::Commit(text));
+                self.ime(match request {
+                    Request::Preedit { text, cursor } => winit::event::Ime::Preedit(text, cursor),
+                    Request::Type { text } => winit::event::Ime::Commit(text),
+                    _ => unreachable!(),
+                });
                 self.redraw(event_loop);
                 Ok(Value::Null)
             }
@@ -446,10 +444,10 @@ impl App {
                         return format!("dialog.{selector}");
                     }
                     let key = match &choice.action {
-                        ChoiceAction::Run(Command::Settings(page)) => page.id().into(),
-                        ChoiceAction::Run(Command::ThemeColor(accent)) => accent.id().into(),
-                        ChoiceAction::Run(Command::Project(action)) => action.id().into(),
-                        ChoiceAction::Run(Command::Timeline(action)) => action.id().into(),
+                        Command::Settings(page) => page.id().into(),
+                        Command::ThemeColor(accent) => accent.id().into(),
+                        Command::Project(action) => action.id().into(),
+                        Command::Timeline(action) => action.id().into(),
                         _ => format!("{index}"),
                     };
                     format!("dialog.{key}")

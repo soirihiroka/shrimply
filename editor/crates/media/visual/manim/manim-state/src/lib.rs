@@ -1,29 +1,44 @@
 use hashbrown::HashMap;
 use panko_core::Time;
 use shrimply_project_document::project::{
-    ManimParameter, ManimParameterValue, Project, VideoItem, VideoItemContent,
+    ManimItem, ManimParameter, ManimParameterValue, Project, VideoItem, VideoItemContent,
     clamp_item_end_to_next_start,
 };
-use std::sync::{LazyLock, Mutex};
+use std::sync::{LazyLock, Mutex, MutexGuard};
 use uuid::Uuid;
 
 type StatusEntry<T> = (u64, String, HashMap<String, ManimParameterValue>, T);
-static ERRORS: LazyLock<Mutex<HashMap<Uuid, StatusEntry<String>>>> = LazyLock::new(Mutex::default);
-static PARAMETERS: LazyLock<Mutex<HashMap<Uuid, StatusEntry<Vec<ManimParameter>>>>> =
-    LazyLock::new(Mutex::default);
+type StatusStore<T> = LazyLock<Mutex<HashMap<Uuid, StatusEntry<T>>>>;
+static ERRORS: StatusStore<String> = LazyLock::new(Mutex::default);
+static PARAMETERS: StatusStore<Vec<ManimParameter>> = LazyLock::new(Mutex::default);
 
-fn upsert<T: PartialEq>(
-    store: &LazyLock<Mutex<HashMap<Uuid, StatusEntry<T>>>>,
-    item_id: Uuid,
-    entry: StatusEntry<T>,
-) -> bool {
-    let mut map = store.lock().expect("Manim status lock is poisoned");
+fn lock_status<T>(store: &StatusStore<T>) -> MutexGuard<'_, HashMap<Uuid, StatusEntry<T>>> {
+    store.lock().expect("Manim status lock is poisoned")
+}
+
+fn upsert<T: PartialEq>(store: &StatusStore<T>, item_id: Uuid, entry: StatusEntry<T>) -> bool {
+    let mut map = lock_status(store);
     if map.get(&item_id) == Some(&entry) {
         false
     } else {
         map.insert(item_id, entry);
         true
     }
+}
+
+fn lookup<T, R>(
+    store: &StatusStore<T>,
+    item_id: Uuid,
+    source_revision: u64,
+    scene: &str,
+    map: impl FnOnce(&HashMap<String, ManimParameterValue>, &T) -> Option<R>,
+) -> Option<R> {
+    lock_status(store)
+        .get(&item_id)
+        .filter(|(revision, stored_scene, _, _)| {
+            *revision == source_revision && stored_scene == scene
+        })
+        .and_then(|(_, _, stored_parameters, value)| map(stored_parameters, value))
 }
 
 #[derive(Clone)]
@@ -55,6 +70,18 @@ impl SourceIdentity {
             source: self.clone(),
             error,
         }
+    }
+
+    fn into_entry<T>(self, value: T) -> (Uuid, StatusEntry<T>) {
+        (
+            self.item_id,
+            (
+                self.source_revision,
+                self.scene,
+                self.input_parameters,
+                value,
+            ),
+        )
     }
 }
 
@@ -137,7 +164,8 @@ fn apply_duration(
                 .map(|item| item.start)
         });
     let item = project.video_item_by_id_mut(source.item_id)?;
-    if !source_matches(item, source, true) || item.source_duration == duration {
+    matching_manim_mut(item, source, true)?;
+    if item.source_duration == duration {
         return None;
     }
     let natural_end = |item: &VideoItem, dur| {
@@ -181,26 +209,24 @@ fn apply_parameters(
     render_is_current: bool,
 ) -> Option<ApplyResult> {
     let item = project.video_item_by_id_mut(source.item_id)?;
-    if !source_matches(item, &source, true) {
-        return None;
-    }
-    let VideoItemContent::Manim(manim) = &mut item.content else {
-        return None;
+    let manim = matching_manim_mut(item, &source, true)?;
+    let reconciled = if !render_is_current {
+        let reflected_values: HashMap<_, _> = parameters
+            .iter()
+            .map(|parameter| (parameter.key.clone(), parameter.value.clone()))
+            .collect();
+        if manim.parameters != reflected_values {
+            manim.parameters = reflected_values;
+            true
+        } else {
+            false
+        }
+    } else {
+        false
     };
-    let reflected_values = parameters
-        .iter()
-        .map(|parameter| (parameter.key.clone(), parameter.value.clone()))
-        .collect();
-    let changed = set_parameters(
-        source.item_id,
-        source.source_revision,
-        source.scene,
-        source.input_parameters,
-        parameters,
-    );
-    let reconciled = !render_is_current && manim.parameters != reflected_values;
+    let (item_id, entry) = source.into_entry(parameters);
+    let changed = upsert(&PARAMETERS, item_id, entry);
     if reconciled {
-        manim.parameters = reflected_values;
         shrimply_project_document::project::commit_edit(project, "reconcile-manim-parameters");
     }
     (changed || reconciled).then_some(ApplyResult {
@@ -211,32 +237,18 @@ fn apply_parameters(
 }
 
 fn apply_error(
-    project: &Project,
+    project: &mut Project,
     source: SourceIdentity,
     error: Option<String>,
 ) -> Option<ApplyResult> {
-    let current = project
-        .video_item_by_id(source.item_id)
-        .is_some_and(|item| source_matches(item, &source, false));
-    if !current {
-        return None;
-    }
+    let item = project.video_item_by_id_mut(source.item_id)?;
+    matching_manim_mut(item, &source, false)?;
     let changed = match error {
-        Some(error) => upsert(
-            &ERRORS,
-            source.item_id,
-            (
-                source.source_revision,
-                source.scene,
-                source.input_parameters,
-                error,
-            ),
-        ),
-        None => ERRORS
-            .lock()
-            .expect("Manim status lock is poisoned")
-            .remove(&source.item_id)
-            .is_some(),
+        Some(error) => {
+            let (item_id, entry) = source.into_entry(error);
+            upsert(&ERRORS, item_id, entry)
+        }
+        None => lock_status(&ERRORS).remove(&source.item_id).is_some(),
     };
     changed.then_some(ApplyResult {
         inspector: true,
@@ -244,15 +256,20 @@ fn apply_error(
     })
 }
 
-fn source_matches(item: &VideoItem, source: &SourceIdentity, require_snapshot: bool) -> bool {
-    let VideoItemContent::Manim(manim) = &item.content else {
-        return false;
+fn matching_manim_mut<'a>(
+    item: &'a mut VideoItem,
+    source: &SourceIdentity,
+    require_snapshot: bool,
+) -> Option<&'a mut ManimItem> {
+    let VideoItemContent::Manim(manim) = &mut item.content else {
+        return None;
     };
-    manim.scene == source.scene
+    (manim.scene == source.scene
         && manim.parameters == source.input_parameters
         && item.file.snapshot().map_or(!require_snapshot, |s| {
             s.revision() == source.source_revision
-        })
+        }))
+    .then_some(manim)
 }
 
 pub fn set_parameters(
@@ -275,14 +292,12 @@ pub fn parameters(
     scene: &str,
     input_parameters: &HashMap<String, ManimParameterValue>,
 ) -> Option<Vec<ManimParameter>> {
-    PARAMETERS
-        .lock()
-        .expect("Manim parameters lock is poisoned")
-        .get(&item_id)
-        .filter(|(revision, stored_scene, _, _)| {
-            *revision == source_revision && stored_scene == scene
-        })
-        .map(|(_, _, stored_parameters, parameters)| {
+    lookup(
+        &PARAMETERS,
+        item_id,
+        source_revision,
+        scene,
+        |stored_parameters, parameters| {
             let mut parameters = parameters.clone();
             if stored_parameters != input_parameters {
                 for parameter in &mut parameters {
@@ -293,8 +308,9 @@ pub fn parameters(
                     );
                 }
             }
-            parameters
-        })
+            Some(parameters)
+        },
+    )
 }
 
 pub fn error(
@@ -303,16 +319,13 @@ pub fn error(
     scene: &str,
     input_parameters: &HashMap<String, ManimParameterValue>,
 ) -> Option<String> {
-    ERRORS
-        .lock()
-        .expect("Manim status lock is poisoned")
-        .get(&item_id)
-        .filter(|(revision, stored_scene, stored_parameters, _)| {
-            *revision == source_revision
-                && stored_scene == scene
-                && stored_parameters == input_parameters
-        })
-        .map(|(_, _, _, error)| error.clone())
+    lookup(
+        &ERRORS,
+        item_id,
+        source_revision,
+        scene,
+        |stored_parameters, error| (stored_parameters == input_parameters).then(|| error.clone()),
+    )
 }
 
 #[cfg(test)]

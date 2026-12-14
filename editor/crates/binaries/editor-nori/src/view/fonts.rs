@@ -46,145 +46,156 @@ pub(super) fn selector(
 }
 
 pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Pointer) {
-    super::dialog::modal(dialog, vec2(1180., 760.)).show(ui, body, pointer, |ui, bounds| {
-        let fonts = dialog.fonts.as_mut().expect("font browser");
-        dialog.modal_bounds = Some(ui.surface_bounds(bounds));
-        let sheet = nori_ui::Sheet::show(ui, bounds, bounds, false, Action::Dismiss);
-        let search = Rect::from_center_size(
-            sheet.header.center(),
-            vec2(sheet.header.width().min(400.), 34.),
-        );
-        TextField::new(dialog.input.as_mut().expect("font search"))
-            .placeholder("Search fonts or paste a Google Fonts specimen URL")
-            .autofocus()
-            .show_search(
-                ui,
-                search,
-                Action::Entry,
-                Action::ClearSearch,
-                "Search fonts",
+    super::dialog::show_modal(
+        dialog,
+        nori_ui::Modal::new(vec2(1180., 760.)),
+        ui,
+        body,
+        pointer,
+        |dialog, ui, bounds| {
+            let fonts = dialog.fonts.as_mut().expect("font browser");
+            let sheet = nori_ui::Sheet::show(ui, bounds, bounds, false, Action::Dismiss);
+            let search = Rect::from_center_size(
+                sheet.header.center(),
+                vec2(sheet.header.width().min(400.), 34.),
             );
-        let mut area = sheet.content;
-        let status = fonts.browser.status();
-        if !status.is_empty() || fonts.browser.busy() {
-            let label =
-                Rect::from_min_size(area.min + vec2(36., 0.), vec2(area.width() - 48., 28.));
-            if fonts.browser.busy() {
-                ui.draw(
-                    nori_ui::Spinner(dialog.opened_at.elapsed()),
-                    Rect::from_min_size(area.min + vec2(12., 6.), vec2(16., 16.)),
+            TextField::new(dialog.input.as_mut().expect("font search"))
+                .placeholder("Search fonts or paste a Google Fonts specimen URL")
+                .autofocus()
+                .show_search(
+                    ui,
+                    search,
+                    Action::Entry,
+                    Action::ClearSearch,
+                    "Search fonts",
                 );
-            }
-            ui.draw(Label::new(status), label);
-            area.min.y += 28.;
-        }
-        let families = fonts.browser.visible();
-        let columns = font_grid::columns(area.width());
-        fonts.columns = columns;
-        let row_count = families.len().div_ceil(columns);
-        let height = font_grid::content_height(area.width(), families.len());
-        dialog.scroll.set_extent(height, area.height());
-        let scroll = dialog.scroll.offset();
-        let dark = ui.theme.colors.dark;
-        let key = |i: usize| {
-            let font = &families[i];
-            KeyFace(font.name.clone(), font.source, font.revision, dark)
-        };
-        let _ =
-            fonts
-                .loader
-                .prepare_visible(area.width(), scroll, area.height(), families.len(), key);
-        let elapsed = dialog.opened_at.elapsed();
-        let loading = fonts.loader.is_loading();
-        let spinner_tick = if loading {
-            (elapsed.as_millis() / 16) as u64
-        } else {
-            0
-        };
-        let selected_ref = &fonts.selected;
-        let loader = &mut fonts.loader;
-        let grid_width = area.width();
-        fonts.rows.show_uniform(
-            ui,
-            area,
-            &mut dialog.scroll,
-            row_count,
-            font_grid::CELL_HEIGHT,
-            font_grid::CELL_GAP,
-            font_grid::OUTER_PADDING,
-            |row| {
-                let first = row * columns;
-                let end = (first + columns).min(families.len());
-                let (mut sel_mask, mut loaded_mask, mut failed_mask) = (0u64, 0u64, 0u64);
-                let mut row_loading = false;
-                for (bit, i) in (first..end).enumerate() {
-                    let font = &families[i];
-                    let k = key(i);
-                    let google = font.source == FontSource::Google;
-                    if google == selected_ref.1 && font.name.eq_ignore_ascii_case(&selected_ref.0) {
-                        sel_mask |= 1u64 << bit;
-                    }
-                    if loader.failed(&k) {
-                        failed_mask |= 1u64 << bit;
-                    } else if loader.specimen(&k).is_some() {
-                        loaded_mask |= 1u64 << bit;
-                    } else {
-                        row_loading = true;
-                    }
-                }
-                (
-                    row,
-                    columns,
-                    sel_mask,
-                    loaded_mask,
-                    failed_mask,
-                    if row_loading { spinner_tick } else { 0 },
-                )
-            },
-            |ui, row, local_row| {
-                let first = row * columns;
-                let end = (first + columns).min(families.len());
-                for i in first..end {
-                    let font = &families[i];
-                    let cell = font_grid::cell_bounds(grid_width, 0.0, i % columns);
-                    let slot = Rect::from_min_size(
-                        vec2(cell.left(), local_row.top()),
-                        vec2(cell.width(), local_row.height()),
+            let mut area = sheet.content;
+            let status = fonts.browser.status();
+            if !status.is_empty() || fonts.browser.busy() {
+                let label =
+                    Rect::from_min_size(area.min + vec2(36., 0.), vec2(area.width() - 48., 28.));
+                if fonts.browser.busy() {
+                    ui.draw(
+                        nori_ui::Spinner::default(),
+                        Rect::from_min_size(area.min + vec2(12., 6.), vec2(16., 16.)),
                     );
-                    let google = font.source == FontSource::Google;
-                    let k = key(i);
-                    let glyphs = loader.specimen(&k);
-                    let selected =
-                        google == selected_ref.1 && font.name.eq_ignore_ascii_case(&selected_ref.0);
-                    Button::new(&font.name, Action::Font(i))
-                        .role(Role::ListBoxOption)
-                        .selected(selected)
-                        .radius(Radius::Fixed(12.))
-                        .draw_with(ui, slot, |painter, _, color| {
-                            if loader.failed(&k) {
-                                painter.system_text_ellipsized(
-                                    slot.outset(vec2(-12., 0.)),
-                                    &font.name,
-                                    super::FontId::body(),
-                                    color,
-                                );
-                            } else {
-                                font_grid::draw_content(
-                                    painter,
-                                    slot,
-                                    &font.name,
-                                    glyphs.as_deref(),
-                                    google,
-                                    color,
-                                    elapsed,
-                                );
-                            }
-                        });
                 }
-            },
-        );
-        dialog.scroll.set_extent(height, area.height());
-        ui.controls.animating |= loading;
-        nori_ui::ScrollView::new(area).overlay(ui, &mut dialog.scroll);
-    });
+                ui.draw(Label::new(status), label);
+                area.min.y += 28.;
+            }
+            let families = fonts.browser.visible();
+            let columns = font_grid::columns(area.width());
+            fonts.columns = columns;
+            let row_count = families.len().div_ceil(columns);
+            let height = font_grid::content_height(area.width(), families.len());
+            dialog.scroll.set_extent(height, area.height());
+            let scroll = dialog.scroll.offset();
+            let dark = ui.theme.colors.dark;
+            let key = |i: usize| {
+                let font = &families[i];
+                KeyFace(font.name.clone(), font.source, font.revision, dark)
+            };
+            let _ = fonts.loader.prepare_visible(
+                area.width(),
+                scroll,
+                area.height(),
+                families.len(),
+                key,
+            );
+            let elapsed = dialog.opened_at.elapsed();
+            let loading = fonts.loader.is_loading();
+            let spinner_tick = if loading {
+                (elapsed.as_millis() / 16) as u64
+            } else {
+                0
+            };
+            let selected_ref = &fonts.selected;
+            let loader = &mut fonts.loader;
+            let grid_width = area.width();
+            fonts.rows.show_uniform(
+                ui,
+                area,
+                &mut dialog.scroll,
+                row_count,
+                font_grid::CELL_HEIGHT,
+                font_grid::CELL_GAP,
+                font_grid::OUTER_PADDING,
+                |row| {
+                    let first = row * columns;
+                    let end = (first + columns).min(families.len());
+                    let (mut sel_mask, mut loaded_mask, mut failed_mask) = (0u64, 0u64, 0u64);
+                    let mut row_loading = false;
+                    for (bit, i) in (first..end).enumerate() {
+                        let font = &families[i];
+                        let k = key(i);
+                        let google = font.source == FontSource::Google;
+                        if google == selected_ref.1
+                            && font.name.eq_ignore_ascii_case(&selected_ref.0)
+                        {
+                            sel_mask |= 1u64 << bit;
+                        }
+                        if loader.failed(&k) {
+                            failed_mask |= 1u64 << bit;
+                        } else if loader.specimen(&k).is_some() {
+                            loaded_mask |= 1u64 << bit;
+                        } else {
+                            row_loading = true;
+                        }
+                    }
+                    (
+                        row,
+                        columns,
+                        sel_mask,
+                        loaded_mask,
+                        failed_mask,
+                        if row_loading { spinner_tick } else { 0 },
+                    )
+                },
+                |ui, row, local_row| {
+                    let first = row * columns;
+                    let end = (first + columns).min(families.len());
+                    for i in first..end {
+                        let font = &families[i];
+                        let cell = font_grid::cell_bounds(grid_width, 0.0, i % columns);
+                        let slot = Rect::from_min_size(
+                            vec2(cell.left(), local_row.top()),
+                            vec2(cell.width(), local_row.height()),
+                        );
+                        let google = font.source == FontSource::Google;
+                        let k = key(i);
+                        let glyphs = loader.specimen(&k);
+                        let selected = google == selected_ref.1
+                            && font.name.eq_ignore_ascii_case(&selected_ref.0);
+                        Button::new(&font.name, Action::Font(i))
+                            .role(Role::ListBoxOption)
+                            .selected(selected)
+                            .radius(Radius::Fixed(12.))
+                            .draw_with(ui, slot, |painter, _, color| {
+                                if loader.failed(&k) {
+                                    painter.system_text_ellipsized(
+                                        slot.outset(vec2(-12., 0.)),
+                                        &font.name,
+                                        super::FontId::body(),
+                                        color,
+                                    );
+                                } else {
+                                    font_grid::draw_content(
+                                        painter,
+                                        slot,
+                                        &font.name,
+                                        glyphs.as_deref(),
+                                        google,
+                                        color,
+                                        elapsed,
+                                    );
+                                }
+                            });
+                    }
+                },
+            );
+            dialog.scroll.set_extent(height, area.height());
+            ui.controls.animating |= loading;
+            nori_ui::ScrollView::new(area).overlay(ui, &mut dialog.scroll);
+        },
+    );
 }

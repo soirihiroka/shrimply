@@ -6,11 +6,11 @@ from api.nn import WeightNormConv1d
 
 
 class FactorizedVectorQuantize(nn.Module):
-    def __init__(self, input_dim: int, codebook_size: int, codebook_dim: int, use_l2_normalize: bool = True) -> None:
+    def __init__(self, in_dim: int, codebook_size: int, codebook_dim: int, use_l2_normalize: bool = True) -> None:
         super().__init__()
         self.use_l2_normlize = use_l2_normalize
-        self.in_project: nn.Module = WeightNormConv1d(input_dim, codebook_dim) if input_dim != codebook_dim else nn.Identity()
-        self.out_project: nn.Module = WeightNormConv1d(codebook_dim, input_dim) if input_dim != codebook_dim else nn.Identity()
+        self.in_project: nn.Module = WeightNormConv1d(in_dim, codebook_dim) if in_dim != codebook_dim else nn.Identity()
+        self.out_project: nn.Module = WeightNormConv1d(codebook_dim, in_dim) if in_dim != codebook_dim else nn.Identity()
         self.codebook = nn.Embedding(codebook_size, codebook_dim)
 
     def decode_code(self, indices: Tensor) -> Tensor:
@@ -19,32 +19,26 @@ class FactorizedVectorQuantize(nn.Module):
     def forward(self, inputs: Tensor) -> tuple[Tensor, Tensor]:
         proj = self.in_project(inputs)
         b, d, t = proj.shape
-        enc = proj.transpose(1, 2).reshape(b * t, d)
-        cb = self.codebook.weight
+        enc, cb = proj.transpose(1, 2).reshape(b * t, d), self.codebook.weight
         if self.use_l2_normlize:
             enc, cb = F.normalize(enc), F.normalize(cb)
         dist = enc.square().sum(1, keepdim=True) - 2 * enc @ cb.t() + cb.square().sum(1, keepdim=True).t()
         indices = (-dist).max(1).indices.reshape(b, t)
-        quant = self.decode_code(indices)
-        return self.out_project(proj + (quant - proj).detach()), indices
+        return self.out_project(proj + (self.decode_code(indices) - proj).detach()), indices
 
     def vq2emb(self, indices: Tensor) -> Tensor:
         return self.out_project(self.decode_code(indices))
 
 
 class ResidualVQ(nn.Module):
-    def __init__(self, input_dim: int, codebook_size: int, codebook_dim: int, num_quantizers: int = 1) -> None:
+    def __init__(self, in_dim: int, codebook_size: int, codebook_dim: int, num_quantizers: int = 1) -> None:
         super().__init__()
-        self.quantizers = nn.ModuleList(
-            FactorizedVectorQuantize(input_dim, codebook_size, codebook_dim) for _ in range(num_quantizers)
-        )
+        self.quantizers = nn.ModuleList(FactorizedVectorQuantize(in_dim, codebook_size, codebook_dim) for _ in range(num_quantizers))
 
     def forward(self, inputs: Tensor) -> tuple[Tensor, Tensor]:
-        quantized, residual = torch.zeros_like(inputs), inputs
-        indices: list[Tensor] = []
+        quantized, residual, indices = torch.zeros_like(inputs), inputs, []
         for module in self.quantizers:
-            if not isinstance(module, FactorizedVectorQuantize):
-                raise TypeError("Semantic codec has an invalid quantizer")
+            assert isinstance(module, FactorizedVectorQuantize)
             layer, layer_idx = module(residual)
             quantized, residual = quantized + layer, residual - layer
             indices.append(layer_idx)
@@ -53,8 +47,7 @@ class ResidualVQ(nn.Module):
     def vq2emb(self, indices: Tensor) -> Tensor:
         quantized: Tensor | None = None
         for i, module in enumerate(self.quantizers):
-            if not isinstance(module, FactorizedVectorQuantize):
-                raise TypeError("Semantic codec has an invalid quantizer")
+            assert isinstance(module, FactorizedVectorQuantize)
             layer = module.vq2emb(indices[i])
             quantized = layer if quantized is None else quantized + layer
         if quantized is None:
@@ -67,14 +60,11 @@ class ConvNeXtBlock(nn.Module):
         super().__init__()
         self.dwconv = nn.Conv1d(dim, dim, 7, padding=3, groups=dim)
         self.norm = nn.LayerNorm(dim, eps=1e-6)
-        self.pwconv1 = nn.Linear(dim, intermediate_dim)
-        self.act = nn.GELU()
-        self.pwconv2 = nn.Linear(intermediate_dim, dim)
+        self.pwconv1, self.act, self.pwconv2 = nn.Linear(dim, intermediate_dim), nn.GELU(), nn.Linear(intermediate_dim, dim)
         self.gamma = nn.Parameter(layer_scale * torch.ones(dim))
 
     def forward(self, x: Tensor) -> Tensor:
-        h = self.pwconv2(self.act(self.pwconv1(self.norm(self.dwconv(x).transpose(1, 2)))))
-        return x + (self.gamma * h).transpose(1, 2)
+        return x + (self.gamma * self.pwconv2(self.act(self.pwconv1(self.norm(self.dwconv(x).transpose(1, 2)))))).transpose(1, 2)
 
 
 class VocosBackbone(nn.Module):
@@ -92,42 +82,30 @@ class VocosBackbone(nn.Module):
         return self.final_layer_norm(h.transpose(1, 2))
 
 
-def _codec_branch(hidden_size: int, vocos_dim: int, intermediate_dim: int, num_layers: int) -> nn.Sequential:
-    return nn.Sequential(
-        VocosBackbone(hidden_size, vocos_dim, intermediate_dim, num_layers),
-        nn.Linear(vocos_dim, hidden_size),
-    )
+def _branch(hidden: int, vdim: int, idim: int, layers: int) -> nn.Sequential:
+    return nn.Sequential(VocosBackbone(hidden, vdim, idim, layers), nn.Linear(vdim, hidden))
 
 
 class RepCodec(nn.Module):
-    def __init__(
-        self, codebook_size: int = 8_192, hidden_size: int = 1_024, codebook_dim: int = 8,
-        vocos_dim: int = 384, vocos_intermediate_dim: int = 2_048, vocos_num_layers: int = 12,
-    ) -> None:
+    def __init__(self, codebook_size: int = 8_192, hidden_size: int = 1_024, codebook_dim: int = 8, vocos_dim: int = 384, vocos_intermediate_dim: int = 2_048, vocos_num_layers: int = 12) -> None:
         super().__init__()
-        self.encoder = _codec_branch(hidden_size, vocos_dim, vocos_intermediate_dim, vocos_num_layers)
-        self.decoder = _codec_branch(hidden_size, vocos_dim, vocos_intermediate_dim, vocos_num_layers)
+        self.encoder = _branch(hidden_size, vocos_dim, vocos_intermediate_dim, vocos_num_layers)
+        self.decoder = _branch(hidden_size, vocos_dim, vocos_intermediate_dim, vocos_num_layers)
         self.quantizer = ResidualVQ(hidden_size, codebook_size, codebook_dim)
 
     def quantize(self, inputs: Tensor) -> tuple[Tensor, Tensor]:
-        encoded = self.encoder(inputs.transpose(1, 2)).transpose(1, 2)
-        quantized, indices = self.quantizer(encoded)
+        quantized, indices = self.quantizer(self.encoder(inputs.transpose(1, 2)).transpose(1, 2))
         if indices.shape[0] != 1:
             raise RuntimeError("IndexTTS 2 semantic codec requires one quantizer")
         return indices.squeeze(0), quantized.transpose(1, 2)
 
 
 class EnhancedCodec(RepCodec):
-    def __init__(
-        self, codebook_size: int = 8_192, hidden_size: int = 1_024, codebook_dim: int = 8,
-        vocos_dim: int = 384, vocos_intermediate_dim: int = 2_048, vocos_num_layers: int = 12,
-    ) -> None:
+    def __init__(self, codebook_size: int = 8_192, hidden_size: int = 1_024, codebook_dim: int = 8, vocos_dim: int = 384, vocos_intermediate_dim: int = 2_048, vocos_num_layers: int = 12) -> None:
         super().__init__(codebook_size, hidden_size, codebook_dim, vocos_dim, vocos_intermediate_dim, vocos_num_layers)
         self.down = nn.Conv1d(hidden_size, hidden_size, 3, stride=2, padding=1)
         self.up = nn.Conv1d(hidden_size, hidden_size, 3, stride=1, padding=1)
 
     def decode(self, codes: Tensor) -> Tensor:
-        if codes.ndim == 2:
-            codes = codes.unsqueeze(0)
-        decoded = self.decoder(self.quantizer.vq2emb(codes)).transpose(1, 2)
+        decoded = self.decoder(self.quantizer.vq2emb(codes.unsqueeze(0) if codes.ndim == 2 else codes)).transpose(1, 2)
         return self.up(F.interpolate(decoded, scale_factor=2, mode="nearest")).transpose(1, 2)

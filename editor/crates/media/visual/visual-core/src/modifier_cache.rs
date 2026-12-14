@@ -21,6 +21,7 @@ use crate::modifier_input::{
 
 const MANIFEST_NAME: &str = "manifest.json";
 const CACHE_VERSION: u32 = 2;
+const CANCELLED: &str = "visual cache bake cancelled";
 
 #[derive(Clone, Copy, Default, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
@@ -139,19 +140,19 @@ pub fn render_and_store_images(
             || render(&request.project, position, &request.address),
         )?
         else {
-            return Err("visual cache bake cancelled".into());
+            return Err(CANCELLED.into());
         };
         if context.is_cancelled() {
-            return Err("visual cache bake cancelled".into());
+            return Err(CANCELLED.into());
         }
         let png = ika::image::encode_png(request.width, request.height, &pixels)?;
-        fs::write(request.output.join(image_frame_name(frame_index)), png)
+        fs::write(request.output.join(format!("{frame_index}.png")), png)
             .map_err(|e| format!("could not write cache frame {frame_index}: {e}"))?;
         if !context.report(Progress {
             completed: frame_index + 1,
             total: request.total_frames,
         }) {
-            return Err("visual cache bake cancelled".into());
+            return Err(CANCELLED.into());
         }
     }
     Ok(())
@@ -231,7 +232,7 @@ pub fn effective_item_at(
     )
     .ok_or("visual cache frame rate must be positive")?
     .min(entry.total_frames - 1);
-    let path = entry.path.join(image_frame_name(frame));
+    let path = entry.path.join(format!("{frame}.png"));
     if !path.is_file() {
         return Err(format!("visual cache frame {frame} is missing"));
     }
@@ -298,7 +299,7 @@ fn bake_inner(
 ) -> Result<(), String> {
     let _rendering = crate::workers::begin_rendering()?;
     if context.is_cancelled() {
-        return Err("visual cache bake cancelled".into());
+        return Err(CANCELLED.into());
     }
     fs::create_dir_all(&key.root).map_err(|e| format!("could not create cache folder: {e}"))?;
     let temporary = tempfile::Builder::new()
@@ -330,7 +331,7 @@ fn bake_inner(
         context,
     )?;
     for frame in 0..total {
-        if !output.join(image_frame_name(frame)).is_file() {
+        if !output.join(format!("{frame}.png")).is_file() {
             return Err(format!(
                 "visual cache executor did not produce frame {frame}"
             ));
@@ -437,8 +438,4 @@ fn frame_range(start: Time, duration: Time, fps: Fraction) -> Result<(u64, u64),
         return Err("cannot cache an item shorter than one project frame".into());
     }
     Ok((first, end))
-}
-
-fn image_frame_name(frame: u64) -> String {
-    format!("{frame}.png")
 }

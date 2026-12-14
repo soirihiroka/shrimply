@@ -1,7 +1,7 @@
 //! Native image elements share layout and source watching with other elements.
 use crate::{
     native,
-    prelude::{Builtin, builtins, corner_radius_parameter, element_parameters},
+    prelude::{Builtin, corner_radius_parameter, element_parameters, register_builtins},
 };
 use ebi_core::{args::Args, *};
 use std::sync::Arc;
@@ -13,7 +13,7 @@ pub(crate) fn register(output: &mut Vec<Builtin>) {
         p.push(corner_radius_parameter());
         p
     };
-    builtins! { output;
+    register_builtins! { output;
         source "Image"("src": Type::union_of([Type::String, Type::Texture, Type::Shader]), ..base(), ?"fit": fit())
             -> Type::Element, image, r#"Render an image or texture. Use fit="cover" to fill its frame with a centered crop."#;
         source "Video"("src": Type::String, ..base(), ?"fit": fit(), ?"offset": Type::duration(), ?"rate": Type::number(), ?"loop": Type::Bool)

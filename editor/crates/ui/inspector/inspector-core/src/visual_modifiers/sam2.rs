@@ -141,14 +141,14 @@ pub(super) fn presentation(
                 can_analyze,
             },
         ));
-        section.add(crate::present::toggle(
-            format!("{base}/invert"),
-            "Invert",
-            value.invert,
-            EDIT_COMMIT,
-        ));
-        section.set_target(modifier_id);
     }
+    section.add(crate::present::toggle(
+        format!("{base}/invert"),
+        "Invert",
+        value.invert,
+        EDIT_COMMIT,
+    ));
+    section.set_target(modifier_id);
     section
 }
 
@@ -236,7 +236,7 @@ impl InspectorController {
         let path = {
             let project = self.project.borrow();
             let item = project
-                .video_item(super::video_address(target)?)
+                .video_item(crate::timeline::video_item_address(target)?)
                 .ok_or_else(|| "SAM2 item is no longer available".to_string())?;
             let (modifier_index, modifier) = item
                 .modifiers
@@ -338,7 +338,7 @@ impl InspectorController {
         server_url: String,
     ) -> Result<(), String> {
         let analysis_target = sam2_analysis::AnalysisTarget {
-            address: super::video_address(target)?.clone(),
+            address: crate::timeline::video_item_address(target)?.clone(),
             modifier_id,
         };
         let mut project = self.project.borrow_mut();
@@ -394,7 +394,7 @@ impl InspectorController {
     ) -> Result<(), String> {
         #[cfg(not(target_arch = "wasm32"))]
         let analysis_target = sam2_analysis::AnalysisTarget {
-            address: super::video_address(target)?.clone(),
+            address: crate::timeline::video_item_address(target)?.clone(),
             modifier_id,
         };
         #[cfg(target_arch = "wasm32")]

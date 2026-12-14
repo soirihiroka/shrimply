@@ -1,13 +1,13 @@
 use crate::{
     DecodeControl, DecodeControls, DecodedVisual, NextFrame, VideoFrame,
-    session::{indexed_next_frame_time, is_superseded, validate_frame_geometry, wrap_packed_frame},
+    session::{IndexedCursor, is_superseded, validate_frame_geometry, wrap_packed_frame},
 };
 #[cfg(target_os = "linux")]
 use crate::{DecoderBackend, vendor_cuda::CudaFrames};
 use ffmpeg_next as ffmpeg;
 #[cfg(target_os = "linux")]
 use ffmpeg_next::sys;
-use panko_core::{Fraction, Time, fraction_new, time_from_frame};
+use panko_core::{Fraction, Time, fraction_new};
 use shrimply_asset::AssetSnapshot;
 use shrimply_codec_ipc::{
     FRAME_PADDING, Node, NodeBuilder, RGB48_BYTES_PER_PIXEL, Subscriber, VideoInfo, VideoSample,
@@ -36,7 +36,7 @@ pub(crate) struct VendorSession {
     info: VideoInfo,
     #[cfg(target_os = "linux")]
     raw_preview: bool,
-    next: u64,
+    cursor: IndexedCursor,
     pending: Option<Pending>,
 }
 
@@ -264,7 +264,6 @@ impl VendorSession {
                 command.env_remove("SHRIMPLY_RED_PREVIEW");
             }
         }
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if let Some(base) = shrimply_codec_ipc::packages::remote()
             && let Some(package) = shrimply_codec_ipc::packages::Codec::for_extension(&codec)
             && let Some(directory) = provider.parent()
@@ -311,6 +310,10 @@ impl VendorSession {
         if info.rate_num == 0 || info.rate_den == 0 || info.frames == 0 {
             return Err("Vendor reported invalid video dimensions or timing".into());
         }
+        let cursor = IndexedCursor::new(
+            info.frames,
+            fraction_new(i64::from(info.rate_num), i64::from(info.rate_den)),
+        );
         Ok(Some(Self {
             source: source.clone(),
             process,
@@ -318,7 +321,7 @@ impl VendorSession {
             info,
             #[cfg(target_os = "linux")]
             raw_preview,
-            next: 0,
+            cursor,
             pending: None,
         }))
     }
@@ -328,19 +331,20 @@ impl VendorSession {
     }
 
     pub(crate) fn frame_rate(&self) -> Fraction {
-        fraction_new(i64::from(self.info.rate_num), i64::from(self.info.rate_den))
+        self.cursor.frame_rate()
     }
 
     pub(crate) fn duration(&self) -> Option<Time> {
-        time_from_frame(self.info.frames, self.frame_rate())
+        self.cursor.duration()
     }
 
     pub(crate) fn next_frame_time(&self) -> Option<Time> {
-        indexed_next_frame_time(self.next, self.info.frames, self.frame_rate())
+        self.cursor.next_frame_time()
     }
 
-    pub(crate) fn seek(&mut self, time: Time) {
-        self.next = time.as_frame(self.frame_rate());
+    pub(crate) fn seek(&mut self, time: Time) -> Result<(), String> {
+        self.cursor.seek(time);
+        Ok(())
     }
 
     pub(crate) fn next_frame(&mut self, controls: DecodeControls<'_>) -> Result<NextFrame, String> {
@@ -357,7 +361,7 @@ impl VendorSession {
             )?
         {
             tracing::warn!(%error, "Retrying RED frame on CPU");
-            cpu.next = self.next;
+            cpu.cursor.next = self.cursor.next;
             *self = cpu;
             return self.read_frame(controls);
         }
@@ -372,22 +376,22 @@ impl VendorSession {
         let Some(time) = self.next_frame_time() else {
             return Ok(NextFrame::EndOfStream);
         };
-        self.source.verify_current()?;
         let frame = loop {
             if self.pending.is_none() {
-                let result = match &self.transport {
+                let next = self.cursor.next;
+                let result = match &mut self.transport {
                     Transport::Shared { .. } => {
                         self.pending = Some(Pending {
-                            index: self.next,
+                            index: next,
                             gpu_frame: None,
                         });
-                        self.process.input.write_all(&self.next.to_le_bytes())
+                        self.process.input.write_all(&next.to_le_bytes())
                     }
                     #[cfg(target_os = "linux")]
                     Transport::Cuda(cuda) => {
-                        let (gpu_frame, request) = cuda.frame(self.next)?;
+                        let (gpu_frame, request) = cuda.frame(next)?;
                         self.pending = Some(Pending {
-                            index: self.next,
+                            index: next,
                             gpu_frame: Some(gpu_frame),
                         });
                         self.process.input.write_all(&request)
@@ -414,7 +418,7 @@ impl VendorSession {
                 #[cfg(target_os = "linux")]
                 Transport::Cuda(_) => None,
             };
-            if pending.index == self.next {
+            if pending.index == self.cursor.next {
                 break (pending.gpu_frame, sample);
             }
         };
@@ -430,7 +434,7 @@ impl VendorSession {
             (_, Some(sample)) => self.frame_from_sample(sample)?,
             _ => return Err("Missing vendor frame".into()),
         };
-        self.next += 1;
+        self.cursor.next += 1;
         Ok(NextFrame::Frame((time, Arc::new(frame))))
     }
 
@@ -440,15 +444,13 @@ impl VendorSession {
         cached: Option<DecodedVisual>,
         controls: DecodeControls<'_>,
     ) -> Result<NextFrame, String> {
-        if let Some(frame) = cached
-            && !is_superseded(controls)
-            && time_from_frame(index, self.frame_rate()) == Some(frame.0)
+        if let Some(hit) = self
+            .cursor
+            .cached_hit(index, cached, controls, &self.source, |_| true)?
         {
-            self.source.verify_current()?;
-            self.next = index.saturating_add(1);
-            return Ok(NextFrame::Frame(frame));
+            return Ok(NextFrame::Frame(hit));
         }
-        self.next = index;
+        self.cursor.next = index;
         self.next_frame(controls)
     }
 

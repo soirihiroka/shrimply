@@ -62,7 +62,7 @@ impl Pages {
 }
 
 impl Popup {
-    pub(super) fn filter(&mut self, appearance: Appearance) {
+    pub(super) fn filter(&mut self) {
         let (Some(search), Some(input)) = (&self.search, &self.state.search) else {
             return;
         };
@@ -76,21 +76,18 @@ impl Popup {
                 shrimply_components_core::selector::matches_query(&choice.label, query)
             });
         }
-        self.selected = self
-            .choices
-            .iter()
-            .position(|choice| choice.is_selected(appearance));
+        self.selected = self.choices.iter().position(|choice| choice.selected);
         self.state.reset_results();
     }
 
     fn mark_commands(&mut self) {
         for (i, choice) in self.choices.iter().enumerate() {
             match choice.action {
-                ChoiceAction::Run(Command::Submenu(_)) => self.state.submenu(i),
-                ChoiceAction::Run(
-                    Command::Scope(_)
-                    | Command::Graph(_, _, graph::Menu::Interpolation(..) | graph::Menu::Text(..)),
-                ) => self.state.radio(i),
+                Command::Submenu(_) => self.state.submenu(i),
+                Command::Scope(_)
+                | Command::Graph(_, _, graph::Menu::Interpolation(..) | graph::Menu::Text(..)) => {
+                    self.state.radio(i)
+                }
                 _ => {}
             }
         }
@@ -162,8 +159,8 @@ impl App {
         let keymap = shortcuts::keymap(&self.preferences);
         for (index, item) in choices.iter().enumerate() {
             let shortcut = match item.action {
-                ChoiceAction::Run(Command::Project(action)) => Shortcut::from_id(action.id()),
-                ChoiceAction::Run(Command::Timeline(action)) => match action {
+                Command::Project(action) => Shortcut::from_id(action.id()),
+                Command::Timeline(action) => match action {
                     Item::Copy => Some(Shortcut::Copy),
                     Item::Cut => Some(Shortcut::Cut),
                     Item::Paste => Some(Shortcut::Paste),
@@ -225,10 +222,7 @@ impl App {
                 },
             );
         }
-        let appearance = self.appearance();
-        let selected = choices
-            .iter()
-            .position(|choice| choice.is_selected(appearance));
+        let selected = choices.iter().position(|choice| choice.selected);
         self.ui.dropdown = Some(Popup {
             search,
             anchor,
@@ -270,11 +264,11 @@ impl App {
         } else {
             popup.closed = Some(Instant::now());
         }
-        self.ui.controls.dispatch(nori_ui::ControlEvent::Cancel);
+        self.ui.cancel_controls();
         true
     }
 
-    pub(super) fn choose_dropdown(&mut self, index: usize) -> Option<ChoiceAction> {
+    pub(super) fn choose_dropdown(&mut self, index: usize) -> Option<Command> {
         let action = self
             .ui
             .dropdown
@@ -286,7 +280,7 @@ impl App {
             .clone();
         let popup = self.ui.dropdown.as_mut()?;
         match action {
-            ChoiceAction::Run(Command::Submenu(children)) => {
+            Command::Submenu(children) => {
                 let child = popup.state.submenu_page(index);
                 popup.pages.switched = Some(Instant::now());
                 popup.pages.leaving = None;
@@ -297,7 +291,7 @@ impl App {
                 popup.mark_commands();
                 None
             }
-            ChoiceAction::Run(Command::MenuBack) => {
+            Command::MenuBack => {
                 popup.back();
                 None
             }

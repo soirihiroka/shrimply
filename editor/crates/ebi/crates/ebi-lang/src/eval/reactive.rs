@@ -173,10 +173,10 @@ impl Store {
             Some(Node::Signal(signal)) => signal.dependencies.clone(),
             _ => return,
         };
-        for cell in previous.iter().filter(|c| !dependencies.contains(c)) {
+        for cell in previous.iter().filter(|&c| !dependencies.contains(c)) {
             self.unlink(*cell, id);
         }
-        for cell in dependencies.iter().filter(|c| !previous.contains(c)) {
+        for cell in dependencies.iter().filter(|&c| !previous.contains(c)) {
             self.dependents.entry(*cell).or_default().insert(id);
             self.edges += 1;
         }

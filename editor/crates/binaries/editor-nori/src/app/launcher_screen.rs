@@ -206,14 +206,9 @@ impl App {
         let Screen::Launcher(launcher) = &mut self.screen else {
             return false;
         };
-        let Some(result) = launcher
-            .catalog_load
-            .as_ref()
-            .and_then(nori_signals::Task::try_take)
-        else {
+        let Some(result) = take_task(&mut launcher.catalog_load) else {
             return false;
         };
-        launcher.catalog_load = None;
         if std::mem::take(&mut launcher.refresh_queued) {
             self.refresh_catalog();
             return false;

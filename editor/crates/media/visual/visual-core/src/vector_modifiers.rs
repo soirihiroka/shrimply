@@ -4,13 +4,10 @@ use ika::gpu::canvas::Operation;
 use panko::Vec2;
 use panko_geometry::ResolvedTransform2D;
 use shrimply_project_evaluation::{
-    TransformExpressionCache, VisualEvaluation, resolve_scalar, resolve_vec2,
+    TransformExpressionCache, VisualEvaluation, resolve, resolve_color, resolve_scalar,
+    resolve_vec2,
 };
-#[cfg(not(target_arch = "wasm32"))]
-use shrimply_project_evaluation::{resolve, resolve_color};
-#[cfg(not(target_arch = "wasm32"))]
-use shrimply_property_model::timeline_value::TimelineExpressionValue;
-use shrimply_property_model::timeline_value::TimelineValue;
+use shrimply_property_model::timeline_value::{TimelineExpressionValue, TimelineValue};
 use shrimply_visual_modifiers::{
     VectorModifierEffect, opacity::OpacityModifier, transform::TransformModifier,
 };
@@ -20,8 +17,16 @@ pub(crate) struct Eval<'a, 'b> {
     pub expressions: &'b mut TransformExpressionCache,
 }
 
-impl Eval<'_, '_> {
-    #[cfg(not(target_arch = "wasm32"))]
+impl<'a, 'b> Eval<'a, 'b> {
+    pub(crate) fn new(
+        evaluation: &'a VisualEvaluation,
+        expressions: &'b mut TransformExpressionCache,
+    ) -> Self {
+        Self {
+            evaluation,
+            expressions,
+        }
+    }
     pub(crate) fn r<T: TimelineExpressionValue>(&mut self, value: &TimelineValue<T>) -> T {
         resolve(value, self.evaluation, self.expressions)
     }
@@ -49,7 +54,6 @@ impl Eval<'_, '_> {
     pub(crate) fn v01(&mut self, value: &TimelineValue<Vec2>) -> Vec2 {
         self.v(value).clamp(Vec2::ZERO, Vec2::ONE)
     }
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn c(&mut self, value: &TimelineValue<panko::Color<u8>>) -> panko::Color<u8> {
         resolve_color(value, self.evaluation, self.expressions)
     }
@@ -63,10 +67,7 @@ pub fn transform(
     evaluation: &VisualEvaluation,
     expressions: &mut TransformExpressionCache,
 ) -> ResolvedTransform2D {
-    let mut e = Eval {
-        evaluation,
-        expressions,
-    };
+    let mut e = Eval::new(evaluation, expressions);
     ResolvedTransform2D {
         position: e.v(effect.position()),
         anchor: e.v(effect.anchor()),
@@ -81,11 +82,7 @@ pub fn opacity(
     evaluation: &VisualEvaluation,
     expressions: &mut TransformExpressionCache,
 ) -> f32 {
-    Eval {
-        evaluation,
-        expressions,
-    }
-    .s01(&effect.opacity)
+    Eval::new(evaluation, expressions).s01(&effect.opacity)
 }
 
 pub fn operation(
@@ -93,10 +90,7 @@ pub fn operation(
     evaluation: &VisualEvaluation,
     expressions: &mut TransformExpressionCache,
 ) -> Option<VectorOperation> {
-    let mut e = Eval {
-        evaluation,
-        expressions,
-    };
+    let mut e = Eval::new(evaluation, expressions);
     Some(match effect {
         VectorModifierEffect::Transform(m) => {
             Operation::Transform(transform(m, e.evaluation, e.expressions).matrix()).into()

@@ -93,8 +93,6 @@ pub fn drain_commands() -> Vec<LiveCommand> {
     std::mem::take(&mut lock().commands)
 }
 
-pub fn set_last_error(_error: Option<String>) {}
-
 pub fn finish_with_error(error: String) {
     lock().recording_error = Some(error);
 }

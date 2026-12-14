@@ -1,10 +1,11 @@
-from collections.abc import Callable, Iterator
-from contextlib import ExitStack
+from collections.abc import Callable, Generator, Iterator
+from contextlib import ExitStack, contextmanager
 from fractions import Fraction
 from io import BytesIO
+import os
 from pathlib import Path
-from tempfile import NamedTemporaryFile
 from typing import Annotated, BinaryIO, Literal, Self, TypeVar
+from uuid import uuid4
 import warnings
 
 import av
@@ -45,6 +46,21 @@ type AudioUpload = Annotated[EncodedAudio | PcmAudio, Field(discriminator="kind"
 type AudioSource = AudioUpload | bytes | Path | BinaryIO
 
 
+def raw_audio_bytes(value: bytes | AudioUpload) -> bytes:
+    return value if isinstance(value, bytes) else value.data
+
+
+@contextmanager
+def atomic_path(path: Path, suffix: str = ".tmp") -> Generator[Path]:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid4().hex[:8]}{suffix}")
+    try:
+        yield tmp
+        os.replace(tmp, path)
+    finally:
+        tmp.unlink(missing_ok=True)
+
+
 def _pcm_frames(samples: np.ndarray, sample_rate: int) -> Iterator[av.AudioFrame]:
     channels, length = samples.shape
     if channels not in (1, 2):
@@ -63,10 +79,7 @@ def encode_video(
 ) -> None:
     if frames.ndim != 4 or frames.shape[-1] != 3 or not frames.shape[0]:
         raise ValueError(f"Expected RGB video frames, got shape {frames.shape}")
-    output.parent.mkdir(parents=True, exist_ok=True)
-    with NamedTemporaryFile(dir=output.parent, suffix=".mp4", delete=False) as temp:
-        partial = Path(temp.name)
-    try:
+    with atomic_path(output, ".mp4") as partial:
         with av.open(str(partial), mode="w", format="mp4") as container:
             video = container.add_stream("h264_nvenc", rate=fps, options={"gpu": str(gpu_index)})
             video.height, video.width, video.pix_fmt = frames.shape[1], frames.shape[2], "yuv420p"
@@ -84,9 +97,6 @@ def encode_video(
                 for pcm in _pcm_frames(audio[1], audio[0]):
                     container.mux(sound.encode(pcm))
                 container.mux(sound.encode())
-        partial.replace(output)
-    finally:
-        partial.unlink(missing_ok=True)
 
 
 def decode_audio(
@@ -197,3 +207,41 @@ def read_archive_header(file: BinaryIO, *, magic: bytes, max_header: int, valida
         return validator.validate_python(msgspec.msgpack.decode(read_exact(file, header_length, label)))
     except (msgspec.DecodeError, ValidationError) as exc:
         raise ValueError(f"Invalid {label} header: {exc}") from exc
+
+
+def scan_archive(
+    path: str, *, magic: bytes, max_header: int, max_frame: int, validator: TypeAdapter[_T], label: str,
+    indexed: bool = False, check_cancelled: Callable[[], None] | None = None,
+    on_frame: Callable[[int, int, int, BinaryIO], None] | None = None,
+) -> _T:
+    with open(path, "rb") as file:
+        req = read_archive_header(file, magic=magic, max_header=max_header, validator=validator, label=label)
+        frame_count: int = getattr(req, "frame_count")
+        size = os.path.getsize(path)
+        seen: set[int] = set()
+        for seq in range(frame_count):
+            if check_cancelled is not None:
+                check_cancelled()
+            if indexed:
+                rec = read_exact(file, 16, label)
+                idx = int.from_bytes(rec[:8], "little")
+                length = int.from_bytes(rec[8:], "little")
+                if idx >= frame_count or idx in seen:
+                    raise ValueError(f"Invalid or duplicate {label} frame index")
+                if length > max_frame or length > size - file.tell():
+                    raise ValueError(f"Invalid {label} frame length")
+                seen.add(idx)
+            else:
+                idx = seq
+                length = int.from_bytes(read_exact(file, 8, label), "little")
+                if not 0 < length <= max_frame:
+                    raise ValueError(f"Invalid {label} frame length")
+                if length > size - file.tell():
+                    raise ValueError(f"Truncated {label} archive")
+            offset = file.tell()
+            if on_frame is not None:
+                on_frame(idx, offset, length, file)
+            file.seek(offset + length)
+        if file.tell() != size:
+            raise ValueError(f"Unexpected trailing {label} archive data")
+        return req

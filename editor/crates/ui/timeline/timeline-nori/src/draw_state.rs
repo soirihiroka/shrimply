@@ -32,13 +32,6 @@ pub struct LiveRecordingDraw {
 }
 
 #[derive(Clone, Copy)]
-pub struct LiveVideoRecordingDraw {
-    pub key: TrackKey,
-    pub start: Time,
-    pub end: Time,
-}
-
-#[derive(Clone, Copy)]
 pub enum WaveformState<'a> {
     Loading,
     Loaded(Option<&'a waveform::Waveform>),
@@ -113,6 +106,7 @@ pub struct TimelineDraw<'a> {
     pub waveform_chunks_per_second: u32,
     pub view: TimelineViewState,
     pub animation_seconds: f64,
+    pub border_color: Color,
 }
 
 #[derive(Clone)]

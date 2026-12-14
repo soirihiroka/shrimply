@@ -4,7 +4,10 @@ use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use crate::backend::DecoderBackend;
-use crate::math::{frame_time, source_time_to_stream_timestamp};
+use crate::math::{
+    frame_time, rational_to_fraction, source_time_to_stream_timestamp, ticks_to_time,
+    ticks_to_time_saturating,
+};
 use ffmpeg::sys;
 use ffmpeg_next as ffmpeg;
 use panko_core::Time;
@@ -32,10 +35,6 @@ impl DecodeControl {
 
     pub fn superseded(&self) -> bool {
         self.latest_generation.load(Ordering::Acquire) != self.generation
-    }
-
-    pub fn generation(&self) -> u64 {
-        self.generation
     }
 }
 
@@ -118,14 +117,67 @@ pub(crate) fn is_superseded(controls: DecodeControls<'_>) -> bool {
     controls.iter().flatten().any(|c| c.superseded())
 }
 
-pub(crate) fn indexed_next_frame_time(
-    next: u64,
+pub(crate) struct IndexedCursor {
+    pub next: u64,
     frames: u64,
     rate: panko_core::Fraction,
-) -> Option<Time> {
-    (next < frames)
-        .then(|| panko_core::time_from_frame(next, rate))
-        .flatten()
+}
+
+impl IndexedCursor {
+    pub(crate) fn new(frames: u64, rate: panko_core::Fraction) -> Self {
+        Self {
+            next: 0,
+            frames,
+            rate,
+        }
+    }
+
+    pub(crate) fn frame_rate(&self) -> panko_core::Fraction {
+        self.rate
+    }
+
+    pub(crate) fn duration(&self) -> Option<Time> {
+        panko_core::time_from_frame(self.frames, self.rate)
+    }
+
+    pub(crate) fn next_frame_time(&self) -> Option<Time> {
+        (self.next < self.frames)
+            .then(|| panko_core::time_from_frame(self.next, self.rate))
+            .flatten()
+    }
+
+    pub(crate) fn seek(&mut self, time: Time) {
+        self.next = time.as_frame(self.rate);
+    }
+
+    pub(crate) fn cached_hit(
+        &mut self,
+        index: u64,
+        cached: Option<DecodedVisual>,
+        controls: DecodeControls<'_>,
+        source: &AssetSnapshot,
+        accept: impl FnOnce(&DecodedVisual) -> bool,
+    ) -> Result<Option<DecodedVisual>, String> {
+        if let Some(frame) = cached
+            && !is_superseded(controls)
+            && panko_core::time_from_frame(index, self.rate) == Some(frame.0)
+            && accept(&frame)
+        {
+            source.verify_current()?;
+            self.next = index.saturating_add(1);
+            return Ok(Some(frame));
+        }
+        Ok(None)
+    }
+}
+
+pub(crate) fn hw_frames_context(frame: &ffmpeg::frame::Video) -> Option<&sys::AVHWFramesContext> {
+    unsafe {
+        (*frame.as_ptr())
+            .hw_frames_ctx
+            .as_ref()
+            .and_then(|reference| reference.data.cast::<sys::AVHWFramesContext>().as_ref())
+    }
 }
 
 pub(crate) fn validate_frame_geometry(
@@ -215,13 +267,32 @@ impl VideoDecoderSession {
         max_pixels: Option<i64>,
         cancellation: Option<&DecodeControl>,
     ) -> Result<Option<Self>, String> {
+        Self::open_custom(source, track, max_pixels, cancellation, false, None)
+    }
+
+    fn open_custom(
+        source: &AssetSnapshot,
+        track: u32,
+        max_pixels: Option<i64>,
+        cancellation: Option<&DecodeControl>,
+        preview: bool,
+        #[allow(unused_variables)] cuda_backend: Option<
+            &mut dyn FnMut(&ffmpeg::codec::Parameters) -> Result<DecoderBackend, String>,
+        >,
+    ) -> Result<Option<Self>, String> {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if let Some(decoder) =
-            crate::vendor::VendorSession::open(source, track, max_pixels, cancellation, false)?
+            crate::vendor::VendorSession::open(source, track, max_pixels, cancellation, preview)?
         {
+            #[cfg(target_os = "linux")]
+            let decoder = if let Some(backend) = cuda_backend {
+                decoder.prefer_cuda(backend, max_pixels, cancellation)
+            } else {
+                decoder
+            };
             return Ok(Some(Self(Session::Vendor(Box::new(decoder)))));
         }
-        crate::braw::BrawSession::open(source, track, max_pixels, cancellation, false)
+        crate::braw::BrawSession::open(source, track, max_pixels, cancellation, preview)
             .map(|d| d.map(|d| Self(Session::Braw(Box::new(d)))))
     }
 
@@ -266,7 +337,7 @@ impl VideoDecoderSession {
         )
     }
 
-    pub fn open_with_pixel_limit(
+    pub(crate) fn open_with_pixel_limit(
         source: &AssetSnapshot,
         track: u32,
         backend: impl FnOnce(&ffmpeg::codec::Parameters) -> Result<DecoderBackend, String>,
@@ -291,32 +362,24 @@ impl VideoDecoderSession {
         max_pixels: Option<i64>,
         mode: OpenMode,
     ) -> Result<Self, String> {
-        let preview = matches!(mode, OpenMode::Preview);
-        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-        if let Some(decoder) = crate::vendor::VendorSession::open(
+        let mut backend = Some(backend);
+        let mut call_backend = |params: &ffmpeg::codec::Parameters| {
+            (backend.take().expect("backend called once"))(params)
+        };
+        if let Some(session) = Self::open_custom(
             source,
             track,
             max_pixels,
             cancellation.as_ref(),
-            preview,
+            matches!(mode, OpenMode::Preview),
+            Some(&mut call_backend),
         )? {
-            #[cfg(target_os = "linux")]
-            let decoder = decoder.prefer_cuda(backend, max_pixels, cancellation.as_ref());
-            return Ok(Self(Session::Vendor(Box::new(decoder))));
-        }
-        if let Some(decoder) = crate::braw::BrawSession::open(
-            source,
-            track,
-            max_pixels,
-            cancellation.as_ref(),
-            preview,
-        )? {
-            return Ok(Self(Session::Braw(Box::new(decoder))));
+            return Ok(session);
         }
         FfmpegSession::open_inner(
             source,
             track,
-            backend,
+            backend.expect("ffmpeg backend"),
             cancellation,
             max_pixels,
             !matches!(mode, OpenMode::Strict),
@@ -347,7 +410,7 @@ impl VideoDecoderSession {
         dispatch_session!(&self.0, d => d.duration())
     }
 
-    pub fn update_io_control(&mut self, control: DecodeControl) {
+    pub(crate) fn update_io_control(&mut self, control: DecodeControl) {
         if let Session::Ffmpeg(d) = &mut self.0 {
             d.update_io_control(control);
         }
@@ -388,18 +451,7 @@ impl VideoDecoderSession {
     }
 
     pub fn seek(&mut self, position: Time) -> Result<(), String> {
-        match &mut self.0 {
-            Session::Ffmpeg(d) => d.seek(position),
-            Session::Braw(d) => {
-                d.seek(position);
-                Ok(())
-            }
-            #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-            Session::Vendor(d) => {
-                d.seek(position);
-                Ok(())
-            }
-        }
+        dispatch_session!(&mut self.0, d => d.seek(position))
     }
 
     pub fn next_frame(&mut self, controls: DecodeControls<'_>) -> Result<NextFrame, String> {
@@ -492,12 +544,11 @@ impl FfmpegSession {
             };
         }
         if crate::math::usable_metadata_frame_rate(rate) {
-            panko_core::fraction_new(i64::from(rate.numerator()), i64::from(rate.denominator()))
+            rational_to_fraction(rate)
         } else {
-            let time_base = stream.time_base();
             panko_core::fraction_new(
-                i64::from(time_base.denominator()),
-                i64::from(time_base.numerator()),
+                i64::from(self.stream_time_base.denominator()),
+                i64::from(self.stream_time_base.numerator()),
             )
         }
     }
@@ -510,12 +561,7 @@ impl FfmpegSession {
         let stream = self.input.stream(self.stream_index)?;
         let duration = stream.duration();
         if duration > 0 {
-            let base = stream.time_base();
-            let numerator = duration.checked_mul(i64::from(base.numerator()))?;
-            return Some(Time::from_fraction(
-                numerator,
-                i64::from(base.denominator()),
-            ));
+            return ticks_to_time(duration, self.stream_time_base);
         }
         let duration = self.input.duration();
         (duration > 0).then(|| Time::from_fraction(duration, i64::from(sys::AV_TIME_BASE)))
@@ -878,10 +924,15 @@ impl FfmpegSession {
             shrimply_profiling::increment("Video decoder retained state / Hit");
             return Ok(DecodeOutcome::Frame(Some(frame)));
         }
-        if self.decoder_eof && self.position_at_or_after_decoded_end(position) {
+        let mut progress = cached.filter(|frame| frame.0 <= position);
+        if self.decoder_eof
+            && self
+                .last_decoded_position
+                .is_none_or(|last| position >= last)
+        {
             return self.eof_frame(
                 position,
-                cached.filter(|frame| frame.0 <= position),
+                progress,
                 "interactive request started at end-of-stream",
                 false,
             );
@@ -903,12 +954,11 @@ impl FfmpegSession {
         } else {
             self.active_request = Some(DecodeRequestState {
                 target: position,
-                best_before: cached.clone().filter(|frame| frame.0 <= position),
+                best_before: progress.clone(),
             });
         }
 
         let target = decode_to_target.then_some(position);
-        let mut progress = cached.clone().filter(|frame| frame.0 <= position);
         let _packet_loop = shrimply_profiling::measure("Video decode / Interactive packet loop");
         loop {
             let frame = match self.next_frame(controls)? {
@@ -916,7 +966,7 @@ impl FfmpegSession {
                 NextFrame::EndOfStream => {
                     return self.eof_frame(
                         position,
-                        cached.filter(|frame| frame.0 <= position),
+                        progress,
                         "interactive request reached end-of-stream",
                         false,
                     );
@@ -970,7 +1020,11 @@ impl FfmpegSession {
         {
             candidate = Some(best_before);
         }
-        if self.decoder_eof && self.position_at_or_after_decoded_end(position) {
+        if self.decoder_eof
+            && self
+                .last_decoded_position
+                .is_none_or(|last| position >= last)
+        {
             return self.eof_frame(
                 position,
                 candidate,
@@ -1184,13 +1238,6 @@ impl FfmpegSession {
             .is_none_or(|maximum| position.saturating_sub(last_decoded_position) <= maximum)
     }
 
-    fn position_at_or_after_decoded_end(&self, position: Time) -> bool {
-        let Some(last_decoded_position) = self.last_decoded_position else {
-            return true;
-        };
-        position >= last_decoded_position
-    }
-
     pub fn next_frame(&mut self, controls: DecodeControls<'_>) -> Result<NextFrame, String> {
         let result = self.next_frame_inner(controls);
         if result.is_err() {
@@ -1360,12 +1407,8 @@ impl FfmpegSession {
             shrimply_profiling::increment("Video decode / Demux packets read");
             if stream_index == self.stream_index {
                 if packet.duration() > 0 {
-                    self.frame_duration = Time::from_fraction(
-                        packet
-                            .duration()
-                            .saturating_mul(i64::from(self.stream_time_base.numerator())),
-                        i64::from(self.stream_time_base.denominator()),
-                    );
+                    self.frame_duration =
+                        ticks_to_time_saturating(packet.duration(), self.stream_time_base);
                 }
                 return Ok(Some(packet));
             }
@@ -1423,29 +1466,21 @@ impl FfmpegSession {
         }
         self.initialized = true;
 
+        let hw_ctx = hw_frames_context(frame);
+        let (software_format, initial_pool_size) = hw_ctx.map_or(
+            (sys::AVPixelFormat::AV_PIX_FMT_NONE, 0),
+            |ctx| (ctx.sw_format, ctx.initial_pool_size),
+        );
         unsafe {
             let context = self.decoder.info().as_ptr();
             let raw_frame = frame.as_ptr();
-            let frames_context = (*raw_frame)
-                .hw_frames_ctx
-                .as_ref()
-                .map(|reference| reference.data.cast::<sys::AVHWFramesContext>())
-                .unwrap_or(ptr::null_mut());
-            let (software_format, initial_pool_size) = if frames_context.is_null() {
-                (sys::AVPixelFormat::AV_PIX_FMT_NONE, 0)
-            } else {
-                (
-                    (*frames_context).sw_format,
-                    (*frames_context).initial_pool_size,
-                )
-            };
             tracing::info!(
                 codec = self.decoder_name,
                 codec_id = ?self.decoder.info().id(),
                 flags = (*context).flags,
                 low_delay = ((*context).flags & sys::AV_CODEC_FLAG_LOW_DELAY as i32) != 0,
                 frame_format = ?frame.format(),
-                hardware_decoded = !frames_context.is_null(),
+                hardware_decoded = hw_ctx.is_some(),
                 software_format = ?software_format,
                 coded_width = (*context).coded_width,
                 coded_height = (*context).coded_height,
@@ -1461,21 +1496,16 @@ impl FfmpegSession {
         }
     }
 
-    fn record_seek_to_exact(&mut self, position: Time) {
-        if self.seek_target != Some(position) {
-            return;
-        }
-        if let Some(seek_started_at) = self.seek_started_at.take() {
-            shrimply_profiling::record(
-                "Video decode / Seek to requested exact frame",
-                seek_started_at.elapsed(),
-            );
-        }
-        self.seek_target = None;
-    }
-
     fn finish_exact(&mut self, position: Time) {
-        self.record_seek_to_exact(position);
+        if self.seek_target == Some(position) {
+            if let Some(seek_started_at) = self.seek_started_at.take() {
+                shrimply_profiling::record(
+                    "Video decode / Seek to requested exact frame",
+                    seek_started_at.elapsed(),
+                );
+            }
+            self.seek_target = None;
+        }
         if self
             .active_request
             .as_ref()

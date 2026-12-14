@@ -33,7 +33,6 @@ pub struct CaretHighlights {
     pub occurrences: Vec<Range<usize>>,
 }
 
-#[cfg(feature = "surface")]
 pub(crate) struct ByteHighlights<'a> {
     pub guides: &'a [ScopeGuide],
     pub active_guide: Option<usize>,
@@ -217,12 +216,17 @@ impl EditorBuffer {
         }
     }
 
-    fn resolve_highlights(&self) -> (Option<usize>, Option<&[Range<usize>; 2]>, &[Range<usize>]) {
+    fn resolve_highlights(&self) -> ByteHighlights<'_> {
+        let ctx = self.context.as_ref().expect("editor context");
         if !self.focused {
-            return (None, None, &[]);
+            return ByteHighlights {
+                guides: &ctx.guides,
+                active_guide: None,
+                brackets: None,
+                occurrences: &[],
+            };
         }
         let (caret, selection) = (self.core.caret, self.core.selection());
-        let ctx = self.context.as_ref().expect("editor context");
         let active_guide = ctx
             .guides
             .iter()
@@ -241,17 +245,21 @@ impl EditorBuffer {
         let occurrences = group_at(&ctx.occurrence_index, selection.start)
             .filter(|(r, _)| selection.is_empty() || *r == selection)
             .map_or(&[][..], |(_, i)| ctx.occurrences[*i].ranges.as_slice());
-        (active_guide, brackets, occurrences)
+        ByteHighlights {
+            guides: &ctx.guides,
+            active_guide,
+            brackets,
+            occurrences,
+        }
     }
 
     pub fn caret_highlights(&mut self) -> CaretHighlights {
         self.context();
         let utf16 = Utf16Index::new(self.source());
         let map = |r: &Range<usize>| utf16.utf16_at_byte(r.start)..utf16.utf16_at_byte(r.end);
-        let (active_guide, brackets, occurrences) = self.resolve_highlights();
-        let ctx = self.context.as_ref().expect("editor context");
+        let h = self.resolve_highlights();
         CaretHighlights {
-            guides: ctx
+            guides: h
                 .guides
                 .iter()
                 .map(|g| ScopeGuide {
@@ -260,9 +268,9 @@ impl EditorBuffer {
                     scope: 0..0,
                 })
                 .collect(),
-            active_guide,
-            brackets: brackets.map(|[a, b]| [map(a), map(b)]),
-            occurrences: occurrences.iter().map(map).collect(),
+            active_guide: h.active_guide,
+            brackets: h.brackets.map(|[a, b]| [map(a), map(b)]),
+            occurrences: h.occurrences.iter().map(map).collect(),
         }
     }
 
@@ -270,17 +278,8 @@ impl EditorBuffer {
     pub(crate) fn display_context(&mut self) -> (&crate::DisplayText, ByteHighlights<'_>) {
         self.display();
         self.context();
-        let (active_guide, brackets, occurrences) = self.resolve_highlights();
-        let ctx = self.context.as_ref().expect("editor context");
-        (
-            self.display.as_ref().expect("editor display"),
-            ByteHighlights {
-                guides: &ctx.guides,
-                active_guide,
-                brackets,
-                occurrences,
-            },
-        )
+        let highlights = self.resolve_highlights();
+        (self.display.as_ref().expect("editor display"), highlights)
     }
 }
 

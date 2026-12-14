@@ -20,10 +20,10 @@ use objc2_screen_capture_kit::{
     SCRecordingOutputConfiguration, SCShareableContent, SCStream, SCStreamConfiguration,
     SCStreamOutputType,
 };
-use panko_core::{Fraction, fraction_denominator, fraction_numerator};
+use panko_core::Fraction;
 
 use super::{CaptureOutput, ns_err};
-use crate::{LiveSessionEvent, LiveVideoConfig, positive_fps};
+use crate::{LiveSessionEvent, LiveVideoConfig, positive_fps_parts};
 
 static PICKING: AtomicBool = AtomicBool::new(false);
 
@@ -103,10 +103,9 @@ impl PickerDelegate {
         let width = dimension(rect.size.width)?;
         let height = dimension(rect.size.height)?;
         let config = self.ivars().config;
-        let fps = positive_fps(config.fps);
-        let numerator = i32::try_from(fraction_numerator(fps))
+        let (num, denominator) = positive_fps_parts(config.fps);
+        let numerator = i32::try_from(num)
             .map_err(|_| "Project frame-rate numerator is too large for ScreenCaptureKit")?;
-        let denominator = fraction_denominator(fps);
         let configuration = unsafe { SCStreamConfiguration::new() };
         let output = &*self.ivars().output;
         let stream = unsafe {
@@ -200,11 +199,10 @@ impl LiveScreenSession {
             state.output.begin_alpha_recording(fps);
             return;
         }
-        let started = (|| {
-            let url = state.output.output_url("mp4")?;
+        state.output.start_recording("mp4", |url| {
             let configuration = unsafe { SCRecordingOutputConfiguration::new() };
             let recording = unsafe {
-                configuration.setOutputURL(&url);
+                configuration.setOutputURL(url);
                 SCRecordingOutput::initWithConfiguration_delegate(
                     SCRecordingOutput::alloc(),
                     &configuration,
@@ -215,10 +213,7 @@ impl LiveScreenSession {
                 .map_err(|error| ns_err(&error))?;
             capture.recording = Some(recording);
             Ok(())
-        })();
-        if let Err(error) = started {
-            state.output.finished(Err(error));
-        }
+        });
     }
 
     pub fn stop_recording(&self) {
@@ -252,14 +247,6 @@ impl LiveScreenSession {
             self.delegate.detach(&self.picker);
         }
     }
-
-    pub fn try_event(&self) -> Result<LiveSessionEvent, mpsc::TryRecvError> {
-        self.events.try_recv()
-    }
 }
 
-impl Drop for LiveScreenSession {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
+crate::impl_live_session!(LiveScreenSession, events);

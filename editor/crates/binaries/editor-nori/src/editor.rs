@@ -73,7 +73,6 @@ pub struct Editor {
     pub scopes_visible: bool,
     pub scope_extent: [f32; 2],
     pub title: Rc<shrimply_cross_ui_core::editor::EditorTitle>,
-    pub started: Instant,
     pub document: Rc<InspectorDocument>,
     pub document_revision: ReadSignal<u64>,
     invalidate_document: WriteSignal<u64>,
@@ -119,14 +118,10 @@ impl VideoSource<'_> {
             ));
         }
         let sampling = self.frame.map_or(ImageSampling::Linear, |frame| {
-            #[cfg(target_os = "macos")]
-            let size = [frame.size.0, frame.size.1];
-            #[cfg(not(target_os = "macos"))]
-            let size = [frame.width, frame.height];
             surface::video_sampling(
                 content,
                 scale,
-                size,
+                [frame.width, frame.height],
                 prefs.preview_upsample_method,
                 prefs.preview_downsample_method,
             )
@@ -245,7 +240,6 @@ impl Editor {
             scope: scopes::Pane::default(),
             scopes_visible: false,
             scope_extent: [0.0; 2],
-            started: Instant::now(),
             document,
             document_revision,
             invalidate_document,
@@ -275,54 +269,15 @@ impl Editor {
     }
 
     pub fn poll(&mut self, bounds: &Layout) -> (bool, Option<String>) {
-        #[cfg(not(target_arch = "wasm32"))]
-        self.retiring.retain(|worker| !worker.poll_stopped());
         let update = self.session.poll(true);
-        #[cfg(not(target_arch = "wasm32"))]
-        let media = self
-            .media
-            .poll_with_surface(|apply| apply(&mut self.surface));
-        #[cfg(not(target_arch = "wasm32"))]
-        let mut redraw = update.title.is_some() || media.toolbar_changed;
-        #[cfg(target_arch = "wasm32")]
         let mut redraw = update.title.is_some();
-        let state = player_state::snapshot(&self.session.player_state);
         if let Some(title) = update.title {
             self.title = Rc::new(title);
         }
+        let state = player_state::snapshot(&self.session.player_state);
         let now = Instant::now();
-        #[cfg(not(target_arch = "wasm32"))]
-        let levels = Some(self.session.audio_levels.take_peaks());
-        #[cfg(target_arch = "wasm32")]
-        let levels = bounds
-            .meter
-            .as_ref()
-            .filter(|_| !state.playing || self.media.video.needs_frame(state))
-            .map(|_| self.media.audio_peaks());
-        if let Some(peaks) = levels
-            && self.meter.update(peaks, now)
-        {
-            self.meter_revision += 1;
-            redraw |= bounds.meter.is_some();
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        let inspection_changed = self
-            .inspection
-            .as_mut()
-            .and_then(|i| i.video.as_mut())
-            .is_some_and(|video| video.poll());
-        #[cfg(target_arch = "wasm32")]
-        let preview_visible = bounds.preview.size().min_element() > 0.;
-        #[cfg(target_arch = "wasm32")]
-        let inspection_changed = bounds.inspector.is_some()
-            && self
-                .inspection
-                .as_ref()
-                .and_then(|i| i.video.as_ref())
-                .is_some_and(|video| {
-                    video.pending() || (preview_visible && self.media.video.pending())
-                });
-        redraw |= inspection_changed;
+        let (platform_redraw, platform_error) = self.poll_platform(bounds, state, now);
+        redraw |= platform_redraw;
         if self
             .inspector_state
             .performance
@@ -339,14 +294,49 @@ impl Editor {
             self.fullscreen_until = None;
             redraw = true;
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            redraw |= self.scopes_visible && self.scope.pending();
-        }
         if self.inspector.poll_document_dependencies() {
             self.invalidate_document.update(|n| n + 1);
         }
-        #[cfg(not(target_arch = "wasm32"))]
+        redraw |= match bounds.tracks {
+            Some(bounds) => self.timeline.needs_redraw(bounds.size()),
+            None => self.timeline.update_media(),
+        };
+        (
+            redraw,
+            update
+                .audio_playback_stopped
+                .or(update.recording_error)
+                .or(update.version_notice)
+                .or(platform_error)
+                .or_else(|| self.timeline.take_error()),
+        )
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn poll_platform(
+        &mut self,
+        bounds: &Layout,
+        state: player_state::Snapshot,
+        now: Instant,
+    ) -> (bool, Option<String>) {
+        self.retiring.retain(|worker| !worker.poll_stopped());
+        let media = self
+            .media
+            .poll_with_surface(|apply| apply(&mut self.surface));
+        let mut redraw = media.toolbar_changed;
+        if self
+            .meter
+            .update(self.session.audio_levels.take_peaks(), now)
+        {
+            self.meter_revision += 1;
+            redraw |= bounds.meter.is_some();
+        }
+        redraw |= self
+            .inspection
+            .as_mut()
+            .and_then(|i| i.video.as_mut())
+            .is_some_and(|video| video.poll());
+        redraw |= self.scopes_visible && self.scope.pending();
         if let Some(event) = media.visual {
             redraw = true;
             match event {
@@ -363,55 +353,58 @@ impl Editor {
                 _ => {}
             }
         }
-        #[cfg(not(target_arch = "wasm32"))]
         let imported = self.inspector.poll_bin_import();
-        #[cfg(target_arch = "wasm32")]
-        let imported: Option<Result<(), String>> = None;
-        redraw |= imported.is_some();
-        #[cfg(target_arch = "wasm32")]
+        redraw |= imported.is_some()
+            || state.playing
+            || self.surface.frame_pending()
+            || self.timeline.poll_external_content();
+        // The desktop scene is drawn directly and has no external event consumer.
+        drop(self.timeline.drain_external_import_events());
+        // Keep the originals after a lossless remux.
+        while self.timeline.take_source_deletion().is_some() {}
+        (
+            redraw,
+            imported
+                .and_then(Result::err)
+                .or_else(|| media.errors.into_iter().next()),
+        )
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn poll_platform(
+        &mut self,
+        bounds: &Layout,
+        state: player_state::Snapshot,
+        now: Instant,
+    ) -> (bool, Option<String>) {
+        let mut redraw = false;
+        if bounds.meter.is_some()
+            && (!state.playing || self.media.video.needs_frame(state))
+            && self.meter.update(self.media.audio_peaks(), now)
+        {
+            self.meter_revision += 1;
+            redraw = true;
+        }
+        let preview_visible = bounds.preview.size().min_element() > 0.;
+        redraw |= bounds.inspector.is_some()
+            && self
+                .inspection
+                .as_ref()
+                .and_then(|i| i.video.as_ref())
+                .is_some_and(|video| {
+                    video.pending() || (preview_visible && self.media.video.pending())
+                });
         if preview_visible {
             redraw |= self.media.video.needs_frame(state) || self.surface.frame_pending();
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            redraw |= state.playing || self.surface.frame_pending();
-        }
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            redraw |= self.timeline.poll_external_content();
-        }
-        // The desktop scene is drawn directly and has no external event consumer.
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            drop(self.timeline.drain_external_import_events());
-            // Keep the originals after a lossless remux.
-            while self.timeline.take_source_deletion().is_some() {}
-        }
-        redraw |= match bounds.tracks {
-            Some(bounds) => self.timeline.needs_redraw(bounds.size()),
-            None => self.timeline.update_media(),
-        };
-
-        #[cfg(not(target_arch = "wasm32"))]
-        let media_error = media.errors.into_iter().next();
-        #[cfg(target_arch = "wasm32")]
-        let media_error = match self.sync_browser_waveforms(false) {
+        let error = match self.sync_browser_waveforms(false) {
             Ok(changed) => {
                 redraw |= changed;
                 None
             }
             Err(error) => Some(error),
         };
-        (
-            redraw,
-            update
-                .audio_playback_stopped
-                .or(update.recording_error)
-                .or(update.version_notice)
-                .or_else(|| imported.and_then(Result::err))
-                .or(media_error)
-                .or_else(|| self.timeline.take_error()),
-        )
+        (redraw, error)
     }
 
     #[cfg(not(target_arch = "wasm32"))]

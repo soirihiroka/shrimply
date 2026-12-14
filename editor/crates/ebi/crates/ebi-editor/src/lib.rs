@@ -88,11 +88,14 @@ impl Command {
 
     pub fn from_key(input: &KeyInput) -> Option<Self> {
         find::shortcut(input).or_else(|| {
-            (input.modifiers.control && !input.modifiers.alt).then(|| match input.key.as_str() {
+            if !input.modifiers.control || input.modifiers.alt {
+                return None;
+            }
+            match input.key.as_str() {
                 "[" | "{" => Some(Self::Fold),
                 "]" | "}" => Some(Self::Unfold),
                 _ => None,
-            })?
+            }
         })
     }
 }

@@ -61,6 +61,7 @@ pub fn comment_colors(color: CommentColor) -> (Color, Color) {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn draw_labeled_clip(
     draw: &TimelineDraw<'_>,
     start: Time,
@@ -76,7 +77,7 @@ pub fn draw_labeled_clip(
         draw.painter,
         rect(clip_x, y, clip_width, TRACK_HEIGHT),
         fill,
-        selected.then_some(border),
+        if selected { border } else { draw.border_color },
         text,
     );
 }
@@ -87,7 +88,7 @@ pub fn draw_video_item(
     icon: Icon,
     y: f64,
     selected: bool,
-) {
+) -> (f64, f64) {
     let (clip_x, clip_width) = item_rect(marker.start, marker.end, draw.timeline_x, draw.view);
     let bounds = rect(clip_x, y, clip_width, TRACK_HEIGHT);
     draw_timed_item_box(
@@ -101,16 +102,11 @@ pub fn draw_video_item(
             selected,
             selected_border_color: Color::BLUE1,
         },
+        draw.border_color,
     );
     draw_item_icon(draw.painter, bounds, icon, Color::BLUE1);
-    draw_natural_end_marker(
-        draw.painter,
-        marker,
-        draw.timeline_x,
-        y,
-        draw.view,
-        Color::BLUE1,
-    );
+    draw_natural_end_marker(draw.painter, marker, draw.timeline_x, y, draw.view, Color::BLUE1);
+    (clip_x, clip_width)
 }
 
 /// Shared video clip renderer for both root and expanded folded-sequence tracks.
@@ -122,20 +118,18 @@ pub fn draw_video_clip_full(
     source_for_events: Option<&VideoItem>,
     address: &ItemAddress,
     icon: Icon,
-    span: (f64, f64),
     y: f64,
     selected: bool,
     transitions: (Option<Time>, Option<Time>),
     focused_transition: Option<&(ItemAddress, TransitionSide)>,
     transition_drag: Option<&TransitionDrag>,
 ) {
-    let _ = span;
     let events =
         source_for_events.and_then(|src| source_events::for_item(src, project.canvas_size));
     let source_dur = events
         .as_deref()
         .map_or(item.source_duration, |e| e.source_duration());
-    draw_video_item(draw, video_marker(item, source_dur), icon, y, selected);
+    let span = draw_video_item(draw, video_marker(item, source_dur), icon, y, selected);
     #[cfg(not(target_arch = "wasm32"))]
     {
         draw_live_playback_lock(draw.painter, item, rect(span.0, y, span.1, TRACK_HEIGHT));
@@ -143,6 +137,8 @@ pub fn draw_video_clip_full(
             draw_recording_progress(draw.painter, item.id, span.0, y, span.1);
         }
     }
+    #[cfg(target_arch = "wasm32")]
+    let _ = span;
     draw_source_events(draw, item, (item.start, item.end), events.as_deref(), y);
     if !matches!(
         item.content,
@@ -290,10 +286,8 @@ pub fn draw_source_events(
         }
         None
     });
-    draw.painter.stroke_segments(
-        segments,
-        Stroke::new(1.0, Color::BLUE1.alpha_multiply(0.65)),
-    );
+    draw.painter
+        .stroke_segments(segments, Stroke::new(1.0, Color::BLUE1.alpha_multiply(0.65)));
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -339,10 +333,12 @@ pub fn draw_audio_clip(
         };
         (wave, fill, border)
     };
+    let (clip_x, clip_width) = item_rect(range.0, range.1, draw.timeline_x, draw.view);
     draw_audio_body(
         draw,
         item,
         range,
+        (clip_x, clip_width),
         time_offset,
         waveform_start,
         y,
@@ -354,7 +350,6 @@ pub fn draw_audio_clip(
     );
     #[cfg(not(target_arch = "wasm32"))]
     if !skip_waveform && detailed {
-        let (clip_x, clip_width) = item_rect(range.0, range.1, draw.timeline_x, draw.view);
         draw_recording_progress(draw.painter, item.id, clip_x, y, clip_width);
     }
     let icon = folder_icon.or_else(|| match &item.source {
@@ -363,10 +358,9 @@ pub fn draw_audio_clip(
         _ => None,
     });
     if let Some(icon) = icon {
-        let (x, width) = item_rect(range.0, range.1, draw.timeline_x, draw.view);
         draw_item_icon(
             draw.painter,
-            rect(x, y, width, TRACK_HEIGHT),
+            rect(clip_x, y, clip_width, TRACK_HEIGHT),
             icon,
             Color::GREEN1,
         );
@@ -409,10 +403,12 @@ pub fn draw_audio_preview(
 
 pub fn draw_live_recording_item(draw: &TimelineDraw<'_>, recording: &LiveRecordingDraw, y: f64) {
     let item = &recording.item;
+    let span = item_rect(item.start, item.end, draw.timeline_x, draw.view);
     draw_audio_body(
         draw,
         item,
         (item.start, item.end),
+        span,
         item.time_offset,
         item.start,
         y,
@@ -430,6 +426,7 @@ fn draw_audio_body(
     draw: &TimelineDraw<'_>,
     item: &AudioItem,
     (start, end): (Time, Time),
+    (clip_x, clip_width): (f64, f64),
     time_offset: Time,
     waveform_start: Time,
     y: f64,
@@ -439,7 +436,6 @@ fn draw_audio_body(
     selected: bool,
     detailed: bool,
 ) {
-    let (clip_x, clip_width) = item_rect(start, end, draw.timeline_x, draw.view);
     if clip_width <= 0.0 || draw.timeline_width <= 0.0 {
         return;
     }
@@ -493,6 +489,7 @@ fn draw_audio_body(
                 selected,
                 selected_border_color: accent,
             },
+            draw.border_color,
         );
         draw_natural_end_marker(draw.painter, marker, draw.timeline_x, y, draw.view, accent);
     }
@@ -555,40 +552,47 @@ fn draw_audio_body(
         return;
     };
     let max_height = TRACK_HEIGHT - 6.0;
-    let start_nanos = start.as_nanos_i128();
-    let duration_nanos = end.as_nanos_i128() - start_nanos;
+    let start_secs = start.as_secs_f64();
+    let dur_over_width = end.signed_sub(start).as_secs_f64() / clip_width;
+    let wave_start_secs = waveform_start.as_secs_f64();
     let cps = f64::from(draw.waveform_chunks_per_second);
-    let transition_shift = item.start.signed_sub(start);
+    let inv_u8 = 1.0 / f64::from(u8::MAX);
+    let has_transitions = item.transitions.intro.is_some() || item.transitions.outro.is_some();
+    let transition_shift_secs = item.start.signed_sub(start).as_secs_f64();
+    let intro_end_secs = item
+        .transitions
+        .intro
+        .as_ref()
+        .map_or(f64::NEG_INFINITY, |t| {
+            item.start.saturating_add(t.duration).as_secs_f64()
+        });
+    let outro_start_secs = item
+        .transitions
+        .outro
+        .as_ref()
+        .map_or(f64::INFINITY, |t| {
+            item.end.saturating_sub(t.duration).as_secs_f64()
+        });
     let vis_right = visible_clip_x + visible_clip_width;
     for (column, height) in (first..end_col).zip(columns) {
         let bar_left = (draw.timeline_x + column as f64).max(visible_clip_x);
         let bar_right = (draw.timeline_x + column as f64 + 1.0).min(vis_right);
-        let left_ratio = ((bar_left - clip_x) / clip_width).clamp(0.0, 1.0);
-        let right_ratio = ((bar_right - clip_x) / clip_width).clamp(0.0, 1.0);
-        let left_time = Time::from_nanos_i128(
-            start_nanos + (duration_nanos as f64 * left_ratio).round() as i128,
-        );
-        let right_time = Time::from_nanos_i128(
-            start_nanos + (duration_nanos as f64 * right_ratio).round() as i128,
-        );
-        let s_idx = left_time
-            .saturating_sub(waveform_start)
-            .as_secs_f64()
-            .max(0.0)
-            * cps;
-        let e_idx = right_time
-            .saturating_sub(waveform_start)
-            .as_secs_f64()
-            .max(0.0)
-            * cps;
+        let left_secs = start_secs + (bar_left - clip_x).clamp(0.0, clip_width) * dur_over_width;
+        let right_secs = start_secs + (bar_right - clip_x).clamp(0.0, clip_width) * dur_over_width;
+        let s_idx = (left_secs - wave_start_secs).max(0.0) * cps;
+        let e_idx = (right_secs - wave_start_secs).max(0.0) * cps;
         let peak = waveform.range(s_idx.min(e_idx), s_idx.max(e_idx));
-        let midpoint = Time::from_nanos_i128(
-            left_time.as_nanos_i128()
-                + (right_time.as_nanos_i128() - left_time.as_nanos_i128()) / 2,
-        )
-        .saturating_add(transition_shift);
-        let normalized =
-            (peak * f64::from(item.transition_gain(midpoint)) / u8::MAX as f64).clamp(0.0, 1.0);
+        let gain = if has_transitions {
+            let mid_secs = 0.5 * (left_secs + right_secs) + transition_shift_secs;
+            if mid_secs < intro_end_secs || mid_secs > outro_start_secs {
+                f64::from(item.transition_gain(Time::from_seconds_f64(mid_secs)))
+            } else {
+                1.0
+            }
+        } else {
+            1.0
+        };
+        let normalized = (peak * gain * inv_u8).clamp(0.0, 1.0);
         if normalized > 0.0 {
             *height = (*height).max((normalized.sqrt() * max_height).max(1.0) as f32);
         }

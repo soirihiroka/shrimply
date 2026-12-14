@@ -51,8 +51,8 @@ impl TextureBake {
                         wgpu::TextureFormat::Rgba8Unorm,
                     )
                 });
-                gpu.read_rgba(&record(&content, self.key.size, work)?)
-                    .await?
+                let recording = record(&content, self.key.size, work)?;
+                gpu.read_rgba(&recording).await?
             }
             Job::Shader { wgsl, inputs } => {
                 renderer.shader_rgba(&wgsl, self.key.size, &inputs).await?

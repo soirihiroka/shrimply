@@ -15,9 +15,9 @@ from fastapi import Request
 from fastapi.responses import Response, StreamingResponse
 import msgspec
 from pydantic import BaseModel, TypeAdapter, ValidationError
-import torch
 
-from api import resource
+from api import gpu, resource
+from api.protocol import ErrorEvent, encode_event
 
 MESSAGE_PACK = "application/msgpack"
 MESSAGE_PACK_STREAM = "application/x-msgpack-stream"
@@ -35,26 +35,16 @@ EventType = TypeVar("EventType", bound=BaseModel)
 RequestType = TypeVar("RequestType")
 
 
-class ApiError(BaseModel):
-    code: str
-    message: str
-
-
-class ErrorResponse(BaseModel):
-    error: ApiError
-
-
-def respond(response_status: HTTPStatus, value: BaseModel) -> Response:
+def respond(response_status: HTTPStatus, value: BaseModel | dict[str, Any]) -> Response:
+    payload = value.model_dump(mode="python", by_alias=True) if isinstance(value, BaseModel) else value
     return Response(
-        content=msgspec.msgpack.encode(value.model_dump(mode="python", by_alias=True)),
-        status_code=response_status,
-        media_type=MESSAGE_PACK,
-        headers={"Cache-Control": "no-store"},
+        content=msgspec.msgpack.encode(payload),
+        status_code=response_status, media_type=MESSAGE_PACK, headers={"Cache-Control": "no-store"},
     )
 
 
 def respond_error(status: HTTPStatus, code: str, message: str) -> Response:
-    return respond(status, ErrorResponse(error=ApiError(code=code, message=message)))
+    return respond(status, {"error": {"code": code, "message": message}})
 
 
 def request_content_type(request: Request) -> str:
@@ -74,9 +64,9 @@ def log_request(request: Request, operation: str) -> None:
 
 
 def public_error_message(exception: Exception) -> str:
-    message = str(exception).strip()
-    if isinstance(exception, torch.OutOfMemoryError) or "CUDA out of memory" in message:
+    if gpu.is_out_of_memory(exception):
         return _CUDA_OOM_MESSAGE
+    message = str(exception).strip()
     if not message or len(message) > _MAX_PUBLIC_ERROR_LENGTH or not message.isprintable():
         return f"{type(exception).__name__} details were omitted"
     return message
@@ -88,13 +78,10 @@ def log_failure(logger: logging.Logger, message: str, exception: Exception) -> N
         logger.error("%s error_type=%s", message, type(exception).__name__)
         return
     frame = frames[-1]
-    logger.error(
-        "%s error_type=%s source=%s:%d function=%s",
-        message, type(exception).__name__, frame.filename, frame.lineno, frame.name,
-    )
+    logger.error("%s error_type=%s source=%s:%d function=%s", message, type(exception).__name__, frame.filename, frame.lineno, frame.name)
 
 
-def register_job_or_error(request: Request) -> resource.ManagedJob | Response:
+def _register_job_or_error(request: Request) -> resource.ManagedJob | Response:
     try:
         return resource.register_job(request.headers.get(resource.JOB_HEADER))
     except resource.InvalidJobId as exc:
@@ -105,7 +92,7 @@ def register_job_or_error(request: Request) -> resource.ManagedJob | Response:
         return respond_error(HTTPStatus.CONFLICT, exc.code, str(exc))
 
 
-def parse_content_length(
+def _parse_content_length(
     request: Request, *, max_bytes: int, label: str, max_label: str,
     missing_is_zero: bool = False, too_large_status: HTTPStatus = HTTPStatus.BAD_REQUEST,
 ) -> int | Response:
@@ -120,7 +107,7 @@ def parse_content_length(
     return length
 
 
-async def stream_body(
+async def _stream_body(
     request: Request, job: resource.ManagedJob, content_length: int,
     write: Callable[[bytes], object], *, label: str, truncated_message: str | None = None,
 ) -> None:
@@ -136,71 +123,21 @@ async def stream_body(
         raise ValueError(truncated_message or f"{label} length does not match Content-Length")
 
 
-async def read_msgpack_request(
-    request: Request, *, max_bytes: int, label: str, max_label: str,
-    precheck: Callable[[], Response | None] | None = None,
-) -> tuple[resource.ManagedJob, bytes] | Response:
-    job = register_job_or_error(request)
-    if isinstance(job, Response):
-        return job
-
-    def reject(response: Response) -> Response:
-        resource.finish_job(job)
-        return response
-
-    if request_content_type(request) != MESSAGE_PACK:
-        return reject(respond_error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "unsupported_media_type", f"Expected {MESSAGE_PACK}"))
-    content_length = parse_content_length(request, max_bytes=max_bytes, label=label, max_label=max_label)
-    if isinstance(content_length, Response):
-        return reject(content_length)
-    if precheck is not None and (rejected := precheck()) is not None:
-        return reject(rejected)
-    try:
-        received = bytearray()
-        await stream_body(request, job, content_length, received.extend, label=label)
-        return job, bytes(received)
-    except resource.JobCancelled as exc:
-        return reject(respond_error(HTTPStatus.CONFLICT, exc.code, str(exc)))
-    except ValueError as exc:
-        return reject(respond_error(HTTPStatus.BAD_REQUEST, "invalid_content_length", str(exc)))
-    except BaseException:
-        resource.finish_job(job)
-        raise
-
-
-async def stream_to_tempfile(
-    request: Request, job: resource.ManagedJob, content_length: int,
-    *, prefix: str, label: str, truncated_message: str | None = None,
-) -> str:
-    path: str | None = None
-    try:
-        with tempfile.NamedTemporaryFile(prefix=prefix, delete=False) as temp:
-            path = temp.name
-            await stream_body(request, job, content_length, temp.write, label=label, truncated_message=truncated_message)
-        return path
-    except BaseException:
-        if path is not None:
-            os.unlink(path)
-        raise
-
-
 def failure_handler(
-    job: resource.ManagedJob, logger: logging.Logger, label: str, error_type: Callable[..., EventType],
-    *, sanitize: Callable[[Exception], str] | None = None,
-    log_error: Callable[[logging.Logger, str, Exception], None] | None = None,
-) -> Callable[[Exception], EventType]:
-    def failure(exc: Exception) -> EventType:
+    job: resource.ManagedJob, logger: logging.Logger, label: str, *, sanitize: bool = False
+) -> Callable[[Exception], ErrorEvent]:
+    def failure(exc: Exception) -> ErrorEvent:
         try:
             job.check_cancelled()
         except resource.JobCancelled as cancellation:
             exc = cancellation
         if isinstance(exc, resource.JobCancelled):
-            return error_type(code=exc.code, message=str(exc))
-        if log_error is not None:
-            log_error(logger, f"{label} failed", exc)
-        else:
-            logger.exception("%s failed", label)
-        return error_type(code="worker_failed", message=sanitize(exc) if sanitize is not None else str(exc))
+            return ErrorEvent(code=exc.code, message=str(exc))
+        if sanitize:
+            log_failure(logger, f"{label} failed", exc)
+            return ErrorEvent(code="worker_failed", message=public_error_message(exc))
+        logger.exception("%s failed", label)
+        return ErrorEvent(code="worker_failed", message=str(exc))
 
     return failure
 
@@ -208,9 +145,7 @@ def failure_handler(
 def stream_events(
     run: Callable[[Callable[[EventType], None]], None],
     failure: Callable[[Exception], EventType],
-    thread_name: str,
-    job: resource.ManagedJob,
-    cleanup: Callable[[], None] | None = None,
+    thread_name: str, job: resource.ManagedJob, cleanup: Callable[[], None] | None = None,
 ) -> StreamingResponse:
     events: Queue[bytes | None] = Queue(maxsize=1)
     disconnected = Event()
@@ -218,7 +153,7 @@ def stream_events(
     stream_logger.info("Preparing event stream thread=%s", thread_name)
 
     def frame_for(event: EventType) -> bytes:
-        payload = msgspec.msgpack.encode(event.model_dump(mode="python"))
+        payload = encode_event(event)
         stream_logger.debug("Queueing event thread=%s event=%s payload_bytes=%d", thread_name, type(event).__name__, len(payload))
         return len(payload).to_bytes(STREAM_HEADER_BYTES, "little") + payload
 
@@ -254,6 +189,13 @@ def stream_events(
         if disconnected.is_set():
             raise OSError("Client disconnected")
 
+    def finish_cleanup() -> None:
+        try:
+            if cleanup is not None:
+                cleanup()
+        finally:
+            resource.finish_job(job)
+
     def work() -> None:
         stream_logger.info("Event worker started thread=%s", thread_name)
         try:
@@ -263,11 +205,7 @@ def stream_events(
             if not disconnected.is_set():
                 queue_frame(frame_for(failure(exc)), check_cancelled=False)
         finally:
-            try:
-                if cleanup is not None:
-                    cleanup()
-            finally:
-                resource.finish_job(job)
+            finish_cleanup()
             queue_frame(None, check_cancelled=False)
             stream_logger.info("Event worker finished thread=%s disconnected=%s", thread_name, disconnected.is_set())
 
@@ -277,11 +215,7 @@ def stream_events(
         try:
             worker.start()
         except Exception:
-            try:
-                if cleanup is not None:
-                    cleanup()
-            finally:
-                resource.finish_job(job)
+            finish_cleanup()
             raise
         try:
             next_keepalive = monotonic_ns() + STREAM_KEEPALIVE_NS
@@ -312,43 +246,63 @@ def stream_events(
 
 async def handle_msgpack_job(
     request: Request, *, operation: str, max_bytes: int, label: str, max_label: str,
-    validator: TypeAdapter[RequestType], error_type: Callable[..., BaseModel], thread_name: str,
+    validator: TypeAdapter[RequestType], thread_name: str,
     run_job: Callable[[RequestType, resource.ManagedJob, Callable[[Any], None]], None],
     precheck: Callable[[], Response | None] | None = None,
     validate: Callable[[RequestType], None] | None = None,
     on_accepted: Callable[[str, RequestType], None] | None = None,
 ) -> Response:
     log_request(request, operation)
-    received = await read_msgpack_request(request, max_bytes=max_bytes, label=label, max_label=max_label, precheck=precheck)
-    if isinstance(received, Response):
-        return received
-    job, payload = received
+    job = _register_job_or_error(request)
+    if isinstance(job, Response):
+        return job
+
+    def reject(response: Response) -> Response:
+        resource.finish_job(job)
+        return response
+
+    if request_content_type(request) != MESSAGE_PACK:
+        return reject(respond_error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "unsupported_media_type", f"Expected {MESSAGE_PACK}"))
+    content_length = _parse_content_length(request, max_bytes=max_bytes, label=label, max_label=max_label)
+    if isinstance(content_length, Response):
+        return reject(content_length)
+    if precheck is not None and (rejected := precheck()) is not None:
+        return reject(rejected)
     try:
-        parsed = validator.validate_python(msgspec.msgpack.decode(payload))
+        received = bytearray()
+        await _stream_body(request, job, content_length, received.extend, label=label)
+    except resource.JobCancelled as exc:
+        return reject(respond_error(HTTPStatus.CONFLICT, exc.code, str(exc)))
+    except ValueError as exc:
+        return reject(respond_error(HTTPStatus.BAD_REQUEST, "invalid_content_length", str(exc)))
+    except BaseException:
+        resource.finish_job(job)
+        raise
+    try:
+        parsed = validator.validate_python(msgspec.msgpack.decode(received))
         if validate is not None:
             validate(parsed)
     except (msgspec.DecodeError, ValidationError, ValueError) as exc:
-        resource.finish_job(job)
-        return respond_error(HTTPStatus.BAD_REQUEST, "invalid_request", str(exc))
+        return reject(respond_error(HTTPStatus.BAD_REQUEST, "invalid_request", str(exc)))
     if on_accepted is not None:
         on_accepted(client_host(request), parsed)
-    return stream_events(
-        partial(run_job, parsed, job),
-        failure_handler(job, server_logger, label, error_type, sanitize=public_error_message, log_error=log_failure),
-        thread_name, job,
-    )
+    return stream_events(partial(run_job, parsed, job), failure_handler(job, server_logger, label, sanitize=True), thread_name, job)
 
 
-async def handle_archive_job(
-    request: Request, *, operation: str, content_type: str, max_bytes: int, label: str, max_label: str,
-    prefix: str, temp_multiplier: int = 1, read_header: Callable[[str, resource.ManagedJob], RequestType],
-    error_type: Callable[..., BaseModel], thread_name: str,
-    run_job: Callable[[resource.ManagedJob, RequestType, str, Callable[[Any], None]], None],
-    post_header_check: Callable[[RequestType], Response | None] | None = None,
+async def handle_upload_job(
+    request: Request, *, operation: str, content_types: str | tuple[str, ...], max_bytes: int | Callable[[str], int],
+    label: str, max_label: str, prefix: str,
+    read_header: Callable[[str, resource.ManagedJob, str, int], RequestType | Response],
+    thread_name: str, run_job: Callable[[resource.ManagedJob, RequestType, str, int, Callable[[Any], None]], None],
+    temp_multiplier: int = 1, missing_is_zero: bool = True,
+    too_large_status: HTTPStatus = HTTPStatus.BAD_REQUEST,
+    truncated_message: str | None = None,
+    pre_stream_check: Callable[[Request, str], Response | None] | None = None,
     on_accepted: Callable[[str, resource.ManagedJob, RequestType, int], None] | None = None,
+    sanitize_errors: bool = False, error_logger: logging.Logger = server_logger,
 ) -> Response:
     log_request(request, operation)
-    job = register_job_or_error(request)
+    job = _register_job_or_error(request)
     if isinstance(job, Response):
         return job
 
@@ -358,36 +312,55 @@ async def handle_archive_job(
         resource.finish_job(job)
         return response
 
-    if request_content_type(request) != content_type:
-        return reject(respond_error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "unsupported_media_type", f"Expected {content_type}"))
-    content_length = parse_content_length(request, max_bytes=max_bytes, label=label, max_label=max_label, missing_is_zero=True)
+    allowed = (content_types,) if isinstance(content_types, str) else content_types
+    ctype = request_content_type(request)
+    if ctype not in allowed:
+        return reject(respond_error(HTTPStatus.UNSUPPORTED_MEDIA_TYPE, "unsupported_media_type", f"Expected {' or '.join(allowed)}"))
+    if pre_stream_check is not None and (rejected := pre_stream_check(request, ctype)) is not None:
+        return reject(rejected)
+    limit = max_bytes(ctype) if callable(max_bytes) else max_bytes
+    content_length = _parse_content_length(
+        request, max_bytes=limit, label=label, max_label=max_label,
+        missing_is_zero=missing_is_zero, too_large_status=too_large_status,
+    )
     if isinstance(content_length, Response):
         return reject(content_length)
     try:
-        resource.scheduler.reserve_temporary(job, content_length * temp_multiplier)
+        if temp_multiplier > 0:
+            resource.scheduler.reserve_temporary(job, content_length * temp_multiplier)
     except resource.TemporaryStorageUnavailable as exc:
         return reject(respond_error(HTTPStatus.INSUFFICIENT_STORAGE, "temporary_storage_unavailable", str(exc)))
     path: str | None = None
     try:
-        path = await stream_to_tempfile(
-            request, job, content_length, prefix=prefix, label=label, truncated_message=f"Truncated {label} body"
-        )
-        parsed = await asyncio.to_thread(read_header, path, job)
-    except (ValueError, msgspec.DecodeError) as exc:
-        return reject(respond_error(HTTPStatus.BAD_REQUEST, "invalid_request", str(exc)), path)
+        with tempfile.NamedTemporaryFile(prefix=prefix, delete=False) as temp:
+            path = temp.name
+            await _stream_body(request, job, content_length, temp.write, label=label, truncated_message=truncated_message)
     except resource.JobCancelled as exc:
         return reject(respond_error(HTTPStatus.CONFLICT, exc.code, str(exc)), path)
-    except Exception:
+    except ValueError as exc:
+        return reject(respond_error(HTTPStatus.BAD_REQUEST, "invalid_content_length", str(exc)), path)
+    except BaseException:
         if path is not None:
             os.unlink(path)
         resource.finish_job(job)
         raise
-    if post_header_check is not None and (rejected := post_header_check(parsed)) is not None:
-        return reject(rejected, path)
+    try:
+        parsed = await asyncio.to_thread(read_header, path, job, ctype, content_length)
+        job.check_cancelled()
+    except (ValueError, msgspec.DecodeError) as exc:
+        return reject(respond_error(HTTPStatus.BAD_REQUEST, "invalid_request", str(exc)), path)
+    except resource.JobCancelled as exc:
+        return reject(respond_error(HTTPStatus.CONFLICT, exc.code, str(exc)), path)
+    except BaseException:
+        os.unlink(path)
+        resource.finish_job(job)
+        raise
+    if isinstance(parsed, Response):
+        return reject(parsed, path)
     if on_accepted is not None:
         on_accepted(client_host(request), job, parsed, content_length)
     return stream_events(
-        partial(run_job, job, parsed, path),
-        failure_handler(job, server_logger, label, error_type),
+        partial(run_job, job, parsed, path, content_length),
+        failure_handler(job, error_logger, label, sanitize=sanitize_errors),
         thread_name, job, lambda: os.unlink(path),
     )

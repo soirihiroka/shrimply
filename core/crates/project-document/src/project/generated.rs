@@ -118,27 +118,21 @@ snake_enum! {
 }
 
 snake_enum! {
+    #[repr(u32)]
     pub enum BlenderPreviewDownsample {
-        Full,
+        Full = 1,
         #[default]
-        X2,
-        X4,
-        X8,
-        X16,
-        X32,
+        X2 = 2,
+        X4 = 4,
+        X8 = 8,
+        X16 = 16,
+        X32 = 32,
     }
 }
 
 impl BlenderPreviewDownsample {
     pub const fn factor(self) -> u32 {
-        match self {
-            Self::Full => 1,
-            Self::X2 => 2,
-            Self::X4 => 4,
-            Self::X8 => 8,
-            Self::X16 => 16,
-            Self::X32 => 32,
-        }
+        self as u32
     }
 }
 
@@ -180,92 +174,70 @@ pub struct LayerVisibility {
     pub visibility: Option<TimelineValue<TimelineBool>>,
 }
 
-default_struct! {
-    #[derive(Clone, Debug, Serialize, Deserialize)]
+timeline_struct! {
+    #[serde(default)]
     pub struct ShapeItem {
         #[serde(deserialize_with = "deserialize_timeline_value")]
-        pub shape: TimelineValue<ShapeKind> = TimelineValue::new_const(ShapeKind::Rect),
-        pub size: TimelineValue<panko::Vec2> = TimelineValue::new_const(panko::Vec2::splat(300.0)),
-        pub star_points: TimelineValue<u32> = TimelineValue::new_const(5),
-        pub star_inner_radius_percent: TimelineValue<f32> = TimelineValue::new_const(45.0),
-        pub arrow_shaft_width_percent: TimelineValue<f32> = TimelineValue::new_const(40.0),
-        pub arrow_head_length_percent: TimelineValue<f32> = TimelineValue::new_const(40.0),
-        pub cross_arm_thickness_percent: TimelineValue<f32> = TimelineValue::new_const(33.0),
+        tl shape: ShapeKind = ShapeKind::Rect,
+        tl size: panko::Vec2 = panko::Vec2::splat(300.0),
+        tl star_points: u32 = 5,
+        tl star_inner_radius_percent: f32 = 45.0,
+        tl arrow_shaft_width_percent: f32 = 40.0,
+        tl arrow_head_length_percent: f32 = 40.0,
+        tl cross_arm_thickness_percent: f32 = 33.0,
         #[serde(alias = "fan_inner_radius_percent")]
-        pub ellipse_inner_radius_percent: TimelineValue<f32>,
-        pub ellipse_completion_degrees: TimelineValue<f32> = TimelineValue::new_const(360.0),
-        pub fill: TimelineValue<Color<u8>> = TimelineValue::new_const(Color::<u8>::from_rgb(53, 132, 228)),
-        pub outline_color: TimelineValue<Color<u8>>,
-        pub outline_width: TimelineValue<f32>,
-        pub corner_radius: TimelineValue<f32>,
+        tl ellipse_inner_radius_percent: f32 = 0.0,
+        tl ellipse_completion_degrees: f32 = 360.0,
+        tl fill: Color<u8> = Color::<u8>::from_rgb(53, 132, 228),
+        tl outline_color: Color<u8> = Color::<u8>::BLACK,
+        tl outline_width: f32 = 0.0,
+        tl corner_radius: f32 = 0.0,
         #[serde(deserialize_with = "deserialize_timeline_value")]
-        pub rounding_strategy: TimelineValue<ShapeRoundingStrategy> =
-            TimelineValue::new_const(ShapeRoundingStrategy::Continuous),
-        pub shadow_color: TimelineValue<Color<u8>>,
-        pub shadow_distance: TimelineValue<f32>,
-        pub shadow_direction_degrees: TimelineValue<f32> = TimelineValue::new_const(90.0),
-        pub shadow_width: TimelineValue<f32>,
-        pub shadow_blur: TimelineValue<f32>,
+        tl rounding_strategy: ShapeRoundingStrategy = ShapeRoundingStrategy::Continuous,
+        tl shadow_color: Color<u8> = Color::<u8>::BLACK,
+        tl shadow_distance: f32 = 0.0,
+        tl shadow_direction_degrees: f32 = 90.0,
+        tl shadow_width: f32 = 0.0,
+        tl shadow_blur: f32 = 0.0,
     }
 }
 
-default_struct! {
-    #[derive(Clone, Debug, Serialize, Deserialize)]
+timeline_struct! {
+    #[serde(default)]
     pub struct TextItem {
         #[serde(deserialize_with = "deserialize_timeline_value")]
-        pub text: TimelineValue<String> = TimelineValue::new_const("Text".to_string()),
+        tl text: String = "Text".to_string(),
         #[serde(skip_serializing_if = "Vec::is_empty")]
-        pub font_families: Vec<FontFamily>,
+        plain font_families: Vec<FontFamily> = Vec::new(),
         #[serde(deserialize_with = "deserialize_timeline_value")]
-        pub font_style: TimelineValue<TextFontStyle> = TimelineValue::new_const(TextFontStyle::Normal),
-        pub font_variations: Vec<FontVariation>,
-        pub font_weight: TimelineValue<f32> = TimelineValue::new_const(400.0),
-        pub tracking: TimelineValue<f32>,
-        pub line_height: TimelineValue<f32> = TimelineValue::new_const(1.0),
+        tl font_style: TextFontStyle = TextFontStyle::Normal,
+        plain font_variations: Vec<FontVariation> = Vec::new(),
+        tl font_weight: f32 = 400.0,
+        tl tracking: f32 = 0.0,
+        tl line_height: f32 = 1.0,
         #[serde(deserialize_with = "deserialize_timeline_value")]
-        pub h_align: TimelineValue<TextHorizontalAlign> =
-            TimelineValue::new_const(TextHorizontalAlign::Center),
+        tl h_align: TextHorizontalAlign = TextHorizontalAlign::Center,
         #[serde(deserialize_with = "deserialize_timeline_value")]
-        pub v_align: TimelineValue<VerticalAlign> = TimelineValue::new_const(VerticalAlign::Middle),
+        tl v_align: VerticalAlign = VerticalAlign::Middle,
         #[serde(deserialize_with = "deserialize_timeline_value")]
-        pub direction: TimelineValue<TextDirection> =
-            TimelineValue::new_const(TextDirection::Horizontal),
-        pub font_size: TimelineValue<f32> = TimelineValue::new_const(64.0),
-        pub color: TimelineValue<Color<u8>> = TimelineValue::new_const(Color::<u8>::WHITE),
-        pub background_color: TimelineValue<Color<u8>>,
-        pub background_roundness: TimelineValue<f32>,
-        pub background_padding: TimelineValue<panko::Vec2>,
-        pub outline_color: TimelineValue<Color<u8>>,
-        pub outline_width: TimelineValue<f32>,
-        pub shadow_color: TimelineValue<Color<u8>>,
-        pub shadow_distance: TimelineValue<f32>,
-        pub shadow_direction_degrees: TimelineValue<f32> = TimelineValue::new_const(90.0),
-        pub shadow_width: TimelineValue<f32>,
-        pub shadow_blur: TimelineValue<f32>,
+        tl direction: TextDirection = TextDirection::Horizontal,
+        tl font_size: f32 = 64.0,
+        tl color: Color<u8> = Color::<u8>::WHITE,
+        tl background_color: Color<u8> = Color::<u8>::BLACK,
+        tl background_roundness: f32 = 0.0,
+        tl background_padding: panko::Vec2 = panko::Vec2::ZERO,
+        tl outline_color: Color<u8> = Color::<u8>::BLACK,
+        tl outline_width: f32 = 0.0,
+        tl shadow_color: Color<u8> = Color::<u8>::BLACK,
+        tl shadow_distance: f32 = 0.0,
+        tl shadow_direction_degrees: f32 = 90.0,
+        tl shadow_width: f32 = 0.0,
+        tl shadow_blur: f32 = 0.0,
     }
 }
 
 impl_visit_timelines!(LayeredImageItem, fields: [layers]);
 impl_visit_timelines!(LayerVisibility, ids: [id], fields: [visibility]);
-impl_visit_timelines!(
-    ShapeItem,
-    fields: [
-        shape, rounding_strategy, size, star_points, star_inner_radius_percent,
-        arrow_shaft_width_percent, arrow_head_length_percent, cross_arm_thickness_percent,
-        ellipse_inner_radius_percent, ellipse_completion_degrees, fill, outline_color,
-        outline_width, corner_radius, shadow_color, shadow_distance, shadow_direction_degrees,
-        shadow_width, shadow_blur
-    ]
-);
-impl_visit_timelines!(
-    TextItem,
-    fields: [
-        text, font_style, h_align, v_align, direction, font_size, font_weight, tracking,
-        line_height, color, background_color, background_roundness, background_padding,
-        outline_width, outline_color, shadow_color, shadow_distance, shadow_direction_degrees,
-        shadow_width, shadow_blur
-    ]
-);
 
 macro_rules! dispatch_visual_source_timelines {
     ($self:expr, $method:ident, $v:expr) => {
@@ -370,8 +342,6 @@ impl VisualItem {
                 font_families: vec![FontFamily::GoogleFonts {
                     name: DEFAULT_TEXT_FONT_FAMILY.to_string(),
                 }],
-                outline_color: TimelineValue::new_const(Color::<u8>::BLACK),
-                shadow_color: TimelineValue::new_const(Color::<u8>::BLACK),
                 ..TextItem::default()
             })),
         )
@@ -382,11 +352,7 @@ impl VisualItem {
             start,
             end,
             Self::centered_transform(canvas_size, panko::Vec2::splat(150.0)),
-            VisualSource::Shape(Box::new(ShapeItem {
-                outline_color: TimelineValue::new_const(Color::<u8>::BLACK),
-                shadow_color: TimelineValue::new_const(Color::<u8>::BLACK),
-                ..ShapeItem::default()
-            })),
+            VisualSource::Shape(Box::default()),
         )
     }
 

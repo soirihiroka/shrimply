@@ -194,8 +194,8 @@ impl Store {
         while let Some(index) = candidate {
             let saved = self.get(index).expect("active state checkpoint");
             let mut invalid_at: Option<usize> = None;
-            let mut invalidate = |first_use: usize| {
-                invalid_at = Some(invalid_at.map_or(first_use, |prev| prev.min(first_use)));
+            let invalidate = |slot: &mut Option<usize>, first_use: usize| {
+                *slot = Some(slot.map_or(first_use, |prev| prev.min(first_use)));
             };
             for (key, (version, first_use)) in &saved.cp.used_functions {
                 if runtime
@@ -204,12 +204,12 @@ impl Store {
                     .or_else(|| saved.cp.closures.get(key))
                     .is_none_or(|function| &function.fingerprint != version)
                 {
-                    invalidate(*first_use);
+                    invalidate(&mut invalid_at, *first_use);
                 }
             }
             for (key, (value, first_use)) in &saved.cp.input_versions {
                 if runtime.overrides.get(key) != value.as_ref() {
-                    invalidate(*first_use);
+                    invalidate(&mut invalid_at, *first_use);
                 }
             }
             for (path, (version, first_use)) in &saved.cp.used_resources {
@@ -223,7 +223,7 @@ impl Store {
                     probes.fingerprint(path)
                 };
                 if current != *version {
-                    invalidate(*first_use);
+                    invalidate(&mut invalid_at, *first_use);
                 }
             }
             if let Some(first_use) = invalid_at {

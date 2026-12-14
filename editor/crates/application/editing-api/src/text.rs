@@ -7,7 +7,12 @@ use shrimply_property_model::timeline_value::TimelineBase;
 
 use crate::{edit::MutationResult, protocol::*, query, text};
 
-pub fn apply(
+enum ReplacementPart {
+    Literal(String),
+    Capture(usize),
+}
+
+pub(crate) fn apply(
     project: &mut Project,
     request: &TextReplaceRequest,
 ) -> Result<MutationResult, String> {
@@ -25,7 +30,7 @@ pub fn apply(
     {
         return Err("range must have a positive duration".into());
     }
-    let (regex, replacement, global, sed) = replacement(request)?;
+    let (regex, parts, global) = replacement(request)?;
     let addresses = if let Some(addresses) = &request.addresses {
         for addr in addresses {
             if project.item(addr).is_none() {
@@ -62,29 +67,23 @@ pub fn apply(
         let before = diffs.len();
         {
             let mut apply_text = |value: &mut String, addr: &ClipAddress, property: String| {
-                let count = regex
-                    .find_iter(value)
-                    .take(if global { usize::MAX } else { 1 })
-                    .count();
-                if count == 0 {
-                    return;
-                }
-                matched_values += 1;
-                replacements += count;
+                let mut count = 0;
                 let sub = |caps: &Captures<'_>| {
-                    if sed {
-                        expand(&replacement, caps)
-                    } else {
-                        replacement.clone()
-                    }
+                    count += 1;
+                    expand(&parts, caps)
                 };
                 let after = if global {
                     regex.replace_all(value, sub)
                 } else {
                     regex.replace(value, sub)
+                };
+                if count == 0 {
+                    return;
                 }
-                .into_owned();
-                if after != *value {
+                matched_values += 1;
+                replacements += count;
+                if after.as_ref() != value.as_str() {
+                    let after = after.into_owned();
                     diffs.push(json!({"address": addr, "property": property, "before": value, "after": after, "replacements": count}));
                     *value = after;
                 }
@@ -129,7 +128,9 @@ pub fn apply(
     })
 }
 
-fn replacement(request: &TextReplaceRequest) -> Result<(Regex, String, bool, bool), String> {
+fn replacement(
+    request: &TextReplaceRequest,
+) -> Result<(Regex, Vec<ReplacementPart>, bool), String> {
     if let Some(expr) = &request.expression {
         if request.find.is_some() || request.replace.is_some() {
             return Err("expression conflicts with find/replace".into());
@@ -179,13 +180,8 @@ fn replacement(request: &TextReplaceRequest) -> Result<(Regex, String, bool, boo
             .case_insensitive(request.ignore_case || flags.contains('i'))
             .build()
             .map_err(text)?;
-        validate_replacement(&parts[1], regex.captures_len())?;
-        Ok((
-            regex,
-            parts[1].clone(),
-            request.global || flags.contains('g'),
-            true,
-        ))
+        let parsed = parse_sed_replacement(&parts[1], regex.captures_len())?;
+        Ok((regex, parsed, request.global || flags.contains('g')))
     } else {
         let find = request
             .find
@@ -200,44 +196,64 @@ fn replacement(request: &TextReplaceRequest) -> Result<(Regex, String, bool, boo
             .case_insensitive(request.ignore_case)
             .build()
             .map_err(text)?;
-        Ok((regex, replace, request.global, false))
+        Ok((
+            regex,
+            vec![ReplacementPart::Literal(replace)],
+            request.global,
+        ))
     }
 }
 
-fn validate_replacement(replacement: &str, captures: usize) -> Result<(), String> {
+fn parse_sed_replacement(
+    replacement: &str,
+    captures: usize,
+) -> Result<Vec<ReplacementPart>, String> {
+    let (mut parts, mut literal) = (Vec::new(), String::new());
     let mut chars = replacement.chars();
-    while let Some(ch) = chars.next() {
-        if ch != '\\' {
-            continue;
+    let flush = |parts: &mut Vec<ReplacementPart>, literal: &mut String| {
+        if !literal.is_empty() {
+            parts.push(ReplacementPart::Literal(std::mem::take(literal)));
         }
-        match chars.next() {
-            Some(d) if d.is_ascii_digit() => {
-                if d.to_digit(10).expect("ASCII digit") as usize >= captures {
-                    return Err(format!("replacement refers to missing capture \\{d}"));
-                }
-            }
-            Some('&' | '\\') => {}
-            _ => return Err("replacement supports &, \\0 through \\9, \\&, and \\\\ only".into()),
-        }
-    }
-    Ok(())
-}
-
-fn expand(replacement: &str, captures: &Captures<'_>) -> String {
-    let mut result = String::new();
-    let mut chars = replacement.chars();
+    };
     while let Some(ch) = chars.next() {
         match ch {
-            '&' => result.push_str(captures.get(0).expect("match").as_str()),
-            '\\' => match chars.next().expect("validated escape") {
-                d if d.is_ascii_digit() => {
-                    if let Some(v) = captures.get(d.to_digit(10).expect("digit") as usize) {
-                        result.push_str(v.as_str());
+            '&' => {
+                flush(&mut parts, &mut literal);
+                parts.push(ReplacementPart::Capture(0));
+            }
+            '\\' => match chars.next() {
+                Some(d) if d.is_ascii_digit() => {
+                    let index = (d as u8 - b'0') as usize;
+                    if index >= captures {
+                        return Err(format!("replacement refers to missing capture \\{d}"));
                     }
+                    flush(&mut parts, &mut literal);
+                    parts.push(ReplacementPart::Capture(index));
                 }
-                lit => result.push(lit),
+                Some(lit @ ('&' | '\\')) => literal.push(lit),
+                _ => {
+                    return Err(
+                        "replacement supports &, \\0 through \\9, \\&, and \\\\ only".into(),
+                    );
+                }
             },
-            lit => result.push(lit),
+            lit => literal.push(lit),
+        }
+    }
+    flush(&mut parts, &mut literal);
+    Ok(parts)
+}
+
+fn expand(parts: &[ReplacementPart], captures: &Captures<'_>) -> String {
+    let mut result = String::new();
+    for part in parts {
+        match part {
+            ReplacementPart::Literal(s) => result.push_str(s),
+            ReplacementPart::Capture(i) => {
+                if let Some(m) = captures.get(*i) {
+                    result.push_str(m.as_str());
+                }
+            }
         }
     }
     result

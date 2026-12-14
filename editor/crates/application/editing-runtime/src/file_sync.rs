@@ -2,24 +2,23 @@ use std::{
     collections::{HashMap, HashSet},
     fs::File,
     io,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-        mpsc,
-    },
+    sync::{Arc, mpsc},
     time::{Duration, Instant},
 };
 
 use shrimply_asset::{Asset, AssetSnapshot};
 use shrimply_editing_api::imports;
 use shrimply_project_service::{
-    MediaCache, ProjectClient, ProjectVersion, SharedWorkspace, blob_digest,
+    ProjectVersion, blob_digest,
     file_sync::{
         Binding, LockedBinding, Resolution, Status, Store, local_snapshot, same_extension,
         write_local_copy,
     },
 };
+use shrimply_resource_pipeline::CancelToken;
 use uuid::Uuid;
+
+use super::{CancelOnDrop, remote::RemoteMedia};
 
 const CHECK_INTERVAL: Duration = Duration::from_millis(500);
 const SAVE_QUIET_PERIOD: Duration = Duration::from_millis(750);
@@ -27,31 +26,25 @@ const RETRY_INTERVAL: Duration = Duration::from_secs(5);
 
 pub(super) struct Worker {
     wake: mpsc::SyncSender<u64>,
-    canceled: Arc<AtomicBool>,
+    _cancel: CancelOnDrop,
     next_check: Instant,
 }
 
 impl Worker {
-    pub(super) fn start(
-        workspace: SharedWorkspace,
-        client: ProjectClient,
-        cache: MediaCache,
-    ) -> Self {
+    pub(super) fn start(media: RemoteMedia) -> Self {
         let (wake, incoming) = mpsc::sync_channel(1);
-        let canceled = Arc::new(AtomicBool::new(false));
+        let canceled = CancelToken::default();
         let stop = canceled.clone();
         std::thread::spawn(move || {
             let mut sync = Sync {
-                store: Store::new(workspace.link()),
-                workspace,
-                client,
-                cache,
+                store: Store::new(media.workspace.link()),
+                media,
                 canceled: stop,
                 head: None,
                 observed: Default::default(),
             };
             while let Ok(revision) = incoming.recv() {
-                if sync.canceled.load(Ordering::Acquire) {
+                if sync.canceled.is_cancelled() {
                     break;
                 }
                 if let Err(error) = sync.reconcile(revision) {
@@ -61,7 +54,7 @@ impl Worker {
         });
         Self {
             wake,
-            canceled,
+            _cancel: CancelOnDrop(canceled),
             next_check: Instant::now(),
         }
     }
@@ -75,18 +68,10 @@ impl Worker {
     }
 }
 
-impl Drop for Worker {
-    fn drop(&mut self) {
-        self.canceled.store(true, Ordering::Release);
-    }
-}
-
 struct Sync {
     store: Store,
-    workspace: SharedWorkspace,
-    client: ProjectClient,
-    cache: MediaCache,
-    canceled: Arc<AtomicBool>,
+    media: RemoteMedia,
+    canceled: CancelToken,
     head: Option<ProjectVersion>,
     observed: HashMap<Uuid, Observed>,
 }
@@ -96,6 +81,17 @@ struct Observed {
     changed: Instant,
     digest: Option<String>,
     retry_at: Instant,
+}
+
+impl Observed {
+    fn new(snapshot: AssetSnapshot, now: Instant) -> Self {
+        Self {
+            snapshot,
+            changed: now,
+            digest: None,
+            retry_at: now,
+        }
+    }
 }
 
 impl Sync {
@@ -111,7 +107,7 @@ impl Sync {
             .as_ref()
             .is_none_or(|head| revision > head.revision)
         {
-            self.refresh_head()?;
+            self.head = Some(self.media.load_version()?);
         }
         let mut head = self.head.take().expect("sync head was fetched");
         let paths: HashMap<_, _> = head
@@ -125,7 +121,7 @@ impl Sync {
             .collect();
         let mut refresh_head = false;
         for (id, path) in paths {
-            if self.canceled.load(Ordering::Acquire) {
+            if self.canceled.is_cancelled() {
                 break;
             }
             let Ok(slot) = self.store.lock(id) else {
@@ -140,11 +136,10 @@ impl Sync {
                 }
             };
             let previous = binding.clone();
-            let project = &head.project;
-            let Some(backing) = project.asset_files.get(&path) else {
+            let Some(backing) = head.project.asset_files.get(&path) else {
                 continue;
             };
-            let original = project.asset_originals.get(&path).unwrap_or(backing);
+            let original = head.project.asset_originals.get(&path).unwrap_or(backing);
             match self.reconcile_file(id, &path, original, &slot, &mut binding, &head) {
                 Ok(Some(version)) => head = version,
                 Ok(None) => {}
@@ -166,14 +161,6 @@ impl Sync {
         Ok(())
     }
 
-    fn refresh_head(&mut self) -> Result<(), String> {
-        let mut head = self.workspace.get(&self.client)?;
-        self.workspace
-            .bind_media(Arc::make_mut(&mut head.project), &self.client, &self.cache)?;
-        self.head = Some(head);
-        Ok(())
-    }
-
     fn reconcile_file(
         &mut self,
         id: Uuid,
@@ -191,27 +178,21 @@ impl Sync {
         let mut local = None;
         let now = Instant::now();
         if let Some(snapshot) = &snapshot {
-            let observed = self.observed.entry(id).or_insert_with(|| Observed {
-                snapshot: snapshot.clone(),
-                changed: now,
-                digest: None,
-                retry_at: now,
-            });
+            let observed = self
+                .observed
+                .entry(id)
+                .or_insert_with(|| Observed::new(snapshot.clone(), now));
             if observed.snapshot != *snapshot {
-                observed.snapshot = snapshot.clone();
-                observed.changed = now;
-                observed.digest = None;
-                observed.retry_at = now;
+                *observed = Observed::new(snapshot.clone(), now);
             }
             if now < observed.retry_at || now.duration_since(observed.changed) < SAVE_QUIET_PERIOD {
                 return Ok(None);
             }
             let digest = match &observed.digest {
                 Some(digest) => digest,
-                None => {
-                    let (_, digest) = snapshot.copy_verified(io::sink())?;
-                    observed.digest.insert(digest)
-                }
+                None => observed
+                    .digest
+                    .insert(snapshot.copy_verified(io::sink())?.1),
             };
             local = Some(digest.clone());
         } else {
@@ -221,7 +202,7 @@ impl Sync {
         if binding
             .downloading
             .as_deref()
-            .is_some_and(|pending| Some(pending) == local)
+            .is_some_and(|p| Some(p) == local)
         {
             binding.digest = binding.downloading.take();
         }
@@ -248,8 +229,7 @@ impl Sync {
         };
         if local == base || resolution == Some(Resolution::UseServer) {
             if resolution == Some(Resolution::UseServer)
-                && let Some(snapshot) = &snapshot
-                && let Some(local) = local
+                && let (Some(snapshot), Some(local)) = (&snapshot, local)
             {
                 let name = binding
                     .path
@@ -259,8 +239,8 @@ impl Sync {
                 let mut backup = binding
                     .path
                     .with_file_name(format!("{name} (local {}).copy", Uuid::new_v4()));
-                if let Some(extension) = binding.path.extension() {
-                    backup.set_extension(extension);
+                if let Some(ext) = binding.path.extension() {
+                    backup.set_extension(ext);
                 }
                 write_local_copy(snapshot.asset(), local, &backup, None)?;
             }
@@ -326,18 +306,14 @@ impl Sync {
             None => (original, None),
         };
         imports::replace_synced_asset(&mut draft, path, backing, original, duration)?;
-        let mut version = self.workspace.publish_synced_asset(
-            &self.client,
+        let mut version = self.media.workspace.publish_synced_asset(
+            &self.media.client,
             head.clone(),
             draft,
             &format!("Sync {path}"),
-            &self.canceled,
+            self.canceled.flag(),
         )?;
-        self.workspace.bind_media(
-            Arc::make_mut(&mut version.project),
-            &self.client,
-            &self.cache,
-        )?;
+        self.media.bind(Arc::make_mut(&mut version.project))?;
         Ok(version)
     }
 }

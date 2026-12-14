@@ -10,11 +10,9 @@ use crate::timeline_operation::SequenceTimeline;
 
 const UNPLAYED_OVERLAY_ALPHA: f32 = 0.48;
 
-type ClipTransitionDraw = (ItemAddress, Time, Time, Option<Option<Time>>);
-
 struct ExpandedItem<'a, T> {
     y: f64,
-    span: (f64, f64),
+    width: f64,
     item: &'a T,
     address: &'a ItemAddress,
     selected: bool,
@@ -55,7 +53,6 @@ pub fn draw_expanded_video_tracks(
                 source_for_events,
                 ctx.address,
                 icon,
-                ctx.span,
                 ctx.y,
                 ctx.selected,
                 transition_durations(project, ctx.address).unwrap_or_default(),
@@ -64,7 +61,7 @@ pub fn draw_expanded_video_tracks(
             );
             draw_unplayed_item_ranges(draw, ctx.item.start, ctx.item.end, ctx.played_range, ctx.y);
         },
-        |_, _, _, _| {},
+        |_, _, _| {},
     );
 }
 
@@ -85,7 +82,7 @@ pub fn draw_expanded_audio_tracks(
         Color::GREEN1,
         (Vec::new(), Vec::new()),
         |(transitions, unplayed), ctx| {
-            let detailed = ctx.span.1 >= MIN_DETAILED_ITEM_WIDTH || ctx.selected;
+            let detailed = ctx.width >= MIN_DETAILED_ITEM_WIDTH || ctx.selected;
             let icon = ctx
                 .has_sequence_path
                 .then(|| folder_icon(ctx.sequence_expanded));
@@ -101,14 +98,19 @@ pub fn draw_expanded_audio_tracks(
                 icon,
             );
             let durations = transition_durations(project, ctx.address).unwrap_or_default();
-            transitions.push((
-                ctx.address.clone(),
-                (ctx.item.start, ctx.item.end),
-                durations,
-            ));
+            if durations.0.is_some()
+                || durations.1.is_some()
+                || input.transition_drag.is_some_and(|d| &d.key == ctx.address)
+            {
+                transitions.push((
+                    ctx.address.clone(),
+                    (ctx.item.start, ctx.item.end),
+                    durations,
+                ));
+            }
             unplayed.push((ctx.item.start, ctx.item.end, ctx.played_range));
         },
-        |(transitions, unplayed), y, clip_transitions, draw_clips| {
+        |(transitions, unplayed), y, clips| {
             draw_waveform_columns(draw, y, Color::GREEN1);
             for (address, range, durations) in transitions.drain(..) {
                 draw_item_transitions(
@@ -122,7 +124,7 @@ pub fn draw_expanded_audio_tracks(
                     Color::GREEN1,
                 );
             }
-            draw_clips(clip_transitions);
+            flush_clip_transitions(draw, clips, input.focused_transition, y, Color::GREEN1);
             for (start, end, played_range) in unplayed.drain(..) {
                 draw_unplayed_item_ranges(draw, start, end, played_range, y);
             }
@@ -140,12 +142,7 @@ fn draw_expanded_tracks<T: FoldedTiming, S>(
     accent: Color,
     mut state: S,
     mut draw_item: impl FnMut(&mut S, ExpandedItem<'_, T::Item>),
-    mut finish_track: impl FnMut(
-        &mut S,
-        f64,
-        &mut Vec<ClipTransitionDraw>,
-        &dyn Fn(&mut Vec<ClipTransitionDraw>),
-    ),
+    mut finish_track: impl FnMut(&mut S, f64, &mut Vec<ClipTransitionDraw>),
 ) {
     let project = input.project;
     if project.expanded_sequence_paths.is_empty() {
@@ -154,8 +151,7 @@ fn draw_expanded_tracks<T: FoldedTiming, S>(
     let folded_drag = input.folded_drag;
     let capturing_drag = folded_drag.filter(|d| d.kind == folded_sequence::FoldedDragKind::Move);
     let mut clip_transitions = Vec::new();
-    let theme = crate::theme::current();
-    let row_bg = theme.sidebar_shade.alpha_multiply(0.22);
+    let row_bg = input.theme.sidebar_shade.alpha_multiply(0.22);
 
     visit_expanded_projected::<T>(
         project,
@@ -200,28 +196,36 @@ fn draw_expanded_tracks<T: FoldedTiming, S>(
                 draw.timeline_x,
                 y,
                 draw.timeline_width,
+                input.theme.view_fg,
             );
+            let right = draw.timeline_x + draw.timeline_width;
             for projected in track.items {
                 let played_range = projected.played_range;
                 let mut item = projected.item;
-                let address =
-                    T::make_item_address(track.sequence_path.clone(), track.track_id, item.id());
-                if folded_drag.is_some_and(|drag| {
-                    drag.kind == folded_sequence::FoldedDragKind::Move
-                        && drag.preview(&address).is_some()
-                }) {
-                    continue;
-                }
-                if let Some(preview) = folded_drag.and_then(|drag| drag.preview_at(&address)) {
-                    item.set_times(preview.target_start, preview.target_end);
+                let id = item.id();
+                let mut address_slot = None;
+                let make_addr = |slot: &mut Option<ItemAddress>| {
+                    slot.get_or_insert_with(|| {
+                        T::make_item_address(track.sequence_path.clone(), track.track_id, id)
+                    })
+                };
+                if let Some(drag) = folded_drag {
+                    let addr = make_addr(&mut address_slot);
+                    if drag.kind == folded_sequence::FoldedDragKind::Move
+                        && drag.preview(addr).is_some()
+                    {
+                        continue;
+                    }
+                    if let Some(preview) = drag.preview_at(addr) {
+                        item.set_times(preview.target_start, preview.target_end);
+                    }
                 }
                 let (start, end) = (item.start(), item.end());
                 let (item_x, item_width) = item_rect(start, end, draw.timeline_x, draw.view);
-                if item_x + item_width <= draw.timeline_x
-                    || item_x >= draw.timeline_x + draw.timeline_width
-                {
+                if item_x + item_width <= draw.timeline_x || item_x >= right {
                     continue;
                 }
+                let address: &ItemAddress = make_addr(&mut address_slot);
                 let sequence_expanded = projected
                     .sequence_path
                     .as_ref()
@@ -230,31 +234,31 @@ fn draw_expanded_tracks<T: FoldedTiming, S>(
                     &mut state,
                     ExpandedItem {
                         y,
-                        span: (item_x, item_width),
+                        width: item_width,
                         item: &item,
-                        address: &address,
-                        selected: input.selected_nested_items.contains(&address),
+                        address,
+                        selected: input.selected_nested_items.contains(address),
                         sequence_expanded,
                         played_range,
                         has_sequence_path: projected.sequence_path.is_some(),
                     },
                 );
                 if let Some(duration) = T::to_next_duration(&item)
-                    && let Some(context) = SequenceTimeline::for_item(project, &address)
+                    && let Some(context) = SequenceTimeline::for_item(project, address)
                     && let Some(duration) =
-                        context.timeline_clip_transition_duration(project, &address, duration)
+                        context.timeline_clip_transition_duration(project, address, duration)
                 {
                     let drag_duration = input
                         .clip_transition_drag
-                        .filter(|drag| drag.outgoing == address)
+                        .filter(|drag| &drag.outgoing == address)
                         .map(|drag| {
                             drag.target_duration.and_then(|d| {
-                                context.timeline_clip_transition_duration(project, &address, d)
+                                context.timeline_clip_transition_duration(project, address, d)
                             })
                         });
                     clip_transitions.push((address.clone(), end, duration, drag_duration));
                 }
-                if let Some(drag) = folded_drag.filter(|drag| drag.preview_at(&address).is_some()) {
+                if let Some(drag) = folded_drag.filter(|drag| drag.preview_at(address).is_some()) {
                     draw_status_box(
                         draw,
                         (start, end),
@@ -265,28 +269,14 @@ fn draw_expanded_tracks<T: FoldedTiming, S>(
                     );
                 }
             }
-            let draw_clips = |clips: &mut Vec<ClipTransitionDraw>| {
-                for (address, cut, duration, drag_duration) in clips.drain(..) {
-                    draw_clip_transition(
-                        draw,
-                        &address,
-                        cut,
-                        duration,
-                        input.focused_transition,
-                        drag_duration,
-                        y,
-                        accent,
-                    );
-                }
-            };
-            finish_track(&mut state, y, &mut clip_transitions, &draw_clips);
-            draw_clips(&mut clip_transitions);
+            finish_track(&mut state, y, &mut clip_transitions);
+            flush_clip_transitions(draw, &mut clip_transitions, input.focused_transition, y, accent);
             draw_track_divider(
                 draw.painter,
                 draw.timeline_x,
                 y,
                 draw.timeline_width,
-                theme.sidebar_shade,
+                input.theme.sidebar_shade,
             );
         },
     );

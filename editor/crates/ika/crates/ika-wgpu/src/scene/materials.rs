@@ -116,7 +116,7 @@ impl Output {
 type BuiltinTable = [OnceLock<Arc<wgpu::RenderPipeline>>; BUILTIN_SHADERS.len() * Output::COUNT];
 
 fn builtin_index(source: &str) -> Option<usize> {
-    BUILTIN_SHADERS.iter().position(|&b| {
+    BUILTIN_SHADERS.iter().rposition(|&b| {
         source.len() == b.len() && (std::ptr::eq(source.as_ptr(), b.as_ptr()) || source == b)
     })
 }
@@ -134,8 +134,10 @@ fn get_builtin<'a>(
     output: Output,
 ) -> &'a Arc<wgpu::RenderPipeline> {
     table[builtin_slot(index, output)].get_or_init(|| {
-        compile_pipeline(device, layout, format, BUILTIN_SHADERS[index], output, true)
-            .expect("built-in Ika surface shader")
+        Arc::new(
+            compile_pipeline(device, layout, format, BUILTIN_SHADERS[index], output, true)
+                .expect("built-in Ika surface shader"),
+        )
     })
 }
 
@@ -176,7 +178,7 @@ fn compile_pipeline(
     source: &str,
     output: Output,
     builtin: bool,
-) -> Result<Arc<wgpu::RenderPipeline>, String> {
+) -> Result<wgpu::RenderPipeline, String> {
     let source = if builtin {
         std::borrow::Cow::Borrowed(source)
     } else {
@@ -190,7 +192,7 @@ fn compile_pipeline(
     } else {
         bindings::SURFACE_OVERLAY_ENTRY
     };
-    Ok(Arc::new(geometry_pipeline(
+    Ok(geometry_pipeline(
         device,
         layout,
         &module,
@@ -198,7 +200,7 @@ fn compile_pipeline(
         Vertex::LAYOUT,
         None,
         &[Some(gpu::color_target(format, output.blend()))],
-    )))
+    ))
 }
 
 pub(super) struct Renderer {
@@ -206,7 +208,7 @@ pub(super) struct Renderer {
     pipeline_layout: wgpu::PipelineLayout,
     sampler: wgpu::Sampler,
     fallback: wgpu::TextureView,
-    empty_values: wgpu::Buffer,
+    pub(super) empty_values: wgpu::Buffer,
     values: Cache<Arc<str>, wgpu::Buffer>,
     builtins: Arc<BuiltinTable>,
     pipelines: Cache<([u8; 32], Output), wgpu::RenderPipeline>,
@@ -222,6 +224,7 @@ impl Renderer {
     pub(super) fn new(
         device: &wgpu::Device,
         scene: &wgpu::BindGroupLayout,
+        sampler: wgpu::Sampler,
         fallback: wgpu::TextureView,
     ) -> Self {
         let f = ShaderStages::FRAGMENT;
@@ -253,13 +256,7 @@ impl Renderer {
         Self {
             bindings,
             pipeline_layout,
-            sampler: gpu::sampler(
-                device,
-                "Ika backdrop sampler",
-                true,
-                false,
-                [wgpu::AddressMode::ClampToEdge; 2],
-            ),
+            sampler,
             fallback,
             empty_values: gpu::buffer(
                 device,
@@ -558,22 +555,22 @@ impl Renderer {
         if values.samples.is_empty() {
             return Ok(None);
         }
-        if let Some(buffer) = self.values.get(&values.key) {
-            return Ok(Some(buffer.as_ref().clone()));
-        }
-        let bytes = std::mem::size_of_val(&*values.samples);
-        if bytes > device.limits().max_storage_buffer_binding_size as usize {
-            return Err("Ika layer data exceeds the WebGPU storage binding limit".into());
-        }
-        let buffer = gpu::buffer_init(
-            device,
-            "Ika immutable layer values",
-            &values.samples,
-            wgpu::BufferUsages::STORAGE,
-        );
-        self.values
-            .insert(Arc::clone(&values.key), Arc::new(buffer.clone()), bytes);
-        Ok(Some(buffer))
+        let buffer = gpu::cache_try_get_or_insert(&mut self.values, Arc::clone(&values.key), || {
+            let bytes = std::mem::size_of_val(&*values.samples);
+            if bytes > device.limits().max_storage_buffer_binding_size as usize {
+                return Err("Ika layer data exceeds the WebGPU storage binding limit".into());
+            }
+            Ok((
+                gpu::buffer_init(
+                    device,
+                    "Ika immutable layer values",
+                    &values.samples,
+                    wgpu::BufferUsages::STORAGE,
+                ),
+                bytes,
+            ))
+        })?;
+        Ok(Some(buffer.as_ref().clone()))
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -609,21 +606,11 @@ impl Renderer {
             .clone()
         } else {
             let key = (digest_bytes(source.as_bytes()), output);
-            match self.pipelines.get(&key) {
-                Some(pipeline) => pipeline,
-                None => {
-                    let pipeline = compile_pipeline(
-                        device,
-                        &self.pipeline_layout,
-                        format,
-                        source,
-                        output,
-                        false,
-                    )?;
-                    self.pipelines.insert(key, pipeline.clone(), source.len());
-                    pipeline
-                }
-            }
+            let layout = &self.pipeline_layout;
+            gpu::cache_try_get_or_insert(&mut self.pipelines, key, || {
+                compile_pipeline(device, layout, format, source, output, false)
+                    .map(|p| (p, source.len()))
+            })?
         };
         let [width, height] = size.map(|value| value as f32);
         let uniforms = SurfaceUniforms::new(
@@ -792,7 +779,7 @@ impl<'a> FlatFrame<'a> {
                             gpu::render_pipeline(
                                 &gpu.device,
                                 "Ika Gaussian backdrop",
-                                &layout,
+                                Some(&layout),
                                 &shader,
                                 (blur_bindings::VERTEX_ENTRY, blur_bindings::FRAGMENT_ENTRY),
                                 None,
@@ -850,7 +837,8 @@ impl<'a> FlatFrame<'a> {
                     let seed = Draw {
                         indices: seed.clone(),
                         kind: DrawKind::Geometry {
-                            texture: Arc::new(gpu.bind_image(&gpu.sampler, &backdrop.view)),
+                            texture: backdrop
+                                .image_bind(|| gpu.bind_image(&gpu.sampler, &backdrop.view)),
                             coverage: Coverage::Opaque,
                         },
                     };

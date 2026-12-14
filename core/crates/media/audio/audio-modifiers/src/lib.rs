@@ -70,6 +70,12 @@ pub struct AudioModifier {
     pub effect: AudioModifierEffect,
 }
 
+shrimply_property_model::modifier_model::impl_visit_timelines!(
+    AudioModifier,
+    ids: [id],
+    fields: [effect]
+);
+
 impl AudioModifier {
     pub fn new(effect: AudioModifierEffect) -> Self {
         Self {

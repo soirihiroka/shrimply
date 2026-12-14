@@ -1,31 +1,30 @@
-import logging
-import re
-import tempfile
 from collections.abc import Callable
 from contextlib import AbstractContextManager, nullcontext
 from dataclasses import dataclass
 from functools import lru_cache
+import logging
 from pathlib import Path
+import re
+import tempfile
 from typing import Literal, TypeVar
 
-import torch
+import env
 from pydantic import TypeAdapter
 from safetensors import safe_open
 from safetensors.torch import load_file, save_file
+import torch
 from torch import nn
 
-import env
-from api.pneuma.protocol import PitchMethod
+from api import gpu
+from api.pneuma.protocol import PitchMethod as PitchMethod
 
 logger = logging.getLogger("shrimply.pneuma")
-
 type ModelVersion = Literal["v2", "v3", "v3.2", "v3.3"]
 MODEL_VERSION_ADAPTER = TypeAdapter(ModelVersion)
 LEGACY_RVC_REPO_ID = "lj1995/VoiceConversionWebUI"
 TRAINING_SAMPLE_RATE = 48_000
 FILTER_LENGTH = 2_048
 MODEL_CACHE_DIR = Path.cwd() / ".cache" / "models"
-
 _M = TypeVar("_M", bound=nn.Module)
 _T = TypeVar("_T")
 
@@ -68,32 +67,24 @@ def autocast() -> AbstractContextManager[torch.autocast] | AbstractContextManage
 
 
 def empty_cache() -> None:
-    if get_device().type == "cuda":
-        torch.cuda.empty_cache()
-
-
-def is_cuda_oom(error: BaseException) -> bool:
-    return isinstance(error, torch.OutOfMemoryError) or "CUDA out of memory" in str(error)
+    gpu.clear_cuda_cache(get_device())
 
 
 def resolve_safetensors_asset(
-    *,
-    safetensors_path: Path,
-    convert_legacy: Callable[[Path, Path], Path | None],
-    asset_name: str,
-    download_legacy: Callable[[Path], Path],
+    *, safetensors_path: Path, convert_legacy: Callable[[Path, Path], Path | None],
+    asset_name: str, download_legacy: Callable[[Path], Path],
 ) -> Path:
     if safetensors_path.exists():
         return safetensors_path
-    with tempfile.TemporaryDirectory() as temp_dir_str:
-        source_path = download_legacy(Path(temp_dir_str))
-        if not source_path.exists():
-            raise RuntimeError(f"Downloader for {asset_name} returned non-existent path: {source_path}")
+    with tempfile.TemporaryDirectory() as tmp:
+        src = download_legacy(Path(tmp))
+        if not src.exists():
+            raise RuntimeError(f"Downloader for {asset_name} returned non-existent path: {src}")
         safetensors_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path = convert_legacy(source_path, safetensors_path) or safetensors_path
-        if not output_path.exists():
-            raise RuntimeError(f"Converting {asset_name} did not create safetensors file: {output_path}")
-    return output_path
+        out = convert_legacy(src, safetensors_path) or safetensors_path
+        if not out.exists():
+            raise RuntimeError(f"Converting {asset_name} did not create safetensors file: {out}")
+    return out
 
 
 @dataclass(frozen=True, slots=True)
@@ -125,19 +116,16 @@ VERSION_CONFIGS: dict[ModelVersion, ModelConfig] = {
 
 @lru_cache(maxsize=1)
 def chunk_config() -> tuple[int, int, int, int]:
-    device = get_device()
-    gpu_mem: int | None = None
-    if device.type == "cuda":
-        idx = device.index if device.index is not None else torch.cuda.current_device()
-        gpu_mem = int(torch.cuda.get_device_properties(idx).total_memory / 1024**3)
-    if gpu_mem is not None and gpu_mem <= 4:
-        return 1, 5, 30, 32
+    dev = get_device()
+    if dev.type == "cuda":
+        idx = dev.index if dev.index is not None else torch.cuda.current_device()
+        if int(torch.cuda.get_device_properties(idx).total_memory / 1024**3) <= 4:
+            return 1, 5, 30, 32
     return (3, 10, 60, 65) if use_half_precision() else (1, 6, 38, 41)
 
 
 def _validate_finite(weights: dict[str, torch.Tensor], context: str) -> None:
-    bad = [k for k, t in weights.items() if t.is_floating_point() and not torch.isfinite(t).all()]
-    if bad:
+    if bad := [k for k, t in weights.items() if t.is_floating_point() and not torch.isfinite(t).all()]:
         preview = ", ".join(bad[:10]) + ("" if len(bad) <= 10 else f", ... ({len(bad)} total)")
         raise ValueError(f"{context} contains non-finite tensors: {preview}")
 
@@ -149,9 +137,8 @@ def load_inference_checkpoint(path: Path) -> tuple[dict[str, torch.Tensor], int,
         metadata = f.metadata()
     if metadata is None:
         raise ValueError(f"Inference checkpoint metadata is missing: {path}")
-    sample_rate = int(metadata["sample_rate"])
-    if sample_rate != TRAINING_SAMPLE_RATE:
-        raise ValueError(f"Unsupported inference checkpoint sample rate: {sample_rate}")
+    if int(metadata["sample_rate"]) != TRAINING_SAMPLE_RATE:
+        raise ValueError(f"Unsupported inference checkpoint sample rate: {metadata['sample_rate']}")
     version = MODEL_VERSION_ADAPTER.validate_python(metadata["version"], strict=True)
     weights = load_file(path)
     _validate_finite(weights, f"Inference checkpoint {path}")
@@ -165,17 +152,10 @@ def convert_legacy_inference_checkpoint(path: Path) -> Path:
     raw = torch.load(path, map_location="cpu", weights_only=False)
     if not isinstance(raw, dict) or not isinstance(raw.get("weight"), dict):
         raise TypeError(f"Legacy inference checkpoint must be a dict with weight map: {path}")
-    if raw.get("f0") != 1:
-        raise ValueError(f"Legacy inference checkpoint must be an f0 model: {path}")
-    if raw.get("sr") not in {"48k", "48000", 48_000}:
-        raise ValueError(f"Unsupported legacy inference checkpoint sample rate: {raw.get('sr')!r}")
-    version_map: dict[object, ModelVersion] = {
-        "v2": "v2", 2: "v2", "2": "v2",
-        "v3": "v3", 3: "v3", "3": "v3",
-        "v3.2": "v3.2", 3.2: "v3.2", "3.2": "v3.2",
-    }
-    raw_version = raw.get("version")
-    if raw_version not in version_map:
+    if raw.get("f0") != 1 or raw.get("sr") not in {"48k", "48000", 48_000}:
+        raise ValueError(f"Unsupported legacy inference checkpoint format: {path}")
+    version_map: dict[object, ModelVersion] = {"v2": "v2", 2: "v2", "2": "v2", "v3": "v3", 3: "v3", "3": "v3", "v3.2": "v3.2", 3.2: "v3.2", "3.2": "v3.2"}
+    if (raw_version := raw.get("version")) not in version_map:
         raise ValueError(f"Unsupported legacy inference checkpoint version: {raw_version!r}")
     version = version_map[raw_version]
     cfg = VERSION_CONFIGS[version]
@@ -186,12 +166,10 @@ def convert_legacy_inference_checkpoint(path: Path) -> Path:
         cfg.upsample_initial_channel, cfg.upsample_kernel_sizes, cfg.spk_embed_dim,
         cfg.gin_channels, TRAINING_SAMPLE_RATE,
     ]
-    raw_cfg = raw.get("config")
-    if not isinstance(raw_cfg, list):
+    if not isinstance(raw_cfg := raw.get("config"), list):
         raise TypeError("Legacy inference checkpoint config must be a list")
     normalized = [
-        tuple(tuple(i) if isinstance(i, list) else i for i in e)
-        if isinstance(e, list) and any(isinstance(i, list) for i in e)
+        tuple(tuple(i) if isinstance(i, list) else i for i in e) if isinstance(e, list) and any(isinstance(i, list) for i in e)
         else tuple(e) if isinstance(e, list) else e
         for e in raw_cfg
     ]
@@ -210,37 +188,5 @@ def convert_legacy_inference_checkpoint(path: Path) -> Path:
             raise TypeError(f"Legacy inference checkpoint weight {k!r} is not a tensor")
         weights[k] = v.detach().cpu().float() if v.is_floating_point() else v.detach().cpu()
     _validate_finite(weights, f"Legacy checkpoint {path}")
-    save_file(
-        weights,
-        target,
-        metadata={
-            "experiment_name": target.stem,
-            "sample_rate": str(TRAINING_SAMPLE_RATE),
-            "version": version,
-            "epoch": str(epoch),
-        },
-    )
+    save_file(weights, target, metadata={"experiment_name": target.stem, "sample_rate": str(TRAINING_SAMPLE_RATE), "version": version, "epoch": str(epoch)})
     return target
-
-
-__all__ = [
-    "LEGACY_RVC_REPO_ID",
-    "ModelConfig",
-    "ModelVersion",
-    "PitchMethod",
-    "TRAINING_SAMPLE_RATE",
-    "VERSION_CONFIGS",
-    "autocast",
-    "chunk_config",
-    "convert_legacy_inference_checkpoint",
-    "empty_cache",
-    "get_device",
-    "hubert_output_layer",
-    "is_cuda_oom",
-    "load_inference_checkpoint",
-    "model_cache_dir",
-    "prepare_model",
-    "resolve_safetensors_asset",
-    "to_half_or_float",
-    "use_half_precision",
-]

@@ -280,6 +280,28 @@ pub enum FamilyEdit {
     },
 }
 
+fn read_control_font_families(
+    value: &serde_json::Value,
+    control: &crate::InspectorControl,
+) -> Result<Vec<ProjectFontFamily>, String> {
+    if control.kind != crate::ControlKind::FontFamilies {
+        return Err("font list is unavailable".to_string());
+    }
+    if let Some(families) = value.pointer(&control.path) {
+        return serde_json::from_value(families.clone())
+            .map_err(|error| format!("invalid font list: {error}"));
+    }
+    let parent = control
+        .path
+        .strip_suffix("/font_families")
+        .ok_or("font list is unavailable")?;
+    if matches!(value.pointer(parent), Some(serde_json::Value::Object(_))) {
+        Ok(Vec::new())
+    } else {
+        Err("font list is unavailable".to_string())
+    }
+}
+
 impl crate::InspectorController {
     pub fn control_font_families(
         &self,
@@ -287,22 +309,7 @@ impl crate::InspectorController {
         control: &crate::InspectorControl,
     ) -> Result<Vec<ProjectFontFamily>, String> {
         let (value, _) = self.control_graph_source(target)?;
-        if control.kind != crate::ControlKind::FontFamilies {
-            return Err("font list is unavailable".to_string());
-        }
-        if let Some(families) = value.pointer(&control.path) {
-            return serde_json::from_value(families.clone())
-                .map_err(|error| format!("invalid font list: {error}"));
-        }
-        let parent = control
-            .path
-            .strip_suffix("/font_families")
-            .ok_or("font list is unavailable")?;
-        if matches!(value.pointer(parent), Some(serde_json::Value::Object(_))) {
-            Ok(Vec::new())
-        } else {
-            Err("font list is unavailable".to_string())
-        }
+        read_control_font_families(&value, control)
     }
 
     pub fn edit_control_font_family(

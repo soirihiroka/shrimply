@@ -1,27 +1,17 @@
-use shrimply_vision::{FeatureOptions, FlowOptions, RgbaImage, good_features};
+use shrimply_vision::{FeatureOptions, FlowOptions, GrayImage, good_features};
 
-const MAXIMUM_FEATURES: usize = 1_000;
-const FEATURE_QUALITY: f64 = 0.01;
-const MINIMUM_FEATURE_DISTANCE: f64 = 12.0;
-const FEATURE_BLOCK_SIZE: usize = 3;
-const OPTICAL_FLOW_WINDOW: usize = 20;
-const OPTICAL_FLOW_PYRAMID_LEVELS: usize = 3;
-const OPTICAL_FLOW_ITERATIONS: usize = 20;
-const OPTICAL_FLOW_EPSILON: f64 = 0.01;
 pub(super) fn tracked_features(
     tracker: &mut Option<shrimply_affine_l1_stabilization::sparse::Tracker>,
-    previous: &RgbaImage,
-    current: &RgbaImage,
+    previous_gray: &GrayImage,
+    current_gray: &GrayImage,
 ) -> Result<Vec<[f32; 6]>, String> {
-    let previous_gray = previous.gray()?;
-    let current_gray = current.gray()?;
     let points = good_features(
-        &previous_gray,
+        previous_gray,
         FeatureOptions {
-            maximum: MAXIMUM_FEATURES,
-            quality: FEATURE_QUALITY,
-            minimum_distance: MINIMUM_FEATURE_DISTANCE,
-            block_size: FEATURE_BLOCK_SIZE,
+            maximum: 1_000,
+            quality: 0.01,
+            minimum_distance: 12.0,
+            block_size: 3,
         },
     )?;
     if points.len() < 4 {
@@ -30,14 +20,14 @@ pub(super) fn tracked_features(
     Ok(tracker
         .get_or_insert_with(shrimply_affine_l1_stabilization::sparse::Tracker::default)
         .track(
-            &previous_gray,
-            &current_gray,
+            previous_gray,
+            current_gray,
             &points,
             FlowOptions {
-                window: OPTICAL_FLOW_WINDOW,
-                maximum_level: OPTICAL_FLOW_PYRAMID_LEVELS,
-                iterations: OPTICAL_FLOW_ITERATIONS,
-                epsilon: OPTICAL_FLOW_EPSILON,
+                window: 20,
+                maximum_level: 3,
+                iterations: 20,
+                epsilon: 0.01,
                 minimum_eigenvalue: 0.0001,
             },
         )?

@@ -485,7 +485,7 @@ impl Workspace {
                 .map(|r| {
                     std::mem::size_of_val(r)
                         + r.origin.as_ref().map_or(0, |o| {
-                            o.location.source.len() + o.binding.as_ref().map_or(0, String::len)
+                            o.location.source.len() + o.binding.as_deref().map_or(0, str::len)
                         })
                 })
                 .sum::<usize>();

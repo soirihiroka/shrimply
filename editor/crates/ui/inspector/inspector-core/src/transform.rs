@@ -330,7 +330,7 @@ impl InspectorController {
         self.set_live_keyframe_graph_value_with_commit(
             target,
             path,
-            crate::timeline::serialize_value(&timeline),
+            crate::present::json(&timeline),
             commit,
         )
     }

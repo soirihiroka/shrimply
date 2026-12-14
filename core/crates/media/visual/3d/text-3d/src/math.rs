@@ -5,7 +5,7 @@ use panko::Vec2;
 
 pub(crate) fn boundary_contours(
     fill: &VertexBuffers<Point, u32>,
-) -> Result<Vec<Vec<Point>>, Text3dError> {
+) -> Result<Vec<Vec<Vec2>>, Text3dError> {
     let mut boundary = HashMap::new();
     for triangle in fill.indices.as_chunks::<3>().0 {
         let mut indices = [triangle[0], triangle[1], triangle[2]];
@@ -42,9 +42,13 @@ pub(crate) fn boundary_contours(
             "3D text outline contains an open boundary".into(),
         ));
     }
+    let point_vec = |idx: u32| {
+        let p = fill.vertices[idx as usize];
+        Vec2::new(p.x, p.y)
+    };
     let mut contours = Vec::new();
     while let Some((&start, _)) = outgoing.iter().find(|(_, next)| !next.is_empty()) {
-        let mut contour = vec![fill.vertices[start as usize]];
+        let mut contour = vec![point_vec(start)];
         let mut previous = start;
         let mut current = outgoing
             .get_mut(&start)
@@ -52,21 +56,18 @@ pub(crate) fn boundary_contours(
             .pop()
             .expect("nonempty boundary");
         while current != start {
-            let position = fill.vertices[current as usize];
+            let position = point_vec(current);
             contour.push(position);
             let Some(next) = outgoing.get_mut(&current).filter(|next| !next.is_empty()) else {
                 return Err(Text3dError(
                     "3D text outline contains an open boundary".to_string(),
                 ));
             };
-            let from = fill.vertices[previous as usize];
-            let incoming = Vec2::new(from.x - position.x, from.y - position.y);
+            let incoming = point_vec(previous) - position;
             // At touching contours, follow the first clockwise edge from the
             // reversed incoming edge. The filled face stays on the left.
             let turn = |index: u32| {
-                let point = fill.vertices[index as usize];
-                let direction = Vec2::new(point.x - position.x, point.y - position.y);
-                (-incoming.angle_to(direction)).rem_euclid(std::f32::consts::TAU)
+                (-incoming.angle_to(point_vec(index) - position)).rem_euclid(std::f32::consts::TAU)
             };
             let index = (0..next.len())
                 .min_by(|&a, &b| turn(next[a]).total_cmp(&turn(next[b])))
@@ -81,41 +82,13 @@ pub(crate) fn boundary_contours(
     Ok(contours)
 }
 
-const MAX_BEVEL_MITER: f32 = 2.0;
-
-pub(crate) fn contour_outward(contour: &[Point]) -> Option<Vec<Vec2>> {
-    let area = signed_area(contour);
-    if area.abs() <= f32::EPSILON {
-        return None;
-    }
-    Some(
-        (0..contour.len())
-            .map(|index| {
-                let previous = contour[(index + contour.len() - 1) % contour.len()];
-                let current = contour[index];
-                let next = contour[(index + 1) % contour.len()];
-                let edge_normal = |from: Point, to: Point| {
-                    let edge = Vec2::new(to.x - from.x, to.y - from.y).normalize_or_zero();
-                    // Extracted boundaries keep the filled region on the left.
-                    // The right normal points into empty space, including holes.
-                    Vec2::new(edge.y, -edge.x)
-                };
-                let a = edge_normal(previous, current);
-                let b = edge_normal(current, next);
-                let direction = (a + b).normalize_or_zero();
-                direction * (1.0 / direction.dot(a).abs().max(0.5)).min(MAX_BEVEL_MITER)
-            })
-            .collect(),
-    )
+#[cfg(test)]
+fn contour_outward(contour: &[Vec2]) -> Option<Vec<Vec2>> {
+    shrimply_scene_3d::extrude::contour_outward(contour, false)
 }
 
-pub(crate) fn signed_area(contour: &[Point]) -> f32 {
-    contour
-        .iter()
-        .zip(contour.iter().cycle().skip(1))
-        .map(|(a, b)| a.x * b.y - b.x * a.y)
-        .sum()
-}
+#[cfg(test)]
+use shrimply_scene_3d::extrude::signed_area;
 
 #[cfg(test)]
 mod tests {

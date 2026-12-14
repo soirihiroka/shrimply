@@ -20,6 +20,7 @@ use crate::modifier_input::{
 const MAXIMUM_MASK_WORKERS: usize = 6;
 const MAX_RETAINED_TERMINAL_JOBS: usize = 256;
 const MASK_FLUSH_BATCH: usize = 32;
+const CANCELLED: &str = "transparent fill analysis cancelled";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Status {
@@ -278,7 +279,7 @@ fn analyze_frames(
             scope.spawn(move || {
                 while let Ok(job) = job_rx.lock().expect("mask worker queue poisoned").recv() {
                     let png = if cancelled.is_cancelled() {
-                        Err("transparent fill analysis cancelled".into())
+                        Err(CANCELLED.into())
                     } else {
                         panko::transparent_fill_mask(
                             &job.rgba,
@@ -343,7 +344,7 @@ fn analyze_frames(
                 },
             )?
             else {
-                return Err("transparent fill analysis cancelled".into());
+                return Err(CANCELLED.into());
             };
             if rgba.len() != expected_rgba {
                 return Err(format!(
@@ -393,11 +394,11 @@ fn analyze_frames(
     })?;
     JOBS.update_active(&input.identity, run_id, |job| {
         if job.cancel.is_cancelled() {
-            return Err("transparent fill analysis cancelled".into());
+            return Err(CANCELLED.into());
         }
         cache.publish_analysis(staging_key, &input.identity.cache_key, width, height, total)?;
         job.status = Status::Complete;
         Ok(())
     })
-    .unwrap_or_else(|| Err("transparent fill analysis cancelled".into()))
+    .unwrap_or_else(|| Err(CANCELLED.into()))
 }

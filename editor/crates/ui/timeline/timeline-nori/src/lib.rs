@@ -4,19 +4,14 @@ mod menu;
 pub use menu::*;
 pub mod audio_selection;
 pub mod caption_speech;
-mod compute_job;
 pub mod import;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod recording;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod silence;
-mod track_add;
-#[cfg(not(target_arch = "wasm32"))]
-pub mod transcription;
 pub mod video_selection;
-pub use track_add::*;
-
-pub use shrimply_timeline_edit::{TrackAddAction, TrackAddMenuEntry, track_add_menu};
+pub use scene::TrackAddOutcome;
+pub use shrimply_timeline_edit::{
+    TrackAddAction, TrackAddMenuEntry, TrackAddSettings, track_add_menu,
+};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[repr(u8)]

@@ -54,7 +54,14 @@ pub fn update_dragged_group(
     y: f64,
     snap_repository: &SnapRepo,
 ) {
-    let previous = (group.collision_mode == DragCollisionMode::Block).then(|| drag_position(group));
+    let previous = (group.collision_mode == DragCollisionMode::Block).then(|| {
+        (
+            group.target_start,
+            group.track_offsets,
+            group.new_tracks.clone(),
+            group.valid_drop,
+        )
+    });
     let content_y = y + view.scroll_y;
     let target = Time::from_seconds_f64(x_to_time(x, view)).signed_sub(group.pointer_offset);
     let target = crate::snapping::snap_to_frame(snap_repository, target, project.frame_step());
@@ -115,19 +122,10 @@ pub fn update_dragged_group(
     resolve_dragged_group(project, group, previous);
 }
 
-fn drag_position(group: &DraggedGroup) -> DragPosition {
-    DragPosition {
-        target_start: group.target_start,
-        track_offsets: group.track_offsets,
-        new_tracks: group.new_tracks.clone(),
-        valid_drop: group.valid_drop,
-    }
-}
-
 fn resolve_dragged_group(
     project: &Project,
     group: &mut DraggedGroup,
-    previous: Option<DragPosition>,
+    previous: Option<(Time, [isize; 4], Vec<(TrackKind, usize)>, bool)>,
 ) {
     group.overwrite_indicators.clear();
     group.blocked_indicators.clear();
@@ -151,8 +149,7 @@ fn resolve_dragged_group(
                 group.preview_status = DragPreviewStatus::Blocked;
                 return;
             }
-            let new_tracks = &group.new_tracks;
-            let items = &group.items;
+            let (new_tracks, items) = (&group.new_tracks, &group.items);
             fill_collision_indicators_by(
                 project,
                 &placements,
@@ -176,11 +173,9 @@ fn resolve_dragged_group(
             if let Some(placements) = dragged_group_placements(project, group) {
                 fill_placement_indicators(&placements, &mut group.blocked_indicators);
             }
-            if let Some(prev) = previous {
-                group.target_start = prev.target_start;
-                group.track_offsets = prev.track_offsets;
-                group.new_tracks = prev.new_tracks;
-                group.valid_drop = prev.valid_drop;
+            if let Some((start, offsets, new_tracks, valid)) = previous {
+                (group.target_start, group.track_offsets, group.new_tracks, group.valid_drop) =
+                    (start, offsets, new_tracks, valid);
             }
             group.preview_status = DragPreviewStatus::Blocked;
         }
@@ -219,24 +214,20 @@ pub fn item_natural_end_edges_at_address(project: &Project, address: &ItemAddres
 }
 
 fn item_natural_end_edges(project: &Project, item: &ItemRef<'_>) -> Vec<Time> {
-    let mut local = Vec::new();
-    match item {
+    let (start, end, first, interval) = match item {
         ItemRef::Video(item) => {
             let duration = shrimply_project_document::source_events::duration_for_item(
                 item,
                 project.canvas_size,
             );
-            let first = video_natural_end_position(item, duration).filter(|m| *m > item.start);
-            push_natural_end_times(
-                &mut local,
+            (
                 item.start,
                 item.end,
-                first,
+                video_natural_end_position(item, duration).filter(|m| *m > item.start),
                 video_natural_end_interval(item),
-            );
+            )
         }
-        ItemRef::Audio(item) => push_natural_end_times(
-            &mut local,
+        ItemRef::Audio(item) => (
             item.start,
             item.end,
             media_item_natural_end_position(
@@ -253,8 +244,10 @@ fn item_natural_end_edges(project: &Project, item: &ItemRef<'_>) -> Vec<Time> {
                 item.repeat_strategy,
             ),
         ),
-        ItemRef::Comment(_) | ItemRef::Caption(_) => {}
-    }
+        ItemRef::Comment(_) | ItemRef::Caption(_) => return Vec::new(),
+    };
+    let mut local = Vec::new();
+    crate::math::for_each_natural_end(start, end, start, first, interval, |t| local.push(t));
     local
 }
 
@@ -314,16 +307,6 @@ pub fn item_natural_resize_candidates_at_address(
         ]);
     }
     targets
-}
-
-fn push_natural_end_times(
-    edges: &mut Vec<Time>,
-    start: Time,
-    end: Time,
-    first: Option<Time>,
-    interval: Option<Time>,
-) {
-    crate::math::for_each_natural_end(start, end, start, first, interval, |t| edges.push(t));
 }
 
 pub fn target_track_index(group: &DraggedGroup, item: &DraggedGroupItem) -> Option<usize> {
@@ -390,7 +373,7 @@ pub fn move_dragged_group(project: &mut Project, group: &DraggedGroup) -> Option
     commit_placements_all(
         project,
         &placements,
-        |kind| new_track_indices(group, kind),
+        |kind| crate::rows::filtered_track_indices(&group.new_tracks, kind),
         overwrite,
         true,
     )

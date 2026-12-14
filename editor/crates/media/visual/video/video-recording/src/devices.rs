@@ -43,6 +43,27 @@ fn choice_descriptor(
     )
 }
 
+pub(crate) fn camera_device_descriptor(
+    id: impl Into<String>,
+    name: impl Into<String>,
+    features: Vec<DeviceFeatureDescriptor>,
+) -> LiveDeviceDescriptor {
+    let device_type = if cfg!(target_os = "linux") {
+        "v4l2_camera"
+    } else if cfg!(windows) {
+        "dshow_camera"
+    } else {
+        "avfoundation_camera"
+    };
+    LiveDeviceDescriptor {
+        id: id.into(),
+        name: name.into(),
+        media: LiveMediaKind::Video,
+        device_type: device_type.into(),
+        features,
+    }
+}
+
 pub(crate) fn screen_device_descriptor() -> LiveDeviceDescriptor {
     let device_type = if cfg!(target_os = "linux") {
         "pipewire_screen"
@@ -109,12 +130,26 @@ pub(crate) fn fps_choice_descriptor(supported: &[(u32, u32)]) -> DeviceFeatureDe
 }
 
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-pub(crate) fn resolution_choice_descriptor(sizes: &[(u32, u32)]) -> DeviceFeatureDescriptor {
+pub(crate) fn resolution_choice_descriptor(
+    sizes: impl IntoIterator<Item = (u32, u32)>,
+) -> DeviceFeatureDescriptor {
+    let mut sizes: Vec<_> = sizes
+        .into_iter()
+        .filter(|&(width, height)| width > 0 && height > 0)
+        .collect();
+    sizes.sort_unstable_by_key(|&(width, height)| {
+        (
+            std::cmp::Reverse(u64::from(width) * u64::from(height)),
+            width,
+            height,
+        )
+    });
+    sizes.dedup();
     choice_descriptor(
         "resolution",
         "Resolution",
         "Auto",
-        sizes.iter().map(|&(w, h)| {
+        sizes.into_iter().map(|(w, h)| {
             let value = format!("{w}x{h}");
             (value.clone(), value)
         }),

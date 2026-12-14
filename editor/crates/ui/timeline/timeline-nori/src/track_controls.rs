@@ -7,7 +7,6 @@ use crate::rows::{
 };
 use nori::button;
 use renderer::Align2;
-use std::io::Write;
 
 pub fn visible_row_range(view: TimelineViewState, bounds: std::ops::Range<f64>) -> (usize, usize) {
     let top = (bounds.start - RULER_HEIGHT + view.scroll_y).max(0.0);
@@ -27,6 +26,7 @@ pub(crate) fn track_index_prefix(kind: TrackKind) -> char {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_track_label_pane(
     painter: &TimelinePainter,
     project: &Project,
@@ -36,6 +36,7 @@ pub(crate) fn draw_track_label_pane(
     controls: &mut TrackControlDraw<'_>,
     view: TimelineViewState,
     vertical_bounds: std::ops::Range<f64>,
+    theme: &crate::theme::Theme,
 ) {
     let label_width = view.label_width();
     let (row_top, height) = (vertical_bounds.start, vertical_bounds.end);
@@ -43,7 +44,6 @@ pub(crate) fn draw_track_label_pane(
         return;
     }
 
-    let theme = crate::theme::current();
     painter.rect_filled(rect(0.0, 0.0, label_width, height), 0, theme.view_bg);
     let row_painter = painter.with_clip_rect(rect(0.0, row_top, label_width, height - row_top));
     let mut text_buf = [0u8; 24];
@@ -55,7 +55,10 @@ pub(crate) fn draw_track_label_pane(
         }
         let track_row = match entry {
             LayoutRow::Virtual(key) => {
-                let label = format_track_label(&mut text_buf, key.kind, key.track_index);
+                let label = crate::math::fmt_stack(
+                    &mut text_buf,
+                    format_args!("{}{}", track_index_prefix(key.kind), key.track_index),
+                );
                 draw_track_label(
                     &row_painter,
                     y,
@@ -64,20 +67,29 @@ pub(crate) fn draw_track_label_pane(
                     label,
                     color(key.kind).alpha_multiply(0.65),
                     false,
-                    &theme,
+                    theme,
                 );
                 continue;
             }
             LayoutRow::Real(row) => row,
         };
         let Some(key) = track_row.root_key else {
-            let kind = track_row.address.kind();
-            draw_folded_track_label(&row_painter, y, kind, track_row.depth, label_width, &theme);
+            draw_folded_track_label(
+                &row_painter,
+                y,
+                track_row.address.kind(),
+                track_row.depth,
+                label_width,
+                theme,
+            );
             continue;
         };
 
         let index = projected_track_index(key, virtual_tracks);
-        let label = format_track_label(&mut text_buf, key.kind, index);
+        let label = crate::math::fmt_stack(
+            &mut text_buf,
+            format_args!("{}{}", track_index_prefix(key.kind), index),
+        );
         draw_track_label(
             &row_painter,
             y,
@@ -86,7 +98,7 @@ pub(crate) fn draw_track_label_pane(
             label,
             color(key.kind),
             selected_tracks.contains(&track_row.address),
-            &theme,
+            theme,
         );
 
         for action in track_buttons(key.kind) {
@@ -114,34 +126,30 @@ pub(crate) fn draw_track_label_pane(
             } else {
                 theme.view_fg
             };
-            let icon_bounds = draw_track_icon_button(
-                &row_painter,
-                bounds,
-                btn_color,
-                (key, action),
-                checked,
-                controls,
-            );
+            let id = (key, action);
+            let mut config = button::Config::new(bounds, btn_color)
+                .style(button::Style::Flat)
+                .padding(button::Padding::ImageButton)
+                .checked(checked);
+            if controls.touch {
+                config = config.interaction(false, controls.touch_pressed == Some(id));
+            }
+            let frame = controls.buttons.entry(id).or_default().draw(config);
+            frame.paint(row_painter.canvas());
+            *controls.animation_active |= frame.animating;
             if let Some(icon) = icon {
                 draw_icon_with_stylesheet(
                     &row_painter,
-                    icon_bounds,
+                    frame.content_bounds,
                     Icon(icon),
                     btn_color,
                     stylesheet,
                 );
             } else {
-                draw_track_toggle_icon(&row_painter, icon_bounds, key.kind, checked, btn_color);
+                draw_track_toggle_icon(&row_painter, frame.content_bounds, key.kind, checked, btn_color);
             }
         }
     }
-}
-
-fn format_track_label<'a>(buf: &'a mut [u8; 24], kind: TrackKind, index: usize) -> &'a str {
-    let mut cursor = &mut buf[..];
-    let _ = write!(cursor, "{}{}", track_index_prefix(kind), index);
-    let len = 24 - cursor.len();
-    std::str::from_utf8(&buf[..len]).unwrap_or("")
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -192,7 +200,6 @@ fn draw_folded_track_label(
     const BRANCH_LENGTH: f32 = 12.0;
     let branch_x = TRACK_INDEX_PADDING as f32 + depth as f32 * INDENT;
     let center_y = (y + TRACK_HEIGHT * 0.5) as f32;
-    let stroke = Stroke::new(1.0, track_kind_label_color(kind));
     painter.rect_filled(
         rect(0.0, y, label_width, TRACK_HEIGHT - 1.0),
         0,
@@ -201,37 +208,11 @@ fn draw_folded_track_label(
     painter.stroke_segments(
         [
             [vec2(branch_x, y as f32), vec2(branch_x, center_y)],
-            [
-                vec2(branch_x, center_y),
-                vec2(branch_x + BRANCH_LENGTH, center_y),
-            ],
+            [vec2(branch_x, center_y), vec2(branch_x + BRANCH_LENGTH, center_y)],
         ],
-        stroke,
+        Stroke::new(1.0, track_kind_label_color(kind)),
     );
     draw_track_divider(painter, 0.0, y, label_width, theme.sidebar_shade);
-}
-
-fn draw_track_icon_button(
-    painter: &TimelinePainter,
-    bounds: Rect,
-    color: Color,
-    id: TrackButtonId,
-    checked: bool,
-    controls: &mut TrackControlDraw<'_>,
-) -> Rect {
-    let config = button::Config::new(bounds, color)
-        .style(button::Style::Flat)
-        .padding(button::Padding::ImageButton)
-        .checked(checked);
-    let config = if controls.touch {
-        config.interaction(false, controls.touch_pressed == Some(id))
-    } else {
-        config
-    };
-    let frame = controls.buttons.entry(id).or_default().draw(config);
-    frame.paint(painter.canvas());
-    *controls.animation_active |= frame.animating;
-    frame.content_bounds
 }
 
 pub fn track_enabled(project: &Project, key: TrackKey) -> bool {
@@ -276,8 +257,11 @@ pub(crate) fn track_button_bounds(
     view: TimelineViewState,
     (key, action): TrackButtonId,
 ) -> Option<Rect> {
-    let row = row_for_track(project, key.kind, key.track_index)?;
-    crate::math::track_button_bounds_for_row(view, row, action)
+    crate::math::track_button_bounds_for_row(
+        view,
+        row_for_track(project, key.kind, key.track_index)?,
+        action,
+    )
 }
 
 fn track_buttons(kind: TrackKind) -> impl Iterator<Item = TrackLabelAction> {
@@ -316,7 +300,7 @@ pub fn select_track(
         selection_state::selected_tracks(selection)
             .into_iter()
             .filter(|track| track.kind == key.kind)
-            .collect::<Vec<_>>()
+            .collect()
     } else {
         Vec::new()
     };
@@ -324,14 +308,14 @@ pub fn select_track(
         let anchor = selection_state::focused_track(selection)
             .filter(|track| track.kind == key.kind)
             .unwrap_or(key);
-        for track_index in
-            anchor.track_index.min(key.track_index)..=anchor.track_index.max(key.track_index)
-        {
-            selected.push(TrackKey {
-                kind: key.kind,
-                track_index,
-            });
-        }
+        let (lo, hi) = (
+            anchor.track_index.min(key.track_index),
+            anchor.track_index.max(key.track_index),
+        );
+        selected.extend((lo..=hi).map(|track_index| TrackKey {
+            kind: key.kind,
+            track_index,
+        }));
     } else if toggle {
         if let Some(index) = selected.iter().position(|track| *track == key) {
             selected.remove(index);

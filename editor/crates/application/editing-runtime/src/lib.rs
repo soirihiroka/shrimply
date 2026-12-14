@@ -32,11 +32,11 @@ use shrimply_editor_state::{
 };
 use shrimply_preview_render_vulkan::analysis::transparent_fill as transparent_fill_analysis;
 use shrimply_project_document::project::{
-    self as document, AudioSource, ItemAddress, ManimParameter, ManimParameterValue, Project,
-    SequenceScopeId, TrackRef, VideoItemContent, caption_languages,
+    self as document, AudioItem, AudioSource, ItemAddress, ManimParameter, ManimParameterValue,
+    Project, SequenceScopeId, TrackRef, VideoItemContent, caption_languages,
 };
 use shrimply_project_service::ProjectClient;
-use shrimply_resource_pipeline::process;
+use shrimply_resource_pipeline::{CancelToken, process};
 use shrimply_rpc::editing::{
     self as editing_rpc,
     editing_service_server::{EditingService, EditingServiceServer},
@@ -80,6 +80,47 @@ pub(crate) fn to_json(value: &impl Serialize) -> Result<Value, String> {
     serde_json::to_value(value).map_err(text)
 }
 
+pub(crate) fn to_json_vec<T: Serialize>(
+    items: impl IntoIterator<Item = T>,
+) -> Result<Vec<Value>, String> {
+    items.into_iter().map(|v| to_json(&v)).collect()
+}
+
+macro_rules! decode {
+    ($ty:ty, $value:expr) => {
+        serde_json::from_value::<$ty>($value).map_err(crate::text)?
+    };
+}
+pub(crate) use decode;
+
+pub(crate) struct CancelOnDrop(pub(crate) CancelToken);
+
+impl Drop for CancelOnDrop {
+    fn drop(&mut self) {
+        self.0.cancel();
+    }
+}
+
+pub(crate) struct WorkerChannel<Req, Res> {
+    pub(crate) send: async_channel::Sender<Req>,
+    pub(crate) receive: async_channel::Receiver<Res>,
+}
+
+impl<Req: Send + 'static, Res: Send + 'static> WorkerChannel<Req, Res> {
+    pub(crate) fn spawn(mut run: impl FnMut(Req) -> Res + Send + 'static) -> Self {
+        let (send, incoming) = async_channel::bounded(1);
+        let (outgoing, receive) = async_channel::bounded(1);
+        thread::spawn(move || {
+            while let Ok(req) = incoming.recv_blocking() {
+                if outgoing.send_blocking(run(req)).is_err() {
+                    break;
+                }
+            }
+        });
+        Self { send, receive }
+    }
+}
+
 pub(crate) fn active_project_path() -> PathBuf {
     document::normalized_project_path(&document::active_project_path())
 }
@@ -99,11 +140,34 @@ pub(crate) fn full_project_change(project: &Project) -> ProjectChange {
     }
 }
 
+pub(crate) fn refresh_inspector(player: &SharedPlayerState) {
+    player_state::refresh_project(
+        player,
+        ProjectChange {
+            inspector: true,
+            ..Default::default()
+        },
+    );
+}
+
+pub(crate) fn refresh_video_inspector(player: &SharedPlayerState) {
+    player_state::refresh_project(
+        player,
+        ProjectChange {
+            video: true,
+            inspector: true,
+            ..Default::default()
+        },
+    );
+}
+
 struct Work {
     command: BridgeCommand,
     response: oneshot::Sender<Result<Value, String>>,
-    canceled: Arc<AtomicBool>,
+    canceled: CancelToken,
 }
+
+type WaveformQuery = (Uuid, oneshot::Sender<Option<(AudioItem, u32)>>);
 
 struct Server {
     socket_path: PathBuf,
@@ -181,7 +245,7 @@ fn start_session(
         .to_owned();
     let (presence_sender, presence_receiver) = async_channel::bounded::<Work>(WORK_QUEUE_CAPACITY);
     let (sender, receiver) = async_channel::bounded::<Work>(WORK_QUEUE_CAPACITY);
-    let (waveform_sender, waveform_receiver) = async_channel::bounded::<waveforms::Request>(1);
+    let (waveform_sender, waveform_receiver) = async_channel::bounded::<WaveformQuery>(1);
     let stop = Arc::new(AtomicBool::new(false));
     let shutdown = CancellationToken::new();
     let service = EditingRpc {
@@ -189,7 +253,7 @@ fn start_session(
         sender,
         presence_sender,
         waveform_sender,
-        waveform_source: remote.as_ref().map(|r| r.borrow().waveform_source()),
+        waveform_source: remote.as_ref().map(|r| r.borrow().media.waveform_source()),
         shutdown: shutdown.clone(),
     };
     let (server_stop, server_shutdown) = (stop.clone(), shutdown.clone());
@@ -212,14 +276,14 @@ fn start_session(
     let peers = Rc::new(RefCell::new(peers::Peers::default()));
     let waveform_project = project.clone();
     let waveform_task = context.spawn_local(async move {
-        while let Ok(request) = waveform_receiver.recv().await {
-            if !request.reply.is_closed() {
+        while let Ok((item_id, reply)) = waveform_receiver.recv().await {
+            if !reply.is_closed() {
                 let project = waveform_project.borrow();
                 let item = project
                     .audio_items()
-                    .find(|item| item.id == request.item && waveform::supports(item))
+                    .find(|item| item.id == item_id && waveform::supports(item))
                     .map(|item| (item.clone(), waveform::chunks_per_second(project.fps)));
-                let _ = request.reply.send(item);
+                let _ = reply.send(item);
             }
         }
     });
@@ -232,7 +296,7 @@ fn start_session(
             let BridgeCommand::SessionUpdates(request) = work.command else {
                 unreachable!("the presence queue only accepts session updates");
             };
-            let result = if work.canceled.load(Ordering::Acquire) {
+            let result = if work.canceled.is_cancelled() {
                 Err("editing API client canceled the request".into())
             } else {
                 let SessionUpdates {
@@ -246,18 +310,13 @@ fn start_session(
                 let mut peers = actor_peers.borrow_mut();
                 peers.update(presence, performance);
                 let mut participants = peers.active();
-                let remote = presence_remote.as_ref().map(|remote| {
-                    {
-                        let mut remote = remote.borrow_mut();
-                        if let Some(inventory) = device_inventory {
-                            remote.set_inventory(inventory);
-                        }
-                        remote.request_recordings(recording_requests);
-                    }
-                    remote.borrow()
+                let remote = presence_remote.as_ref().map(|r| {
+                    r.borrow_mut()
+                        .apply_client_updates(device_inventory, recording_requests);
+                    r.borrow()
                 });
                 if let Some(remote) = &remote {
-                    participants.extend_from_slice(remote.participants());
+                    participants.extend_from_slice(&remote.participants);
                 }
                 participants.retain(|p| p.id != caller);
                 participants.sort_by_key(|p| p.id);
@@ -271,7 +330,7 @@ fn start_session(
                     project: (known_version != Some(version))
                         .then(|| presence_project.borrow().clone()),
                     participants,
-                    sync_error: remote.as_ref().and_then(|r| r.sync_error()),
+                    sync_error: remote.as_ref().and_then(|r| r.last_error.clone()),
                     server_connected: remote.as_ref().map(|r| r.connected),
                     mesh: remote.as_ref().map(|r| r.mesh.clone()),
                     server_version: remote.and_then(|r| r.server_version.clone()),
@@ -291,7 +350,7 @@ fn start_session(
                 &work.command,
                 BridgeCommand::Execute(_) | BridgeCommand::Snapshot
             );
-            let result = if work.canceled.load(Ordering::Acquire) {
+            let result = if work.canceled.is_cancelled() {
                 Err("editing API client canceled the request".into())
             } else {
                 match work.command {
@@ -307,7 +366,7 @@ fn start_session(
                                 peers: &command_peers,
                             },
                             call,
-                            work.canceled.clone(),
+                            work.canceled,
                         )
                         .await
                     }
@@ -344,19 +403,21 @@ fn start_session(
                         .and_then(|s| to_json(&s)),
                 }
             };
-            let mut result = if annotate {
+            let result = if annotate {
                 result.and_then(|value| {
-                    shrimply_editing_api::preview::with_state(value, &project.borrow(), "headless")
+                    let mut value = shrimply_editing_api::preview::with_state(
+                        value,
+                        &project.borrow(),
+                        "headless",
+                    )?;
+                    if let Some(remote) = &remote_actor {
+                        remote.borrow().annotate(&mut value);
+                    }
+                    Ok(value)
                 })
             } else {
                 result
             };
-            if annotate
-                && let Some(remote) = &remote_actor
-                && let Ok(value) = &mut result
-            {
-                remote.borrow().annotate(value);
-            }
             let closing = result
                 .as_ref()
                 .is_ok_and(|v| v.get("closing").and_then(Value::as_bool) == Some(true));
@@ -399,7 +460,7 @@ struct EditingRpc {
     project_path: Arc<str>,
     sender: async_channel::Sender<Work>,
     presence_sender: async_channel::Sender<Work>,
-    waveform_sender: async_channel::Sender<waveforms::Request>,
+    waveform_sender: async_channel::Sender<WaveformQuery>,
     waveform_source: Option<(ProjectClient, Uuid)>,
     shutdown: CancellationToken,
 }
@@ -449,8 +510,8 @@ impl EditingRpc {
             &self.sender
         };
         let (response, receive) = oneshot::channel();
-        let canceled = Arc::new(AtomicBool::new(false));
-        let _cancel = CancelWork(canceled.clone());
+        let canceled = CancelToken::default();
+        let _cancel = CancelOnDrop(canceled.clone());
         let execute = async {
             queue
                 .send(Work {
@@ -470,14 +531,6 @@ impl EditingRpc {
         tokio::time::timeout(timeout, execute)
             .await
             .map_err(|_| Status::deadline_exceeded("editing API response timed out"))?
-    }
-}
-
-struct CancelWork(Arc<AtomicBool>);
-
-impl Drop for CancelWork {
-    fn drop(&mut self) {
-        self.0.store(true, Ordering::Release);
     }
 }
 
@@ -546,7 +599,7 @@ impl EditingService for EditingRpc {
             loop {
                 let (reply, receive) = oneshot::channel();
                 self.waveform_sender
-                    .send(waveforms::Request { item, reply })
+                    .send((item, reply))
                     .await
                     .map_err(|_| Status::unavailable("editing service is closing"))?;
                 if let Some((item, density)) = receive
@@ -570,7 +623,7 @@ impl EditingService for EditingRpc {
     }
 }
 
-pub fn snapshot(
+pub(crate) fn snapshot(
     project: &Rc<RefCell<Project>>,
     player: &SharedPlayerState,
     selection: &SharedSelectionState,
@@ -625,28 +678,21 @@ pub fn snapshot(
 }
 
 async fn apply_edit(
-    context: execute::Context<'_>,
+    context: &execute::Context<'_>,
     request: EditRequest,
     allow_rebase: bool,
-    canceled: Arc<AtomicBool>,
+    canceled: CancelToken,
 ) -> Result<Value, String> {
     use shrimply_editing_api::protocol::EditOperation;
     use shrimply_project_document::project::ProjectChanges;
 
-    let execute::Context {
-        project: live,
-        player,
-        selection,
-        preferences,
-        remote,
-        ..
-    } = context;
-    let default_visual_duration = preferences::snapshot(preferences).default_visual_duration;
-    if canceled.load(Ordering::Acquire) {
+    let default_visual_duration =
+        preferences::snapshot(context.preferences).default_visual_duration;
+    if canceled.is_cancelled() {
         return Err("editing API client canceled the edit".into());
     }
     let project_path = active_project_path();
-    let project = live.borrow().clone();
+    let project = context.project.borrow().clone();
     let mut original = content_revision(&project)?;
     let text_base = (allow_rebase
         && request.operations.iter().all(|op| {
@@ -658,8 +704,8 @@ async fn apply_edit(
             )
         }))
     .then(|| project.clone());
-    let playhead_frame = player_state::current_time(player).as_frame(project.fps);
-    let active_scope = selection_state::active_scope(selection);
+    let playhead_frame = player_state::current_time(context.player).as_frame(project.fps);
+    let active_scope = selection_state::active_scope(context.selection);
     let history_label = request.history_label.clone();
     let worker_path = project_path.clone();
     let mut prepared = run_cancellable("editing API edit", &canceled, move || {
@@ -677,7 +723,7 @@ async fn apply_edit(
         return Err("project path changed while the editing API edit was being prepared".into());
     }
     {
-        let current = live.borrow();
+        let current = context.project.borrow();
         let revision = content_revision(&current)?;
         if revision != original {
             let Some(base) = &text_base else {
@@ -692,55 +738,44 @@ async fn apply_edit(
         }
         prepared.project.copy_view_state_from(&current);
     }
-    let duration_frame = shrimply_editing_api::query::frame_time_from_time(
+    let duration = shrimply_editing_api::query::frame_time_from_time(
         prepared.project.duration(),
         prepared.project.fps,
         true,
     );
-    let results = prepared.results()?;
+    let operations = prepared.results()?;
     prepared.ensure_linked_sources_current()?;
-    if content_revision(&prepared.project)? == original {
-        return to_json(&EditResponse {
-            operations: results,
-            duration: duration_frame,
-            revision: player_state::snapshot(player).revision,
-        });
-    }
-    if canceled.load(Ordering::Acquire) {
-        return Err("editing API client canceled the edit before commit".into());
-    }
-    prepared.promote()?;
-    if canceled.load(Ordering::Acquire) {
-        prepared.discard_promoted();
-        return Err("editing API client canceled the edit before commit".into());
-    }
-    match commit_candidate(
-        live,
-        remote,
-        prepared.project.clone(),
-        &original,
-        &history_label,
-        None,
-        &canceled,
-    )
-    .await
-    {
-        Ok((candidate, _)) => {
-            prepared.project = candidate;
-            if remote.is_some() {
+    if content_revision(&prepared.project)? != original {
+        if canceled.is_cancelled() {
+            return Err("editing API client canceled the edit before commit".into());
+        }
+        prepared.promote()?;
+        if canceled.is_cancelled() {
+            prepared.discard_promoted();
+            return Err("editing API client canceled the edit before commit".into());
+        }
+        match context
+            .commit(
+                prepared.project.clone(),
+                &original,
+                &history_label,
+                None,
+                &canceled,
+            )
+            .await
+        {
+            Ok(()) if context.remote.is_some() => prepared.discard_promoted(),
+            Ok(()) => {}
+            Err(error) => {
                 prepared.discard_promoted();
+                return Err(error);
             }
         }
-        Err(error) => {
-            prepared.discard_promoted();
-            return Err(error);
-        }
     }
-    replace_live_project(live, player, selection, prepared.project);
     to_json(&EditResponse {
-        operations: results,
-        duration: duration_frame,
-        revision: player_state::snapshot(player).revision,
+        operations,
+        duration,
+        revision: player_state::snapshot(context.player).revision,
     })
 }
 
@@ -750,7 +785,7 @@ async fn apply_attached_changes(
     selection: &SharedSelectionState,
     remote: Option<&Rc<RefCell<remote::Session>>>,
     request: shrimply_editing_api::protocol::ApplyChanges,
-    canceled: &Arc<AtomicBool>,
+    canceled: &CancelToken,
 ) -> Result<Value, String> {
     let before = live.borrow().clone();
     let mut candidate = if request.replay {
@@ -763,7 +798,7 @@ async fn apply_attached_changes(
     }
     .map_err(|error| format!("revision conflict: {error}"))?;
     candidate.asset_import_sources = request.asset_import_sources;
-    if canceled.load(Ordering::Acquire) {
+    if canceled.is_cancelled() {
         return Err("project edit was canceled".into());
     }
     let original = content_revision(&before)?;
@@ -780,21 +815,21 @@ async fn apply_attached_changes(
         canceled,
     )
     .await?;
-    replace_live_project(live, player, selection, candidate);
+    replace_live_project(live, player, selection, candidate, None);
     to_json(&rewrites)
 }
 
-async fn commit_candidate(
+pub(crate) async fn commit_candidate(
     live: &Rc<RefCell<Project>>,
     remote: Option<&Rc<RefCell<remote::Session>>>,
     mut candidate: Project,
     original: &str,
     label: &str,
     operation_id: Option<Uuid>,
-    canceled: &Arc<AtomicBool>,
+    canceled: &CancelToken,
 ) -> Result<(Project, MediaRewrites), String> {
     candidate.index_assets()?;
-    if canceled.load(Ordering::Acquire) {
+    if canceled.is_cancelled() {
         return Err("project edit was canceled before commit".into());
     }
     let before = live.borrow().clone();
@@ -822,14 +857,15 @@ async fn commit_candidate(
     Ok((candidate, MediaRewrites::new()))
 }
 
-fn replace_live_project(
+pub(crate) fn replace_live_project(
     live: &Rc<RefCell<Project>>,
     player: &SharedPlayerState,
     selection: &SharedSelectionState,
     project: Project,
+    change: Option<ProjectChange>,
 ) {
     let editor_selection = EditorSelection::capture(selection, &live.borrow()).reconcile(&project);
-    let change = full_project_change(&project);
+    let change = change.unwrap_or_else(|| full_project_change(&project));
     *live.borrow_mut() = project;
     editor_selection.restore(selection, &live.borrow());
     player_state::refresh_project(player, change);
@@ -844,7 +880,7 @@ pub(crate) async fn run_blocking<T: Send + 'static>(
 
 pub(crate) async fn run_cancellable<T: Send + 'static>(
     label: &str,
-    canceled: &Arc<AtomicBool>,
+    canceled: &CancelToken,
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     poll_task(label, canceled, None::<fn()>, work).await
@@ -852,8 +888,8 @@ pub(crate) async fn run_cancellable<T: Send + 'static>(
 
 pub(crate) async fn run_with_cancel_hook<T: Send + 'static>(
     label: &str,
-    canceled: &Arc<AtomicBool>,
-    on_cancel: impl FnMut(),
+    canceled: &CancelToken,
+    on_cancel: impl FnOnce(),
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     poll_task(label, canceled, Some(on_cancel), work).await
@@ -861,17 +897,20 @@ pub(crate) async fn run_with_cancel_hook<T: Send + 'static>(
 
 async fn poll_task<T: Send + 'static>(
     label: &str,
-    canceled: &Arc<AtomicBool>,
-    mut on_cancel: Option<impl FnMut()>,
+    canceled: &CancelToken,
+    mut on_cancel: Option<impl FnOnce()>,
     work: impl FnOnce() -> Result<T, String> + Send + 'static,
 ) -> Result<T, String> {
     let task = process::spawn(label, move |_| work());
+    let has_hook = on_cancel.is_some();
     loop {
-        if canceled.load(Ordering::Acquire) {
+        if canceled.is_cancelled() {
             task.cancel();
-            match &mut on_cancel {
-                Some(hook) => hook(),
-                None => return Err(format!("editing API client canceled {label}")),
+            if !has_hook {
+                return Err(format!("editing API client canceled {label}"));
+            }
+            if let Some(hook) = on_cancel.take() {
+                hook();
             }
         }
         if let Some(result) = task.try_take() {
@@ -885,10 +924,10 @@ pub(crate) fn ensure_project_unchanged(
     live: &RefCell<Project>,
     expected_path: &Path,
     expected_revision: &str,
-    canceled: &AtomicBool,
+    canceled: &CancelToken,
     action: &str,
 ) -> Result<(), String> {
-    if canceled.load(Ordering::Acquire) {
+    if canceled.is_cancelled() {
         return Err(format!("editing API client canceled {action}"));
     }
     if active_project_path() != expected_path {
@@ -900,6 +939,23 @@ pub(crate) fn ensure_project_unchanged(
         ));
     }
     Ok(())
+}
+
+pub(crate) fn single_item_edit_response(
+    project: &Project,
+    player: &SharedPlayerState,
+    operation: &str,
+    item_id: Uuid,
+) -> Result<Value, String> {
+    single_op_edit_response(
+        project,
+        player,
+        operation,
+        shrimply_editing_api::edit::MutationResult {
+            changed_item_ids: vec![item_id],
+            ..Default::default()
+        },
+    )
 }
 
 pub(crate) fn single_op_edit_response(

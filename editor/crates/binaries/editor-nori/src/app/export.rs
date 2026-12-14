@@ -1,7 +1,7 @@
 use super::{
     settings::{
-        self, NumberTarget, RowControl,
-        model::{Group, Row, items, push_button, text},
+        self, NumberTarget,
+        model::{Group, Row, items, text},
     },
     *,
 };
@@ -83,7 +83,7 @@ fn export_row(field: &Value, choices: &mut Vec<Choice>) -> Row {
     let subtitle = text(field, "subtitle");
     let enabled = field["enabled"] != false;
     let value = &field["value"];
-    let controls = match text(field, "widget") {
+    match text(field, "widget") {
         "toggle" => {
             let checked = *value == true;
             let choice = Choice::new(title, Command::ExportSet(id.into(), json!(!checked)))
@@ -91,7 +91,7 @@ fn export_row(field: &Value, choices: &mut Vec<Choice>) -> Row {
                 .enabled(enabled)
                 .selector(id)
                 .push_to(choices);
-            vec![RowControl::Toggle { choice, checked }]
+            Row::toggle(title, subtitle, choice, checked)
         }
         "choice" => {
             let selected = value
@@ -111,14 +111,11 @@ fn export_row(field: &Value, choices: &mut Vec<Choice>) -> Row {
                         .enabled(item["enabled"] != false)
                 })
                 .collect();
-            vec![push_button(
-                choices,
-                Choice::new(display, Command::SettingsChoices(title.into(), options))
-                    .enabled(enabled)
-                    .selector(id),
-                "pan-down-symbolic",
-                None,
-            )]
+            let choice = Choice::new(display, Command::Options(options))
+                .enabled(enabled)
+                .selector(id)
+                .push_to(choices);
+            Row::combo(title, subtitle, choice)
         }
         "number" => {
             let range = &field["range"];
@@ -131,7 +128,7 @@ fn export_row(field: &Value, choices: &mut Vec<Choice>) -> Row {
                 digits: 0,
                 ..shrimply_components_core::number::NumberConfig::new(frac(value))
             };
-            return Row::spin(
+            Row::spin(
                 choices,
                 title,
                 subtitle,
@@ -139,14 +136,9 @@ fn export_row(field: &Value, choices: &mut Vec<Choice>) -> Row {
                 enabled,
                 config,
                 NumberTarget::Export(id.into()),
-            );
+            )
         }
         _ => unreachable!("unknown export widget"),
-    };
-    Row::Setting {
-        title: title.into(),
-        subtitle: subtitle.into(),
-        controls,
     }
 }
 

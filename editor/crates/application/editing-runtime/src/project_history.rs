@@ -1,10 +1,4 @@
-use std::{
-    path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
-};
+use std::path::{Path, PathBuf};
 
 use serde_json::{Value, json};
 use shrimply_editing_api::protocol::{
@@ -13,35 +7,42 @@ use shrimply_editing_api::protocol::{
 };
 use shrimply_project_document::project::{ProjectChanges, validate_text_path};
 use shrimply_project_service::{ProjectClient, SharedWorkspace};
+use shrimply_resource_pipeline::CancelToken;
 use uuid::Uuid;
 
-use crate::{text, to_json};
+use crate::{decode, text, to_json};
+
+pub(super) fn handles(name: &str) -> bool {
+    matches!(
+        name,
+        "list_project_versions"
+            | "show_project_version"
+            | "diff_project_versions"
+            | "name_project_version"
+            | "restore_project_version"
+    )
+}
 
 pub(super) async fn execute(
     path: PathBuf,
     call: ApiCall,
-    canceled: Arc<AtomicBool>,
+    canceled: CancelToken,
 ) -> Result<Value, String> {
     crate::run_blocking("project history", move || run(&path, call, &canceled)).await
 }
 
-fn run(path: &Path, call: ApiCall, canceled: &AtomicBool) -> Result<Value, String> {
-    macro_rules! decode {
-        ($ty:ty) => {
-            serde_json::from_value::<$ty>(call.arguments).map_err(text)?
-        };
-    }
+fn run(path: &Path, call: ApiCall, canceled: &CancelToken) -> Result<Value, String> {
     let workspace =
         SharedWorkspace::open(path)?.ok_or("Version history requires a shared project")?;
     let link = workspace.link();
     let client = ProjectClient::new(&link.server)?;
     let id = link.project_id;
-    if canceled.load(Ordering::Acquire) {
+    if canceled.is_cancelled() {
         return Err("Version history request was canceled".into());
     }
     match call.name.as_str() {
         "list_project_versions" => {
-            let req = decode!(ListVersionsRequest);
+            let req = decode!(ListVersionsRequest, call.arguments);
             to_json(
                 &client
                     .revisions(id, req.before, req.limit.unwrap_or(50))
@@ -49,12 +50,12 @@ fn run(path: &Path, call: ApiCall, canceled: &AtomicBool) -> Result<Value, Strin
             )
         }
         "show_project_version" => {
-            let req = decode!(ShowVersionRequest);
+            let req = decode!(ShowVersionRequest, call.arguments);
             let version = client.revision(id, req.revision).map_err(text)?;
             Ok(json!({"revision": version.revision, "project": version.project.as_ref()}))
         }
         "diff_project_versions" => {
-            let req = decode!(DiffVersionsRequest);
+            let req = decode!(DiffVersionsRequest, call.arguments);
             let before = client.revision(id, req.from).map_err(text)?.project;
             let after = client.revision(id, req.to).map_err(text)?.project;
             if let Some(path) = req.path {
@@ -71,7 +72,7 @@ fn run(path: &Path, call: ApiCall, canceled: &AtomicBool) -> Result<Value, Strin
             }
         }
         "name_project_version" => {
-            let req = decode!(NameVersionRequest);
+            let req = decode!(NameVersionRequest, call.arguments);
             if call.dry_run {
                 let name = shrimply_project_service::version_name(&req.name)?;
                 client.revision(id, req.revision).map_err(text)?;
@@ -84,7 +85,7 @@ fn run(path: &Path, call: ApiCall, canceled: &AtomicBool) -> Result<Value, Strin
             )
         }
         "restore_project_version" => {
-            let req = decode!(RestoreVersionRequest);
+            let req = decode!(RestoreVersionRequest, call.arguments);
             let operation = req.operation_id.unwrap_or_else(Uuid::new_v4);
             let revision = workspace.restore_revision(
                 &client,

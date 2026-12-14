@@ -475,10 +475,10 @@ impl ScrubCache {
 
     // Recycle only the frame this insertion would evict. A cursor or
     // current composition that can replay the old pixels holds another Rc.
-    fn recycle(&mut self, image: &ExternalImageSource) -> Option<wgpu::TextureView> {
+    fn recycle(&mut self, size: [u32; 2], usage: wgpu::TextureUsages) -> Option<wgpu::TextureView> {
+        let incoming = (size[0] as usize).saturating_mul(size[1] as usize).saturating_mul(4);
         let oldest = self.samples.front()?;
-        if self.bytes + oldest.bytes <= SCRUB_CACHE_BYTES && self.samples.len() < SCRUB_CACHE_FRAMES
-        {
+        if self.bytes + incoming <= SCRUB_CACHE_BYTES && self.samples.len() < SCRUB_CACHE_FRAMES {
             return None;
         }
         let BrowserSample::Hardware(frame) = &oldest.sample else {
@@ -490,10 +490,8 @@ impl ScrubCache {
         let texture = view.texture();
         if Rc::strong_count(frame) != 1
             || texture.format() != wgpu::TextureFormat::Rgba8Unorm
-            || !texture
-                .usage()
-                .contains(wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT)
-            || [texture.width(), texture.height()] != [image.width(), image.height()]
+            || !texture.usage().contains(usage)
+            || [texture.width(), texture.height()] != size
         {
             return None;
         }
@@ -545,6 +543,7 @@ struct VideoGpu {
     prores: Option<shrimply_prores::Decoder>,
     braw: shrimply_braw::Decoder,
     av1: Option<av1::Grain>,
+    packet_scratch: Vec<u8>,
 }
 
 // The worker can finish between editor ticks. A seek or removed clip can
@@ -561,6 +560,7 @@ impl Drop for PendingFrame {
 
 #[derive(Default)]
 struct Cursor {
+    worker_key: String,
     seen: bool,
     source: u32,
     lane: usize,
@@ -619,7 +619,7 @@ impl BrowserDecoder {
             for worker in workers.iter().flatten() {
                 worker
                     .worker
-                    .post_message(&message("clearCache", 0)?.into())
+                    .post_message(&message("clearCache", 0)?)
                     .map_err(js_error)?;
             }
             Ok(())
@@ -634,6 +634,7 @@ impl BrowserDecoder {
                 .then(|| shrimply_prores::Decoder::new(device.clone(), queue.clone())),
             braw: shrimply_braw::Decoder::new(device.clone(), queue.clone()),
             av1: None,
+            packet_scratch: Vec::new(),
             device,
             queue,
         });
@@ -674,25 +675,23 @@ impl BrowserDecoder {
         next: Option<Time>,
         mode: Mode,
     ) -> Result<Option<BrowserSample>, String> {
-        let cursor = self.cursor_key(consumer);
-        let frame = self.sample_cursor(source, cursor, time, next, mode)?;
+        let frame = self.sample_cursor(source, consumer, time, next, mode)?;
         self.missing |= frame.is_none();
         Ok(frame)
     }
 
     pub fn prewarm(&mut self, source: &Source, consumer: &str, time: Time, next: Time) -> bool {
-        let key = self.cursor_key(consumer);
-        if self.slots.get(&key).is_some_and(|slot| slot.seen) {
+        if self.slots.get(consumer).is_some_and(|slot| slot.seen) {
             return true;
         }
         let mut pixels = self.pixels;
         if super::reserve_frame(&mut pixels, source.metadata()).is_err() {
             return true;
         }
-        match self.sample_cursor(source, key.clone(), time, Some(next), Mode::Playback) {
+        match self.sample_cursor(source, consumer, time, Some(next), Mode::Playback) {
             Ok(frame) => frame.is_some(),
             Err(_) => {
-                if let Some(slot) = self.slots.get_mut(&key) {
+                if let Some(slot) = self.slots.get_mut(consumer) {
                     slot.target = None;
                     slot.last_error = None;
                 }
@@ -701,36 +700,41 @@ impl BrowserDecoder {
         }
     }
 
-    fn cursor_key(&mut self, consumer: &str) -> String {
-        if self.id == 0 {
-            self.id = next_id();
-        }
-        format!("{}:{consumer}", self.id)
-    }
-
     fn sample_cursor(
         &mut self,
         source: &Source,
-        cursor: String,
+        consumer: &str,
         time: Time,
         next: Option<Time>,
         mode: Mode,
     ) -> Result<Option<BrowserSample>, String> {
         let worker = connection(source.0.lane)?;
+        if self.id == 0 {
+            self.id = next_id();
+        }
         if self
             .slots
-            .get(&cursor)
+            .get(consumer)
             .is_none_or(|slot| !slot.seen || slot.source != source.0.id)
         {
             super::reserve_frame(&mut self.pixels, source.metadata())?;
         }
-        let slot = self.slots.entry(cursor.clone()).or_default();
+        let id = self.id;
+        let slot = match self.slots.get_mut(consumer) {
+            Some(slot) => slot,
+            None => self.slots.entry(consumer.to_owned()).or_insert_with(|| Cursor {
+                worker_key: format!("{id}:{consumer}"),
+                ..Default::default()
+            }),
+        };
         if slot.source != source.0.id {
             if slot.source != 0 {
                 let old_worker = connection(slot.lane)?;
-                cancel(&old_worker, &cursor, true);
+                cancel(&old_worker, &slot.worker_key, true);
             }
+            let worker_key = std::mem::take(&mut slot.worker_key);
             *slot = Cursor {
+                worker_key,
                 source: source.0.id,
                 lane: source.0.lane,
                 ..Default::default()
@@ -748,7 +752,7 @@ impl BrowserDecoder {
             && slot.target != Some((micros, mode))
             && slot.queued.take().is_some()
         {
-            cancel(&worker, &cursor, false);
+            cancel(&worker, &slot.worker_key, false);
             slot.target = None;
         }
         let advancing = playback && slot.playback_time.is_some_and(|time| time < micros);
@@ -872,7 +876,7 @@ impl BrowserDecoder {
             }
             if exact {
                 if slot.queued.take().is_some() {
-                    cancel(&worker, &cursor, false);
+                    cancel(&worker, &slot.worker_key, false);
                 }
                 slot.target = Some((micros, mode));
                 return Ok(slot.current.as_ref().map(|frame| frame.frame.clone()));
@@ -887,7 +891,7 @@ impl BrowserDecoder {
                 {
                     return Ok(slot.current.as_ref().map(|frame| frame.frame.clone()));
                 }
-                cancel(&worker, &cursor, false);
+                cancel(&worker, &slot.worker_key, false);
             }
             if mode == Mode::Scrub
                 && let Some(cached) =
@@ -912,7 +916,7 @@ impl BrowserDecoder {
             set_fields(
                 &sample,
                 &[
-                    ("cursor", cursor.into()),
+                    ("cursor", slot.worker_key.as_str().into()),
                     ("time", JsValue::from_f64(request_time)),
                     ("prores", JsValue::from_bool(use_prores)),
                     ("braw", JsValue::from_bool(use_braw)),
@@ -967,10 +971,10 @@ impl BrowserDecoder {
 
     fn retain(&mut self, keep: impl Fn(&Cursor) -> bool) {
         WORKERS.with_borrow(|workers| {
-            self.slots.retain(|key, slot| {
+            self.slots.retain(|_, slot| {
                 let keep = keep(slot);
                 if !keep && let Some(worker) = &workers[slot.lane] {
-                    cancel(worker, key, true);
+                    cancel(worker, &slot.worker_key, true);
                 }
                 keep
             });
@@ -1035,8 +1039,10 @@ impl DecodedSample {
                 // Scrub history cannot retain decoder output surfaces.
                 let view = if preview
                     && cacheable
-                    && let Some(view) = cache.recycle(&frame)
-                {
+                    && let Some(view) = cache.recycle(
+                        [frame.width(), frame.height()],
+                        wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    ) {
                     ika_wgpu::update_external_rgba(&gpu.queue, view.texture(), &frame);
                     Ok(view)
                 } else {
@@ -1062,42 +1068,55 @@ impl DecodedSample {
                 }
                 Some(BrowserVideo::External(frame))
             }
-        } else if let Ok(data) = get(&reply, "av1")?.dyn_into::<Uint8Array>() {
-            let gpu = gpu.ok_or("AV1 WebGPU device is missing")?;
-            let view = av1::Grain::decode(
-                &mut gpu.av1,
-                &gpu.device,
-                &gpu.queue,
-                data,
-                source.metadata().coded_size,
-            )?;
-            Some(BrowserVideo::Texture {
-                view,
-                premultiplied: false,
-            })
-        } else if let Ok(packet) = get(&reply, "prores")?.dyn_into::<Uint8Array>() {
-            let decoder = gpu
-                .and_then(|g| g.prores.as_mut())
-                .ok_or("ProRes WebGPU device is missing")?;
-            let view = decoder.decode(
-                &packet.to_vec(),
-                source.0.prores_depth,
-                source.metadata().coded_size,
-            )?;
-            Some(BrowserVideo::Texture {
-                view,
-                premultiplied: source.0.premultiplied,
-            })
-        } else if let Ok(packet) = get(&reply, "braw")?.dyn_into::<Uint8Array>() {
-            let decoder = &mut gpu.ok_or("BRAW WebGPU device is missing")?.braw;
-            let view =
-                decoder.decode(&packet.to_vec(), &shrimply_braw::DevelopOptions::default())?;
-            Some(BrowserVideo::Texture {
-                view,
-                premultiplied: false,
-            })
         } else {
-            None
+            let decoded_tex = if let Ok(data) = get(&reply, "av1")?.dyn_into::<Uint8Array>() {
+                let gpu = gpu.ok_or("AV1 WebGPU device is missing")?;
+                let size = source.metadata().coded_size;
+                let recycled = cache.and_then(|(cache, preview)| {
+                    preview.then(|| {
+                        cache.recycle(
+                            size,
+                            wgpu::TextureUsages::STORAGE_BINDING
+                                | wgpu::TextureUsages::TEXTURE_BINDING,
+                        )
+                    })?
+                });
+                Some((
+                    av1::Grain::decode(&mut gpu.av1, &gpu.device, &gpu.queue, data, size, recycled)?,
+                    false,
+                ))
+            } else if let Ok(packet) = get(&reply, "prores")?.dyn_into::<Uint8Array>() {
+                let gpu = gpu.ok_or("ProRes WebGPU device is missing")?;
+                let decoder = gpu
+                    .prores
+                    .as_mut()
+                    .ok_or("ProRes WebGPU device is missing")?;
+                gpu.packet_scratch.resize(packet.length() as usize, 0);
+                packet.copy_to(&mut gpu.packet_scratch);
+                Some((
+                    decoder.decode(
+                        &gpu.packet_scratch,
+                        source.0.prores_depth,
+                        source.metadata().coded_size,
+                    )?,
+                    source.0.premultiplied,
+                ))
+            } else if let Ok(packet) = get(&reply, "braw")?.dyn_into::<Uint8Array>() {
+                let gpu = gpu.ok_or("BRAW WebGPU device is missing")?;
+                gpu.packet_scratch.resize(packet.length() as usize, 0);
+                packet.copy_to(&mut gpu.packet_scratch);
+                Some((
+                    gpu.braw
+                        .decode(&gpu.packet_scratch, &shrimply_braw::DevelopOptions::default())?,
+                    false,
+                ))
+            } else {
+                None
+            };
+            decoded_tex.map(|(view, premultiplied)| BrowserVideo::Texture {
+                view,
+                premultiplied,
+            })
         };
         let frame = if let Some(data) = video {
             BrowserSample::Hardware(Rc::new(BrowserFrame {
@@ -1107,9 +1126,11 @@ impl DecodedSample {
                 rotation: source.metadata().rotation,
             }))
         } else if let Ok(bytes) = get(&reply, "rgba")?.dyn_into::<Uint8Array>() {
+            let mut rgba = unsafe { Arc::<[u8]>::new_zeroed_slice(bytes.length() as usize).assume_init() };
+            bytes.copy_to(Arc::get_mut(&mut rgba).expect("unique RGBA buffer"));
             BrowserSample::Software {
                 id: next_id(),
-                rgba: bytes.to_vec().into(),
+                rgba,
             }
         } else {
             previous

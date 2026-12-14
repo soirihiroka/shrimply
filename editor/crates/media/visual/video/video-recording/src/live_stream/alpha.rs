@@ -1,11 +1,12 @@
-use std::{collections::VecDeque, io::Write};
+use std::collections::VecDeque;
 
 use ffmpeg_next::frame::Video;
-use flate2::{Compression, Decompress, FlushDecompress, Status, write::ZlibEncoder};
+use flate2::{Compress, Compression, Decompress, FlushCompress, FlushDecompress, Status};
 use panko::Color;
 use rayon::prelude::*;
 
 use super::{STREAM_MAX_LONG_EDGE, STREAM_MAX_SHORT_EDGE};
+use crate::live_preview::BYTES_PER_PIXEL;
 
 const MAX_PENDING_MASKS: usize = 64;
 
@@ -40,7 +41,7 @@ impl PendingMasks {
 }
 
 pub(super) fn convert_alpha(frame: &mut Video, premultiply: bool) {
-    let width = frame.width() as usize * 4;
+    let width = frame.width() as usize * BYTES_PER_PIXEL;
     let height = frame.height() as usize;
     let stride = frame.stride(0);
     frame
@@ -48,7 +49,7 @@ pub(super) fn convert_alpha(frame: &mut Video, premultiply: bool) {
         .par_chunks_mut(stride)
         .take(height)
         .for_each(|row| {
-            for pixel in row[..width].as_chunks_mut::<4>().0 {
+            for pixel in row[..width].as_chunks_mut::<BYTES_PER_PIXEL>().0 {
                 if pixel[3] != u8::MAX {
                     let color = Color::from(*pixel);
                     *pixel = if premultiply {
@@ -62,62 +63,121 @@ pub(super) fn convert_alpha(frame: &mut Video, premultiply: bool) {
         });
 }
 
-pub(super) fn compress(frame: &Video, scratch: &mut Vec<u8>) -> Result<Vec<u8>, String> {
-    let width = frame.width() as usize;
-    let height = frame.height() as usize;
-    scratch.clear();
-    scratch.reserve(width * height);
-    let mut any_transparent = false;
-    for row in frame.data(0).chunks(frame.stride(0)).take(height) {
-        for pixel in row[..width * 4].as_chunks::<4>().0 {
-            let alpha = pixel[3];
-            any_transparent |= alpha != u8::MAX;
-            scratch.push(alpha);
-        }
-    }
-    if !any_transparent {
-        return Ok(Vec::new());
-    }
-    let mut encoder = ZlibEncoder::new(Vec::new(), Compression::fast());
-    encoder
-        .write_all(scratch)
-        .map_err(|error| error.to_string())?;
-    encoder.finish().map_err(|error| error.to_string())
+pub(super) struct AlphaEncoder {
+    compressor: Compress,
+    scratch: Vec<u8>,
 }
 
-pub(super) fn apply(
-    mask: &[u8],
-    width: u32,
-    height: u32,
-    rgba: &mut [u8],
-    scratch: &mut Vec<u8>,
-) -> Result<(), String> {
-    if mask.is_empty() {
-        return Ok(());
+impl Default for AlphaEncoder {
+    fn default() -> Self {
+        Self {
+            compressor: Compress::new(Compression::fast(), true),
+            scratch: Vec::new(),
+        }
     }
-    if width.max(height) > STREAM_MAX_LONG_EDGE || width.min(height) > STREAM_MAX_SHORT_EDGE {
-        return Err("Live alpha dimensions exceed the stream size limit".into());
+}
+
+impl AlphaEncoder {
+    pub(super) fn extract_rows<'a>(
+        &mut self,
+        rows: impl Iterator<Item = &'a [u8]>,
+        pixels: usize,
+    ) -> bool {
+        self.scratch.clear();
+        self.scratch.reserve(pixels);
+        let mut any_transparent = false;
+        for row in rows {
+            for pixel in row.as_chunks::<BYTES_PER_PIXEL>().0 {
+                let alpha = pixel[3];
+                any_transparent |= alpha != u8::MAX;
+                self.scratch.push(alpha);
+            }
+        }
+        any_transparent
     }
-    let pixels = width as usize * height as usize;
-    // The extra byte distinguishes a complete mask from an oversized stream.
-    scratch.resize(pixels + 1, 0);
-    let mut decoder = Decompress::new(true);
-    let status = decoder
-        .decompress(mask, scratch, FlushDecompress::Finish)
-        .map_err(|error| error.to_string())?;
-    if status != Status::StreamEnd
-        || decoder.total_in() != mask.len() as u64
-        || decoder.total_out() != pixels as u64
-    {
-        return Err("Invalid live alpha mask length".into());
+
+    pub(super) fn compress_frame(&mut self, frame: &Video) -> Result<Vec<u8>, String> {
+        let (w, h) = (frame.width() as usize, frame.height() as usize);
+        let rows = frame
+            .data(0)
+            .chunks(frame.stride(0))
+            .take(h)
+            .map(|row| &row[..w * BYTES_PER_PIXEL]);
+        if !self.extract_rows(rows, w * h) {
+            return Ok(Vec::new());
+        }
+        self.compress_scratch()
     }
-    for (pixel, &alpha) in rgba
-        .as_chunks_mut::<4>()
-        .0
-        .iter_mut()
-        .zip(&scratch[..pixels])
-    {
-        pixel[3] = alpha;
+
+    pub(super) fn compress_scratch(&mut self) -> Result<Vec<u8>, String> {
+        self.compressor.reset();
+        let mut out = Vec::with_capacity((self.scratch.len() / 4).max(64));
+        while self
+            .compressor
+            .compress_vec(
+                &self.scratch[self.compressor.total_in() as usize..],
+                &mut out,
+                FlushCompress::Finish,
+            )
+            .map_err(|e| e.to_string())?
+            != Status::StreamEnd
+        {
+            out.reserve(out.capacity().max(64));
+        }
+        Ok(out)
     }
-    Ok(())
+}
+
+pub(super) struct AlphaDecoder {
+    decompressor: Decompress,
+    scratch: Vec<u8>,
+}
+
+impl Default for AlphaDecoder {
+    fn default() -> Self {
+        Self {
+            decompressor: Decompress::new(true),
+            scratch: Vec::new(),
+        }
+    }
+}
+
+impl AlphaDecoder {
+    pub(super) fn apply(
+        &mut self,
+        mask: &[u8],
+        width: u32,
+        height: u32,
+        rgba: &mut [u8],
+    ) -> Result<(), String> {
+        if mask.is_empty() {
+            return Ok(());
+        }
+        if width.max(height) > STREAM_MAX_LONG_EDGE || width.min(height) > STREAM_MAX_SHORT_EDGE {
+            return Err("Live alpha dimensions exceed the stream size limit".into());
+        }
+        let pixels = width as usize * height as usize;
+        // The extra byte distinguishes a complete mask from an oversized stream.
+        self.scratch.resize(pixels + 1, 0);
+        self.decompressor.reset(true);
+        let status = self
+            .decompressor
+            .decompress(mask, &mut self.scratch, FlushDecompress::Finish)
+            .map_err(|error| error.to_string())?;
+        if status != Status::StreamEnd
+            || self.decompressor.total_in() != mask.len() as u64
+            || self.decompressor.total_out() != pixels as u64
+        {
+            return Err("Invalid live alpha mask length".into());
+        }
+        for (pixel, &alpha) in rgba
+            .as_chunks_mut::<BYTES_PER_PIXEL>()
+            .0
+            .iter_mut()
+            .zip(&self.scratch[..pixels])
+        {
+            pixel[3] = alpha;
+        }
+        Ok(())
+    }
 }

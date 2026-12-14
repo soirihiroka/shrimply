@@ -41,7 +41,7 @@ impl Checker<'_> {
         } else {
             (format!("function '{name}'"), format!("fn<{caps}> {name}"))
         };
-        return Err(self.error("S133", format!("{label} requires capabilities <{caps}>: {reason}; declare {decl} or move this operation to a capable caller"), span));
+        Err(self.error("S133", format!("{label} requires capabilities <{caps}>: {reason}; declare {decl} or move this operation to a capable caller"), span))
     }
     pub(super) fn require_capability(
         &self,

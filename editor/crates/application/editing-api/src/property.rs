@@ -1,5 +1,5 @@
 use panko::Vec2;
-use panko_core::{Time, time_from_frame};
+use panko_core::Time;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use shrimply_project_document::project::{ItemAddress, ItemKind, Project};
@@ -9,11 +9,9 @@ use shrimply_property_model::timeline_value::{
 };
 use uuid::Uuid;
 
+use crate::edit::{MutationResult, changed, frame};
 use crate::inspector::InspectorDocument;
-use crate::protocol::{
-    DeleteKeyframesRequest, DeletePropertyExpressionRequest, KeyframeInput, KeyframeValue,
-    UpsertKeyframesRequest, UpsertPropertyExpressionRequest,
-};
+use crate::protocol::{EditOperation, KeyframeInput, KeyframeValue};
 use crate::{text, to_json};
 
 #[derive(Deserialize, Serialize)]
@@ -24,108 +22,103 @@ enum NumericProperty {
     Vector(TimelineValue<Vec2>),
 }
 
-pub fn upsert_keyframes(
+pub(crate) fn apply(
     project: &mut Project,
-    request: &UpsertKeyframesRequest,
-) -> Result<Uuid, String> {
-    let address = &request.address;
-    let first = request
-        .keyframes
-        .first()
-        .ok_or("provide at least one keyframe")?;
-    let frames = keyframe_times(project, address, request.keyframes.iter().map(|k| k.frame))?;
-    let inputs = request
-        .keyframes
-        .iter()
-        .zip(frames.into_iter().map(|(_, t)| t));
-    edit_property(project, address, &request.property_path, |property| {
-        let value = match first.value {
-            KeyframeValue::Scalar(_) => upsert(property.take(), inputs, |v| match v {
-                KeyframeValue::Scalar(v) if v.is_finite() => Some(v),
-                _ => None,
-            })
-            .map(NumericProperty::Scalar),
-            KeyframeValue::Vec2(_) => upsert(property.take(), inputs, |v| match v {
-                KeyframeValue::Vec2(v) if v.x.is_finite() && v.y.is_finite() => {
-                    Some(Vec2::new(v.x, v.y))
+    operation: &EditOperation,
+) -> Result<MutationResult, String> {
+    let strip_expr = |p: &str| p.strip_suffix("/expression").unwrap_or(p);
+    let item_id = match operation {
+        EditOperation::UpsertKeyframes(req) => {
+            let frames =
+                keyframe_times(project, &req.address, req.keyframes.iter().map(|k| k.frame))?;
+            let inputs = req.keyframes.iter().zip(frames.into_iter().map(|(_, t)| t));
+            edit_property(project, &req.address, &req.property_path, |property| {
+                let value = match req.keyframes[0].value {
+                    KeyframeValue::Scalar(_) => upsert(property.take(), inputs, |v| match v {
+                        KeyframeValue::Scalar(v) if v.is_finite() => Some(v),
+                        _ => None,
+                    })
+                    .map(NumericProperty::Scalar),
+                    KeyframeValue::Vec2(_) => upsert(property.take(), inputs, |v| match v {
+                        KeyframeValue::Vec2(v) if v.x.is_finite() && v.y.is_finite() => {
+                            Some(Vec2::new(v.x, v.y))
+                        }
+                        _ => None,
+                    })
+                    .map(NumericProperty::Vector),
+                }?;
+                *property = to_json(value)?;
+                Ok(())
+            })?
+        }
+        EditOperation::DeleteKeyframes(req) => {
+            let frames = keyframe_times(project, &req.address, req.frames.iter().copied())?;
+            edit_property(project, &req.address, &req.property_path, |property| {
+                let mut value: NumericProperty = serde_json::from_value(property.take())
+                    .map_err(|_| "only numeric scalar and vec2 keyframes are supported")?;
+                match &mut value {
+                    NumericProperty::Integer(v) => delete(v, &frames)?,
+                    NumericProperty::Scalar(v) => delete(v, &frames)?,
+                    NumericProperty::Vector(v) => delete(v, &frames)?,
                 }
-                _ => None,
-            })
-            .map(NumericProperty::Vector),
-        }?;
-        *property = to_json(value)?;
-        Ok(())
-    })
-}
-
-pub fn delete_keyframes(
-    project: &mut Project,
-    request: &DeleteKeyframesRequest,
-) -> Result<Uuid, String> {
-    let address = &request.address;
-    let frames = keyframe_times(project, address, request.frames.iter().copied())?;
-    edit_property(project, address, &request.property_path, |property| {
-        let mut value: NumericProperty = serde_json::from_value(property.take())
-            .map_err(|_| "only numeric scalar and vec2 keyframes are supported")?;
-        match &mut value {
-            NumericProperty::Integer(v) => delete(v, &frames)?,
-            NumericProperty::Scalar(v) => delete(v, &frames)?,
-            NumericProperty::Vector(v) => delete(v, &frames)?,
+                *property = to_json(value)?;
+                Ok(())
+            })?
         }
-        *property = to_json(value)?;
-        Ok(())
-    })
-}
-
-pub fn upsert_expression(
-    project: &mut Project,
-    request: &UpsertPropertyExpressionRequest,
-) -> Result<Uuid, String> {
-    if request.source.as_ref().is_some_and(|s| s.trim().is_empty())
-        || (request.source.is_none() && request.enabled.is_none())
-    {
-        return Err("provide a nonempty source or an enabled state".into());
-    }
-    let path = request
-        .property_path
-        .strip_suffix("/expression")
-        .unwrap_or(&request.property_path);
-    edit_property(project, &request.address, path, |property| {
-        let slot = &mut property["expression"];
-        let current: Option<TimelineExpression> =
-            serde_json::from_value(slot.take()).map_err(text)?;
-        let expression = if let Some(mut expr) = current {
-            expr.update(request.source.clone(), request.enabled);
-            expr
-        } else {
-            TimelineExpression {
-                id: Uuid::new_v4(),
-                source: request
-                    .source
-                    .clone()
-                    .ok_or("a new expression requires source")?,
-                enabled: request.enabled.unwrap_or(true),
+        EditOperation::UpsertPropertyExpression(req) => {
+            if req.source.as_ref().is_some_and(|s| s.trim().is_empty())
+                || (req.source.is_none() && req.enabled.is_none())
+            {
+                return Err("provide a nonempty source or an enabled state".into());
             }
-        };
-        *slot = to_json(expression)?;
-        Ok(())
-    })
+            edit_property(
+                project,
+                &req.address,
+                strip_expr(&req.property_path),
+                |property| {
+                    let slot = &mut property["expression"];
+                    let current: Option<TimelineExpression> =
+                        serde_json::from_value(slot.take()).map_err(text)?;
+                    let expression = match current {
+                        Some(mut expr) => {
+                            expr.update(req.source.clone(), req.enabled);
+                            expr
+                        }
+                        None => TimelineExpression {
+                            id: Uuid::new_v4(),
+                            source: req
+                                .source
+                                .clone()
+                                .ok_or("a new expression requires source")?,
+                            enabled: req.enabled.unwrap_or(true),
+                        },
+                    };
+                    *slot = to_json(expression)?;
+                    Ok(())
+                },
+            )?
+        }
+        EditOperation::DeletePropertyExpression(req) => edit_property(
+            project,
+            &req.address,
+            strip_expr(&req.property_path),
+            |property| {
+                if property["expression"].take().is_null() {
+                    return Err("property has no expression".into());
+                }
+                Ok(())
+            },
+        )?,
+        _ => unreachable!("property operation"),
+    };
+    Ok(changed(item_id))
 }
 
-pub fn delete_expression(
-    project: &mut Project,
-    request: &DeletePropertyExpressionRequest,
-) -> Result<Uuid, String> {
-    let path = request
-        .property_path
-        .strip_suffix("/expression")
-        .unwrap_or(&request.property_path);
-    edit_property(project, &request.address, path, |property| {
-        if property["expression"].take().is_null() {
-            return Err("property has no expression".into());
-        }
-        Ok(())
-    })
+fn require_timeline_clip(address: &ItemAddress, msg: &str) -> Result<(), String> {
+    if !matches!(address.kind(), ItemKind::Video | ItemKind::Audio) {
+        return Err(msg.into());
+    }
+    Ok(())
 }
 
 fn keyframe_times(
@@ -133,27 +126,22 @@ fn keyframe_times(
     address: &ItemAddress,
     frames: impl Iterator<Item = u64>,
 ) -> Result<Vec<(u64, Time)>, String> {
-    if !matches!(address.kind(), ItemKind::Video | ItemKind::Audio) {
-        return Err("this clip does not support keyframes".into());
-    }
+    require_timeline_clip(address, "this clip does not support keyframes")?;
     let (start, end) = project.item(address).ok_or("clip was not found")?.times();
     let track = address.track();
     let times = frames
-        .map(|frame| {
-            let timeline_time = time_from_frame(frame, project.fps)
-                .ok_or("frame is outside the supported range")?;
+        .map(|f| {
+            let timeline_time = frame(project, f)?;
             let sequence_time = project
                 .timeline_time_to_sequence(&track, timeline_time)
                 .ok_or("clip scope does not resolve in the project")?;
             if sequence_time < start || sequence_time > end {
-                return Err(format!(
-                    "projected frame {frame} is outside the addressed clip"
-                ));
+                return Err(format!("projected frame {f} is outside the addressed clip"));
             }
             let local = project
                 .keyframe_time(address, timeline_time)
                 .ok_or("clip keyframe time could not be resolved")?;
-            Ok((frame, local))
+            Ok((f, local))
         })
         .collect::<Result<Vec<_>, String>>()?;
     if times.is_empty() {
@@ -236,9 +224,7 @@ fn edit_property(
     if !path.starts_with('/') {
         return Err("property_path must be a JSON Pointer beginning with /".into());
     }
-    if !matches!(address.kind(), ItemKind::Video | ItemKind::Audio) {
-        return Err("this clip does not contain timeline properties".into());
-    }
+    require_timeline_clip(address, "this clip does not contain timeline properties")?;
     let mut item = address.read(project)?;
     let property = item
         .pointer_mut(path)

@@ -1,22 +1,28 @@
 use crate::{
     Buffer, Renderer, Submission,
-    device::{checked_pixel_bytes, checked_rgba_bytes, pod_bytes},
+    device::{Device, checked_pixel_bytes, checked_rgba_bytes, pod_bytes},
 };
 use half::f16;
+use ika_compositing::wgpu_util::{self, Stage};
 use shrimply_asset::AssetSnapshot;
 use shrimply_render_3d_core::{PreparedFrame, SceneIdentity, obj as shader};
+use std::{num::NonZeroU64, sync::Arc};
 use wgpu::util::DeviceExt;
 
 pub(crate) struct State {
-    obj_compute: wgpu::ComputePipeline,
-    denoise_composite: wgpu::ComputePipeline,
-    outline_distance: wgpu::ComputePipeline,
-    outline_apply: wgpu::ComputePipeline,
+    obj_compute: Stage<wgpu::ComputePipeline>,
+    denoise_composite: Stage<wgpu::ComputePipeline>,
+    outline_distance: Stage<wgpu::ComputePipeline>,
+    outline_apply: Stage<wgpu::ComputePipeline>,
     material_sampler: wgpu::Sampler,
     environment_sampler: wgpu::Sampler,
     empty_texture: wgpu::TextureView,
+    scene_buf: wgpu::Buffer,
+    size_buf: wgpu::Buffer,
     uploaded: Option<Uploaded>,
     environment: Option<Environment>,
+    denoise_scratch: Option<DenoiseScratch>,
+    outline_scratch: Option<OutlineScratch>,
 }
 
 struct Uploaded {
@@ -34,40 +40,25 @@ struct Environment {
     texture: wgpu::TextureView,
 }
 
+struct DenoiseScratch {
+    size: (u32, u32),
+    denoiser_buf: Buffer,
+    beauty: Buffer,
+    bg_buf: Buffer,
+    depth_normal: Buffer,
+    filtered_beauty: Buffer,
+    filtered_bg: Buffer,
+}
+
+struct OutlineScratch {
+    size: (u32, u32),
+    guide: Buffer,
+    distance: Buffer,
+}
+
 impl State {
     fn new(device: &wgpu::Device, queue: &wgpu::Queue) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Shrimply 3D OBJ"),
-            source: wgpu::ShaderSource::Wgsl(shader::WGSL.trim_end_matches('\0').into()),
-        });
-        let compute = |entry: &str| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(entry),
-                layout: None,
-                module: &module,
-                entry_point: Some(entry),
-                compilation_options: Default::default(),
-                cache: None,
-            })
-        };
-        let material_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("3D material sampler"),
-            address_mode_u: wgpu::AddressMode::ClampToEdge,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            ..Default::default()
-        });
-        let environment_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("3D environment sampler"),
-            address_mode_u: wgpu::AddressMode::Repeat,
-            address_mode_v: wgpu::AddressMode::ClampToEdge,
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            ..Default::default()
-        });
+        let module = wgpu_util::wgsl_module(device, "Shrimply 3D OBJ", shader::WGSL);
         let empty = device.create_texture_with_data(
             queue,
             &wgpu::TextureDescriptor {
@@ -88,17 +79,102 @@ impl State {
             wgpu::util::TextureDataOrder::LayerMajor,
             &[0, 0, 0, 0],
         );
+        let uniform_usage = wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST;
         Self {
-            obj_compute: compute(shader::OBJ_COMPUTE_ENTRY),
-            denoise_composite: compute(shader::OBJ_DENOISE_COMPOSITE_COMPUTE_ENTRY),
-            outline_distance: compute(shader::OBJ_OUTLINE_DISTANCE_COMPUTE_ENTRY),
-            outline_apply: compute(shader::OBJ_OUTLINE_COMPUTE_ENTRY),
-            material_sampler,
-            environment_sampler,
+            obj_compute: Stage::compute(device, &module, shader::OBJ_COMPUTE_ENTRY, 0),
+            denoise_composite: Stage::compute(
+                device,
+                &module,
+                shader::OBJ_DENOISE_COMPOSITE_COMPUTE_ENTRY,
+                0,
+            ),
+            outline_distance: Stage::compute(
+                device,
+                &module,
+                shader::OBJ_OUTLINE_DISTANCE_COMPUTE_ENTRY,
+                0,
+            ),
+            outline_apply: Stage::compute(device, &module, shader::OBJ_OUTLINE_COMPUTE_ENTRY, 0),
+            material_sampler: wgpu_util::sampler(
+                device,
+                "3D material sampler",
+                true,
+                true,
+                [wgpu::AddressMode::ClampToEdge; 2],
+            ),
+            environment_sampler: wgpu_util::sampler(
+                device,
+                "3D environment sampler",
+                true,
+                true,
+                [wgpu::AddressMode::Repeat, wgpu::AddressMode::ClampToEdge],
+            ),
             empty_texture: empty.create_view(&Default::default()),
+            scene_buf: wgpu_util::buffer(
+                device,
+                "3D scene uniforms",
+                size_of::<shader::SceneUniforms>() as u64,
+                uniform_usage,
+            ),
+            size_buf: wgpu_util::buffer(
+                device,
+                "3D output size",
+                size_of::<shader::OutputSize>() as u64,
+                uniform_usage,
+            ),
             uploaded: None,
             environment: None,
+            denoise_scratch: None,
+            outline_scratch: None,
         }
+    }
+
+    fn ensure_denoise(
+        &mut self,
+        device: &Arc<Device>,
+        size: (u32, u32),
+        float_bytes: usize,
+        denoiser_plane_bytes: usize,
+    ) -> Result<(), String> {
+        if self
+            .denoise_scratch
+            .as_ref()
+            .is_some_and(|s| s.size == size)
+        {
+            return Ok(());
+        }
+        self.denoise_scratch = Some(DenoiseScratch {
+            size,
+            denoiser_buf: Buffer::allocate(device, denoiser_plane_bytes * 4)?,
+            beauty: Buffer::allocate(device, float_bytes)?,
+            bg_buf: Buffer::allocate(device, float_bytes)?,
+            depth_normal: Buffer::allocate(device, float_bytes)?,
+            filtered_beauty: Buffer::allocate(device, float_bytes)?,
+            filtered_bg: Buffer::allocate(device, float_bytes)?,
+        });
+        Ok(())
+    }
+
+    fn ensure_outline(
+        &mut self,
+        device: &Arc<Device>,
+        size: (u32, u32),
+        float_bytes: usize,
+    ) -> Result<(), String> {
+        if self
+            .outline_scratch
+            .as_ref()
+            .is_some_and(|s| s.size == size)
+        {
+            return Ok(());
+        }
+        let dist_bytes = checked_pixel_bytes(size.0, size.1, size_of::<[f32; 2]>(), "3D outline")?;
+        self.outline_scratch = Some(OutlineScratch {
+            size,
+            guide: Buffer::allocate(device, float_bytes)?,
+            distance: Buffer::allocate(device, dist_bytes)?,
+        });
+        Ok(())
     }
 }
 
@@ -115,14 +191,11 @@ impl Renderer {
             .checked_mul(height as usize)
             .ok_or("3D output dimensions overflow")?;
         let output = self.allocate(checked_rgba_bytes(width, height, "3D output")?)?;
-
         let composite_view =
             background.map(|(buf, size)| self.unpack_to_texture(buf, [size.0, size.1], true));
 
-        let device = &self.device.device;
-        let queue = &self.device.queue;
         if self.obj.is_none() {
-            self.obj = Some(State::new(device, queue));
+            self.obj = Some(State::new(&self.device.device, &self.device.queue));
         }
 
         // Upload geometry + material atlas if identity changed
@@ -137,87 +210,52 @@ impl Renderer {
             let vertices = plan.session.compute_vertices();
             let bvh = shrimply_render_3d_core::software_bvh(&plan.session)?;
             let atlas = plan.session.texture_atlas();
-            let atlas_w = atlas.width.max(1);
-            let atlas_h = atlas.height.max(1);
-            let atlas_bytes: Vec<u8> = atlas
-                .pixels
-                .iter()
-                .flat_map(|c| [c.r, c.g, c.b, c.a])
-                .collect();
-            let levels = atlas_w.max(atlas_h).ilog2() + 1;
-            let tex = device.create_texture(&wgpu::TextureDescriptor {
-                label: Some("3D material atlas"),
-                size: wgpu::Extent3d {
-                    width: atlas_w,
-                    height: atlas_h,
-                    depth_or_array_layers: 1,
-                },
-                mip_level_count: levels,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::COPY_DST
-                    | wgpu::TextureUsages::RENDER_ATTACHMENT,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            });
-            queue.write_texture(
-                wgpu::TexelCopyTextureInfo {
-                    texture: &tex,
-                    mip_level: 0,
-                    origin: wgpu::Origin3d::ZERO,
-                    aspect: wgpu::TextureAspect::All,
-                },
-                &atlas_bytes,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(atlas_w * 4),
-                    rows_per_image: Some(atlas_h),
-                },
-                wgpu::Extent3d {
-                    width: atlas_w,
-                    height: atlas_h,
-                    depth_or_array_layers: 1,
-                },
-            );
-            if levels > 1 {
-                let mut enc = self
-                    .device
-                    .device
-                    .create_command_encoder(&Default::default());
-                self.generate_mips(&mut enc, &tex, levels);
-                self.device.queue.submit(Some(enc.finish()));
+            let mut atlas_bytes = Vec::with_capacity(atlas.pixels.len() * 4);
+            for c in &atlas.pixels {
+                atlas_bytes.extend_from_slice(&[c.r, c.g, c.b, c.a]);
             }
+            let material_texture = self.upload_mipmapped_texture(
+                "3D material atlas",
+                [atlas.width, atlas.height],
+                wgpu::TextureFormat::Rgba8Unorm,
+                4,
+                &atlas_bytes,
+            );
             let device = &self.device.device;
+            let storage = wgpu::BufferUsages::STORAGE;
             self.obj.as_mut().unwrap().uploaded = Some(Uploaded {
                 identity: plan.session.identity().clone(),
-                vertices: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("3D vertices"),
-                    contents: pod_bytes(&vertices),
-                    usage: wgpu::BufferUsages::STORAGE,
-                }),
-                materials: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("3D materials"),
-                    contents: pod_bytes(plan.session.materials()),
-                    usage: wgpu::BufferUsages::STORAGE,
-                }),
-                instances: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("3D instances"),
-                    contents: pod_bytes(plan.session.mesh_instances()),
-                    usage: wgpu::BufferUsages::STORAGE,
-                }),
-                bvh_nodes: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("3D BVH nodes"),
-                    contents: pod_bytes(&bvh.nodes),
-                    usage: wgpu::BufferUsages::STORAGE,
-                }),
-                bvh_triangles: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                    label: Some("3D BVH triangles"),
-                    contents: pod_bytes(&bvh.triangles),
-                    usage: wgpu::BufferUsages::STORAGE,
-                }),
-                material_texture: tex.create_view(&Default::default()),
+                vertices: wgpu_util::buffer_init_bytes(
+                    device,
+                    "3D vertices",
+                    pod_bytes(&vertices),
+                    storage,
+                ),
+                materials: wgpu_util::buffer_init_bytes(
+                    device,
+                    "3D materials",
+                    pod_bytes(plan.session.materials()),
+                    storage,
+                ),
+                instances: wgpu_util::buffer_init_bytes(
+                    device,
+                    "3D instances",
+                    pod_bytes(plan.session.mesh_instances()),
+                    storage,
+                ),
+                bvh_nodes: wgpu_util::buffer_init_bytes(
+                    device,
+                    "3D BVH nodes",
+                    pod_bytes(&bvh.nodes),
+                    storage,
+                ),
+                bvh_triangles: wgpu_util::buffer_init_bytes(
+                    device,
+                    "3D BVH triangles",
+                    pod_bytes(&bvh.triangles),
+                    storage,
+                ),
+                material_texture,
             });
         }
 
@@ -233,63 +271,20 @@ impl Renderer {
             if need_env {
                 let decoded = shrimply_render_3d_core::load_environment(env_id.path())
                     .map_err(|e| e.to_string())?;
-                let w = decoded.width.max(1);
-                let h = decoded.height.max(1);
-                let levels = w.max(h).ilog2() + 1;
-                let half_pixels: Vec<u16> = decoded
-                    .pixels
-                    .iter()
-                    .flat_map(|p| p.map(|v| f16::from_f32(v).to_bits()).to_array())
-                    .collect();
-                let device = &self.device.device;
-                let queue = &self.device.queue;
-                let tex = device.create_texture(&wgpu::TextureDescriptor {
-                    label: Some("3D environment"),
-                    size: wgpu::Extent3d {
-                        width: w,
-                        height: h,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: levels,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format: wgpu::TextureFormat::Rgba16Float,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING
-                        | wgpu::TextureUsages::COPY_DST
-                        | wgpu::TextureUsages::RENDER_ATTACHMENT,
-                    view_formats: &[],
-                    texture_binding_view_dimension: None,
-                });
-                queue.write_texture(
-                    wgpu::TexelCopyTextureInfo {
-                        texture: &tex,
-                        mip_level: 0,
-                        origin: wgpu::Origin3d::ZERO,
-                        aspect: wgpu::TextureAspect::All,
-                    },
-                    pod_bytes(&half_pixels),
-                    wgpu::TexelCopyBufferLayout {
-                        offset: 0,
-                        bytes_per_row: Some(w * 8),
-                        rows_per_image: Some(h),
-                    },
-                    wgpu::Extent3d {
-                        width: w,
-                        height: h,
-                        depth_or_array_layers: 1,
-                    },
-                );
-                if levels > 1 {
-                    let mut enc = self
-                        .device
-                        .device
-                        .create_command_encoder(&Default::default());
-                    self.generate_mips(&mut enc, &tex, levels);
-                    self.device.queue.submit(Some(enc.finish()));
+                let mut half_pixels = Vec::with_capacity(decoded.pixels.len() * 4);
+                for p in &decoded.pixels {
+                    half_pixels.extend_from_slice(&p.map(|v| f16::from_f32(v).to_bits()).to_array());
                 }
+                let texture = self.upload_mipmapped_texture(
+                    "3D environment",
+                    [decoded.width, decoded.height],
+                    wgpu::TextureFormat::Rgba16Float,
+                    8,
+                    pod_bytes(&half_pixels),
+                );
                 self.obj.as_mut().unwrap().environment = Some(Environment {
                     identity: env_id.clone(),
-                    texture: tex.create_view(&Default::default()),
+                    texture,
                 });
             }
         }
@@ -302,26 +297,20 @@ impl Renderer {
         let float_bytes = checked_pixel_bytes(width, height, size_of::<[f32; 4]>(), "3D float")?;
         let denoiser_stride = pixel_count.next_multiple_of(16) as u32;
         let denoiser_plane_bytes = denoiser_stride as usize * size_of::<[f32; 4]>();
-        let denoiser_buf = if denoising {
-            self.allocate(denoiser_plane_bytes * 4)?
-        } else {
-            self.allocate(64)?
-        };
-        let outline_guide = if region_outline {
-            self.allocate(float_bytes)?
-        } else {
-            self.allocate(64)?
-        };
-        let outline_distance = if region_outline {
-            self.allocate(checked_pixel_bytes(
-                width,
-                height,
-                size_of::<[f32; 2]>(),
-                "3D outline",
-            )?)?
-        } else {
-            self.allocate(64)?
-        };
+        if denoising {
+            self.obj.as_mut().unwrap().ensure_denoise(
+                &self.device,
+                (width, height),
+                float_bytes,
+                denoiser_plane_bytes,
+            )?;
+        }
+        if region_outline {
+            self.obj
+                .as_mut()
+                .unwrap()
+                .ensure_outline(&self.device, (width, height), float_bytes)?;
+        }
 
         let mut uniforms = plan.uniforms;
         uniforms.pbr.denoising = u32::from(denoising);
@@ -335,19 +324,21 @@ impl Renderer {
 
         let device = &self.device.device;
         let queue = &self.device.queue;
-        let scene_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("3D scene uniforms"),
-            contents: uniforms.as_bytes(),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
-        let size_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("3D output size"),
-            contents: out_size.as_bytes(),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
-
         let state = self.obj.as_ref().unwrap();
+        queue.write_buffer(&state.scene_buf, 0, uniforms.as_bytes());
+        queue.write_buffer(&state.size_buf, 0, out_size.as_bytes());
+
         let u = state.uploaded.as_ref().unwrap();
+        let denoiser_raw = state
+            .denoise_scratch
+            .as_ref()
+            .filter(|_| denoising)
+            .map_or(&self.device.dummy_storage, |s| s.denoiser_buf.raw());
+        let outline_guide_raw = state
+            .outline_scratch
+            .as_ref()
+            .filter(|_| region_outline)
+            .map_or(&self.device.dummy_storage, |s| s.guide.raw());
         let env_view = state
             .environment
             .as_ref()
@@ -362,224 +353,139 @@ impl Renderer {
             label: Some("Shrimply 3D OBJ"),
         });
 
-        // 1. Primary obj_compute pass
-        {
-            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("obj_compute"),
-                layout: &state.obj_compute.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: shader::SCENE_BINDING,
-                        resource: scene_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::OUTPUT_SIZE_BINDING,
-                        resource: size_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::VERTICES_BINDING,
-                        resource: u.vertices.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::MATERIALS_BINDING,
-                        resource: u.materials.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::MESH_INSTANCES_BINDING,
-                        resource: u.instances.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::BVH_NODES_BINDING,
-                        resource: u.bvh_nodes.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::BVH_TRIANGLES_BINDING,
-                        resource: u.bvh_triangles.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::MATERIAL_TEXTURE_BINDING,
-                        resource: wgpu::BindingResource::TextureView(&u.material_texture),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::MATERIAL_SAMPLER_BINDING,
-                        resource: wgpu::BindingResource::Sampler(&state.material_sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::ENVIRONMENT_TEXTURE_BINDING,
-                        resource: wgpu::BindingResource::TextureView(env_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::ENVIRONMENT_SAMPLER_BINDING,
-                        resource: wgpu::BindingResource::Sampler(&state.environment_sampler),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::COMPOSITE_TEXTURE_BINDING,
-                        resource: wgpu::BindingResource::TextureView(comp_view),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::OUTPUT_PIXELS_BINDING,
-                        resource: output.raw().as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::OUTLINE_GUIDE_BINDING,
-                        resource: outline_guide.raw().as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::DENOISER_BUFFERS_BINDING,
-                        resource: denoiser_buf.raw().as_entire_binding(),
-                    },
+        // 1. Primary obj_compute + optional region-boundary outline in one compute pass
+        let obj_bg = wgpu_util::bind_group(
+            device,
+            "obj_compute",
+            &state.obj_compute.layout,
+            &[
+                wgpu_util::bg_buf(shader::SCENE_BINDING, &state.scene_buf),
+                wgpu_util::bg_buf(shader::OUTPUT_SIZE_BINDING, &state.size_buf),
+                wgpu_util::bg_buf(shader::VERTICES_BINDING, &u.vertices),
+                wgpu_util::bg_buf(shader::MATERIALS_BINDING, &u.materials),
+                wgpu_util::bg_buf(shader::MESH_INSTANCES_BINDING, &u.instances),
+                wgpu_util::bg_buf(shader::BVH_NODES_BINDING, &u.bvh_nodes),
+                wgpu_util::bg_buf(shader::BVH_TRIANGLES_BINDING, &u.bvh_triangles),
+                wgpu_util::bg_tex(shader::MATERIAL_TEXTURE_BINDING, &u.material_texture),
+                wgpu_util::bg_sampler(shader::MATERIAL_SAMPLER_BINDING, &state.material_sampler),
+                wgpu_util::bg_tex(shader::ENVIRONMENT_TEXTURE_BINDING, env_view),
+                wgpu_util::bg_sampler(
+                    shader::ENVIRONMENT_SAMPLER_BINDING,
+                    &state.environment_sampler,
+                ),
+                wgpu_util::bg_tex(shader::COMPOSITE_TEXTURE_BINDING, comp_view),
+                wgpu_util::bg_buf(shader::OUTPUT_PIXELS_BINDING, output.raw()),
+                wgpu_util::bg_buf(shader::OUTLINE_GUIDE_BINDING, outline_guide_raw),
+                wgpu_util::bg_buf(shader::DENOISER_BUFFERS_BINDING, denoiser_raw),
+            ],
+        );
+        let outline_bgs = region_outline.then(|| {
+            let outline = state.outline_scratch.as_ref().unwrap();
+            let dist_bg = wgpu_util::bind_group(
+                device,
+                "obj_outline_distance",
+                &state.outline_distance.layout,
+                &[
+                    wgpu_util::bg_buf(shader::SCENE_BINDING, &state.scene_buf),
+                    wgpu_util::bg_buf(shader::OUTPUT_SIZE_BINDING, &state.size_buf),
+                    wgpu_util::bg_buf(shader::OUTLINE_GUIDE_BINDING, outline.guide.raw()),
+                    wgpu_util::bg_buf(shader::OUTLINE_DISTANCE_BINDING, outline.distance.raw()),
                 ],
-            });
+            );
+            let apply_bg = wgpu_util::bind_group(
+                device,
+                "obj_outline_apply",
+                &state.outline_apply.layout,
+                &[
+                    wgpu_util::bg_buf(shader::SCENE_BINDING, &state.scene_buf),
+                    wgpu_util::bg_buf(shader::OUTPUT_SIZE_BINDING, &state.size_buf),
+                    wgpu_util::bg_buf(shader::OUTLINE_GUIDE_BINDING, outline.guide.raw()),
+                    wgpu_util::bg_buf(shader::OUTLINE_DISTANCE_BINDING, outline.distance.raw()),
+                    wgpu_util::bg_buf(shader::OUTPUT_PIXELS_BINDING, output.raw()),
+                    wgpu_util::bg_buf(shader::DENOISER_BUFFERS_BINDING, denoiser_raw),
+                ],
+            );
+            (dist_bg, apply_bg)
+        });
+        {
             let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&state.obj_compute);
-            pass.set_bind_group(0, &bg, &[]);
+            pass.set_pipeline(&state.obj_compute.pipeline);
+            pass.set_bind_group(0, &obj_bg, &[]);
             pass.dispatch_workgroups(gx, gy, 1);
+            if let Some((dist_bg, apply_bg)) = &outline_bgs {
+                pass.set_pipeline(&state.outline_distance.pipeline);
+                pass.set_bind_group(0, dist_bg, &[]);
+                pass.dispatch_workgroups(gx, gy, 1);
+                pass.set_pipeline(&state.outline_apply.pipeline);
+                pass.set_bind_group(0, apply_bg, &[]);
+                pass.dispatch_workgroups(gx, gy, 1);
+            }
         }
 
-        // 2. Optional region-boundary outline passes
-        if region_outline {
-            let dist_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("obj_outline_distance"),
-                layout: &state.outline_distance.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: shader::SCENE_BINDING,
-                        resource: scene_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::OUTPUT_SIZE_BINDING,
-                        resource: size_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::OUTLINE_GUIDE_BINDING,
-                        resource: outline_guide.raw().as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::OUTLINE_DISTANCE_BINDING,
-                        resource: outline_distance.raw().as_entire_binding(),
-                    },
+        // 2. Optional GPU à-trous denoiser + composite (same CommandEncoder -> 1 submit total)
+        if denoising {
+            let d = state.denoise_scratch.as_ref().unwrap();
+            let plane_u64 = denoiser_plane_bytes as u64;
+            let copy_u64 = float_bytes as u64;
+            encoder.copy_buffer_to_buffer(d.denoiser_buf.raw(), 0, d.beauty.raw(), 0, copy_u64);
+            encoder.copy_buffer_to_buffer(
+                d.denoiser_buf.raw(),
+                plane_u64,
+                d.bg_buf.raw(),
+                0,
+                copy_u64,
+            );
+            encoder.copy_buffer_to_buffer(
+                d.denoiser_buf.raw(),
+                plane_u64 * 2,
+                d.depth_normal.raw(),
+                0,
+                copy_u64,
+            );
+            self.encode_denoise_atrous(
+                &mut encoder,
+                &d.beauty,
+                &d.filtered_beauty,
+                &d.depth_normal,
+                (width, height),
+            )?;
+            self.encode_denoise_atrous(
+                &mut encoder,
+                &d.bg_buf,
+                &d.filtered_bg,
+                &d.depth_normal,
+                (width, height),
+            )?;
+            let comp_bg = wgpu_util::bind_group(
+                device,
+                "obj_denoise_composite",
+                &state.denoise_composite.layout,
+                &[
+                    wgpu_util::bg_buf(shader::OUTPUT_SIZE_BINDING, &state.size_buf),
+                    wgpu_util::bg_buf(shader::OUTPUT_PIXELS_BINDING, output.raw()),
+                    wgpu_util::bg_buf(shader::DENOISED_BEAUTY_BINDING, d.filtered_beauty.raw()),
+                    wgpu_util::bg_buf(shader::DENOISED_BACKGROUND_BINDING, d.filtered_bg.raw()),
+                    wgpu_util::bg_entry(
+                        shader::DENOISER_ALPHA_SOURCE_BINDING,
+                        wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                            buffer: d.denoiser_buf.raw(),
+                            offset: 0,
+                            size: NonZeroU64::new(copy_u64),
+                        }),
+                    ),
                 ],
-            });
-            let apply_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("obj_outline_apply"),
-                layout: &state.outline_apply.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: shader::SCENE_BINDING,
-                        resource: scene_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::OUTPUT_SIZE_BINDING,
-                        resource: size_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::OUTLINE_GUIDE_BINDING,
-                        resource: outline_guide.raw().as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::OUTLINE_DISTANCE_BINDING,
-                        resource: outline_distance.raw().as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::OUTPUT_PIXELS_BINDING,
-                        resource: output.raw().as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::DENOISER_BUFFERS_BINDING,
-                        resource: denoiser_buf.raw().as_entire_binding(),
-                    },
-                ],
-            });
-            let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&state.outline_distance);
-            pass.set_bind_group(0, &dist_bg, &[]);
-            pass.dispatch_workgroups(gx, gy, 1);
-            pass.set_pipeline(&state.outline_apply);
-            pass.set_bind_group(0, &apply_bg, &[]);
-            pass.dispatch_workgroups(gx, gy, 1);
+            );
+            wgpu_util::dispatch_compute(
+                &mut encoder,
+                None,
+                &state.denoise_composite.pipeline,
+                &comp_bg,
+                [gx, gy, 1],
+            );
         }
 
         let idx = queue.submit(Some(encoder.finish()));
         submissions.push(Submission::from_index(self.device.clone(), idx));
-
-        // 3. Optional GPU à-trous denoiser + composite
-        if denoising {
-            let beauty = self.allocate(float_bytes)?;
-            let bg_buf = self.allocate(float_bytes)?;
-            let depth_normal = self.allocate(float_bytes)?;
-            let filtered_beauty = self.allocate(float_bytes)?;
-            let filtered_bg = self.allocate(float_bytes)?;
-            let mut enc = self
-                .device
-                .device
-                .create_command_encoder(&Default::default());
-            let plane_u64 = denoiser_plane_bytes as u64;
-            let copy_u64 = float_bytes as u64;
-            enc.copy_buffer_to_buffer(denoiser_buf.raw(), 0, beauty.raw(), 0, copy_u64);
-            enc.copy_buffer_to_buffer(denoiser_buf.raw(), plane_u64, bg_buf.raw(), 0, copy_u64);
-            enc.copy_buffer_to_buffer(
-                denoiser_buf.raw(),
-                plane_u64 * 2,
-                depth_normal.raw(),
-                0,
-                copy_u64,
-            );
-            self.device.queue.submit(Some(enc.finish()));
-
-            self.denoise_atrous(
-                &beauty,
-                &filtered_beauty,
-                &depth_normal,
-                (width, height),
-                submissions,
-            )?;
-            self.denoise_atrous(
-                &bg_buf,
-                &filtered_bg,
-                &depth_normal,
-                (width, height),
-                submissions,
-            )?;
-
-            let device = &self.device.device;
-            let state = self.obj.as_ref().unwrap();
-            let comp_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("obj_denoise_composite"),
-                layout: &state.denoise_composite.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: shader::OUTPUT_SIZE_BINDING,
-                        resource: size_buf.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::OUTPUT_PIXELS_BINDING,
-                        resource: output.raw().as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::DENOISED_BEAUTY_BINDING,
-                        resource: filtered_beauty.raw().as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::DENOISED_BACKGROUND_BINDING,
-                        resource: filtered_bg.raw().as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::DENOISER_ALPHA_SOURCE_BINDING,
-                        resource: beauty.raw().as_entire_binding(),
-                    },
-                ],
-            });
-            let mut enc = device.create_command_encoder(&Default::default());
-            {
-                let mut pass = enc.begin_compute_pass(&Default::default());
-                pass.set_pipeline(&state.denoise_composite);
-                pass.set_bind_group(0, &comp_bg, &[]);
-                pass.dispatch_workgroups(gx, gy, 1);
-            }
-            let idx = self.device.queue.submit(Some(enc.finish()));
-            submissions.push(Submission::from_index(self.device.clone(), idx));
-        }
-
         Ok(output)
     }
 }

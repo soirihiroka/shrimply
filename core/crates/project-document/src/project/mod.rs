@@ -17,8 +17,6 @@ pub use shrimply_property_model::{
 use uuid::Uuid;
 
 use shrimply_audio_modifiers::{AudioModifier, GainModifier};
-#[cfg(feature = "preview")]
-use shrimply_property_model::modifier_model::ModifierModel;
 use shrimply_property_model::modifier_model::{
     TimelineVisitor, TimelineVisitorMut, VisitTimelines, ensure_unique_id, impl_visit_timelines,
 };
@@ -207,19 +205,23 @@ default_struct! {
 
 impl FoldedSequence {
     pub fn duration(&self) -> Time {
-        self.video_tracks
-            .iter()
-            .flat_map(|t| &t.items)
-            .map(|i| i.end)
-            .chain(
-                self.audio_tracks
-                    .iter()
-                    .flat_map(|t| &t.items)
-                    .map(|i| i.end),
-            )
-            .max()
-            .unwrap_or(Time::ZERO)
+        [
+            max_track_end(&self.video_tracks),
+            max_track_end(&self.audio_tracks),
+        ]
+        .into_iter()
+        .max()
+        .unwrap_or(Time::ZERO)
     }
+}
+
+fn max_track_end<T: item_address::TimelineTrack>(tracks: &[T]) -> Time {
+    tracks
+        .iter()
+        .flat_map(item_address::TimelineTrack::items)
+        .map(item_address::TimelineItem::end)
+        .max()
+        .unwrap_or(Time::ZERO)
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
@@ -464,13 +466,13 @@ pub struct VisualModifier {
     pub effect: ModifierEffect,
 }
 
-default_struct! {
-    #[derive(Clone, Debug, Serialize, Deserialize)]
+timeline_struct! {
+    #[serde(default)]
     pub struct VisualCompositing {
-        pub opacity: TimelineValue<f32> = TimelineValue::new_const(1.0),
+        tl opacity: f32 = 1.0,
         #[serde(deserialize_with = "deserialize_timeline_value")]
-        pub blend_mode: TimelineValue<LayerBlendMode> = TimelineValue::new_const(LayerBlendMode::Normal),
-        pub alpha_mask: Option<VisualAlphaMask>,
+        tl blend_mode: LayerBlendMode = LayerBlendMode::Normal,
+        sub alpha_mask: Option<VisualAlphaMask> = None,
     }
 }
 
@@ -489,62 +491,43 @@ pub enum VisualAlphaMaskTarget {
     Modifier(Uuid),
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct VisualAlphaMask {
-    pub enabled: bool,
-    pub shape: AlphaMaskShape,
-    pub center: TimelineValue<panko::Vec2>,
-    pub size: TimelineValue<panko::Vec2>,
-    pub rotation_degrees: TimelineValue<f32>,
-    pub feather: TimelineValue<f32>,
-    pub rounding: TimelineValue<f32>,
-    pub vertices: Vec<panko::Vec2>,
-    pub invert: bool,
-}
-
-impl Default for VisualAlphaMask {
-    fn default() -> Self {
-        Self::new(AlphaMaskShape::Rectangle, Vec2::splat(0.5), Vec2::ONE)
+timeline_struct! {
+    #[serde(default)]
+    pub struct VisualAlphaMask {
+        plain enabled: bool = true,
+        plain shape: AlphaMaskShape = AlphaMaskShape::Rectangle,
+        tl center: panko::Vec2 = Vec2::splat(0.5),
+        tl size: panko::Vec2 = Vec2::ONE,
+        tl rotation_degrees: f32 = 0.0,
+        tl feather: f32 = 0.0,
+        tl rounding: f32 = 0.0,
+        plain vertices: Vec<panko::Vec2> = vec![
+            Vec2::new(-0.5, -0.5),
+            Vec2::new(0.5, -0.5),
+            Vec2::new(0.5, 0.5),
+            Vec2::new(-0.5, 0.5),
+        ],
+        plain invert: bool = false,
     }
 }
 
 impl VisualAlphaMask {
     pub fn new(shape: AlphaMaskShape, center: Vec2, size: Vec2) -> Self {
         Self {
-            enabled: true,
             shape,
             center: TimelineValue::new_const(center),
             size: TimelineValue::new_const(size.max(Vec2::ZERO)),
-            rotation_degrees: TimelineValue::new_const(0.0),
-            feather: TimelineValue::new_const(0.0),
-            rounding: TimelineValue::new_const(0.0),
-            vertices: vec![
-                Vec2::new(-0.5, -0.5),
-                Vec2::new(0.5, -0.5),
-                Vec2::new(0.5, 0.5),
-                Vec2::new(-0.5, 0.5),
-            ],
-            invert: false,
+            ..Self::default()
         }
-    }
-
-    pub fn number(&self, id: Uuid) -> Option<&TimelineValue<f32>> {
-        self.timeline(id)
-    }
-
-    pub fn number2(&self, id: Uuid) -> Option<&TimelineValue<Vec2>> {
-        self.timeline(id)
     }
 }
 
-impl_visit_timelines!(VisualAlphaMask, fields: [center, size, rotation_degrees, feather, rounding]);
-impl_visit_timelines!(VisualCompositing, fields: [opacity, blend_mode, alpha_mask]);
 impl_visit_timelines!(VisualModifier, ids: [id], fields: [alpha_mask, effect]);
 impl_visit_timelines!(
     VisualItem,
     fields: [transform, compositing, visibility, sample_method, modifiers, default_transform, content]
 );
+impl_visit_timelines!(AudioItem, fields: [source, gain, modifiers]);
 
 impl VisitTimelines for AudioSource {
     fn visit_timelines<'a, V: TimelineVisitor<'a>>(&'a self, v: &mut V) {
@@ -563,24 +546,6 @@ impl VisitTimelines for AudioSource {
     }
 }
 
-impl VisitTimelines for AudioItem {
-    fn visit_timelines<'a, V: TimelineVisitor<'a>>(&'a self, v: &mut V) {
-        self.source.visit_timelines(v);
-        self.gain.visit_timelines(v);
-        for modifier in &self.modifiers {
-            modifier.effect.visit_timelines(v);
-        }
-    }
-    fn visit_timelines_mut<'a, V: TimelineVisitorMut<'a>>(&'a mut self, v: &mut V) {
-        self.source.visit_timelines_mut(v);
-        self.gain.visit_timelines_mut(v);
-        for modifier in &mut self.modifiers {
-            v.visit_id(&mut modifier.id);
-            modifier.effect.visit_timelines_mut(v);
-        }
-    }
-}
-
 impl VisualModifier {
     pub fn new(effect: ModifierEffect) -> Self {
         Self {
@@ -589,14 +554,6 @@ impl VisualModifier {
             alpha_mask: None,
             effect,
         }
-    }
-
-    pub fn number(&self, id: Uuid) -> Option<&TimelineValue<f32>> {
-        self.timeline(id)
-    }
-
-    pub fn number2(&self, id: Uuid) -> Option<&TimelineValue<Vec2>> {
-        self.timeline(id)
     }
 }
 

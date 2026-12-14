@@ -53,6 +53,7 @@ pub use edit_transaction::{InspectorEditTransaction, InspectorGraphEdit, same_gr
 pub use info::InspectorMedia;
 pub use keyframe_graph::{InspectorGraphKind, ScalarGraph};
 pub use layered::LayeredState;
+pub use manim_parameters::{ManimParametersReset, ManimReset};
 #[cfg(not(target_arch = "wasm32"))]
 pub use model::TransparentFillAnalysis;
 pub use model::{

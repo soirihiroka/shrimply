@@ -84,7 +84,7 @@ impl CaptureRecorder {
         bytes: &[u8],
         timestamp: Option<i64>,
     ) {
-        if format.frame_layout(stride, bytes.len()).is_none() {
+        if live_preview::frame_layout(format.width, format.height, stride, bytes.len()).is_none() {
             return;
         }
         let (width, height) = (format.width, format.height);

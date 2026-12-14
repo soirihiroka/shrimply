@@ -2,8 +2,8 @@ use crate::{
     Buffer, Renderer, Submission,
     device::{checked_pixel_bytes, checked_rgba_bytes, pod_bytes},
 };
+use ika_compositing::wgpu_util::{self, Stage};
 use shrimply_render_core::background_shader as bg;
-use wgpu::util::DeviceExt;
 
 impl Renderer {
     pub fn mesh_flow(
@@ -15,17 +15,10 @@ impl Renderer {
         grid_height: u32,
         offsets: &[[f32; 2]],
     ) -> Result<(Buffer, Submission), String> {
-        if width < 2
-            || height < 2
-            || grid_width < 2
-            || grid_height < 2
-            || (grid_width as usize).checked_mul(grid_height as usize) != Some(offsets.len())
+        if (grid_width as usize).checked_mul(grid_height as usize) != Some(offsets.len())
             || offsets.iter().flatten().any(|v| !v.is_finite())
         {
             return Err("Invalid MeshFlow field".into());
-        }
-        if checked_rgba_bytes(width, height, "MeshFlow")? != input.len() {
-            return Err("MeshFlow source dimensions do not match its storage".into());
         }
         let offsets = self.upload(pod_bytes(offsets))?;
         self.mesh_flow_buffer(
@@ -80,49 +73,40 @@ impl Renderer {
         let (w, h) = (uniforms.common.width, uniforms.common.height);
         let output = self.allocate(checked_rgba_bytes(w, h, "Background")?)?;
         let device = &self.device.device;
-        let pipeline = self.background_pipeline.get_or_insert_with(|| {
-            let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-                label: Some("Ika background"),
-                source: wgpu::ShaderSource::Wgsl(bg::WGSL.trim_end_matches('\0').into()),
-            });
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some("render_background"),
-                layout: None,
-                module: &module,
-                entry_point: Some(bg::RENDER_BACKGROUND_ENTRY),
-                compilation_options: Default::default(),
-                cache: None,
-            })
+        let (stage, uniform_buf) = self.background.get_or_insert_with(|| {
+            let module = wgpu_util::wgsl_module(device, "Ika background", bg::WGSL);
+            let stage = Stage::compute(device, &module, bg::RENDER_BACKGROUND_ENTRY, 0);
+            let buf = wgpu_util::buffer(
+                device,
+                "Background uniforms",
+                size_of::<bg::BackgroundUniforms>() as u64,
+                wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            );
+            (stage, buf)
         });
-        let uniform_buf = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("Background uniforms"),
-            contents: uniforms.as_bytes(),
-            usage: wgpu::BufferUsages::UNIFORM,
-        });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("Background bind group"),
-            layout: &pipeline.get_bind_group_layout(0),
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: bg::OUTPUT_PIXELS_BINDING,
-                    resource: output.raw().as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: bg::UNIFORMS_BINDING,
-                    resource: uniform_buf.as_entire_binding(),
-                },
+        self.device
+            .queue
+            .write_buffer(uniform_buf, 0, uniforms.as_bytes());
+        let bind_group = wgpu_util::bind_group(
+            device,
+            "Background bind group",
+            &stage.layout,
+            &[
+                wgpu_util::bg_buf(bg::OUTPUT_PIXELS_BINDING, output.raw()),
+                wgpu_util::bg_buf(bg::UNIFORMS_BINDING, uniform_buf),
             ],
-        });
+        );
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("Render background"),
         });
-        {
-            let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(pipeline);
-            pass.set_bind_group(0, &bind_group, &[]);
-            let [wx, wy, _] = bg::RENDER_BACKGROUND_WORKGROUP;
-            pass.dispatch_workgroups(w.div_ceil(wx), h.div_ceil(wy), 1);
-        }
+        let [wx, wy, _] = bg::RENDER_BACKGROUND_WORKGROUP;
+        wgpu_util::dispatch_compute(
+            &mut encoder,
+            None,
+            &stage.pipeline,
+            &bind_group,
+            [w.div_ceil(wx), h.div_ceil(wy), 1],
+        );
         let index = self.device.queue.submit(Some(encoder.finish()));
         Ok((output, Submission::from_index(self.device.clone(), index)))
     }

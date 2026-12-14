@@ -5,6 +5,7 @@ use shrimply_audio_modifiers::{
     dsp::{apply_stereo_gains, for_each_frame, lerp},
 };
 use shrimply_project_document::project::{AudioItem, Time};
+use shrimply_property_model::timeline_value::TimelineBase;
 use shrimply_rubberband::{BLOCK_SIZE as PITCH_BLOCK_SIZE, LiveShifter, Shift, Window};
 
 use super::CHANNELS;
@@ -130,17 +131,27 @@ impl Processor {
             }
             upstream_latency = upstream_latency.saturating_add(state_latency);
         }
-        apply_stereo_gains(
-            samples,
-            &item.gain.decibels,
-            (-60.0, 36.0),
-            local_start,
-            sr,
-            |db| {
+        if item.gain.decibels.expression.is_none()
+            && let TimelineBase::Const(db) = item.gain.decibels.base
+        {
+            let db = db.clamp(-60.0, 36.0);
+            if db != 0.0 {
                 let g = db_gain(db);
-                (g, g)
-            },
-        );
+                samples.iter_mut().for_each(|s| *s *= g);
+            }
+        } else {
+            apply_stereo_gains(
+                samples,
+                &item.gain.decibels,
+                (-60.0, 36.0),
+                local_start,
+                sr,
+                |db| {
+                    let g = db_gain(db);
+                    (g, g)
+                },
+            );
+        }
         Ok(())
     }
 }

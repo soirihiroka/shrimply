@@ -19,6 +19,7 @@ const CACHE_VERSION: i64 = 5;
 const CHUNK_SECONDS: u32 = 10;
 const CHUNK_OVERLAP_SECONDS: u32 = 1;
 const NANOS_PER_SECOND: i128 = 1_000_000_000;
+const CHUNK_NANOS: i128 = CHUNK_SECONDS as i128 * NANOS_PER_SECOND;
 const GENERATION_DEBOUNCE: Duration = Duration::from_millis(300);
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS stabilization_chunks (
@@ -43,6 +44,10 @@ static MEMORY: LazyLock<Mutex<HashMap<CacheKey, Arc<StabilizationChunk>>>> =
 static DBS: LazyLock<Mutex<HashMap<PathBuf, Connection>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static GENERATION_LOCK: Mutex<()> = Mutex::new(());
+
+fn lock_memory() -> std::sync::MutexGuard<'static, HashMap<CacheKey, Arc<StabilizationChunk>>> {
+    MEMORY.lock().expect("video stabilization memory lock died")
+}
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct CacheBase {
@@ -226,10 +231,7 @@ pub fn rebuild(item: &VideoItem, source_position: Time) {
         return;
     };
     JOBS.cancel_where(|active_key, _| (active_key == &key).then_some(()));
-    MEMORY
-        .lock()
-        .expect("video stabilization memory lock died")
-        .remove(&key);
+    lock_memory().remove(&key);
     JOBS.remove_terminal(&key);
     if let Err(error) = with_db(|conn| {
         conn.execute(
@@ -246,7 +248,6 @@ pub fn rebuild(item: &VideoItem, source_position: Time) {
 
 pub fn ensure_project(project: &Project) -> Result<(), String> {
     let mut keys = HashMap::new();
-    let chunk_duration = i128::from(CHUNK_SECONDS) * NANOS_PER_SECOND;
     for item in project
         .video_tracks
         .iter()
@@ -263,7 +264,7 @@ pub fn ensure_project(project: &Project) -> Result<(), String> {
             continue;
         }
         let duration = item.source_duration.as_nanos_i128().max(1);
-        let chunks = (duration + chunk_duration - 1) / chunk_duration;
+        let chunks = (duration + CHUNK_NANOS - 1) / CHUNK_NANOS;
         let base = cache_base(item)?;
         let opts = options(item);
         for chunk_index in 0..u64::try_from(chunks).unwrap_or(u64::MAX) {
@@ -296,64 +297,48 @@ fn generate(
         return Ok(true);
     }
     let is_cancelled = || cancellation.load(Ordering::Relaxed);
+    let path = key.base.source.path();
+    let (track_id, chunk_index) = (key.base.track_id, key.chunk_index);
     let chunk = match options {
-        GenerationOptions::L1(opts) => {
-            let Some(c) = shrimply_affine_l1_stabilization::analyze_chunk(
-                key.base.source.path(),
-                key.base.track_id,
-                key.chunk_index,
-                CHUNK_SECONDS,
-                CHUNK_OVERLAP_SECONDS,
-                opts,
-                is_cancelled,
-            )?
-            else {
-                return Ok(false);
-            };
-            StabilizationChunk::L1(c)
-        }
-        GenerationOptions::MeshFlow(opts) => {
-            let Some(c) = shrimply_mesh_flow_stabilization::analyze_chunk(
-                key.base.source.path(),
-                key.base.track_id,
-                key.chunk_index,
-                CHUNK_SECONDS,
-                CHUNK_OVERLAP_SECONDS,
-                opts,
-                is_cancelled,
-            )?
-            else {
-                return Ok(false);
-            };
-            StabilizationChunk::MeshFlow(c)
-        }
+        GenerationOptions::L1(opts) => shrimply_affine_l1_stabilization::analyze_chunk(
+            path,
+            track_id,
+            chunk_index,
+            CHUNK_SECONDS,
+            CHUNK_OVERLAP_SECONDS,
+            opts,
+            is_cancelled,
+        )?
+        .map(StabilizationChunk::L1),
+        GenerationOptions::MeshFlow(opts) => shrimply_mesh_flow_stabilization::analyze_chunk(
+            path,
+            track_id,
+            chunk_index,
+            CHUNK_SECONDS,
+            CHUNK_OVERLAP_SECONDS,
+            opts,
+            is_cancelled,
+        )?
+        .map(StabilizationChunk::MeshFlow),
+    };
+    let Some(chunk) = chunk else {
+        return Ok(false);
     };
     if is_cancelled() {
         return Ok(false);
     }
     key.base.source.ensure_current()?;
     with_db(|conn| db_store(conn, key, &chunk))?;
-    MEMORY
-        .lock()
-        .expect("video stabilization memory lock died")
-        .insert(key.clone(), Arc::new(chunk));
+    lock_memory().insert(key.clone(), Arc::new(chunk));
     Ok(true)
 }
 
 fn cached(key: &CacheKey) -> Option<Arc<StabilizationChunk>> {
-    if let Some(chunk) = MEMORY
-        .lock()
-        .expect("video stabilization memory lock died")
-        .get(key)
-        .cloned()
-    {
+    if let Some(chunk) = lock_memory().get(key).cloned() {
         return Some(chunk);
     }
     let chunk = Arc::new(with_db(|conn| db_load(conn, key)).ok()??);
-    MEMORY
-        .lock()
-        .expect("video stabilization memory lock died")
-        .insert(key.clone(), Arc::clone(&chunk));
+    lock_memory().insert(key.clone(), Arc::clone(&chunk));
     Some(chunk)
 }
 
@@ -403,7 +388,7 @@ fn cache_key(item: &VideoItem, source_position: Time) -> Result<CacheKey, String
     let chunk_index = source_position
         .as_nanos_i128()
         .max(0)
-        .div_euclid(i128::from(CHUNK_SECONDS) * NANOS_PER_SECOND);
+        .div_euclid(CHUNK_NANOS);
     Ok(CacheKey {
         base: cache_base(item)?,
         chunk_index: u64::try_from(chunk_index)
@@ -550,26 +535,27 @@ fn db_load(conn: &Connection, key: &CacheKey) -> Result<Option<StabilizationChun
     )))
 }
 
+fn push_f32s(buf: &mut Vec<u8>, values: impl IntoIterator<Item = f32>) {
+    for v in values {
+        buf.extend_from_slice(&v.to_le_bytes());
+    }
+}
+
 fn db_store(conn: &Connection, key: &CacheKey, chunk: &StabilizationChunk) -> Result<(), String> {
     let (first_frame, num, den) = chunk.timing();
     let bytes = match chunk {
         StabilizationChunk::L1(c) => {
             let mut buf = Vec::with_capacity(c.source_transforms.len() * 36);
             for m in &c.source_transforms {
-                for v in m.to_cols_array() {
-                    buf.extend_from_slice(&v.to_le_bytes());
-                }
+                push_f32s(&mut buf, m.to_cols_array());
             }
             buf
         }
         StabilizationChunk::MeshFlow(c) => {
             let count: usize = c.source_offsets.iter().map(Vec::len).sum();
             let mut buf = Vec::with_capacity(count * 8);
-            for frame in &c.source_offsets {
-                for o in frame {
-                    buf.extend_from_slice(&o.x.to_le_bytes());
-                    buf.extend_from_slice(&o.y.to_le_bytes());
-                }
+            for o in c.source_offsets.iter().flatten() {
+                push_f32s(&mut buf, [o.x, o.y]);
             }
             buf
         }
@@ -599,22 +585,22 @@ fn db_store(conn: &Connection, key: &CacheKey, chunk: &StabilizationChunk) -> Re
 }
 
 fn database_key(key: &CacheKey) -> String {
+    use std::fmt::Write;
     let b = &key.base;
-    format!(
-        "v{CACHE_VERSION}:{}#{}:{}:{:08x}:{:08x}:{:08x}:{:08x}:{:08x}:{:08x}:{:08x}:{:08x}:{:08x}:{:08x}:{}",
+    let mut out = format!(
+        "v{CACHE_VERSION}:{}#{}:{}:{}",
         b.source.path().display(),
         b.track_id,
         b.source.cache_key(),
         b.method,
-        b.crop_ratio,
-        b.derivative_weights[0],
-        b.derivative_weights[1],
-        b.derivative_weights[2],
-        b.mesh[0],
-        b.mesh[1],
-        b.mesh[2],
-        b.mesh[3],
-        b.mesh[4],
-        key.chunk_index,
-    )
+    );
+    for v in [b.crop_ratio]
+        .into_iter()
+        .chain(b.derivative_weights)
+        .chain(b.mesh)
+    {
+        let _ = write!(out, ":{v:08x}");
+    }
+    let _ = write!(out, ":{}", key.chunk_index);
+    out
 }

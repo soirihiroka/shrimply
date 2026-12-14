@@ -2,6 +2,13 @@ use super::*;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TrackAddOutcome {
+    Import,
+    Changed,
+    Unchanged,
+}
+
 impl Scene {
     pub fn activate_track_add_at(
         &mut self,
@@ -9,18 +16,29 @@ impl Scene {
         action: TrackAddAction,
         position: Time,
     ) -> Result<TrackAddOutcome, String> {
-        crate::activate_track_add_checked_at(
-            &self.project,
-            &self.player,
-            &self.selection,
-            key,
-            action,
-            TrackAddSettings {
-                default_visual_duration: self.default_visual_duration,
-                default_text_font_family: &self.default_text_font_family,
-            },
-            position,
-        )
+        if action == TrackAddAction::Import {
+            return Ok(TrackAddOutcome::Import);
+        }
+        let mut edited = self.project.borrow().clone();
+        let settings = TrackAddSettings {
+            default_visual_duration: self.default_visual_duration,
+            default_text_font_family: &self.default_text_font_family,
+        };
+        let Some(item) =
+            shrimply_timeline_edit::insert_track_add(&mut edited, key, action, position, settings, None)?
+        else {
+            return Ok(TrackAddOutcome::Unchanged);
+        };
+        #[cfg(not(target_arch = "wasm32"))]
+        shrimply_project_service::live::bind_new_clip(&mut edited, &item);
+        let duration = edited.duration();
+        self.commit_project_edit(
+            edited,
+            "create-generated-item",
+            project_change_for_kinds(Some(duration), [key.kind], true, true),
+        )?;
+        selection_state::select_item_address(&self.selection, &self.project.borrow(), item);
+        Ok(TrackAddOutcome::Changed)
     }
 
     #[cfg(not(target_arch = "wasm32"))]

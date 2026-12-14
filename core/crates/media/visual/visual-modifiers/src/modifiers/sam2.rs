@@ -64,17 +64,6 @@ pub enum Sam2Model {
     Large,
 }
 
-impl Sam2Model {
-    pub const fn directory_name(self) -> &'static str {
-        match self {
-            Self::Tiny => "tiny",
-            Self::Small => "small",
-            Self::BasePlus => "base_plus",
-            Self::Large => "large",
-        }
-    }
-}
-
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Sam2Point {
     #[serde(default = "Uuid::new_v4")]

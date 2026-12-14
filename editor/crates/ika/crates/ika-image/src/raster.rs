@@ -43,26 +43,34 @@ impl PixelData {
         }
     }
 
-    fn sample_rgba(&self, offset: usize) -> [f32; 4] {
+    fn sample_channel(&self, index: usize) -> f32 {
         match self {
-            Self::Rgba8(p) => p[offset..]
-                .first_chunk()
-                .unwrap()
-                .map(|v| f32::from(v) / 255.),
-            Self::Rgba16(p) => p[offset..]
-                .first_chunk()
-                .unwrap()
-                .map(|v| f32::from(v) / 65535.),
-            Self::Rgba32F(p) => *p[offset..].first_chunk().unwrap(),
+            Self::Rgba8(p) => f32::from(p[index]) / 255.,
+            Self::Rgba16(p) => f32::from(p[index]) / 65535.,
+            Self::Rgba32F(p) => p[index],
+        }
+    }
+
+    fn fill_f32_chunk(&self, start_channel: usize, dst: &mut [f32]) {
+        match self {
+            Self::Rgba8(p) => {
+                for (o, &v) in dst.iter_mut().zip(&p[start_channel..start_channel + dst.len()]) {
+                    *o = f32::from(v) / 255.;
+                }
+            }
+            Self::Rgba16(p) => {
+                for (o, &v) in dst.iter_mut().zip(&p[start_channel..start_channel + dst.len()]) {
+                    *o = f32::from(v) / 65535.;
+                }
+            }
+            Self::Rgba32F(p) => dst.copy_from_slice(&p[start_channel..start_channel + dst.len()]),
         }
     }
 
     fn to_f32_vec(&self) -> Vec<f32> {
-        match self {
-            Self::Rgba8(p) => p.iter().map(|&c| f32::from(c) / 255.).collect(),
-            Self::Rgba16(p) => p.iter().map(|&c| f32::from(c) / 65535.).collect(),
-            Self::Rgba32F(p) => p.to_vec(),
-        }
+        let mut out = vec![0.0f32; self.len()];
+        self.fill_f32_chunk(0, &mut out);
+        out
     }
 }
 
@@ -187,12 +195,9 @@ impl Raster {
         if x >= width || y >= height {
             return 0.;
         }
-        let channel = (y as usize * width as usize + x as usize) * 4 + 3;
-        match &self.0.pixels {
-            PixelData::Rgba8(pixels) => f32::from(pixels[channel]) / 255.,
-            PixelData::Rgba16(pixels) => f32::from(pixels[channel]) / 65535.,
-            PixelData::Rgba32F(pixels) => pixels[channel],
-        }
+        self.0
+            .pixels
+            .sample_channel((y as usize * width as usize + x as usize) * 4 + 3)
     }
 
     pub fn is_opaque(&self) -> bool {
@@ -211,11 +216,12 @@ impl Raster {
         self.0
             .srgb
             .get_or_init(|| {
-                let samples = self.convert(false)?;
-                let mut out = Vec::with_capacity(samples.len());
-                for &sample in samples.as_chunks::<4>().0 {
-                    out.extend_from_slice(&Color::<u8>::from_srgba(sample).to_array());
-                }
+                let mut out = Vec::with_capacity(self.0.pixels.len());
+                self.convert_chunks(false, |chunk| {
+                    for &sample in chunk.as_chunks::<4>().0 {
+                        out.extend_from_slice(&Color::<u8>::from_srgba(sample).to_array());
+                    }
+                })?;
                 Ok(out.into())
             })
             .clone()
@@ -238,21 +244,30 @@ impl Raster {
             .transpose()?;
         let is_srgb = matches!(self.0.profile, RgbProfile::Srgb);
         let lut = is_srgb.then(srgb_u8_to_linear);
-        let at = |x: usize, y: usize| {
-            let offset = (y * source[0] as usize + x) * 4;
-            let rgba = if let Some(linear) = &linear {
-                *linear[offset..].first_chunk().expect("checked RGBA offset")
-            } else if let (Some(lut), PixelData::Rgba8(p)) = (lut, &self.0.pixels) {
-                rgba8_to_linear(lut, *p[offset..].first_chunk().unwrap())
-            } else {
-                let sample = self.0.pixels.sample_rgba(offset);
-                if is_srgb {
-                    Color::from(sample).to_linear().to_array()
-                } else {
-                    sample
+        let opaque = self.is_opaque();
+        let src_w = source[0] as usize;
+        let fill_row = |y: usize, dst: &mut [Color]| {
+            let row_start = y * src_w * 4;
+            let row_end = row_start + src_w * 4;
+            if let Some(linear) = &linear {
+                for (d, &s) in dst.iter_mut().zip(linear[row_start..row_end].as_chunks::<4>().0) {
+                    let c = Color::from(s);
+                    *d = if opaque { c } else { c.premultiply() };
                 }
-            };
-            Color::from(rgba).premultiply()
+            } else if let (Some(lut), PixelData::Rgba8(p)) = (lut, &self.0.pixels) {
+                for (d, &s) in dst.iter_mut().zip(p[row_start..row_end].as_chunks::<4>().0) {
+                    let c = Color::from(rgba8_to_linear(lut, s));
+                    *d = if opaque { c } else { c.premultiply() };
+                }
+            } else {
+                for (x, d) in dst.iter_mut().enumerate() {
+                    let offset = row_start + x * 4;
+                    let sample = std::array::from_fn(|c| self.0.pixels.sample_channel(offset + c));
+                    let c = Color::from(sample);
+                    let c = if is_srgb { c.to_linear() } else { c };
+                    *d = if opaque { c } else { c.premultiply() };
+                }
+            }
         };
         let step = |coordinate: u32, axis: usize| {
             let last = source[axis] - 1;
@@ -263,13 +278,33 @@ impl Raster {
             (start, (start + 1).min(last as usize), sample.fract())
         };
         let x_steps: Vec<_> = (0..size[0]).map(|x| step(x, 0)).collect();
+        let mut top_row = vec![Color::TRANSPARENT; src_w];
+        let mut bottom_row = vec![Color::TRANSPARENT; src_w];
+        let mut cached_top = usize::MAX;
+        let mut cached_bottom = usize::MAX;
         let mut pixels = Vec::with_capacity(count);
         for y in 0..size[1] {
             let (top, bottom, v) = step(y, 1);
+            if top != cached_top {
+                if top == cached_bottom {
+                    std::mem::swap(&mut top_row, &mut bottom_row);
+                    std::mem::swap(&mut cached_top, &mut cached_bottom);
+                } else {
+                    fill_row(top, &mut top_row);
+                    cached_top = top;
+                }
+            }
+            if bottom != top && bottom != cached_bottom {
+                fill_row(bottom, &mut bottom_row);
+                cached_bottom = bottom;
+            }
+            let bot = if bottom == top { &top_row } else { &bottom_row };
             for &(left, right, u) in &x_steps {
-                let a = at(left, top).lerp(at(right, top), u);
-                let b = at(left, bottom).lerp(at(right, bottom), u);
-                pixels.extend_from_slice(&a.lerp(b, v).unpremultiply().to_array());
+                let a = top_row[left].lerp(top_row[right], u);
+                let b = bot[left].lerp(bot[right], u);
+                let mixed = a.lerp(b, v);
+                let out = if opaque { mixed } else { mixed.unpremultiply() };
+                pixels.extend_from_slice(&out.to_array());
             }
         }
         Self::new(
@@ -291,6 +326,11 @@ impl Raster {
             }
             return Ok(out);
         }
+        if matches!(self.0.profile, RgbProfile::Profile(_)) {
+            let mut out = Vec::with_capacity(self.0.pixels.len());
+            self.convert_chunks(linear, |chunk| out.extend_from_slice(chunk))?;
+            return Ok(out);
+        }
         let mut samples = self.0.pixels.to_f32_vec();
         match &self.0.profile {
             RgbProfile::Srgb if linear => {
@@ -303,51 +343,67 @@ impl Raster {
                     *rgba = Color::from(*rgba).linear_to_srgb::<false>().to_array();
                 }
             }
-            RgbProfile::Profile(source) => {
-                let mut destination = ColorProfile::new_srgb();
-                if linear {
-                    set_gamma(&mut destination, 1.);
-                }
-                let gray = source.color_space == DataColorSpace::Gray;
-                let layout = if gray {
-                    Layout::GrayAlpha
-                } else {
-                    Layout::Rgba
-                };
-                let mut gray_samples = Vec::new();
-                let input = if gray {
-                    gray_samples.reserve_exact(samples.len() / 2);
-                    for p in samples.as_chunks::<4>().0 {
-                        gray_samples.extend_from_slice(&[p[0], p[3]]);
-                    }
-                    gray_samples.as_slice()
-                } else {
-                    &samples
-                };
-                let options = TransformOptions {
-                    allow_extended_range_rgb_xyz: true,
-                    ..Default::default()
-                };
-                let transform = source
-                    .create_transform_f32(layout, &destination, Layout::Rgba, options)
-                    .map_err(|error| format!("Prepare raster color transform: {error:?}"))?;
-                let mut converted = vec![0.; samples.len()];
-                transform
-                    .transform(input, &mut converted)
-                    .map_err(|error| format!("Apply raster color transform: {error:?}"))?;
-                for (out, original) in converted
-                    .as_chunks_mut::<4>()
-                    .0
-                    .iter_mut()
-                    .zip(samples.as_chunks::<4>().0)
-                {
-                    out[3] = original[3];
-                }
-                samples = converted;
-            }
             _ => {}
         }
         Ok(samples)
+    }
+
+    fn convert_chunks(&self, linear: bool, mut emit: impl FnMut(&[f32])) -> Result<(), String> {
+        const CHUNK_PIXELS: usize = 4096;
+        let total_channels = self.0.pixels.len();
+        let chunk_channels = CHUNK_PIXELS * 4;
+        if let RgbProfile::Profile(source) = &self.0.profile {
+            let mut destination = ColorProfile::new_srgb();
+            if linear {
+                set_gamma(&mut destination, 1.);
+            }
+            let gray = source.color_space == DataColorSpace::Gray;
+            let layout = if gray { Layout::GrayAlpha } else { Layout::Rgba };
+            let options = TransformOptions {
+                allow_extended_range_rgb_xyz: true,
+                ..Default::default()
+            };
+            let transform = source
+                .create_transform_f32(layout, &destination, Layout::Rgba, options)
+                .map_err(|error| format!("Prepare raster color transform: {error:?}"))?;
+            let mut src_buf = vec![0.0f32; chunk_channels.min(total_channels)];
+            let mut gray_buf = if gray {
+                vec![0.0f32; src_buf.len() / 2]
+            } else {
+                Vec::new()
+            };
+            let mut dst_buf = vec![0.0f32; src_buf.len()];
+            let mut offset = 0;
+            while offset < total_channels {
+                let len = (total_channels - offset).min(chunk_channels);
+                let src = &mut src_buf[..len];
+                let dst = &mut dst_buf[..len];
+                self.0.pixels.fill_f32_chunk(offset, src);
+                let input: &[f32] = if gray {
+                    let g = &mut gray_buf[..len / 2];
+                    for (pair, p) in g.as_chunks_mut::<2>().0.iter_mut().zip(src.as_chunks::<4>().0)
+                    {
+                        *pair = [p[0], p[3]];
+                    }
+                    g
+                } else {
+                    src
+                };
+                transform
+                    .transform(input, dst)
+                    .map_err(|error| format!("Apply raster color transform: {error:?}"))?;
+                for (out, orig) in dst.as_chunks_mut::<4>().0.iter_mut().zip(src.as_chunks::<4>().0)
+                {
+                    out[3] = orig[3];
+                }
+                emit(dst);
+                offset += len;
+            }
+            return Ok(());
+        }
+        let samples = self.convert(linear)?;
+        emit(&samples);
+        Ok(())
     }
 }
 

@@ -59,28 +59,17 @@ impl State {
         let resolved_scene = resolve_obj_scene(scene, &eval, &mut self.expressions);
         let mut params = SceneRenderParams::from(&resolved_scene);
         params.grounds.clear();
-        params.shadow_receiver_enabled = false;
-        if let Some(camera) = crate::camera_reconstruction::sample_for_visual(
+        crate::camera_reconstruction::apply_for_visual(
             request.project,
             request.item,
             request.sequence_path,
             request.track_id,
             request.position,
-        )? {
-            let (position, rotation) = panko_geometry::apply_reconstructed_camera_motion(
-                camera.position,
-                camera.rotation,
-                params.camera_position,
-                params.camera_rotation_degrees,
-            );
-            params.camera_position = position;
-            params.camera_rotation_degrees = shrimply_transform_3d::rotation_degrees(
-                rotation,
-                shrimply_transform_3d::RotationOrder::Xyz,
-            );
-            params.camera_projection = camera.projection;
-            params.vertical_fov_degrees = camera.vertical_fov_degrees;
-        }
+            &mut params.scene.camera.position,
+            &mut params.scene.camera.rotation_degrees,
+            &mut params.scene.camera.projection,
+            &mut params.scene.camera.vertical_fov_degrees,
+        )?;
 
         let mut objects = Vec::new();
         for modifier in request.item.modifiers.iter().filter(|m| m.enabled) {
@@ -90,10 +79,7 @@ impl State {
                 }
                 continue;
             };
-            let mut e = Eval {
-                evaluation: &eval,
-                expressions: &mut self.expressions,
-            };
+            let mut e = Eval::new(&eval, &mut self.expressions);
             let push_object =
                 |e: &mut Eval<'_, '_>,
                  objects: &mut Vec<_>,
@@ -146,7 +132,7 @@ impl State {
                         &text.transform,
                         &text.material,
                     );
-                    ensure_generated(&mut self.generated, modifier.id, key, "<3D text>", || {
+                    ensure_generated(&mut self.generated, modifier.id, key, || {
                         shrimply_text_3d::generate_mesh(&geometry).map_err(|e| e.to_string())
                     })?;
                 }
@@ -175,7 +161,7 @@ impl State {
                         &shape.transform,
                         &shape.material,
                     );
-                    ensure_generated(&mut self.generated, modifier.id, key, "<3D shape>", || {
+                    ensure_generated(&mut self.generated, modifier.id, key, || {
                         shrimply_shape_3d::generate_mesh(geometry).map_err(|e| e.to_string())
                     })?;
                 }
@@ -255,18 +241,7 @@ impl State {
             })
             .collect();
 
-        if let Some(g) = params.grounds.first() {
-            params.shadow_receiver_enabled = true;
-            params.ground_composite_enabled = g.composite_enabled;
-            params.ground_intensity = g.intensity;
-            params.shadow_receiver_position = g.position;
-            params.shadow_receiver_rotation_degrees = g.rotation_degrees;
-            params.shadow_receiver_opacity = g.opacity;
-            params.ground_shadow_strength = g.shadow_strength;
-            params.ground_reflection = g.reflection;
-            params.ground_roughness = g.roughness;
-        }
-        params.transmission = if params.shading_model == ShadingModel::Pbr {
+        params.scene.material.transmission = if params.shading_model == ShadingModel::Pbr {
             objects
                 .iter()
                 .map(|(_, s)| s.material.transmission)
@@ -288,11 +263,13 @@ impl State {
             .composed
             .as_ref()
             .expect("composed 3D scene is available");
-        params.model_position = session.mesh().source_center;
-        params.model_anchor = panko::Vec3::ZERO;
-        params.model_rotation_degrees = panko::Vec3::ZERO;
-        params.model_rotation_order = shrimply_scene_3d::RotationOrder::Xyz;
-        params.model_scale = panko::Vec3::splat(session.mesh().source_radius);
+        params.scene.model = shrimply_scene_3d::ResolvedTransform3d {
+            position: session.mesh().source_center,
+            anchor: panko::Vec3::ZERO,
+            rotation_degrees: panko::Vec3::ZERO,
+            rotation_order: shrimply_scene_3d::RotationOrder::Xyz,
+            scale: panko::Vec3::splat(session.mesh().source_radius),
+        };
         params.render_quality = if request.content_accurate {
             RenderQuality::Final
         } else {
@@ -301,7 +278,9 @@ impl State {
         let [width, height] = crate::generated::size(request.render_canvas);
         let uniforms = params.uniforms(width, height).map_err(|e| e.to_string())?;
         let environment = params
-            .environment_file
+            .scene
+            .environment
+            .file
             .as_ref()
             .map(Asset::snapshot)
             .transpose()
@@ -321,12 +300,10 @@ fn ensure_generated(
     generated: &mut HashMap<Uuid, (u64, ObjRenderSession)>,
     id: Uuid,
     key: u64,
-    label: &str,
     build: impl FnOnce() -> Result<shrimply_scene_3d::ObjMesh, String>,
 ) -> Result<(), String> {
     if generated.get(&id).is_none_or(|(cached, _)| *cached != key) {
-        let session =
-            ObjRenderSession::generated(label, vec![key as u32, (key >> 32) as u32], build()?);
+        let session = ObjRenderSession::generated(vec![key as u32, (key >> 32) as u32], build()?);
         generated.insert(id, (key, session));
     }
     Ok(())

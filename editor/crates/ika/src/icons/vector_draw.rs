@@ -54,15 +54,34 @@ struct IconKey {
     size: [u32; 2],
 }
 
+type TreeKey = (usize, Option<[u8; 32]>);
+
+enum CachedIcon {
+    Simple(Arc<usvg::Tree>),
+    #[cfg(feature = "svg")]
+    Full(Arc<crate::svg::Svg>, Vec2),
+}
+
+fn resolve_icon(name: &str, stylesheet: Option<&str>) -> Result<(&'static str, TreeKey), String> {
+    let source = super::svg(name).ok_or_else(|| format!("unknown symbolic icon: {name}"))?;
+    Ok((
+        source,
+        (
+            source.as_ptr() as usize,
+            stylesheet.map(|s| digest_bytes(s.as_bytes())),
+        ),
+    ))
+}
+
 fn icon_tile(name: &str, stylesheet: Option<&str>, size: [u32; 2]) -> Result<VectorTile, String> {
     thread_local! {
         static ICONS: RefCell<Cache<IconKey, VectorTile, VectorTile>> =
             RefCell::new(Cache::new(8 * 1024 * 1024, 256));
     }
-    let source = super::svg(name).ok_or_else(|| format!("unknown symbolic icon: {name}"))?;
+    let (source, tree_key) = resolve_icon(name, stylesheet)?;
     let key = IconKey {
-        source: source.as_ptr() as usize,
-        stylesheet: stylesheet.map(|s| digest_bytes(s.as_bytes())),
+        source: tree_key.0,
+        stylesheet: tree_key.1,
         size,
     };
     ICONS.with_borrow_mut(|cache| {
@@ -70,27 +89,27 @@ fn icon_tile(name: &str, stylesheet: Option<&str>, size: [u32; 2]) -> Result<Vec
             return Ok(tile);
         }
         let canvas = Canvas::new(size);
-        let bounds = draw::rect([0., 0., size[0] as f32, size[1] as f32]);
-        record_icon(&canvas, name, bounds, Color::WHITE, stylesheet)?;
+        let bounds = draw::rect_size([size[0] as f32, size[1] as f32]);
+        record_resolved(&canvas, name, source, tree_key, bounds, Color::WHITE, stylesheet)?;
         let tile = canvas.into_tile();
         cache.insert(key, tile.clone(), tile.retained_bytes());
         Ok(tile)
     })
 }
 
-fn icon_tree(name: &str, stylesheet: Option<&str>) -> Result<Arc<usvg::Tree>, String> {
+fn cached_icon(
+    name: &str,
+    source: &str,
+    key: TreeKey,
+    stylesheet: Option<&str>,
+) -> Result<Arc<CachedIcon>, String> {
     thread_local! {
-        static TREES: RefCell<Cache<(usize, Option<[u8; 32]>), usvg::Tree>> =
+        static TREES: RefCell<Cache<TreeKey, CachedIcon>> =
             RefCell::new(Cache::new(2 * 1024 * 1024, 128));
     }
-    let source = super::svg(name).ok_or_else(|| format!("unknown symbolic icon: {name}"))?;
-    let key = (
-        source.as_ptr() as usize,
-        stylesheet.map(|s| digest_bytes(s.as_bytes())),
-    );
     TREES.with_borrow_mut(|cache| {
-        if let Some(tree) = cache.get(&key) {
-            return Ok(tree);
+        if let Some(icon) = cache.get(&key) {
+            return Ok(icon);
         }
         let options = usvg::Options {
             style_sheet: stylesheet.map(str::to_owned),
@@ -99,8 +118,22 @@ fn icon_tree(name: &str, stylesheet: Option<&str>) -> Result<Arc<usvg::Tree>, St
         let tree = usvg::Tree::from_str(source, &options)
             .map(Arc::new)
             .map_err(|e| format!("parse symbolic icon {name}: {e}"))?;
-        cache.insert(key, tree.clone(), source.len() * 4);
-        Ok(tree)
+        let art = Vec2::new(tree.size().width(), tree.size().height());
+        let icon = match check_simple(tree.root(), art) {
+            Ok(()) => CachedIcon::Simple(tree),
+            Err(reason) => {
+                #[cfg(feature = "svg")]
+                {
+                    let _ = reason;
+                    CachedIcon::Full(Arc::new(crate::svg::Svg::from_tree(tree, usize::MAX)?), art)
+                }
+                #[cfg(not(feature = "svg"))]
+                return Err(reason.into());
+            }
+        };
+        let icon = Arc::new(icon);
+        cache.insert(key, icon.clone(), source.len() * 4);
+        Ok(icon)
     })
 }
 
@@ -114,12 +147,29 @@ fn record_icon(
     color: Color,
     stylesheet: Option<&str>,
 ) -> Result<(), String> {
-    let tree = icon_tree(name, stylesheet)?;
+    let (source, key) = resolve_icon(name, stylesheet)?;
+    record_resolved(canvas, name, source, key, bounds, color, stylesheet)
+}
+
+fn record_resolved(
+    canvas: &Canvas,
+    name: &str,
+    source: &str,
+    key: TreeKey,
+    bounds: Rect,
+    color: Color,
+    stylesheet: Option<&str>,
+) -> Result<(), String> {
+    let icon = cached_icon(name, source, key, stylesheet)?;
     if !color.is_finite() {
         return Err("icon tint must have finite channels".into());
     }
     let (min, size) = check_bounds(bounds, "icon bounds must have positive finite dimensions")?;
-    let art = Vec2::new(tree.size().width(), tree.size().height());
+    let art = match icon.as_ref() {
+        CachedIcon::Simple(tree) => Vec2::new(tree.size().width(), tree.size().height()),
+        #[cfg(feature = "svg")]
+        CachedIcon::Full(_, art) => *art,
+    };
     let scale = (size / art).min_element();
     let inset = (size - art * scale) / 2.;
     let transform = Affine2::from_scale_angle_translation(Vec2::splat(scale), 0., min + inset);
@@ -130,31 +180,28 @@ fn record_icon(
         bounds.max.y - inset.y,
     ]);
 
-    if let Err(reason) = check_simple(tree.root(), art) {
+    match icon.as_ref() {
         #[cfg(feature = "svg")]
-        {
-            let _ = reason;
-            let svg = crate::svg::Svg::from_tree(tree, usize::MAX)?;
+        CachedIcon::Full(svg, _) => {
             let mut res = Ok(());
             canvas.mask(
-                || canvas.rect(fitted, draw::Corners::Round(0.), color),
+                || canvas.rect(fitted, draw::Corners::SQUARE, color),
                 || res = svg.draw(canvas, fitted, 1.),
             );
-            return res;
+            res
         }
-        #[cfg(not(feature = "svg"))]
-        return Err(reason.into());
+        CachedIcon::Simple(tree) => {
+            let color = color.map(|c| c.clamp(0., 1.));
+            with_save(canvas, || {
+                canvas.clip_rect(fitted, draw::Corners::SQUARE);
+                canvas.transform(transform);
+                with_opacity(canvas, color.a * tree.root().opacity().get(), || {
+                    draw_group(canvas, tree.root(), art, color);
+                });
+            });
+            Ok(())
+        }
     }
-
-    let color = color.map(|c| c.clamp(0., 1.));
-    with_save(canvas, || {
-        canvas.clip_rect(fitted, draw::Corners::Round(0.));
-        canvas.transform(transform);
-        with_opacity(canvas, color.a * tree.root().opacity().get(), || {
-            draw_group(canvas, tree.root(), art, color);
-        });
-    });
-    Ok(())
 }
 
 fn outside_art(node: &usvg::Node, art: Vec2) -> bool {
@@ -190,12 +237,7 @@ fn check_simple(group: &usvg::Group, art: Vec2) -> Result<(), &'static str> {
         match node {
             usvg::Node::Group(child) => check_simple(child, art)?,
             usvg::Node::Path(p) if p.is_visible() => {
-                for paint in p
-                    .fill()
-                    .map(usvg::Fill::paint)
-                    .into_iter()
-                    .chain(p.stroke().map(usvg::Stroke::paint))
-                {
+                for paint in draw::svg::path_paints(p) {
                     paint_alpha(paint)?;
                 }
             }

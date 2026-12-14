@@ -1,3 +1,5 @@
+#[cfg(not(target_arch = "wasm32"))]
+use super::code::copilot::Inline;
 use super::code::{CodeField, CodeId};
 use crate::{
     app::{Action, Property},
@@ -192,6 +194,3 @@ impl Expression {
         }
     }
 }
-
-#[cfg(not(target_arch = "wasm32"))]
-use super::code::copilot::Inline;

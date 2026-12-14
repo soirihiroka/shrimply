@@ -115,9 +115,6 @@ impl Gif {
     }
 
     fn parse(bytes: &[u8], limits: DecodeLimits, animated: bool) -> Result<Self, String> {
-        if bytes.len() > super::MAX_SOURCE_BYTES {
-            return Err("GIF exceeds the image source byte budget".into());
-        }
         let (size, flags) = screen(bytes, limits)?;
         let mut input = Cursor {
             bytes,

@@ -18,9 +18,11 @@ struct Triangle {
 }
 
 pub fn software_bvh(session: &ObjRenderSession) -> Result<SoftwareBvh, String> {
-    let instances = session.acceleration_instances();
-    let geometries = session.geometries();
-    let positions = session.positions();
+    let (instances, geometries, positions) = (
+        &session.acceleration_instances,
+        &session.geometries,
+        &session.mesh.positions,
+    );
     let total_triangles: usize = instances
         .iter()
         .map(|instance| {
@@ -44,9 +46,8 @@ pub fn software_bvh(session: &ObjRenderSession) -> Result<SoftwareBvh, String> {
             let base = geometry.vertex_offsets[part] as usize;
             for primitive in 0..geometry.primitive_counts[part] {
                 let first = base + primitive as usize * 3;
-                let p0 = transform.transform_point3(point3(positions[first]));
-                let p1 = transform.transform_point3(point3(positions[first + 1]));
-                let p2 = transform.transform_point3(point3(positions[first + 2]));
+                let [p0, p1, p2] =
+                    [0, 1, 2].map(|k| transform.transform_point3(point3(positions[first + k])));
                 let minimum = p0.min(p1).min(p2);
                 let maximum = p0.max(p1).max(p2);
                 if !minimum.is_finite() || !maximum.is_finite() {

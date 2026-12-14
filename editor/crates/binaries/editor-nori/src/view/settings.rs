@@ -248,11 +248,15 @@ pub(crate) fn draw(
     // footer row there. It must not remain in the scroll or tab order.
     let footer_action = form && matches!(style.dismiss, nori_ui::theme::DismissPlacement::Footer);
     let size = modal_size(panel, ui.theme, parent, appearance, form, footer_action);
-    super::dialog::modal(dialog, size)
-        .margin(style.margin)
-        .background(ui.colors().background)
-        .show(ui, parent, pointer, |ui, bounds| {
-            dialog.modal_bounds = Some(ui.surface_bounds(bounds));
+    super::dialog::show_modal(
+        dialog,
+        nori_ui::Modal::new(size)
+            .margin(style.margin)
+            .background(ui.colors().background),
+        ui,
+        parent,
+        pointer,
+        |dialog, ui, bounds| {
             if standalone {
                 use nori_ui::SheetResponse;
                 let response = if export || footer_action {
@@ -301,7 +305,8 @@ pub(crate) fn draw(
                     nori_ui::NavigationPage::Both => {}
                 }
             }
-        });
+        },
+    );
 }
 
 fn navigation(
@@ -888,7 +893,6 @@ fn draw_page(
         (PAGE_VERTICAL_PADDING, GROUP_SPACING, PAGE_VERTICAL_PADDING)
     };
     let choices = &dialog.choices;
-    let elapsed = dialog.opened_at.elapsed();
     let number_edit = &mut dialog.number_edit;
     let scroll = &mut dialog.scroll;
     let focus_order = &mut dialog.focus_order;
@@ -1071,9 +1075,7 @@ fn draw_page(
                     ui,
                     card,
                     group.rows.iter().zip(ranges.iter().cloned()),
-                    |ui, entry, slot| {
-                        draw_row(ui, ctx, entry, slot, fields, number_edit.as_mut(), elapsed)
-                    },
+                    |ui, entry, slot| draw_row(ui, ctx, entry, slot, fields, number_edit.as_mut()),
                 );
             };
             let inset = Vec2::splat(-group_gap / 2.);
@@ -1118,7 +1120,6 @@ fn draw_row(
     slot: Rect,
     fields: &mut [TextField],
     number_edit: Option<&mut (usize, TextField)>,
-    elapsed: std::time::Duration,
 ) {
     let PageCtx {
         choices,
@@ -1316,7 +1317,7 @@ fn draw_row(
                 [Item::stretch(slot.size()), Item::square(20.)],
             );
             ui.draw(Label::new(title), label);
-            ui.draw(nori_ui::Spinner(elapsed), indicator);
+            ui.draw(nori_ui::Spinner::default(), indicator);
         }
         SettingRow::Item {
             title,

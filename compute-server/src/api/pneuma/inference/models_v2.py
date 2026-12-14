@@ -1,3 +1,4 @@
+from collections.abc import Callable
 import math
 from typing import Literal
 
@@ -6,14 +7,12 @@ from torch import nn
 from torch.nn import functional as F
 from torch.nn.utils.parametrizations import weight_norm
 
-from api.nn import sequence_mask
+from api.nn import get_padding, rms_norm, sequence_mask, wavenet_residual
 from api.pneuma.inference.generators import NSFGenerator
 from api.pneuma.inference.runtime import TRAINING_SAMPLE_RATE, VERSION_CONFIGS
 
 
-def sample_prior(
-    m_p: torch.Tensor, logs_p: torch.Tensor, x_mask: torch.Tensor, noise_scale: float = 0.66666
-) -> torch.Tensor:
+def sample_prior(m_p: torch.Tensor, logs_p: torch.Tensor, x_mask: torch.Tensor, noise_scale: float = 0.66666) -> torch.Tensor:
     return (m_p + torch.exp(logs_p) * torch.randn_like(m_p) * noise_scale) * x_mask
 
 
@@ -21,8 +20,7 @@ class LayerNorm(nn.Module):
     def __init__(self, channels: int, eps: float = 1e-5) -> None:
         super().__init__()
         self.channels, self.eps = channels, eps
-        self.gamma = nn.Parameter(torch.ones(channels))
-        self.beta = nn.Parameter(torch.zeros(channels))
+        self.gamma, self.beta = nn.Parameter(torch.ones(channels)), nn.Parameter(torch.zeros(channels))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         return F.layer_norm(x.transpose(1, -1), (self.channels,), self.gamma, self.beta, self.eps).transpose(1, -1)
@@ -31,58 +29,30 @@ class LayerNorm(nn.Module):
 class RMSNorm(nn.Module):
     def __init__(self, channels: int, eps: float = 1e-6) -> None:
         super().__init__()
-        self.eps = eps
-        self.gamma = nn.Parameter(torch.ones(channels))
+        self.eps, self.gamma = eps, nn.Parameter(torch.ones(channels))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        x_t = x.transpose(1, -1)
-        x_f = x_t.float()
-        out = self.gamma * (x_f * torch.rsqrt(x_f.pow(2).mean(-1, keepdim=True) + self.eps))
-        return out.to(x_t.dtype).transpose(1, -1)
+        return rms_norm(x.transpose(1, -1), self.gamma, self.eps).transpose(1, -1)
 
 
 class WaveNetResidualBlock(nn.Module):
-    def __init__(
-        self, hidden_channels: int, kernel_size: int, dilation_rate: int, n_layers: int, gin_channels: int = 0
-    ) -> None:
+    def __init__(self, hidden: int, kernel_size: int, dilation_rate: int, n_layers: int, gin_channels: int = 0) -> None:
         super().__init__()
-        self.hidden_channels, self.n_layers = hidden_channels, n_layers
+        self.hidden_channels = hidden
         if gin_channels:
-            self.cond_layer = weight_norm(nn.Conv1d(gin_channels, 2 * hidden_channels * n_layers, 1), name="weight")
+            self.cond_layer = weight_norm(nn.Conv1d(gin_channels, 2 * hidden * n_layers, 1), name="weight")
         self.in_layers = nn.ModuleList(
-            weight_norm(
-                nn.Conv1d(
-                    hidden_channels, 2 * hidden_channels, kernel_size,
-                    dilation=dilation_rate**i, padding=(kernel_size * (dilation_rate**i) - (dilation_rate**i)) // 2,
-                ),
-                name="weight",
-            )
+            weight_norm(nn.Conv1d(hidden, 2 * hidden, kernel_size, dilation=dilation_rate**i, padding=get_padding(kernel_size, dilation_rate**i)), name="weight")
             for i in range(n_layers)
         )
         self.res_skip_layers = nn.ModuleList(
-            weight_norm(
-                nn.Conv1d(hidden_channels, 2 * hidden_channels if i < n_layers - 1 else hidden_channels, 1),
-                name="weight",
-            )
+            weight_norm(nn.Conv1d(hidden, 2 * hidden if i < n_layers - 1 else hidden, 1), name="weight")
             for i in range(n_layers)
         )
 
     def forward(self, x: torch.Tensor, x_mask: torch.Tensor, g: torch.Tensor | None = None) -> torch.Tensor:
-        output = torch.zeros_like(x)
         g_proj = self.cond_layer(g) if g is not None else None
-        h = self.hidden_channels
-        for i, (in_layer, res_skip) in enumerate(zip(self.in_layers, self.res_skip_layers)):
-            x_in = in_layer(x)
-            if g_proj is not None:
-                x_in = x_in + g_proj[:, i * 2 * h : (i + 1) * 2 * h, :]
-            acts = torch.tanh(x_in[:, :h, :]) * torch.sigmoid(x_in[:, h:, :])
-            rs = res_skip(acts)
-            if i < self.n_layers - 1:
-                x = (x + rs[:, :h, :]) * x_mask
-                output = output + rs[:, h:, :]
-            else:
-                output = output + rs
-        return output * x_mask
+        return wavenet_residual(x, x_mask, self.in_layers, self.res_skip_layers, g_proj, self.hidden_channels)
 
 
 class Flip(nn.Module):
@@ -91,78 +61,58 @@ class Flip(nn.Module):
 
 
 class ResidualCouplingLayer(nn.Module):
-    def __init__(
-        self, channels: int, hidden_channels: int, kernel_size: int, dilation_rate: int, n_layers: int, gin_channels: int = 0
-    ) -> None:
+    def __init__(self, channels: int, hidden: int, kernel_size: int, dilation_rate: int, n_layers: int, gin_channels: int = 0) -> None:
         super().__init__()
         self.half_channels = channels // 2
-        self.pre = nn.Conv1d(self.half_channels, hidden_channels, 1)
-        self.enc = WaveNetResidualBlock(hidden_channels, kernel_size, dilation_rate, n_layers, gin_channels=gin_channels)
-        self.post = nn.Conv1d(hidden_channels, self.half_channels, 1)
-        self.post.weight.data.zero_()
-        assert self.post.bias is not None
-        self.post.bias.data.zero_()
+        self.pre = nn.Conv1d(self.half_channels, hidden, 1)
+        self.enc = WaveNetResidualBlock(hidden, kernel_size, dilation_rate, n_layers, gin_channels=gin_channels)
+        self.post = nn.Conv1d(hidden, self.half_channels, 1)
 
-    def forward(
-        self, x: torch.Tensor, x_mask: torch.Tensor, g: torch.Tensor | None = None, reverse: bool = False
-    ) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, x_mask: torch.Tensor, g: torch.Tensor | None = None, reverse: bool = False) -> torch.Tensor:
         x0, x1 = torch.split(x, [self.half_channels] * 2, 1)
         m = self.post(self.enc(self.pre(x0) * x_mask, x_mask, g=g)) * x_mask
-        x1 = ((x1 - m) if reverse else (m + x1)) * x_mask
-        return torch.cat([x0, x1], 1)
+        return torch.cat([x0, ((x1 - m) if reverse else (m + x1)) * x_mask], 1)
 
 
 class ResidualCouplingBlock(nn.Module):
-    def __init__(
-        self, channels: int, hidden_channels: int, kernel_size: int, dilation_rate: int, n_layers: int, n_flows: int = 4, gin_channels: int = 0
-    ) -> None:
+    def __init__(self, layer_fn: Callable[[], nn.Module], n_flows: int = 4, *, mask_output: bool = False) -> None:
         super().__init__()
-        layers: list[nn.Module] = []
-        for _ in range(n_flows):
-            layers.append(ResidualCouplingLayer(channels, hidden_channels, kernel_size, dilation_rate, n_layers, gin_channels=gin_channels))
-            layers.append(Flip())
-        self.flows = nn.ModuleList(layers)
+        self.flows = nn.ModuleList(m for _ in range(n_flows) for m in (layer_fn(), Flip()))
+        self._mask_output = mask_output
 
     def forward(self, x: torch.Tensor, x_mask: torch.Tensor, g: torch.Tensor | None = None, reverse: bool = False) -> torch.Tensor:
         for flow in reversed(self.flows) if reverse else self.flows:
-            x = flow(x) if isinstance(flow, Flip) else flow(x, x_mask, g=g, reverse=reverse)
-        return x
+            if isinstance(flow, Flip):
+                x = flow(x)
+            elif g is not None:
+                x = flow(x, x_mask, g=g, reverse=reverse)
+            else:
+                x = flow(x, x_mask, reverse=reverse)
+        return x * x_mask if self._mask_output else x
 
 
 class MultiHeadAttention(nn.Module):
     def __init__(self, channels: int, n_heads: int, window_size: int = 10) -> None:
         super().__init__()
-        self.n_heads, self.window_size = n_heads, window_size
-        self.k_channels = channels // n_heads
-        self.conv_q = nn.Conv1d(channels, channels, 1)
-        self.conv_k = nn.Conv1d(channels, channels, 1)
-        self.conv_v = nn.Conv1d(channels, channels, 1)
-        self.conv_o = nn.Conv1d(channels, channels, 1)
+        self.n_heads, self.window_size, self.k_channels = n_heads, window_size, channels // n_heads
+        self.conv_q, self.conv_k, self.conv_v, self.conv_o = (nn.Conv1d(channels, channels, 1) for _ in range(4))
         rel_std = self.k_channels**-0.5
         self.emb_rel_k = nn.Parameter(torch.randn(1, window_size * 2 + 1, self.k_channels) * rel_std)
         self.emb_rel_v = nn.Parameter(torch.randn(1, window_size * 2 + 1, self.k_channels) * rel_std)
 
-    def _rel_embeddings(self, emb: torch.Tensor, length: int) -> torch.Tensor:
-        pad = max(length - (self.window_size + 1), 0)
-        start = max((self.window_size + 1) - length, 0)
-        padded = F.pad(emb, (0, 0, pad, pad)) if pad > 0 else emb
-        return padded[:, start : start + 2 * length - 1]
+    def _rel(self, emb: torch.Tensor, length: int) -> torch.Tensor:
+        pad, start = max(length - (self.window_size + 1), 0), max((self.window_size + 1) - length, 0)
+        return (F.pad(emb, (0, 0, pad, pad)) if pad > 0 else emb)[:, start : start + 2 * length - 1]
 
     def forward(self, x: torch.Tensor, attn_mask: torch.Tensor) -> torch.Tensor:
         b, d, t = x.size()
-        shape = (b, self.n_heads, self.k_channels, t)
-        q = self.conv_q(x).view(*shape).transpose(2, 3) / math.sqrt(self.k_channels)
-        k = self.conv_k(x).view(*shape).transpose(2, 3)
-        v = self.conv_v(x).view(*shape).transpose(2, 3)
-        rel_k = self._rel_embeddings(self.emb_rel_k, t)
-        rel_logits = torch.matmul(q, rel_k.unsqueeze(0).transpose(-2, -1))
-        rel_logits = F.pad(rel_logits, (0, 1)).view(b, self.n_heads, t * 2 * t)
+        proj = lambda layer: layer(x).view(b, self.n_heads, self.k_channels, t).transpose(2, 3)
+        q, k, v = proj(self.conv_q) / math.sqrt(self.k_channels), proj(self.conv_k), proj(self.conv_v)
+        rel_logits = F.pad(torch.matmul(q, self._rel(self.emb_rel_k, t).unsqueeze(0).transpose(-2, -1)), (0, 1)).view(b, self.n_heads, t * 2 * t)
         scores_local = F.pad(rel_logits, (0, t - 1)).view(b, self.n_heads, t + 1, 2 * t - 1)[:, :, :t, t - 1 :]
-        scores = (torch.matmul(q, k.transpose(-2, -1)) + scores_local).masked_fill(attn_mask == 0, -1e4)
-        p_attn = F.softmax(scores, dim=-1)
-        rel_w = F.pad(p_attn, (0, t - 1)).view(b, self.n_heads, t * (2 * t - 1))
-        rel_w = F.pad(rel_w, (t, 0)).view(b, self.n_heads, t, 2 * t)[:, :, :, 1:]
-        out = torch.matmul(p_attn, v) + torch.matmul(rel_w, self._rel_embeddings(self.emb_rel_v, t).unsqueeze(0))
+        p_attn = F.softmax((torch.matmul(q, k.transpose(-2, -1)) + scores_local).masked_fill(attn_mask == 0, -1e4), dim=-1)
+        rel_w = F.pad(F.pad(p_attn, (0, t - 1)).view(b, self.n_heads, t * (2 * t - 1)), (t, 0)).view(b, self.n_heads, t, 2 * t)[:, :, :, 1:]
+        out = torch.matmul(p_attn, v) + torch.matmul(rel_w, self._rel(self.emb_rel_v, t).unsqueeze(0))
         return self.conv_o(out.transpose(2, 3).contiguous().view(b, d, t))
 
 
@@ -182,33 +132,30 @@ class FFN(nn.Module):
 
 
 class Encoder(nn.Module):
-    def __init__(self, hidden_channels: int, filter_channels: int, n_heads: int, n_layers: int, kernel_size: int) -> None:
+    def __init__(self, hidden: int, filter_channels: int, n_heads: int, n_layers: int, kernel_size: int) -> None:
         super().__init__()
-        self.attn_layers = nn.ModuleList(MultiHeadAttention(hidden_channels, n_heads) for _ in range(n_layers))
-        self.norm_layers_1 = nn.ModuleList(LayerNorm(hidden_channels) for _ in range(n_layers))
-        self.ffn_layers = nn.ModuleList(FFN(hidden_channels, filter_channels, kernel_size) for _ in range(n_layers))
-        self.norm_layers_2 = nn.ModuleList(LayerNorm(hidden_channels) for _ in range(n_layers))
+        self.attn_layers = nn.ModuleList(MultiHeadAttention(hidden, n_heads) for _ in range(n_layers))
+        self.norm_layers_1 = nn.ModuleList(LayerNorm(hidden) for _ in range(n_layers))
+        self.ffn_layers = nn.ModuleList(FFN(hidden, filter_channels, kernel_size) for _ in range(n_layers))
+        self.norm_layers_2 = nn.ModuleList(LayerNorm(hidden) for _ in range(n_layers))
 
     def forward(self, x: torch.Tensor, x_mask: torch.Tensor) -> torch.Tensor:
         attn_mask = x_mask.unsqueeze(2) * x_mask.unsqueeze(-1)
         x = x * x_mask
-        for attn, norm1, ffn, norm2 in zip(self.attn_layers, self.norm_layers_1, self.ffn_layers, self.norm_layers_2):
-            x = norm1(x + attn(x, attn_mask))
-            x = norm2(x + ffn(x, x_mask))
+        for attn, n1, ffn, n2 in zip(self.attn_layers, self.norm_layers_1, self.ffn_layers, self.norm_layers_2):
+            x = n2((x := n1(x + attn(x, attn_mask))) + ffn(x, x_mask))
         return x * x_mask
 
 
 class TextEncoder(nn.Module):
-    def __init__(
-        self, in_channels: int, out_channels: int, hidden_channels: int, filter_channels: int, n_heads: int, n_layers: int, kernel_size: int
-    ) -> None:
+    def __init__(self, in_ch: int, out_ch: int, hidden: int, filter_ch: int, n_heads: int, n_layers: int, kernel_size: int) -> None:
         super().__init__()
-        self.out_channels, self.hidden_channels = out_channels, hidden_channels
-        self.emb_phone = nn.Linear(in_channels, hidden_channels)
+        self.out_channels, self.hidden_channels = out_ch, hidden
+        self.emb_phone = nn.Linear(in_ch, hidden)
         self.lrelu = nn.LeakyReLU(0.1, inplace=True)
-        self.emb_pitch = nn.Embedding(256, hidden_channels)
-        self.encoder = Encoder(hidden_channels, filter_channels, n_heads, n_layers, kernel_size)
-        self.proj = nn.Conv1d(hidden_channels, out_channels * 2, 1)
+        self.emb_pitch = nn.Embedding(256, hidden)
+        self.encoder = Encoder(hidden, filter_ch, n_heads, n_layers, kernel_size)
+        self.proj = nn.Conv1d(hidden, out_ch * 2, 1)
 
     def forward(self, phone: torch.Tensor, pitch: torch.Tensor, lengths: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
         x = self.lrelu((self.emb_phone(phone) + self.emb_pitch(pitch)) * math.sqrt(self.hidden_channels)).transpose(1, -1)
@@ -223,21 +170,15 @@ class SpeakerConditionedSynthesizer(nn.Module):
         m = VERSION_CONFIGS[version]
         assert m.gin_channels is not None
         self.gin_channels = m.gin_channels
-        self.enc_p = TextEncoder(
-            768 if version == "v2" else 1024, m.inter_channels, m.hidden_channels,
-            m.filter_channels, m.n_heads, m.n_layers, m.kernel_size,
-        )
+        self.enc_p = TextEncoder(768 if version == "v2" else 1024, m.inter_channels, m.hidden_channels, m.filter_channels, m.n_heads, m.n_layers, m.kernel_size)
         self.dec = NSFGenerator(
-            m.inter_channels, m.resblock_kernel_sizes, m.resblock_dilation_sizes,
-            m.upsample_rates, m.upsample_initial_channel, m.upsample_kernel_sizes,
-            sr=TRAINING_SAMPLE_RATE, bigvgan=(version == "v3"), gin_channels=m.gin_channels,
+            m.inter_channels, m.resblock_kernel_sizes, m.resblock_dilation_sizes, m.upsample_rates,
+            m.upsample_initial_channel, m.upsample_kernel_sizes, sr=TRAINING_SAMPLE_RATE, bigvgan=(version == "v3"), gin_channels=m.gin_channels,
         )
-        self.flow = ResidualCouplingBlock(m.inter_channels, m.hidden_channels, 5, 1, 3, gin_channels=m.gin_channels)
+        self.flow = ResidualCouplingBlock(lambda: ResidualCouplingLayer(m.inter_channels, m.hidden_channels, 5, 1, 3, gin_channels=m.gin_channels or 0))
         self.emb_g = nn.Embedding(m.spk_embed_dim, m.gin_channels)
 
-    def infer(
-        self, phone: torch.Tensor, phone_lengths: torch.Tensor, pitch: torch.Tensor, nsff0: torch.Tensor
-    ) -> torch.Tensor:
+    def infer(self, phone: torch.Tensor, phone_lengths: torch.Tensor, pitch: torch.Tensor, nsff0: torch.Tensor) -> torch.Tensor:
         g = self.emb_g(torch.zeros((), dtype=torch.int32, device=phone.device)).reshape(1, self.gin_channels, 1).expand(phone.shape[0], -1, -1)
         m_p, logs_p, x_mask = self.enc_p(phone, pitch, phone_lengths)
         z = self.flow(sample_prior(m_p, logs_p, x_mask), x_mask, g=g, reverse=True)

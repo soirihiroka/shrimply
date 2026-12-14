@@ -7,24 +7,17 @@ from torch import Tensor
 type GraphKey = tuple[tuple[tuple[int, ...], torch.dtype, torch.device], ...]
 type CapturedGraph = tuple[torch.cuda.CUDAGraph, tuple[Tensor, ...], Tensor]
 type CudaGraphCache = OrderedDict[GraphKey, CapturedGraph]
-
 CUDA_GRAPH_CACHE_ENTRIES = 2
 
 
-def replay_cuda_graph(
-    cache: CudaGraphCache,
-    function: Callable[..., Tensor],
-    inputs: tuple[Tensor, ...],
-    pool=None,
-) -> Tensor:
+def replay_cuda_graph(cache: CudaGraphCache, function: Callable[..., Tensor], inputs: tuple[Tensor, ...], pool=None) -> Tensor:
     if not inputs or any(v.device.type != "cuda" for v in inputs):
         raise RuntimeError("IndexTTS CUDA Graph inputs must be CUDA tensors")
     device = inputs[0].device
     if any(v.device != device for v in inputs):
         raise RuntimeError("IndexTTS CUDA Graph inputs must share one device")
     key = tuple((tuple(v.shape), v.dtype, v.device) for v in inputs)
-    captured = cache.get(key)
-    if captured is None:
+    if (captured := cache.get(key)) is None:
         static_inputs = tuple(v.detach().clone() for v in inputs)
         stream = torch.cuda.Stream(device=device)
         stream.wait_stream(torch.cuda.current_stream(device))

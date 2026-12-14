@@ -9,27 +9,19 @@ float4 full_screen(uint index : SV_VertexID) : SV_Position {
   return float4(position * 2.0f - 1.0f, 0.0f, 1.0f);
 }
 
+struct BlitVarying {
+  float4 position : SV_Position;
+  [[vk::location(0)]] float2 uv : TEXCOORD0;
+};
+
 Texture2D<float4> foreground;
+SamplerState linear_filter;
 ByteAddressBuffer packed_rgba;
 
 struct BufferParameters {
   uint width;
 };
 ConstantBuffer<BufferParameters> buffer_params;
-
-struct AlignedLayer {
-  uint width;
-  uint height;
-  uint mode;
-  float opacity;
-  uint background;
-  uint first;
-  uint left;
-  uint top;
-  uint source_width;
-  uint source_height;
-};
-ConstantBuffer<AlignedLayer> aligned_layer;
 RWStructuredBuffer<uint> aligned_output;
 enum PixelEffectKind : uint {
   ColorCorrection,
@@ -45,8 +37,17 @@ struct PixelParameters {
   float4 values[3];
 };
 ConstantBuffer<PixelParameters> pixel_params;
-StructuredBuffer<float4> lut_buffer;
-ConstantBuffer<ColorGradingSettings> grading_params;
+
+[shader("vertex")]
+BlitVarying blit_vertex(uint index : SV_VertexID) {
+  let uv = fullscreen_triangle_uv(index);
+  return {float4(uv * float2(2.0, -2.0) + float2(-1.0, 1.0), 0.0, 1.0), uv};
+}
+
+[shader("fragment")]
+float4 blit_linear(BlitVarying input) : SV_Target0 {
+  return foreground.Sample(linear_filter, input.uv);
+}
 
 Color straight_color(int2 pixel) {
   let sample = foreground.Load(int3(pixel, 0));
@@ -83,37 +84,6 @@ float4 apply_pixel_effect(float4 position : SV_Position) : SV_Target {
 }
 
 [shader("fragment")]
-float4 apply_color_grading(float4 position : SV_Position) : SV_Target {
-  Color src = straight_color(int2(position.xy));
-  ColorGradingSettings s = grading_params;
-  float3 rgb = color_grade_lut_input(src, s);
-  if (s.lut_size >= 2u && s.lut_intensity > 0.0001f) {
-    float3 u = normalize_lut_domain(rgb, s);
-    float3 lut_rgb;
-    if (s.lut_is_3d != 0u) {
-      uint idx0, idx1, idx2, idx3;
-      float4 w;
-      tetrahedral_lut_coords(u, s.lut_size, idx0, idx1, idx2, idx3, w);
-      lut_rgb = lut_buffer[idx0].xyz * w.x +
-                lut_buffer[idx1].xyz * w.y +
-                lut_buffer[idx2].xyz * w.z +
-                lut_buffer[idx3].xyz * w.w;
-    } else {
-      uint3 i0, i1;
-      float3 frac;
-      lut_1d_coords(u, s.lut_size, i0, i1, frac);
-      lut_rgb = float3(
-          lerp(lut_buffer[i0.x].x, lut_buffer[i1.x].x, frac.x),
-          lerp(lut_buffer[i0.y].y, lut_buffer[i1.y].y, frac.y),
-          lerp(lut_buffer[i0.z].z, lut_buffer[i1.z].z, frac.z));
-    }
-    rgb = lerp(rgb, lut_rgb, clamp(s.lut_intensity, 0.0f, 1.0f));
-  }
-  Color graded = color_premultiply(color_grade_lut_finish(src, rgb, s));
-  return float4(graded.r, graded.g, graded.b, graded.a);
-}
-
-[shader("fragment")]
 float4 straight_alpha(float4 position : SV_Position) : SV_Target {
   let result = straight_color(int2(position.xy));
   return float4(result.r, result.g, result.b, result.a);
@@ -133,28 +103,4 @@ float4 buffer_rgba(float4 position : SV_Position) : SV_Target {
   let pixel = uint2(position.xy);
   let result = color_from_rgba(packed_rgba.Load(4u * (pixel.y * buffer_params.width + pixel.x)));
   return float4(result.r, result.g, result.b, result.a);
-}
-
-[shader("compute")][numthreads(16, 16, 1)]
-void composite_aligned(uint3 id : SV_DispatchThreadID) {
-  let origin = uint2(aligned_layer.left, aligned_layer.top);
-  let extent = uint2(aligned_layer.source_width, aligned_layer.source_height);
-  bool first = aligned_layer.first != 0u;
-  let pixel = first ? id.xy : origin + id.xy;
-  if (pixel.x >= aligned_layer.width || pixel.y >= aligned_layer.height)
-    return;
-  let local = pixel - origin;
-  let index = pixel.y * aligned_layer.width + pixel.x;
-  if (any(local >= extent)) {
-    if (first)
-      aligned_output[index] = aligned_layer.background;
-    return;
-  }
-  let source_index = local.y * aligned_layer.source_width + local.x;
-  let source = color_from_rgba(packed_rgba.Load(4u * source_index));
-  uint bottom = aligned_layer.background;
-  if (!first) bottom = aligned_output[index];
-  let result = blend_over(source, color_from_rgba(bottom), LayerBlendMode(aligned_layer.mode),
-                          source.a * aligned_layer.opacity, true);
-  aligned_output[index] = color_to_rgba(result);
 }

@@ -1,5 +1,5 @@
 //! Reuse GPU buffers and only upload the changed aligned range of small streams.
-use bytemuck::Pod;
+use crate::gpu::UploadBytes;
 use wgpu::{Buffer, BufferUsages, Device, Queue};
 
 // A retained CPU copy is useful for topology and paint tables. Huge streams
@@ -14,7 +14,7 @@ pub(super) struct Upload {
 }
 
 impl Upload {
-    pub(super) fn write<T: Pod>(
+    pub(super) fn write<T: UploadBytes>(
         &mut self,
         device: &Device,
         queue: &Queue,
@@ -22,22 +22,9 @@ impl Upload {
         values: &[T],
         usage: BufferUsages,
     ) -> Result<Buffer, String> {
-        let empty = [T::zeroed()];
+        let empty = [T::fallback()];
         let values = if values.is_empty() { &empty } else { values };
-        self.write_bytes(device, queue, label, bytemuck::cast_slice(values), usage)
-    }
-
-    pub(super) fn write_raw<T: crate::gpu::ReflectedBytes>(
-        &mut self,
-        device: &Device,
-        queue: &Queue,
-        label: &str,
-        values: &[T],
-        usage: BufferUsages,
-    ) -> Result<Buffer, String> {
-        let empty = [T::default()];
-        let values = if values.is_empty() { &empty } else { values };
-        self.write_bytes(device, queue, label, crate::gpu::slice_bytes(values), usage)
+        self.write_bytes(device, queue, label, T::as_bytes(values), usage)
     }
 
     fn write_bytes(
@@ -93,9 +80,6 @@ impl Upload {
 }
 
 fn changed_span(previous: &[u8], next: &[u8]) -> (usize, usize) {
-    if previous == next {
-        return (0, 0);
-    }
     let common = previous
         .as_chunks::<ALIGNMENT>()
         .0
@@ -104,16 +88,18 @@ fn changed_span(previous: &[u8], next: &[u8]) -> (usize, usize) {
         .take_while(|(a, b)| a == b)
         .count()
         * ALIGNMENT;
-    let end = if previous.len() == next.len() {
+    if previous.len() == next.len() {
+        if common == next.len() || previous[common..] == next[common..] {
+            return (0, 0);
+        }
         let trailing = previous[common..]
             .rchunks_exact(ALIGNMENT)
             .zip(next[common..].rchunks_exact(ALIGNMENT))
             .take_while(|(a, b)| a == b)
             .count()
             * ALIGNMENT;
-        next.len() - trailing
+        (common, next.len() - trailing)
     } else {
-        next.len()
-    };
-    (common, end)
+        (common, next.len())
+    }
 }

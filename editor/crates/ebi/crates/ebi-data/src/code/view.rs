@@ -229,8 +229,7 @@ impl GlyphBuilder<'_> {
     fn build(
         &self,
         word: &str,
-        line: usize,
-        column: usize,
+        (line, column): (usize, usize),
         origin: [f64; 2],
         override_advance: Option<f64>,
         style: &Style,
@@ -619,8 +618,7 @@ fn prepare_with_cursors(
                 glyph
                     .build(
                         word,
-                        piece.line,
-                        piece.column,
+                        (piece.line, piece.column),
                         [0.; 2],
                         None,
                         &piece.style,
@@ -639,8 +637,7 @@ fn prepare_with_cursors(
         for &line in &visible {
             let (mut token, advance) = glyph.build(
                 &line.to_string(),
-                line,
-                1,
+                (line, 1),
                 [0.; 2],
                 None,
                 &style,
@@ -904,8 +901,7 @@ fn draw_flow(
                 glyph
                     .build(
                         word,
-                        piece.line,
-                        column,
+                        (piece.line, column),
                         position,
                         advance,
                         &piece.style,

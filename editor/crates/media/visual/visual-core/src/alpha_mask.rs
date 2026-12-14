@@ -1,7 +1,6 @@
+use crate::vector_modifiers::Eval;
 use shrimply_project_document::project::{AlphaMaskShape, CanvasSize, VideoItem, VisualAlphaMask};
-use shrimply_project_evaluation::{
-    TransformExpressionCache, VisualEvaluation, resolve_scalar, resolve_vec2,
-};
+use shrimply_project_evaluation::{TransformExpressionCache, VisualEvaluation};
 use shrimply_render_core::ShapeAlphaMaskKind;
 
 #[derive(Clone)]
@@ -59,15 +58,14 @@ pub fn resolve(
     evaluation: &VisualEvaluation,
     expressions: &mut TransformExpressionCache,
 ) -> ResolvedShapeAlphaMask {
-    let size = resolve_vec2(&mask.size, evaluation, expressions).max(panko::Vec2::ZERO);
-    let center = resolve_vec2(&mask.center, evaluation, expressions);
-    let mut s = |v| resolve_scalar(v, evaluation, expressions);
+    let mut e = Eval::new(evaluation, expressions);
+    let size = e.v(&mask.size).max(panko::Vec2::ZERO);
     ResolvedShapeAlphaMask {
-        center,
+        center: e.v(&mask.center),
         size,
-        rotation_degrees: s(&mask.rotation_degrees),
-        feather: s(&mask.feather).clamp(0.0, 1.0),
-        rounding: s(&mask.rounding).clamp(0.0, 1.0),
+        rotation_degrees: e.s(&mask.rotation_degrees),
+        feather: e.s01(&mask.feather),
+        rounding: e.s01(&mask.rounding),
         shape: match mask.shape {
             AlphaMaskShape::Rectangle => ShapeAlphaMaskKind::Rectangle,
             AlphaMaskShape::Ellipse => ShapeAlphaMaskKind::Ellipse,

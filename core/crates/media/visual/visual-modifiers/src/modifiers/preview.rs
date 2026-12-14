@@ -12,7 +12,8 @@ pub use shrimply_preview_provider_nori::{
     hit_bounds_handle, hit_keypoint as hit, rotation_handle_segment, selection_color,
 };
 use shrimply_property_model::timeline_value::{
-    Time, TimelineBase, TimelineCurveKeyframe, TimelineValue, TimelineValueType,
+    CurveEditPolicy, CurveKeyframeInsert, Time, TimelineCurveKeyframe, TimelineValue,
+    TimelineValueType, edit_curve_value,
 };
 use uuid::Uuid;
 
@@ -658,36 +659,14 @@ fn set_curve<T: TimelineValueType<Keyframe = TimelineCurveKeyframe<T>>>(
     next: T,
     equal: impl Fn(&T, &T) -> bool,
 ) -> bool {
-    match &mut value.base {
-        TimelineBase::Const(current) => {
-            if equal(current, &next) {
-                return false;
-            }
-            *current = next;
-        }
-        TimelineBase::Keyframes(keyframes) => {
-            if let Some(kf) = keyframes.iter_mut().find(|kf| kf.time.approx_eq(time)) {
-                if kf.time == time && equal(&kf.value, &next) {
-                    return false;
-                }
-                kf.time = time;
-                kf.value = next;
-            } else {
-                let mut kf = TimelineCurveKeyframe {
-                    id: Uuid::new_v4(),
-                    time,
-                    value: next,
-                    interpolation_to_next: Default::default(),
-                };
-                if let Some(prev) = keyframes.iter().rev().find(|kf| kf.time < time)
-                    && keyframes.iter().any(|kf| kf.time > time)
-                {
-                    kf.interpolation_to_next = prev.interpolation_to_next;
-                }
-                keyframes.push(kf);
-            }
-            keyframes.sort_by_key(|kf| kf.time);
-        }
-    }
-    true
+    edit_curve_value(
+        value,
+        time,
+        next,
+        equal,
+        CurveEditPolicy {
+            unchanged_keyframe_is_noop: true,
+            insert: CurveKeyframeInsert::InheritPreviousInterpolation,
+        },
+    )
 }

@@ -59,10 +59,10 @@ pub struct PointerState {
 impl Scene {
     pub fn pointer_state(&self) -> PointerState {
         PointerState {
-            position: self.pointer_pos,
-            modifiers: self.modifiers,
-            capture_requested: self.middle_down && self.view.drag_mode == DragMode::MiddlePan,
-            software_position: self.software_cursor.as_ref().map(|c| c.position),
+            position: self.pointer.pos,
+            modifiers: self.pointer.modifiers,
+            capture_requested: self.pointer.middle_down && self.view.drag_mode == DragMode::MiddlePan,
+            software_position: self.pointer.software_cursor.as_ref().map(|c| c.position),
         }
     }
 
@@ -72,12 +72,12 @@ impl Scene {
         cursor: shrimply_components_nori::cursor::SoftwareCursor,
     ) {
         self.media_refresh.redraw.set(true);
-        self.software_cursor = Some(TimelineSoftwareCursor { position, cursor });
+        self.pointer.software_cursor = Some(TimelineSoftwareCursor { position, cursor });
     }
 
     fn pan_bounds(&self) -> Rect {
         Rect::from_min_size(
-            vec2(self.timeline_x() as f32, 0.0),
+            vec2(self.view.timeline_x() as f32, 0.0),
             vec2(
                 timeline_width(self.viewport.width().into(), self.view) as f32,
                 self.viewport.height(),
@@ -92,7 +92,7 @@ impl Scene {
 
     fn relative_motion(&mut self, delta: Vec2) {
         let bounds = self.pan_bounds();
-        let Some(cursor) = self.software_cursor.as_mut() else {
+        let Some(cursor) = self.pointer.software_cursor.as_mut() else {
             return;
         };
         let unwrapped = cursor.position + delta;
@@ -102,13 +102,13 @@ impl Scene {
             self.view.drag_start_x += f64::from(wrap_offset.x);
             self.view.drag_start_y += f64::from(wrap_offset.y);
         }
-        self.pointer_pos = Some(wrapped);
+        self.pointer.pos = Some(wrapped);
         cursor.position = wrapped;
     }
 
     pub fn end_relative_pointer(&mut self) -> Option<Vec2> {
         self.media_refresh.redraw.set(true);
-        self.software_cursor.take().map(|c| c.position)
+        self.pointer.software_cursor.take().map(|c| c.position)
     }
 
     pub fn event(&mut self, event: Event) {
@@ -117,12 +117,12 @@ impl Scene {
 
     fn process_event(&mut self, event: Event, touch: bool) {
         self.sync_revision();
-        if matches!(event, Event::Motion { point, .. } if f64::from(point.x) >= timeline_x(self.view))
+        if matches!(event, Event::Motion { point, .. } if f64::from(point.x) >= self.view.timeline_x())
             && !touch
             && !self.cut_enabled
-            && self.hovered_track_button.is_none()
-            && !self.primary_down
-            && !self.middle_down
+            && self.controls.hovered.is_none()
+            && !self.pointer.primary_down
+            && !self.pointer.middle_down
             && self.view.drag_mode == DragMode::None
         {
             self.media_refresh.overlay.set(true);
@@ -132,17 +132,17 @@ impl Scene {
         match event {
             Event::ContextMenu { point, touch } => {
                 self.pointer_cancelled();
-                self.pending_context_menu = self.context_target(point).map(|_| (point, touch));
+                self.pending.context_menu = self.context_target(point).map(|_| (point, touch));
             }
             Event::Touch(changes) => {
-                self.pointer_touch = true;
+                self.pointer.touch = true;
                 self.touch(&changes);
             }
-            Event::Modifiers(modifiers) => self.modifiers = modifiers,
+            Event::Modifiers(modifiers) => self.pointer.modifiers = modifiers,
             Event::Motion { point, modifiers } => {
-                self.pointer_pos = Some(point);
-                self.pointer_touch = touch;
-                self.modifiers = modifiers;
+                self.pointer.pos = Some(point);
+                self.pointer.touch = touch;
+                self.pointer.modifiers = modifiers;
             }
             Event::RelativeMotion { delta } => self.relative_motion(delta),
             Event::Press {
@@ -154,20 +154,20 @@ impl Scene {
                 if matches!(button, PointerButton::Middle) && !self.can_pan_at(point) {
                     return;
                 }
-                self.modifiers = modifiers;
-                self.pointer_pos = Some(point);
-                self.pointer_press_origin = Some(point);
-                self.pointer_touch = touch;
-                self.pointer_release_pos = None;
+                self.pointer.modifiers = modifiers;
+                self.pointer.pos = Some(point);
+                self.pointer.press_origin = Some(point);
+                self.pointer.touch = touch;
+                self.pointer.release_pos = None;
                 match button {
                     PointerButton::Primary => {
-                        self.suppress_double_click_selection = double;
-                        self.primary_pressed = true;
-                        self.primary_down = true;
+                        self.pointer.suppress_double_click_selection = double;
+                        self.pointer.primary_pressed = true;
+                        self.pointer.primary_down = true;
                     }
                     PointerButton::Middle => {
-                        self.middle_pressed = true;
-                        self.middle_down = true;
+                        self.pointer.middle_pressed = true;
+                        self.pointer.middle_down = true;
                     }
                 }
             }
@@ -176,23 +176,23 @@ impl Scene {
                 button,
                 modifiers,
             } => {
-                self.modifiers = modifiers;
-                self.pointer_pos = Some(point);
-                self.pointer_touch = touch;
+                self.pointer.modifiers = modifiers;
+                self.pointer.pos = Some(point);
+                self.pointer.touch = touch;
                 match button {
                     PointerButton::Primary => {
-                        self.pointer_release_pos = Some(point);
-                        self.primary_released = true;
-                        self.primary_down = false;
+                        self.pointer.release_pos = Some(point);
+                        self.pointer.primary_released = true;
+                        self.pointer.primary_down = false;
                     }
                     PointerButton::Middle => {
-                        self.middle_released = true;
-                        self.middle_down = false;
+                        self.pointer.middle_released = true;
+                        self.pointer.middle_down = false;
                     }
                 }
             }
             Event::Leave => self.pointer_exited(),
-            Event::Scroll(scroll) => self.pending_scrolls.push(scroll),
+            Event::Scroll(scroll) => self.scroll.pending.push(scroll),
             Event::Magnify { delta, pointer } => {
                 let factor = crate::math::pinch_zoom_factor(delta);
                 self.apply_gesture_zoom(|view, min| {
@@ -200,7 +200,7 @@ impl Scene {
                 });
             }
             Event::Cancel => {
-                self.touch_input.cancel();
+                self.pointer.touch_input.cancel();
                 self.cancel_touch_drag();
             }
         }
@@ -208,12 +208,12 @@ impl Scene {
 
     fn touch(&mut self, changes: &[nori::input::TouchChange]) {
         use nori::input::{TouchAction, TouchCancelReason};
-        let previous = self.touch_input.single_contact();
-        let actions = self.touch_input.update(changes);
-        if let Some((origin, point)) = self.touch_input.single_contact() {
+        let previous = self.pointer.touch_input.single_contact();
+        let actions = self.pointer.touch_input.update(changes);
+        if let Some((origin, point)) = self.pointer.touch_input.single_contact() {
             if previous.is_none() {
                 let project = self.project.borrow();
-                self.touch_button =
+                self.pointer.touch_button =
                     track_button_at(&project, self.view, origin.x.into(), origin.y.into())
                         .and_then(|button| {
                             let bounds =
@@ -226,6 +226,7 @@ impl Scene {
                         });
             }
             if self
+                .pointer
                 .touch_button
                 .is_some_and(|tb| !tb.cancelled && !tb.bounds.contains(point))
             {
@@ -244,19 +245,19 @@ impl Scene {
                     );
                 }
                 TouchAction::Press(point) => {
-                    if self.touch_button.is_some_and(|tb| tb.cancelled) {
+                    if self.pointer.touch_button.is_some_and(|tb| tb.cancelled) {
                         continue;
                     }
-                    self.touch_selection = Some(selection_state::snapshot(&self.selection));
+                    self.pointer.touch_selection = Some(selection_state::snapshot(&self.selection));
                     let player = player_state::snapshot(&self.player);
-                    self.touch_playhead = Some(player.position);
-                    self.touch_playing = Some(player.playing);
+                    self.pointer.touch_playhead = Some(player.position);
+                    self.pointer.touch_playing = Some(player.playing);
                     self.process_event(
                         Event::Press {
                             point,
                             button: PointerButton::Primary,
                             double: false,
-                            modifiers: self.modifiers,
+                            modifiers: self.pointer.modifiers,
                         },
                         true,
                     );
@@ -266,7 +267,7 @@ impl Scene {
                     self.process_event(
                         Event::Motion {
                             point,
-                            modifiers: self.modifiers,
+                            modifiers: self.pointer.modifiers,
                         },
                         true,
                     );
@@ -274,29 +275,30 @@ impl Scene {
                 }
                 TouchAction::Release(point) => {
                     if self
+                        .pointer
                         .touch_button
                         .is_some_and(|tb| !tb.bounds.contains(point))
                     {
                         self.pointer_cancelled();
                     }
-                    if !self.touch_button.is_some_and(|tb| tb.cancelled) {
+                    if !self.pointer.touch_button.is_some_and(|tb| tb.cancelled) {
                         self.process_event(
                             Event::Release {
                                 point,
                                 button: PointerButton::Primary,
-                                modifiers: self.modifiers,
+                                modifiers: self.pointer.modifiers,
                             },
                             true,
                         );
                         self.update_input();
                     }
-                    self.touch_button = None;
+                    self.pointer.touch_button = None;
                     self.pointer_exited();
-                    self.clear_touch_snapshot();
+                    self.pointer.clear_touch_snapshot();
                 }
                 TouchAction::Cancel(reason) => {
                     let playing = (reason == TouchCancelReason::GestureChange)
-                        .then_some(self.touch_playing)
+                        .then_some(self.pointer.touch_playing)
                         .flatten();
                     self.cancel_touch_drag();
                     if let Some(playing) = playing {
@@ -328,14 +330,14 @@ impl Scene {
     }
 
     fn cancel_touch_drag(&mut self) {
-        self.pending_pause_playback = false;
-        self.touch_playing = None;
+        self.pending.pause_playback = false;
+        self.pointer.touch_playing = None;
         let seeking = self.view.drag_mode == DragMode::Seek;
         self.pointer_cancelled();
-        if let Some(snapshot) = self.touch_selection.take() {
+        if let Some(snapshot) = self.pointer.touch_selection.take() {
             selection_state::restore(&self.selection, snapshot);
         }
-        if let Some(position) = self.touch_playhead.take().filter(|_| seeking) {
+        if let Some(position) = self.pointer.touch_playhead.take().filter(|_| seeking) {
             player_state::seek_time(&self.player, position);
         }
     }
@@ -372,23 +374,20 @@ impl Scene {
         self.sync_preferences();
         self.update_media();
         self.media_refresh.redraw.set(false);
-        self.track_controls_animating = false;
+        self.controls.animating = false;
         frame::draw(self, &TimelinePainter::new(canvas));
         self.flush_seek();
-        self.finish_pointer_frame();
+        self.pointer.finish_frame();
     }
 
     fn flush_seek(&mut self) {
-        if let Some(position) = self.pending_seek.take() {
+        if let Some(position) = self.pending.seek.take() {
             #[cfg(not(target_arch = "wasm32"))]
+            if self.active_audio_recording.is_some()
+                && position < player_state::snapshot(&self.player).position
             {
-                if self.active_audio_recording.is_some()
-                    && position < player_state::snapshot(&self.player).position
-                {
-                    player_state::set_playing(&self.player, false);
-                    self.finish_audio_recording();
-                }
-                self.stop_video_recording_before_backward_seek(position);
+                player_state::set_playing(&self.player, false);
+                self.finish_audio_recording();
             }
             player_state::seek_time(&self.player, position);
         }
@@ -396,15 +395,21 @@ impl Scene {
 
     pub fn update_media(&mut self) -> bool {
         let mut changed = false;
-        if let Some(point) = self.touch_input.poll_long_press() {
+        if let Some(point) = self.pointer.touch_input.poll_long_press() {
             self.event(Event::ContextMenu { point, touch: true });
             changed = true;
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            changed |= self.maintain_recording();
+            if let Some(recording) = self.active_audio_recording.as_ref() {
+                if player_state::snapshot(&self.player).playing {
+                    recording.maintain_duration(&self.player);
+                } else {
+                    self.finish_audio_recording();
+                    changed = true;
+                }
+            }
             changed |= self.poll_drop_preview();
-            changed |= self.poll_transcription();
             changed |= self.sync_waveforms();
             if self.media_refresh.beats.replace(false) {
                 self.reload_beats();
@@ -412,6 +417,7 @@ impl Scene {
             }
             while let Ok((key, update)) = self.beat_updates.try_recv() {
                 audio::beat::apply_update(&mut self.beats, key, update);
+                self.beats_revision = self.beats_revision.wrapping_add(1);
                 changed = true;
             }
         }
@@ -442,21 +448,7 @@ impl Scene {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    fn maintain_recording(&mut self) -> bool {
-        let mut changed = false;
-        if let Some(recording) = self.active_audio_recording.as_ref() {
-            if player_state::snapshot(&self.player).playing {
-                recording.maintain_duration(&self.player);
-            } else {
-                self.finish_audio_recording();
-                changed = true;
-            }
-        }
-        changed | self.maintain_video_recording()
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn finish_audio_recording(&mut self) {
+    fn finish_audio_recording(&mut self) {
         let Some(recording) = self.active_audio_recording.take() else {
             return;
         };
@@ -479,8 +471,8 @@ impl Scene {
         }
         if self.revision != revision {
             self.revision = revision;
-            self.touch_input.cancel();
-            self.clear_touch_snapshot();
+            self.pointer.touch_input.cancel();
+            self.pointer.clear_touch_snapshot();
             self.pointer_cancelled();
         }
     }
@@ -490,18 +482,18 @@ impl Scene {
         if !self.external_imports.is_empty() {
             return true;
         }
-        !self.pending_scrolls.is_empty()
-            || self.touch_input.waiting_long_press()
-            || self.track_controls_animating
-            || self.move_preview.animating()
+        !self.scroll.pending.is_empty()
+            || self.pointer.touch_input.waiting_long_press()
+            || self.controls.animating
+            || self.drags.move_preview.animating()
             || self.controls_animation.is_some()
     }
 
     pub(super) fn overlay_pending(&self) -> bool {
         self.media_refresh.overlay.get()
-            || self.overscroll.is_some()
-            || self.horizontal_scrollbar.animating()
-            || self.vertical_scrollbar.animating()
+            || self.scroll.overscroll.is_some()
+            || self.scroll.horizontal.animating()
+            || self.scroll.vertical.animating()
     }
 
     pub(super) fn pointer_in_viewport(&self, point: Vec2) -> bool {
@@ -514,10 +506,11 @@ impl Scene {
             items::CursorState {
                 view: self.view,
                 drag_mode: self.view.drag_mode,
-                resize_edge: self.resize_drag.as_ref().map(|r| r.edge),
-                folded_drag: self.folded_drag.as_ref().map(|d| d.kind),
-                item_transition_drag: self.transition_drag.is_some(),
+                resize_edge: self.drags.resize_drag.as_ref().map(|r| r.edge),
+                folded_drag: self.drags.folded_drag.as_ref().map(|d| d.kind),
+                item_transition_drag: self.drags.transition_drag.is_some(),
                 clip_transition_center_drag: self
+                    .drags
                     .clip_transition_drag
                     .as_ref()
                     .map(|d| d.center_resize),
@@ -529,10 +522,11 @@ impl Scene {
 
     fn pointer_exited(&mut self) {
         self.media_refresh.redraw.set(true);
-        self.pointer_pos = None;
-        self.cut_preview = None;
-        if let Some(id) = self.hovered_track_button.take() {
-            self.track_buttons
+        self.pointer.pos = None;
+        self.drags.cut_preview = None;
+        if let Some(id) = self.controls.hovered.take() {
+            self.controls
+                .buttons
                 .entry(id)
                 .or_default()
                 .event(nori::button::Event::PointerLeft);
@@ -541,45 +535,43 @@ impl Scene {
 
     pub(super) fn pointer_cancelled(&mut self) {
         self.media_refresh.redraw.set(true);
-        self.pointer_pos = None;
-        if let Some(tb) = &mut self.touch_button {
+        self.pointer.pos = None;
+        if let Some(tb) = &mut self.pointer.touch_button {
             tb.cancelled = true;
         }
-        self.pending_seek = None;
+        self.pending.seek = None;
         if self.view.drag_mode == DragMode::Seek {
             player_state::set_scrubbing(&self.player, false);
         }
-        self.horizontal_scrollbar.end_drag();
-        self.vertical_scrollbar.end_drag();
+        self.scroll.horizontal.end_drag();
+        self.scroll.vertical.end_drag();
         self.cancel_scrollbars();
-        for id in [
-            self.pressed_track_button.take(),
-            self.hovered_track_button.take(),
-        ]
-        .into_iter()
-        .flatten()
+        for id in [self.controls.pressed.take(), self.controls.hovered.take()]
+            .into_iter()
+            .flatten()
         {
-            self.track_buttons
+            self.controls
+                .buttons
                 .entry(id)
                 .or_default()
                 .event(nori::button::Event::Cancelled);
         }
-        self.pressed_track_selection = None;
+        self.controls.pressed_selection = None;
         self.clear_active_drags();
         self.view.drag_mode = DragMode::None;
         self.view.drag_moved = false;
-        self.primary_down = false;
-        self.middle_down = false;
-        self.suppress_double_click_selection = false;
-        self.finish_pointer_frame();
+        self.pointer.primary_down = false;
+        self.pointer.middle_down = false;
+        self.pointer.suppress_double_click_selection = false;
+        self.pointer.finish_frame();
     }
 
     fn apply_internal_actions(&mut self) {
         self.flush_seek();
-        if std::mem::take(&mut self.pending_pause_playback) {
+        if std::mem::take(&mut self.pending.pause_playback) {
             player_state::set_playing(&self.player, false);
         }
-        if let Some(key) = self.pending_track_toggle.take() {
+        if let Some(key) = self.pending.track_toggle.take() {
             let mut project = self.project.borrow_mut();
             if track_controls::toggle_track_enabled(&mut project, key) {
                 project::commit_edit(&project, "toggle-track-enabled");
@@ -589,21 +581,21 @@ impl Scene {
                 player_state::refresh_project(&self.player, change);
             }
         }
-        if let Some(path) = self.pending_sequence_toggle.take() {
+        if let Some(path) = self.pending.sequence_toggle.take() {
             folded_sequence::toggle_sequence(&self.project, &self.selection, path);
             self.media_refresh.redraw.set(true);
         }
     }
 
     pub fn take_requests(&mut self) -> Requests {
-        let pause_playback = std::mem::take(&mut self.pending_pause_playback);
+        let pause_playback = std::mem::take(&mut self.pending.pause_playback);
         self.apply_internal_actions();
         Requests {
-            context_menu: self.pending_context_menu.take(),
+            context_menu: self.pending.context_menu.take(),
             pause_playback,
-            track_add: self.pending_track_add_menu.take(),
-            audio_record: self.pending_audio_record.take(),
-            video_record: self.pending_video_record.take(),
+            track_add: self.pending.track_add_menu.take(),
+            audio_record: self.pending.audio_record.take(),
+            video_record: self.pending.video_record.take(),
         }
     }
 
@@ -614,6 +606,6 @@ impl Scene {
         let viewport = self.track_viewport();
         let step = frame_step_seconds(&self.project.borrow());
         pointer::handle_timeline_input(self, viewport, step);
-        self.finish_pointer_frame();
+        self.pointer.finish_frame();
     }
 }

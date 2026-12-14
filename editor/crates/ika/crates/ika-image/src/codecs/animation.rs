@@ -17,6 +17,7 @@ pub struct Animation {
 
 impl Animation {
     pub fn probe(bytes: &[u8]) -> Result<Option<Self>, String> {
+        super::DecodeLimits::default().check_source(bytes)?;
         if super::gif::recognizes(bytes) {
             return Gif::open(bytes).map(Some);
         }

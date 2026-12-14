@@ -1,7 +1,7 @@
 //! Functional operations on shared dictionary and list snapshots.
 use crate::{
     native::Context,
-    prelude::{Builtin, builtins},
+    prelude::{Builtin, register_builtins},
 };
 use ebi_core::{Dict, List, Type, Value, args::Args};
 use serde_json::Value as Json;
@@ -17,7 +17,7 @@ pub(crate) fn register(out: &mut Vec<Builtin>) {
     let ordered = Type::record([("entries", Type::Dict), ("keys", key_list.clone())]);
     let found = Type::opt(Type::Data);
     let countable = Type::union_of([key_list.clone(), Type::String, Type::Dict]);
-    builtins! { out;
+    register_builtins! { out;
         collection "with_key"("entries": Type::Dict, "key": Type::String, "value": Type::Unknown) -> Type::Dict, dictionary, "Return a dictionary with the key set to the supplied value.";
         collection "without_key"("entries": Type::Dict, "key": Type::String) -> Type::Dict, dictionary, "Return a dictionary with the key removed.";
         collection "Counter"(?"items": countable.clone()) -> Type::Dict, counter, "Count strings or characters, or copy a dictionary of signed integer counts.";

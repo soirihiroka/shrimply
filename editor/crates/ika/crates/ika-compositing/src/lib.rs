@@ -3,7 +3,9 @@
 #[cfg(feature = "gpu")]
 mod gpu;
 #[cfg(feature = "gpu")]
-pub use gpu::{AlignedCompositor, AlignedLayer, ColorGradingPipeline, Compositor, PixelPipeline};
+pub mod wgpu_util;
+#[cfg(feature = "gpu")]
+pub use gpu::{Compositor, PixelPipeline};
 
 pub mod grading;
 pub use grading::{

@@ -1,16 +1,22 @@
+#[cfg(not(target_arch = "wasm32"))]
 use std::path::PathBuf;
+#[cfg(not(target_arch = "wasm32"))]
 use std::sync::{Mutex, OnceLock};
 
+#[cfg(not(target_arch = "wasm32"))]
+use shrimply_project_document::project::VideoItem;
+#[cfg(not(target_arch = "wasm32"))]
+use shrimply_project_document::project::{Asset, MANIM_ANTI_ALIASING_KEY};
 use shrimply_project_document::project::{
-    Asset, Color, MANIM_ANTI_ALIASING_KEY, ManimItem, ManimParameter, ManimParameterValue,
-    VideoItem, VideoItemContent,
+    Color, ManimItem, ManimParameter, ManimParameterValue, VideoItemContent,
 };
 
+#[cfg(not(target_arch = "wasm32"))]
 use crate::{
-    BasicInspectorAction, ControlKind, InspectorControl, InspectorController, InspectorItem,
-    InspectorSection, InspectorTarget, item::HeaderAction, model_catalog::AsyncAssetCache, present,
-    video::ReloadKind,
+    BasicInspectorAction, ControlKind, InspectorControl, InspectorItem, InspectorSection,
+    item::HeaderAction, model_catalog::AsyncAssetCache, present, video::ReloadKind,
 };
+use crate::{InspectorController, InspectorTarget};
 
 pub const SCENE_PATH: &str = "/manim/scene";
 pub const PARAMETER_PATH_PREFIX: &str = "/manim/parameters/";
@@ -367,6 +373,7 @@ impl InspectorController {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
 fn parameter_control(parameter: &ManimParameter) -> Option<InspectorControl> {
     let control = present::dynamic_control(
         format!("{PARAMETER_PATH_PREFIX}{}", parameter.key),

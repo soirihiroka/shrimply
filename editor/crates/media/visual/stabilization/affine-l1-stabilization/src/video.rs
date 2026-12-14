@@ -40,11 +40,7 @@ impl VideoChunk {
         )?;
         let rotation_degrees = decoder.rotation_degrees();
         let (width, height) = decoder.dimensions();
-        let (width, height) = if rotation_degrees % 180 == 90 {
-            (height, width)
-        } else {
-            (width, height)
-        };
+        let (width, height) = oriented_dimensions(width, height, rotation_degrees);
         if width == 0 || height == 0 || width > i32::MAX as u32 || height > i32::MAX as u32 {
             return Err("video stabilization has invalid dimensions".into());
         }
@@ -109,24 +105,19 @@ impl VideoChunk {
         };
         let downloaded = frame.download()?;
         let frame = downloaded.as_ref().unwrap_or_else(|| frame.native());
-        let (width, height) = if self.rotation_degrees % 180 == 90 {
-            (self.height, self.width)
-        } else {
-            (self.width, self.height)
-        };
+        let (width, height) = oriented_dimensions(self.width, self.height, self.rotation_degrees);
         if frame.width() != width || frame.height() != height {
             return Err("video stabilization frame dimensions changed".into());
         }
         // Keep the stabilization reference pipeline’s BGR24 conversion before channel reordering.
         let bgr = self.scaler.convert(frame)?;
         let row_bytes = width as usize * 3;
-        let data = bgr
-            .data(0)
-            .chunks(bgr.stride(0))
-            .take(height as usize)
-            .flat_map(|row| row[..row_bytes].as_chunks::<3>().0.iter())
-            .flat_map(|pixel| [pixel[2], pixel[1], pixel[0], u8::MAX])
-            .collect();
+        let mut data = Vec::with_capacity(width as usize * height as usize * 4);
+        for row in bgr.data(0).chunks(bgr.stride(0)).take(height as usize) {
+            for pixel in row[..row_bytes].as_chunks::<3>().0 {
+                data.extend_from_slice(&[pixel[2], pixel[1], pixel[0], u8::MAX]);
+            }
+        }
         self.next_frame = self.next_frame.saturating_add(1);
         Ok(Some(rotate_rgba(
             RgbaImage {
@@ -145,5 +136,13 @@ impl VideoChunk {
             return Err("video stabilization chunk contains no central frames".into());
         }
         Ok(first..end)
+    }
+}
+
+fn oriented_dimensions(width: u32, height: u32, rotation_degrees: i32) -> (u32, u32) {
+    if rotation_degrees % 180 == 90 {
+        (height, width)
+    } else {
+        (width, height)
     }
 }

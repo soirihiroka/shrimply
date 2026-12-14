@@ -80,27 +80,8 @@ impl Renderer {
         operations: &[VectorOperation],
         output: &wgpu::TextureView,
     ) -> Result<(), String> {
-        self.render_with_inputs(
-            visual,
-            render_size,
-            canvas_size,
-            operations,
-            output,
-            Vec::new(),
-        )
-    }
-
-    fn render_with_inputs(
-        &mut self,
-        visual: &RecordedVisual,
-        render_size: CanvasSize,
-        canvas_size: CanvasSize,
-        operations: &[VectorOperation],
-        output: &wgpu::TextureView,
-        inputs: Vec<(u64, wgpu::TextureView)>,
-    ) -> Result<(), String> {
         let premultiplied =
-            self.render_premultiplied(visual, render_size, canvas_size, operations, inputs)?;
+            self.render_premultiplied(visual, render_size, canvas_size, operations, Vec::new())?;
         self.convert(&premultiplied, output)
     }
 
@@ -142,26 +123,18 @@ impl Renderer {
         Ok(premultiplied)
     }
 
-    fn record_canvas(
-        &mut self,
-        canvas: &ika::gpu::canvas::Canvas,
-    ) -> Result<wgpu::TextureView, String> {
-        let pixels = self.main.view(&self.device, canvas.size());
-        self.renderer.render_canvas(canvas, &pixels)?;
-        Ok(pixels)
-    }
-
     pub fn record_canvas_region(
         &mut self,
         canvas: &ika::gpu::canvas::Canvas,
         region: ika::gpu::scene::Region,
     ) -> Result<wgpu::TextureView, String> {
-        if region == ika::gpu::scene::Region::full(canvas.size()) {
-            return self.record_canvas(canvas);
-        }
         let pixels = self.main.view(&self.device, region.size);
-        self.renderer
-            .render_canvas_region(canvas, &pixels, region)?;
+        if region == ika::gpu::scene::Region::full(canvas.size()) {
+            self.renderer.render_canvas(canvas, &pixels)?;
+        } else {
+            self.renderer
+                .render_canvas_region(canvas, &pixels, region)?;
+        }
         Ok(pixels)
     }
 

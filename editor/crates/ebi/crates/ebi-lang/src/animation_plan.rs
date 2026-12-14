@@ -4,7 +4,7 @@ pub(crate) mod presentation;
 use crate::{
     Limits,
     native::{self, Context},
-    prelude::{Builtin, Execution, builtins, opt, params},
+    prelude::{Builtin, Execution, opt, params, register_builtins},
 };
 use ebi_core::{
     args::Args,
@@ -74,7 +74,7 @@ pub(crate) fn register(out: &mut Vec<Builtin>) {
         "offset",
     ]
     .map(|name| opt(name, duration.clone()));
-    builtins! { out;
+    register_builtins! { out;
         pure "Animation"(
             ?"children": children_type(),
             ?"target": Type::union_of([Type::Element, Type::list(Type::Element)]),

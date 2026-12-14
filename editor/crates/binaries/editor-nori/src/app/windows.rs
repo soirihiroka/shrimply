@@ -119,6 +119,7 @@ impl App {
         Ok(child)
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
     fn show_child(&mut self, child: Box<WindowState>, screen: Option<Screen>) {
         let native = child.window.as_ref().unwrap().native();
         native.request_redraw();
@@ -151,8 +152,7 @@ impl App {
             if let Some(mut next) = child.dialog.take()
                 && let Some(parent) = &mut self.ui.dialog
                 && let (Some(new_page), Some(old_page)) = (&next.panel, &parent.panel)
-                && old_page.category == new_page.category
-                && old_page.server_config == new_page.server_config
+                && old_page.same_page(new_page)
             {
                 // Keep the user's live search, scroll, focus and animation.
                 parent.panel = next.panel.take();

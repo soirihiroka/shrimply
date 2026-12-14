@@ -1,22 +1,23 @@
 use crate::{Buffer, Renderer, device::pod_bytes};
+use ika_compositing::wgpu_util::{self, Stage};
 use rayon::prelude::*;
 use shrimply_3dgs_core::{RenderParams, RenderSession};
 use shrimply_3dgs_shaders::shader;
 use shrimply_asset::AssetSnapshot;
-use wgpu::util::DeviceExt;
+use std::num::NonZeroU64;
 
 const SORT_THREADS: u32 = 256;
 const RADIX_BITS: u32 = 4;
-const RADIX_PASSES: u32 = u32::BITS / RADIX_BITS;
+const RADIX_PASSES: usize = (u32::BITS / RADIX_BITS) as usize;
 const RADIX_SIZE: u64 = 1 << RADIX_BITS;
 
 pub(crate) struct State {
-    prepare_sort: wgpu::ComputePipeline,
-    radix_histogram: wgpu::ComputePipeline,
-    radix_prefix: wgpu::ComputePipeline,
-    radix_scatter: wgpu::ComputePipeline,
-    accumulation: wgpu::RenderPipeline,
-    resolve: wgpu::RenderPipeline,
+    prepare_sort: Stage<wgpu::ComputePipeline>,
+    radix_histogram: Stage<wgpu::ComputePipeline>,
+    radix_prefix: Stage<wgpu::ComputePipeline>,
+    radix_scatter: Stage<wgpu::ComputePipeline>,
+    accumulation: Stage<wgpu::RenderPipeline>,
+    resolve: Stage<wgpu::RenderPipeline>,
     uniform: wgpu::Buffer,
     uploaded: Option<UploadedCloud>,
     target: Option<Target>,
@@ -24,107 +25,75 @@ pub(crate) struct State {
 
 struct UploadedCloud {
     identity: AssetSnapshot,
-    gaussians: wgpu::Buffer,
-    higher_order: wgpu::Buffer,
-    sort_keys: wgpu::Buffer,
-    sorted_indices: wgpu::Buffer,
-    scratch_keys: wgpu::Buffer,
-    scratch_indices: wgpu::Buffer,
-    sort_group_offsets: wgpu::Buffer,
     draw_indirect: wgpu::Buffer,
-    count: u32,
     group_count: u32,
+    prepare_bg: wgpu::BindGroup,
+    radix_bgs: [(wgpu::BindGroup, wgpu::BindGroup, wgpu::BindGroup); RADIX_PASSES],
+    draw_bg: wgpu::BindGroup,
 }
 
 struct Target {
     size: (u32, u32),
     accumulation: wgpu::TextureView,
     color: wgpu::TextureView,
+    resolve_bg: wgpu::BindGroup,
 }
 
 impl State {
     fn new(device: &wgpu::Device) -> Self {
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Shrimply 3DGS"),
-            source: wgpu::ShaderSource::Wgsl(shader::WGSL.trim_end_matches('\0').into()),
-        });
-        let compute = |entry: &str| {
-            device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-                label: Some(entry),
+        let module = wgpu_util::wgsl_module(device, "Shrimply 3DGS", shader::WGSL);
+        let accumulation_pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("3DGS accumulation"),
                 layout: None,
-                module: &module,
-                entry_point: Some(entry),
-                compilation_options: Default::default(),
+                vertex: wgpu::VertexState {
+                    module: &module,
+                    entry_point: Some(shader::GAUSSIAN_VERTEX_ENTRY),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &module,
+                    entry_point: Some(shader::GAUSSIAN_FRAGMENT_ENTRY),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu_util::color_target(
+                        wgpu::TextureFormat::Rgba16Float,
+                        Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    ))],
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleStrip,
+                    ..Default::default()
+                },
+                depth_stencil: None,
+                multisample: Default::default(),
+                multiview_mask: None,
                 cache: None,
-            })
+            });
+        let accumulation = Stage {
+            layout: accumulation_pipeline.get_bind_group_layout(0),
+            pipeline: accumulation_pipeline,
         };
-        let accumulation = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("3DGS accumulation"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some(shader::GAUSSIAN_VERTEX_ENTRY),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some(shader::GAUSSIAN_FRAGMENT_ENTRY),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba16Float,
-                    blend: Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState {
-                topology: wgpu::PrimitiveTopology::TriangleStrip,
-                ..Default::default()
-            },
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        let resolve = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("3DGS resolve"),
-            layout: None,
-            vertex: wgpu::VertexState {
-                module: &module,
-                entry_point: Some(shader::RESOLVE_VERTEX_ENTRY),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &module,
-                entry_point: Some(shader::RESOLVE_FRAGMENT_ENTRY),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    blend: None,
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
-        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("3DGS uniforms"),
-            size: size_of::<shader::GaussianUniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
         Self {
-            prepare_sort: compute(shader::PREPARE_DEPTH_SORT_ENTRY),
-            radix_histogram: compute(shader::RADIX_HISTOGRAM_PASS_ENTRY),
-            radix_prefix: compute(shader::RADIX_PREFIX_PASS_ENTRY),
-            radix_scatter: compute(shader::RADIX_SCATTER_PASS_ENTRY),
+            prepare_sort: Stage::compute(device, &module, shader::PREPARE_DEPTH_SORT_ENTRY, 0),
+            radix_histogram: Stage::compute(device, &module, shader::RADIX_HISTOGRAM_PASS_ENTRY, 0),
+            radix_prefix: Stage::compute(device, &module, shader::RADIX_PREFIX_PASS_ENTRY, 0),
+            radix_scatter: Stage::compute(device, &module, shader::RADIX_SCATTER_PASS_ENTRY, 0),
             accumulation,
-            resolve,
-            uniform,
+            resolve: Stage::fullscreen(
+                device,
+                &module,
+                shader::RESOLVE_VERTEX_ENTRY,
+                shader::RESOLVE_FRAGMENT_ENTRY,
+                wgpu::TextureFormat::Rgba8Unorm,
+                0,
+            ),
+            uniform: wgpu_util::buffer(
+                device,
+                "3DGS uniforms",
+                size_of::<shader::GaussianUniforms>() as u64,
+                wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            ),
             uploaded: None,
             target: None,
         }
@@ -158,44 +127,142 @@ impl State {
             &cloud.higher_order_spherical_harmonics
         };
         let storage_rw = wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST;
-        let u32_bytes = u64::from(count) * 4;
+        let u32_bytes = (u64::from(count) * 4).max(16);
         let group_count = count.div_ceil(SORT_THREADS);
-        let mk = |label, size: u64, usage| {
-            device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some(label),
-                size: size.max(16),
-                usage,
-                mapped_at_creation: false,
-            })
+
+        let gaussians = wgpu_util::buffer_init_bytes(
+            device,
+            "3DGS gaussians",
+            pod_bytes(&sources),
+            wgpu::BufferUsages::STORAGE,
+        );
+        let higher_order = wgpu_util::buffer_init_bytes(
+            device,
+            "3DGS SH",
+            pod_bytes(higher_order_slice),
+            wgpu::BufferUsages::STORAGE,
+        );
+        let sort_keys = wgpu_util::buffer(device, "3DGS sort keys", u32_bytes, storage_rw);
+        let sorted_indices =
+            wgpu_util::buffer(device, "3DGS sorted indices", u32_bytes, storage_rw);
+        let scratch_keys = wgpu_util::buffer(device, "3DGS scratch keys", u32_bytes, storage_rw);
+        let scratch_indices =
+            wgpu_util::buffer(device, "3DGS scratch indices", u32_bytes, storage_rw);
+        let sort_group_offsets = wgpu_util::buffer(
+            device,
+            "3DGS sort offsets",
+            (u64::from(group_count) * RADIX_SIZE * 4).max(16),
+            storage_rw,
+        );
+        let draw_indirect = wgpu_util::buffer(
+            device,
+            "3DGS draw indirect",
+            16,
+            storage_rw | wgpu::BufferUsages::INDIRECT,
+        );
+
+        let align = device.limits().min_uniform_buffer_offset_alignment.max(1) as usize;
+        let sc_size = size_of::<shader::SortConstants>();
+        let stride = sc_size.next_multiple_of(align);
+        let mut sc_bytes = vec![0u8; stride * RADIX_PASSES];
+        for pass_idx in 0..RADIX_PASSES {
+            let c = shader::SortConstants {
+                count,
+                shift: pass_idx as u32 * RADIX_BITS,
+                group_count,
+                _padding: 0,
+            };
+            sc_bytes[pass_idx * stride..][..sc_size].copy_from_slice(c.as_bytes());
+        }
+        let sort_constants = wgpu_util::buffer_init_bytes(
+            device,
+            "3DGS sort constants",
+            &sc_bytes,
+            wgpu::BufferUsages::UNIFORM,
+        );
+        let sc_entry = |pass_idx: usize| {
+            wgpu_util::bg_entry(
+                shader::SORT_CONSTANTS_BINDING,
+                wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                    buffer: &sort_constants,
+                    offset: (pass_idx * stride) as u64,
+                    size: NonZeroU64::new(sc_size as u64),
+                }),
+            )
         };
+
+        let prepare_bg = wgpu_util::bind_group(
+            device,
+            "3DGS prepare",
+            &self.prepare_sort.layout,
+            &[
+                wgpu_util::bg_buf(shader::GAUSSIANS_BINDING, &gaussians),
+                wgpu_util::bg_buf(shader::UNIFORMS_BINDING, &self.uniform),
+                wgpu_util::bg_buf(shader::SORT_KEYS_OUT_BINDING, &sort_keys),
+                wgpu_util::bg_buf(shader::SORT_INDICES_OUT_BINDING, &sorted_indices),
+                wgpu_util::bg_buf(shader::DRAW_INDIRECT_BINDING, &draw_indirect),
+                sc_entry(0),
+            ],
+        );
+        let radix_bgs = std::array::from_fn(|pass_idx| {
+            let (keys_in, indices_in, keys_out, indices_out) = if pass_idx % 2 == 0 {
+                (&sort_keys, &sorted_indices, &scratch_keys, &scratch_indices)
+            } else {
+                (&scratch_keys, &scratch_indices, &sort_keys, &sorted_indices)
+            };
+            let hist = wgpu_util::bind_group(
+                device,
+                "3DGS hist",
+                &self.radix_histogram.layout,
+                &[
+                    wgpu_util::bg_buf(shader::SORT_KEYS_IN_BINDING, keys_in),
+                    wgpu_util::bg_buf(shader::SORT_GROUP_OFFSETS_BINDING, &sort_group_offsets),
+                    sc_entry(pass_idx),
+                ],
+            );
+            let pref = wgpu_util::bind_group(
+                device,
+                "3DGS prefix",
+                &self.radix_prefix.layout,
+                &[
+                    wgpu_util::bg_buf(shader::SORT_GROUP_OFFSETS_BINDING, &sort_group_offsets),
+                    sc_entry(pass_idx),
+                ],
+            );
+            let scat = wgpu_util::bind_group(
+                device,
+                "3DGS scatter",
+                &self.radix_scatter.layout,
+                &[
+                    wgpu_util::bg_buf(shader::SORT_KEYS_IN_BINDING, keys_in),
+                    wgpu_util::bg_buf(shader::SORT_INDICES_IN_BINDING, indices_in),
+                    wgpu_util::bg_buf(shader::SORT_KEYS_OUT_BINDING, keys_out),
+                    wgpu_util::bg_buf(shader::SORT_INDICES_OUT_BINDING, indices_out),
+                    wgpu_util::bg_buf(shader::SORT_GROUP_OFFSETS_BINDING, &sort_group_offsets),
+                    sc_entry(pass_idx),
+                ],
+            );
+            (hist, pref, scat)
+        });
+        let draw_bg = wgpu_util::bind_group(
+            device,
+            "3DGS draw",
+            &self.accumulation.layout,
+            &[
+                wgpu_util::bg_buf(shader::GAUSSIANS_BINDING, &gaussians),
+                wgpu_util::bg_buf(shader::HIGHER_ORDER_SH_BINDING, &higher_order),
+                wgpu_util::bg_buf(shader::SORT_INDICES_IN_BINDING, &sorted_indices),
+                wgpu_util::bg_buf(shader::UNIFORMS_BINDING, &self.uniform),
+            ],
+        );
+
         self.uploaded = Some(UploadedCloud {
             identity: session.identity().clone(),
-            gaussians: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("3DGS gaussians"),
-                contents: pod_bytes(&sources),
-                usage: wgpu::BufferUsages::STORAGE,
-            }),
-            higher_order: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("3DGS SH"),
-                contents: pod_bytes(higher_order_slice),
-                usage: wgpu::BufferUsages::STORAGE,
-            }),
-            sort_keys: mk("3DGS sort keys", u32_bytes, storage_rw),
-            sorted_indices: mk("3DGS sorted indices", u32_bytes, storage_rw),
-            scratch_keys: mk("3DGS scratch keys", u32_bytes, storage_rw),
-            scratch_indices: mk("3DGS scratch indices", u32_bytes, storage_rw),
-            sort_group_offsets: mk(
-                "3DGS sort offsets",
-                u64::from(group_count) * RADIX_SIZE * 4,
-                storage_rw,
-            ),
-            draw_indirect: mk(
-                "3DGS draw indirect",
-                16,
-                storage_rw | wgpu::BufferUsages::INDIRECT,
-            ),
-            count,
+            draw_indirect,
             group_count,
+            prepare_bg,
+            radix_bgs,
+            draw_bg,
         });
         Ok(())
     }
@@ -204,30 +271,38 @@ impl State {
         if self.target.as_ref().is_some_and(|t| t.size == size) {
             return;
         }
-        let mk = |label, format| {
-            device
-                .create_texture(&wgpu::TextureDescriptor {
-                    label: Some(label),
-                    size: wgpu::Extent3d {
-                        width: size.0,
-                        height: size.1,
-                        depth_or_array_layers: 1,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension: wgpu::TextureDimension::D2,
-                    format,
-                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT
-                        | wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                    texture_binding_view_dimension: None,
-                })
-                .create_view(&Default::default())
-        };
+        let usage =
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING;
+        let (_, accumulation) = wgpu_util::texture_view_2d(
+            device,
+            "3DGS accumulation",
+            [size.0, size.1],
+            wgpu::TextureFormat::Rgba16Float,
+            1,
+            usage,
+        );
+        let (_, color) = wgpu_util::texture_view_2d(
+            device,
+            "3DGS color",
+            [size.0, size.1],
+            wgpu::TextureFormat::Rgba8Unorm,
+            1,
+            usage,
+        );
+        let resolve_bg = wgpu_util::bind_group(
+            device,
+            "3DGS resolve",
+            &self.resolve.layout,
+            &[wgpu_util::bg_tex(
+                shader::ACCUMULATION_TEXTURE_BINDING,
+                &accumulation,
+            )],
+        );
         self.target = Some(Target {
             size,
-            accumulation: mk("3DGS accumulation", wgpu::TextureFormat::Rgba16Float),
-            color: mk("3DGS color", wgpu::TextureFormat::Rgba8Unorm),
+            accumulation,
+            color,
+            resolve_bg,
         });
     }
 }
@@ -254,229 +329,68 @@ impl Renderer {
         queue.write_buffer(&state.uniform, 0, uniforms.as_bytes());
         let u = state.uploaded.as_ref().expect("uploaded 3DGS cloud");
         let t = state.target.as_ref().expect("3DGS render target");
-        let indirect = [4u32, 0, 0, 0];
-        queue.write_buffer(&u.draw_indirect, 0, pod_bytes(&indirect));
-
-        let sort_const_buf = |shift: u32| {
-            let c = shader::SortConstants {
-                count: u.count,
-                shift,
-                group_count: u.group_count,
-                _padding: 0,
-            };
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("3DGS sort constants"),
-                contents: c.as_bytes(),
-                usage: wgpu::BufferUsages::UNIFORM,
-            })
-        };
+        queue.write_buffer(&u.draw_indirect, 0, pod_bytes(&[4u32, 0, 0, 0]));
 
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("Shrimply 3DGS"),
         });
 
-        // 1. Prepare depth sort
+        // 1. Depth sort preparation + 8-pass ping-pong GPU radix sort in one compute pass
         {
-            let sc = sort_const_buf(0);
-            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("3DGS prepare"),
-                layout: &state.prepare_sort.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: shader::GAUSSIANS_BINDING,
-                        resource: u.gaussians.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::UNIFORMS_BINDING,
-                        resource: state.uniform.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::SORT_KEYS_OUT_BINDING,
-                        resource: u.sort_keys.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::SORT_INDICES_OUT_BINDING,
-                        resource: u.sorted_indices.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::DRAW_INDIRECT_BINDING,
-                        resource: u.draw_indirect.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::SORT_CONSTANTS_BINDING,
-                        resource: sc.as_entire_binding(),
-                    },
-                ],
-            });
             let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&state.prepare_sort);
-            pass.set_bind_group(0, &bg, &[]);
+            pass.set_pipeline(&state.prepare_sort.pipeline);
+            pass.set_bind_group(0, &u.prepare_bg, &[]);
             pass.dispatch_workgroups(u.group_count, 1, 1);
+            for (hist, pref, scat) in &u.radix_bgs {
+                pass.set_pipeline(&state.radix_histogram.pipeline);
+                pass.set_bind_group(0, hist, &[]);
+                pass.dispatch_workgroups(u.group_count, 1, 1);
+                pass.set_pipeline(&state.radix_prefix.pipeline);
+                pass.set_bind_group(0, pref, &[]);
+                pass.dispatch_workgroups(1, 1, 1);
+                pass.set_pipeline(&state.radix_scatter.pipeline);
+                pass.set_bind_group(0, scat, &[]);
+                pass.dispatch_workgroups(u.group_count, 1, 1);
+            }
         }
 
-        // 2. 8-pass ping-pong GPU radix sort (even passes write scratch, odd write primary)
-        for pass_idx in 0..RADIX_PASSES {
-            let sc = sort_const_buf(pass_idx * RADIX_BITS);
-            let (keys_in, indices_in, keys_out, indices_out) = if pass_idx % 2 == 0 {
-                (
-                    &u.sort_keys,
-                    &u.sorted_indices,
-                    &u.scratch_keys,
-                    &u.scratch_indices,
-                )
-            } else {
-                (
-                    &u.scratch_keys,
-                    &u.scratch_indices,
-                    &u.sort_keys,
-                    &u.sorted_indices,
-                )
-            };
-            let hist_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("3DGS hist"),
-                layout: &state.radix_histogram.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: shader::SORT_KEYS_IN_BINDING,
-                        resource: keys_in.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::SORT_GROUP_OFFSETS_BINDING,
-                        resource: u.sort_group_offsets.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::SORT_CONSTANTS_BINDING,
-                        resource: sc.as_entire_binding(),
-                    },
-                ],
-            });
-            let pref_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("3DGS prefix"),
-                layout: &state.radix_prefix.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: shader::SORT_GROUP_OFFSETS_BINDING,
-                        resource: u.sort_group_offsets.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::SORT_CONSTANTS_BINDING,
-                        resource: sc.as_entire_binding(),
-                    },
-                ],
-            });
-            let scat_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("3DGS scatter"),
-                layout: &state.radix_scatter.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: shader::SORT_KEYS_IN_BINDING,
-                        resource: keys_in.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::SORT_INDICES_IN_BINDING,
-                        resource: indices_in.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::SORT_KEYS_OUT_BINDING,
-                        resource: keys_out.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::SORT_INDICES_OUT_BINDING,
-                        resource: indices_out.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::SORT_GROUP_OFFSETS_BINDING,
-                        resource: u.sort_group_offsets.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::SORT_CONSTANTS_BINDING,
-                        resource: sc.as_entire_binding(),
-                    },
-                ],
-            });
-            let mut pass = encoder.begin_compute_pass(&Default::default());
-            pass.set_pipeline(&state.radix_histogram);
-            pass.set_bind_group(0, &hist_bg, &[]);
-            pass.dispatch_workgroups(u.group_count, 1, 1);
-            pass.set_pipeline(&state.radix_prefix);
-            pass.set_bind_group(0, &pref_bg, &[]);
-            pass.dispatch_workgroups(1, 1, 1);
-            pass.set_pipeline(&state.radix_scatter);
-            pass.set_bind_group(0, &scat_bg, &[]);
-            pass.dispatch_workgroups(u.group_count, 1, 1);
-        }
-
-        // 3. Accumulation render pass
+        // 2. Accumulation render pass
         {
-            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("3DGS draw"),
-                layout: &state.accumulation.get_bind_group_layout(0),
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: shader::GAUSSIANS_BINDING,
-                        resource: u.gaussians.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::HIGHER_ORDER_SH_BINDING,
-                        resource: u.higher_order.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::SORT_INDICES_IN_BINDING,
-                        resource: u.sorted_indices.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: shader::UNIFORMS_BINDING,
-                        resource: state.uniform.as_entire_binding(),
-                    },
-                ],
-            });
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("3DGS accumulation"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &t.accumulation,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-            pass.set_pipeline(&state.accumulation);
-            pass.set_bind_group(0, &bg, &[]);
+            let mut pass = wgpu_util::render_pass(
+                &mut encoder,
+                "3DGS accumulation",
+                &[Some(wgpu_util::color_attachment(
+                    &t.accumulation,
+                    None,
+                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    wgpu::StoreOp::Store,
+                ))],
+                None,
+            );
+            pass.set_pipeline(&state.accumulation.pipeline);
+            pass.set_bind_group(0, &u.draw_bg, &[]);
             pass.draw_indirect(&u.draw_indirect, 0);
         }
 
-        // 4. Resolve to Rgba8Unorm
+        // 3. Resolve to Rgba8Unorm
         {
-            let bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("3DGS resolve"),
-                layout: &state.resolve.get_bind_group_layout(0),
-                entries: &[wgpu::BindGroupEntry {
-                    binding: shader::ACCUMULATION_TEXTURE_BINDING,
-                    resource: wgpu::BindingResource::TextureView(&t.accumulation),
-                }],
-            });
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("3DGS resolve"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &t.color,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
-            });
-            pass.set_pipeline(&state.resolve);
-            pass.set_bind_group(0, &bg, &[]);
+            let mut pass = wgpu_util::render_pass(
+                &mut encoder,
+                "3DGS resolve",
+                &[Some(wgpu_util::color_attachment(
+                    &t.color,
+                    None,
+                    wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                    wgpu::StoreOp::Store,
+                ))],
+                None,
+            );
+            pass.set_pipeline(&state.resolve.pipeline);
+            pass.set_bind_group(0, &t.resolve_bg, &[]);
             pass.draw(0..3, 0..1);
         }
 
-        // 5. Pack texture to straight RGBA storage buffer
+        // 4. Pack texture to straight RGBA storage buffer
         self.compositor
             .pack_rgba(device, &mut encoder, &t.color, output.raw());
         queue.submit(Some(encoder.finish()));

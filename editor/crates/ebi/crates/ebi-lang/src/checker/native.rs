@@ -59,7 +59,7 @@ impl Checker<'_> {
         } else {
             args
         };
-        if !(self.interface.is_none() || crate::expression::allows_builtin(builtin)) {
+        if self.interface.is_some() && !crate::expression::allows_builtin(builtin) {
             return Err(self.error(
                 "S141",
                 format!("'{name}' is unavailable in expressions"),
@@ -332,7 +332,11 @@ impl Checker<'_> {
                     Type::Record(tables) => tables,
                     Type::Unit => &empty,
                     Type::Dict if empty_tables => &empty,
-                    _ => return Err(self.error("S106", format!("query inputs must be named lists, for example tables={{samples=samples}}"), expr.span)),
+                    _ => return Err(self.error(
+                        "S106",
+                        "query inputs must be named lists, for example tables={samples=samples}",
+                        expr.span,
+                    )),
                 };
                 for (col, table) in tables {
                     let Type::List(row, _) = table else {

@@ -1,10 +1,10 @@
 use crate::audio::beat::{self, BeatMap, BeatState, MarkerKind};
-use crate::drawing::decoration::draw_dashed_vertical_line;
+use crate::drawing::decoration::dashed_vertical_segments;
 use crate::items::TrackKind;
 use crate::project::{Project, Time, fraction_as_f64, playback_speed_or_default};
 use crate::renderer::{Align2, Color, FontId, Stroke, TimelinePainter, vec2};
 use crate::rows::TrackLayout;
-use crate::{RULER_HEIGHT, TimelineViewState, row_screen_y, time_to_x, timeline_x};
+use crate::{RULER_HEIGHT, TimelineViewState, row_screen_y, time_to_x};
 use std::borrow::Cow;
 
 const BEAT_MIN_SPACING_PX: f64 = 12.0;
@@ -37,11 +37,13 @@ pub(crate) fn draw(
     let visible_end = Time::from_seconds_f64(
         view.scroll_seconds + timeline_width.max(0.0) * view.seconds_per_pixel,
     );
-    let left = timeline_x(view);
+    let left = view.timeline_x();
     let right = left + timeline_width;
     let bar_stroke = Stroke::new(1.5, Color::new(0.32, 0.90, 0.48, 0.72));
     let beat_stroke = Stroke::new(1.0, Color::new(0.32, 0.90, 0.48, 0.46));
     let dot_color = Color::new(0.42, 0.98, 0.56, 1.0);
+    let mut bars = Vec::new();
+    let mut beats_segs = Vec::new();
     for marker in markers(project, beats, view, Some((visible_start, visible_end))) {
         let x = time_to_x(marker.time.as_secs_f64(), left, view);
         if x < left || x > right {
@@ -49,13 +51,10 @@ pub(crate) fn draw(
         }
         match marker.kind {
             MarkerKind::Bar => {
-                painter.line_segment(
-                    [
-                        vec2(x as f32, RULER_HEIGHT as f32),
-                        vec2(x as f32, content_height as f32),
-                    ],
-                    bar_stroke,
-                );
+                bars.push([
+                    vec2(x as f32, RULER_HEIGHT as f32),
+                    vec2(x as f32, content_height as f32),
+                ]);
                 if let Some(row) = layout.row_for_track(TrackKind::Audio, marker.track_index) {
                     painter.circle_filled(
                         vec2(x as f32, (row_screen_y(row, view) + 4.0) as f32),
@@ -65,18 +64,18 @@ pub(crate) fn draw(
                 }
             }
             MarkerKind::Beat => {
-                draw_dashed_vertical_line(
-                    painter,
+                beats_segs.extend(dashed_vertical_segments(
                     x,
                     RULER_HEIGHT,
                     content_height,
                     4.0,
                     4.0,
-                    beat_stroke,
-                );
+                ));
             }
         }
     }
+    painter.stroke_segments(bars, bar_stroke);
+    painter.stroke_segments(beats_segs, beat_stroke);
     draw_statuses(painter, project, layout, beats, view, left, right);
 }
 
@@ -87,8 +86,7 @@ fn markers(
     visible_range: Option<(Time, Time)>,
 ) -> Vec<GridMarker> {
     let mut markers = Vec::new();
-    let frame_step =
-        panko_core::time_from_frame(1, project.fps).expect("project frame rate must be positive");
+    let frame_step = project.frame_step();
     for (track_index, track) in project.audio_tracks.iter().enumerate() {
         for item in &track.items {
             if !item.beat_detection {
@@ -123,14 +121,11 @@ fn markers(
             }
         }
     }
-    markers.sort_by(|l, r| {
-        l.time
-            .cmp(&r.time)
-            .then_with(|| priority(r.kind).cmp(&priority(l.kind)))
-    });
+    let prio = |kind| usize::from(kind == MarkerKind::Bar);
+    markers.sort_by(|l, r| l.time.cmp(&r.time).then_with(|| prio(r.kind).cmp(&prio(l.kind))));
     markers.dedup_by(|right, left| {
         if right.time == left.time && right.track_index == left.track_index {
-            if priority(right.kind) > priority(left.kind) {
+            if prio(right.kind) > prio(left.kind) {
                 left.kind = right.kind;
             }
             true
@@ -139,13 +134,6 @@ fn markers(
         }
     });
     markers
-}
-
-fn priority(kind: MarkerKind) -> u8 {
-    match kind {
-        MarkerKind::Beat => 0,
-        MarkerKind::Bar => 1,
-    }
 }
 
 fn draw_statuses(

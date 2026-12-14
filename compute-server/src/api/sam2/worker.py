@@ -1,38 +1,23 @@
-import gc
 from io import BytesIO
 import logging
-import os
+from multiprocessing.connection import Connection
 
 import numpy as np
 import torch
 from transformers import Sam2VideoModel, Sam2VideoProcessor
 
 from api import gpu
-from api.media import load_image, read_archive_header, read_exact
+from api.media import load_image, read_exact, scan_archive
+from api.resource import run_worker_loop
 from api.sam2.protocol import (
     ANALYSIS_REQUEST_VALIDATOR, ARCHIVE_MAGIC, MAXIMUM_FRAME_BYTES,
-    ErrorEvent, MaskEvent, ProgressEvent, ResultEvent, encode_event,
+    MaskEvent, ProgressEvent, ResultEvent,
 )
 
 logger = logging.getLogger("shrimply.sam2.worker")
 MASK_SIZE = 256
 MODEL_SIZE = 1024
 QUANTIZATION_SCALE = 16
-
-
-def read_archive(path: str):
-    with open(path, "rb") as file:
-        req = read_archive_header(file, magic=ARCHIVE_MAGIC, max_header=1024 * 1024, validator=ANALYSIS_REQUEST_VALIDATOR, label="SAM2 proxy")
-        offsets: list[tuple[int, int]] = []
-        for _ in range(req.frame_count):
-            length = int.from_bytes(read_exact(file, 8, "SAM2 proxy"), "little")
-            if not 0 < length <= MAXIMUM_FRAME_BYTES:
-                raise ValueError("Invalid SAM2 proxy frame length")
-            offsets.append((file.tell(), length))
-            file.seek(length, 1)
-        if file.read(1):
-            raise ValueError("Unexpected trailing SAM2 proxy archive data")
-    return req, offsets
 
 
 def load_frame(file, offset: tuple[int, int]) -> torch.Tensor:
@@ -65,54 +50,40 @@ def make_session(processor, device: torch.device, dtype: torch.dtype, request):
     return session
 
 
-def analyze_archive(connection, model, processor, device, dtype, path: str) -> int:
-    request, offsets = read_archive(path)
-    completed = 0
-    with open(path, "rb") as file, torch.inference_mode():
-        for indices, reverse in ((range(request.seed_frame, request.frame_count), False), (range(request.seed_frame, -1, -1), True)):
-            session = make_session(processor, device, dtype, request)
-            for idx in indices:
-                frame = processor(images=load_frame(file, offsets[idx]), device="cpu", return_tensors="pt").pixel_values[0].to(device=device, dtype=dtype)
-                output = model(inference_session=session, frame_idx=idx, frame=frame, reverse=reverse)
-                if not (reverse and idx == request.seed_frame):
-                    connection.send_bytes(encode_event(MaskEvent(frame_index=idx, mask=quantize_mask(output.pred_masks))))
-                    completed += 1
-                    connection.send_bytes(encode_event(ProgressEvent(message="Tracking objects...", completed_frames=completed, total_frames=request.frame_count)))
-                session.processed_frames.pop(idx, None)
-    return completed
-
-
-def run(connection, model_id: str, device_name: str) -> None:
+def run(connection: Connection, model_id: str, device_name: str) -> None:
     device = torch.device(device_name)
     dtype = gpu.inference_dtype(device)
-    try:
-        connection.send_bytes(encode_event(ProgressEvent(message="Loading SAM2 model...", completed_frames=0, total_frames=1)))
+
+    def init(send):
+        send(ProgressEvent(message="Loading SAM2 model...", completed_frames=0, total_frames=1))
         processor = Sam2VideoProcessor.from_pretrained(model_id)
         model = Sam2VideoModel.from_pretrained(model_id, dtype=dtype)
         type(model).to(model, device)
         model.eval()
         logger.info("SAM2 model ready model=%s device=%s dtype=%s", model_id, device, dtype)
-    except Exception as exc:
-        logger.exception("SAM2 worker initialization failed")
-        connection.send_bytes(encode_event(ErrorEvent(code="worker_initialization_failed", message=str(exc))))
-        connection.close()
-        return
-    while True:
-        try:
-            path = connection.recv_bytes().decode()
-        except EOFError:
-            break
-        completed = None
-        try:
-            completed = analyze_archive(connection, model, processor, device, dtype, path)
-        except Exception as exc:
-            logger.exception("SAM2 analysis failed path=%s", path)
-            connection.send_bytes(encode_event(ErrorEvent(code="analysis_failed", message=str(exc))))
-        finally:
-            gc.collect()
-            if device.type == "cuda":
-                torch.cuda.empty_cache()
-        if completed is not None:
-            connection.send_bytes(encode_event(ResultEvent(completed_frames=completed)))
-    logger.info("SAM2 worker pid=%d shutting down", os.getpid())
-    connection.close()
+        return model, processor
+
+    def handle(payload: bytes, state, send) -> None:
+        model, processor = state
+        path = payload.decode()
+        offsets: list[tuple[int, int]] = []
+        request = scan_archive(
+            path, magic=ARCHIVE_MAGIC, max_header=1024 * 1024, max_frame=MAXIMUM_FRAME_BYTES,
+            validator=ANALYSIS_REQUEST_VALIDATOR, label="SAM2 proxy",
+            on_frame=lambda _idx, off, length, _f: offsets.append((off, length)),
+        )
+        completed = 0
+        with open(path, "rb") as file, torch.inference_mode():
+            for indices, reverse in ((range(request.seed_frame, request.frame_count), False), (range(request.seed_frame, -1, -1), True)):
+                session = make_session(processor, device, dtype, request)
+                for idx in indices:
+                    frame = processor(images=load_frame(file, offsets[idx]), device="cpu", return_tensors="pt").pixel_values[0].to(device=device, dtype=dtype)
+                    output = model(inference_session=session, frame_idx=idx, frame=frame, reverse=reverse)
+                    if not (reverse and idx == request.seed_frame):
+                        send(MaskEvent(frame_index=idx, mask=quantize_mask(output.pred_masks)))
+                        completed += 1
+                        send(ProgressEvent(message="Tracking objects...", completed_frames=completed, total_frames=request.frame_count))
+                    session.processed_frames.pop(idx, None)
+        send(ResultEvent(completed_frames=completed))
+
+    run_worker_loop(connection, device_name, worker_logger=logger, label="SAM2", init=init, handle=handle, error_code="analysis_failed")

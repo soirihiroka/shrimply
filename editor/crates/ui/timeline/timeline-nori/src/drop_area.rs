@@ -252,8 +252,14 @@ fn track_row_target(
     if y < crate::metrics::RULER_HEIGHT {
         return None;
     }
-    let row = crate::math::track_row_at_y(y + view.scroll_y)?;
-    let target = crate::rows::rows(project).get(row)?.address.clone();
+    let content_y = y + view.scroll_y;
+    let target = if project.expanded_sequence_paths.is_empty() {
+        let (kind, track_index, _) = crate::rows::track_at_y(project, content_y)?;
+        selection_state::track_address(project, shrimply_timeline_edit::TrackKey { kind, track_index })?
+    } else {
+        let row = crate::math::track_row_at_y(content_y)?;
+        crate::rows::rows(project).get(row)?.address.clone()
+    };
     (target.kind() == source.kind()
         && !target.sequence_path().contains(&source.item_id())
         && project.can_move_item_to_sequence_path(source, target.sequence_path()))

@@ -14,7 +14,7 @@ use strum::IntoEnumIterator;
 
 use crate::{
     AnalysisControlPresentation, AnalysisTooltip, ControlKind, InspectorControl,
-    InspectorControlAction, InspectorController, InspectorSection, InspectorTarget, NumberSpec,
+    InspectorControlAction, InspectorController, InspectorSection, InspectorTarget,
 };
 
 pub const MODEL_PATH: &str = "/content/camera/source/tracking/settings/model";

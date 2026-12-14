@@ -1,9 +1,7 @@
 use hashbrown::HashMap;
-use std::fmt;
 use std::hash::{DefaultHasher, Hash, Hasher};
 
-use panko::{Color, deserialize_array, serialize_array};
-use panko::{Mat4, Vec3};
+use panko::{Color, Mat4, Vec3, deserialize_array, serialize_array};
 use panko_core::{Fraction, deserialize_fraction, fraction_is_finite, serialize_fraction};
 use serde::{Deserialize, Serialize};
 
@@ -224,30 +222,23 @@ pub struct Packet {
     pub body: PacketBody,
 }
 
-impl Packet {
-    pub fn validate(&self) -> Result<(), Error> {
-        if self.schema_version != SCHEMA_VERSION {
-            return Err(Error::message(format!(
-                "unsupported Manim IR schema {}, expected {SCHEMA_VERSION}",
-                self.schema_version
-            )));
-        }
-        if let PacketBody::Scene(scene) = &self.body {
-            if scene.width == 0 || scene.height == 0 {
-                return Err(Error::message("Manim IR scene dimensions are zero"));
-            }
-            if !fraction_is_finite(scene.fps) || !fraction_is_finite(scene.duration) {
-                return Err(Error::message("Manim IR time is not finite"));
-            }
-        }
-        Ok(())
+pub fn decode_packet(bytes: &[u8]) -> Result<Packet, String> {
+    let packet: Packet =
+        rmp_serde::from_slice(bytes).map_err(|error| format!("decode Manim IR packet: {error}"))?;
+    if packet.schema_version != SCHEMA_VERSION {
+        return Err(format!(
+            "unsupported Manim IR schema {}, expected {SCHEMA_VERSION}",
+            packet.schema_version
+        ));
     }
-}
-
-pub fn decode_packet(bytes: &[u8]) -> Result<Packet, Error> {
-    let packet: Packet = rmp_serde::from_slice(bytes)
-        .map_err(|error| Error::message(format!("decode Manim IR packet: {error}")))?;
-    packet.validate()?;
+    if let PacketBody::Scene(scene) = &packet.body {
+        if scene.width == 0 || scene.height == 0 {
+            return Err("Manim IR scene dimensions are zero".into());
+        }
+        if !fraction_is_finite(scene.fps) || !fraction_is_finite(scene.duration) {
+            return Err("Manim IR time is not finite".into());
+        }
+    }
     Ok(packet)
 }
 
@@ -347,7 +338,7 @@ impl<T> Default for ResourceTable<T> {
 }
 
 impl<T: Resource> ResourceTable<T> {
-    fn ingest_all(&mut self, incoming_items: Vec<T>, label: &str) -> Result<(), Error> {
+    fn ingest_all(&mut self, incoming_items: Vec<T>, label: &str) -> Result<(), String> {
         for item in incoming_items {
             let incoming = item.id();
             let hash = item.content_hash();
@@ -365,28 +356,17 @@ impl<T: Resource> ResourceTable<T> {
                     incoming
                 });
             if self.ids.insert(incoming, canonical).is_some() {
-                return Err(Error::message(format!(
-                    "duplicate incoming Manim {label} {incoming}"
-                )));
+                return Err(format!("duplicate incoming Manim {label} {incoming}"));
             }
         }
         Ok(())
     }
 
-    fn remap(&self, id: u32, frame: u64, label: &str) -> Result<u32, Error> {
-        self.ids.get(&id).copied().ok_or_else(|| {
-            Error::message(format!(
-                "Manim frame {frame} references unknown incoming {label} {id}"
-            ))
-        })
-    }
-
-    fn require(&self, id: u32, frame: u64, label: &str) -> Result<(), Error> {
-        self.items.contains_key(&id).then_some(()).ok_or_else(|| {
-            Error::message(format!(
-                "Manim frame {frame} references missing {label} {id}"
-            ))
-        })
+    fn remap(&self, id: u32, frame: u64, label: &str) -> Result<u32, String> {
+        self.ids
+            .get(&id)
+            .copied()
+            .ok_or_else(|| format!("Manim frame {frame} references unknown incoming {label} {id}"))
     }
 }
 
@@ -402,18 +382,14 @@ pub struct CompiledAnimationBuilder {
 }
 
 impl CompiledAnimationBuilder {
-    pub fn new() -> Self {
-        Self::default()
-    }
-
-    pub fn ingest(&mut self, packet: Packet) -> Result<(), Error> {
+    pub fn ingest(&mut self, packet: Packet) -> Result<(), String> {
         if self.finished {
-            return Err(Error::message("Manim IR packet follows Finished"));
+            return Err("Manim IR packet follows Finished".into());
         }
         match packet.body {
             PacketBody::Scene(scene) => {
                 if self.scene.replace(scene).is_some() {
-                    return Err(Error::message("Manim IR contains multiple scene headers"));
+                    return Err("Manim IR contains multiple scene headers".into());
                 }
             }
             PacketBody::Resources(resources) => {
@@ -445,51 +421,39 @@ impl CompiledAnimationBuilder {
             }
             PacketBody::Progress(_) => {}
             PacketBody::Finished => self.finished = true,
-            PacketBody::Error(error) => return Err(Error::message(error)),
+            PacketBody::Error(error) => return Err(error),
         }
         Ok(())
     }
 
-    pub fn finish(self) -> Result<CompiledAnimation, Error> {
+    pub fn finish(self) -> Result<CompiledAnimation, String> {
         if !self.finished {
-            return Err(Error::message("Manim IR ended before Finished"));
+            return Err("Manim IR ended before Finished".into());
         }
-        let scene = self
-            .scene
-            .ok_or_else(|| Error::message("Manim IR has no scene header"))?;
+        let scene = self.scene.ok_or("Manim IR has no scene header")?;
         if !scene.complete {
-            return Err(Error::message("Manim IR scene is incomplete"));
+            return Err("Manim IR scene is incomplete".into());
         }
         if scene.frame_count != self.frames.len() as u64 {
-            return Err(Error::message(format!(
+            return Err(format!(
                 "Manim IR declares {} frames but contains {}",
                 scene.frame_count,
                 self.frames.len()
-            )));
+            ));
         }
         for (index, frame) in self.frames.iter().enumerate() {
             if frame.index != index as u64 {
-                return Err(Error::message(format!(
+                return Err(format!(
                     "Manim IR frame {} has index {}",
                     index, frame.index
-                )));
+                ));
             }
             for draw in &frame.draws {
-                self.pipelines
-                    .require(draw.pipeline, frame.index, "pipeline")?;
-                self.geometry
-                    .require(draw.geometry, frame.index, "geometry")?;
-                self.uniforms
-                    .require(draw.uniforms, frame.index, "uniforms")?;
                 if draw.vertex_count == 0 {
-                    return Err(Error::message(format!(
+                    return Err(format!(
                         "Manim frame {} contains an empty draw",
                         frame.index
-                    )));
-                }
-                for binding in &draw.textures {
-                    self.textures
-                        .require(binding.texture, frame.index, "texture")?;
+                    ));
                 }
             }
         }
@@ -509,20 +473,3 @@ fn content_hash(value: &impl Hash) -> u64 {
     value.hash(&mut hasher);
     hasher.finish()
 }
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct Error(String);
-
-impl Error {
-    fn message(message: impl Into<String>) -> Self {
-        Self(message.into())
-    }
-}
-
-impl fmt::Display for Error {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(&self.0)
-    }
-}
-
-impl std::error::Error for Error {}

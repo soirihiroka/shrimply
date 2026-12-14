@@ -213,7 +213,10 @@ fn outline(from: &Arc<Geometry>, to: &Arc<Geometry>, progress: f64) -> Arc<Geome
                     }
                 })
             };
-            pts.iter().cloned().map(|seg| map_segment(seg, scale)).collect()
+            pts.iter()
+                .cloned()
+                .map(|seg| map_segment(seg, scale))
+                .collect()
         });
     Arc::new(Geometry::Outline {
         outline: Arc::new(points),

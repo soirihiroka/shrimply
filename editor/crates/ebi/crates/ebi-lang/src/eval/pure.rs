@@ -1,6 +1,8 @@
 //! Pure calls reuse the existing bounded value cache after their work justifies a key.
 use super::*;
 
+type MemoProbe = (Option<Env>, String, Option<String>, Option<Value>);
+
 pub(super) const MIN_MEMO_OPERATIONS: u64 = 64;
 const MAX_MEMO_LITERAL_BYTES: usize = 4096;
 const MAX_MEMO_KEY_BYTES: usize = 8 * 1024;
@@ -107,7 +109,7 @@ impl Runtime<'_, '_> {
         function: &Function,
         group: &FunctionGroup,
         scope: &Env,
-    ) -> Result<(Option<Env>, String, Option<String>, Option<Value>), Diagnostic> {
+    ) -> Result<MemoProbe, Diagnostic> {
         let memo_scope = self.pure_result_type(function).then(|| scope.clone());
         let marker = format!("pure-eligible:{}:{}", group.fingerprint, function.clause);
         let key = if memo_scope.is_some() && self.values.get(&marker).is_some() {
@@ -285,6 +287,7 @@ impl Runtime<'_, '_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
     fn collection_schemas_cannot_hide_dynamic_values_from_pure_cache_policy() {
         for leaf in [

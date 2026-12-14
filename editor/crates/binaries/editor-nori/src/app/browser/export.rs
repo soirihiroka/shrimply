@@ -119,15 +119,13 @@ impl App {
                 Ok((job, decoded))
             },
             move |app, (job, decoded)| {
-                app.start_export(Export {
+                app.start_export(
                     project,
                     video,
-                    render: Default::default(),
-                    next: Time::ZERO,
+                    Time::ZERO,
                     duration,
-                    last_update: Instant::now(),
-                    output: Output::WebM { job, decoded },
-                });
+                    Output::WebM { job, decoded },
+                );
                 Ok(())
             },
         );
@@ -188,27 +186,35 @@ impl App {
                 png_output(handle).map_err(error)
             },
             move |app, destination| {
-                app.start_export(Export {
-                    duration: next.saturating_add(project.frame_step()),
-                    project,
-                    video,
-                    render: Default::default(),
-                    next,
-                    last_update: Instant::now(),
-                    output: Output::Png(destination),
-                });
+                let duration = next.saturating_add(project.frame_step());
+                app.start_export(project, video, next, duration, Output::Png(destination));
                 Ok(())
             },
         );
         Ok(())
     }
 
-    fn start_export(&mut self, export: Export) {
+    fn start_export(
+        &mut self,
+        project: project::Project,
+        video: Option<(OffscreenCanvas, SurfacePresenter)>,
+        next: Time,
+        duration: Time,
+        output: Output,
+    ) {
         if let Screen::Editor(editor) = &mut self.screen {
             player_state::set_playing(&editor.session.player_state, false);
             editor.media.stop_audio();
         }
-        self.export = Some(export);
+        self.export = Some(Export {
+            project,
+            video,
+            render: Default::default(),
+            next,
+            duration,
+            last_update: Instant::now(),
+            output,
+        });
         self.ui.dialog = Some(Dialog::export_progress());
     }
 

@@ -1,7 +1,8 @@
 use super::*;
 use crate::protocol::{ReplaceClipSourceRequest, ReplaceProjectEbiRequest};
 
-pub use native::bin_file_accepts_source;
+const VISUAL_TYPE_MISMATCH: &str =
+    "The replacement has a different visual type from the timeline source";
 
 pub fn replace_synced_asset(
     project: &mut Project,
@@ -14,7 +15,7 @@ pub fn replace_synced_asset(
         .asset_files
         .get(path)
         .ok_or("The project file no longer exists")?;
-    if !bin_file_accepts_source(previous.path(), backing.path()) {
+    if !native::bin_file_accepts_source(previous.path(), backing.path()) {
         return Err("Choose a replacement of the same media type".into());
     }
     let origin = project.asset_origin(path).clone();
@@ -38,19 +39,15 @@ fn update_bin_clip_metadata(
             let pages = native::pdf_page_sizes(&probe.snapshot()?)?;
             for clip in project
                 .video_items_mut()
-                .filter(|clip| clip.file.project_path() == Some(path))
+                .filter(|c| c.file.project_path() == Some(path))
             {
                 let VideoItemContent::Pdf(pdf) = &clip.content else {
-                    return Err(
-                        "The replacement has a different visual type from the timeline source"
-                            .into(),
-                    );
+                    return Err(VISUAL_TYPE_MISMATCH.into());
                 };
                 let size = pages
                     .get(pdf.page as usize)
                     .ok_or("The replacement PDF is missing a page used by the timeline")?;
-                clip.source_width = size.x;
-                clip.source_height = size.y;
+                (clip.source_width, clip.source_height) = (size.x, size.y);
             }
             return Ok(());
         }
@@ -61,24 +58,21 @@ fn update_bin_clip_metadata(
     let video_kind = std::mem::discriminant(&native::video_content_for_import(&info));
     for clip in project
         .video_items_mut()
-        .filter(|clip| clip.file.project_path() == Some(path))
+        .filter(|c| c.file.project_path() == Some(path))
     {
         let size = info
             .video_sizes
             .get(clip.track_id as usize)
             .ok_or("The replacement is missing a video stream used by the timeline")?;
         if std::mem::discriminant(&clip.content) != video_kind && !clip.has_recorded_live_media() {
-            return Err(
-                "The replacement has a different visual type from the timeline source".into(),
-            );
+            return Err(VISUAL_TYPE_MISMATCH.into());
         }
-        clip.source_width = size.x;
-        clip.source_height = size.y;
-        clip.source_duration = info.duration;
+        (clip.source_width, clip.source_height, clip.source_duration) =
+            (size.x, size.y, info.duration);
     }
     for clip in project
         .audio_items_mut()
-        .filter(|clip| clip.file.project_path() == Some(path))
+        .filter(|c| c.file.project_path() == Some(path))
     {
         if clip.track_id as usize >= info.audio_streams {
             return Err("The replacement is missing an audio stream used by the timeline".into());
@@ -95,34 +89,31 @@ pub(super) fn apply(
     project_path: &Path,
 ) -> Result<MutationResult, String> {
     let address = crate::edit::source_replacement_target(&prepared.project, request)?;
-    if !request.link && is_ebi(Path::new(&request.source)) {
-        let info = import_ebi(
-            prepared,
-            Path::new(&request.source),
-            request.copy_root.as_deref(),
-            project_path,
-            default_duration,
-        )?;
-        return replace(&mut prepared.project, &address, &info);
-    }
-    let (mut sources, staged) = stage_sources(
-        &[bin_entry(&request.source)],
+    let entry = ImportEntry {
+        source: request.source.clone(),
+        ..Default::default()
+    };
+    let source = prepare_import_sources(
+        prepared,
+        &[entry],
         request.link,
         request.copy_root.as_deref(),
         project_path,
-    )?;
-    prepared.staged.extend(staged);
-    let mut source = sources.pop().expect("one replacement source was staged");
-    prepare_import_source(&mut source, request.link)?;
-    let mut info = native::inspect(
-        source.inspect,
-        prepared.project.canvas_size,
         default_duration,
-    )?;
-    if request.link {
-        prepared.linked_sources.push(info.snapshot.clone());
-    }
-    info.source = Asset::new(source.stored);
+    )?
+    .pop()
+    .expect("one replacement source was prepared");
+    let info = match source {
+        ImportSource::Registered(info) => *info,
+        ImportSource::File(source) => inspect_staged_file(
+            &mut prepared.project,
+            &mut prepared.linked_sources,
+            source,
+            request.link,
+            false,
+            default_duration,
+        )?,
+    };
     replace(&mut prepared.project, &address, &info)
 }
 

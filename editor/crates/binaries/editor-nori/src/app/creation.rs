@@ -94,7 +94,7 @@ impl Dialog {
                 let choice = Choice::new(label, Command::Options(items))
                     .selector(id)
                     .push_to(choices);
-                Row::combo(text(title), choice)
+                Row::combo(text(title), "", choice)
             };
         let location = combo(
             "Location",
@@ -138,13 +138,7 @@ impl Dialog {
             draft.locked,
             choices,
         );
-        let name = Row::Entry {
-            title: text("Project Name").into_owned(),
-            field: NAME,
-            add: String::new(),
-            pills: Vec::new(),
-            height: 0.,
-        };
+        let name = Row::entry(text("Project Name"), NAME);
         let tags = Row::tags(&draft.tags, TAG, choices);
         let submit = Choice::new(&self.title, Command::CreateProject)
             .primary()

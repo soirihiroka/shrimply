@@ -106,6 +106,7 @@ impl EditorPresentation {
             .action_style(ActionButtonStyle::Primary);
         let sensitive = !self.running;
         let server = self.server_url;
+        let has_models = !self.models.is_empty();
         let mut controls = vec![
             selector(
                 "/source/model",
@@ -113,7 +114,7 @@ impl EditorPresentation {
                 self.model.as_ref().map_or("", |m| &m.id),
                 self.models,
             )
-            .sensitive(!self.running && !self.models.is_empty())
+            .sensitive(!self.running && has_models)
             .bound(Binding::Model(server.clone())),
         ];
         if self.can_retry {

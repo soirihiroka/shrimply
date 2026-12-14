@@ -1,7 +1,9 @@
 use std::ffi::CStr;
 use std::ptr::NonNull;
 
-use ffmpeg_next::{Error, Packet, codec, error, format::Pixel, frame::Video, sys};
+use ffmpeg_next::{
+    Codec, Dictionary, Error, Packet, Rational, codec, error, format::Pixel, frame::Video, sys,
+};
 
 use crate::live_preview::{PACKED_FRAME_PADDING, frame_layout};
 
@@ -97,6 +99,44 @@ impl Drop for FrameScaler {
     }
 }
 
+pub(crate) fn ensure_frame(frame: &mut Video, format: Pixel, width: u32, height: u32) {
+    // An encoder can retain its input. Allocate a replacement instead of
+    // copying pixels we are about to overwrite into a writable buffer.
+    if (frame.format(), frame.width(), frame.height()) != (format, width, height)
+        || unsafe { sys::av_frame_is_writable(frame.as_mut_ptr()) } == 0
+    {
+        *frame = Video::new(format, width, height);
+    }
+}
+
+pub(crate) fn configure_video_encoder(
+    codec: Codec,
+    (width, height): (u32, u32),
+    pixel: Pixel,
+    frame_rate: Rational,
+    gop: u32,
+) -> Result<codec::encoder::video::Video, Error> {
+    let mut encoder = codec::Context::new_with_codec(codec).encoder().video()?;
+    encoder.set_width(width);
+    encoder.set_height(height);
+    encoder.set_format(pixel);
+    encoder.set_time_base(frame_rate.invert());
+    encoder.set_frame_rate(Some(frame_rate));
+    encoder.set_max_b_frames(0);
+    encoder.set_gop(gop);
+    Ok(encoder)
+}
+
+pub(crate) fn dictionary<'a>(
+    entries: impl IntoIterator<Item = (&'a str, &'a str)>,
+) -> Dictionary<'static> {
+    let mut dict = Dictionary::new();
+    for (key, value) in entries {
+        dict.set(key, value);
+    }
+    dict
+}
+
 pub(crate) fn is_eagain(error: &Error) -> bool {
     matches!(error, Error::Other { errno } if *errno == error::EAGAIN)
 }
@@ -109,6 +149,25 @@ pub(crate) fn drain_packets(
     loop {
         match encoder.receive_packet(&mut packet) {
             Ok(()) => on_packet(&mut packet)?,
+            Err(Error::Eof) => return Ok(()),
+            Err(error) if is_eagain(&error) => return Ok(()),
+            Err(error) => return Err(error.to_string()),
+        }
+    }
+}
+
+pub(crate) fn drain_frames(
+    decoder: &mut codec::decoder::Video,
+    frame: &mut Video,
+    mut on_frame: impl FnMut(&mut Video) -> Result<bool, String>,
+) -> Result<(), String> {
+    loop {
+        match decoder.receive_frame(frame) {
+            Ok(()) => {
+                if !on_frame(frame)? {
+                    return Ok(());
+                }
+            }
             Err(Error::Eof) => return Ok(()),
             Err(error) if is_eagain(&error) => return Ok(()),
             Err(error) => return Err(error.to_string()),

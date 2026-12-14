@@ -1,4 +1,4 @@
-use ika::draw::{self, Corners, FillRule, Path, Rect, ResolvedShakyPath, StrokeOptions};
+use ika::draw::{self, Corners, FillRule, Path, Rect, ResolvedShakyPath};
 use ika::gpu::canvas::Canvas;
 use ika::svg::{Svg, VectorPath};
 use panko::Color;
@@ -103,7 +103,7 @@ impl PreparedSvg {
         if paths.is_empty() {
             return paint();
         }
-        let mut work = 1_048_576;
+        let mut work = effects::SHAKY_WORK_BUDGET;
         if !shaky.is_empty() {
             for path in &mut paths {
                 path.path = draw::shake(&path.path, shaky, &mut work)?.into_owned();
@@ -116,7 +116,15 @@ impl PreparedSvg {
                 }
             });
         };
-        let trace_width = (root.height() * (2. / 1080.)).max(1.);
+        let trace_width = effects::trace_width(root.height()).max(1.);
+        let make_effect = |index, g: &VectorPath| EffectPath {
+            path: &g.path,
+            bounds: draw::bounds(&g.path),
+            transition,
+            progress: effects::submobject_progress(transition, index, paths.len()),
+            trace_width,
+            draw_finished_facet: false,
+        };
         let paint_mask = matches!(
             transition.kind,
             VisualTransitionKind::FacetAssembly
@@ -126,15 +134,7 @@ impl PreparedSvg {
         if paint_mask {
             let err = std::cell::Cell::new(None);
             for (index, g) in paths.iter().enumerate() {
-                let effect = EffectPath {
-                    path: &g.path,
-                    bounds: draw::bounds(&g.path),
-                    transition,
-                    progress: effects::submobject_progress(transition, index, paths.len()),
-                    trace_width,
-                    draw_finished_facet: false,
-                };
-                effect.draw(
+                make_effect(index, g).draw(
                     canvas,
                     |path, alpha| {
                         if let Err(e) =
@@ -151,15 +151,9 @@ impl PreparedSvg {
         let mut result = Ok(());
         canvas.mask(paint, || {
             for (index, g) in paths.iter().enumerate() {
-                let effect = EffectPath {
-                    path: &g.path,
-                    bounds: draw::bounds(&g.path),
-                    transition,
-                    progress: effects::submobject_progress(transition, index, paths.len()),
-                    trace_width,
-                    draw_finished_facet: false,
-                };
-                if let Err(e) = draw_transition_mask(canvas, g, effect, root, &mut work) {
+                if let Err(e) =
+                    draw_transition_mask(canvas, g, make_effect(index, g), root, &mut work)
+                {
                     result = Err(e);
                     break;
                 }
@@ -200,24 +194,17 @@ fn draw_transition_mask(
         trace_width,
         ..
     } = effect;
-    let tol = 0.2 / canvas.pixel_scale().max_element().max(1.);
-    let opts = |w| StrokeOptions::default().with_line_width(w);
+    let tol = effects::trim_tolerance(canvas);
     match transition.kind {
         Write if progress < 0.5 => {
-            let extent = progress * 2.;
-            let range = if transition.side == TransitionSide::Outro {
-                (1. - extent)..1.
-            } else {
-                0. ..extent
-            };
             canvas.stroke(
-                &draw::trim(path, range, tol)?,
+                &draw::trim(path, effects::write_range(transition.side, progress), tol)?,
                 Color::WHITE,
-                opts(trace_width),
+                effects::stroke_opts(trace_width),
             );
         }
         Write => {
-            canvas.stroke(path, Color::WHITE, opts(trace_width));
+            canvas.stroke(path, Color::WHITE, effects::stroke_opts(trace_width));
             svg_silhouette(canvas, geometry, path, (progress * 2. - 1.).clamp(0., 1.));
         }
         Create => {
@@ -228,7 +215,7 @@ fn draw_transition_mask(
             let width = geometry
                 .stroke
                 .map_or(trace_width, |(_, w)| w.max(trace_width));
-            canvas.stroke(&partial, Color::WHITE, opts(width));
+            canvas.stroke(&partial, Color::WHITE, effects::stroke_opts(width));
         }
         Coalesce => effects::coalesce(canvas, bounds, progress, transition, || {
             canvas.rect(root, Corners::Round(0.), Color::WHITE);
@@ -239,7 +226,7 @@ fn draw_transition_mask(
                 canvas.fill_brush(path, brush(), geometry.fill_rule, None);
             }
             if let Some((_, width)) = geometry.stroke {
-                canvas.stroke_brush(path, brush(), opts(width));
+                canvas.stroke_brush(path, brush(), effects::stroke_opts(width));
             }
         }
         _ => {

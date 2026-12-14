@@ -51,19 +51,24 @@ pub struct Gpu {
 
 impl Gpu {
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn new(window: Arc<Window>, _editing: bool) -> Result<Self, String> {
+    pub fn new(window: Arc<Window>) -> Result<Self, String> {
         let instance = wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle());
         let surface = instance
             .create_surface(window)
             .map_err(|error| error.to_string())?;
-        let adapter = compatible_adapter(&instance, &surface)?;
+        let adapter = pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
+            power_preference: wgpu::PowerPreference::HighPerformance,
+            compatible_surface: Some(&surface),
+            ..Default::default()
+        }))
+        .map_err(|error| format!("No graphics adapter for the Nori window: {error}"))?;
         let (device, queue) = pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
             label: Some("Nori editor"),
             required_limits: adapter.limits(),
             ..Default::default()
         }))
         .map_err(|error| error.to_string())?;
-        Self::with_surface(surface, &instance, &adapter, device, queue)
+        Self::with_surface(surface, &adapter, device, queue)
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -166,11 +171,7 @@ impl Gpu {
         size: [u32; 2],
         mipmaps: bool,
     ) -> Result<wgpu::TextureView, String> {
-        let renderer = match &mut self.video_renderer {
-            Some(renderer) => renderer,
-            slot @ None => slot.insert(ika_video_render::Renderer::new()?),
-        };
-        Ok(renderer.unpack_to_texture(buffer, size, mipmaps))
+        unpack_buffer(&mut self.video_renderer, buffer, size, mipmaps)
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -180,32 +181,25 @@ impl Gpu {
         mipmaps: bool,
         stream: Option<&mut VideoStream>,
     ) -> Result<Option<wgpu::TextureView>, String> {
+        let slot = stream.unwrap_or(&mut self.video);
         let Some(frame) = frame else {
-            if let Some(slot) = stream {
-                *slot = None;
-            } else {
-                self.video = None;
-            }
+            *slot = None;
             return Ok(None);
         };
         let id = frame.rendered.id();
-        let cached = match stream.as_deref() {
-            Some(slot) => slot.as_ref(),
-            None => self.video.as_ref(),
-        };
-        if let Some((prev_id, prev_mips, view)) = cached
+        if let Some((prev_id, prev_mips, view)) = slot
             && *prev_id == id
             && *prev_mips == mipmaps
         {
             return Ok(Some(view.clone()));
         }
-        let view = self.buffer_view(&frame.rendered, [frame.width, frame.height], mipmaps)?;
-        let entry = Some((id, mipmaps, view.clone()));
-        if let Some(slot) = stream {
-            *slot = entry;
-        } else {
-            self.video = entry;
-        }
+        let view = unpack_buffer(
+            &mut self.video_renderer,
+            &frame.rendered,
+            [frame.width, frame.height],
+            mipmaps,
+        )?;
+        *slot = Some((id, mipmaps, view.clone()));
         Ok(Some(view))
     }
 
@@ -234,20 +228,11 @@ impl Gpu {
         if self.popup.as_ref().is_none_or(|p| p.request != request) {
             self.popup = None;
             let window = space.create(event_loop, layout)?;
-            let surface = self
-                .instance
-                .create_surface(window.clone())
-                .map_err(|e| e.to_string())?;
             let alpha = space
                 .composited
                 .then_some(wgpu::CompositeAlphaMode::PreMultiplied);
-            let presenter = SurfacePresenter::with_alpha_mode(
-                surface,
-                &self.surface_adapter,
-                &[self.renderer.format()],
-                wgpu::PresentMode::Fifo,
-                alpha,
-            )?;
+            let presenter =
+                self.create_presenter(window.clone(), wgpu::PresentMode::Fifo, alpha)?;
             self.popup = Some(Popup {
                 window,
                 presenter,
@@ -316,9 +301,11 @@ impl Gpu {
         })
     }
 
-    pub fn presenter_for(
+    fn create_presenter(
         &self,
         window: impl Into<wgpu::SurfaceTarget<'static>>,
+        present_mode: wgpu::PresentMode,
+        alpha_mode: Option<wgpu::CompositeAlphaMode>,
     ) -> Result<SurfacePresenter, String> {
         let surface = self
             .instance
@@ -328,6 +315,17 @@ impl Gpu {
             surface,
             &self.surface_adapter,
             &[self.renderer.format()],
+            present_mode,
+            alpha_mode,
+        )
+    }
+
+    pub fn presenter_for(
+        &self,
+        window: impl Into<wgpu::SurfaceTarget<'static>>,
+    ) -> Result<SurfacePresenter, String> {
+        self.create_presenter(
+            window,
             wgpu::PresentMode::Mailbox,
             self.transparent_surface
                 .then_some(wgpu::CompositeAlphaMode::PreMultiplied),
@@ -369,14 +367,15 @@ impl Gpu {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn compatible_adapter(
-    instance: &wgpu::Instance,
-    surface: &wgpu::Surface<'_>,
-) -> Result<wgpu::Adapter, String> {
-    pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions {
-        power_preference: wgpu::PowerPreference::HighPerformance,
-        compatible_surface: Some(surface),
-        ..Default::default()
-    }))
-    .map_err(|error| format!("No graphics adapter for the Nori window: {error}"))
+fn unpack_buffer(
+    slot: &mut Option<ika_video_render::Renderer>,
+    buffer: &ika_video_render::Buffer,
+    size: [u32; 2],
+    mipmaps: bool,
+) -> Result<wgpu::TextureView, String> {
+    let renderer = match slot {
+        Some(renderer) => renderer,
+        None => slot.insert(ika_video_render::Renderer::new()?),
+    };
+    Ok(renderer.unpack_to_texture(buffer, size, mipmaps))
 }

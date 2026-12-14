@@ -17,9 +17,6 @@ pub struct ClipSpeedAdjustment {
 impl ClipSpeedAdjustment {
     pub const MINIMUM: f64 = 25.0;
     pub const MAXIMUM: f64 = 400.0;
-    pub const STEP: f64 = 1.0;
-    pub const DIGITS: usize = 0;
-    pub const UNIT: &str = "%";
 }
 
 impl Scene {
@@ -151,12 +148,12 @@ impl Scene {
             .as_ref()
             .ok_or("Timeline clipboard is empty")?;
         let mut edited = self.project.borrow().clone();
-        let result =
+        let selection =
             items::paste_items(&mut edited, clipboard, &paste.scope, paste.placement.start);
-        if result.selection.is_empty() {
+        if selection.is_empty() {
             return Err("Timeline clipboard could not be pasted into this scope".into());
         }
-        self.commit_context_edit(edited, "paste-timeline-items", Some(result.selection))
+        self.commit_context_edit(edited, "paste-timeline-items", Some(selection))
     }
 
     pub fn delete_context_folded_track(&mut self) -> Result<(), String> {

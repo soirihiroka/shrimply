@@ -264,10 +264,31 @@ fn intersect_clip(
     }
 }
 
+fn repeat_span(
+    occupied: Option<Fraction>,
+    gap: Fraction,
+    count: usize,
+    bounded: bool,
+) -> Result<Option<Fraction>, String> {
+    let between = math::mul(gap, Fraction::from((count - 1) as u64))?;
+    let scaled = occupied
+        .map(|v| math::mul(v, Fraction::from(count as u64)))
+        .transpose()?;
+    scaled
+        .map(|s| {
+            if bounded {
+                math::timeline_end(s, between)
+            } else {
+                temporal::end(s, between)
+            }
+        })
+        .transpose()
+}
+
 pub fn measure_extent<N: PlanNode>(animation: &N) -> Result<Extent, LayoutError<N::Location>> {
     let mut budget = MAX_PLAN_NODES;
     Ok(Extent::from_option(
-        measure(Arc::new(animation.clone()), 0, &mut budget)?.extent,
+        measure(Arc::new(animation.clone()), 0, &mut budget, false)?.extent,
     ))
 }
 
@@ -281,14 +302,15 @@ pub fn layout<N: PlanNode>(
     }
     let limit = max_nodes.min(MAX_PLAN_NODES);
     let mut budget = limit;
-    let measured = measure(Arc::new(animation.clone()), 0, &mut budget)?;
+    let measured = measure(Arc::new(animation.clone()), 0, &mut budget, true)?;
     let duration = available.or(measured.extent);
     let clip = (!extendable_source(&measured))
         .then(|| duration.map(|end| (Fraction::from(0), end)))
         .flatten();
+    let count = limit - budget;
     let mut output = Output {
-        placements: Vec::new(),
-        receipts: Vec::new(),
+        placements: Vec::with_capacity(count),
+        receipts: Vec::with_capacity(count),
         budget: limit,
         clock: None,
     };
@@ -333,6 +355,7 @@ fn measure<N: PlanNode>(
     animation: Arc<N>,
     depth: usize,
     budget: &mut usize,
+    need_targets: bool,
 ) -> Result<Measured<N>, LayoutError<N::Location>> {
     if depth > MAX_PLAN_DEPTH {
         return Err("Animation nesting exceeds the temporal layout depth budget".into());
@@ -373,7 +396,7 @@ fn measure<N: PlanNode>(
         } => {
             let (mut cursor, mut horizon, mut has_item) = (Some(zero), Some(zero), false);
             for child in items {
-                let child = measure(child.clone(), depth + 1, budget)?;
+                let child = measure(child.clone(), depth + 1, budget, need_targets)?;
                 let occupancy = opt_add(child.size.main, Some(child.style.margins_bounded()?))?;
                 let absolute = child.style.absolute;
                 let seq = style.flow == Flow::Sequence;
@@ -412,9 +435,9 @@ fn measure<N: PlanNode>(
             animation: child,
             count,
         } => {
-            let child = measure(child.clone(), depth + 1, budget)?;
+            let child = measure(child.clone(), depth + 1, budget, need_targets)?;
             let occupied = opt_add(child.size.main, Some(child.style.margins_bounded()?))?;
-            let repeat_span = opt_add(occupied, Some(style.gap))?;
+            let repeat_gap = opt_add(occupied, Some(style.gap))?;
             let padding = Some(style.padding_bounded()?);
             let size = match count {
                 Some(0) => Size::both(padding),
@@ -422,13 +445,10 @@ fn measure<N: PlanNode>(
                     if count > 1 && occupied.is_none() {
                         return Err("finite repeat requires a finite cycle; an infinite child never reaches the next repetition".into());
                     }
-                    let n = Fraction::from(count as u64);
-                    let between = math::mul(style.gap, Fraction::from((count - 1) as u64))?;
-                    let scaled = occupied.map(|v| math::mul(v, n)).transpose()?;
-                    Size::both(opt_add(opt_add(scaled, Some(between))?, padding)?)
+                    Size::both(opt_add(repeat_span(occupied, style.gap, count, true)?, padding)?)
                 }
                 None => {
-                    if repeat_span.is_none_or(|v| v <= zero)
+                    if repeat_gap.is_none_or(|v| v <= zero)
                         || child.size.main != child.size.horizon
                         || child.style.absolute
                     {
@@ -456,19 +476,29 @@ fn measure<N: PlanNode>(
     if style.absolute {
         size.main = Some(zero);
     }
-    let targets: Arc<[Arc<N::Element>]> = match animation.kind() {
-        Kind::Element(element) => Arc::from([element.clone()]),
-        Kind::Scope { elements, .. } => {
-            *budget = budget
-                .checked_sub(elements.len())
-                .ok_or("Animation scope targets exceed the temporal layout work budget")?;
-            collect_targets::<N>(elements.iter(), true)?
+    let targets: Arc<[Arc<N::Element>]> = if !need_targets {
+        Arc::from([])
+    } else {
+        match animation.kind() {
+            Kind::Element(element) => Arc::from([element.clone()]),
+            Kind::Scope { elements, .. } => {
+                *budget = budget
+                    .checked_sub(elements.len())
+                    .ok_or("Animation scope targets exceed the temporal layout work budget")?;
+                collect_targets::<N>(elements.iter(), true)?
+            }
+            _ => {
+                let mut non_empty = children.iter().filter(|child| !child.targets.is_empty());
+                match (non_empty.next(), non_empty.next()) {
+                    (None, _) => Arc::from([]),
+                    (Some(only), None) => only.targets.clone(),
+                    (Some(_), Some(_)) => collect_targets::<N>(
+                        children.iter().flat_map(|child| child.targets.iter()),
+                        false,
+                    )?,
+                }
+            }
         }
-        _ if children.len() == 1 => children[0].targets.clone(),
-        _ => collect_targets::<N>(
-            children.iter().flat_map(|child| child.targets.iter()),
-            false,
-        )?,
     };
     Ok(Measured {
         is_page: matches!(animation.kind(), Kind::Page),
@@ -636,8 +666,15 @@ fn place<N: PlanNode>(
     };
     let repeating = matches!(node.animation.kind(), Kind::Repeat { .. });
     let (mut occupied, mut infinite_occupancy, mut flow_count) = (zero, false, 0);
-    for child in node.children.iter().filter(|child| !child.style.absolute) {
-        if let Some(v) = child_occupied(child, content, children_constrained)? {
+    let mut child_occupancies = Vec::with_capacity(node.children.len());
+    for child in &node.children {
+        if child.style.absolute {
+            child_occupancies.push(None);
+            continue;
+        }
+        let occ = child_occupied(child, content, children_constrained)?;
+        child_occupancies.push(occ);
+        if let Some(v) = occ {
             occupied = if style.flow == Flow::Sequence {
                 if !child.is_page && flow_count > 0 {
                     occupied = temporal::end(occupied, style.gap)?;
@@ -653,10 +690,7 @@ fn place<N: PlanNode>(
     }
     let single_occupied = occupied;
     if repeating && repeat > 1 {
-        occupied = temporal::end(
-            math::mul(occupied, Fraction::from(repeat as u64))?,
-            math::mul(style.gap, Fraction::from((repeat - 1) as u64))?,
-        )?;
+        occupied = repeat_span(Some(occupied), style.gap, repeat, false)?.unwrap_or(zero);
     }
     let (lead, extra) = if let Some(content) = content.filter(|_| !infinite_occupancy) {
         temporal::alignment(
@@ -735,7 +769,7 @@ fn place<N: PlanNode>(
         let at = if absolute {
             temporal::sum_ends(&[start, style.padding_start, child.style.margin_start])?
         } else if !sequential {
-            let occupied = child_occupied(child, content, children_constrained)?;
+            let occupied = child_occupancies[child_index];
             let shift = match (style.justify, content, occupied) {
                 (Justify::End | Justify::Center, Some(content), Some(occupied)) => {
                     temporal::alignment(style.justify, content, occupied, 1)?.0
@@ -756,7 +790,7 @@ fn place<N: PlanNode>(
             output,
         )?;
         if !absolute && sequential {
-            let Some(occupied) = child_occupied(child, content, children_constrained)? else {
+            let Some(occupied) = child_occupancies[child_index] else {
                 if node.children.iter().skip(child_index + 1).any(|next| {
                     !next.style.absolute && (!next.is_page || next.size.main != Some(zero))
                 }) {

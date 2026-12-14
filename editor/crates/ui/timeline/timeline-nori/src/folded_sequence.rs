@@ -7,8 +7,8 @@ use crate::items::{
 };
 use crate::math::{time_to_x, track_row_at_y};
 use crate::project::{
-    AudioItem, AudioTrack, ItemAddress, ItemKind, Project, ProjectItem, SequenceReference, Time,
-    TrackAddress, VideoItem, VisualTrack, scaled_time_delta, unscaled_time_delta,
+    AudioTrack, ItemAddress, ItemKind, Project, ProjectItem, SequenceReference, Time, TrackAddress,
+    VisualTrack, scaled_time_delta, unscaled_time_delta,
 };
 use crate::rows::track_index_in_path;
 use crate::timeline_operation::SequenceTimeline;
@@ -67,11 +67,6 @@ pub struct ProjectedItem<T> {
     pub sequence_path: Option<Vec<Uuid>>,
     pub played_range: Option<(Time, Time)>,
 }
-
-pub type ProjectedVideoTrack = ProjectedTrack<VideoItem>;
-pub type ProjectedVideoItem = ProjectedItem<VideoItem>;
-pub type ProjectedAudioTrack = ProjectedTrack<AudioItem>;
-pub type ProjectedAudioItem = ProjectedItem<AudioItem>;
 
 pub(crate) trait FoldedTiming: MediaTrack {
     fn time_offset(item: &Self::Item) -> Time;
@@ -135,11 +130,8 @@ fn find_projected_hit<T: FoldedTiming, R>(
     let origin = view.timeline_x();
     for track_index in 0..T::tracks(project).len() {
         let parent_row = crate::rows::row_for_track(project, T::KIND, track_index)?;
-        let result = visit_expanded_raw::<T, R>(
-            project,
-            track_index,
-            parent_row,
-            |row, path, track, host, _| {
+        if let ControlFlow::Break(hit) =
+            visit_expanded_raw::<T, R>(project, track_index, parent_row, |row, path, track, host, _| {
                 if row != target_row {
                     return ControlFlow::Continue(());
                 }
@@ -147,19 +139,16 @@ fn find_projected_hit<T: FoldedTiming, R>(
                     let Some((start, end)) = mapped_item_times::<T>(host, item) else {
                         continue;
                     };
-                    let start_x = time_to_x(start.as_secs_f64(), origin, view);
-                    let end_x = time_to_x(end.as_secs_f64(), origin, view);
-                    if x >= start_x
-                        && x <= end_x
+                    if x >= time_to_x(start.as_secs_f64(), origin, view)
+                        && x <= time_to_x(end.as_secs_f64(), origin, view)
                         && let Some(hit) = extract(path, track.id(), item, start, end)
                     {
                         return ControlFlow::Break(hit);
                     }
                 }
                 ControlFlow::Continue(())
-            },
-        );
-        if let ControlFlow::Break(hit) = result {
+            })
+        {
             return Some(hit);
         }
     }
@@ -178,21 +167,16 @@ pub fn hit_folded_item(
     {
         return Some(vec![addr.item_id()]);
     }
-    if x < view.timeline_x() || y < crate::metrics::RULER_HEIGHT {
-        return None;
-    }
-    let row = track_row_at_y(y + view.scroll_y)?;
-    let extract_folder = |path: &[Uuid], has_ref: bool, id: Uuid| {
-        has_ref.then(|| path.iter().copied().chain(std::iter::once(id)).collect())
-    };
-    find_projected_hit::<VisualTrack, _>(project, view, x, row, |path, _, item, _, _| {
-        extract_folder(path, VisualTrack::folded_reference(item).is_some(), item.id)
-    })
-    .or_else(|| {
-        find_projected_hit::<AudioTrack, _>(project, view, x, row, |path, _, item, _, _| {
-            extract_folder(path, AudioTrack::folded_reference(item).is_some(), item.id)
-        })
-    })
+    let hit = hit_projected_item(project, view, x, y)?;
+    crate::drop_area::folder_reference(project, &hit.key)?;
+    Some(
+        hit.key
+            .sequence_path()
+            .iter()
+            .copied()
+            .chain(std::iter::once(hit.key.item_id()))
+            .collect(),
+    )
 }
 
 pub fn hit_projected_item(
@@ -205,33 +189,14 @@ pub fn hit_projected_item(
         return None;
     }
     let row = track_row_at_y(y + view.scroll_y)?;
-    find_projected_hit::<VisualTrack, _>(
-        project,
-        view,
-        x,
-        row,
-        |path, track_id, item, start, end| {
-            Some(ProjectedItemHit {
-                key: VisualTrack::make_item_address(path.to_vec(), track_id, item.id),
-                start,
-                end,
-            })
-        },
-    )
+    let hit = |key, start, end| Some(ProjectedItemHit { key, start, end });
+    find_projected_hit::<VisualTrack, _>(project, view, x, row, |path, tid, item, s, e| {
+        hit(VisualTrack::make_item_address(path.to_vec(), tid, item.id), s, e)
+    })
     .or_else(|| {
-        find_projected_hit::<AudioTrack, _>(
-            project,
-            view,
-            x,
-            row,
-            |path, track_id, item, start, end| {
-                Some(ProjectedItemHit {
-                    key: AudioTrack::make_item_address(path.to_vec(), track_id, item.id),
-                    start,
-                    end,
-                })
-            },
-        )
+        find_projected_hit::<AudioTrack, _>(project, view, x, row, |path, tid, item, s, e| {
+            hit(AudioTrack::make_item_address(path.to_vec(), tid, item.id), s, e)
+        })
     })
 }
 
@@ -312,28 +277,23 @@ impl FoldedDrag {
             return false;
         };
         let track_offset = target_index as isize - source_index as isize;
-        let mut targets = Vec::with_capacity(self.items.len());
-        for item in &self.items {
-            let Some(index) = track_index_in_path(project, &item.key.track()) else {
-                return false;
-            };
-            let dest_path = if item.key.kind() == target.kind() {
-                Some(target.sequence_path().to_vec())
-            } else {
-                project.sequence_path_for_scope(item.key.kind(), &dest_scope)
-            };
-            let Some(dest_path) = dest_path else {
-                return false;
-            };
-            let Some(dest_idx) = index.checked_add_signed(track_offset) else {
-                return false;
-            };
-            let Some(dest_track) = track_at_path(project, item.key.kind(), &dest_path, dest_idx)
-            else {
-                return false;
-            };
-            targets.push(dest_track);
-        }
+        let Some(targets) = self
+            .items
+            .iter()
+            .map(|item| {
+                let index = track_index_in_path(project, &item.key.track())?;
+                let dest_path = if item.key.kind() == target.kind() {
+                    target.sequence_path().to_vec()
+                } else {
+                    project.sequence_path_for_scope(item.key.kind(), &dest_scope)?
+                };
+                let dest_idx = index.checked_add_signed(track_offset)?;
+                track_at_path(project, item.key.kind(), &dest_path, dest_idx)
+            })
+            .collect::<Option<Vec<_>>>()
+        else {
+            return false;
+        };
         for (item, target) in self.items.iter_mut().zip(targets) {
             item.target_track = target;
         }
@@ -345,20 +305,14 @@ impl FoldedDrag {
         let start_delta = self.target_start.signed_sub(self.start);
         let end_delta = self.target_end.signed_sub(self.end);
         for item in &mut self.items {
-            match self.kind {
-                FoldedDragKind::Move => {
-                    item.target_start = item.start.saturating_add(start_delta);
-                    item.target_end = item.end.saturating_add(start_delta);
-                }
-                FoldedDragKind::ResizeStart => {
-                    item.target_start = item.start.saturating_add(start_delta);
-                    item.target_end = item.end;
-                }
-                FoldedDragKind::ResizeEnd => {
-                    item.target_start = item.start;
-                    item.target_end = item.end.saturating_add(end_delta);
-                }
-            }
+            (item.target_start, item.target_end) = match self.kind {
+                FoldedDragKind::Move => (
+                    item.start.saturating_add(start_delta),
+                    item.end.saturating_add(start_delta),
+                ),
+                FoldedDragKind::ResizeStart => (item.start.saturating_add(start_delta), item.end),
+                FoldedDragKind::ResizeEnd => (item.start, item.end.saturating_add(end_delta)),
+            };
         }
     }
 }
@@ -386,22 +340,6 @@ fn track_at_path(
             .map(|t| AudioTrack::make_track_address(path.to_vec(), t.id)),
         _ => None,
     }
-}
-
-pub fn apply_resize_drag(
-    project: &mut Project,
-    drag: &FoldedDrag,
-    collision_mode: DragCollisionMode,
-) -> Option<Vec<ItemAddress>> {
-    (drag.kind != FoldedDragKind::Move).then(|| apply_group_drag(project, drag, collision_mode))?
-}
-
-pub fn apply_move_drag(
-    project: &mut Project,
-    drag: &FoldedDrag,
-    collision_mode: DragCollisionMode,
-) -> Option<Vec<ItemAddress>> {
-    (drag.kind == FoldedDragKind::Move).then(|| apply_group_drag(project, drag, collision_mode))?
 }
 
 fn validate_group_drag(
@@ -438,17 +376,13 @@ fn validate_group_drag(
         )?;
         ranges.push((idx, start, end));
     }
-    if ranges
-        .iter()
-        .enumerate()
-        .any(|(i, &(a_idx, a_start, a_end))| {
-            ranges[i + 1..].iter().any(|&(b_idx, b_start, b_end)| {
-                drag.items[a_idx].target_track == drag.items[b_idx].target_track
-                    && a_start < b_end
-                    && a_end > b_start
-            })
+    if ranges.iter().enumerate().any(|(i, &(a_idx, a_s, a_e))| {
+        ranges[i + 1..].iter().any(|&(b_idx, b_s, b_e)| {
+            drag.items[a_idx].target_track == drag.items[b_idx].target_track
+                && a_s < b_e
+                && a_e > b_s
         })
-    {
+    }) {
         return None;
     }
     if collision_mode == DragCollisionMode::Block {
@@ -466,21 +400,16 @@ fn validate_group_drag(
     Some(ranges)
 }
 
-/// Zero-clone read-only validation for `FoldedDrag` (replaces per-pointer-move `project.clone()`).
-pub fn can_apply_drag(project: &Project, drag: &FoldedDrag) -> bool {
-    validate_group_drag(project, drag, DragCollisionMode::Block).is_some()
-}
-
-pub(crate) fn can_apply_move_drag(
+/// Zero-clone read-only validation for `FoldedDrag`.
+pub(crate) fn can_apply_drag(
     project: &Project,
     drag: &FoldedDrag,
     collision_mode: DragCollisionMode,
 ) -> bool {
-    drag.kind == FoldedDragKind::Move
-        && validate_group_drag(project, drag, collision_mode).is_some()
+    validate_group_drag(project, drag, collision_mode).is_some()
 }
 
-fn apply_group_drag(
+pub(crate) fn apply_group_drag(
     project: &mut Project,
     drag: &FoldedDrag,
     collision_mode: DragCollisionMode,
@@ -517,8 +446,7 @@ fn apply_group_drag(
                 .take_item(&address)
                 .expect("new-track placement must be removable");
         }
-    }
-    if collision_mode == DragCollisionMode::Overwrite {
+    } else if collision_mode == DragCollisionMode::Overwrite {
         for (_, target, start, end, _) in &placements {
             overwrite_track_mut(candidate.track_mut(target)?, *start, *end);
         }
@@ -661,18 +589,10 @@ pub fn update_drag(drag: &mut FoldedDrag, target: Time, minimum_duration: Time) 
 pub fn reference(project: &Project, key: ItemKey) -> Option<SequenceReference> {
     match key.kind {
         TrackKind::Video => VisualTrack::folded_reference(
-            project
-                .video_tracks
-                .get(key.track_index)?
-                .items
-                .get(key.item_index)?,
+            project.video_tracks.get(key.track_index)?.items.get(key.item_index)?,
         ),
         TrackKind::Audio => AudioTrack::folded_reference(
-            project
-                .audio_tracks
-                .get(key.track_index)?
-                .items
-                .get(key.item_index)?,
+            project.audio_tracks.get(key.track_index)?.items.get(key.item_index)?,
         ),
         TrackKind::Comment | TrackKind::Caption => None,
     }
@@ -712,38 +632,6 @@ fn expanded_kind_end<T: FoldedTiming>(project: &Project) -> Time {
         });
     }
     end
-}
-
-pub fn projected_video_tracks(
-    project: &Project,
-    track_index: usize,
-    parent_row: usize,
-) -> Vec<ProjectedVideoTrack> {
-    projected_tracks::<VisualTrack>(project, track_index, parent_row)
-}
-
-pub fn projected_audio_tracks(
-    project: &Project,
-    track_index: usize,
-    parent_row: usize,
-) -> Vec<ProjectedAudioTrack> {
-    projected_tracks::<AudioTrack>(project, track_index, parent_row)
-}
-
-fn projected_tracks<T: FoldedTiming>(
-    project: &Project,
-    track_index: usize,
-    parent_row: usize,
-) -> Vec<ProjectedTrack<T::Item>> {
-    let mut projected = Vec::new();
-    visit_expanded_projected::<T>(
-        project,
-        track_index,
-        parent_row,
-        |_| true,
-        |t| projected.push(t),
-    );
-    projected
 }
 
 /// Streams projected expanded tracks, only materializing items for rows where `include_row(row)` is true.

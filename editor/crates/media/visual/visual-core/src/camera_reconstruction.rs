@@ -8,7 +8,7 @@ use panko_geometry::{
     InterpolatedCameraMotion, NormalizedCameraPose, interpolate_camera_motion,
     relative_camera_poses, vertical_fov_degrees_from_focal_length,
 };
-use rusqlite::{Connection, params};
+use rusqlite::params;
 use serde::{Deserialize, Serialize};
 use shrimply_3dgs_core::{
     COLMAP_TRACKING_MODEL, ColmapCameraModel, ColmapQuality, Projection, TrackingCameraSource,
@@ -112,18 +112,14 @@ pub fn encode_tracking_frame(
     let mut visible = false;
     for row in rgba[..byte_count].chunks_exact(stride) {
         for &[r, g, b, a] in row[..row_bytes].as_chunks::<4>().0 {
-            if a == 0 {
-                packed.extend_from_slice(&[0, 0, 0, 255]);
-            } else {
-                visible = true;
-                let alpha = u16::from(a);
-                packed.extend_from_slice(&[
-                    (u16::from(r) * alpha / 255) as u8,
-                    (u16::from(g) * alpha / 255) as u8,
-                    (u16::from(b) * alpha / 255) as u8,
-                    255,
-                ]);
-            }
+            visible |= a != 0;
+            let alpha = u16::from(a);
+            packed.extend_from_slice(&[
+                (u16::from(r) * alpha / 255) as u8,
+                (u16::from(g) * alpha / 255) as u8,
+                (u16::from(b) * alpha / 255) as u8,
+                255,
+            ]);
         }
     }
     if !visible {
@@ -386,15 +382,19 @@ pub fn sample(
     })
 }
 
-pub fn sample_for_visual(
+pub(crate) fn apply_for_visual(
     project: &Project,
     item: &VideoItem,
     sequence_path: &[Uuid],
     track_id: Uuid,
     position: Time,
-) -> Result<Option<ReconstructedCameraSample>, String> {
+    camera_position: &mut Vec3,
+    camera_rotation_degrees: &mut Vec3,
+    projection: &mut Projection,
+    vertical_fov_degrees: &mut f32,
+) -> Result<(), String> {
     let Some(source) = item.tracking_camera_source() else {
-        return Ok(None);
+        return Ok(());
     };
     if source.track_id == track_id {
         return Err("a 3D item cannot track its own visual track".into());
@@ -410,9 +410,20 @@ pub fn sample_for_visual(
     let local_time = position
         .signed_sub(item.start)
         .saturating_add(item.animation_time_offset);
-    sample(item.id, source, local_time)
-        .map(Some)
-        .ok_or_else(|| "tracked camera analysis is unavailable or out of date".into())
+    let camera = sample(item.id, source, local_time)
+        .ok_or("tracked camera analysis is unavailable or out of date")?;
+    let (pos, rot) = panko_geometry::apply_reconstructed_camera_motion(
+        camera.position,
+        camera.rotation,
+        *camera_position,
+        *camera_rotation_degrees,
+    );
+    *camera_position = pos;
+    *camera_rotation_degrees =
+        shrimply_transform_3d::rotation_degrees(rot, shrimply_transform_3d::RotationOrder::Xyz);
+    *projection = camera.projection;
+    *vertical_fov_degrees = camera.vertical_fov_degrees;
+    Ok(())
 }
 
 fn motion(sample: &TrackSample) -> InterpolatedCameraMotion {
@@ -420,6 +431,20 @@ fn motion(sample: &TrackSample) -> InterpolatedCameraMotion {
         position: sample.pose.position,
         rotation: sample.pose.rotation,
         vertical_fov_degrees: sample.vertical_fov_degrees,
+    }
+}
+
+fn frame_time(start: Time, index: u64, fps: u32) -> Result<Time, String> {
+    let numerator = i64::try_from(index).map_err(|_| "3D tracking frame index is too large")?;
+    Ok(start.saturating_add(Time::from_fraction(numerator, i64::from(fps))))
+}
+
+fn parse_projection(s: &str) -> Result<Projection, String> {
+    match s {
+        "perspective" => Ok(Projection::Perspective),
+        "fisheye" => Ok(Projection::Fisheye),
+        "equirectangular" => Ok(Projection::Equirectangular),
+        _ => Err("invalid camera projection".into()),
     }
 }
 
@@ -551,10 +576,7 @@ fn run_analysis(
         if cancellation.is_cancelled() {
             return Err(ANALYSIS_CANCELLED.into());
         }
-        let numerator =
-            i64::try_from(sample_index).map_err(|_| "camera analysis has too many frames")?;
-        let position = analysis_position_start
-            .saturating_add(Time::from_fraction(numerator, i64::from(analysis_fps)));
+        let position = frame_time(analysis_position_start, sample_index, analysis_fps)?;
         let jpeg = renderer.render_jpeg(
             &project,
             position,
@@ -640,24 +662,18 @@ fn run_analysis(
         if camera.frame_index >= frame_count {
             return Err("3D tracking server returned an unknown frame index".into());
         }
-        let numerator = i64::try_from(camera.frame_index)
-            .map_err(|_| "3D tracking frame index is too large")?;
-        let time = analysis_time_start
-            .saturating_add(Time::from_fraction(numerator, i64::from(analysis_fps)));
-        let (projection, vertical_fov_degrees) = match camera.projection.as_str() {
-            "perspective" => (
-                Projection::Perspective,
-                checked_fov(
-                    camera.image_height,
-                    camera.focal_y,
-                    MAX_PERSPECTIVE_FOV_DEGREES,
-                )?,
-            ),
-            "fisheye" => (
-                Projection::Fisheye,
-                checked_fov(camera.image_height, camera.focal_y, MAX_FISHEYE_FOV_DEGREES)?,
-            ),
-            "equirectangular" if camera.focal_y.is_none() => (Projection::Equirectangular, 180.0),
+        let time = frame_time(analysis_time_start, camera.frame_index, analysis_fps)?;
+        let projection = parse_projection(&camera.projection)?;
+        let vertical_fov_degrees = match projection {
+            Projection::Perspective => checked_fov(
+                camera.image_height,
+                camera.focal_y,
+                MAX_PERSPECTIVE_FOV_DEGREES,
+            )?,
+            Projection::Fisheye => {
+                checked_fov(camera.image_height, camera.focal_y, MAX_FISHEYE_FOV_DEGREES)?
+            }
+            Projection::Equirectangular if camera.focal_y.is_none() => 180.0,
             _ => return Err("3D tracking server returned an invalid projection".into()),
         };
         samples.push(validate_sample(TrackSample {
@@ -704,12 +720,8 @@ fn validate_sample(sample: TrackSample) -> Result<TrackSample, String> {
     }
 }
 
-fn open_database() -> Result<Connection, String> {
-    open_cache_db("camera-reconstruction.sqlite", true, SCHEMA)
-}
-
 fn load_database() -> Result<HashMap<Uuid, CachedTrack>, String> {
-    let conn = open_database()?;
+    let conn = open_cache_db("camera-reconstruction.sqlite", true, SCHEMA)?;
     let mut stmt = conn
         .prepare(
             "SELECT camera_item_id, source_track_id, settings_json, cache_version, samples_json
@@ -747,19 +759,13 @@ fn load_database() -> Result<HashMap<Uuid, CachedTrack>, String> {
                 if s.t[1] <= 0 {
                     return Err("invalid camera sample time denominator".into());
                 }
-                let projection = match s.proj.as_str() {
-                    "perspective" => Projection::Perspective,
-                    "fisheye" => Projection::Fisheye,
-                    "equirectangular" => Projection::Equirectangular,
-                    _ => return Err("invalid camera cache projection".into()),
-                };
                 validate_sample(TrackSample {
                     time: Time::from_fraction(s.t[0], s.t[1]),
                     pose: NormalizedCameraPose {
                         position: DVec3::from_array(s.p),
-                        rotation: DQuat::from_xyzw(s.r[0], s.r[1], s.r[2], s.r[3]),
+                        rotation: DQuat::from_array(s.r),
                     },
-                    projection,
+                    projection: parse_projection(&s.proj)?,
                     vertical_fov_degrees: s.fov,
                 })
             })
@@ -777,7 +783,7 @@ fn load_database() -> Result<HashMap<Uuid, CachedTrack>, String> {
 }
 
 fn store_track(camera_item_id: Uuid, track: &CachedTrack) -> Result<(), String> {
-    let conn = open_database()?;
+    let conn = open_cache_db("camera-reconstruction.sqlite", true, SCHEMA)?;
     let settings = serde_json::to_string(&track.source.settings)
         .map_err(|e| format!("could not encode camera settings: {e}"))?;
     let stored: Vec<_> = track
@@ -789,12 +795,7 @@ fn store_track(camera_item_id: Uuid, track: &CachedTrack) -> Result<(), String> 
                 fraction_denominator(s.time.seconds),
             ],
             p: s.pose.position.to_array(),
-            r: [
-                s.pose.rotation.x,
-                s.pose.rotation.y,
-                s.pose.rotation.z,
-                s.pose.rotation.w,
-            ],
+            r: s.pose.rotation.to_array(),
             proj: match s.projection {
                 Projection::Perspective => "perspective",
                 Projection::Fisheye => "fisheye",

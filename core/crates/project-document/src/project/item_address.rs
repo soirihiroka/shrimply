@@ -560,6 +560,26 @@ fn remove_track_by_id<T: TimelineTrack>(tracks: &mut Vec<T>, track_id: Uuid) -> 
     tracks.len() != old_len
 }
 
+macro_rules! resolve_item_by_address {
+    ($self:expr, $addr:expr, $track_fn:ident, $track_enum:ident, $iter:ident, $item_enum:ident) => {{
+        let id = $addr.item_id();
+        match $self.$track_fn($addr.kind(), $addr.sequence_path(), $addr.track_id())? {
+            $track_enum::Comment(t) => t
+                .items
+                .$iter()
+                .find(|i| i.id == id)
+                .map($item_enum::Comment),
+            $track_enum::Caption(t) => t
+                .items
+                .$iter()
+                .find(|i| i.id == id)
+                .map($item_enum::Caption),
+            $track_enum::Video(t) => t.items.$iter().find(|i| i.id == id).map($item_enum::Video),
+            $track_enum::Audio(t) => t.items.$iter().find(|i| i.id == id).map($item_enum::Audio),
+        }
+    }};
+}
+
 macro_rules! resolve_track_by_parts {
     ($self:expr, $kind:expr, $path:expr, $id:expr, $iter:ident, $tracks_fn:ident, $out:ident) => {
         match $kind {
@@ -728,19 +748,15 @@ impl Project {
             ItemKind::Comment | ItemKind::Caption => {
                 return sequence_path.is_empty().then(SequenceScopeId::root);
             }
-            ItemKind::Video => {
-                self.walk_sequence_path::<VisualTrack>(sequence_path, |_, r| {
-                    instance_ids.push(r.instance_id);
-                    Some(())
-                })?;
-            }
-            ItemKind::Audio => {
-                self.walk_sequence_path::<AudioTrack>(sequence_path, |_, r| {
-                    instance_ids.push(r.instance_id);
-                    Some(())
-                })?;
-            }
-        }
+            ItemKind::Video => self.walk_sequence_path::<VisualTrack>(sequence_path, |_, r| {
+                instance_ids.push(r.instance_id);
+                Some(())
+            })?,
+            ItemKind::Audio => self.walk_sequence_path::<AudioTrack>(sequence_path, |_, r| {
+                instance_ids.push(r.instance_id);
+                Some(())
+            })?,
+        };
         Some(SequenceScopeId::from_instance_ids(instance_ids))
     }
 
@@ -810,35 +826,18 @@ impl Project {
     }
 
     pub fn item(&self, address: &ItemAddress) -> Option<ItemRef<'_>> {
-        let id = address.item_id();
-        match self.track_by_parts(address.kind(), address.sequence_path(), address.track_id())? {
-            TrackRef::Comment(t) => t.items.iter().find(|i| i.id == id).map(ItemRef::Comment),
-            TrackRef::Caption(t) => t.items.iter().find(|i| i.id == id).map(ItemRef::Caption),
-            TrackRef::Video(t) => t.items.iter().find(|i| i.id == id).map(ItemRef::Video),
-            TrackRef::Audio(t) => t.items.iter().find(|i| i.id == id).map(ItemRef::Audio),
-        }
+        resolve_item_by_address!(self, address, track_by_parts, TrackRef, iter, ItemRef)
     }
 
     pub fn item_mut(&mut self, address: &ItemAddress) -> Option<ItemMut<'_>> {
-        let id = address.item_id();
-        match self.track_mut_by_parts(
-            address.kind(),
-            address.sequence_path(),
-            address.track_id(),
-        )? {
-            TrackMut::Comment(t) => t
-                .items
-                .iter_mut()
-                .find(|i| i.id == id)
-                .map(ItemMut::Comment),
-            TrackMut::Caption(t) => t
-                .items
-                .iter_mut()
-                .find(|i| i.id == id)
-                .map(ItemMut::Caption),
-            TrackMut::Video(t) => t.items.iter_mut().find(|i| i.id == id).map(ItemMut::Video),
-            TrackMut::Audio(t) => t.items.iter_mut().find(|i| i.id == id).map(ItemMut::Audio),
-        }
+        resolve_item_by_address!(
+            self,
+            address,
+            track_mut_by_parts,
+            TrackMut,
+            iter_mut,
+            ItemMut
+        )
     }
 
     item_accessor!(

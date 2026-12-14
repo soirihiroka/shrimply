@@ -90,13 +90,6 @@ pub fn plain_text_from_spans(spans: &[Span]) -> String {
     spans.iter().map(Span::plain_str).collect()
 }
 
-pub fn visible_spans(source: &str, millis: u32) -> Vec<Span> {
-    parse(source)
-        .into_iter()
-        .filter(|span| span.start_millis <= millis)
-        .collect()
-}
-
 pub fn plain_text_byte_at_visible_byte(
     source: &str,
     millis: u32,

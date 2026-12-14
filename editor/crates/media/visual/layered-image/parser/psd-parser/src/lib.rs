@@ -47,21 +47,29 @@ pub fn parse(bytes: &[u8]) -> Result<Document, String> {
         .par_iter()
         .map(|layer| {
             let mut rgba = layer.rgba();
-            rgba.as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .enumerate()
-                .for_each(|(index, pixel)| {
-                    let x = (index % document.width() as usize) as i32;
-                    let y = (index / document.width() as usize) as i32;
-                    if x < layer.layer_left()
-                        || x > layer.layer_right()
-                        || y < layer.layer_top()
-                        || y > layer.layer_bottom()
-                    {
-                        pixel.fill(0);
+            let width = document.width() as usize;
+            if width > 0 {
+                let row_bytes = width * 4;
+                let top = layer.layer_top();
+                let bottom = layer.layer_bottom();
+                let keep_start = i64::from(layer.layer_left()).clamp(0, width as i64) as usize;
+                let keep_end = (i64::from(layer.layer_right()) + 1).clamp(0, width as i64) as usize;
+                if keep_start >= keep_end {
+                    rgba.fill(0);
+                } else {
+                    let left_bytes = keep_start * 4;
+                    let right_bytes = keep_end * 4;
+                    for (y, row) in rgba.chunks_exact_mut(row_bytes).enumerate() {
+                        let y = y as i32;
+                        if y < top || y > bottom {
+                            row.fill(0);
+                        } else {
+                            row[..left_bytes].fill(0);
+                            row[right_bytes..].fill(0);
+                        }
                     }
-                });
+                }
+            }
             Layer {
                 name: layer.name().to_string(),
                 parent: layer.parent_id(),

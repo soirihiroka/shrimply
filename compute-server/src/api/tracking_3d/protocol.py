@@ -2,20 +2,11 @@ from typing import Annotated, Literal, get_args
 
 from pydantic import Field, TypeAdapter, model_validator
 
-from api.protocol import (
-    ErrorEvent,
-    ProtocolModel,
-    QueuedEvent,
-    decode_event as _decode,
-    encode_event,
-)
+from api.protocol import ErrorEvent, FrameProgressEvent as ProgressEvent, ProtocolModel, QueuedEvent, decode_event as _decode
 
 type ModelId = Literal["colmap/colmap", "MIT-SPARK/VGGT-SLAM"]
-type WorkerState = Literal["stopped", "loading", "analyzing", "ready"]
 type ColmapQuality = Literal["low", "medium", "high", "extreme"]
-type ColmapCameraModel = Literal[
-    "simple_radial", "pinhole", "open_cv", "open_cv_fisheye", "equirectangular"
-]
+type ColmapCameraModel = Literal["simple_radial", "pinhole", "open_cv", "open_cv_fisheye", "equirectangular"]
 type Projection = Literal["perspective", "fisheye", "equirectangular"]
 
 MODEL_IDS: tuple[ModelId, ...] = get_args(ModelId.__value__)
@@ -40,13 +31,6 @@ class AnalysisRequest(ProtocolModel):
         if not colmap and (self.quality is not None or self.camera_model is not None):
             raise ValueError("COLMAP settings cannot be used with this backend")
         return self
-
-
-class ProgressEvent(ProtocolModel):
-    kind: Literal["progress"] = "progress"
-    message: str
-    completed_frames: int = Field(ge=0)
-    total_frames: int = Field(gt=0)
 
 
 class CameraEvent(ProtocolModel):
@@ -74,39 +58,8 @@ class ResultEvent(ProtocolModel):
     camera_count: int = Field(gt=1)
 
 
-type WorkerEvent = Annotated[
-    ProgressEvent | CameraEvent | ResultEvent | ErrorEvent, Field(discriminator="kind")
-]
+type WorkerEvent = Annotated[ProgressEvent | CameraEvent | ResultEvent | ErrorEvent, Field(discriminator="kind")]
 type PublicEvent = QueuedEvent | WorkerEvent
 ANALYSIS_REQUEST_VALIDATOR = TypeAdapter(AnalysisRequest)
 WORKER_EVENT_VALIDATOR = TypeAdapter(WorkerEvent)
-
-
-def decode_event(payload: bytes) -> WorkerEvent:
-    return _decode(WORKER_EVENT_VALIDATOR, payload)
-
-
-__all__ = [
-    "ANALYSIS_REQUEST_VALIDATOR",
-    "ARCHIVE_MAGIC",
-    "AnalysisRequest",
-    "CameraEvent",
-    "ColmapCameraModel",
-    "ColmapQuality",
-    "ErrorEvent",
-    "MAXIMUM_ARCHIVE_BYTES",
-    "MAXIMUM_HEADER_BYTES",
-    "MAXIMUM_JPEG_BYTES",
-    "MODEL_IDS",
-    "ModelId",
-    "ProgressEvent",
-    "Projection",
-    "PublicEvent",
-    "QueuedEvent",
-    "ResultEvent",
-    "WORKER_EVENT_VALIDATOR",
-    "WorkerEvent",
-    "WorkerState",
-    "decode_event",
-    "encode_event",
-]
+decode_event = lambda payload: _decode(WORKER_EVENT_VALIDATOR, payload)

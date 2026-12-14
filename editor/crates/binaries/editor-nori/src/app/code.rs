@@ -7,35 +7,62 @@ use winit::{
     keyboard::{Key, NamedKey},
 };
 
-impl Editor {
-    fn field(&self, id: CodeId) -> Option<&CodeField> {
-        match id {
-            CodeId::Script => Some(&self.code.current()?.view),
+impl CodeField {
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn selection_bytes(&self) -> [usize; 2] {
+        let text = self.editor.input_text();
+        let selection = self.editor.selection_utf16();
+        [selection.start, selection.end].map(|offset| ebi_editor::byte_at_utf16(text, offset))
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn selection_chars(&self) -> [usize; 2] {
+        let text = self.editor.input_text();
+        [self.editor.anchor_utf16(), self.editor.caret_utf16()].map(|offset| {
+            text[..ebi_editor::byte_at_utf16(text, offset)]
+                .chars()
+                .count()
+        })
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn select_chars(&mut self, anchor: usize, focus: usize) {
+        let [anchor, focus] = [anchor, focus].map(|end| {
+            self.editor
+                .input_text()
+                .chars()
+                .take(end)
+                .map(char::len_utf16)
+                .sum()
+        });
+        self.editor.select_utf16(anchor, focus);
+    }
+}
+
+macro_rules! code_field {
+    ($self:expr, $id:expr, $($mut:ident)? ; $current:ident, $get:ident) => {
+        match $id {
+            CodeId::Script => Some(& $($mut)? $self.code.$current()?.view),
             CodeId::Expression(i) => Some(
-                &self
+                & $($mut)? $self
                     .inspector_state
                     .graphs
                     .expressions
                     .active
-                    .get(&i)?
+                    .$get(&i)?
                     .field,
             ),
         }
+    };
+}
+
+impl Editor {
+    fn field(&self, id: CodeId) -> Option<&CodeField> {
+        code_field!(self, id, ; current, get)
     }
 
     pub(super) fn field_mut(&mut self, id: CodeId) -> Option<&mut CodeField> {
-        match id {
-            CodeId::Script => Some(&mut self.code.current_mut()?.view),
-            CodeId::Expression(i) => Some(
-                &mut self
-                    .inspector_state
-                    .graphs
-                    .expressions
-                    .active
-                    .get_mut(&i)?
-                    .field,
-            ),
-        }
+        code_field!(self, id, mut ; current_mut, get_mut)
     }
 
     fn code_edited(&mut self, id: CodeId) {
@@ -67,16 +94,17 @@ impl App {
             self.ui.dialog = None;
             self.ui.dropdown = None;
         }
-        if target_changed && let Err(error) = editor.finish_text(true) {
-            self.proxy.send_event(Event::ReportError(error)).ok();
-        }
+        let proxy = &self.proxy;
         if target_changed {
+            if let Err(error) = editor.finish_text(true) {
+                let _ = proxy.send_event(Event::ReportError(error));
+            }
             self.inspector_scroll.reset();
             if self.ui.gesture.is_scrub()
                 && let Gesture::Scrub { scrub, .. } = std::mem::take(&mut self.ui.gesture)
                 && let Err(error) = scrub.finish(editor, false)
             {
-                self.proxy.send_event(Event::ReportError(error)).ok();
+                let _ = proxy.send_event(Event::ReportError(error));
             }
             let state = &mut editor.inspector_state;
             state.tree.clear();
@@ -93,7 +121,7 @@ impl App {
                 .unwrap_or(0);
             if self.ui.dialog.is_none() {
                 self.ui.controls.focus(None);
-                self.ui.controls.dispatch(nori_ui::ControlEvent::Cancel);
+                self.ui.cancel_controls();
             }
         }
         let tab = editor
@@ -103,7 +131,7 @@ impl App {
             .filter(|_| editor.view.inspector_visible && !editor.fullscreen)
             .map(|tab| tab.icon);
         if let Err(error) = editor.sync_controls(tab.map(|_| self.inspector_tab)) {
-            self.proxy.send_event(Event::ReportError(error)).ok();
+            let _ = proxy.send_event(Event::ReportError(error));
         }
         let live = &mut editor.inspector_state.performance;
         if tab == Some(CategoryIcon::Performance) {
@@ -134,7 +162,7 @@ impl App {
             Some(_) => {
                 self.ui.dialog = None;
                 self.ui.controls.focus(None);
-                self.ui.controls.dispatch(nori_ui::ControlEvent::Cancel);
+                self.ui.cancel_controls();
                 None
             }
             None => None,

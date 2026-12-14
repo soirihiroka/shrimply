@@ -2,30 +2,13 @@ from typing import Annotated, Literal, Self, get_args
 
 from pydantic import BeforeValidator, Field, TypeAdapter, model_validator
 
-from api.gpu import Precision
+from api.gpu import Precision as Precision
 from api.media import AudioUpload
 from api.protocol import (
-    AudioInput,
-    ErrorEvent,
-    InputPurpose,
-    NumberInput,
-    NumberValue,
-    ProtocolModel,
-    QueuedEvent,
-    Rational,
-    SelectInput,
-    SelectOption,
-    SelectValue,
-    TableColumn,
-    TableInput,
-    TableValue,
-    TextInput,
-    TextValue,
-    ToggleInput,
-    ToggleValue,
-    VisibleWhen,
-    ratio,
-    validate_model_inputs,
+    AudioInput, ErrorEvent as ErrorEvent, NumberInput, NumberValue, ProtocolModel,
+    QueuedEvent as QueuedEvent, Rational as Rational, SelectInput, SelectValue,
+    TableInput, TableValue, TextInput, TextValue, ToggleInput, ToggleValue,
+    ratio, validate_model_inputs,
 )
 
 type ModelId = Literal[
@@ -45,12 +28,7 @@ def validate_reference_audio(value):
     if isinstance(value, dict):
         if set(value) == {"wav"}:
             wav = value["wav"]
-            if (
-                not isinstance(wav, bytes)
-                or len(wav) < 44
-                or wav[:4] != b"RIFF"
-                or wav[8:12] != b"WAVE"
-            ):
+            if not isinstance(wav, bytes) or len(wav) < 44 or wav[:4] != b"RIFF" or wav[8:12] != b"WAVE":
                 raise ValueError("Audio must contain WAV data")
             value = {"kind": "encoded", "data": wav}
         data = value.get("data")
@@ -69,14 +47,8 @@ class AudioValue(ProtocolModel):
     value: Audio
 
 
-type InputDefinition = Annotated[
-    TextInput | SelectInput | AudioInput | ToggleInput | NumberInput | TableInput,
-    Field(discriminator="kind"),
-]
-type InputValue = Annotated[
-    TextValue | SelectValue | AudioValue | ToggleValue | NumberValue | TableValue,
-    Field(discriminator="kind"),
-]
+type InputDefinition = Annotated[TextInput | SelectInput | AudioInput | ToggleInput | NumberInput | TableInput, Field(discriminator="kind")]
+type InputValue = Annotated[TextValue | SelectValue | AudioValue | ToggleValue | NumberValue | TableValue, Field(discriminator="kind")]
 
 
 class ModelInfo(ProtocolModel):
@@ -88,10 +60,6 @@ class ModelInfo(ProtocolModel):
     def validate_input_keys(self) -> Self:
         validate_model_inputs(self.id, self.inputs, check_purposes=True)
         return self
-
-
-class ModelsResponse(ProtocolModel):
-    models: list[ModelInfo]
 
 
 class SynthesisRequest(ProtocolModel):
@@ -124,53 +92,7 @@ class ResultEvent(ProtocolModel):
     result: Speech
 
 
-type WorkerEvent = Annotated[
-    ProgressEvent | ResultEvent | ErrorEvent, Field(discriminator="kind")
-]
-type StreamEvent = Annotated[
-    QueuedEvent | ProgressEvent | ResultEvent | ErrorEvent,
-    Field(discriminator="kind"),
-]
+type WorkerEvent = Annotated[ProgressEvent | ResultEvent | ErrorEvent, Field(discriminator="kind")]
+type StreamEvent = Annotated[QueuedEvent | ProgressEvent | ResultEvent | ErrorEvent, Field(discriminator="kind")]
 SYNTHESIS_REQUEST_VALIDATOR = TypeAdapter(SynthesisRequest)
 WORKER_EVENT_VALIDATOR = TypeAdapter(WorkerEvent)
-
-__all__ = [
-    "Audio",
-    "AudioInput",
-    "AudioValue",
-    "ErrorEvent",
-    "InputDefinition",
-    "InputPurpose",
-    "InputValue",
-    "MODEL_IDS",
-    "ModelId",
-    "ModelInfo",
-    "ModelsResponse",
-    "NumberInput",
-    "NumberValue",
-    "Precision",
-    "ProgressEvent",
-    "ProtocolModel",
-    "QueuedEvent",
-    "Rational",
-    "ResultEvent",
-    "SYNTHESIS_REQUEST_VALIDATOR",
-    "SelectInput",
-    "SelectOption",
-    "SelectValue",
-    "Speech",
-    "StreamEvent",
-    "SynthesisRequest",
-    "TableColumn",
-    "TableInput",
-    "TableValue",
-    "TextInput",
-    "TextValue",
-    "ToggleInput",
-    "ToggleValue",
-    "VisibleWhen",
-    "WORKER_EVENT_VALIDATOR",
-    "WorkerEvent",
-    "WorkerState",
-    "ratio",
-]

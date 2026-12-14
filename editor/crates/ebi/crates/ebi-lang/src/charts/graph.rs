@@ -419,7 +419,7 @@ impl<const N: usize> Axes<N> {
         for (name, ends, len, dir) in specs {
             out.push(coordinates::axis(settings, name, ends, len, dir)?);
         }
-        Ok(Self(out.try_into().ok().expect("axis count")))
+        Ok(Self(out.try_into().expect("axis count")))
     }
 
     fn point(self, data: [f64; N]) -> Result<[f64; N], String> {

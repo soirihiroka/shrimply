@@ -68,9 +68,10 @@ use super::clipboard::{CopyText, Request};
 
 impl Dialog {
     pub(super) fn export_progress() -> Self {
-        Self::new(
+        Self::single(
             EXPORT_PROGRESS_TITLE,
-            vec![Choice::new("Cancel export", Command::CancelExport)],
+            "Cancel export",
+            Command::CancelExport,
         )
     }
 }
@@ -84,9 +85,7 @@ impl App {
             }
             Ok(())
         });
-        if let Err(error) = result {
-            self.report(error);
-        }
+        self.report_err(result);
     }
 
     fn activate_checked(
@@ -203,9 +202,8 @@ impl App {
                 }
             }
             Action::SettingsSearchResult(index) => self.select_settings_search_result(index),
-            Action::DropdownOption(index) => match self.choose_dropdown(index) {
-                Some(ChoiceAction::Callback(callback)) => callback(),
-                Some(ChoiceAction::Run(command)) => {
+            Action::DropdownOption(index) => {
+                if let Some(command) = self.choose_dropdown(index) {
                     if let Some(dialog) = &self.ui.dialog
                         && dialog.properties().is_none()
                     {
@@ -213,8 +211,7 @@ impl App {
                     }
                     self.command(command, None, event_loop)?;
                 }
-                None => {}
-            },
+            }
             Action::Project(index) => {
                 if let Screen::Launcher(launcher) = &self.screen
                     && let Some(entry) = launcher.model.project(index)
@@ -249,12 +246,10 @@ impl App {
                     && let Some(entry) = launcher.model.project(index)
                 {
                     self.ui.dialog = Some(
-                        Dialog::new(
+                        Dialog::single(
                             &entry.name,
-                            vec![Choice::new(
-                                "Delete Project…",
-                                Command::DeleteProject(entry.clone()),
-                            )],
+                            "Delete Project…",
+                            Command::DeleteProject(entry.clone()),
                         )
                         .message(launcher::project_details(entry)),
                     );
@@ -420,7 +415,7 @@ impl App {
                     .set_active_category(&doc.target, category.key);
                 self.inspector_tab = tab;
                 self.inspector_scroll.reset();
-                self.ui.controls.dispatch(nori_ui::ControlEvent::Cancel);
+                self.ui.cancel_controls();
                 self.ui.controls.focus(Some(action));
             }
             Action::ExpandSection(i) | Action::Section(i, _) => {
@@ -565,9 +560,7 @@ impl App {
         if !choice.enabled {
             return Ok(());
         }
-        let ChoiceAction::Run(command) = choice.action.clone() else {
-            return Ok(());
-        };
+        let command = choice.action.clone();
         let has_panel = dialog.panel.is_some();
         let has_export = dialog.export_page.is_some();
         let is_properties = dialog.properties().is_some();
@@ -632,10 +625,6 @@ impl App {
             }
             Command::Options(items) => {
                 self.present_dropdown(action, items);
-                Ok(())
-            }
-            Command::SettingsChoices(_, values) if has_panel => {
-                self.present_dropdown(action, values);
                 Ok(())
             }
             Command::PropertyOptions(property) => {
@@ -731,13 +720,12 @@ impl App {
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(location) = self.ui.dialog.as_ref().and_then(|d| d.location.as_ref()) {
             let cancel = location.picker.cancel.clone();
-            if let Err(error) = self.apply_settings_command(cancel, None) {
-                self.report(error);
-            }
+            let res = self.apply_settings_command(cancel, None);
+            self.report_err(res);
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(ChoiceAction::Run(Command::ConfirmRemux(batch))) = self
+        if let Some(Command::ConfirmRemux(batch)) = self
             .ui
             .dialog
             .as_ref()
@@ -890,9 +878,7 @@ impl App {
         } else {
             self.complete_picker(action, path, event_loop)
         };
-        if let Err(error) = result {
-            self.report(error);
-        }
+        self.report_err(result);
         self.window().request_redraw();
     }
 
@@ -936,12 +922,10 @@ impl App {
         if destination != path && destination.try_exists().map_err(|e| e.to_string())? {
             let message = destination.display().to_string();
             self.ui.push_modal(
-                Dialog::new(
+                Dialog::single(
                     "Replace existing file?",
-                    vec![Choice::new(
-                        "Replace",
-                        Command::ReplaceFile(action, destination),
-                    )],
+                    "Replace",
+                    Command::ReplaceFile(action, destination),
                 )
                 .warning()
                 .message(message),
@@ -956,9 +940,8 @@ impl App {
         action: project_menu::Action,
         event_loop: &ActiveEventLoop,
     ) {
-        if let Err(error) = self.project_action_checked(action, event_loop) {
-            self.report(error);
-        }
+        let res = self.project_action_checked(action, event_loop);
+        self.report_err(res);
     }
 
     fn project_action_checked(
@@ -1196,18 +1179,17 @@ impl App {
                 _ => sync.update(action)?,
             },
             Command::Settings(page) => self.show_settings(page),
+            Command::Appearance(selection) => self.set_appearance_selection(selection)?,
             Command::ThemeColor(accent) => self.change_theme_color(accent, input)?,
             Command::SelectSource(index) => {
                 self.activate_checked(Action::Source(index), event_loop)?
             }
             Command::DeleteProject(entry) => {
                 self.ui.dialog = Some(
-                    Dialog::new(
+                    Dialog::single(
                         "Delete project?",
-                        vec![Choice::new(
-                            "Delete Project",
-                            Command::ConfirmDeleteProject(entry.clone()),
-                        )],
+                        "Delete Project",
+                        Command::ConfirmDeleteProject(entry.clone()),
                     )
                     .warning()
                     .message(entry.name),
@@ -1234,9 +1216,6 @@ impl App {
             }
             Command::OpenFonts(name, google) => self.open_fonts((name, google), None),
             Command::EditColor(title, value, request) => self.edit_color(title, value, request),
-            Command::SettingsChoices(title, values) => {
-                self.open_settings_choices(title, values);
-            }
             Command::Timeline(ContextMenuAction::ExportAudio) => self.open_export(true)?,
             Command::Timeline(action) => {
                 let editor = self.active_editor()?;
@@ -1398,7 +1377,7 @@ impl App {
                     ("Delete folded track?", Command::DeleteFoldedTrack)
                 };
                 self.ui.dialog = Some(
-                    Dialog::new(title, vec![Choice::new("Delete", command)])
+                    Dialog::single(title, "Delete", command)
                         .warning()
                         .message(format!("{clip_count} clips will be removed.")),
                 );
@@ -1410,14 +1389,12 @@ impl App {
                 } else {
                     ContextRequest::CopyImage
                 };
-                if let Err(error) = self.capture_frame(Some(selection), action) {
-                    self.report(error);
-                }
+                let res = self.capture_frame(Some(selection), action);
+                self.report_err(res);
             }
             ContextMenuRequest::GenerateSpeech => {
-                if let Err(error) = self.open_caption() {
-                    self.report(error);
-                }
+                let res = self.open_caption();
+                self.report_err(res);
             }
             ContextMenuRequest::AdjustClipSpeed => {
                 let Ok(editor) = self.active_editor() else {
@@ -1426,11 +1403,8 @@ impl App {
                 match editor.timeline.clip_speed_adjustment() {
                     Ok(adjustment) => {
                         self.ui.dialog = Some(
-                            Dialog::new(
-                                "Clip speed (%)",
-                                vec![Choice::new("Apply", Command::Speed)],
-                            )
-                            .input(adjustment.percentage.to_string()),
+                            Dialog::single("Clip speed (%)", "Apply", Command::Speed)
+                                .input(adjustment.percentage.to_string()),
                         )
                     }
                     Err(error) => self.report(error),
@@ -1585,12 +1559,10 @@ impl App {
                 self.export = None;
                 self.status.clear();
                 let result = match outcome {
-                    Outcome::Complete(done) => Dialog::new(
+                    Outcome::Complete(done) => Dialog::single(
                         done.title,
-                        vec![Choice::new(
-                            "Show in Folder",
-                            Command::ShowFolder(done.path.clone()),
-                        )],
+                        "Show in Folder",
+                        Command::ShowFolder(done.path.clone()),
                     )
                     .message(done.path.display().to_string()),
                     Outcome::Cancelled => Dialog::new("Export cancelled", Vec::new()),

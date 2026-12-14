@@ -1,12 +1,14 @@
 use super::{Metadata, Mode};
 use crate::{
     DecodeControl, DecodeMode, DecodeOutcome, DecodedVisual, DecoderBackend, RgbFrameConverter,
-    VideoDecoderSession,
+    VideoDecoderSession, session::hw_frames_context,
 };
 use panko_core::Time;
-use shrimply_asset::{Asset, AssetSnapshot};
+use shrimply_asset::AssetSnapshot;
 use std::{
+    borrow::Borrow,
     collections::{HashMap, VecDeque},
+    hash::{Hash, Hasher},
     sync::{
         Arc, Condvar, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -27,10 +29,6 @@ pub struct Source {
 }
 
 impl Source {
-    pub fn open(asset: &Asset) -> Result<Self, String> {
-        Self::open_snapshot(asset.snapshot()?)
-    }
-
     pub fn open_snapshot(asset: AssetSnapshot) -> Result<Self, String> {
         let key = Arc::from(asset.cache_key());
         let session = open(&asset, DecoderBackend::Software, None)?;
@@ -97,7 +95,52 @@ struct Cursor {
     seen: u64,
 }
 
-type CursorKey = (Arc<str>, String);
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct CursorKey(Arc<str>, Arc<str>);
+
+#[derive(PartialEq, Eq)]
+struct CursorLookup<'a>(&'a str, &'a str);
+
+trait CursorKeyRef {
+    fn parts(&self) -> (&str, &str);
+}
+
+impl CursorKeyRef for CursorKey {
+    fn parts(&self) -> (&str, &str) {
+        (&self.0, &self.1)
+    }
+}
+
+impl CursorKeyRef for CursorLookup<'_> {
+    fn parts(&self) -> (&str, &str) {
+        (self.0, self.1)
+    }
+}
+
+impl<'a> Borrow<dyn CursorKeyRef + 'a> for CursorKey {
+    fn borrow(&self) -> &(dyn CursorKeyRef + 'a) {
+        self
+    }
+}
+
+impl PartialEq for dyn CursorKeyRef + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+
+impl Eq for dyn CursorKeyRef + '_ {}
+
+impl Hash for dyn CursorKeyRef + '_ {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.parts().hash(state);
+    }
+}
+
+fn within_forward_window(previous: Time, current: Time) -> bool {
+    current >= previous
+        && current.abs_diff(previous) <= Time::from_seconds(super::LOCAL_FORWARD_DECODE_SECONDS)
+}
 
 #[derive(Default)]
 struct Work {
@@ -117,10 +160,6 @@ pub struct Decoder {
 }
 
 impl Decoder {
-    pub fn software() -> Result<Self, String> {
-        Self::new(DecoderBackend::Software)
-    }
-
     pub fn new(backend: DecoderBackend) -> Result<Self, String> {
         let shared = Arc::new(Shared::default());
         let worker = shared.clone();
@@ -186,11 +225,11 @@ impl Decoder {
     ) -> Result<Option<Sample>, String> {
         let (lock, changed) = &*self.shared;
         let mut work = lock.lock().expect("Ika video work");
-        let key = (source.key.clone(), cursor.to_owned());
+        let lookup = CursorLookup(&source.key, cursor);
         let target = Target { time, mode };
         let epoch = work.epoch;
         let w = &mut *work;
-        let slot = if let Some(slot) = w.cursors.get_mut(&key) {
+        let slot = if let Some(slot) = w.cursors.get_mut(&lookup as &dyn CursorKeyRef) {
             if slot.seen != epoch {
                 super::reserve_frame(&mut w.pixels, source.metadata)?;
                 slot.seen = epoch;
@@ -198,18 +237,18 @@ impl Decoder {
             slot
         } else {
             super::reserve_frame(&mut w.pixels, source.metadata)?;
+            let key = CursorKey(source.key.clone(), Arc::from(cursor));
             w.order.push_back(key.clone());
-            let slot = w.cursors.entry(key.clone()).or_default();
+            let slot = w.cursors.entry(key).or_default();
             slot.seen = epoch;
             slot
         };
         if slot.requested != Some(target) {
             let generation = if mode != Mode::Playback
-                || slot.requested.is_none_or(|previous| {
-                    previous.mode != mode
-                        || time < previous.time
-                        || time.abs_diff(previous.time) > Time::from_seconds(1)
-                }) {
+                || slot
+                    .requested
+                    .is_none_or(|previous| previous.mode != mode || !within_forward_window(previous.time, time))
+            {
                 slot.result = slot.result.take().filter(Result::is_ok);
                 slot.generation.fetch_add(1, Ordering::AcqRel) + 1
             } else {
@@ -223,13 +262,16 @@ impl Decoder {
             });
             changed.notify_all();
         }
+        if mode != Mode::Export {
+            return slot.result.clone().transpose();
+        }
         loop {
             let slot = work
                 .cursors
-                .get(&key)
-                .filter(|slot| mode != Mode::Export || slot.requested == Some(target))
+                .get(&lookup as &dyn CursorKeyRef)
+                .filter(|slot| slot.requested == Some(target))
                 .ok_or("video request was superseded")?;
-            if mode != Mode::Export || !slot.running && slot.pending.is_none() {
+            if !slot.running && slot.pending.is_none() {
                 return slot.result.clone().transpose();
             }
             work = changed.wait(work).expect("Ika video completion");
@@ -393,10 +435,11 @@ fn sample(
 fn decode_sample(session: &mut Session, request: &Request) -> Result<Sample, String> {
     session.decoder.update_io_control(request.control.clone());
     let mode = if matches!(request.target.mode, Mode::Playback | Mode::Export)
-        && session.cached.as_ref().is_some_and(|cached| {
-            request.target.time >= cached.position
-                && request.target.time.abs_diff(cached.position) <= Time::from_seconds(1)
-        }) {
+        && session
+            .cached
+            .as_ref()
+            .is_some_and(|cached| within_forward_window(cached.position, request.target.time))
+    {
         if request.target.mode == Mode::Export {
             DecodeMode::ContinuousAccurate
         } else {
@@ -450,20 +493,18 @@ fn decode_sample(session: &mut Session, request: &Request) -> Result<Sample, Str
                 .into(),
         )
     } else {
-        use ffmpeg_next::{format::Pixel, sys::AVHWFramesContext};
+        use ffmpeg_next::format::Pixel;
         if matches!(
             native.format(),
             Pixel::VIDEOTOOLBOX | Pixel::CUDA | Pixel::VAAPI
-        ) {
-            let context = unsafe { (*native.as_ptr()).hw_frames_ctx.as_ref() };
-            if let Some(context) = context {
-                let format = unsafe { (*context.data.cast::<AVHWFramesContext>()).sw_format };
-                if !matches!(Pixel::from(format), Pixel::NV12 | Pixel::P010LE)
-                    && !(cfg!(target_os = "linux")
-                        && format == ffmpeg_next::sys::AVPixelFormat::AV_PIX_FMT_RGBA64LE)
-                {
-                    return Err("unsupported hardware video surface format".into());
-                }
+        ) && let Some(frames) = hw_frames_context(native)
+        {
+            let format = frames.sw_format;
+            if !matches!(Pixel::from(format), Pixel::NV12 | Pixel::P010LE)
+                && !(cfg!(target_os = "linux")
+                    && format == ffmpeg_next::sys::AVPixelFormat::AV_PIX_FMT_RGBA64LE)
+            {
+                return Err("unsupported hardware video surface format".into());
             }
         }
         None

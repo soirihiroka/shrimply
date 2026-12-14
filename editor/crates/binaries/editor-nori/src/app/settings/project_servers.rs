@@ -14,39 +14,59 @@ use shrimply_project_service::discovery::DiscoveredServer;
 use shrimply_project_service::{self as service, ProjectClient, ServerVersion, StorageInfoReply};
 use std::time::{Duration, Instant};
 
-type SignIn = Result<(Option<String>, String), String>;
 type VersionResult = Result<ServerVersion, String>;
 type StorageResult = Result<Option<StorageInfoReply>, String>;
-type DiscoveryResult = Result<Vec<DiscoveredServer>, String>;
 const VERSION_REFRESH_INTERVAL: Duration = Duration::from_secs(30);
+const UNREACHABLE: &str = "Could not reach a Shrimply server at this URL";
 
-fn spawn_query<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Receiver<T> {
-    let (sender, receiver) = async_channel::bounded(1);
-    std::thread::spawn(move || {
-        let _ = sender.send_blocking(work());
-    });
-    receiver
+struct Query<T>(Option<Receiver<Result<T, String>>>);
+
+impl<T> Default for Query<T> {
+    fn default() -> Self {
+        Self(None)
+    }
 }
 
-fn ready<T>(rx: &Receiver<T>) -> bool {
-    !rx.is_empty() || rx.is_closed()
-}
+impl<T: Send + 'static> Query<T> {
+    fn spawn(work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Self {
+        let (sender, receiver) = async_channel::bounded(1);
+        std::thread::spawn(move || {
+            let _ = sender.send_blocking(work());
+        });
+        Self(Some(receiver))
+    }
 
-fn recv_result<T>(
-    rx: &Receiver<Result<T, String>>,
-    closed: impl FnOnce() -> String,
-) -> Option<Result<T, String>> {
-    match rx.try_recv() {
-        Ok(result) => Some(result),
-        Err(TryRecvError::Empty) => None,
-        Err(TryRecvError::Closed) => Some(Err(closed())),
+    fn is_pending(&self) -> bool {
+        self.0.is_some()
+    }
+
+    fn is_ready(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|rx| !rx.is_empty() || rx.is_closed())
+    }
+
+    fn is_done_or_ready(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_none_or(|rx| !rx.is_empty() || rx.is_closed())
+    }
+
+    fn poll(&mut self, closed: impl FnOnce() -> String) -> Option<Result<T, String>> {
+        let result = match self.0.as_ref()?.try_recv() {
+            Ok(result) => Some(result),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Closed) => Some(Err(closed())),
+        }?;
+        self.0 = None;
+        Some(result)
     }
 }
 
 struct VersionCheck {
     url: String,
     result: Option<VersionResult>,
-    receiver: Option<Receiver<VersionResult>>,
+    query: Query<ServerVersion>,
     refresh_at: Instant,
 }
 
@@ -55,26 +75,25 @@ impl VersionCheck {
         Self {
             url,
             result: None,
-            receiver: None,
+            query: Query::default(),
             refresh_at: Instant::now(),
         }
     }
 
     fn poll(&mut self) {
-        if let Some(receiver) = &self.receiver {
-            let Some(result) = recv_result(receiver, String::new) else {
-                return;
-            };
+        if let Some(result) = self.query.poll(String::new) {
             self.result = Some(result);
-            self.receiver = None;
+        }
+        if self.query.is_pending() {
+            return;
         }
         let now = Instant::now();
         if now >= self.refresh_at {
             let url = self.url.clone();
-            self.receiver = Some(spawn_query(move || {
+            self.query = Query::spawn(move || {
                 ProjectClient::new(&url)
                     .and_then(|client| client.version().map_err(|error| error.to_string()))
-            }));
+            });
             self.refresh_at = now + VERSION_REFRESH_INTERVAL;
         }
     }
@@ -82,26 +101,25 @@ impl VersionCheck {
 
 pub(super) struct Config {
     pub url: String,
-    receiver: Receiver<StorageResult>,
+    query: Query<Option<StorageInfoReply>>,
     storage: Option<StorageResult>,
 }
 
 impl Config {
     pub(super) fn new(url: String) -> Self {
         let endpoint = url.clone();
-        let receiver = spawn_query(move || {
-            ProjectClient::new(&endpoint)
-                .and_then(|client| client.storage_info().map_err(|error| error.to_string()))
-        });
         Self {
             url,
-            receiver,
+            query: Query::spawn(move || {
+                ProjectClient::new(&endpoint)
+                    .and_then(|client| client.storage_info().map_err(|error| error.to_string()))
+            }),
             storage: None,
         }
     }
 
     pub(super) fn storage_ready(&self) -> bool {
-        self.storage_pending() && ready(&self.receiver)
+        self.storage_pending() && self.query.is_ready()
     }
 
     pub(super) fn storage_pending(&self) -> bool {
@@ -111,30 +129,31 @@ impl Config {
 
 #[derive(Default)]
 pub(super) struct Settings {
-    sign_in: Option<Receiver<SignIn>>,
+    sign_in: Query<(Option<String>, String)>,
     error: Option<String>,
     versions: Vec<VersionCheck>,
-    discovery: Option<Receiver<DiscoveryResult>>,
+    discovery: Query<Vec<DiscoveredServer>>,
     discoveries: Option<DiscoveryState>,
 }
 
 impl Settings {
     pub(super) fn pending(&self) -> bool {
-        self.sign_in.is_some()
+        self.sign_in.is_pending()
     }
 
     pub(super) fn form_result_ready(&self, signing_in: bool, discovering: bool) -> bool {
-        (signing_in && self.sign_in.as_ref().is_none_or(ready))
-            || (discovering && self.discovery.as_ref().is_none_or(ready))
+        (signing_in && self.sign_in.is_done_or_ready())
+            || (discovering && self.discovery.is_done_or_ready())
     }
 
     pub(super) fn versions_ready(&self) -> bool {
         let now = Instant::now();
         self.versions.iter().any(|check| {
-            check
-                .receiver
-                .as_ref()
-                .map_or(now >= check.refresh_at, ready)
+            if check.query.is_pending() {
+                check.query.is_ready()
+            } else {
+                now >= check.refresh_at
+            }
         })
     }
 
@@ -144,12 +163,7 @@ impl Settings {
         document: &mut SettingsDocument,
         config: Option<&mut Config>,
     ) {
-        if let Some(result) = self
-            .discovery
-            .as_ref()
-            .and_then(|rx| recv_result(rx, String::new))
-        {
-            self.discovery = None;
+        if let Some(result) = self.discovery.poll(String::new) {
             self.discoveries = Some(match result {
                 Ok(servers) if servers.is_empty() => DiscoveryState {
                     message: text("No project servers found on this network").into_owned(),
@@ -174,10 +188,8 @@ impl Settings {
         document.project_server_discovery = self.discoveries.clone();
         if let Some(result) = self
             .sign_in
-            .as_ref()
-            .and_then(|rx| recv_result(rx, || "Project server sign-in stopped".into()))
+            .poll(|| "Project server sign-in stopped".into())
         {
-            self.sign_in = None;
             self.error = result
                 .and_then(|(previous, url)| {
                     service::update_server(store, previous.as_deref(), Some(&url))?;
@@ -210,9 +222,7 @@ impl Settings {
                 let url = &check.url;
                 let subtitle = match &check.result {
                     Some(Ok(v)) => text_args("Version %{version}", &[("version", v.to_string())]),
-                    Some(Err(_)) => {
-                        text("Could not reach a Shrimply server at this URL").into_owned()
-                    }
+                    Some(Err(_)) => text(UNREACHABLE).into_owned(),
                     None => text("Checking…").into_owned(),
                 };
                 SettingsListRow {
@@ -232,7 +242,7 @@ impl Settings {
                             text("Delete Server"),
                             SettingsCommand::ProjectServerRemove { url: url.clone() },
                         )
-                        .enabled(self.sign_in.is_none()),
+                        .enabled(!self.pending()),
                     ],
                     ..Default::default()
                 }
@@ -249,7 +259,7 @@ impl Settings {
                         radio: false,
                         actions_label: text("Server actions").into_owned(),
                         rows,
-                        add: Some(editor("Add Server", None, self.sign_in.is_none())),
+                        add: Some(editor("Add Server", None, !self.pending())),
                     },
                 )],
             ),
@@ -258,7 +268,7 @@ impl Settings {
 
     pub(super) fn refresh(&mut self, url: &str) {
         if let Some(check) = self.versions.iter_mut().find(|c| c.url == url)
-            && check.receiver.is_none()
+            && !check.query.is_pending()
         {
             check.refresh_at = Instant::now();
         }
@@ -283,16 +293,13 @@ impl Settings {
                 connection.push(server_info_row("Version", &status.to_string()));
                 connection.push(server_info_row("Protocol", &status.protocol.to_string()));
             }
-            Some(Err(_)) => connection.push(server_info_row(
-                "Status",
-                &text("Could not reach a Shrimply server at this URL"),
-            )),
+            Some(Err(_)) => connection.push(server_info_row("Status", &text(UNREACHABLE))),
             None => connection.push(SettingsRow::loading("Connecting…")),
         }
         if config.storage.is_none() {
-            config.storage = recv_result(&config.receiver, || {
-                text("Could not read server storage information").into_owned()
-            });
+            config.storage = config
+                .query
+                .poll(|| text("Could not read server storage information").into_owned());
         }
         let storage = match &config.storage {
             Some(Ok(Some(info))) => vec![
@@ -324,15 +331,15 @@ impl Settings {
     pub(super) fn apply(
         &mut self,
         store: &SharedPreferences,
-        command: &SettingsCommand,
+        command: SettingsCommand,
     ) -> Result<(), String> {
-        if self.sign_in.is_some() {
+        if self.pending() {
             return Err("Project server sign-in is already running".into());
         }
         self.error = None;
         match command {
             SettingsCommand::ProjectServerDiscover => {
-                self.discovery = Some(spawn_query(service::discovery::discover));
+                self.discovery = Query::spawn(service::discovery::discover);
                 self.discoveries = Some(DiscoveryState {
                     pending: true,
                     message: text("Looking for nearby project servers…").into_owned(),
@@ -341,7 +348,7 @@ impl Settings {
                 Ok(())
             }
             SettingsCommand::ProjectServerRemove { url } => {
-                service::update_server(store, Some(url), None)
+                service::update_server(store, Some(&url), None)
             }
             SettingsCommand::ProjectServerSignIn {
                 previous,
@@ -349,16 +356,10 @@ impl Settings {
                 username,
                 password,
             } => {
-                let (previous, address, username, password) = (
-                    previous.clone(),
-                    address.clone(),
-                    username.clone(),
-                    password.clone(),
-                );
-                self.sign_in = Some(spawn_query(move || {
+                self.sign_in = Query::spawn(move || {
                     ProjectClient::sign_in(&address, &username, &password)
                         .map(|url| (previous, url))
-                }));
+                });
                 Ok(())
             }
             _ => Err("Unknown project server action".into()),

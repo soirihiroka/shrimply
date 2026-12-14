@@ -5,12 +5,13 @@ use lyon_tessellation::{
     path::Path,
 };
 use panko::{Vec2, Vec3};
-use shrimply_scene_3d::{MeshMaterial, ObjMesh, TextureAtlas};
+use shrimply_scene_3d::{
+    ObjMesh,
+    extrude::{MeshBuilder, empty_mesh, safe_roundness},
+};
 
 use crate::Shape3dError;
 
-const MAX_BEVEL_MITER: f32 = 2.0;
-const SMOOTH_NORMAL_DOT_THRESHOLD: f32 = 0.8;
 const BASE_RADIAL_SEGMENTS: u32 = 8;
 const RADIAL_SEGMENTS_PER_SMOOTHNESS: u32 = 6;
 const BASE_VERTICAL_SEGMENTS: u32 = 4;
@@ -46,22 +47,20 @@ pub(crate) fn extrude(
         )
         .map_err(|error| Shape3dError(format!("tessellate 3D shape: {error:?}")))?;
     let half_depth = depth * 0.5;
-    let requested_roundness = requested_roundness.clamp(0.0, half_depth);
-    let roundness = safe_roundness(&contours, requested_roundness);
+    let roundness = safe_roundness(&contours, requested_roundness.clamp(0.0, half_depth), true);
     let mut mesh = MeshBuilder::default();
     for triangle in fill.indices.as_chunks::<3>().0 {
-        let points = [
-            fill.vertices[triangle[0] as usize],
-            fill.vertices[triangle[1] as usize],
-            fill.vertices[triangle[2] as usize],
-        ];
+        let points = triangle.map(|idx| {
+            let p = fill.vertices[idx as usize];
+            Vec2::new(p.x, p.y)
+        });
         mesh.cap(points, half_depth, true);
         mesh.cap(points, -half_depth, false);
     }
     for contour in contours {
-        mesh.extrude_contour(&contour, half_depth, roundness, smoothness);
+        mesh.extrude_contour(&contour, half_depth, roundness, smoothness, true);
     }
-    mesh.finish()
+    Ok(mesh.finish())
 }
 
 pub(crate) fn sphere(size: Vec3, smoothness: u32) -> Result<ObjMesh, Shape3dError> {
@@ -161,7 +160,7 @@ pub(crate) fn capsule(size: Vec3, smoothness: u32) -> Result<ObjMesh, Shape3dErr
             mesh.quad([a, b, c, d], [na, nb, nc, nd]);
         }
     }
-    mesh.finish()
+    Ok(mesh.finish())
 }
 
 pub(crate) fn cone(
@@ -248,7 +247,7 @@ pub(crate) fn cone(
             ],
         );
     }
-    mesh.finish()
+    Ok(mesh.finish())
 }
 
 fn parametric(
@@ -270,337 +269,5 @@ fn parametric(
             mesh.quad([a, b, c, d], [na, nb, nc, nd]);
         }
     }
-    mesh.finish()
-}
-
-fn contour_outward(contour: &[Vec2]) -> Option<Vec<Vec2>> {
-    let area = signed_area(contour);
-    if area.abs() <= f32::EPSILON {
-        return None;
-    }
-    Some(
-        (0..contour.len())
-            .map(|index| {
-                let previous = contour[(index + contour.len() - 1) % contour.len()];
-                let current = contour[index];
-                let next = contour[(index + 1) % contour.len()];
-                let edge_normal = |from: Vec2, to: Vec2| {
-                    let edge = (to - from).normalize_or_zero();
-                    if area > 0.0 {
-                        Vec2::new(edge.y, -edge.x)
-                    } else {
-                        Vec2::new(-edge.y, edge.x)
-                    }
-                };
-                let a = edge_normal(previous, current);
-                let b = edge_normal(current, next);
-                let direction = (a + b).normalize_or_zero();
-                direction * (1.0 / direction.dot(a).abs().max(0.5)).min(MAX_BEVEL_MITER)
-            })
-            .collect(),
-    )
-}
-
-fn edge_normals(contour: &[Vec2]) -> Option<Vec<Vec2>> {
-    let area = signed_area(contour);
-    (area.abs() > f32::EPSILON).then(|| {
-        contour
-            .iter()
-            .zip(contour.iter().cycle().skip(1))
-            .map(|(from, to)| {
-                let edge = (*to - *from).normalize_or_zero();
-                if area > 0.0 {
-                    Vec2::new(edge.y, -edge.x)
-                } else {
-                    Vec2::new(-edge.y, edge.x)
-                }
-            })
-            .collect()
-    })
-}
-
-fn signed_area(contour: &[Vec2]) -> f32 {
-    contour
-        .iter()
-        .zip(contour.iter().cycle().skip(1))
-        .map(|(a, b)| a.perp_dot(*b))
-        .sum()
-}
-
-fn safe_roundness(contours: &[Vec<Vec2>], requested: f32) -> f32 {
-    if requested <= 0.0 || bevel_is_valid(contours, requested) {
-        return requested;
-    }
-    let mut low = 0.0;
-    let mut high = requested;
-    for _ in 0..12 {
-        let candidate = (low + high) * 0.5;
-        if bevel_is_valid(contours, candidate) {
-            low = candidate;
-        } else {
-            high = candidate;
-        }
-    }
-    low * 0.95
-}
-
-fn bevel_is_valid(contours: &[Vec<Vec2>], roundness: f32) -> bool {
-    let rings = contours
-        .iter()
-        .map(|contour| {
-            let outward = contour_outward(contour)?;
-            let ring = contour
-                .iter()
-                .zip(outward)
-                .map(|(point, normal)| *point + normal * roundness)
-                .collect::<Vec<_>>();
-            (signed_area(contour) * signed_area(&ring) > 0.0).then_some(ring)
-        })
-        .collect::<Option<Vec<_>>>();
-    let Some(rings) = rings else {
-        return false;
-    };
-    for (contour_index, contour) in rings.iter().enumerate() {
-        for edge in 0..contour.len() {
-            for other in (edge + 1)..contour.len() {
-                let edge_next = (edge + 1) % contour.len();
-                let other_next = (other + 1) % contour.len();
-                if other == edge_next || other_next == edge {
-                    continue;
-                }
-                if segments_cross(
-                    contour[edge],
-                    contour[edge_next],
-                    contour[other],
-                    contour[other_next],
-                ) {
-                    return false;
-                }
-            }
-        }
-        for other in &rings[(contour_index + 1)..] {
-            for edge in 0..contour.len() {
-                for other_edge in 0..other.len() {
-                    if segments_cross(
-                        contour[edge],
-                        contour[(edge + 1) % contour.len()],
-                        other[other_edge],
-                        other[(other_edge + 1) % other.len()],
-                    ) {
-                        return false;
-                    }
-                }
-            }
-        }
-    }
-    true
-}
-
-fn segments_cross(a: Vec2, b: Vec2, c: Vec2, d: Vec2) -> bool {
-    let side = |p: Vec2, q: Vec2, r: Vec2| (q - p).perp_dot(r - p);
-    side(a, b, c) * side(a, b, d) < 0.0 && side(c, d, a) * side(c, d, b) < 0.0
-}
-
-#[derive(Default)]
-struct MeshBuilder {
-    positions: Vec<[f32; 4]>,
-    normals: Vec<[f32; 4]>,
-    triangles: Vec<[u32; 4]>,
-    face_normals: Vec<[f32; 4]>,
-}
-
-impl MeshBuilder {
-    fn cap(&mut self, points: [Point; 3], z: f32, front: bool) {
-        let mut positions = points.map(|point| Vec3::new(point.x, point.y, z));
-        if (((positions[1] - positions[0]).cross(positions[2] - positions[0])).z > 0.0) != front {
-            positions.swap(1, 2);
-        }
-        self.triangle(positions, [Vec3::Z * if front { 1.0 } else { -1.0 }; 3]);
-    }
-
-    fn extrude_contour(
-        &mut self,
-        contour: &[Vec2],
-        half_depth: f32,
-        roundness: f32,
-        smoothness: u32,
-    ) {
-        let Some(outward) = contour_outward(contour) else {
-            return;
-        };
-        let Some(edges) = edge_normals(contour) else {
-            return;
-        };
-        let vertex_normal = |index: usize, face_edge: usize| {
-            let previous = edges[(index + edges.len() - 1) % edges.len()];
-            let next = edges[index];
-            if previous.dot(next) >= SMOOTH_NORMAL_DOT_THRESHOLD {
-                (previous + next).normalize_or_zero()
-            } else {
-                edges[face_edge]
-            }
-        };
-        let bevel_segments = if roundness > 0.0 { smoothness } else { 0 };
-        let side_z = half_depth - roundness;
-        for side in [1.0_f32, -1.0] {
-            for segment in 0..bevel_segments {
-                let angles = [segment, segment + 1].map(|value| {
-                    value as f32 / bevel_segments as f32 * std::f32::consts::FRAC_PI_2
-                });
-                for index in 0..contour.len() {
-                    let next = (index + 1) % contour.len();
-                    let normal_a = vertex_normal(index, index);
-                    let normal_b = vertex_normal(next, index);
-                    let vertex = |position: Vec2, offset: Vec2, angle: f32| {
-                        (position + offset * roundness * angle.sin())
-                            .extend(side * (half_depth - roundness * (1.0 - angle.cos())))
-                    };
-                    let normal = |value: Vec2, angle: f32| {
-                        Vec3::new(
-                            value.x * angle.sin(),
-                            value.y * angle.sin(),
-                            side * angle.cos(),
-                        )
-                        .normalize_or_zero()
-                    };
-                    self.oriented_quad(
-                        [
-                            vertex(contour[index], outward[index], angles[0]),
-                            vertex(contour[next], outward[next], angles[0]),
-                            vertex(contour[next], outward[next], angles[1]),
-                            vertex(contour[index], outward[index], angles[1]),
-                        ],
-                        [
-                            normal(normal_a, angles[0]),
-                            normal(normal_b, angles[0]),
-                            normal(normal_b, angles[1]),
-                            normal(normal_a, angles[1]),
-                        ],
-                        edges[index],
-                    );
-                }
-            }
-        }
-        for index in 0..contour.len() {
-            let next = (index + 1) % contour.len();
-            let a2 = contour[index] + outward[index] * roundness;
-            let b2 = contour[next] + outward[next] * roundness;
-            let normal_a = vertex_normal(index, index).extend(0.0);
-            let normal_b = vertex_normal(next, index).extend(0.0);
-            self.oriented_quad(
-                [
-                    a2.extend(side_z),
-                    b2.extend(side_z),
-                    b2.extend(-side_z),
-                    a2.extend(-side_z),
-                ],
-                [normal_a, normal_b, normal_b, normal_a],
-                edges[index],
-            );
-        }
-    }
-
-    fn oriented_quad(&mut self, positions: [Vec3; 4], normals: [Vec3; 4], outward: Vec2) {
-        let geometric = (positions[1] - positions[0]).cross(positions[2] - positions[0]);
-        if geometric.truncate().dot(outward) >= 0.0 {
-            self.quad(positions, normals);
-        } else {
-            self.triangle(
-                [positions[0], positions[2], positions[1]],
-                [normals[0], normals[2], normals[1]],
-            );
-            self.triangle(
-                [positions[0], positions[3], positions[2]],
-                [normals[0], normals[3], normals[2]],
-            );
-        }
-    }
-
-    fn quad(&mut self, positions: [Vec3; 4], normals: [Vec3; 4]) {
-        self.triangle(
-            [positions[0], positions[1], positions[2]],
-            [normals[0], normals[1], normals[2]],
-        );
-        self.triangle(
-            [positions[0], positions[2], positions[3]],
-            [normals[0], normals[2], normals[3]],
-        );
-    }
-
-    fn triangle(&mut self, positions: [Vec3; 3], normals: [Vec3; 3]) {
-        let face = (positions[1] - positions[0])
-            .cross(positions[2] - positions[0])
-            .normalize_or_zero();
-        if face == Vec3::ZERO {
-            return;
-        }
-        let Ok(first) = u32::try_from(self.positions.len()) else {
-            return;
-        };
-        self.positions
-            .extend(positions.map(|position| position.extend(1.0).to_array()));
-        self.normals
-            .extend(normals.map(|normal| normal.normalize_or_zero().extend(0.0).to_array()));
-        self.triangles.push([first, first + 1, first + 2, 0]);
-        self.face_normals.push(face.extend(0.0).to_array());
-    }
-
-    fn finish(self) -> Result<ObjMesh, Shape3dError> {
-        if self.positions.is_empty() {
-            return Ok(empty_mesh());
-        }
-        let first = position3(self.positions[0]);
-        let (minimum, maximum) = self
-            .positions
-            .iter()
-            .skip(1)
-            .map(|position| position3(*position))
-            .fold((first, first), |(minimum, maximum), position| {
-                (minimum.min(position), maximum.max(position))
-            });
-        let center = (minimum + maximum) * 0.5;
-        let radius = self
-            .positions
-            .iter()
-            .map(|position| (position3(*position) - center).length())
-            .fold(0.0, f32::max)
-            .max(f32::EPSILON);
-        let vertex_count = self.positions.len();
-        let triangle_count = self.triangles.len();
-        Ok(ObjMesh {
-            positions: self.positions,
-            normals: self.normals,
-            tangents: vec![[1.0, 0.0, 0.0, 1.0]; vertex_count],
-            tex_coords_0: vec![[0.0; 4]; vertex_count],
-            tex_coords_1: vec![[0.0; 4]; vertex_count],
-            colors: vec![shrimply_property_model::Color::WHITE; vertex_count],
-            materials: vec![MeshMaterial::default(); triangle_count],
-            texture_atlas: TextureAtlas::default(),
-            face_normals: self.face_normals,
-            triangles: self.triangles,
-            source_center: center,
-            source_radius: radius,
-        })
-    }
-}
-
-fn position3(position: [f32; 4]) -> Vec3 {
-    Vec3::new(position[0], position[1], position[2])
-}
-
-fn empty_mesh() -> ObjMesh {
-    ObjMesh {
-        positions: Vec::new(),
-        normals: Vec::new(),
-        tangents: Vec::new(),
-        tex_coords_0: Vec::new(),
-        tex_coords_1: Vec::new(),
-        colors: Vec::new(),
-        materials: Vec::new(),
-        texture_atlas: TextureAtlas::default(),
-        face_normals: Vec::new(),
-        triangles: Vec::new(),
-        source_center: Vec3::ZERO,
-        source_radius: 1.0,
-    }
+    Ok(mesh.finish())
 }

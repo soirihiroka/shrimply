@@ -29,12 +29,10 @@ fn main() {
     let render_shaders = manifest.join("../../../render/render-core/shaders");
     let shared_modules = manifest.join("../ika-compositing/shaders/modules");
     let vision_shaders = manifest.join("../../../../../vendor/vision/shaders");
-    let local_shaders = manifest.join("shaders");
 
     let kernels_list = render_shaders.join("kernels.txt");
     println!("cargo:rerun-if-changed={}", kernels_list.display());
     println!("cargo:rerun-if-changed={}", vision_shaders.display());
-    println!("cargo:rerun-if-changed={}", local_shaders.display());
 
     let mut module_names: Vec<String> = fs::read_to_string(&kernels_list)
         .expect("read render-core/shaders/kernels.txt")
@@ -115,20 +113,6 @@ fn main() {
     }
     table.push_str("];\n");
     generated.push_str(&table);
-
-    // Mipmap blit shader for preview textures
-    let mip_compiler = shrimply_slang_build::Compiler::new(&local_shaders, &output);
-    let mips = mip_compiler.compile(
-        &local_shaders.join("video_mips.slang"),
-        shrimply_slang_build::Target::Wgsl,
-        &["vertex", "fragment"],
-    );
-    generated.push_str(&shrimply_slang_build::generate_wgpu_module(
-        "video_mips",
-        &mips.filename,
-        &mips.abi,
-        &mips.reflection,
-    ));
 
     fs::write(output.join("kernels.rs"), generated).expect("write WGSL compute kernel table");
 }

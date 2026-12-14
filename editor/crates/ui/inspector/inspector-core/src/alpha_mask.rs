@@ -11,11 +11,6 @@ const SHAPE_COMMIT: &str = "alpha-mask-shape";
 const INVERT_COMMIT: &str = "invert-alpha-mask";
 const VECTOR_COMMIT: &str = "visual-alpha-mask-vector";
 const SCALAR_COMMIT: &str = "visual-alpha-mask-scalar";
-const SHAPE_CHOICES: [(AlphaMaskShape, &str, &str); 3] = [
-    (AlphaMaskShape::Rectangle, "rectangle", "Rectangle"),
-    (AlphaMaskShape::Ellipse, "ellipse", "Ellipse"),
-    (AlphaMaskShape::Polygon, "polygon", "Polygon"),
-];
 
 pub(crate) fn attach(
     mut item: crate::InspectorItem,
@@ -37,40 +32,45 @@ pub(crate) fn attach(
         return item;
     };
 
-    let shape_key = SHAPE_CHOICES
-        .iter()
-        .find_map(|(shape, value, _)| (*shape == mask.shape).then_some(*value))
-        .expect("current alpha-mask shape must be a declared choice");
-    let shape_opts: Vec<_> = SHAPE_CHOICES.iter().map(|&(_, v, l)| (v, l)).collect();
     let def = NumberSpec::default();
     let pct = num(0.0, 100.0, 1.0, 1, "%");
     let mut b = SectionBuilder::new(base, runtime).commits(SCALAR_COMMIT, VECTOR_COMMIT, "");
-    b.choice("shape", "Shape", shape_key, &shape_opts, SHAPE_COMMIT)
-        .toggle("invert", "Invert", mask.invert, INVERT_COMMIT)
-        .vec2(
-            "center",
-            "Center",
-            &mask.center,
-            num(def.minimum, def.maximum, 0.01, 2, "x"),
-            false,
-        )
-        .vec2_prefixes(
-            "size",
-            "Size",
-            &mask.size,
-            num(0.0, def.maximum, 0.01, 2, "x"),
-            ["W", "H"],
-            false,
-        )
-        .f32_mapped(
-            "rotation_degrees",
-            "Rotation",
-            &mask.rotation_degrees,
-            num(def.minimum, def.maximum, 1.0, 1, "°"),
-            NumberMapping::Linear,
-            true,
-            false,
-        );
+    b.enum_choice(
+        "shape",
+        "Shape",
+        mask.shape,
+        &[
+            (AlphaMaskShape::Rectangle, "Rectangle"),
+            (AlphaMaskShape::Ellipse, "Ellipse"),
+            (AlphaMaskShape::Polygon, "Polygon"),
+        ],
+        SHAPE_COMMIT,
+    )
+    .toggle("invert", "Invert", mask.invert, INVERT_COMMIT)
+    .vec2(
+        "center",
+        "Center",
+        &mask.center,
+        num(def.minimum, def.maximum, 0.01, 2, "x"),
+        false,
+    )
+    .vec2_prefixes(
+        "size",
+        "Size",
+        &mask.size,
+        num(0.0, def.maximum, 0.01, 2, "x"),
+        ["W", "H"],
+        false,
+    )
+    .f32_mapped(
+        "rotation_degrees",
+        "Rotation",
+        &mask.rotation_degrees,
+        num(def.minimum, def.maximum, 1.0, 1, "°"),
+        NumberMapping::Linear,
+        true,
+        false,
+    );
     for (include, field, label, tl) in [
         (
             mask.shape == AlphaMaskShape::Rectangle,

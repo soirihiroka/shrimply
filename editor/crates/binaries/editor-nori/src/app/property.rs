@@ -49,35 +49,31 @@ impl Text {
     }
 }
 
-impl Editor {
-    pub(crate) fn inspector_field(&self, action: Action) -> Option<&TextField> {
-        match action {
-            Action::InspectorText(i) => Some(&self.inspector_state.fields.get(&i)?.field),
+macro_rules! inspector_field {
+    ($self:expr, $action:expr, $($mut:ident)? ; $get:ident, $text:ident) => {
+        match $action {
+            Action::InspectorText(i) => Some(& $($mut)? $self.inspector_state.fields.$get(&i)?.field),
             Action::ExpressionText(i, part) => Some(
-                self.inspector_state
+                $self
+                    .inspector_state
                     .graphs
                     .expressions
                     .active
-                    .get(&i)?
-                    .text(part),
+                    .$get(&i)?
+                    .$text(part),
             ),
             _ => None,
         }
+    };
+}
+
+impl Editor {
+    pub(crate) fn inspector_field(&self, action: Action) -> Option<&TextField> {
+        inspector_field!(self, action, ; get, text)
     }
 
     pub(super) fn inspector_field_mut(&mut self, action: Action) -> Option<&mut TextField> {
-        match action {
-            Action::InspectorText(i) => Some(&mut self.inspector_state.fields.get_mut(&i)?.field),
-            Action::ExpressionText(i, part) => Some(
-                self.inspector_state
-                    .graphs
-                    .expressions
-                    .active
-                    .get_mut(&i)?
-                    .text_mut(part),
-            ),
-            _ => None,
-        }
+        inspector_field!(self, action, mut ; get_mut, text_mut)
     }
 
     pub(super) fn update_text(&mut self, index: usize) -> Result<(), String> {
@@ -424,10 +420,10 @@ impl Property {
 }
 
 impl Edit {
-    pub(super) fn step(&mut self, increase: bool) -> bool {
+    pub(super) fn step(&mut self, increase: bool) {
         let control = &self.property.control;
         let Some(value) = number::parse_fraction(self.field.text()) else {
-            return true;
+            return;
         };
         let spec = config(control);
         let next = if increase {
@@ -444,7 +440,6 @@ impl Edit {
         self.field.select_all();
         self.field.insert(&text);
         self.field.select_all();
-        true
     }
 
     pub(super) fn commit(self, editor: &mut Editor) -> Result<(), String> {
@@ -527,11 +522,10 @@ impl App {
         if commit && !scrub.drag.moved() {
             return false;
         }
-        self.ui.controls.dispatch(nori_ui::ControlEvent::Cancel);
-        if let Screen::Editor(editor) = &mut self.screen
-            && let Err(error) = scrub.finish(editor, commit)
-        {
-            self.report(error);
+        self.ui.cancel_controls();
+        if let Screen::Editor(editor) = &mut self.screen {
+            let res = scrub.finish(editor, commit);
+            self.report_err(res);
         }
         true
     }
@@ -642,12 +636,10 @@ impl App {
                 let property = Rc::new(property);
                 let control = &property.control;
                 self.ui.dialog = Some(
-                    Dialog::new(
+                    Dialog::single(
                         &control.label,
-                        vec![Choice::new(
-                            "Apply",
-                            Command::PropertyValue(property.clone(), None),
-                        )],
+                        "Apply",
+                        Command::PropertyValue(property.clone(), None),
                     )
                     .color(
                         picker::property_color(control),

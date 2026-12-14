@@ -975,13 +975,14 @@ impl Compiler<'_, '_, '_> {
             ));
         }
         let name = builtin.name;
-        let args = || join_csv(values.iter().map(|(_, v)| v.as_str()));
+        let args =
+            |vs: &[(ShaderType, std::string::String)]| join_csv(vs.iter().map(|(_, v)| v.as_str()));
         let call = match name {
             "Rgb" => {
                 if values.len() == 3 {
                     values.push((Number, "1.0f".into()));
                 }
-                return Ok((Color, format!("vec4f({})", args())));
+                return Ok((Color, format!("vec4f({})", args(&values))));
             }
             "sin" | "cos" | "tan" | "asin" | "acos" | "atan" | "atan2" | "abs" | "floor"
             | "ceil" | "trunc" | "sign" | "sqrt" | "exp" | "exp2" | "log2" | "min" | "max"
@@ -992,7 +993,7 @@ impl Compiler<'_, '_, '_> {
             }
             "ln" => "log",
             "lerp" => "mix",
-            "hypot" => return Ok((Number, format!("length(vec2f({}))", args()))),
+            "hypot" => return Ok((Number, format!("length(vec2f({}))", args(&values)))),
             _ => {
                 return Err(scope.error(
                     format!("'{name}' is not supported inside Ebi shaders"),
@@ -1000,7 +1001,7 @@ impl Compiler<'_, '_, '_> {
                 ));
             }
         };
-        Ok((Number, format!("{call}({})", args())))
+        Ok((Number, format!("{call}({})", args(&values))))
     }
 }
 

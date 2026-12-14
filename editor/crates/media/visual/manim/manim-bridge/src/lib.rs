@@ -1,6 +1,6 @@
 use hashbrown::HashMap;
 use panko_core::Fraction;
-use shrimply_asset::{Asset, AssetSnapshot};
+use shrimply_asset::Asset;
 use shrimply_local_ipc::{Listener as WorkerListener, Stream as WorkerStream};
 pub use shrimply_manim_ir::{CompiledAnimation, PacketBody, Progress, ProgressStage};
 use shrimply_project_document::project::{ManimParameter, ManimParameterValue};
@@ -10,7 +10,7 @@ use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -22,12 +22,11 @@ mod windows_uv;
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(120);
 const COMPILE_TIMEOUT: Duration = Duration::from_secs(15 * 60);
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const PROGRESS_LOG_INTERVAL: Duration = Duration::from_secs(1);
 const PROGRESS_LOG_FRAME_INTERVAL: u64 = 30;
 const MAX_IR_PACKET_BYTES: usize = 256 * 1024 * 1024;
 static NEXT_SOCKET: AtomicU64 = AtomicU64::new(1);
-static SCENE_CACHE: LazyLock<Mutex<HashMap<AssetSnapshot, Vec<String>>>> =
-    LazyLock::new(Mutex::default);
 static COMPILE_GATE: Mutex<()> = Mutex::new(());
 
 struct SocketPath(PathBuf);
@@ -37,10 +36,7 @@ impl Drop for SocketPath {
     }
 }
 
-fn check_compile_state(cancelled: &AtomicBool, started: Instant) -> Result<(), String> {
-    if cancelled.load(Ordering::Acquire) {
-        return Err("Manim compilation was cancelled".into());
-    }
+fn check_compile_timeout(started: Instant) -> Result<(), String> {
     if started.elapsed() >= COMPILE_TIMEOUT {
         return Err(format!(
             "Manim compilation exceeded {} minutes",
@@ -48,6 +44,28 @@ fn check_compile_state(cancelled: &AtomicBool, started: Instant) -> Result<(), S
         ));
     }
     Ok(())
+}
+
+fn check_compile_state(cancelled: &AtomicBool, started: Instant) -> Result<(), String> {
+    if cancelled.load(Ordering::Acquire) {
+        return Err("Manim compilation was cancelled".into());
+    }
+    check_compile_timeout(started)
+}
+
+fn poll_until_cancelled<T>(
+    cancelled: &AtomicBool,
+    mut step: impl FnMut() -> Result<Option<T>, String>,
+) -> Result<T, String> {
+    loop {
+        if cancelled.load(Ordering::Acquire) {
+            return Err("Manim compilation was cancelled".into());
+        }
+        if let Some(value) = step()? {
+            return Ok(value);
+        }
+        thread::sleep(POLL_INTERVAL);
+    }
 }
 
 fn io_all_cancelled(
@@ -71,60 +89,27 @@ fn io_all_cancelled(
     Ok(())
 }
 
-fn read_exact_cancelled(
-    socket: &mut WorkerStream,
-    bytes: &mut [u8],
-    cancelled: &AtomicBool,
-    started: Instant,
-    description: &str,
-) -> Result<(), String> {
-    io_all_cancelled(
-        bytes.len(),
-        cancelled,
-        started,
-        "Manim IR worker disconnected before finishing",
-        description,
-        |offset| socket.read(&mut bytes[offset..]),
-    )
-}
-
-fn write_all_cancelled(
-    socket: &mut WorkerStream,
-    bytes: &[u8],
-    cancelled: &AtomicBool,
-    started: Instant,
-) -> Result<(), String> {
-    io_all_cancelled(
-        bytes.len(),
-        cancelled,
-        started,
-        "Manim IR worker disconnected while receiving parameters",
-        "send Manim parameter overrides",
-        |offset| socket.write(&bytes[offset..]),
-    )
-}
-
 fn accept_worker(
     listener: &WorkerListener,
     child: &mut WorkerHandle,
     cancelled: &AtomicBool,
     started: Instant,
 ) -> Result<WorkerStream, String> {
-    let socket = loop {
-        check_compile_state(cancelled, started)?;
+    let socket = poll_until_cancelled(cancelled, || {
+        check_compile_timeout(started)?;
         match listener.accept() {
-            Ok((socket, _)) => break socket,
+            Ok((socket, _)) => Ok(Some(socket)),
             Err(error) if error.kind() == ErrorKind::WouldBlock => {
                 if let Some(status) = child.exit_code()? {
                     return Err(format!(
                         "Manim worker exited before connecting with status {status}"
                     ));
                 }
-                thread::sleep(Duration::from_millis(10));
+                Ok(None)
             }
-            Err(error) => return Err(format!("accept Manim worker connection: {error}")),
+            Err(error) => Err(format!("accept Manim worker connection: {error}")),
         }
-    };
+    })?;
     let timeout = Some(Duration::from_millis(100));
     socket
         .set_read_timeout(timeout)
@@ -135,31 +120,29 @@ fn accept_worker(
 
 fn read_packet(
     socket: &mut WorkerStream,
+    buffer: &mut Vec<u8>,
     cancelled: &AtomicBool,
     started: Instant,
 ) -> Result<shrimply_manim_ir::Packet, String> {
+    let mut read_exact = |bytes: &mut [u8], context: &str| {
+        io_all_cancelled(
+            bytes.len(),
+            cancelled,
+            started,
+            "Manim IR worker disconnected before finishing",
+            context,
+            |offset| socket.read(&mut bytes[offset..]),
+        )
+    };
     let mut length = [0_u8; 4];
-    read_exact_cancelled(
-        socket,
-        &mut length,
-        cancelled,
-        started,
-        "read Manim IR packet length",
-    )?;
+    read_exact(&mut length, "read Manim IR packet length")?;
     let length = u32::from_be_bytes(length) as usize;
     if length > MAX_IR_PACKET_BYTES {
         return Err("Manim IR packet exceeds the maximum size".into());
     }
-    let mut bytes = vec![0; length];
-    read_exact_cancelled(
-        socket,
-        &mut bytes,
-        cancelled,
-        started,
-        "read Manim IR packet",
-    )?;
-    shrimply_manim_ir::decode_packet(&bytes)
-        .map_err(|error| format!("decode Manim compiler packet: {error}"))
+    buffer.resize(length, 0);
+    read_exact(buffer, "read Manim IR packet")?;
+    shrimply_manim_ir::decode_packet(buffer)
 }
 
 fn send_parameters(
@@ -168,18 +151,22 @@ fn send_parameters(
     cancelled: &AtomicBool,
     started: Instant,
 ) -> Result<(), String> {
-    let encoded = rmp_serde::to_vec_named(parameters)
+    let mut frame = vec![0_u8; 4];
+    rmp_serde::encode::write_named(&mut frame, parameters)
         .map_err(|error| format!("encode Manim parameter overrides: {error}"))?;
-    if encoded.len() > MAX_IR_PACKET_BYTES {
+    let payload_len = frame.len() - 4;
+    if payload_len > MAX_IR_PACKET_BYTES {
         return Err("Manim parameter overrides exceed the maximum size".into());
     }
-    write_all_cancelled(
-        socket,
-        &(encoded.len() as u32).to_be_bytes(),
+    frame[..4].copy_from_slice(&(payload_len as u32).to_be_bytes());
+    io_all_cancelled(
+        frame.len(),
         cancelled,
         started,
-    )?;
-    write_all_cancelled(socket, &encoded, cancelled, started)
+        "Manim IR worker disconnected while receiving parameters",
+        "send Manim parameter overrides",
+        |offset| socket.write(&frame[offset..]),
+    )
 }
 
 #[cached::proc_macro::cached]
@@ -210,48 +197,78 @@ fn uv_executable() -> Result<PathBuf, String> {
     Ok("uv".into())
 }
 
+fn installed_worker_dir(_executable: &Path) -> Result<Option<PathBuf>, String> {
+    #[cfg(any(target_os = "linux", windows))]
+    {
+        let app = std::env::current_exe()
+            .map_err(|error| format!("locate installed Manim worker: {error}"))?;
+        #[cfg(windows)]
+        return Ok(Some(app.with_file_name("resources/manim-worker")).filter(|p| p.is_dir()));
+        #[cfg(target_os = "linux")]
+        return Ok(app
+            .ancestors()
+            .map(|p| p.join("share/shrimply/editor/crates/media/visual/manim/manim-bridge/python"))
+            .find(|p| p.is_dir()));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Ok(_executable
+            .parent()
+            .filter(|p| p.file_name().is_some_and(|name| name == "MacOS"))
+            .and_then(Path::parent)
+            .map(|contents| contents.join("Resources/manim-worker")))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    Ok(None)
+}
+
+fn installed_environment_path() -> Result<PathBuf, String> {
+    #[cfg(any(target_os = "linux", windows))]
+    {
+        match std::env::var_os("UV_PROJECT_ENVIRONMENT") {
+            Some(path) => Ok(path.into()),
+            None => Ok(shrimply_path_core::cache_directory()?.join("manim")),
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use objc2_foundation::{NSFileManager, NSSearchPathDirectory, NSSearchPathDomainMask};
+        Ok(NSFileManager::defaultManager()
+            .URLsForDirectory_inDomains(
+                NSSearchPathDirectory::CachesDirectory,
+                NSSearchPathDomainMask::UserDomainMask,
+            )
+            .firstObject()
+            .and_then(|url| url.to_file_path())
+            .ok_or("could not locate the Manim environment cache")?
+            .join("dev.shrimply.Shrimply/manim"))
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    Err("installed Manim worker is unsupported on this platform".into())
+}
+
 fn python_command(module: &str) -> Result<(Command, bool), String> {
     let executable = uv_executable()?;
-    #[cfg(any(target_os = "linux", windows))]
-    let app = std::env::current_exe()
-        .map_err(|error| format!("locate installed Manim worker: {error}"))?;
-    #[cfg(windows)]
-    let installed = Some(app.with_file_name("resources/manim-worker")).filter(|p| p.is_dir());
-    #[cfg(target_os = "linux")]
-    let installed = app
-        .ancestors()
-        .map(|p| p.join("share/shrimply/editor/crates/media/visual/manim/manim-bridge/python"))
-        .find(|p| p.is_dir());
-    #[cfg(target_os = "macos")]
-    let installed = executable
-        .parent()
-        .filter(|p| p.file_name().is_some_and(|name| name == "MacOS"))
-        .and_then(Path::parent)
-        .map(|contents| contents.join("Resources/manim-worker"));
-    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-    let installed: Option<PathBuf> = None;
-
-    #[cfg(target_os = "linux")]
-    let flatpak = std::env::var_os("FLATPAK_ID").is_some();
-    #[cfg(target_os = "linux")]
-    let python = if flatpak {
-        if installed.is_none() {
-            return Err("Bundled Manim worker is missing".into());
-        }
-        "/usr/bin/python3.14"
-    } else {
-        "3.14"
-    };
-    #[cfg(not(target_os = "linux"))]
-    let python = "3.14";
-
-    let installed_environment = installed.is_some();
+    let installed = installed_worker_dir(&executable)?;
+    let flatpak = cfg!(target_os = "linux") && std::env::var_os("FLATPAK_ID").is_some();
+    if flatpak && installed.is_none() {
+        return Err("Bundled Manim worker is missing".into());
+    }
+    let is_installed = installed.is_some();
     let project = installed.unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("python"));
     let mut command = Command::new(&executable);
     command
-        .args(["run", "--python", python, "--project"])
+        .args([
+            "run",
+            "--python",
+            if flatpak {
+                "/usr/bin/python3.14"
+            } else {
+                "3.14"
+            },
+            "--project",
+        ])
         .arg(&project);
-    #[cfg(target_os = "linux")]
     if flatpak {
         command.args([
             "--no-python-downloads",
@@ -261,37 +278,18 @@ fn python_command(module: &str) -> Result<(Command, bool), String> {
             "skia-pathops",
         ]);
     }
-    let mut environment = std::env::var_os("UV_PROJECT_ENVIRONMENT").map(PathBuf::from);
-    #[cfg(any(target_os = "linux", target_os = "macos", windows))]
-    if installed_environment {
-        #[cfg(any(target_os = "linux", windows))]
-        let env_path = match environment {
-            Some(path) => path,
-            None => shrimply_path_core::cache_directory()?.join("manim"),
-        };
-        #[cfg(target_os = "macos")]
-        let env_path = {
-            use objc2_foundation::{NSFileManager, NSSearchPathDirectory, NSSearchPathDomainMask};
-            NSFileManager::defaultManager()
-                .URLsForDirectory_inDomains(
-                    NSSearchPathDirectory::CachesDirectory,
-                    NSSearchPathDomainMask::UserDomainMask,
-                )
-                .firstObject()
-                .and_then(|url| url.to_file_path())
-                .ok_or("could not locate the Manim environment cache")?
-                .join("dev.shrimply.Shrimply/manim")
-        };
+    let environment = if is_installed {
+        let env_path = installed_environment_path()?;
         command
             .args(["--frozen", "--no-dev", "--no-editable"])
             .env("UV_PROJECT_ENVIRONMENT", &env_path)
             .env("PYTHONDONTWRITEBYTECODE", "1");
-        environment = Some(env_path);
-    }
-    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
-    let _ = installed_environment;
-
-    let environment = environment.unwrap_or_else(|| project.join(".venv"));
+        env_path
+    } else {
+        std::env::var_os("UV_PROJECT_ENVIRONMENT")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| project.join(".venv"))
+    };
     let environment_ready = environment.join("pyvenv.cfg").is_file();
     command
         .arg("python")
@@ -307,8 +305,7 @@ struct WorkerHandle {
 }
 
 impl WorkerHandle {
-    fn spawn(settings: &Settings, socket: &Path, source: &Path) -> Result<(Self, bool), String> {
-        let source = shrimply_trust_core::require(source)?;
+    fn spawn(settings: &Settings, socket: &Path, source: PathBuf) -> Result<(Self, bool), String> {
         let (mut command, environment_ready) = python_command("ir_worker")?;
         command
             .arg("--socket")
@@ -360,22 +357,20 @@ impl WorkerHandle {
 
     fn finish(&mut self, cancelled: &AtomicBool) -> Result<(), String> {
         let started = Instant::now();
-        loop {
-            if cancelled.load(Ordering::Acquire) {
-                return Err("Manim compilation was cancelled".into());
-            }
+        let code = poll_until_cancelled(cancelled, || {
             if let Some(code) = self.exit_code()? {
-                self.active = false;
-                return if code == 0 {
-                    Ok(())
-                } else {
-                    Err(format!("Manim compiler exited with status {code}"))
-                };
+                return Ok(Some(code));
             }
             if started.elapsed() >= CONNECT_TIMEOUT {
                 return Err("Manim compiler did not exit after finishing".into());
             }
-            thread::sleep(Duration::from_millis(10));
+            Ok(None)
+        })?;
+        self.active = false;
+        if code == 0 {
+            Ok(())
+        } else {
+            Err(format!("Manim compiler exited with status {code}"))
         }
     }
 }
@@ -411,12 +406,8 @@ pub struct Settings {
 
 pub fn discover_scenes(source: &Asset) -> Result<Vec<String>, String> {
     let key = source.snapshot()?;
-    {
-        let mut guard = SCENE_CACHE.lock().expect("Manim scene cache poisoned");
-        guard.retain(|snapshot, _| snapshot.asset() != source || snapshot == &key);
-        if let Some(scenes) = guard.get(&key) {
-            return Ok(scenes.clone());
-        }
+    if let Some(scenes) = cache::SCENES.get(&key) {
+        return Ok(scenes);
     }
     #[cfg(target_os = "macos")]
     let _source_access = macos_source_access::RelatedSourceAccess::new(source.path())?;
@@ -443,20 +434,12 @@ pub fn discover_scenes(source: &Asset) -> Result<Vec<String>, String> {
             Ok(scenes)
         });
     key.verify_current()?;
-    let scenes = result?;
-    SCENE_CACHE
-        .lock()
-        .expect("Manim scene cache poisoned")
-        .insert(key, scenes.clone());
-    Ok(scenes)
+    Ok(cache::SCENES.store(key, result?))
 }
 
 pub fn invalidate_ir_cache(source: &Asset) -> Result<(), String> {
-    SCENE_CACHE
-        .lock()
-        .expect("Manim scene cache poisoned")
-        .retain(|snapshot, _| snapshot.asset() != source);
-    cache::invalidate(source);
+    cache::SCENES.invalidate(source);
+    cache::ANIMATIONS.invalidate(source);
     Ok(())
 }
 
@@ -465,30 +448,23 @@ pub fn compile(
     cancelled: &AtomicBool,
     mut on_progress: impl FnMut(Progress),
 ) -> Result<Arc<CompiledAnimation>, String> {
-    shrimply_trust_core::require(settings.source.path())?;
+    let trusted_source = shrimply_trust_core::require(settings.source.path())?;
     if settings.width == 0 || settings.height == 0 {
         return Err("Manim render dimensions must be positive".into());
     }
     let source = settings.source.snapshot()?;
     #[cfg(target_os = "macos")]
     let _source_access = macos_source_access::RelatedSourceAccess::new(source.path())?;
-    let cache_key = cache::key(settings, &source)?;
-    if let Some(animation) = cache::get(&cache_key)? {
+    let cache_key = cache::ManimAnimationKey::new(settings, &source)?;
+    if let Some(animation) = cache::ANIMATIONS.get_verified(&cache_key)? {
         return Ok(animation);
     }
-    let _compile_guard = loop {
-        if cancelled.load(Ordering::Acquire) {
-            return Err("Manim compilation was cancelled".into());
-        }
-        match COMPILE_GATE.try_lock() {
-            Ok(guard) => break guard,
-            Err(std::sync::TryLockError::WouldBlock) => thread::sleep(Duration::from_millis(10)),
-            Err(std::sync::TryLockError::Poisoned(_)) => {
-                return Err("Manim compiler lock is poisoned".into());
-            }
-        }
-    };
-    if let Some(animation) = cache::get(&cache_key)? {
+    let _compile_guard = poll_until_cancelled(cancelled, || match COMPILE_GATE.try_lock() {
+        Ok(guard) => Ok(Some(guard)),
+        Err(std::sync::TryLockError::WouldBlock) => Ok(None),
+        Err(std::sync::TryLockError::Poisoned(_)) => Err("Manim compiler lock is poisoned".into()),
+    })?;
+    if let Some(animation) = cache::ANIMATIONS.get_verified(&cache_key)? {
         return Ok(animation);
     }
     source.read()?;
@@ -506,7 +482,7 @@ pub fn compile(
         .map_err(|error| format!("configure Manim IR listener: {error}"))?;
     let started = Instant::now();
     let (mut child, environment_ready) =
-        WorkerHandle::spawn(settings, &socket_path, source.path())?;
+        WorkerHandle::spawn(settings, &socket_path, trusted_source)?;
     if !environment_ready {
         on_progress(Progress {
             stage: ProgressStage::PreparingEnvironment,
@@ -518,13 +494,14 @@ pub fn compile(
     drop(listener);
     send_parameters(&mut socket, &settings.parameters, cancelled, started)?;
 
-    let mut builder = shrimply_manim_ir::CompiledAnimationBuilder::new();
+    let mut builder = shrimply_manim_ir::CompiledAnimationBuilder::default();
+    let mut packet_buffer = Vec::new();
     let mut progress_stage = None;
     let mut last_progress_log = Instant::now();
     let mut last_logged_frame = 0;
     loop {
         check_compile_state(cancelled, started)?;
-        let packet = read_packet(&mut socket, cancelled, started)?;
+        let packet = read_packet(&mut socket, &mut packet_buffer, cancelled, started)?;
         let finished = matches!(&packet.body, PacketBody::Finished);
         if let PacketBody::Progress(progress) = &packet.body {
             let stage_changed = progress_stage != Some(progress.stage);
@@ -547,7 +524,7 @@ pub fn compile(
             }
             on_progress(*progress);
         } else {
-            builder.ingest(packet).map_err(|error| error.to_string())?;
+            builder.ingest(packet)?;
         }
         if finished {
             break;
@@ -555,9 +532,9 @@ pub fn compile(
     }
     child.finish(cancelled)?;
     child.child.check_trust()?;
-    let animation = builder.finish().map(Arc::new).map_err(|e| e.to_string())?;
+    let animation = Arc::new(builder.finish()?);
     source.verify_current()?;
-    let animation = cache::store(cache_key, animation);
+    let animation = cache::ANIMATIONS.store(cache_key, animation);
     tracing::info!(
         source = %source.path().display(),
         scene = %settings.scene,

@@ -213,6 +213,7 @@ pub struct DisplayList {
     items: Box<RecordedResource<[Item]>>,
     error: Option<String>,
     bounds: Option<Region>,
+    reads_backdrop: bool,
     bytes: usize,
     work: usize,
 }
@@ -231,7 +232,7 @@ impl DisplayList {
     }
 
     pub fn reads_backdrop(&self) -> bool {
-        reads_backdrop(self.items())
+        self.reads_backdrop
     }
 
     pub fn depth_at(&self, point: Vec2) -> Option<f32> {
@@ -709,17 +710,13 @@ impl Canvas {
 
     pub fn clip_rect(&self, bounds: Rect, corners: Corners) {
         let mut recording = self.recording.borrow_mut();
-        let state = &mut recording.state;
-        Arc::make_mut(&mut state.clips).push(Clip {
-            exclude: false,
-            inverse: state.transform.inverse(),
-            bounds,
-            corners,
-        });
+        push_clip(&mut recording.state, bounds, corners, false);
     }
 
     pub fn fill(&self, path: &Path, color: Color, rule: FillRule) {
-        self.path(path, color, rule, None);
+        if !color.is_transparent() {
+            self.fill_brush(path, Brush::solid(color), rule, None);
+        }
     }
 
     pub fn fill_prepared(&self, fill: &PreparedFill, color: Color) {
@@ -829,12 +826,8 @@ impl Canvas {
             items, error, work, ..
         } = self.recording.into_inner();
         let size = self.size;
-        // Resolve device-space bounds while the root size is still available.
-        let bounds = if reads_backdrop(&items) {
-            Some(Region::full(size))
-        } else {
-            layer_region(size, &items, &LayerEffect::Normal)
-        };
+        let backdrop = reads_backdrop(&items);
+        let bounds = content_bounds(size, &items, backdrop);
         let bytes = retained_bytes(&items);
         (
             DisplayList {
@@ -842,6 +835,7 @@ impl Canvas {
                 items: Box::new(items),
                 error,
                 bounds,
+                reads_backdrop: backdrop,
                 bytes,
                 work: self
                     .work_limit
@@ -983,22 +977,14 @@ impl Canvas {
     }
 
     pub fn stroke(&self, path: &Path, color: Color, options: StrokeOptions) {
-        if options.line_width > 0. {
-            self.path(path, color, FillRule::NonZero, Some(options));
+        if !color.is_transparent() {
+            self.stroke_brush(path, Brush::solid(color), options);
         }
     }
 
     pub fn stroke_brush(&self, path: &Path, brush: Brush, stroke: StrokeOptions) {
         if stroke.line_width > 0. {
             self.draw(path, FillRule::NonZero, Some(stroke), brush, |g| {
-                Item::Draw(g, DrawKind::Solid)
-            });
-        }
-    }
-
-    fn path(&self, path: &Path, color: Color, rule: FillRule, stroke: Option<StrokeOptions>) {
-        if !color.is_transparent() {
-            self.draw(path, rule, stroke, Brush::solid(color), |g| {
                 Item::Draw(g, DrawKind::Solid)
             });
         }
@@ -1045,12 +1031,7 @@ impl Canvas {
         } else {
             bounds
         };
-        let mesh = quad_mesh([
-            [quad.min.x, quad.min.y],
-            [quad.max.x, quad.min.y],
-            [quad.max.x, quad.max.y],
-            [quad.min.x, quad.max.y],
-        ]);
+        let mesh = quad_mesh(crate::gpu::rect_corners(quad));
         let geometry = recording.state.geometry(mesh, bounds, brush, Some(clips));
         recording.items.push(item(geometry));
     }
@@ -1098,39 +1079,6 @@ impl Canvas {
         );
     }
 
-    /// Mirror a drawing across the top edge of the destination and fade to
-    /// transparent at its bottom edge. The source can reuse a retained tile.
-    pub fn reflection(&self, destination: Rect, opacity: f32, draw: impl FnOnce()) {
-        if destination.is_empty() || opacity <= 0. {
-            return;
-        }
-        let top = destination.min.y;
-        self.mask(
-            || {
-                self.clip_rect(destination, Corners::Round(0.));
-                self.transform(Affine2::from_scale_angle_translation(
-                    Vec2::new(1., -1.),
-                    0.,
-                    Vec2::new(0., 2. * top),
-                ));
-                draw();
-            },
-            || {
-                let axis = Brush::linear_axis(
-                    Vec2::new(0., top),
-                    Vec2::new(0., destination.max.y),
-                    Affine2::IDENTITY,
-                );
-                let fade = Brush::linear(
-                    vec![[1., 1., 1., opacity.min(1.), 0.], [1., 1., 1., 0., 1.]],
-                    axis,
-                    Default::default(),
-                );
-                self.rect_brush(destination, Corners::Round(0.), fade);
-            },
-        );
-    }
-
     /// An inset stroke uses the same analytic edge coverage as filled shapes.
     /// The inner edge is a subtractive clip in local coordinates, so neither
     /// edge depends on tessellation density or multisample support.
@@ -1144,13 +1092,12 @@ impl Canvas {
         self.save();
         if !inner.is_empty() {
             let mut recording = self.recording.borrow_mut();
-            let state = &mut recording.state;
-            Arc::make_mut(&mut state.clips).push(Clip {
-                inverse: state.transform.inverse(),
-                bounds: inner,
-                corners: corners.with_radius((radius - width).max(f32::EPSILON)),
-                exclude: true,
-            });
+            push_clip(
+                &mut recording.state,
+                inner,
+                corners.with_radius((radius - width).max(f32::EPSILON)),
+                true,
+            );
         }
         self.rect(bounds, corners.with_radius(radius), color);
         self.restore();
@@ -1365,17 +1312,34 @@ impl Canvas {
         renderer.render(self.size, &self.recorded()?.items, target, gpu_color(clear))
     }
 
+    pub(crate) fn render_with_copy(
+        &self,
+        renderer: &mut GpuRenderer,
+        target: &wgpu::TextureView,
+        clear: Color,
+        copy: Option<(
+            wgpu::TexelCopyTextureInfo<'_>,
+            wgpu::TexelCopyTextureInfo<'_>,
+            wgpu::Extent3d,
+        )>,
+    ) -> Result<Option<wgpu::SubmissionIndex>, String> {
+        renderer.render_with_copy(
+            self.size,
+            &self.recorded()?.items,
+            target,
+            gpu_color(clear),
+            copy,
+        )
+    }
+
     /// The coverage of a transparent recording in device coordinates.
     /// Backdrop-dependent recordings keep their original sampling domain.
     pub fn content_region(&self) -> Result<Option<Region>, String> {
         let recording = self.recorded()?;
-        if reads_backdrop(&recording.items) {
-            return Ok(Some(Region::full(self.size)));
-        }
-        Ok(layer_region(
+        Ok(content_bounds(
             self.size,
             &recording.items,
-            &LayerEffect::Normal,
+            reads_backdrop(&recording.items),
         ))
     }
 
@@ -1397,25 +1361,11 @@ impl Canvas {
         renderer.render_region(region, &recording.items, target, wgpu::Color::TRANSPARENT)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn read_rgba(&self, clear: Color) -> Result<Vec<u8>, String> {
-        self.readback(clear)?.into_pixels()
-    }
-
     /// Read an RGBA frame with straight alpha.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn read_straight_rgba(&self, clear: Color) -> Result<Vec<u8>, String> {
-        self.readback(clear)?.into_straight_pixels()
-    }
-
-    /// Whether the recording will change its result when drawn over a native frame.
-    pub fn reads_backdrop(&self) -> bool {
-        reads_backdrop(&self.recording.borrow().items)
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn readback(&self, clear: Color) -> Result<crate::RgbaReadback, String> {
-        crate::scene::copy_headless_frame(self.size, &self.recorded()?.items, gpu_color(clear))
+        crate::scene::copy_headless_frame(self.size, &self.recorded()?.items, gpu_color(clear))?
+            .into_straight_pixels()
     }
 
     fn recorded(&self) -> Result<std::cell::Ref<'_, Recording>, String> {
@@ -1435,28 +1385,27 @@ fn reads_backdrop(items: &[Item]) -> bool {
     })
 }
 
-pub fn flat_geometry(
-    mesh: Arc<Mesh>,
-    brush: Brush,
-    transform: Affine2,
-    clips: Arc<Vec<Clip>>,
-) -> Geometry {
-    Geometry {
-        bounds: mesh_bounds(&mesh),
-        mesh,
-        depth: None,
-        normal: None,
-        transform,
-        clips,
-        brush,
-        opacity: 1.,
+fn push_clip(state: &mut State, bounds: Rect, corners: Corners, exclude: bool) {
+    Arc::make_mut(&mut state.clips).push(Clip {
+        inverse: state.transform.inverse(),
+        bounds,
+        corners,
+        exclude,
+    });
+}
+
+fn content_bounds(size: [u32; 2], items: &[Item], backdrop: bool) -> Option<Region> {
+    if backdrop {
+        Some(Region::full(size))
+    } else {
+        layer_region(size, items, &LayerEffect::Normal)
     }
 }
 
 fn quad_mesh(vertices: [[f32; 2]; 4]) -> Arc<Mesh> {
     Arc::new(Mesh {
         vertices: vertices.into(),
-        indices: vec![0, 1, 2, 2, 3, 0],
+        indices: crate::gpu::QUAD_INDICES.into(),
     })
 }
 

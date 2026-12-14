@@ -282,6 +282,16 @@ pub fn apply_vector_operations(
     Some(scene)
 }
 
+pub(crate) fn translated_morph_path(
+    path: &Path,
+    fill_type: MorphFillType,
+    offset: Vec2,
+) -> panko_geometry::MorphPath {
+    let mut morphed = panko_geometry::morph_path(path, fill_type);
+    map_morph_points(&mut morphed, |p| p + offset);
+    morphed
+}
+
 fn map_morph_points(path: &mut panko_geometry::MorphPath, f: impl Fn(Vec2) -> Vec2) {
     for contour in &mut path.contours {
         for curve in &mut contour.curves {

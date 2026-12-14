@@ -107,7 +107,6 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, 
             mask: &mut editor.layers.waveform,
             scale: ctx.scale,
             gpu: ctx.gpu,
-            elapsed: editor.started.elapsed(),
             player,
         };
         rows.min.y = clip.draw(ui, rows, &mut editor.layers.playback.inspect);
@@ -149,21 +148,25 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, 
                     .draw_with(ui, rect, |p, rect, color| {
                         let mut rect = rect.outset(vec2(-8.0, 0.0));
                         if !file.prefix_icon.is_empty() {
-                            icon(
+                            nori_ui::icon(
                                 p,
                                 &file.prefix_icon,
-                                vec2(rect.left() + 8.0, rect.center().y),
-                                16.0,
+                                Rect::from_center_size(
+                                    vec2(rect.left() + 8.0, rect.center().y),
+                                    Vec2::splat(16.0),
+                                ),
                                 color,
                             );
                             rect.min.x += 22.0;
                         }
                         if let Some((name, _)) = file.media_access {
-                            icon(
+                            nori_ui::icon(
                                 p,
                                 name,
-                                vec2(rect.right() - 8.0, rect.center().y),
-                                16.0,
+                                Rect::from_center_size(
+                                    vec2(rect.right() - 8.0, rect.center().y),
+                                    Vec2::splat(16.0),
+                                ),
                                 color,
                             );
                             rect.max.x -= 22.0;

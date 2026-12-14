@@ -75,25 +75,35 @@ fn intersects((a, b): (Fraction, Fraction), (c, d): (Fraction, Fraction)) -> boo
         (false, false) => a < d && c < b,
     }
 }
-// Rational periods form an exact lattice. Euclid bounds work by numeric bit
-// width; no playback duration or number of repeated occurrences is traversed.
-fn lattice_possible(a: Pulse, b: Pulse) -> Result<bool, String> {
-    let (mut gcd, mut remainder) = (
-        a.period.expect("periodic pulse"),
-        b.period.expect("periodic pulse"),
-    );
-    let zero = Fraction::from(0);
-    for _ in 0..MAX_OVERLAP_STEPS {
-        if remainder == zero {
-            let mut phase = math::rem(math::sub(b.start, a.start)?, gcd)?;
-            if phase < zero {
-                phase = math::add(phase, gcd)?;
-            }
-            return Ok(phase == zero || phase < a.width || math::sub(gcd, phase)? < b.width);
-        }
-        (gcd, remainder) = (remainder, math::rem(gcd, remainder)?);
+fn gcd_u64(mut a: u64, mut b: u64) -> u64 {
+    while b != 0 {
+        (a, b) = (b, a % b);
     }
-    Err("temporal overlap proof exceeded its arithmetic work budget".into())
+    a
+}
+
+// Rational periods form an exact lattice: gcd(n1/d1, n2/d2) = gcd(n1, n2) / lcm(d1, d2).
+fn lattice_possible(a: Pulse, b: Pulse) -> Result<bool, String> {
+    let pa = a.period.expect("periodic pulse");
+    let pb = b.period.expect("periodic pulse");
+    let (Some((n1, d1)), Some((n2, d2))) = (
+        panko_core::fraction_ratio_i128(pa),
+        panko_core::fraction_ratio_i128(pb),
+    ) else {
+        return Err("temporal overlap proof requires finite rational periods".into());
+    };
+    let (n1, d1, n2, d2) = (n1 as u64, d1 as u64, n2 as u64, d2 as u64);
+    let g_num = gcd_u64(n1, n2);
+    let lcm_den = (d1 / gcd_u64(d1, d2))
+        .checked_mul(d2)
+        .ok_or("temporal overlap proof exceeded its arithmetic work budget")?;
+    let gcd = Fraction::new(g_num, lcm_den);
+    let zero = Fraction::from(0);
+    let mut phase = math::rem(math::sub(b.start, a.start)?, gcd)?;
+    if phase < zero {
+        phase = math::add(phase, gcd)?;
+    }
+    Ok(phase == zero || phase < a.width || math::sub(gcd, phase)? < b.width)
 }
 impl Interval {
     /// Exact half-open writer intersection, including finite repeat limits.

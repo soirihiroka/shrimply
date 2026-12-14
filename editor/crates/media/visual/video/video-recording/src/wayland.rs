@@ -1,5 +1,5 @@
 use crate::{
-    LiveSessionEvent, LiveVideoConfig, live_preview, positive_fps, screen::CaptureRecorder,
+    LiveSessionEvent, LiveVideoConfig, live_preview, positive_fps_parts, screen::CaptureRecorder,
     writer::CaptureFormat,
 };
 use std::cell::RefCell;
@@ -18,7 +18,7 @@ use std::thread;
 use ffmpeg::format::Pixel;
 use ffmpeg_next as ffmpeg;
 use gio::prelude::{DBusProxyExt, UnixFDListExtManual};
-use glib::variant::{Handle, ObjectPath, ToVariant};
+use glib::variant::{FromVariant, Handle, ObjectPath, ToVariant};
 use panko_core::Fraction;
 use pipewire as pw;
 use pw::spa::{
@@ -93,8 +93,7 @@ impl<'a> PortalClient<'a> {
             ),
             cancelled,
         )
-        .await
-        .ok_or(PortalError::Cancelled)??;
+        .await??;
         state.borrow_mut().connection = Some(proxy.connection());
         Ok(Self {
             proxy,
@@ -113,9 +112,17 @@ impl<'a> PortalClient<'a> {
     async fn request(
         &self,
         method: &str,
-        request_token: &str,
-        parameters: glib::Variant,
+        prefix_args: &[glib::Variant],
+        options: glib::VariantDict,
     ) -> Result<glib::VariantDict, PortalError> {
+        let request_token = token("request");
+        options.insert_value("handle_token", &request_token.to_variant());
+        let parameters = glib::Variant::tuple_from_iter(
+            prefix_args
+                .iter()
+                .cloned()
+                .chain(std::iter::once(options.end())),
+        );
         let connection = self.proxy.connection();
         let sender = connection
             .unique_name()
@@ -142,11 +149,9 @@ impl<'a> PortalClient<'a> {
                     .call_future(method, Some(&parameters), gio::DBusCallFlags::NONE, -1),
                 self.cancelled,
             )
-            .await
-            .ok_or(PortalError::Cancelled)??;
+            .await??;
             until_cancelled(rx.recv(), self.cancelled)
-                .await
-                .ok_or(PortalError::Cancelled)?
+                .await?
                 .map_err(|error| PortalError::err(error.to_string()))
         }
         .await;
@@ -183,8 +188,7 @@ impl<'a> PortalClient<'a> {
             ),
             self.cancelled,
         )
-        .await
-        .ok_or(PortalError::Cancelled)??;
+        .await??;
         let (handle,) = result.get::<(Handle,)>().ok_or_else(|| {
             PortalError::err("The portal returned an invalid PipeWire file descriptor")
         })?;
@@ -196,17 +200,14 @@ impl<'a> PortalClient<'a> {
     }
 }
 
-fn request_options() -> (String, glib::VariantDict) {
-    let tok = token("request");
-    let options = glib::VariantDict::new(None);
-    options.insert_value("handle_token", &tok.to_variant());
-    (tok, options)
-}
-
 fn variant_dict(variant: &glib::Variant) -> Option<glib::VariantDict> {
     variant
         .is_type(glib::VariantTy::VARDICT)
         .then(|| glib::VariantDict::new(Some(variant)))
+}
+
+fn dict_get<T: FromVariant>(dict: &glib::VariantDict, key: &str) -> Option<T> {
+    dict.lookup_value(key, None)?.get::<T>()
 }
 
 async fn open_portal_stream_with_cursor(
@@ -223,18 +224,10 @@ async fn open_portal_stream_with_cursor(
         ));
     }
 
-    let (create_token, create_options) = request_options();
+    let create_options = glib::VariantDict::new(None);
     create_options.insert_value("session_handle_token", &token("session").to_variant());
-    let create_results = portal
-        .request(
-            "CreateSession",
-            &create_token,
-            glib::Variant::tuple_from_iter([create_options.end()]),
-        )
-        .await?;
-    let session_path = create_results
-        .lookup_value("session_handle", None)
-        .and_then(|value| value.get::<String>())
+    let create_results = portal.request("CreateSession", &[], create_options).await?;
+    let session_path = dict_get::<String>(&create_results, "session_handle")
         .ok_or_else(|| PortalError::err("The portal did not return a screen-cast session"))?;
     state.borrow_mut().session_path = Some(session_path.clone());
     let session = ObjectPath::try_from(session_path.as_str())
@@ -246,7 +239,7 @@ async fn open_portal_stream_with_cursor(
     } else {
         CURSOR_HIDDEN
     };
-    let (select_token, select_options) = request_options();
+    let select_options = glib::VariantDict::new(None);
     select_options.insert_value("types", &recording_sources.to_variant());
     select_options.insert_value("multiple", &false.to_variant());
     let version = portal.cached_u32("version");
@@ -262,21 +255,16 @@ async fn open_portal_stream_with_cursor(
     portal
         .request(
             "SelectSources",
-            &select_token,
-            glib::Variant::tuple_from_iter([session.clone().to_variant(), select_options.end()]),
+            &[session.clone().to_variant()],
+            select_options,
         )
         .await?;
 
-    let (start_token, start_options) = request_options();
     let start_results = portal
         .request(
             "Start",
-            &start_token,
-            glib::Variant::tuple_from_iter([
-                session.clone().to_variant(),
-                "".to_variant(),
-                start_options.end(),
-            ]),
+            &[session.clone().to_variant(), "".to_variant()],
+            glib::VariantDict::new(None),
         )
         .await?;
     let streams = start_results
@@ -301,27 +289,24 @@ async fn open_portal_stream_with_cursor(
         .get::<u32>()
         .ok_or_else(|| PortalError::err("The portal did not return a PipeWire stream"))?;
     let serial = variant_dict(&last.child_value(1))
-        .and_then(|props| props.lookup_value("pipewire-serial", None))
-        .and_then(|value| value.get::<u64>());
+        .and_then(|props| dict_get::<u64>(&props, "pipewire-serial"));
     let target = PipeWireTarget { node_id, serial };
     let fd = portal.open_pipewire_fd(session).await?;
-    let restore_token = start_results
-        .lookup_value("restore_token", None)
-        .and_then(|value| value.get::<String>());
+    let restore_token = dict_get::<String>(&start_results, "restore_token");
     Ok((fd, target, restore_token))
 }
 
 async fn until_cancelled<F: Future>(
     future: F,
     cancelled: &async_channel::Receiver<()>,
-) -> Option<F::Output> {
+) -> Result<F::Output, PortalError> {
     let mut future = pin!(future);
     let mut cancellation = pin!(cancelled.recv());
     poll_fn(|context| {
         if let Poll::Ready(value) = future.as_mut().poll(context) {
-            Poll::Ready(Some(value))
+            Poll::Ready(Ok(value))
         } else if cancellation.as_mut().poll(context).is_ready() {
-            Poll::Ready(None)
+            Poll::Ready(Err(PortalError::Cancelled))
         } else {
             Poll::Pending
         }
@@ -369,14 +354,6 @@ fn capture_format(
         height,
         alpha: Some(has_alpha),
     })
-}
-
-fn fps_parts(fps: Fraction) -> (u32, u32) {
-    let fps = positive_fps(fps);
-    (
-        panko_core::fraction_numerator(fps).clamp(1, i64::from(u32::MAX)) as u32,
-        panko_core::fraction_denominator(fps).clamp(1, i64::from(u32::MAX)) as u32,
-    )
 }
 
 enum LiveScreenCommand {
@@ -464,30 +441,20 @@ impl LiveScreenSession {
         }
     }
 
-    pub fn begin_recording(&self, fps: Fraction) {
-        self.send(LiveScreenCommand::StartRecording(fps));
-    }
-
-    pub fn stop_recording(&self) {
-        self.send(LiveScreenCommand::StopRecording);
-    }
-
     pub fn stop(&self) {
         if self.cancel.close() {
             self.preview.finish();
         }
     }
-
-    pub fn try_event(&self) -> Result<LiveSessionEvent, mpsc::TryRecvError> {
-        self.events.try_recv()
-    }
 }
 
-impl Drop for LiveScreenSession {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
+crate::impl_live_session!(
+    LiveScreenSession,
+    events,
+    send = |this, cmd| this.send(cmd),
+    start = |fps| LiveScreenCommand::StartRecording(fps),
+    stop_recording = LiveScreenCommand::StopRecording
+);
 
 async fn run_live_portal(
     cancelled: async_channel::Receiver<()>,
@@ -500,7 +467,7 @@ async fn run_live_portal(
     let restore_token = if let Some(previous) = &mut restore {
         if until_cancelled(previous.closed.recv(), &cancelled)
             .await
-            .is_none()
+            .is_err()
         {
             return;
         }
@@ -692,8 +659,11 @@ fn run_live_pipewire(
         .register()
         .map_err(|e| e.to_string())?;
 
-    let (num, denom) = fps_parts(config.fps);
-    let rate = spa::utils::Fraction { num, denom };
+    let (num, denom) = positive_fps_parts(config.fps);
+    let rate = spa::utils::Fraction {
+        num: num.min(i64::from(u32::MAX)) as u32,
+        denom: denom.min(i64::from(u32::MAX)) as u32,
+    };
     let format = spa::pod::object!(
         spa::utils::SpaTypes::ObjectParamFormat,
         spa::param::ParamType::EnumFormat,

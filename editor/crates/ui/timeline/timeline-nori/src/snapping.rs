@@ -56,7 +56,8 @@ pub struct Request<'a> {
     pub folded_drag: Option<&'a crate::folded_sequence::FoldedDrag>,
     pub dragged_group: Option<&'a crate::items::DraggedGroup>,
     pub resize_drag: Option<&'a crate::items::ResizeDrag>,
-    pub beats: Vec<Time>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub beats: Option<(&'a crate::audio::beat::BeatMap, u64, crate::TimelineViewState)>,
     pub playhead: Time,
     pub distance: Option<Time>,
 }
@@ -74,12 +75,16 @@ pub struct Cache {
     source_revision: u64,
     expanded_paths: Vec<Vec<uuid::Uuid>>,
     ignored: HashSet<uuid::Uuid>,
+    #[cfg(not(target_arch = "wasm32"))]
+    beats_key: Option<(u64, u64, u64)>,
     beats: Vec<Time>,
     drag_key: Option<DragCacheKey>,
     cached_offsets: Vec<Time>,
     cached_candidates: Vec<Time>,
+    last_query: Option<(Option<Time>, Time)>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn collect_drag_item(
     project: &Project,
     address: &ItemAddress,
@@ -91,8 +96,7 @@ fn collect_drag_item(
     offsets: &mut Vec<Time>,
     candidates: &mut Vec<Time>,
 ) {
-    let edge = if is_end_edge { end } else { start };
-    let offset = edge.signed_sub(origin);
+    let offset = if is_end_edge { end } else { start }.signed_sub(origin);
     offsets.push(offset);
     if is_move {
         offsets.push(end.signed_sub(origin));
@@ -118,114 +122,156 @@ pub fn update(
     request: Request<'_>,
 ) {
     if request.distance.is_none() {
-        repository.update_query(SnapQuery {
-            candidates: Vec::new(),
-            offsets: Vec::new(),
-            distance: None,
-            dynamic_time: None,
-        });
+        if cache.last_query.take().is_some() {
+            repository.update_query(SnapQuery {
+                candidates: Vec::new(),
+                offsets: Vec::new(),
+                distance: None,
+                dynamic_time: None,
+            });
+        }
         return;
     }
 
-    let active_drag = if let Some(drag) = request.folded_drag {
-        let (mode, is_move, is_end) = match drag.kind {
-            FoldedDragKind::Move => (1, true, false),
-            FoldedDragKind::ResizeStart => (2, false, false),
-            FoldedDragKind::ResizeEnd => (3, false, true),
-        };
-        let origin = if is_end { drag.end } else { drag.start };
-        let items: Vec<_> = drag
-            .items
-            .iter()
-            .map(|i| (i.key.clone(), i.start, i.end))
-            .collect();
-        Some((mode, origin, is_move, is_end, items))
-    } else if let Some(group) = request.dragged_group {
-        let items = group
-            .items
-            .iter()
-            .filter_map(|i| {
-                Some((
-                    crate::selection_state::item_address(project, i.key)?,
-                    i.start,
-                    i.end,
-                ))
-            })
-            .collect();
-        Some((4, group.grabbed_start, true, false, items))
-    } else if let Some(drag) = request.resize_drag {
-        let is_end = drag.edge == ItemEdge::End;
-        let origin = if is_end { drag.end } else { drag.start };
-        let items = drag
-            .items
-            .iter()
-            .filter_map(|i| {
-                Some((
-                    crate::selection_state::item_address(project, i.key)?,
-                    i.start,
-                    i.end,
-                ))
-            })
-            .collect();
-        Some((if is_end { 6 } else { 5 }, origin, false, is_end, items))
-    } else {
-        None
-    };
-
-    let (mode, mut ids) = match &active_drag {
-        Some((mode, _, _, _, items)) => {
-            (*mode, items.iter().map(|(a, _, _)| a.item_id()).collect())
+    let mut drag_changed = false;
+    let has_drag = request.folded_drag.is_some()
+        || request.dragged_group.is_some()
+        || request.resize_drag.is_some();
+    if !has_drag {
+        let idle = cache
+            .drag_key
+            .as_ref()
+            .is_some_and(|k| k.revision == revision && k.mode == 0 && k.items.is_empty());
+        if !idle {
+            cache.cached_offsets.clear();
+            cache.cached_offsets.push(Time::ZERO);
+            cache.cached_candidates.clear();
+            cache.drag_key = Some(DragCacheKey {
+                revision,
+                mode: 0,
+                items: Vec::new(),
+            });
+            drag_changed = true;
         }
-        None => (0, Vec::new()),
-    };
-    ids.sort_unstable();
-    let drag_key = DragCacheKey {
-        revision,
-        mode,
-        items: ids,
-    };
-    if cache.drag_key.as_ref() != Some(&drag_key) {
-        cache.cached_offsets.clear();
-        cache.cached_candidates.clear();
-        if let Some((_, origin, is_move, is_end, items)) = &active_drag {
-            for (address, start, end) in items {
+    } else {
+        let (mode, origin, is_move, is_end, items): (u8, Time, bool, bool, Vec<_>) =
+            if let Some(drag) = request.folded_drag {
+                let (mode, is_move, is_end) = match drag.kind {
+                    FoldedDragKind::Move => (1, true, false),
+                    FoldedDragKind::ResizeStart => (2, false, false),
+                    FoldedDragKind::ResizeEnd => (3, false, true),
+                };
+                let origin = if is_end { drag.end } else { drag.start };
+                let items = drag
+                    .items
+                    .iter()
+                    .map(|i| (i.key.clone(), i.start, i.end))
+                    .collect();
+                (mode, origin, is_move, is_end, items)
+            } else if let Some(group) = request.dragged_group {
+                let items = group
+                    .items
+                    .iter()
+                    .filter_map(|i| {
+                        Some((
+                            crate::selection_state::item_address(project, i.key)?,
+                            i.start,
+                            i.end,
+                        ))
+                    })
+                    .collect();
+                (4, group.grabbed_start, true, false, items)
+            } else {
+                let drag = request.resize_drag.expect("checked has_drag");
+                let is_end = drag.edge == ItemEdge::End;
+                let origin = if is_end { drag.end } else { drag.start };
+                let items = drag
+                    .items
+                    .iter()
+                    .filter_map(|i| {
+                        Some((
+                            crate::selection_state::item_address(project, i.key)?,
+                            i.start,
+                            i.end,
+                        ))
+                    })
+                    .collect();
+                (if is_end { 6 } else { 5 }, origin, false, is_end, items)
+            };
+        let mut ids: Vec<_> = items.iter().map(|(a, _, _)| a.item_id()).collect();
+        ids.sort_unstable();
+        let drag_key = DragCacheKey {
+            revision,
+            mode,
+            items: ids,
+        };
+        if cache.drag_key.as_ref() != Some(&drag_key) {
+            cache.cached_offsets.clear();
+            cache.cached_candidates.clear();
+            for (address, start, end) in &items {
                 collect_drag_item(
                     project,
                     address,
-                    *origin,
+                    origin,
                     *start,
                     *end,
-                    *is_move,
-                    *is_end,
+                    is_move,
+                    is_end,
                     &mut cache.cached_offsets,
                     &mut cache.cached_candidates,
                 );
             }
-        } else {
-            cache.cached_offsets.push(Time::ZERO);
+            cache.drag_key = Some(drag_key);
+            drag_changed = true;
         }
-        cache.drag_key = Some(drag_key);
     }
 
-    let ignored: HashSet<uuid::Uuid> = cache
-        .drag_key
-        .as_ref()
-        .map(|k| k.items.iter().copied().collect())
-        .unwrap_or_default();
+    #[cfg(not(target_arch = "wasm32"))]
+    let beats_changed = {
+        let next_key = request
+            .beats
+            .map(|(_, beats_rev, view)| (revision, beats_rev, view.seconds_per_pixel.to_bits()));
+        if cache.beats_key != next_key {
+            cache.beats_key = next_key;
+            let next = match request.beats {
+                Some((beats, _, view)) => crate::beat_grid::snap_targets(project, beats, view),
+                None => Vec::new(),
+            };
+            let diff = cache.beats != next;
+            cache.beats = next;
+            diff
+        } else {
+            false
+        }
+    };
+    #[cfg(target_arch = "wasm32")]
+    let beats_changed = false;
+
+    let ignored_changed = if let Some(key) = &cache.drag_key {
+        key.items.len() != cache.ignored.len()
+            || key.items.iter().any(|id| !cache.ignored.contains(id))
+    } else {
+        !cache.ignored.is_empty()
+    };
+
     let source_revision = shrimply_project_document::source_events::revision();
+    let mut rebuilt = false;
     if cache.revision != Some(revision)
         || cache.source_revision != source_revision
         || cache.expanded_paths != project.expanded_sequence_paths
-        || cache.ignored != ignored
-        || cache.beats != request.beats
+        || ignored_changed
+        || beats_changed
     {
+        rebuilt = true;
         cache.revision = Some(revision);
         cache.source_revision = source_revision;
         cache
             .expanded_paths
             .clone_from(&project.expanded_sequence_paths);
-        cache.ignored = ignored;
-        cache.beats = request.beats;
+        cache.ignored.clear();
+        if let Some(key) = &cache.drag_key {
+            cache.ignored.extend(key.items.iter().copied());
+        }
         let mut snappables = vec![TimelineSnappable::Globals {
             duration: project.duration(),
             beats: cache.beats.clone(),
@@ -288,10 +334,15 @@ pub fn update(
         });
         repository.set_nearest_sources(nearest_sources);
     }
-    repository.update_query(SnapQuery {
-        candidates: cache.cached_candidates.clone(),
-        offsets: cache.cached_offsets.clone(),
-        distance: request.distance,
-        dynamic_time: Some(request.playhead),
-    });
+
+    let query_key = (request.distance, request.playhead);
+    if drag_changed || rebuilt || cache.last_query != Some(query_key) {
+        cache.last_query = Some(query_key);
+        repository.update_query(SnapQuery {
+            candidates: cache.cached_candidates.clone(),
+            offsets: cache.cached_offsets.clone(),
+            distance: request.distance,
+            dynamic_time: Some(request.playhead),
+        });
+    }
 }

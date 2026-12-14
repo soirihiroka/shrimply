@@ -1,4 +1,4 @@
-pub mod flow;
+mod flow;
 pub mod sparse;
 pub mod video;
 
@@ -10,16 +10,7 @@ use panko::{Mat3, UVec2, Vec2, Vec3};
 use std::path::Path;
 
 use shrimply_vision::math::{AffineOptions, estimate_affine as fit_affine};
-use shrimply_vision::{FeatureOptions, FlowOptions, RgbaImage, good_features};
 
-const MAXIMUM_FEATURES: usize = 200;
-const FEATURE_QUALITY: f64 = 0.01;
-const MINIMUM_FEATURE_DISTANCE: f64 = 30.0;
-const FEATURE_BLOCK_SIZE: usize = 3;
-const OPTICAL_FLOW_WINDOW: usize = 20;
-const OPTICAL_FLOW_PYRAMID_LEVELS: usize = 3;
-const OPTICAL_FLOW_ITERATIONS: usize = 10;
-const OPTICAL_FLOW_EPSILON: f64 = 0.03;
 const MINIMUM_TRACKED_FEATURES: usize = 4;
 const RANSAC_REPROJECTION_THRESHOLD: f64 = 3.0;
 const RANSAC_MAXIMUM_ITERATIONS: usize = 2_000;
@@ -96,10 +87,14 @@ pub fn analyze_chunk(
         / options
             .crop_ratio
             .clamp(MINIMUM_CROP_RATIO, MAXIMUM_CROP_RATIO);
+    let center = Vec2::new(width as f32, height as f32) * 0.5;
+    let crop_zoom = Mat3::from_translation(center)
+        * Mat3::from_scale(Vec2::splat(scale as f32))
+        * Mat3::from_translation(-center);
     let source_transforms = corrections[central]
         .iter()
         .copied()
-        .map(|correction| source_transform(correction, width, height, scale))
+        .map(|correction| invert_affine(crop_zoom * correction, f32::EPSILON, "source transform"))
         .collect::<Result<Vec<_>, _>>()?;
     Ok(Some(StabilizationChunk {
         first_frame: video.first_frame,
@@ -107,57 +102,6 @@ pub fn analyze_chunk(
         frame_rate_denominator: video.frame_rate_denominator,
         source_transforms,
     }))
-}
-
-pub fn estimate_affine(
-    tracker: &mut sparse::Tracker,
-    previous: &RgbaImage,
-    current: &RgbaImage,
-) -> Result<Mat3, String> {
-    if previous.width != current.width || previous.height != current.height {
-        return Err("affine stabilization frames do not match".to_string());
-    }
-    let previous_gray = previous.gray()?;
-    let current_gray = current.gray()?;
-    let points = good_features(
-        &previous_gray,
-        FeatureOptions {
-            maximum: MAXIMUM_FEATURES,
-            quality: FEATURE_QUALITY,
-            minimum_distance: MINIMUM_FEATURE_DISTANCE,
-            block_size: FEATURE_BLOCK_SIZE,
-        },
-    )?;
-    if points.len() < MINIMUM_TRACKED_FEATURES {
-        return Err(format!(
-            "affine stabilization found only {} trackable features",
-            points.len()
-        ));
-    }
-    let tracks = tracker.track(
-        &previous_gray,
-        &current_gray,
-        &points,
-        FlowOptions {
-            window: OPTICAL_FLOW_WINDOW,
-            maximum_level: OPTICAL_FLOW_PYRAMID_LEVELS,
-            iterations: OPTICAL_FLOW_ITERATIONS,
-            epsilon: OPTICAL_FLOW_EPSILON,
-            minimum_eigenvalue: 1e-4,
-        },
-    )?;
-    let (previous, current): (Vec<_>, Vec<_>) = tracks
-        .into_iter()
-        .filter(|track| track.valid)
-        .map(|track| (track.previous, track.current))
-        .unzip();
-    if current.len() < MINIMUM_TRACKED_FEATURES {
-        return Err(format!(
-            "affine stabilization tracked only {} features",
-            current.len()
-        ));
-    }
-    estimate_affine_from_points(&current, &previous)
 }
 
 fn estimate_affine_from_points(
@@ -185,7 +129,7 @@ fn estimate_affine_from_points(
     Ok(motion)
 }
 
-pub fn solve_path(
+fn solve_path(
     motions: &[Mat3],
     size: UVec2,
     options: StabilizationOptions,
@@ -225,22 +169,25 @@ pub fn solve_path(
             })
         })
         .collect::<Vec<[Variable; 6]>>();
-    let first_slack = add_slack(&mut variables, motions.len() - 1);
-    let second_slack = add_slack(&mut variables, motions.len().saturating_sub(2));
-    let third_slack = add_slack(&mut variables, motions.len().saturating_sub(3));
     let mut objective = Expression::from(0.0);
-    for (derivative, slack) in [&first_slack, &second_slack, &third_slack]
-        .into_iter()
-        .enumerate()
-    {
-        for frame in slack {
-            for component in 0..6 {
-                objective += frame[component]
-                    * options.derivative_weights[derivative]
-                    * PARAMETER_WEIGHTS[component];
-            }
-        }
-    }
+    let first_slack = add_slack(
+        &mut variables,
+        &mut objective,
+        motions.len() - 1,
+        options.derivative_weights[0],
+    );
+    let second_slack = add_slack(
+        &mut variables,
+        &mut objective,
+        motions.len().saturating_sub(2),
+        options.derivative_weights[1],
+    );
+    let third_slack = add_slack(
+        &mut variables,
+        &mut objective,
+        motions.len().saturating_sub(3),
+        options.derivative_weights[2],
+    );
     let mut model = variables.minimise(objective).using(highs);
 
     let residuals = (0..motions.len() - 1)
@@ -251,28 +198,31 @@ pub fn solve_path(
             })
         })
         .collect::<Vec<[Expression; 6]>>();
-    for frame in 0..first_slack.len() {
+    let mut add_abs_bound = |expr: Expression, slack: Variable| {
+        model.add_constraint(expr.clone().leq(slack));
+        model.add_constraint((-expr).leq(slack));
+    };
+    for (frame, slack) in first_slack.iter().enumerate() {
         for component in 0..6 {
-            let residual = residuals[frame][component].clone();
-            model.add_constraint(residual.clone().leq(first_slack[frame][component]));
-            model.add_constraint((-residual).leq(first_slack[frame][component]));
+            add_abs_bound(residuals[frame][component].clone(), slack[component]);
         }
     }
-    for frame in 0..second_slack.len() {
+    for (frame, slack) in second_slack.iter().enumerate() {
         for component in 0..6 {
-            let residual =
-                residuals[frame + 1][component].clone() - residuals[frame][component].clone();
-            model.add_constraint(residual.clone().leq(second_slack[frame][component]));
-            model.add_constraint((-residual).leq(second_slack[frame][component]));
+            add_abs_bound(
+                residuals[frame + 1][component].clone() - residuals[frame][component].clone(),
+                slack[component],
+            );
         }
     }
-    for frame in 0..third_slack.len() {
+    for (frame, slack) in third_slack.iter().enumerate() {
         for component in 0..6 {
-            let residual = residuals[frame + 2][component].clone()
-                - residuals[frame + 1][component].clone() * 2.0
-                + residuals[frame][component].clone();
-            model.add_constraint(residual.clone().leq(third_slack[frame][component]));
-            model.add_constraint((-residual).leq(third_slack[frame][component]));
+            add_abs_bound(
+                residuals[frame + 2][component].clone()
+                    - residuals[frame + 1][component].clone() * 2.0
+                    + residuals[frame][component].clone(),
+                slack[component],
+            );
         }
     }
 
@@ -286,18 +236,16 @@ pub fn solve_path(
         [origin_x, origin_y + crop_height],
         [origin_x + crop_width, origin_y + crop_height],
     ];
+    let mut add_range = |expr: Expression, lo: f64, hi: f64| {
+        model.add_constraint(expr.clone().geq(lo));
+        model.add_constraint(expr.leq(hi));
+    };
     for p in &parameters {
-        model.add_constraint((p[B] + p[C]).geq(-MAXIMUM_SHEAR));
-        model.add_constraint((p[B] + p[C]).leq(MAXIMUM_SHEAR));
-        model.add_constraint((p[A] - p[D]).geq(-MAXIMUM_ASPECT_CHANGE));
-        model.add_constraint((p[A] - p[D]).leq(MAXIMUM_ASPECT_CHANGE));
+        add_range(p[B] + p[C], -MAXIMUM_SHEAR, MAXIMUM_SHEAR);
+        add_range(p[A] - p[D], -MAXIMUM_ASPECT_CHANGE, MAXIMUM_ASPECT_CHANGE);
         for [x, y] in crop_corners {
-            let projected_x = p[DX] + p[A] * x + p[B] * y;
-            let projected_y = p[DY] + p[C] * x + p[D] * y;
-            model.add_constraint(projected_x.clone().geq(0.0));
-            model.add_constraint(projected_x.leq(f64::from(width)));
-            model.add_constraint(projected_y.clone().geq(0.0));
-            model.add_constraint(projected_y.leq(f64::from(height)));
+            add_range(p[DX] + p[A] * x + p[B] * y, 0.0, f64::from(width));
+            add_range(p[DY] + p[C] * x + p[D] * y, 0.0, f64::from(height));
         }
     }
 
@@ -313,21 +261,42 @@ pub fn solve_path(
     parameters
         .iter()
         .map(|p| {
-            inverse_affine([
-                solution.value(p[A]),
-                solution.value(p[B]),
-                solution.value(p[DX]),
-                solution.value(p[C]),
-                solution.value(p[D]),
-                solution.value(p[DY]),
-            ])
+            let correction = Mat3::from_cols(
+                Vec3::new(
+                    solution.value(p[A]) as f32,
+                    solution.value(p[C]) as f32,
+                    0.0,
+                ),
+                Vec3::new(
+                    solution.value(p[B]) as f32,
+                    solution.value(p[D]) as f32,
+                    0.0,
+                ),
+                Vec3::new(
+                    solution.value(p[DX]) as f32,
+                    solution.value(p[DY]) as f32,
+                    1.0,
+                ),
+            );
+            invert_affine(correction, MINIMUM_DETERMINANT, "correction")
         })
         .collect()
 }
 
-fn add_slack(variables: &mut ProblemVariables, frames: usize) -> Vec<[Variable; 6]> {
+fn add_slack(
+    variables: &mut ProblemVariables,
+    objective: &mut Expression,
+    frames: usize,
+    derivative_weight: f64,
+) -> Vec<[Variable; 6]> {
     (0..frames)
-        .map(|_| std::array::from_fn(|_| variables.add(variable().min(0.0))))
+        .map(|_| {
+            std::array::from_fn(|component| {
+                let var = variables.add(variable().min(0.0));
+                *objective += var * derivative_weight * PARAMETER_WEIGHTS[component];
+                var
+            })
+        })
         .collect()
 }
 
@@ -349,32 +318,16 @@ fn parameterized_product(motion: Mat3, p: [Variable; 6]) -> [Expression; 6] {
     .map(IntoAffineExpression::into_expression)
 }
 
-fn inverse_affine([a, b, dx, c, d, dy]: [f64; 6]) -> Result<Mat3, String> {
-    let correction = Mat3::from_cols(
-        Vec3::new(a as f32, c as f32, 0.0),
-        Vec3::new(b as f32, d as f32, 0.0),
-        Vec3::new(dx as f32, dy as f32, 1.0),
-    );
-    let determinant = correction.determinant();
-    if !determinant.is_finite() || determinant.abs() <= MINIMUM_DETERMINANT {
-        return Err("affine stabilization produced a singular correction".to_string());
+fn invert_affine(matrix: Mat3, min_det: f32, label: &str) -> Result<Mat3, String> {
+    let det = matrix.determinant();
+    if !det.is_finite() || det.abs() <= min_det {
+        return Err(format!("affine stabilization produced a singular {label}"));
     }
-    let transform = correction.inverse();
-    if !transform.is_finite() {
-        return Err("affine stabilization produced a non-finite correction".to_string());
+    let inverse = matrix.inverse();
+    if !inverse.is_finite() {
+        return Err(format!(
+            "affine stabilization produced a non-finite {label}"
+        ));
     }
-    Ok(transform)
-}
-
-fn source_transform(correction: Mat3, width: i32, height: i32, scale: f64) -> Result<Mat3, String> {
-    let center = Vec2::new(width as f32, height as f32) * 0.5;
-    let forward = Mat3::from_translation(center)
-        * Mat3::from_scale(Vec2::splat(scale as f32))
-        * Mat3::from_translation(-center)
-        * correction;
-    let determinant = forward.determinant();
-    if !determinant.is_finite() || determinant.abs() <= f32::EPSILON {
-        return Err("affine stabilization produced a singular source transform".to_string());
-    }
-    Ok(forward.inverse())
+    Ok(inverse)
 }

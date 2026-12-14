@@ -55,10 +55,17 @@ pub fn stream_dimensions(width: u32, height: u32, max_long_edge: u32) -> (u32, u
 ))]
 mod codec_impl {
     use super::*;
-    use crate::live_preview::{CapturedFrame, PixelFormat, copy_strided_to_packed, packed_rows};
-    use crate::scaler::{FrameScaler, PackedFrame, ScalerInput, drain_packets, is_eagain};
+    use crate::live_preview::{
+        BYTES_PER_PIXEL, CapturedFrame, PixelFormat, copy_rows_into_plane, copy_strided_to_packed,
+        frame_layout,
+    };
+    use crate::scaler::{
+        FrameScaler, PackedFrame, ScalerInput, configure_video_encoder, dictionary, drain_frames,
+        drain_packets, ensure_frame,
+    };
     use ffmpeg::{codec, format::Pixel, frame, picture};
     use ffmpeg_next as ffmpeg;
+    use std::borrow::Cow;
 
     const DEFAULT_STREAM_FPS: i32 = 60;
     const FULL_HD_BITRATE_BPS: u64 = 5_000_000;
@@ -66,14 +73,9 @@ mod codec_impl {
     const KEYFRAME_INTERVAL_SECONDS: u32 = 1;
     const MICROSECONDS_PER_SECOND: u64 = 1_000_000;
 
-    type EncoderCandidate = (
-        &'static str,
-        LiveVideoCodec,
-        Pixel,
-        &'static [(&'static str, &'static str)],
-    );
+    type Opts = &'static [(&'static str, &'static str)];
 
-    const NVENC_OPTS: &[(&str, &str)] = &[
+    const NVENC_OPTS: Opts = &[
         ("preset", "p1"),
         ("tune", "ull"),
         ("rc", "cbr"),
@@ -82,32 +84,32 @@ mod codec_impl {
         ("bf", "0"),
         ("forced-idr", "1"),
     ];
-    const VIDEOTOOLBOX_OPTS: &[(&str, &str)] = &[
+    const VIDEOTOOLBOX_OPTS: Opts = &[
         ("realtime", "1"),
         ("allow_sw", "0"),
         ("prio_speed", "1"),
         ("constant_bit_rate", "1"),
     ];
-    const AMF_OPTS: &[(&str, &str)] = &[
+    const AMF_OPTS: Opts = &[
         ("usage", "ultralowlatency"),
         ("quality", "speed"),
         ("rc", "cbr"),
         ("async_depth", "1"),
         ("header_insertion_mode", "idr"),
     ];
-    const QSV_OPTS: &[(&str, &str)] = &[
+    const QSV_OPTS: Opts = &[
         ("preset", "veryfast"),
         ("async_depth", "1"),
         ("low_delay_brc", "1"),
     ];
-    const VP9_OPTS: &[(&str, &str)] = &[
+    const VP9_OPTS: Opts = &[
         ("deadline", "realtime"),
         ("cpu-used", "8"),
         ("lag-in-frames", "0"),
         ("error-resilient", "1"),
         ("row-mt", "1"),
     ];
-    const X264_OPTS: &[(&str, &str)] = &[
+    const X264_OPTS: Opts = &[
         ("preset", "ultrafast"),
         ("tune", "zerolatency"),
         ("nal-hrd", "cbr"),
@@ -115,35 +117,14 @@ mod codec_impl {
     ];
 
     /// Prefer hardware HEVC, then hardware AVC, then software.
-    const ENCODER_CANDIDATES: &[EncoderCandidate] = &[
-        (
-            "hevc_nvenc",
-            LiveVideoCodec::Hevc,
-            Pixel::YUV420P,
-            NVENC_OPTS,
-        ),
-        (
-            "hevc_videotoolbox",
-            LiveVideoCodec::Hevc,
-            Pixel::NV12,
-            VIDEOTOOLBOX_OPTS,
-        ),
-        ("hevc_amf", LiveVideoCodec::Hevc, Pixel::NV12, AMF_OPTS),
-        ("hevc_qsv", LiveVideoCodec::Hevc, Pixel::NV12, QSV_OPTS),
-        (
-            "h264_nvenc",
-            LiveVideoCodec::H264,
-            Pixel::YUV420P,
-            NVENC_OPTS,
-        ),
-        (
-            "h264_videotoolbox",
-            LiveVideoCodec::H264,
-            Pixel::NV12,
-            VIDEOTOOLBOX_OPTS,
-        ),
-        ("h264_amf", LiveVideoCodec::H264, Pixel::NV12, AMF_OPTS),
-        ("h264_qsv", LiveVideoCodec::H264, Pixel::NV12, QSV_OPTS),
+    const HW_BACKENDS: &[(&str, Pixel, Opts)] = &[
+        ("nvenc", Pixel::YUV420P, NVENC_OPTS),
+        ("videotoolbox", Pixel::NV12, VIDEOTOOLBOX_OPTS),
+        ("amf", Pixel::NV12, AMF_OPTS),
+        ("qsv", Pixel::NV12, QSV_OPTS),
+    ];
+
+    const SW_ENCODERS: &[(&str, LiveVideoCodec, Pixel, Opts)] = &[
         ("libvpx-vp9", LiveVideoCodec::Vp9, Pixel::YUV420P, VP9_OPTS),
         ("libx264", LiveVideoCodec::H264, Pixel::YUV420P, X264_OPTS),
     ];
@@ -158,7 +139,7 @@ mod codec_impl {
         input_frame: frame::Video,
         encoded_frame: frame::Video,
         alpha_resizer: Option<(FrameScaler, frame::Video)>,
-        alpha_scratch: Vec<u8>,
+        alpha_encoder: alpha::AlphaEncoder,
         pending_masks: alpha::PendingMasks,
         fps: u64,
         next_capture_tick: Option<u64>,
@@ -189,7 +170,7 @@ mod codec_impl {
                 input_frame: frame::Video::empty(),
                 encoded_frame: frame::Video::empty(),
                 alpha_resizer: None,
-                alpha_scratch: Vec::new(),
+                alpha_encoder: alpha::AlphaEncoder::default(),
                 pending_masks: alpha::PendingMasks::default(),
                 fps: fps as u64,
                 next_capture_tick: None,
@@ -244,74 +225,71 @@ mod codec_impl {
             bytes: &[u8],
             pts: i64,
         ) -> Result<Vec<LiveEncodedPacket>, String> {
-            let rows =
-                packed_rows(width, height, stride, bytes).ok_or("Invalid live frame buffer")?;
-            let with_alpha = format.has_alpha()
-                && rows
-                    .clone()
-                    .any(|row| row[3..].iter().step_by(4).any(|&alpha| alpha != u8::MAX));
+            let layout = frame_layout(width, height, stride, bytes.len())
+                .ok_or("Invalid live frame buffer")?;
+            let same_size = (width, height) == self.output_dims;
+            let with_alpha = if !format.has_alpha() {
+                false
+            } else if same_size {
+                self.alpha_encoder
+                    .extract_rows(layout.rows(bytes), width as usize * height as usize)
+            } else {
+                layout.rows(bytes).any(|row| {
+                    row[3..]
+                        .iter()
+                        .step_by(BYTES_PER_PIXEL)
+                        .any(|&alpha| alpha != u8::MAX)
+                })
+            };
             let input_pixel = match (format, with_alpha) {
                 (PixelFormat::Rgba, true) => Pixel::RGBA,
                 (PixelFormat::Rgba | PixelFormat::Rgbx, false) => Pixel::RGBZ,
                 (_, true) => Pixel::BGRA,
                 (_, false) => Pixel::BGRZ,
             };
-            let input = (input_pixel, width, height);
-            let shrink_alpha = with_alpha && (width, height) != self.output_dims;
+            let shrink_alpha = with_alpha && !same_size;
             let premultiplied = format == PixelFormat::BgraPremultiplied;
-            let borrowed = if !with_alpha || (shrink_alpha && premultiplied) {
-                PackedFrame::from_padded_rows(input, stride, bytes)
-            } else {
-                None
-            };
+            let needs_alpha_convert = with_alpha && (shrink_alpha != premultiplied);
+            let borrowed = (!needs_alpha_convert)
+                .then(|| PackedFrame::from_padded_rows((input_pixel, width, height), stride, bytes))
+                .flatten();
             if borrowed.is_none() {
-                prepare_frame(&mut self.input_frame, input);
+                ensure_frame(&mut self.input_frame, input_pixel, width, height);
                 let dst_stride = self.input_frame.stride(0);
-                for (dst, src) in self
-                    .input_frame
-                    .data_mut(0)
-                    .chunks_mut(dst_stride)
-                    .zip(rows)
-                {
-                    dst[..src.len()].copy_from_slice(src);
-                }
+                copy_rows_into_plane(layout, bytes, self.input_frame.data_mut(0), dst_stride);
                 // Resize associated color together with alpha to keep edges clean.
-                if shrink_alpha && !premultiplied {
-                    alpha::convert_alpha(&mut self.input_frame, true);
-                } else if with_alpha && !shrink_alpha && premultiplied {
-                    alpha::convert_alpha(&mut self.input_frame, false);
+                if needs_alpha_convert {
+                    alpha::convert_alpha(&mut self.input_frame, shrink_alpha);
                 }
             }
             let input_frame = borrowed
                 .as_ref()
                 .map_or_else(|| ScalerInput::from(&self.input_frame), ScalerInput::from);
-            let alpha_zlib = if shrink_alpha {
+            let (source, alpha_zlib) = if shrink_alpha {
                 let (scaler, resized) = match &mut self.alpha_resizer {
                     Some(pair) => pair,
                     slot @ None => {
                         slot.insert((FrameScaler::new(c"fast_bilinear")?, frame::Video::empty()))
                     }
                 };
-                prepare_frame(
-                    resized,
-                    (input_pixel, self.output_dims.0, self.output_dims.1),
-                );
+                ensure_frame(resized, input_pixel, self.output_dims.0, self.output_dims.1);
                 scaler.run(input_frame, resized)?;
                 alpha::convert_alpha(resized, false);
-                alpha::compress(resized, &mut self.alpha_scratch)?
-            } else if with_alpha {
-                alpha::compress(&self.input_frame, &mut self.alpha_scratch)?
+                let mask = self.alpha_encoder.compress_frame(resized)?;
+                (ScalerInput::from(&*resized), mask)
             } else {
-                Vec::new()
+                let mask = if with_alpha {
+                    self.alpha_encoder.compress_scratch()?
+                } else {
+                    Vec::new()
+                };
+                (input_frame, mask)
             };
-            let source = if shrink_alpha {
-                ScalerInput::from(&self.alpha_resizer.as_ref().expect("alpha resizer").1)
-            } else {
-                input_frame
-            };
-            prepare_frame(
+            ensure_frame(
                 &mut self.encoded_frame,
-                (self.pixel, self.output_dims.0, self.output_dims.1),
+                self.pixel,
+                self.output_dims.0,
+                self.output_dims.1,
             );
             self.scaler.run(source, &mut self.encoded_frame)?;
             let encoded = &mut self.encoded_frame;
@@ -357,16 +335,6 @@ mod codec_impl {
         }
     }
 
-    fn prepare_frame(frame: &mut frame::Video, (pixel, width, height): (Pixel, u32, u32)) {
-        // An encoder can retain its input. Allocate a replacement instead of
-        // copying pixels we are about to overwrite into a writable buffer.
-        if (frame.format(), frame.width(), frame.height()) != (pixel, width, height)
-            || unsafe { ffmpeg::sys::av_frame_is_writable(frame.as_mut_ptr()) } == 0
-        {
-            *frame = frame::Video::new(pixel, width, height);
-        }
-    }
-
     struct OpenEncoder {
         codec: LiveVideoCodec,
         hardware: bool,
@@ -391,42 +359,53 @@ mod codec_impl {
         let gop = (fps as u32)
             .saturating_mul(KEYFRAME_INTERVAL_SECONDS)
             .max(1);
+        let hw_candidates = allow_hardware.then(|| {
+            [
+                ("hevc", LiveVideoCodec::Hevc),
+                ("h264", LiveVideoCodec::H264),
+            ]
+            .into_iter()
+            .flat_map(|(prefix, live_codec)| {
+                HW_BACKENDS.iter().map(move |&(backend, pixel, opts)| {
+                    (
+                        Cow::Owned(format!("{prefix}_{backend}")),
+                        live_codec,
+                        true,
+                        pixel,
+                        opts,
+                    )
+                })
+            })
+        });
+        let candidates = hw_candidates
+            .into_iter()
+            .flatten()
+            .chain(SW_ENCODERS.iter().map(|&(name, live_codec, pixel, opts)| {
+                (Cow::Borrowed(name), live_codec, false, pixel, opts)
+            }));
 
-        for &(name, live_codec, pixel, extra_opts) in ENCODER_CANDIDATES {
-            let hardware = !name.starts_with("lib");
-            if hardware && !allow_hardware {
-                continue;
-            }
-            let Some(codec) = codec::encoder::find_by_name(name) else {
+        for (name, live_codec, hardware, pixel, extra_opts) in candidates {
+            let Some(codec) = codec::encoder::find_by_name(&name) else {
                 continue;
             };
-            let mut encoder = match codec::Context::new_with_codec(codec).encoder().video() {
-                Ok(enc) => enc,
-                Err(error) => {
-                    errors.push(format!("{name}: {error}"));
-                    continue;
-                }
-            };
-            encoder.set_width(width);
-            encoder.set_height(height);
-            encoder.set_format(pixel);
-            encoder.set_time_base(rate.invert());
-            encoder.set_frame_rate(Some(rate));
+            let mut encoder =
+                match configure_video_encoder(codec, (width, height), pixel, rate, gop) {
+                    Ok(enc) => enc,
+                    Err(error) => {
+                        errors.push(format!("{name}: {error}"));
+                        continue;
+                    }
+                };
             encoder.set_bit_rate(bitrate);
             encoder.set_max_bit_rate(bitrate);
-            encoder.set_max_b_frames(0);
-            encoder.set_gop(gop);
 
-            let mut options = ffmpeg::Dictionary::new();
+            let mut options = dictionary(extra_opts.iter().copied());
             options.set("minrate", &bitrate.to_string());
             options.set("bufsize", &(bitrate / 4).to_string());
-            for &(key, value) in extra_opts {
-                options.set(key, value);
-            }
             match encoder.open_as_with(codec, options) {
                 Ok(encoder) => {
                     tracing::info!(
-                        encoder = name,
+                        encoder = &*name,
                         codec = ?live_codec,
                         width,
                         height,
@@ -457,7 +436,7 @@ mod codec_impl {
         decoded: frame::Video,
         scratch: frame::Video,
         rgba: frame::Video,
-        alpha_scratch: Vec<u8>,
+        alpha_decoder: alpha::AlphaDecoder,
         synced: bool,
         pending_masks: alpha::PendingMasks,
     }
@@ -486,7 +465,7 @@ mod codec_impl {
                 decoded: frame::Video::empty(),
                 scratch: frame::Video::empty(),
                 rgba: frame::Video::empty(),
-                alpha_scratch: Vec::new(),
+                alpha_decoder: alpha::AlphaDecoder::default(),
                 synced: false,
                 pending_masks: alpha::PendingMasks::default(),
             })
@@ -533,21 +512,15 @@ mod codec_impl {
             self.pending_masks.insert(pts, alpha_zlib.to_vec())?;
             let mut mask = Vec::new();
             let mut received = false;
-            loop {
-                match self.decoder.receive_frame(&mut self.scratch) {
-                    Ok(()) => {
-                        let next_mask = self.pending_masks.take(self.scratch.pts())?;
-                        if self.scratch.width() > 0 && self.scratch.height() > 0 {
-                            std::mem::swap(&mut self.decoded, &mut self.scratch);
-                            mask = next_mask;
-                            received = true;
-                        }
-                    }
-                    Err(ffmpeg::Error::Eof) => break,
-                    Err(error) if is_eagain(&error) => break,
-                    Err(error) => return Err(error.to_string()),
+            drain_frames(&mut self.decoder, &mut self.scratch, |scratch| {
+                let next_mask = self.pending_masks.take(scratch.pts())?;
+                if scratch.width() > 0 && scratch.height() > 0 {
+                    std::mem::swap(&mut self.decoded, scratch);
+                    mask = next_mask;
+                    received = true;
                 }
-            }
+                Ok(true)
+            })?;
             if !received {
                 return Ok(None);
             }
@@ -555,17 +528,15 @@ mod codec_impl {
             if !mask.is_empty() && (w, h) != self.output_dims {
                 return Err("Live alpha dimensions do not match decoded video".into());
             }
-            if (self.rgba.width(), self.rgba.height()) != (w, h) {
-                self.rgba = frame::Video::new(Pixel::RGBA, w, h);
-            }
+            ensure_frame(&mut self.rgba, Pixel::RGBA, w, h);
             self.scaler.run(&self.decoded, &mut self.rgba)?;
             let mut out = copy_strided_to_packed(
                 self.rgba.data(0),
                 self.rgba.stride(0),
-                w as usize * 4,
+                w as usize * BYTES_PER_PIXEL,
                 h as usize,
             );
-            alpha::apply(&mask, w, h, &mut out, &mut self.alpha_scratch)?;
+            self.alpha_decoder.apply(&mask, w, h, &mut out)?;
             Ok(Some((w, h, out)))
         }
     }

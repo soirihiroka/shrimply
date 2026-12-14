@@ -25,12 +25,8 @@ impl Browser {
 impl Dialog {
     pub(super) fn poll_location(&mut self) {
         if let Some(browser) = self.location.as_mut()
-            && let Some(result) = browser
-                .pending
-                .as_ref()
-                .and_then(nori_signals::Task::try_take)
+            && let Some(result) = take_task(&mut browser.pending)
         {
-            browser.pending = None;
             match result {
                 Ok(entries) => browser.entries = entries,
                 Err(error) => self.message = error.to_string(),

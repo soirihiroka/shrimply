@@ -1,7 +1,8 @@
-use serde::{Deserialize, Deserializer, Serialize};
 use shrimply_property_model::{
     DEFAULT_TEXT_FONT_FAMILY, FontFamily, FontVariation, TextDirection, TextFontStyle,
-    TextHorizontalAlign, VerticalAlign, timeline_value::TimelineValue,
+    TextHorizontalAlign, VerticalAlign,
+    modifier_model::ModifierModel,
+    timeline_value::{deserialize_timeline_value, timeline_struct},
 };
 use shrimply_scene_3d::{PbrMaterial, Transform3d};
 
@@ -19,70 +20,36 @@ pub const DEFAULT_FONT_SIZE: f32 = 1.0;
 pub const DEFAULT_DEPTH: f32 = 0.2;
 pub const DEFAULT_ROUNDNESS: f32 = 0.03;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
-#[serde(default)]
-pub struct Text3dModifier {
-    pub text: TimelineValue<String>,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub font_families: Vec<FontFamily>,
-    pub font_style: TextFontStyle,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    pub font_variations: Vec<FontVariation>,
-    pub font_weight: TimelineValue<f32>,
-    pub h_align: TextHorizontalAlign,
-    pub v_align: VerticalAlign,
-    pub direction: TextDirection,
-    pub font_size: TimelineValue<f32>,
-    pub transform: Transform3d,
-    pub depth: TimelineValue<f32>,
-    pub roundness: TimelineValue<f32>,
-    #[serde(deserialize_with = "deserialize_smoothness")]
-    pub smoothness: TimelineValue<f32>,
-    pub material: PbrMaterial,
-}
-
-impl Default for Text3dModifier {
-    fn default() -> Self {
-        Self {
-            text: TimelineValue::new_const("Text".to_string()),
-            font_families: vec![FontFamily::GoogleFonts {
-                name: DEFAULT_TEXT_FONT_FAMILY.to_string(),
-            }],
-            font_style: TextFontStyle::Normal,
-            font_variations: Vec::new(),
-            font_weight: TimelineValue::new_const(400.0),
-            h_align: TextHorizontalAlign::Center,
-            v_align: VerticalAlign::Middle,
-            direction: TextDirection::Horizontal,
-            font_size: TimelineValue::new_const(DEFAULT_FONT_SIZE),
-            transform: Transform3d::default(),
-            depth: TimelineValue::new_const(DEFAULT_DEPTH),
-            roundness: TimelineValue::new_const(DEFAULT_ROUNDNESS),
-            smoothness: TimelineValue::new_const(DEFAULT_SMOOTHNESS),
-            material: PbrMaterial::default(),
-        }
+timeline_struct! {
+    #[serde(default)]
+    pub struct Text3dModifier {
+        tl text: String = "Text".to_string(),
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        plain font_families: Vec<FontFamily> = vec![FontFamily::GoogleFonts {
+            name: DEFAULT_TEXT_FONT_FAMILY.to_string(),
+        }],
+        plain font_style: TextFontStyle = TextFontStyle::Normal,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        plain font_variations: Vec<FontVariation> = Vec::new(),
+        tl font_weight: f32 = 400.0,
+        plain h_align: TextHorizontalAlign = TextHorizontalAlign::Center,
+        plain v_align: VerticalAlign = VerticalAlign::Middle,
+        plain direction: TextDirection = TextDirection::Horizontal,
+        tl font_size: f32 = DEFAULT_FONT_SIZE,
+        sub transform: Transform3d = Transform3d::default(),
+        tl depth: f32 = DEFAULT_DEPTH,
+        tl roundness: f32 = DEFAULT_ROUNDNESS,
+        #[serde(deserialize_with = "deserialize_timeline_value")]
+        tl smoothness: f32 = DEFAULT_SMOOTHNESS,
+        sub material: PbrMaterial = PbrMaterial::default(),
     }
 }
 
-shrimply_property_model::impl_modifier_model!(
-    Text3dModifier,
-    "3D Text",
-    keywords: ["extruded text", "type", "typography"],
-    fields: [text, font_weight, font_size, transform, depth, roundness, smoothness, material],
-);
-
-fn deserialize_smoothness<'de, D>(deserializer: D) -> Result<TimelineValue<f32>, D::Error>
-where
-    D: Deserializer<'de>,
-{
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum Value {
-        Timeline(TimelineValue<f32>),
-        Legacy(f32),
+impl ModifierModel for Text3dModifier {
+    fn display_name(&self) -> &'static str {
+        "3D Text"
     }
-    Ok(match Value::deserialize(deserializer)? {
-        Value::Timeline(value) => value,
-        Value::Legacy(value) => TimelineValue::new_const(value),
-    })
+    fn keywords(&self) -> &'static [&'static str] {
+        &["extruded text", "type", "typography"]
+    }
 }

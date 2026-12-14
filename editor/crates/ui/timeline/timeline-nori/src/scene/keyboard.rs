@@ -122,7 +122,7 @@ impl Scene {
                         .tracks
                         .iter()
                         .filter_map(|t| edited.track(t))
-                        .map(context_menu::track_item_count)
+                        .map(|t| t.items().count())
                         .sum();
                     if clip_count > 0 {
                         return Ok(Some(ContextMenuRequest::DeleteTracks { clip_count }));
@@ -180,7 +180,7 @@ impl Scene {
             width,
             min_seconds_per_pixel(frame_step_seconds(&project)),
         );
-        self.horizontal_scrollbar.cancel_scroll();
+        self.scroll.horizontal.cancel_scroll();
         drop(project);
         self.save_zoom();
     }

@@ -4,10 +4,8 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from fractions import Fraction
-import gc
 import hashlib
 import json
-import os
 from pathlib import Path
 import shutil
 import time
@@ -15,9 +13,10 @@ import types
 from typing import Any, TypedDict
 
 import env
-from pydantic import BaseModel, ConfigDict
 import torch
 
+from api import gpu
+from api.media import atomic_path
 from api.video_generation.protocol import WorkerState
 from .config import MODEL_ID, ReferenceSpec, align_num_frames, validate_canvas, validate_references
 
@@ -26,46 +25,7 @@ _TRANSFORMER_SKIP = [
     "time_proj", "token_refiner", "norm_out", "proj_out", "audio_proj_out",
 ]
 _TEXT_ENCODER_SKIP = ["model.visual", "model.language_model.embed_tokens", "model.language_model.norm", "lm_head"]
-
-
-class _StrictModel(BaseModel):
-    model_config = ConfigDict(extra="forbid", strict=True)
-
-
-class ManifestDuration(_StrictModel):
-    numerator: int
-    denominator: int
-
-
-class ManifestReference(_StrictModel):
-    kind: str
-    source: str
-
-
-class RequestManifest(_StrictModel):
-    workflow: str
-    prompt: str
-    duration: ManifestDuration
-    width: int
-    height: int
-    steps: int
-    seed: int
-    model: str
-    lora: str | None
-    lora_weight_name: str | None
-    lora_scale: float
-    image: str | None
-    last_image: str | None
-    references: list[ManifestReference]
-
-
-class CheckpointStatus(_StrictModel):
-    stage: str
-    updated_at: datetime
-    checkpoint_path: str | None = None
-    output: str | None = None
-    conditioning_checkpoint: str | None = None
-    decode_elapsed_seconds: float | None = None
+_OFFLOAD_ALL = lambda hooks, *_args: list(hooks)
 
 
 class ConditioningState(TypedDict):
@@ -176,31 +136,25 @@ def _build_references(specs: tuple[ReferenceSpec, ...]) -> list[Any]:
     return refs
 
 
-def _request_manifest(r: GenerationRequest) -> RequestManifest:
-    return RequestManifest(
-        workflow=r.workflow, prompt=r.prompt,
-        duration=ManifestDuration(numerator=r.duration.numerator, denominator=r.duration.denominator),
-        width=r.width, height=r.height, steps=r.steps, seed=r.seed, model=r.model,
-        lora=r.lora, lora_weight_name=r.lora_weight_name, lora_scale=r.lora_scale,
-        image=r.image, last_image=r.last_image,
-        references=[ManifestReference(kind=x.kind, source=x.source) for x in r.references],
-    )
+def _manifest_dict(r: GenerationRequest) -> dict[str, Any]:
+    return {
+        "workflow": r.workflow, "prompt": r.prompt,
+        "duration": {"numerator": r.duration.numerator, "denominator": r.duration.denominator},
+        "width": r.width, "height": r.height, "steps": r.steps, "seed": r.seed, "model": r.model,
+        "lora": r.lora, "lora_weight_name": r.lora_weight_name, "lora_scale": r.lora_scale,
+        "image": r.image, "last_image": r.last_image,
+        "references": [{"kind": x.kind, "source": x.source} for x in r.references],
+    }
 
 
-def _manifest_signature(manifest: RequestManifest) -> str:
-    raw = json.dumps(manifest.model_dump(mode="json"), sort_keys=True, separators=(",", ":")).encode()
-    return hashlib.sha256(raw).hexdigest()
+def _manifest_signature(manifest: dict[str, Any]) -> str:
+    return hashlib.sha256(json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
 
 
 def _write_status(checkpoint: Path, stage: str, **fields: Any) -> None:
-    path = checkpoint.with_suffix(checkpoint.suffix + ".status.json")
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
-    try:
-        tmp.write_text(CheckpointStatus(stage=stage, updated_at=datetime.now(UTC), **fields).model_dump_json(indent=2, exclude_none=True) + "\n")
-        os.replace(tmp, path)
-    finally:
-        tmp.unlink(missing_ok=True)
+    payload = {"stage": stage, "updated_at": datetime.now(UTC).isoformat(), **{k: v for k, v in fields.items() if v is not None}}
+    with atomic_path(checkpoint.with_suffix(checkpoint.suffix + ".status.json")) as tmp:
+        tmp.write_text(json.dumps(payload, indent=2) + "\n")
 
 
 def _save_safetensors(
@@ -209,21 +163,16 @@ def _save_safetensors(
 ) -> None:
     from safetensors.torch import save_file
 
-    checkpoint.parent.mkdir(parents=True, exist_ok=True)
-    tmp = checkpoint.with_name(f".{checkpoint.name}.{os.getpid()}.tmp")
-    manifest = _request_manifest(request)
-    metadata = {"stage": stage, "manifest": manifest.model_dump_json(), "signature": _manifest_signature(manifest), **(extra_metadata or {})}
-    try:
+    manifest = _manifest_dict(request)
+    metadata = {"stage": stage, "manifest": json.dumps(manifest), "signature": _manifest_signature(manifest), **(extra_metadata or {})}
+    with atomic_path(checkpoint) as tmp:
         save_file({k: v.detach().to("cpu").contiguous() for k, v in tensors.items()}, str(tmp), metadata=metadata)
-        os.replace(tmp, checkpoint)
-    finally:
-        tmp.unlink(missing_ok=True)
     _write_status(checkpoint, stage, checkpoint_path=str(checkpoint))
 
 
 def _load_safetensors(
     checkpoint: Path, expected_stage: str, expected_request: GenerationRequest | None = None
-) -> tuple[dict[str, torch.Tensor], dict[str, str], RequestManifest]:
+) -> tuple[dict[str, torch.Tensor], dict[str, str], dict[str, Any]]:
     from safetensors import safe_open
     from safetensors.torch import load_file
 
@@ -233,22 +182,13 @@ def _load_safetensors(
         metadata = handle.metadata() or {}
     if metadata.get("stage") != expected_stage:
         raise ValueError(f"checkpoint is not a completed {expected_stage} state: {checkpoint}")
-    manifest = RequestManifest.model_validate_json(metadata.get("manifest", "{}"))
+    manifest = json.loads(metadata.get("manifest", "{}"))
     signature = metadata.get("signature")
-    if signature != _manifest_signature(manifest):
+    if not isinstance(manifest, dict) or signature != _manifest_signature(manifest):
         raise ValueError(f"checkpoint metadata signature is invalid: {checkpoint}")
-    if expected_request is not None and signature != _manifest_signature(_request_manifest(expected_request)):
+    if expected_request is not None and signature != _manifest_signature(_manifest_dict(expected_request)):
         raise ValueError(f"checkpoint belongs to different generation arguments: {checkpoint}; use --restart to replace it")
     return load_file(checkpoint, device="cpu"), metadata, manifest
-
-
-def _save_latent_checkpoint(checkpoint: Path, request: GenerationRequest, latents: torch.Tensor, audio_latents: torch.Tensor) -> None:
-    _save_safetensors(checkpoint, request, "denoised", {"latents": latents, "audio_latents": audio_latents})
-
-
-def _load_latent_checkpoint(checkpoint: Path, expected_request: GenerationRequest | None = None) -> tuple[torch.Tensor, torch.Tensor, RequestManifest]:
-    tensors, _, manifest = _load_safetensors(checkpoint, "denoised", expected_request)
-    return tensors["latents"], tensors["audio_latents"], manifest
 
 
 def _save_conditioning_checkpoint(checkpoint: Path, request: GenerationRequest, values: ConditioningState) -> None:
@@ -257,15 +197,12 @@ def _save_conditioning_checkpoint(checkpoint: Path, request: GenerationRequest, 
         "prompt_embeds": values["prompt_embeds"], "text_token_tags": values["text_token_tags"],
         **{f"condition_latents.{i}": lat for i, lat in enumerate(cond)},
     }
-    _save_safetensors(
-        checkpoint, request, "conditioned", tensors,
-        {
-            "height": str(values["height"]), "width": str(values["width"]),
-            "num_frames": str(values.get("num_frames") or align_num_frames(request.duration)),
-            "keyframe_anchors": json.dumps(list(values["keyframe_anchors"])),
-            "condition_count": str(len(cond)),
-        },
-    )
+    _save_safetensors(checkpoint, request, "conditioned", tensors, {
+        "height": str(values["height"]), "width": str(values["width"]),
+        "num_frames": str(values.get("num_frames") or align_num_frames(request.duration)),
+        "keyframe_anchors": json.dumps(list(values["keyframe_anchors"])),
+        "condition_count": str(len(cond)),
+    })
 
 
 def _load_conditioning_checkpoint(checkpoint: Path, request: GenerationRequest) -> ConditioningState:
@@ -274,11 +211,9 @@ def _load_conditioning_checkpoint(checkpoint: Path, request: GenerationRequest) 
     if not isinstance(anchors, list) or not all(isinstance(a, str) for a in anchors):
         raise ValueError("conditioning checkpoint has invalid keyframe anchors")
     return {
-        "prompt_embeds": tensors["prompt_embeds"],
-        "text_token_tags": tensors["text_token_tags"],
+        "prompt_embeds": tensors["prompt_embeds"], "text_token_tags": tensors["text_token_tags"],
         "condition_latents": [tensors[f"condition_latents.{i}"] for i in range(int(meta["condition_count"]))],
-        "height": int(meta["height"]),
-        "width": int(meta["width"]),
+        "height": int(meta["height"]), "width": int(meta["width"]),
         "num_frames": align_num_frames(request.duration) if meta.get("num_frames") in {None, "None"} else int(meta["num_frames"]),
         "keyframe_anchors": tuple(anchors),
     }
@@ -309,11 +244,6 @@ def _setup_text_encoder_disk_offload(text_encoder: Any, *, include_visual: bool)
         _enable_disk_groups(text_encoder.model.visual, root / "visual")
 
 
-class _OffloadEveryResidentComponent:
-    def __call__(self, hooks: list[Any], *_args: Any) -> list[Any]:
-        return list(hooks)
-
-
 def _make_transformer_offload_destructive(manager: Any, transformer: Any) -> None:
     for hook in manager.model_hooks or []:
         if hook.model is transformer:
@@ -329,7 +259,7 @@ def _pop_decode_blocks(blocks: Any) -> list[tuple[str, Any]]:
 def _replace_blocks(pipe: Any, names: tuple[str, ...]) -> None:
     from diffusers.modular_pipelines.modular_pipeline import SequentialPipelineBlocks
 
-    selected: dict[str, Any] = {}
+    selected = {}
     for req in names:
         if req in pipe._blocks.sub_blocks:
             selected[req] = pipe._blocks.sub_blocks[req]
@@ -392,13 +322,17 @@ def _build_offloaded_pipeline(request: GenerationRequest, cache_dir: str | None,
 
     pipe, _ = _open_pipeline(request.model, request.workflow, cache_dir)
     t_name = _transformer_name(request.workflow)
-    if quantize:
-        qroot = env.minimax_h3_quantized_cache_root()
-        transformer = _load_or_quantize(MiniMaxH3Transformer3DModel, request.model, t_name, cache_dir, qroot / t_name, TorchAoConfig(Int8WeightOnlyConfig(version=2), modules_to_not_convert=_TRANSFORMER_SKIP))
-        text_encoder = _load_or_quantize(Qwen3VLForConditionalGeneration, request.model, "text_encoder", cache_dir, qroot / "text_encoder", TfTorchAoConfig(Int8WeightOnlyConfig(version=2), modules_to_not_convert=_TEXT_ENCODER_SKIP))
-    else:
-        transformer = MiniMaxH3Transformer3DModel.from_pretrained(request.model, subfolder=t_name, cache_dir=cache_dir, dtype=torch.bfloat16, low_cpu_mem_usage=True)
-        text_encoder = Qwen3VLForConditionalGeneration.from_pretrained(request.model, subfolder="text_encoder", cache_dir=cache_dir, dtype=torch.bfloat16, low_cpu_mem_usage=True)
+    qroot = env.minimax_h3_quantized_cache_root()
+    specs = (
+        (MiniMaxH3Transformer3DModel, t_name, TorchAoConfig(Int8WeightOnlyConfig(version=2), modules_to_not_convert=_TRANSFORMER_SKIP)),
+        (Qwen3VLForConditionalGeneration, "text_encoder", TfTorchAoConfig(Int8WeightOnlyConfig(version=2), modules_to_not_convert=_TEXT_ENCODER_SKIP)),
+    )
+    loaded: list[Any] = [
+        _load_or_quantize(cls, request.model, sub, cache_dir, qroot / sub, cfg) if quantize
+        else cls.from_pretrained(request.model, subfolder=sub, cache_dir=cache_dir, dtype=torch.bfloat16, low_cpu_mem_usage=True)
+        for cls, sub, cfg in specs
+    ]
+    transformer, text_encoder = loaded
     if transformer is None or text_encoder is None:
         raise RuntimeError("Could not load MiniMax H3 transformer or text encoder")
     pipe.update_components(**{t_name: transformer, "text_encoder": text_encoder})
@@ -413,44 +347,45 @@ def _build_offloaded_pipeline(request: GenerationRequest, cache_dir: str | None,
     return pipe
 
 
-def _build_hybrid_pipeline(request: GenerationRequest, cache_dir: str | None) -> Any:
+def _prepare_managed_pipeline(
+    request: GenerationRequest, cache_dir: str | None,
+    *, blocks: tuple[str, ...] | None = None, pop_decode: bool = False,
+    offload_text: bool = False, include_visual: bool = False,
+    drop_vae_decoder: bool = False, load_lora: bool = False, destructive_transformer: bool = False,
+) -> Any:
     pipe, manager = _open_pipeline(request.model, request.workflow, cache_dir, managed=True)
-    decode_blocks = _pop_decode_blocks(pipe._blocks)
+    decode_blocks = _pop_decode_blocks(pipe._blocks) if pop_decode else []
+    if blocks is not None:
+        _replace_blocks(pipe, blocks)
     _load_expected_components(pipe)
     for name, block in decode_blocks:
         pipe._blocks.sub_blocks[name] = block
-    transformer = getattr(pipe, _transformer_name(request.workflow))
-    _apply_lora(transformer, request)
-    if request.workflow != "t2va":
+    transformer = getattr(pipe, _transformer_name(request.workflow), None)
+    if load_lora and transformer is not None:
+        _apply_lora(transformer, request)
+    if drop_vae_decoder:
         pipe.vae.decoder.to_empty(device="cpu")
         pipe.vae.post_quant_conv.to_empty(device="cpu")
-    _setup_text_encoder_disk_offload(pipe.text_encoder, include_visual=(request.workflow != "t2va"))
-    manager.enable_auto_cpu_offload(device="cuda", offload_strategy=_OffloadEveryResidentComponent())
-    _make_transformer_offload_destructive(manager, transformer)
+    if offload_text:
+        _setup_text_encoder_disk_offload(pipe.text_encoder, include_visual=include_visual)
+    manager.enable_auto_cpu_offload(device="cuda", offload_strategy=_OFFLOAD_ALL)
+    if destructive_transformer and transformer is not None:
+        _make_transformer_offload_destructive(manager, transformer)
     return pipe
 
 
-def _release_pipeline(pipe: Any) -> None:
-    for comp in getattr(pipe, "components", {}).values():
+def _release_generation_pipeline(pipe: Any, workflow: str | None = None) -> None:
+    targets = [getattr(pipe, _transformer_name(workflow), None)] if workflow else list(getattr(pipe, "components", {}).values())
+    for comp in targets:
         if isinstance(comp, torch.nn.Module):
             try:
-                comp.to_empty(device="cpu")
+                first = next(comp.parameters(), None)
+                if workflow is None or (first is not None and first.device.type == "cuda"):
+                    comp.to_empty(device="cpu")
             except (AttributeError, RuntimeError):
                 pass
     del pipe
-    gc.collect()
-    torch.cuda.empty_cache()
-
-
-def _release_generation_pipeline(pipe: Any, workflow: str) -> None:
-    transformer = getattr(pipe, _transformer_name(workflow), None)
-    if isinstance(transformer, torch.nn.Module):
-        first = next(transformer.parameters(), None)
-        if first is not None and first.device.type == "cuda":
-            transformer.to_empty(device="cpu")
-    del pipe
-    gc.collect()
-    torch.cuda.empty_cache()
+    gpu.clear_cuda_cache("cuda", collect=True)
 
 
 def _build_decode_pipeline(model: str, workflow: str, cache_dir: str | None) -> Any:
@@ -489,14 +424,14 @@ def decode_checkpoint(
     from diffusers.modular_pipelines.modular_pipeline import PipelineState
 
     started = time.monotonic()
-    latents, audio_latents, manifest = _load_latent_checkpoint(checkpoint)
+    tensors, _, manifest = _load_safetensors(checkpoint, "denoised")
     _write_status(checkpoint, "decoding", output=str(output))
     if progress is not None:
         progress("Decoding and muxing audio-video…", "decoding")
-    pipe = _build_decode_pipeline(model, manifest.workflow, env.minimax_h3_cache_directory())
+    pipe = _build_decode_pipeline(model, manifest["workflow"], env.minimax_h3_cache_directory())
     state = PipelineState()
-    state.set("latents", latents.to("cuda"))
-    state.set("audio_latents", audio_latents.to("cuda"))
+    state.set("latents", tensors["latents"].to("cuda"))
+    state.set("audio_latents", tensors["audio_latents"].to("cuda"))
     state.set("output_type", "np")
     results = pipe(state=state, output=["videos", "audio", "sampling_rate"])
     samples = results["audio"][0].detach()
@@ -522,7 +457,11 @@ def build_pipeline(request: GenerationRequest) -> tuple[Any, str, str]:
     if memory in {"int8", "stream"}:
         pipe = _build_offloaded_pipeline(request, cache_dir, quantize=(memory == "int8"))
     elif memory == "hybrid":
-        pipe = _build_hybrid_pipeline(request, cache_dir)
+        pipe = _prepare_managed_pipeline(
+            request, cache_dir, pop_decode=True, offload_text=True,
+            include_visual=(request.workflow != "t2va"), drop_vae_decoder=(request.workflow != "t2va"),
+            load_lora=True, destructive_transformer=True,
+        )
     else:
         pipe, manager = _open_pipeline(request.model, request.workflow, cache_dir, managed=True)
         pipe.load_components(dtype=torch.bfloat16)
@@ -545,7 +484,7 @@ def generate(
     cond_ckpt = checkpoint.with_name(checkpoint.name.removesuffix(".latents.safetensors") + ".conditioning.safetensors")
     num_frames = align_num_frames(request.duration)
     if checkpoint.exists() and not request.restart:
-        _load_latent_checkpoint(checkpoint, expected_request=request)
+        _load_safetensors(checkpoint, "denoised", expected_request=request)
         if not decode_output:
             return {"checkpoint": str(checkpoint), "frames": num_frames, "resumed": True}
         print(f"Resuming decode from {checkpoint}", flush=True)
@@ -577,30 +516,22 @@ def generate(
             if progress:
                 progress("Encoding prompt and keyframes…", "conditioning")
             _write_status(checkpoint, "conditioning", output=str(request.output))
-            cpipe, cmanager = _open_pipeline(request.model, "fl2va", cache_dir, managed=True)
-            _replace_blocks(cpipe, ("before_encode", "text_encoder", "vae_encoder"))
-            _load_expected_components(cpipe)
-            cpipe.vae.decoder.to_empty(device="cpu")
-            cpipe.vae.post_quant_conv.to_empty(device="cpu")
-            _setup_text_encoder_disk_offload(cpipe.text_encoder, include_visual=True)
-            cmanager.enable_auto_cpu_offload(device="cuda", offload_strategy=_OffloadEveryResidentComponent())
+            cpipe = _prepare_managed_pipeline(
+                request, cache_dir, blocks=("before_encode", "text_encoder", "vae_encoder"),
+                offload_text=True, include_visual=True, drop_vae_decoder=True,
+            )
             vals = cpipe(**kwargs, output=["prompt_embeds", "text_token_tags", "condition_latents", "height", "width", "num_frames", "keyframe_anchors"])
-            conditioned: ConditioningState = {
+            conditioned = {
                 "prompt_embeds": vals["prompt_embeds"], "text_token_tags": vals["text_token_tags"],
                 "condition_latents": list(vals["condition_latents"]), "height": int(vals["height"]),
                 "width": int(vals["width"]), "num_frames": num_frames, "keyframe_anchors": tuple(vals["keyframe_anchors"]),
             }
             _save_conditioning_checkpoint(cond_ckpt, request, conditioned)
-            _release_pipeline(cpipe)
+            _release_generation_pipeline(cpipe)
         _write_status(checkpoint, "denoising", conditioning_checkpoint=str(cond_ckpt))
         if progress:
             progress("Loading MiniMax H3 denoiser…", "loading")
-        pipe, manager = _open_pipeline(request.model, "fl2va", cache_dir, managed=True)
-        _replace_blocks(pipe, ("denoise",))
-        _load_expected_components(pipe)
-        _apply_lora(pipe.transformer, request)
-        manager.enable_auto_cpu_offload(device="cuda", offload_strategy=_OffloadEveryResidentComponent())
-        _make_transformer_offload_destructive(manager, pipe.transformer)
+        pipe = _prepare_managed_pipeline(request, cache_dir, blocks=("denoise",), load_lora=True, destructive_transformer=True)
         backend = _configure_attention(pipe, request.attention)
         if progress:
             progress("Generating audio-video latents…", "generating")
@@ -625,7 +556,7 @@ def generate(
             for name, block in decode_blocks:
                 pipe._blocks.sub_blocks[name] = block
 
-    _save_latent_checkpoint(checkpoint, request, res["latents"], res["audio_latents"])
+    _save_safetensors(checkpoint, request, "denoised", {"latents": res["latents"], "audio_latents": res["audio_latents"]})
     meta: GenerationOutput = {
         "checkpoint": str(checkpoint), "frames": num_frames, "duration": Fraction(num_frames, 24),
         "attention": backend, "memory": memory, "resumed": False,

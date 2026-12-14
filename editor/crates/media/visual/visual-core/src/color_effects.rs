@@ -1,8 +1,7 @@
 //! Animated color parameters shared by native and Ika layer rendering.
+use crate::vector_modifiers::Eval;
 use panko::{Color, ColorCorrectionParams, Mat3};
-use shrimply_project_evaluation::{
-    TransformExpressionCache, VisualEvaluation, resolve_color, resolve_scalar,
-};
+use shrimply_project_evaluation::{TransformExpressionCache, VisualEvaluation};
 use shrimply_visual_modifiers::{
     channel_mixer::ChannelMixerModifier, color_correction::ColorCorrectionModifier,
     colorize_duotone::ColorizeDuotoneModifier, invert::InvertModifier,
@@ -14,17 +13,17 @@ pub fn color_correction(
     eval: &VisualEvaluation,
     expr: &mut TransformExpressionCache,
 ) -> ColorCorrectionParams {
-    let mut s = |v| resolve_scalar(v, eval, expr);
+    let mut e = Eval::new(eval, expr);
     ColorCorrectionParams {
-        exposure: s(&m.exposure).clamp(-10.0, 10.0),
-        gamma: s(&m.gamma).clamp(0.01, 10.0),
-        temperature: s(&m.temperature).clamp(-1.0, 1.0),
-        tint: s(&m.tint).clamp(-1.0, 1.0),
-        brightness: s(&m.brightness).clamp(-1.0, 1.0),
-        contrast: s(&m.contrast).clamp(-1.0, 1.0),
-        hue_turns: s(&m.hue_degrees) / 360.0,
-        saturation: s(&m.saturation).clamp(0.0, 2.0),
-        value: s(&m.value).clamp(0.0, 2.0),
+        exposure: e.sc(&m.exposure, -10.0, 10.0),
+        gamma: e.sc(&m.gamma, 0.01, 10.0),
+        temperature: e.sc(&m.temperature, -1.0, 1.0),
+        tint: e.sc(&m.tint, -1.0, 1.0),
+        brightness: e.sc(&m.brightness, -1.0, 1.0),
+        contrast: e.sc(&m.contrast, -1.0, 1.0),
+        hue_turns: e.s(&m.hue_degrees) / 360.0,
+        saturation: e.sc(&m.saturation, 0.0, 2.0),
+        value: e.sc(&m.value, 0.0, 2.0),
     }
 }
 
@@ -33,7 +32,7 @@ pub fn posterize(
     eval: &VisualEvaluation,
     expr: &mut TransformExpressionCache,
 ) -> f32 {
-    resolve_scalar(&m.levels, eval, expr).clamp(2.0, 256.0)
+    Eval::new(eval, expr).sc(&m.levels, 2.0, 256.0)
 }
 
 pub fn invert(
@@ -41,7 +40,7 @@ pub fn invert(
     eval: &VisualEvaluation,
     expr: &mut TransformExpressionCache,
 ) -> f32 {
-    resolve_scalar(&m.amount, eval, expr).clamp(0.0, 1.0)
+    Eval::new(eval, expr).s01(&m.amount)
 }
 
 pub fn channel_mixer(
@@ -49,18 +48,13 @@ pub fn channel_mixer(
     eval: &VisualEvaluation,
     expr: &mut TransformExpressionCache,
 ) -> Mat3 {
-    let mut s = |v| resolve_scalar(v, eval, expr).clamp(-2.0, 2.0);
-    Mat3::from_cols_array(&[
-        s(&m.rr),
-        s(&m.gr),
-        s(&m.br),
-        s(&m.rg),
-        s(&m.gg),
-        s(&m.bg),
-        s(&m.rb),
-        s(&m.gb),
-        s(&m.bb),
-    ])
+    let mut e = Eval::new(eval, expr);
+    Mat3::from_cols_array(
+        &[
+            &m.rr, &m.gr, &m.br, &m.rg, &m.gg, &m.bg, &m.rb, &m.gb, &m.bb,
+        ]
+        .map(|v| e.sc(v, -2.0, 2.0)),
+    )
 }
 
 pub fn colorize_duotone(
@@ -68,10 +62,8 @@ pub fn colorize_duotone(
     eval: &VisualEvaluation,
     expr: &mut TransformExpressionCache,
 ) -> (Color, Color) {
-    (
-        resolve_color(&m.shadow_color, eval, expr).into(),
-        resolve_color(&m.highlight_color, eval, expr).into(),
-    )
+    let mut e = Eval::new(eval, expr);
+    (e.c(&m.shadow_color).into(), e.c(&m.highlight_color).into())
 }
 
 pub fn threshold(
@@ -79,9 +71,10 @@ pub fn threshold(
     eval: &VisualEvaluation,
     expr: &mut TransformExpressionCache,
 ) -> (Color, Color, f32) {
+    let mut e = Eval::new(eval, expr);
     (
-        resolve_color(&m.low_color, eval, expr).into(),
-        resolve_color(&m.high_color, eval, expr).into(),
-        resolve_scalar(&m.threshold, eval, expr).clamp(0.0, 1.0),
+        e.c(&m.low_color).into(),
+        e.c(&m.high_color).into(),
+        e.s01(&m.threshold),
     )
 }

@@ -205,7 +205,7 @@ impl<T: Send + 'static> GenerationTask<T> {
 impl<T> Drop for GenerationTask<T> {
     fn drop(&mut self) {
         if self.receiver.is_some() {
-            self.cancel();
+            self.cancellation.cancel();
         }
     }
 }

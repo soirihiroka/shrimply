@@ -294,22 +294,9 @@ impl App {
             }
         }
         for command in live_state::drain_commands() {
-            let (address, manual) = match command {
-                LiveCommand::ToggleRecord { address, manual } => (address, manual),
-                LiveCommand::PickScreen(id) => {
-                    let Some(address) = self.active_editor().ok().and_then(|ed| {
-                        ed.session
-                            .project
-                            .borrow()
-                            .live_clip_placements()
-                            .into_iter()
-                            .find(|c| c.address.item_id() == id)
-                            .map(|c| c.address)
-                    }) else {
-                        continue;
-                    };
-                    (address, true)
-                }
+            let manual = match &command {
+                LiveCommand::ToggleRecord { manual, .. } => *manual,
+                LiveCommand::PickScreen(_) => true,
                 LiveCommand::VideoSourceChanged(_) => continue,
             };
             let Screen::Editor(editor) = &self.screen else {
@@ -320,7 +307,11 @@ impl App {
                 let Some(clip) = doc
                     .live_clip_placements()
                     .into_iter()
-                    .find(|c| c.address == address)
+                    .find(|c| match &command {
+                        LiveCommand::ToggleRecord { address, .. } => c.address == *address,
+                        LiveCommand::PickScreen(id) => c.address.item_id() == *id,
+                        LiveCommand::VideoSourceChanged(_) => false,
+                    })
                 else {
                     continue;
                 };
@@ -335,7 +326,7 @@ impl App {
                 let source = &clip.live.source;
                 (
                     Recording::Live {
-                        address,
+                        address: clip.address,
                         device: source.device.clone(),
                         settings: manual_settings(source),
                         applied: Rc::new(Cell::new(true)),

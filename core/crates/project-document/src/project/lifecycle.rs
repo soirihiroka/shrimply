@@ -388,21 +388,14 @@ impl Project {
     }
 
     pub fn duration(&self) -> Time {
-        self.video_tracks
-            .iter()
-            .flat_map(|t| t.items.iter().map(|i| i.end))
-            .chain(
-                self.audio_tracks
-                    .iter()
-                    .flat_map(|t| t.items.iter().map(|i| i.end)),
-            )
-            .chain(
-                self.caption_tracks
-                    .iter()
-                    .flat_map(|t| t.items.iter().map(|i| i.end)),
-            )
-            .max()
-            .unwrap_or(Time::ZERO)
+        [
+            max_track_end(&self.video_tracks),
+            max_track_end(&self.audio_tracks),
+            max_track_end(&self.caption_tracks),
+        ]
+        .into_iter()
+        .max()
+        .unwrap_or(Time::ZERO)
     }
 
     pub fn video_items(&self) -> impl Iterator<Item = &VideoItem> {

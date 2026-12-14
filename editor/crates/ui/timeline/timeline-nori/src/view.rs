@@ -125,23 +125,29 @@ impl TimelineViewState {
     }
 
     pub fn restore_zoom(&mut self, zoom: Option<Time>) {
-        if let Some(zoom) = zoom.filter(|zoom| *zoom > Time::ZERO) {
-            let seconds_per_pixel = zoom.as_secs_f64();
-            if seconds_per_pixel.is_finite() {
-                self.seconds_per_pixel = seconds_per_pixel;
-                self.drag_start_seconds_per_pixel = seconds_per_pixel;
-                self.initialized = true;
-            }
+        if let Some(spp) = zoom
+            .filter(|z| *z > Time::ZERO)
+            .map(Time::as_secs_f64)
+            .filter(|v| v.is_finite())
+        {
+            self.seconds_per_pixel = spp;
+            self.drag_start_seconds_per_pixel = spp;
+            self.initialized = true;
         }
     }
 
-    pub fn begin_pan(&mut self, point: panko::DVec2) {
-        self.drag_start_x = point.x;
-        self.drag_start_y = point.y;
+    pub(crate) fn begin_drag(&mut self, x: f64, y: f64) {
+        self.drag_start_x = x;
+        self.drag_start_y = y;
         self.drag_start_scroll_seconds = self.scroll_seconds;
         self.drag_start_scroll_y = self.scroll_y;
-        self.drag_mode = DragMode::MiddlePan;
+        self.drag_start_seconds_per_pixel = self.seconds_per_pixel;
         self.drag_moved = false;
+    }
+
+    pub fn begin_pan(&mut self, point: panko::DVec2) {
+        self.begin_drag(point.x, point.y);
+        self.drag_mode = DragMode::MiddlePan;
     }
 
     pub fn pan_to(&mut self, point: panko::DVec2) {
@@ -149,23 +155,22 @@ impl TimelineViewState {
             self.drag_start_scroll_seconds - (point.x - self.drag_start_x) * self.seconds_per_pixel;
         self.scroll_y = self.drag_start_scroll_y - (point.y - self.drag_start_y);
     }
+
     pub fn initialize(
         &mut self,
         duration_seconds: f64,
         timeline_width: f64,
         min_seconds_per_pixel: f64,
     ) {
-        if self.initialized
-            || timeline_width <= 0.0
-            || !duration_seconds.is_finite()
-            || duration_seconds <= 0.0
+        if !self.initialized
+            && timeline_width > 0.0
+            && duration_seconds.is_finite()
+            && duration_seconds > 0.0
         {
-            return;
+            self.seconds_per_pixel = (duration_seconds / timeline_width)
+                .clamp(min_seconds_per_pixel, MAX_SECONDS_PER_PIXEL);
+            self.initialized = true;
         }
-
-        self.seconds_per_pixel =
-            (duration_seconds / timeline_width).clamp(min_seconds_per_pixel, MAX_SECONDS_PER_PIXEL);
-        self.initialized = true;
     }
 
     pub fn clamp(
@@ -189,8 +194,9 @@ impl TimelineViewState {
     }
 
     pub fn clamp_y(&mut self, track_content_height: f64, height: f64) {
-        let max_scroll_y = max_scroll_y(track_content_height, height);
-        self.scroll_y = self.scroll_y.clamp(0.0, max_scroll_y);
+        self.scroll_y = self
+            .scroll_y
+            .clamp(0.0, max_scroll_y(track_content_height, height));
     }
 
     /// The view is clamped before following. The target is within the timeline
@@ -200,19 +206,15 @@ impl TimelineViewState {
         if !visible_seconds.is_finite() || visible_seconds <= 0.0 {
             return;
         }
-
-        let margin_pixels = PLAYHEAD_SCROLL_MARGIN_PX
+        let margin = PLAYHEAD_SCROLL_MARGIN_PX
             .max(PLAYHEAD_HANDLE_WIDTH)
-            .min(timeline_width / 2.0);
-        let margin_seconds = margin_pixels * self.seconds_per_pixel;
-        let time_seconds = time.as_secs_f64().max(0.0);
-        let left_edge = self.scroll_seconds + margin_seconds;
-        let right_edge = self.scroll_seconds + visible_seconds - margin_seconds;
-
-        if time_seconds < left_edge {
-            self.scroll_seconds = (time_seconds - margin_seconds).max(0.0);
-        } else if time_seconds > right_edge {
-            self.scroll_seconds = time_seconds - visible_seconds + margin_seconds;
+            .min(timeline_width / 2.0)
+            * self.seconds_per_pixel;
+        let t = time.as_secs_f64().max(0.0);
+        if t < self.scroll_seconds + margin {
+            self.scroll_seconds = (t - margin).max(0.0);
+        } else if t > self.scroll_seconds + visible_seconds - margin {
+            self.scroll_seconds = t - visible_seconds + margin;
         }
     }
 
@@ -225,9 +227,9 @@ impl TimelineViewState {
         track_content_height: f64,
         height: f64,
     ) {
-        let visible_seconds = timeline_width * self.seconds_per_pixel;
-        if visible_seconds.is_finite() && visible_seconds > 0.0 {
-            self.scroll_seconds = time.as_secs_f64() - visible_seconds / 2.0;
+        let visible = timeline_width * self.seconds_per_pixel;
+        if visible.is_finite() && visible > 0.0 {
+            self.scroll_seconds = time.as_secs_f64() - visible / 2.0;
         }
         self.clamp(
             duration_seconds,

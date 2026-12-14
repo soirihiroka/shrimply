@@ -1,7 +1,7 @@
 use shrimply_project_document::project::{
     CanvasSize, TEXT_APPEARANCE_PREVIEW_FACET, TextItem, Time, VideoItem, VideoItemContent,
 };
-use shrimply_property_model::{Color, FontFamily, FontVariation, timeline_value::TimelineValue};
+use shrimply_property_model::{FontFamily, FontVariation};
 
 use crate::present::{SectionBuilder, json, layered_scalar, layered_text, min_px, num};
 use crate::{

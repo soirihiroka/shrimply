@@ -988,7 +988,7 @@ impl InspectorController {
                         .ok_or("inspector keyframe is invalid")?;
                     let changed = kf.get("value") != Some(&replacement) || old_time != local_time;
                     kf.insert("value".into(), replacement);
-                    kf.insert("time".into(), serialize(&local_time));
+                    kf.insert("time".into(), crate::present::json(&local_time));
                     crate::keyframe_model::sort_json_keyframes(keyframes)?;
                     return Ok(changed);
                 }
@@ -1323,11 +1323,11 @@ pub(crate) fn target_value(project: &Project, target: &InspectorTarget) -> Optio
                 if side == TransitionSide::Outro
                     && let Some(t) = to_next
                 {
-                    return Some(serialize(t));
+                    return Some(crate::present::json(t));
                 }
                 match side {
-                    TransitionSide::Intro => Some(serialize(intro?)),
-                    TransitionSide::Outro => Some(serialize(outro?)),
+                    TransitionSide::Intro => Some(crate::present::json(intro?)),
+                    TransitionSide::Outro => Some(crate::present::json(outro?)),
                 }
             }
             match project.item(item)? {
@@ -1370,12 +1370,12 @@ pub(crate) fn replace_target(
                 value: Value,
             ) -> Result<(), String> {
                 if side == TransitionSide::Outro && to_next.is_some() {
-                    *to_next = Some(deserialize(value)?);
+                    *to_next = Some(crate::present::from_json(value)?);
                 } else {
                     *match side {
                         TransitionSide::Intro => intro,
                         TransitionSide::Outro => outro,
-                    } = Some(deserialize(value)?);
+                    } = Some(crate::present::from_json(value)?);
                 }
                 Ok(())
             }
@@ -1420,14 +1420,6 @@ pub(crate) fn commit_project(project: &Project, commit: InspectorCommit<'_>) {
             shrimply_project_document::project::commit_edit(project, name);
         }
     }
-}
-
-fn serialize(value: &impl Serialize) -> Value {
-    serde_json::to_value(value).expect("inspector target must serialize")
-}
-
-fn deserialize<T: DeserializeOwned>(value: Value) -> Result<T, String> {
-    serde_json::from_value(value).map_err(|error| format!("invalid inspector value: {error}"))
 }
 
 fn vector_keys(values: &Map<String, Value>) -> Option<&'static [&'static str]> {

@@ -15,7 +15,8 @@ thread_local! {
 struct BlockQueue {
     block_size: usize,
     pending: [Vec<f32>; CHANNELS],
-    ready: VecDeque<[f32; CHANNELS]>,
+    ready: Vec<[f32; CHANNELS]>,
+    ready_pos: usize,
     dry_amount: VecDeque<([f32; CHANNELS], f32)>,
     skip_ready: usize,
 }
@@ -25,7 +26,8 @@ impl BlockQueue {
         Self {
             block_size,
             pending: std::array::from_fn(|_| Vec::with_capacity(block_size)),
-            ready: VecDeque::with_capacity(block_size * 2),
+            ready: Vec::with_capacity(block_size),
+            ready_pos: 0,
             dry_amount: VecDeque::with_capacity(block_size * 2),
             skip_ready,
         }
@@ -43,7 +45,7 @@ impl BlockQueue {
         mut process_block: impl FnMut(
             T,
             &[Vec<f32>; CHANNELS],
-            &mut VecDeque<[f32; CHANNELS]>,
+            &mut Vec<[f32; CHANNELS]>,
         ) -> Result<(), String>,
     ) -> Result<(), String> {
         let mut err = None;
@@ -60,18 +62,19 @@ impl BlockQueue {
                 p.push(sample);
             }
             if self.pending[0].len() == self.block_size {
+                self.ready.clear();
+                self.ready_pos = 0;
                 if let Err(e) = process_block(*block_param, &self.pending, &mut self.ready) {
                     err = Some(e);
                     return;
                 }
-                for p in &mut self.pending {
-                    p.clear();
-                }
+                self.pending.iter_mut().for_each(Vec::clear);
             }
-            let Some(wet) = self.ready.pop_front() else {
+            let Some(&wet) = self.ready.get(self.ready_pos) else {
                 ch.fill(0.0);
                 return;
             };
+            self.ready_pos += 1;
             if self.skip_ready > 0 {
                 self.skip_ready -= 1;
                 ch.fill(0.0);
@@ -170,10 +173,7 @@ impl DeepFilterNetState {
             ));
         }
         let hop = model.hop_size;
-        let skip = model
-            .fft_size
-            .saturating_sub(hop)
-            .saturating_add(model.lookahead * hop);
+        let skip = Self::skip_frames(&model);
         Ok(Self {
             model,
             input: Array2::zeros((CHANNELS, hop)),
@@ -183,16 +183,19 @@ impl DeepFilterNetState {
         })
     }
 
+    fn skip_frames(model: &DfTract) -> usize {
+        model
+            .fft_size
+            .saturating_sub(model.hop_size)
+            .saturating_add(model.lookahead * model.hop_size)
+    }
+
     pub(super) fn warmup_frames(&self) -> usize {
         self.model.lookahead.saturating_add(1) * self.model.hop_size
     }
 
     pub(super) fn latency_frames(&self) -> usize {
-        self.model
-            .fft_size
-            .saturating_sub(self.model.hop_size)
-            .saturating_add(self.model.lookahead * self.model.hop_size)
-            .saturating_add(self.model.hop_size.saturating_sub(1))
+        Self::skip_frames(&self.model).saturating_add(self.model.hop_size.saturating_sub(1))
     }
 
     pub(super) fn process(

@@ -1,3 +1,5 @@
+use std::path::PathBuf;
+
 use super::*;
 use shrimply_project_document::project::{
     AudioItem, AudioSource, ItemAddress, ItemKind, ProjectItem, Time, TrackAddress, TrackMut,

@@ -306,10 +306,6 @@ pub(super) fn collides_with_project_by(
     })
 }
 
-pub fn new_track_indices(group: &DraggedGroup, kind: TrackKind) -> Vec<usize> {
-    crate::rows::filtered_track_indices(&group.new_tracks, kind)
-}
-
 pub(super) fn fill_placement_indicators(
     placements: &[ItemPlacement],
     out: &mut Vec<DragIndicator>,

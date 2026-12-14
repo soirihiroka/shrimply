@@ -124,20 +124,17 @@ pub(crate) fn frames_for_ms(sample_rate: u32, milliseconds: u64) -> usize {
 
 #[cfg(all(feature = "devices", not(target_arch = "wasm32")))]
 mod device;
+#[cfg(target_arch = "wasm32")]
+mod generated;
 #[cfg(all(feature = "devices", not(target_arch = "wasm32")))]
 mod output;
 #[cfg(all(feature = "devices", not(target_arch = "wasm32")))]
 pub mod recording;
 #[cfg(all(feature = "devices", not(target_arch = "wasm32")))]
-pub use recording::GeneratedOpus as GeneratedAudio;
-#[cfg(target_arch = "wasm32")]
-mod generated;
+mod worker;
+#[cfg(all(feature = "devices", not(target_arch = "wasm32")))]
+pub use device::{AudioLevels, AudioPlayer, SharedAudioLevels};
 #[cfg(target_arch = "wasm32")]
 pub use generated::GeneratedAudio;
 #[cfg(all(feature = "devices", not(target_arch = "wasm32")))]
-mod worker;
-
-#[cfg(all(feature = "devices", target_os = "android"))]
-pub use device::initialize_android_context;
-#[cfg(all(feature = "devices", not(target_arch = "wasm32")))]
-pub use device::{AudioLevels, AudioPlayer, SharedAudioLevels};
+pub use recording::GeneratedOpus as GeneratedAudio;

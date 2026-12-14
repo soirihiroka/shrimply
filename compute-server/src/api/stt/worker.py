@@ -7,33 +7,20 @@ from huggingface_hub import snapshot_download
 import numpy as np
 from pydantic import BaseModel, ConfigDict
 import torch
-from tqdm.auto import tqdm
 from transformers import ParakeetForTDT, ParakeetProcessor
 from transformers.models.qwen3_asr.modeling_qwen3_asr import (
-    Qwen3ASRForConditionalGeneration,
-    Qwen3ASRForTokenClassification,
+    Qwen3ASRForConditionalGeneration, Qwen3ASRForTokenClassification,
 )
 from transformers.models.qwen3_asr.processing_qwen3_asr import Qwen3ASRProcessor
 from transformers.models.whisper.modeling_whisper import WhisperForConditionalGeneration
 from transformers.models.whisper.processing_whisper import WhisperProcessor
 
 from api import gpu
-from api.stt.protocol import (
-    ErrorEvent,
-    ModelId,
-    ProgressEvent,
-    ResultEvent,
-    SAMPLE_RATE,
-    Segment,
-    Transcription,
-    WorkerEvent,
-    WorkerState,
-    encode_event,
-)
+from api.model_progress import StreamedModelProgress, stream_model_progress
+from api.resource import run_worker_loop
+from api.stt.protocol import ModelId, ProgressEvent, ResultEvent, SAMPLE_RATE, Segment, Transcription, WorkerState
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("shrimply.stt_worker")
-
 QWEN_MODEL_ID: ModelId = "Qwen/Qwen3-ASR-0.6B-hf"
 QWEN_ALIGNER_ID = "Qwen/Qwen3-ForcedAligner-0.6B-hf"
 PARAKEET_MODEL_ID: ModelId = "nvidia/parakeet-tdt-0.6b-v3"
@@ -43,8 +30,6 @@ WHISPER_MODEL_IDS: tuple[ModelId, ...] = (
 MODEL_FILE_PATTERNS = ["*.json", "*.safetensors", "*.txt", "*.model", "*.jinja", "*.tiktoken"]
 QWEN_MAX_ALIGNMENT_SAMPLES = SAMPLE_RATE * 60 * 5
 QWEN_ALIGNMENT_LANGUAGES = frozenset(("Chinese", "English", "Cantonese", "French", "German", "Italian", "Portuguese", "Russian", "Spanish"))
-response_connection: Connection | None = None
-active_model_id: ModelId | None = None
 type Transcriber = Callable[[bytes], Transcription]
 
 
@@ -76,24 +61,6 @@ class WhisperGeneration(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
     sequences: torch.Tensor
     segments: list[list[WhisperSegment]]
-
-
-class DownloadProgress(tqdm):
-    def display(self, msg: str | None = None, pos: int | None = None) -> None:
-        if self.total and self.unit == "B":
-            if active_model_id is None:
-                raise RuntimeError("Speech-to-text model is unavailable")
-            send_progress(f"Downloading · {round(self.n * 100 / self.total)}%", active_model_id, "loading")
-
-
-def send_worker_event(event: WorkerEvent) -> None:
-    if response_connection is None:
-        raise RuntimeError("Speech-to-text worker connection is unavailable")
-    response_connection.send_bytes(encode_event(event))
-
-
-def send_progress(message: str, model: ModelId, state: WorkerState) -> None:
-    send_worker_event(ProgressEvent(message=message, model=model, state=state))
 
 
 def audio_samples(payload: bytes) -> np.ndarray:
@@ -163,7 +130,8 @@ def transcribe_whisper(processor: WhisperProcessor, model: WhisperForConditional
 
 def transcribe_qwen(
     processor: Qwen3ASRProcessor, model: Qwen3ASRForConditionalGeneration,
-    aligner_processor: Qwen3ASRProcessor, aligner: Qwen3ASRForTokenClassification, payload: bytes,
+    aligner_processor: Qwen3ASRProcessor, aligner: Qwen3ASRForTokenClassification,
+    payload: bytes, progress: Callable[[str, WorkerState], None],
 ) -> Transcription:
     samples = audio_samples(payload)
     if samples.size > QWEN_MAX_ALIGNMENT_SAMPLES:
@@ -181,7 +149,7 @@ def transcribe_qwen(
     if decoded.language not in QWEN_ALIGNMENT_LANGUAGES:
         logger.warning("No bundled alignment tokenizer for detected language=%s", decoded.language)
         return Transcription(segments=[Segment(start_frame=0, end_frame=samples.size, text=text)])
-    send_progress("Aligning words...", QWEN_MODEL_ID, "transcribing")
+    progress("Aligning words...", "transcribing")
     a_in, word_lists = aligner_processor.prepare_forced_aligner_inputs(samples, text, language=decoded.language)
     a_in.to(aligner.device, dtype=aligner.dtype)
     with torch.inference_mode():
@@ -211,7 +179,7 @@ def _download(repo_id: str) -> str:
     logger.info("Resolving model files for %s", repo_id)
     return snapshot_download(
         repo_id, allow_patterns=MODEL_FILE_PATTERNS, ignore_patterns=["*.fp32.safetensors"],
-        max_workers=1, tqdm_class=DownloadProgress,
+        max_workers=1, tqdm_class=StreamedModelProgress,
     )
 
 
@@ -220,77 +188,65 @@ def _to_eval(model: torch.nn.Module, device: torch.device) -> None:
     model.eval()
 
 
-def load_transcriber(model_id: ModelId, device: torch.device) -> Transcriber:
+def load_transcriber(model_id: ModelId, device: torch.device, progress: Callable[[str, WorkerState], None]) -> Transcriber:
     dtype = gpu.inference_dtype(device)
-    send_progress("Checking model...", model_id, "loading")
-    path = _download(model_id)
-    send_progress("Loading processor...", model_id, "loading")
-    logger.info("Loading processor from %s", path)
-    if model_id == PARAKEET_MODEL_ID:
-        proc = ParakeetProcessor.from_pretrained(path)
-        send_progress("Loading weights...", model_id, "loading")
-        model = ParakeetForTDT.from_pretrained(path, dtype=dtype)
-        send_progress("Moving to device...", model_id, "loading")
-        _to_eval(model, device)
-        return lambda payload: transcribe_parakeet(proc, model, payload)
-    if model_id in WHISPER_MODEL_IDS:
-        w_proc = WhisperProcessor.from_pretrained(path)
-        send_progress("Loading weights...", model_id, "loading")
-        w_model = WhisperForConditionalGeneration.from_pretrained(path, dtype=dtype)
-        send_progress("Moving to device...", model_id, "loading")
-        _to_eval(w_model, device)
-        return lambda payload: transcribe_whisper(w_proc, w_model, payload)
-    if model_id == QWEN_MODEL_ID:
-        q_proc = Qwen3ASRProcessor.from_pretrained(path)
-        send_progress("Loading weights...", model_id, "loading")
-        q_model = Qwen3ASRForConditionalGeneration.from_pretrained(path, dtype=dtype)
-        send_progress("Checking aligner...", model_id, "loading")
-        a_path = _download(QWEN_ALIGNER_ID)
-        send_progress("Loading aligner...", model_id, "loading")
-        a_proc = Qwen3ASRProcessor.from_pretrained(a_path)
-        aligner = Qwen3ASRForTokenClassification.from_pretrained(a_path, dtype=dtype)
-        send_progress("Moving to device...", model_id, "loading")
-        _to_eval(q_model, device)
-        _to_eval(aligner, device)
-        return lambda payload: transcribe_qwen(q_proc, q_model, a_proc, aligner, payload)
+    progress("Checking model...", "loading")
+    with stream_model_progress(lambda msg: progress(msg, "loading")):
+        path = _download(model_id)
+        progress("Loading processor...", "loading")
+        logger.info("Loading processor from %s", path)
+        if model_id == PARAKEET_MODEL_ID:
+            proc = ParakeetProcessor.from_pretrained(path)
+            progress("Loading weights...", "loading")
+            model = ParakeetForTDT.from_pretrained(path, dtype=dtype)
+            progress("Moving to device...", "loading")
+            _to_eval(model, device)
+            return lambda payload: transcribe_parakeet(proc, model, payload)
+        if model_id in WHISPER_MODEL_IDS:
+            w_proc = WhisperProcessor.from_pretrained(path)
+            progress("Loading weights...", "loading")
+            w_model = WhisperForConditionalGeneration.from_pretrained(path, dtype=dtype)
+            progress("Moving to device...", "loading")
+            _to_eval(w_model, device)
+            return lambda payload: transcribe_whisper(w_proc, w_model, payload)
+        if model_id == QWEN_MODEL_ID:
+            q_proc = Qwen3ASRProcessor.from_pretrained(path)
+            progress("Loading weights...", "loading")
+            q_model = Qwen3ASRForConditionalGeneration.from_pretrained(path, dtype=dtype)
+            progress("Checking aligner...", "loading")
+            a_path = _download(QWEN_ALIGNER_ID)
+            progress("Loading aligner...", "loading")
+            a_proc = Qwen3ASRProcessor.from_pretrained(a_path)
+            aligner = Qwen3ASRForTokenClassification.from_pretrained(a_path, dtype=dtype)
+            progress("Moving to device...", "loading")
+            _to_eval(q_model, device)
+            _to_eval(aligner, device)
+            return lambda payload: transcribe_qwen(q_proc, q_model, a_proc, aligner, payload, progress)
     raise ValueError(f"Unsupported speech-to-text model: {model_id}")
 
 
 def run(connection: Connection, model_id: ModelId, device_name: str) -> None:
-    global active_model_id, response_connection
-    response_connection, active_model_id = connection, model_id
     device = torch.device(device_name)
-    logger.info("Worker pid=%d initializing model=%s device=%s", os.getpid(), model_id, device)
-    try:
-        send_progress("Runtime ready", model_id, "loading")
-        transcribe = load_transcriber(model_id, device)
-        send_progress("Model ready", model_id, "ready")
+
+    def init(send):
+        progress: Callable[[str, WorkerState], None] = lambda msg, st: send(ProgressEvent(message=msg, model=model_id, state=st))
+        logger.info("Worker pid=%d initializing model=%s device=%s", os.getpid(), model_id, device)
+        progress("Runtime ready", "loading")
+        transcribe = load_transcriber(model_id, device, progress)
+        progress("Model ready", "ready")
         logger.info("Model is ready model=%s", model_id)
-    except Exception as exc:
-        logger.exception("Speech-to-text worker initialization failed")
-        send_worker_event(ErrorEvent(code="worker_initialization_failed", message=str(exc)))
-        connection.close()
-        return
-    while True:
-        try:
-            payload = connection.recv_bytes()
-        except EOFError:
-            break
-        try:
-            send_progress("Preparing audio...", model_id, "transcribing")
-            logger.info("Transcribing %d audio bytes", len(payload))
-            send_progress("Transcribing...", model_id, "transcribing")
-            result = transcribe(payload)
-            if device.type == "cuda":
-                with torch.cuda.device(device):
-                    torch.cuda.empty_cache()
-            send_worker_event(ResultEvent(result=result))
-            del payload, result
-            logger.info("Transcription completed model=%s", model_id)
-        except Exception as exc:
-            logger.exception("Transcription failed")
-            send_worker_event(ErrorEvent(code="transcription_failed", message=str(exc)))
-            connection.close()
-            return
-    logger.info("Worker input closed; shutting down")
-    connection.close()
+        return transcribe, progress
+
+    def handle(payload: bytes, state, send) -> None:
+        transcribe, progress = state
+        progress("Preparing audio...", "transcribing")
+        logger.info("Transcribing %d audio bytes", len(payload))
+        progress("Transcribing...", "transcribing")
+        result = transcribe(payload)
+        send(ResultEvent(result=result))
+        logger.info("Transcription completed model=%s", model_id)
+
+    run_worker_loop(
+        connection, device_name, worker_logger=logger, label="Speech-to-text",
+        init=init, handle=handle, error_code="transcription_failed", exit_on_error=True,
+    )

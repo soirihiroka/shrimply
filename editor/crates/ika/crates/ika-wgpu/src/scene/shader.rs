@@ -23,19 +23,15 @@ pub(super) struct Target {
 
 impl GpuRenderer {
     fn shader_pipeline(&mut self, key: [u8; 32], wgsl: &str) -> Arc<wgpu::ComputePipeline> {
-        if let Some(pipeline) = self.shaders.get(&key) {
-            return pipeline;
-        }
-        let module = gpu::wgsl_module(&self.device, "Ika pixel shader", wgsl);
-        let pipeline = Arc::new(gpu::compute_pipeline(
-            &self.device,
-            "Ika shader texture",
-            None,
-            &module,
-            "main",
-        ));
-        self.shaders.insert(key, pipeline.clone(), wgsl.len());
-        pipeline
+        let device = &self.device;
+        gpu::cache_try_get_or_insert::<_, _, std::convert::Infallible>(&mut self.shaders, key, || {
+            let module = gpu::wgsl_module(device, "Ika pixel shader", wgsl);
+            Ok((
+                gpu::compute_pipeline(device, "Ika shader texture", None, &module, "main"),
+                wgsl.len(),
+            ))
+        })
+        .unwrap()
     }
 
     fn shader_target(
@@ -48,17 +44,15 @@ impl GpuRenderer {
             ..
         }: Shader<'_>,
     ) -> Result<Target, String> {
-        let limits = self.device.limits();
-        if size
-            .into_iter()
-            .any(|side| side == 0 || side > limits.max_texture_dimension_2d)
+        let max_groups = self.device.limits().max_compute_workgroups_per_dimension;
+        if crate::check_dimensions(&self.device, size).is_err()
             || groups
                 .into_iter()
-                .any(|count| count == 0 || count > limits.max_compute_workgroups_per_dimension)
+                .any(|count| count == 0 || count > max_groups)
         {
             return Err("shader texture dimensions exceed WebGPU limits".into());
         }
-        let texture = texture_2d(
+        let (texture, view) = gpu::texture_view_2d(
             &self.device,
             "Ika shader output",
             size,
@@ -68,7 +62,6 @@ impl GpuRenderer {
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_SRC,
         );
-        let view = texture.create_view(&Default::default());
         let inputs = (!inputs.is_empty()).then(|| {
             gpu::buffer(
                 &self.device,
@@ -78,20 +71,16 @@ impl GpuRenderer {
             )
         });
         let bgl = pipeline.get_bind_group_layout(0);
-        let compute = match &inputs {
-            Some(buffer) => gpu::bind_group(
-                &self.device,
-                "Ika shader bindings",
-                &bgl,
-                &[gpu::bg_tex(0, &view), gpu::bg_buf(1, buffer)],
-            ),
-            None => gpu::bind_group(
-                &self.device,
-                "Ika shader bindings",
-                &bgl,
-                &[gpu::bg_tex(0, &view)],
-            ),
-        };
+        let entries = [
+            gpu::bg_tex(0, &view),
+            gpu::bg_buf(1, inputs.as_ref().unwrap_or(&self.materials.empty_values)),
+        ];
+        let compute = gpu::bind_group(
+            &self.device,
+            "Ika shader bindings",
+            &bgl,
+            &entries[..1 + usize::from(inputs.is_some())],
+        );
         Ok(Target {
             pipeline,
             groups,

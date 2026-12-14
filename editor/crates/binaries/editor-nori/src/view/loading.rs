@@ -1,6 +1,7 @@
 use super::{Align2, FontId, Rect, Ui, vec2};
 use ika::{gpu::canvas::Bitmap, image::codecs::animation::Animation};
 use std::time::Duration;
+use web_time::Instant;
 
 pub struct LoadingImage {
     frames: Vec<(u64, Bitmap)>,
@@ -70,12 +71,12 @@ impl LoadingImage {
             ink,
         );
         let font = FontId::body();
-        let width = (body.width() - 32.).clamp(0., 48. * font.width("0"));
-        let key = width.to_bits();
-        let text = if font.width(filename) <= width {
-            filename
-        } else {
-            if self.truncated.as_ref().is_none_or(|(w, _)| *w != key) {
+        let body_key = body.width().to_bits();
+        if self.truncated.as_ref().is_none_or(|(w, _)| *w != body_key) {
+            let width = (body.width() - 32.).clamp(0., 48. * font.width("0"));
+            let fitted = if font.width(filename) <= width {
+                filename.to_owned()
+            } else {
                 let half = (filename.chars().count() / 2).min(24);
                 let mut fitted = "…".to_owned();
                 for count in (1..=half).rev() {
@@ -87,18 +88,16 @@ impl LoadingImage {
                         break;
                     }
                 }
-                self.truncated = Some((key, fitted));
-            }
-            self.truncated.as_ref().unwrap().1.as_str()
-        };
+                fitted
+            };
+            self.truncated = Some((body_key, fitted));
+        }
         ui.painter.text(
             label + vec2(0., 38.),
             Align2::CENTER_CENTER,
-            text,
+            &self.truncated.as_ref().unwrap().1,
             font,
             ink.alpha_multiply(0.7),
         );
     }
 }
-
-use web_time::Instant;

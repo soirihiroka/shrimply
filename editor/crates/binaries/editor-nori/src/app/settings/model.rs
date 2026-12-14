@@ -75,30 +75,28 @@ impl Panel {
         choices
     }
 
-    pub fn title(&self) -> &'static str {
+    pub(in crate::app) fn same_page(&self, other: &Self) -> bool {
+        self.category == other.category && self.server_config == other.server_config
+    }
+
+    fn labels(&self) -> (&'static str, &'static str) {
         if matches!(self.category, Page::Shortcuts(_)) {
-            return "Shortcuts";
-        }
-        if self.properties.as_ref().is_some_and(|p| p.is_project()) {
-            "Project"
+            ("Shortcuts", "Search shortcuts")
+        } else if self.properties.as_ref().is_some_and(|p| p.is_project()) {
+            ("Project", "Search Project Settings")
         } else if self.properties.is_some() {
-            "Properties"
+            ("Properties", "Search Properties")
         } else {
-            "Settings"
+            ("Settings", "Search Settings")
         }
     }
 
+    pub fn title(&self) -> &'static str {
+        self.labels().0
+    }
+
     pub fn search_label(&self) -> &'static str {
-        if matches!(self.category, Page::Shortcuts(_)) {
-            return "Search shortcuts";
-        }
-        if self.properties.as_ref().is_some_and(|p| p.is_project()) {
-            "Search Project Settings"
-        } else if self.properties.is_some() {
-            "Search Properties"
-        } else {
-            "Search Settings"
-        }
+        self.labels().1
     }
 }
 
@@ -184,15 +182,42 @@ pub enum Row {
 }
 
 impl Row {
-    pub(in crate::app) fn combo(title: impl Into<String>, choice: usize) -> Self {
+    pub(in crate::app) fn combo(
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        choice: usize,
+    ) -> Self {
         Self::Setting {
             title: title.into(),
-            subtitle: String::new(),
+            subtitle: subtitle.into(),
             controls: vec![RowControl::Button {
                 choice,
                 icon: String::new(),
                 swatch: None,
             }],
+        }
+    }
+
+    pub(in crate::app) fn toggle(
+        title: impl Into<String>,
+        subtitle: impl Into<String>,
+        choice: usize,
+        checked: bool,
+    ) -> Self {
+        Self::Setting {
+            title: title.into(),
+            subtitle: subtitle.into(),
+            controls: vec![RowControl::Toggle { choice, checked }],
+        }
+    }
+
+    pub(in crate::app) fn entry(title: impl Into<String>, field: usize) -> Self {
+        Self::Entry {
+            title: title.into(),
+            field,
+            add: String::new(),
+            pills: Vec::new(),
+            height: 0.,
         }
     }
 
@@ -327,14 +352,9 @@ pub(in crate::app) fn panel_dialog(category: Page, document: &SettingsDocument) 
         .map_or_else(|| current.label.clone(), |config| config.title.clone());
     let current_id = current.id.clone();
     let mut panel = Panel {
-        category,
         pages: if server_config { Vec::new() } else { pages },
-        fields: Vec::new(),
-        properties: None,
-        layout: None,
-        groups: Vec::new(),
         server_config,
-        header_action: None,
+        ..Panel::standalone(category)
     };
     let mut choices = panel.choices();
     let mut groups: Vec<_> = source_groups
@@ -375,15 +395,18 @@ pub(in crate::app) fn panel_dialog(category: Page, document: &SettingsDocument) 
             [
                 ("Window Style", Command::Settings(Page::Theme)),
                 ("Color Scheme", Command::Settings(Page::ColorScheme)),
-                ("Primary Color", Command::ThemeColor(Accent::Primary)),
                 (
-                    "Material Palette Seed",
+                    Accent::Primary.label(),
+                    Command::ThemeColor(Accent::Primary),
+                ),
+                (
+                    Accent::MaterialSeed.label(),
                     Command::ThemeColor(Accent::MaterialSeed),
                 ),
             ]
             .into_iter()
             .map(|(title, command)| {
-                Row::combo(title, Choice::new(title, command).push_to(&mut choices))
+                Row::combo(title, "", Choice::new(title, command).push_to(&mut choices))
             })
             .collect(),
         ));
@@ -449,12 +472,9 @@ fn rows_for(row: &SettingsRow, choices: &mut Vec<Choice>) -> Vec<Row> {
                     });
                     let menu = (!item.actions.is_empty()).then(|| {
                         let items = item.actions.iter().map(action_choice).collect();
-                        Choice::new(
-                            actions_label,
-                            Command::SettingsChoices(actions_label.clone(), items),
-                        )
-                        .selector(format!("{kind}.{index}.menu"))
-                        .push_to(choices)
+                        Choice::new(actions_label, Command::Options(items))
+                            .selector(format!("{kind}.{index}.menu"))
+                            .push_to(choices)
                     });
                     Row::Item {
                         title: item.label.clone(),
@@ -500,10 +520,7 @@ fn rows_for(row: &SettingsRow, choices: &mut Vec<Choice>) -> Vec<Row> {
             let choice = setting(&row.label, Command::SettingsApply(command.clone()))
                 .selected(*selected)
                 .push_to(choices);
-            vec![RowControl::Toggle {
-                choice,
-                checked: *selected,
-            }]
+            return vec![Row::toggle(&row.label, &row.subtitle, choice, *selected)];
         }
         ControlKind::Choice {
             display,
@@ -515,12 +532,8 @@ fn rows_for(row: &SettingsRow, choices: &mut Vec<Choice>) -> Vec<Row> {
                 .enumerate()
                 .map(|(i, option)| action_choice(option).selected(*selected == Some(i)))
                 .collect();
-            vec![push_button(
-                choices,
-                setting(display, Command::SettingsChoices(row.label.clone(), items)),
-                "pan-down-symbolic",
-                None,
-            )]
+            let choice = setting(display, Command::Options(items)).push_to(choices);
+            return vec![Row::combo(&row.label, &row.subtitle, choice)];
         }
         ControlKind::Color { id, color } => vec![push_button(
             choices,

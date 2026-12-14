@@ -102,46 +102,20 @@ pub fn prepare_frame(
     transform: ResolvedTransform2D,
     canvas_size: Vec2,
 ) -> PreparedPaintFrame {
-    let geometry = prepare_geometry(
-        cache,
-        content,
-        stroke,
-        fill,
-        path_offsets,
-        transform,
-        canvas_size,
-    );
-    let outlines = prepare_outlines(cache, stroke, &geometry);
-    PreparedPaintFrame {
-        revision: cache.frame_revision,
-        geometry,
-        outlines,
-        stroke_options: *stroke,
-    }
-}
-
-fn prepare_geometry(
-    cache: &mut PaintCache,
-    content: (&PaintDrawing, u64),
-    stroke: &ResolvedPaintStrokeOptions,
-    fill: ResolvedPaintFillOptions,
-    path_offsets: &[ResolvedPathOffset],
-    transform: ResolvedTransform2D,
-    canvas_size: Vec2,
-) -> Arc<PreparedGeometry> {
     let (drawing, revision) = content;
-    let key = shrimply_paint_geometry::render_geometry_key_with_path_offsets(
+    let geometry_key = shrimply_paint_geometry::geometry_key_with_topology(
         drawing,
         revision,
         stroke,
         fill,
         transform,
         canvas_size,
+        drawing.fills.iter().any(|fill| fill.loops.is_empty()),
         path_offsets,
     );
-    let (geometry, missed) = cached(&mut cache.geometry, &key, || {
+    let (geometry, missed) = cached(&mut cache.geometry, &geometry_key, || {
         Arc::new(shrimply_paint_geometry::prepare_render_geometry_with_key(
-            key.clone(),
+            geometry_key.clone(),
             drawing,
             stroke,
             fill,
@@ -155,19 +129,11 @@ fn prepare_geometry(
         cache.fill_paths = None;
         cache.stroke_paths = None;
     }
-    geometry
-}
-
-fn prepare_outlines(
-    cache: &mut PaintCache,
-    stroke: &ResolvedPaintStrokeOptions,
-    geometry: &PreparedGeometry,
-) -> Arc<PreparedOutlines> {
-    let key = OutlineKey {
+    let outline_key = OutlineKey {
         centerlines: geometry.key.centerlines.clone(),
         shape: shrimply_paint_geometry::StrokeShapeKey::from(stroke),
     };
-    let (outlines, missed) = cached(&mut cache.outlines, &key, || {
+    let (outlines, missed) = cached(&mut cache.outlines, &outline_key, || {
         Arc::new(shrimply_paint_geometry::prepare_outlines(
             &geometry.centerlines,
             geometry.key.centerlines.clone(),
@@ -179,7 +145,12 @@ fn prepare_outlines(
         cache.frame_revision = NEXT_FRAME_REVISION.fetch_add(1, Ordering::Relaxed);
         cache.stroke_paths = None;
     }
-    outlines
+    PreparedPaintFrame {
+        revision: cache.frame_revision,
+        geometry,
+        outlines,
+        stroke_options: *stroke,
+    }
 }
 
 pub fn prepare_texture(
@@ -200,29 +171,24 @@ pub fn prepare_texture(
     }
 
     let fingerprint = texture.image_path.snapshot()?;
-    let mask = match cache
+    let entry = if let Some(index) = cache
         .textures
         .iter()
         .position(|(cached, _)| cached == &fingerprint)
     {
-        Some(index) => {
-            let entry = cache.textures.remove(index);
-            let mask = Arc::clone(&entry.1);
-            cache.textures.push(entry);
-            mask
+        cache.textures.remove(index)
+    } else {
+        let mask = Arc::new(decode_texture_mask(&fingerprint)?);
+        cache
+            .textures
+            .retain(|(key, _)| key.asset() != fingerprint.asset());
+        if cache.textures.len() >= MAX_CACHED_TEXTURES {
+            cache.textures.remove(0);
         }
-        None => {
-            let mask = Arc::new(decode_texture_mask(&fingerprint)?);
-            cache
-                .textures
-                .retain(|(key, _)| key.asset() != fingerprint.asset());
-            cache.textures.push((fingerprint, Arc::clone(&mask)));
-            if cache.textures.len() > MAX_CACHED_TEXTURES {
-                cache.textures.remove(0);
-            }
-            mask
-        }
+        (fingerprint, mask)
     };
+    let mask = Arc::clone(&entry.1);
+    cache.textures.push(entry);
     Ok(PreparedTexture {
         mask,
         repeat_scale: texture.options.repeat_scale,

@@ -23,6 +23,8 @@ impl From<f32> for Corners {
 }
 
 impl Corners {
+    pub const SQUARE: Self = Self::Round(0.);
+
     /// Convert a design radius to the extent of a continuous curve.
     /// Match the diagonal inset of a circular corner: r(1−2⁻¹ᐟ²)
     /// equals extent(1−2⁻¹ᐟ⁴). Retain true circles and capsules.

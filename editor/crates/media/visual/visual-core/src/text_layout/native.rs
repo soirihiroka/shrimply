@@ -393,24 +393,19 @@ fn color_glyph_ranges(layout: &pango::Layout) -> Vec<Range<usize>> {
             let glyphs = run.glyph_string();
             if glyphs.glyph_info().iter().any(fonts::glyph_is_color) {
                 let item = run.item();
-                let mut clusters = Vec::<(i32, bool)>::new();
-                for (cluster, glyph) in glyphs.log_clusters().iter().zip(glyphs.glyph_info()) {
-                    if let Some((_, color)) =
-                        clusters.iter_mut().find(|(offset, _)| offset == cluster)
-                    {
-                        *color |= fonts::glyph_is_color(glyph);
-                    } else {
-                        clusters.push((*cluster, fonts::glyph_is_color(glyph)));
-                    }
+                let mut clusters = hashbrown::HashMap::<i32, bool>::new();
+                for (&cluster, glyph) in glyphs.log_clusters().iter().zip(glyphs.glyph_info()) {
+                    *clusters.entry(cluster).or_insert(false) |= fonts::glyph_is_color(glyph);
                 }
-                clusters.sort_unstable_by_key(|(offset, _)| *offset);
-                for (index, (start, color)) in clusters.iter().enumerate() {
+                let mut clusters: Vec<_> = clusters.into_iter().collect();
+                clusters.sort_unstable_by_key(|&(offset, _)| offset);
+                for (index, &(start, color)) in clusters.iter().enumerate() {
                     if !color {
                         continue;
                     }
                     let end = clusters
                         .get(index + 1)
-                        .map_or(item.length(), |(offset, _)| *offset);
+                        .map_or(item.length(), |&(offset, _)| offset);
                     let (start, end) = (item.offset() + start, item.offset() + end);
                     if start >= 0 && end > start {
                         ranges.push(start as usize..end as usize);

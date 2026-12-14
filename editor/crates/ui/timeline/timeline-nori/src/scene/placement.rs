@@ -9,11 +9,19 @@ pub(super) struct PreviewSpec {
     pub audio_streams: usize,
 }
 
+fn project_drop_row(project: &Project, y: f64) -> Result<Option<usize>, &'static str> {
+    if project.expanded_sequence_paths.is_empty() {
+        let count = crate::rows::row_count(project);
+        return Ok(crate::math::track_row_at_y(y).filter(|&i| i < count));
+    }
+    timeline_drop_row(&crate::rows::rows(project), y)
+}
+
 impl Scene {
     pub(crate) fn external_placement(&self, point: Option<Vec2>) -> crate::import_queue::Placement {
         match point {
             Some(point) => {
-                let start = crate::math::time_at_x(self.view(), point.x.into());
+                let start = crate::math::time_at_x(self.view, point.x.into());
                 crate::import_queue::Placement {
                     start: self.snap_repository.snap(start).unwrap_or(start),
                     target: crate::items::NewItemTarget::AtY(self.external_drop_y(point)),
@@ -37,15 +45,12 @@ impl Scene {
     }
 
     pub fn external_drop_target(&self, point: Vec2) -> bool {
-        if !self.drop_surface_target(point) {
-            return false;
-        }
-        let rows = crate::rows::rows(&self.project.borrow());
-        timeline_drop_row(&rows, self.external_drop_y(point)).is_ok()
+        self.drop_surface_target(point)
+            && project_drop_row(&self.project.borrow(), self.external_drop_y(point)).is_ok()
     }
 
     pub(crate) fn drop_surface_target(&self, point: Vec2) -> bool {
-        f64::from(point.x) >= timeline_x(self.view)
+        f64::from(point.x) >= self.view.timeline_x()
             && self.pointer_in_viewport(point)
             && self.scrollbar_at(point).is_none()
     }
@@ -55,7 +60,6 @@ impl Scene {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.drop_preview = None;
-            self.text_drop_preview = None;
         }
         self.import_preview = None;
     }
@@ -64,8 +68,7 @@ impl Scene {
         let project = self.project.borrow();
         let placement = self.external_placement(Some(point));
         let y = self.external_drop_y(point);
-        let rows = crate::rows::rows(&project);
-        let target = match timeline_drop_row(&rows, y) {
+        let target = match project_drop_row(&project, y) {
             Ok(Some(row)) => items::NewItemTarget::AtY(crate::math::row_y(row)),
             Ok(None) => items::NewItemTarget::Automatic,
             Err(_) => {

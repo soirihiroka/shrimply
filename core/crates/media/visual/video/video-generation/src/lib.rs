@@ -129,32 +129,28 @@ pub enum NumberPresentation {
     Slider,
 }
 
+macro_rules! common_input_field {
+    ($self:expr, $field:ident) => {
+        match $self {
+            Self::Text { $field, .. }
+            | Self::Select { $field, .. }
+            | Self::Number { $field, .. }
+            | Self::Media { $field, .. } => $field,
+        }
+    };
+}
+
 impl InputDefinition {
     pub fn key(&self) -> &str {
-        match self {
-            Self::Text { key, .. }
-            | Self::Select { key, .. }
-            | Self::Number { key, .. }
-            | Self::Media { key, .. } => key,
-        }
+        common_input_field!(self, key)
     }
 
     pub fn label(&self) -> &str {
-        match self {
-            Self::Text { label, .. }
-            | Self::Select { label, .. }
-            | Self::Number { label, .. }
-            | Self::Media { label, .. } => label,
-        }
+        common_input_field!(self, label)
     }
 
     pub fn visible_when(&self) -> Option<&VisibleWhen> {
-        match self {
-            Self::Text { visible_when, .. }
-            | Self::Select { visible_when, .. }
-            | Self::Number { visible_when, .. }
-            | Self::Media { visible_when, .. } => visible_when.as_ref(),
-        }
+        common_input_field!(self, visible_when).as_ref()
     }
 
     fn default_value(&self) -> VideoGenerationValue {

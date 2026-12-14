@@ -1,22 +1,16 @@
 from fractions import Fraction
+from itertools import groupby
 
 import torch
 from torch import Tensor
 
 
 def _true_runs(mask: Tensor) -> list[tuple[int, int]]:
-    runs: list[tuple[int, int]] = []
-    n, i = mask.numel(), 0
-    while i < n:
-        if not bool(mask[i]):
-            i += 1
-            continue
-        end = i + 1
-        while end < n and bool(mask[end]):
-            end += 1
-        runs.append((i, end))
-        i = end
-    return runs
+    return [
+        (grp[0][0], grp[-1][0] + 1)
+        for val, items in groupby(enumerate(mask.tolist()), key=lambda pair: pair[1])
+        if val and (grp := list(items))
+    ]
 
 
 def allocate_duration_frames(
@@ -25,14 +19,11 @@ def allocate_duration_frames(
 ) -> list[int]:
     if not segment_weights or any(w < 1 for w in segment_weights):
         raise ValueError("Duration allocation requires non-empty text segments")
-    speech = duration - intersegment_silence * (len(segment_weights) - 1)
-    if speech <= 0:
+    if (speech := duration - intersegment_silence * (len(segment_weights) - 1)) <= 0:
         raise ValueError("Duration is too short for the intersegment silence")
-    total_frames = round(speech * sample_rate / hop_length)
-    if total_frames < len(segment_weights):
+    if (total_frames := round(speech * sample_rate / hop_length)) < len(segment_weights):
         raise ValueError("Duration cannot allocate one frame to every text segment")
-    weight_sum = sum(segment_weights)
-    result, prev, cum = [], 0, 0
+    weight_sum, result, prev, cum = sum(segment_weights), [], 0, 0
     for w in segment_weights:
         cum += w
         boundary = round(Fraction(total_frames * cum, weight_sum))
@@ -110,9 +101,7 @@ def allocate_silence_aware_durations(
 
 
 def warp_embeddings(embeddings: Tensor, token_durations: Tensor, target_frames: int) -> Tensor:
-    if embeddings.ndim != 3 or embeddings.size(0) != 1:
-        raise ValueError("Embedding warping requires shape [1, time, channels]")
-    if embeddings.size(1) != token_durations.numel():
-        raise ValueError("Token durations must match the embedding sequence")
+    if embeddings.ndim != 3 or embeddings.size(0) != 1 or embeddings.size(1) != token_durations.numel():
+        raise ValueError("Embedding warping requires shape [1, time, channels] matching token durations")
     positions = torch.arange(target_frames, device=embeddings.device, dtype=token_durations.dtype) + 0.5
     return embeddings.index_select(1, torch.searchsorted(token_durations.cumsum(0), positions).clamp_max(embeddings.size(1) - 1))

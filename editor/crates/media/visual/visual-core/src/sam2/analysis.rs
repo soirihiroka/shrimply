@@ -101,10 +101,11 @@ fn try_claim(target: &AnalysisTarget, run_id: RunId, wake: &Arc<ClaimWake>) -> O
         return None;
     }
     let mut claims = CLAIMS.lock().expect("SAM2 claim lock poisoned");
+    let weak = Arc::downgrade(wake);
     let waiters = claims.waiters.entry(target.clone()).or_default();
     waiters.retain(|w| w.strong_count() > 0);
-    if !waiters.iter().any(|w| w.ptr_eq(&Arc::downgrade(wake))) {
-        waiters.push(Arc::downgrade(wake));
+    if !waiters.iter().any(|w| w.ptr_eq(&weak)) {
+        waiters.push(weak);
     }
     if claims.owners.contains_key(target) {
         return None;
@@ -505,23 +506,16 @@ fn analyze_clip<S: ProxyFrameSource>(
         .map_err(|e| format!("flush SAM2 proxy archive: {e}"))?;
     mask_cache.clear_key(&job.cache_key);
     let cancellation = CancellationToken::new(&job.server_url)?;
-    let mut token = Some(cancellation.clone());
     let stored = JOBS
         .update_active(&job.target, job.run_id, |active| {
-            if !matches!(&active.status, Status::Running { .. }) {
-                return false;
+            let running = matches!(&active.status, Status::Running { .. });
+            if running {
+                active.meta.cancellation = Some(cancellation.clone());
             }
-            active.meta.cancellation = token.take();
-            true
+            running
         })
         .unwrap_or(false);
-    if !stored {
-        if let Some(c) = token {
-            c.cancel();
-        }
-        return Ok(false);
-    }
-    if !update_progress(job, "Sending request…", total_frames, progress_total) {
+    if !stored || !update_progress(job, "Sending request…", total_frames, progress_total) {
         cancellation.cancel();
         return Ok(false);
     }
@@ -573,13 +567,11 @@ fn analyze_clip<S: ProxyFrameSource>(
                     }
                     received_count += 1;
                     pending_masks.push((job.frames[idx].2, mask));
-                    if pending_masks.len() >= MASK_FLUSH_BATCH
-                        && let Err(e) = mask_cache.insert_batch(&job.cache_key, &pending_masks)
-                    {
-                        server_error = Some(e);
-                        return false;
-                    }
                     if pending_masks.len() >= MASK_FLUSH_BATCH {
+                        if let Err(e) = mask_cache.insert_batch(&job.cache_key, &pending_masks) {
+                            server_error = Some(e);
+                            return false;
+                        }
                         pending_masks.clear();
                     }
                     true

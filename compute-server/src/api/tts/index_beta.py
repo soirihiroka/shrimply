@@ -4,7 +4,6 @@ import torch
 from torch import nn
 
 from api.nn import SnakeBeta, WeightNormLayer
-
 from .index_cuda_graph import CudaGraphCache, replay_cuda_graph
 from .index_triton import require_triton, weight_norm
 from .index_tts_2_0.acoustic import AdaptiveLayerNorm, ConditionalFlowMatching
@@ -14,8 +13,7 @@ from .index_tts_2_0.model_loader import IndexModels
 class CudaGraphModule(nn.Module):
     def __init__(self, module: nn.Module, pool) -> None:
         super().__init__()
-        self.module = module
-        self.pool = pool
+        self.module, self.pool = module, pool
         self.graphs: CudaGraphCache = OrderedDict()
 
     def forward(self, values: torch.Tensor) -> torch.Tensor:

@@ -1,9 +1,4 @@
-use serde::{Deserialize, Serialize};
-use shrimply_property_model::{
-    modifier_model::{VisitTimelines, impl_visit_timelines},
-    timeline_value::TimelineValue,
-};
-use uuid::Uuid;
+use shrimply_property_model::timeline_value::timeline_struct;
 
 pub const DEFAULT_AUDIO_GENERATOR_FREQUENCY_HZ: f32 = 440.0;
 pub const DEFAULT_AUDIO_GENERATOR_PULSE_WIDTH: f32 = 0.5;
@@ -32,20 +27,12 @@ impl AudioWaveform {
     }
 }
 
-default_struct! {
-    #[derive(Clone, Debug, Serialize, Deserialize)]
+timeline_struct! {
+    #[serde(default)]
     pub struct AudioGenerator {
-        pub waveform: AudioWaveform,
-        pub frequency_hz: TimelineValue<f32> = TimelineValue::new_const(DEFAULT_AUDIO_GENERATOR_FREQUENCY_HZ),
-        pub pulse_width: TimelineValue<f32> = TimelineValue::new_const(DEFAULT_AUDIO_GENERATOR_PULSE_WIDTH),
-        pub seed: TimelineValue<f32>,
-    }
-}
-
-impl_visit_timelines!(AudioGenerator, fields: [frequency_hz, pulse_width, seed]);
-
-impl AudioGenerator {
-    pub fn number(&self, id: Uuid) -> Option<&TimelineValue<f32>> {
-        self.timeline(id)
+        plain waveform: AudioWaveform = AudioWaveform::default(),
+        tl frequency_hz: f32 = DEFAULT_AUDIO_GENERATOR_FREQUENCY_HZ,
+        tl pulse_width: f32 = DEFAULT_AUDIO_GENERATOR_PULSE_WIDTH,
+        tl seed: f32 = 0.0,
     }
 }

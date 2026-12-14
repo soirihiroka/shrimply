@@ -1,6 +1,6 @@
 //! GPU RGB scopes for Ika color textures.
 
-use crate::gpu;
+use crate::gpu::{self, Stage};
 use crate::shaders::waveform::{self as bindings, WaveformParameters};
 use wgpu::{BufferUsages, ShaderStages, TextureUsages};
 
@@ -15,34 +15,19 @@ pub enum Mode {
     Parade,
 }
 
-/// How the sampled RGB values should be interpreted. Use `Linear` for
-/// linear-light values, including samples from an sRGB texture view.
-#[derive(Clone, Copy, Debug, Default)]
-pub enum Encoding {
-    #[default]
-    Display,
-    Linear,
-}
-
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Options {
     pub mode: Mode,
-    pub encoding: Encoding,
     pub premultiplied: bool,
 }
 
 pub struct Waveform {
-    pipeline: Pipeline,
+    pipeline: Stage<wgpu::ComputePipeline>,
     #[cfg(target_arch = "wasm32")]
-    external: std::cell::OnceCell<Pipeline>,
+    external: std::cell::OnceCell<Stage<wgpu::ComputePipeline>>,
     options: wgpu::Buffer,
-    empty: wgpu::TextureView,
+    empty_bg: wgpu::BindGroup,
     output: wgpu::TextureView,
-}
-
-struct Pipeline {
-    compute: wgpu::ComputePipeline,
-    layout: wgpu::BindGroupLayout,
 }
 
 impl Waveform {
@@ -51,7 +36,11 @@ impl Waveform {
     const COLUMNS: u32 = 768;
     const LEVELS: u32 = 256;
 
-    fn pipeline(device: &wgpu::Device, source: &'static str, input: wgpu::BindingType) -> Pipeline {
+    fn pipeline(
+        device: &wgpu::Device,
+        source: &'static str,
+        input: wgpu::BindingType,
+    ) -> Stage<wgpu::ComputePipeline> {
         let shader = gpu::wgsl_module(device, "Ika RGB waveform", source);
         let c = ShaderStages::COMPUTE;
         let layout = gpu::bind_group_layout(
@@ -78,55 +67,58 @@ impl Waveform {
             ],
         );
         let pipeline_layout = gpu::pipeline_layout(device, "Ika waveform layout", &[Some(&layout)]);
-        let compute = gpu::compute_pipeline(
+        let pipeline = gpu::compute_pipeline(
             device,
             "Ika waveform density",
             Some(&pipeline_layout),
             &shader,
             bindings::WAVEFORM_ENTRY,
         );
-        Pipeline { compute, layout }
+        Stage { pipeline, layout }
     }
 
     pub fn new(device: &wgpu::Device) -> Self {
         let format = wgpu::TextureFormat::Rgba8Unorm;
-        let pipeline = Self::pipeline(
+        let pipeline = Self::pipeline(device, bindings::WGSL, gpu::texture_binding(false, false));
+        let options = gpu::buffer(
             device,
-            bindings::WGSL,
-            wgpu::BindingType::Texture {
-                sample_type: wgpu::TextureSampleType::Float { filterable: false },
-                view_dimension: wgpu::TextureViewDimension::D2,
-                multisampled: false,
-            },
+            "Ika waveform options",
+            std::mem::size_of::<WaveformParameters>() as u64,
+            BufferUsages::UNIFORM | BufferUsages::COPY_DST,
+        );
+        let (_, empty) = gpu::texture_view_2d(
+            device,
+            "Empty waveform source",
+            [1, 1],
+            format,
+            1,
+            TextureUsages::TEXTURE_BINDING,
+        );
+        let (_, output) = gpu::texture_view_2d(
+            device,
+            "Ika RGB waveform plot",
+            [Self::COLUMNS, Self::LEVELS],
+            format,
+            1,
+            TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
+        );
+        let empty_bg = gpu::bind_group(
+            device,
+            "Ika empty waveform input",
+            &pipeline.layout,
+            &[
+                gpu::bg_tex(bindings::IMAGE_BINDING, &empty),
+                gpu::bg_tex(bindings::PLOT_BINDING, &output),
+                gpu::bg_buf(bindings::PARAMETERS_BINDING, &options),
+            ],
         );
         Self {
             pipeline,
             #[cfg(target_arch = "wasm32")]
             external: Default::default(),
-            options: gpu::buffer(
-                device,
-                "Ika waveform options",
-                std::mem::size_of::<WaveformParameters>() as u64,
-                BufferUsages::UNIFORM | BufferUsages::COPY_DST,
-            ),
-            empty: crate::texture_2d(
-                device,
-                "Empty waveform source",
-                [1, 1],
-                format,
-                1,
-                TextureUsages::TEXTURE_BINDING,
-            )
-            .create_view(&Default::default()),
-            output: crate::texture_2d(
-                device,
-                "Ika RGB waveform plot",
-                [Self::COLUMNS, Self::LEVELS],
-                format,
-                1,
-                TextureUsages::STORAGE_BINDING | TextureUsages::TEXTURE_BINDING,
-            )
-            .create_view(&Default::default()),
+            options,
+            empty_bg,
+            output,
         }
     }
 
@@ -140,13 +132,16 @@ impl Waveform {
         input: Option<&wgpu::TextureView>,
         options: Options,
     ) -> Result<(), String> {
-        self.dispatch(
-            device,
-            queue,
-            &self.pipeline,
-            wgpu::BindingResource::TextureView(input.unwrap_or(&self.empty)),
-            options,
-        )
+        match input {
+            Some(view) => self.dispatch(
+                device,
+                queue,
+                &self.pipeline,
+                wgpu::BindingResource::TextureView(view),
+                options,
+            ),
+            None => self.submit_bg(device, queue, &self.pipeline.pipeline, &self.empty_bg, options),
+        }
     }
 
     #[cfg(target_arch = "wasm32")]
@@ -180,31 +175,34 @@ impl Waveform {
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        pipeline: &Pipeline,
+        stage: &Stage<wgpu::ComputePipeline>,
         resource: wgpu::BindingResource<'_>,
         options: Options,
     ) -> Result<(), String> {
-        let flags = u32::from(options.mode == Mode::Parade)
-            | (u32::from(matches!(options.encoding, Encoding::Linear)) << 1)
-            | (u32::from(options.premultiplied) << 2);
         let bindings = gpu::bind_group(
             device,
             "Ika waveform input and output",
-            &pipeline.layout,
+            &stage.layout,
             &[
                 gpu::bg_entry(bindings::IMAGE_BINDING, resource),
                 gpu::bg_tex(bindings::PLOT_BINDING, &self.output),
                 gpu::bg_buf(bindings::PARAMETERS_BINDING, &self.options),
             ],
         );
+        self.submit_bg(device, queue, &stage.pipeline, &bindings, options)
+    }
+
+    fn submit_bg(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pipeline: &wgpu::ComputePipeline,
+        bindings: &wgpu::BindGroup,
+        options: Options,
+    ) -> Result<(), String> {
+        let flags = u32::from(options.mode == Mode::Parade) | (u32::from(options.premultiplied) << 2);
         let mut encoder = device.create_command_encoder(&Default::default());
-        gpu::dispatch_compute(
-            &mut encoder,
-            None,
-            &pipeline.compute,
-            &bindings,
-            [Self::COLUMNS, 1, 1],
-        );
+        gpu::dispatch_compute(&mut encoder, None, pipeline, bindings, [Self::COLUMNS, 1, 1]);
         queue.write_buffer(&self.options, 0, WaveformParameters::new(flags).as_bytes());
         crate::submit(queue, encoder)?;
         Ok(())
@@ -213,15 +211,5 @@ impl Waveform {
     /// Premultiplied traces and grid for compositing over the scope background.
     pub fn view(&self) -> &wgpu::TextureView {
         &self.output
-    }
-
-    pub fn draw(&self, canvas: &crate::canvas::Canvas) {
-        let [width, height] = canvas.size();
-        canvas.image_view_premultiplied(
-            ika_2d::rect([0.0, 0.0, width as f32, height as f32]),
-            self.view(),
-            1.0,
-            crate::scene::ImageSampling::Linear,
-        );
     }
 }

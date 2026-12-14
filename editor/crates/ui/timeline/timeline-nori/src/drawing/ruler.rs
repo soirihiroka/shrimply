@@ -1,9 +1,8 @@
 use crate::geometry::rect;
-use crate::math::nice_tick_step;
+use crate::math::{fmt_stack, nice_tick_step};
 use crate::metrics::RULER_HEIGHT;
-use crate::renderer::{Align2, Color, FontId, TimelinePainter, vec2};
+use crate::renderer::{Align2, Color, FontId, Stroke, TimelinePainter, vec2};
 use panko_core::{Fraction, Time};
-use std::io::Write;
 
 #[derive(Clone, Copy)]
 pub struct TimelineScale {
@@ -76,6 +75,8 @@ enum TickMode {
 pub struct Ruler {
     draw: RulerDraw,
     mode: TickMode,
+    scroll_secs: f64,
+    inv_spp: f64,
 }
 
 impl Ruler {
@@ -112,7 +113,20 @@ impl Ruler {
                 end,
             }
         };
-        Self { draw, mode }
+        let scroll_secs = draw.scale.scroll_seconds.as_secs_f64();
+        let spp = panko_core::fraction_as_f64(draw.scale.seconds_per_pixel);
+        let inv_spp = if spp > 0.0 { 1.0 / spp } else { 0.0 };
+        Self {
+            draw,
+            mode,
+            scroll_secs,
+            inv_spp,
+        }
+    }
+
+    #[inline]
+    fn tick_x(&self, time: Time) -> f64 {
+        self.draw.timeline_x + (time.as_secs_f64() - self.scroll_secs) * self.inv_spp
     }
 
     fn for_each_tick(&self, mut visit: impl FnMut(Time, Option<u64>)) {
@@ -145,12 +159,14 @@ impl Ruler {
 
     pub fn draw_grid(&self, painter: &TimelinePainter) {
         let d = &self.draw;
-        let top = d.style.height - 5.0;
-        let height = d.content_height - d.style.height;
+        let top = (d.style.height - 5.0) as f32;
+        let bottom = (d.content_height - 5.0).max(d.style.height - 5.0) as f32;
+        let mut segments = Vec::new();
         self.for_each_tick(|time, _| {
-            let x = d.scale.time_to_x(time, d.timeline_x);
-            painter.rect_filled(rect(x, top, 1.0, height), 0, d.style.grid_color);
+            let x = (self.tick_x(time) + 0.5) as f32;
+            segments.push([vec2(x, top), vec2(x, bottom)]);
         });
+        painter.stroke_segments(segments, Stroke::new(1.0, d.style.grid_color));
     }
 
     pub fn draw_labels(&self, painter: &TimelinePainter) {
@@ -161,42 +177,30 @@ impl Ruler {
                 return;
             };
             let label = match self.mode {
-                TickMode::Frames { .. } => fmt_stack(&mut buf, |w| write!(w, "{kind}")),
-                TickMode::Steps { .. } => fmt_timeline_tick(&mut buf, time),
+                TickMode::Frames { .. } => fmt_stack(&mut buf, format_args!("{kind}")),
+                TickMode::Steps { .. } => {
+                    let seconds = time.as_secs_f64();
+                    if seconds < 60.0 {
+                        fmt_stack(&mut buf, format_args!("{seconds:.1}s"))
+                    } else {
+                        let total = panko_core::fraction_round_nonnegative_u64(time.seconds);
+                        let (h, m, s) = (total / 3600, total / 60 % 60, total % 60);
+                        if h > 0 {
+                            fmt_stack(&mut buf, format_args!("{h}:{m:02}:{s:02}"))
+                        } else {
+                            fmt_stack(&mut buf, format_args!("{m}:{s:02}"))
+                        }
+                    }
+                }
             };
-            let x = d.scale.time_to_x(time, d.timeline_x);
             painter.text(
-                vec2((x + 3.0) as f32, 7.0),
+                vec2((self.tick_x(time) + 3.0) as f32, 7.0),
                 Align2::LEFT_TOP,
                 label,
                 FontId::proportional(12.0),
                 d.style.label_color,
             );
         });
-    }
-}
-
-fn fmt_stack<'a>(
-    buf: &'a mut [u8; 32],
-    f: impl FnOnce(&mut &mut [u8]) -> std::io::Result<()>,
-) -> &'a str {
-    let mut cursor = &mut buf[..];
-    let _ = f(&mut cursor);
-    let len = 32 - cursor.len();
-    std::str::from_utf8(&buf[..len]).unwrap_or("")
-}
-
-fn fmt_timeline_tick<'a>(buf: &'a mut [u8; 32], time: Time) -> &'a str {
-    let seconds = time.as_secs_f64();
-    if seconds < 60.0 {
-        return fmt_stack(buf, |w| write!(w, "{seconds:.1}s"));
-    }
-    let total = panko_core::fraction_round_nonnegative_u64(time.seconds);
-    let (hours, minutes, seconds) = (total / 3600, total / 60 % 60, total % 60);
-    if hours > 0 {
-        fmt_stack(buf, |w| write!(w, "{hours}:{minutes:02}:{seconds:02}"))
-    } else {
-        fmt_stack(buf, |w| write!(w, "{minutes}:{seconds:02}"))
     }
 }
 

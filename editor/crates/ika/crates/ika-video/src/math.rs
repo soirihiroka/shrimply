@@ -1,5 +1,49 @@
 use ffmpeg_next::{self as ffmpeg, sys};
-use panko_core::{Fraction, Time, fraction_ratio_i128};
+use panko_core::{Fraction, Time, fraction_new, fraction_ratio_i128};
+
+const MICROSECOND_TIME_BASE: sys::AVRational = sys::AVRational {
+    num: 1,
+    den: sys::AV_TIME_BASE,
+};
+
+fn normalize_start(stream_start_time: i64) -> i64 {
+    if stream_start_time == sys::AV_NOPTS_VALUE {
+        0
+    } else {
+        stream_start_time
+    }
+}
+
+fn frame_pts_or_dts(frame: &ffmpeg::frame::Video) -> Option<i64> {
+    let timestamp = frame.pts().unwrap_or_else(|| frame.packet().dts);
+    (timestamp != sys::AV_NOPTS_VALUE).then_some(timestamp)
+}
+
+pub(crate) fn rational_to_fraction(r: ffmpeg::Rational) -> Fraction {
+    fraction_new(i64::from(r.numerator()), i64::from(r.denominator()))
+}
+
+pub(crate) fn ticks_to_time(ticks: i64, time_base: ffmpeg::Rational) -> Option<Time> {
+    Some(Time::from_fraction(
+        ticks.checked_mul(i64::from(time_base.numerator()))?,
+        i64::from(time_base.denominator()),
+    ))
+}
+
+pub(crate) fn ticks_to_time_saturating(ticks: i64, time_base: ffmpeg::Rational) -> Time {
+    Time::from_fraction(
+        ticks.saturating_mul(i64::from(time_base.numerator())),
+        i64::from(time_base.denominator()),
+    )
+}
+
+fn rescale_us(value: i64, from: ffmpeg::Rational) -> i64 {
+    unsafe { sys::av_rescale_q(value, from.into(), MICROSECOND_TIME_BASE) }
+}
+
+fn rescale_from_us(value: i64, to: ffmpeg::Rational) -> i64 {
+    unsafe { sys::av_rescale_q(value, MICROSECOND_TIME_BASE, to.into()) }
+}
 
 pub(crate) fn frame_time(
     frame: &ffmpeg::frame::Video,
@@ -27,16 +71,9 @@ pub(crate) fn frame_time(
                 ),
         });
     };
-    let start_time = if stream_start_time == sys::AV_NOPTS_VALUE {
-        0
-    } else {
-        stream_start_time
-    };
-    Ok(Time::from_fraction(
-        timestamp
-            .saturating_sub(start_time)
-            .saturating_mul(i64::from(time_base.numerator())),
-        i64::from(time_base.denominator()),
+    Ok(ticks_to_time_saturating(
+        timestamp.saturating_sub(normalize_start(stream_start_time)),
+        time_base,
     ))
 }
 
@@ -54,11 +91,7 @@ pub(crate) fn source_time_to_stream_timestamp(
     } else {
         numerator / denominator
     };
-    let timestamp = if stream_start_time == sys::AV_NOPTS_VALUE {
-        timestamp
-    } else {
-        timestamp.saturating_add(i128::from(stream_start_time))
-    };
+    let timestamp = timestamp.saturating_add(i128::from(normalize_start(stream_start_time)));
     timestamp.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
 }
 
@@ -90,11 +123,6 @@ pub(crate) struct FrameNumberClock {
     first_frame_number: i64,
 }
 
-const MICROSECOND_TIME_BASE: sys::AVRational = sys::AVRational {
-    num: 1,
-    den: sys::AV_TIME_BASE,
-};
-
 impl FrameNumberClock {
     pub(crate) fn new(
         first: &ffmpeg::frame::Video,
@@ -103,21 +131,16 @@ impl FrameNumberClock {
         stream_start_time: i64,
         container_start_time: i64,
     ) -> Option<Self> {
-        let timestamp = first.pts().unwrap_or_else(|| first.packet().dts);
-        if timestamp == sys::AV_NOPTS_VALUE {
-            return None;
-        }
-        let mut minimum_start = container_start_time;
-        if minimum_start == sys::AV_NOPTS_VALUE {
-            minimum_start = i64::MAX;
-        }
+        let timestamp = frame_pts_or_dts(first)?;
+        let mut minimum_start = if container_start_time == sys::AV_NOPTS_VALUE {
+            i64::MAX
+        } else {
+            container_start_time
+        };
         if stream_start_time != sys::AV_NOPTS_VALUE {
-            minimum_start = minimum_start.min(unsafe {
-                sys::av_rescale_q(stream_start_time, time_base.into(), MICROSECOND_TIME_BASE)
-            });
+            minimum_start = minimum_start.min(rescale_us(stream_start_time, time_base));
         }
-        minimum_start = minimum_start
-            .min(unsafe { sys::av_rescale_q(timestamp, time_base.into(), MICROSECOND_TIME_BASE) });
+        minimum_start = minimum_start.min(rescale_us(timestamp, time_base));
         let mut clock = Self {
             rate,
             time_base,
@@ -130,23 +153,13 @@ impl FrameNumberClock {
     }
 
     fn frame_number(&self, frame: &ffmpeg::frame::Video) -> Option<i64> {
-        let timestamp = frame.pts().unwrap_or_else(|| frame.packet().dts);
-        if timestamp == sys::AV_NOPTS_VALUE {
-            return None;
-        }
-        let timestamp =
-            unsafe { sys::av_rescale_q(timestamp, self.time_base.into(), MICROSECOND_TIME_BASE) }
-                .checked_add(self.timestamp_offset)?;
-        let mut timestamp =
-            unsafe { sys::av_rescale_q(timestamp, MICROSECOND_TIME_BASE, self.time_base.into()) };
+        let timestamp = frame_pts_or_dts(frame)?;
+        let timestamp = rescale_us(timestamp, self.time_base).checked_add(self.timestamp_offset)?;
+        let mut timestamp = rescale_from_us(timestamp, self.time_base);
         if self.timestamp_offset == 0 && self.stream_start_time != sys::AV_NOPTS_VALUE {
             timestamp = timestamp.checked_sub(self.stream_start_time)?;
         }
-        let time = Time::from_fraction(
-            timestamp.checked_mul(i64::from(self.time_base.numerator()))?,
-            i64::from(self.time_base.denominator()),
-        );
-        rounded_tick(time, self.rate)
+        rounded_tick(ticks_to_time(timestamp, self.time_base)?, self.rate)
     }
 
     pub(crate) fn ordinal(&self, frame: &ffmpeg::frame::Video) -> Option<i64> {
@@ -158,24 +171,15 @@ impl FrameNumberClock {
         let position = panko_core::time_from_frame(index.saturating_sub(preroll), self.rate)?;
         let ticks = rounded_tick(
             position,
-            panko_core::fraction_new(
+            fraction_new(
                 i64::from(self.time_base.denominator()),
                 i64::from(self.time_base.numerator()),
             ),
         )?;
-        let offset = unsafe {
-            sys::av_rescale_q(
-                self.timestamp_offset,
-                MICROSECOND_TIME_BASE,
-                self.time_base.into(),
-            )
-        };
-        let start = if self.stream_start_time == sys::AV_NOPTS_VALUE {
-            0
-        } else {
-            self.stream_start_time
-        };
-        start.checked_add(ticks)?.checked_sub(offset)
+        let offset = rescale_from_us(self.timestamp_offset, self.time_base);
+        normalize_start(self.stream_start_time)
+            .checked_add(ticks)?
+            .checked_sub(offset)
     }
 }
 
@@ -190,10 +194,7 @@ pub(crate) fn estimated_frame_count(
     let duration = if container_duration >= MINIMUM_DURATION_MICROSECONDS {
         Time::from_fraction(container_duration, i64::from(sys::AV_TIME_BASE))
     } else if stream_duration > 0 {
-        Time::from_fraction(
-            stream_duration.checked_mul(i64::from(time_base.numerator()))?,
-            i64::from(time_base.denominator()),
-        )
+        ticks_to_time(stream_duration, time_base)?
     } else {
         Time::ZERO
     };

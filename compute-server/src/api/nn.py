@@ -1,3 +1,4 @@
+from collections.abc import Callable, Sequence
 import math
 
 import torch
@@ -11,11 +12,6 @@ def remove_weight_norm(module: nn.Module, name: str = "weight") -> nn.Module:
     return module
 
 
-def init_weights(m: nn.Module, mean: float = 0.0, std: float = 0.01) -> None:
-    if isinstance(m, (nn.Conv1d, nn.ConvTranspose1d)):
-        m.weight.data.normal_(mean, std)
-
-
 def get_padding(kernel_size: int, dilation: int = 1) -> int:
     return (kernel_size * dilation - dilation) // 2
 
@@ -23,9 +19,38 @@ def get_padding(kernel_size: int, dilation: int = 1) -> int:
 def sequence_mask(lengths: Tensor, max_length: int | None = None) -> Tensor:
     if max_length is None:
         max_length = int(lengths.max().item())
-    return torch.arange(max_length, dtype=lengths.dtype, device=lengths.device).unsqueeze(
-        0
-    ) < lengths.unsqueeze(1)
+    return torch.arange(max_length, dtype=lengths.dtype, device=lengths.device).unsqueeze(0) < lengths.unsqueeze(1)
+
+
+def sinusoidal_freqs(dim: int, base: float = 10_000.0) -> Tensor:
+    return 1.0 / (base ** (torch.arange(0, dim, 2, dtype=torch.float32) / dim))
+
+
+def rms_norm(x: Tensor, weight: Tensor, eps: float = 1e-6) -> Tensor:
+    xf = x.float()
+    return (xf * torch.rsqrt(xf.square().mean(dim=-1, keepdim=True) + eps)).to(x.dtype) * weight
+
+
+def wavenet_residual(
+    x: Tensor, mask: Tensor, in_layers: nn.ModuleList, res_skip_layers: nn.ModuleList,
+    cond_all: Tensor | None, hidden: int, drop: nn.Module | None = None,
+) -> Tensor:
+    out = torch.zeros_like(x)
+    n_layers = len(in_layers)
+    for i, (in_layer, res_skip) in enumerate(zip(in_layers, res_skip_layers)):
+        x_in = in_layer(x)
+        if cond_all is not None:
+            x_in = x_in + cond_all[:, i * 2 * hidden : (i + 1) * 2 * hidden, :]
+        acts = torch.tanh(x_in[:, :hidden, :]) * torch.sigmoid(x_in[:, hidden:, :])
+        if drop is not None:
+            acts = drop(acts)
+        rs = res_skip(acts)
+        if i < n_layers - 1:
+            x = (x + rs[:, :hidden, :]) * mask
+            out = out + rs[:, hidden:, :]
+        else:
+            out = out + rs
+    return out * mask
 
 
 class WeightNormLayer(nn.Module):
@@ -35,19 +60,12 @@ class WeightNormLayer(nn.Module):
     weight_precomputed: bool
 
     def _init_weight_norm(
-        self,
-        weight_shape: tuple[int, ...],
-        norm_dims: tuple[int, ...],
-        out_features: int,
-        fan_in: int,
-        bias: bool,
+        self, weight_shape: tuple[int, ...], norm_dims: tuple[int, ...], out_features: int, fan_in: int, bias: bool
     ) -> None:
         weight = torch.empty(weight_shape)
         nn.init.kaiming_uniform_(weight, a=math.sqrt(5))
         self.weight_v = nn.Parameter(weight)
-        self.weight_g = nn.Parameter(
-            torch.linalg.vector_norm(weight, dim=norm_dims, keepdim=True)
-        )
+        self.weight_g = nn.Parameter(torch.linalg.vector_norm(weight, dim=norm_dims, keepdim=True))
         if bias:
             self.bias = nn.Parameter(torch.empty(out_features))
             bound = 1 / math.sqrt(fan_in)
@@ -60,105 +78,44 @@ class WeightNormLayer(nn.Module):
     def _weight(self) -> Tensor:
         if self.weight_precomputed:
             return self.weight_v
-        norm = torch.linalg.vector_norm(
-            self.weight_v, dim=self._norm_dims, keepdim=True
-        )
-        return self.weight_v * self.weight_g / norm
+        return self.weight_v * self.weight_g / torch.linalg.vector_norm(self.weight_v, dim=self._norm_dims, keepdim=True)
 
 
 class WeightNormLinear(WeightNormLayer):
-    def __init__(self, input_dimension: int, output_dimension: int) -> None:
+    def __init__(self, in_dim: int, out_dim: int) -> None:
         super().__init__()
-        self._init_weight_norm(
-            (output_dimension, input_dimension),
-            (1,),
-            output_dimension,
-            input_dimension,
-            bias=True,
-        )
+        self._init_weight_norm((out_dim, in_dim), (1,), out_dim, in_dim, bias=True)
 
     def forward(self, inputs: Tensor) -> Tensor:
         return F.linear(inputs, self._weight(), self.bias)
 
 
 class WeightNormConv1d(WeightNormLayer):
-    def __init__(
-        self,
-        input_channels: int,
-        output_channels: int,
-        kernel_size: int = 1,
-        padding: int = 0,
-        dilation: int = 1,
-        bias: bool = True,
-    ) -> None:
+    def __init__(self, in_ch: int, out_ch: int, kernel_size: int = 1, padding: int = 0, dilation: int = 1, bias: bool = True) -> None:
         super().__init__()
-        self._init_weight_norm(
-            (output_channels, input_channels, kernel_size),
-            (1, 2),
-            output_channels,
-            input_channels * kernel_size,
-            bias=bias,
-        )
-        self._padding = padding
-        self._dilation = dilation
+        self._init_weight_norm((out_ch, in_ch, kernel_size), (1, 2), out_ch, in_ch * kernel_size, bias=bias)
+        self._padding, self._dilation = padding, dilation
 
     def forward(self, inputs: Tensor) -> Tensor:
-        return F.conv1d(
-            inputs,
-            self._weight(),
-            self.bias,
-            padding=self._padding,
-            dilation=self._dilation,
-        )
+        return F.conv1d(inputs, self._weight(), self.bias, padding=self._padding, dilation=self._dilation)
 
 
 class WeightNormConvTranspose1d(WeightNormLayer):
-    def __init__(
-        self,
-        input_channels: int,
-        output_channels: int,
-        kernel_size: int,
-        stride: int,
-        padding: int,
-    ) -> None:
+    def __init__(self, in_ch: int, out_ch: int, kernel_size: int, stride: int, padding: int) -> None:
         super().__init__()
-        self._init_weight_norm(
-            (input_channels, output_channels, kernel_size),
-            (1, 2),
-            output_channels,
-            input_channels * kernel_size,
-            bias=True,
-        )
-        self._stride = stride
-        self._padding = padding
+        self._init_weight_norm((in_ch, out_ch, kernel_size), (1, 2), out_ch, in_ch * kernel_size, bias=True)
+        self._stride, self._padding = stride, padding
 
     def forward(self, inputs: Tensor) -> Tensor:
-        return F.conv_transpose1d(
-            inputs,
-            self._weight(),
-            self.bias,
-            stride=self._stride,
-            padding=self._padding,
-        )
+        return F.conv_transpose1d(inputs, self._weight(), self.bias, stride=self._stride, padding=self._padding)
 
 
-def kaiser_sinc_filter1d(
-    cutoff: float, half_width: float, kernel_size: int
-) -> Tensor:
+def kaiser_sinc_filter1d(cutoff: float, half_width: float, kernel_size: int) -> Tensor:
     half_size = kernel_size // 2
-    attenuation = 2.285 * (half_size - 1) * math.pi * 4 * half_width + 7.95
-    if attenuation > 50.0:
-        beta = 0.1102 * (attenuation - 8.7)
-    elif attenuation >= 21.0:
-        beta = 0.5842 * (attenuation - 21) ** 0.4 + 0.07886 * (attenuation - 21.0)
-    else:
-        beta = 0.0
+    atten = 2.285 * (half_size - 1) * math.pi * 4 * half_width + 7.95
+    beta = 0.1102 * (atten - 8.7) if atten > 50.0 else (0.5842 * (atten - 21) ** 0.4 + 0.07886 * (atten - 21.0) if atten >= 21.0 else 0.0)
     window = torch.kaiser_window(kernel_size, beta=beta, periodic=False)
-    time = (
-        torch.arange(-half_size, half_size) + 0.5
-        if kernel_size % 2 == 0
-        else torch.arange(kernel_size) - half_size
-    )
+    time = torch.arange(-half_size, half_size) + 0.5 if kernel_size % 2 == 0 else torch.arange(kernel_size) - half_size
     if cutoff == 0:
         filt = torch.zeros_like(time)
     else:
@@ -172,26 +129,17 @@ class UpSample1d(nn.Module):
 
     def __init__(self, ratio: int = 2, kernel_size: int = 12) -> None:
         super().__init__()
-        self.ratio = ratio
+        self.ratio = self.stride = ratio
         self.kernel_size = kernel_size
-        self.stride = ratio
         self.pad = kernel_size // ratio - 1
         self.pad_left = self.pad * ratio + (kernel_size - ratio) // 2
         self.pad_right = self.pad * ratio + (kernel_size - ratio + 1) // 2
-        self.register_buffer(
-            "filter", kaiser_sinc_filter1d(0.5 / ratio, 0.6 / ratio, kernel_size)
-        )
+        self.register_buffer("filter", kaiser_sinc_filter1d(0.5 / ratio, 0.6 / ratio, kernel_size))
 
     def forward(self, values: Tensor) -> Tensor:
-        channels = values.shape[1]
-        values = F.pad(values, (self.pad, self.pad), mode="replicate")
-        values = self.ratio * F.conv_transpose1d(
-            values,
-            self.filter.expand(channels, -1, -1),
-            stride=self.stride,
-            groups=channels,
-        )
-        return values[..., self.pad_left : -self.pad_right]
+        ch = values.shape[1]
+        out = self.ratio * F.conv_transpose1d(F.pad(values, (self.pad, self.pad), mode="replicate"), self.filter.expand(ch, -1, -1), stride=self.stride, groups=ch)
+        return out[..., self.pad_left : -self.pad_right]
 
 
 class LowPassFilter1d(nn.Module):
@@ -202,26 +150,17 @@ class LowPassFilter1d(nn.Module):
         self.pad_left = kernel_size // 2 - int(kernel_size % 2 == 0)
         self.pad_right = kernel_size // 2
         self.stride = ratio
-        self.register_buffer(
-            "filter", kaiser_sinc_filter1d(0.5 / ratio, 0.6 / ratio, kernel_size)
-        )
+        self.register_buffer("filter", kaiser_sinc_filter1d(0.5 / ratio, 0.6 / ratio, kernel_size))
 
     def forward(self, values: Tensor) -> Tensor:
-        channels = values.shape[1]
-        values = F.pad(values, (self.pad_left, self.pad_right), mode="replicate")
-        return F.conv1d(
-            values,
-            self.filter.expand(channels, -1, -1),
-            stride=self.stride,
-            groups=channels,
-        )
+        ch = values.shape[1]
+        return F.conv1d(F.pad(values, (self.pad_left, self.pad_right), mode="replicate"), self.filter.expand(ch, -1, -1), stride=self.stride, groups=ch)
 
 
 class DownSample1d(nn.Module):
     def __init__(self, ratio: int = 2, kernel_size: int = 12) -> None:
         super().__init__()
-        self.ratio = ratio
-        self.kernel_size = kernel_size
+        self.ratio, self.kernel_size = ratio, kernel_size
         self.lowpass = LowPassFilter1d(ratio, kernel_size)
 
     def forward(self, values: Tensor) -> Tensor:
@@ -242,30 +181,47 @@ class SnakeBeta(nn.Module):
             from api.tts.index_triton import snake_beta
 
             return snake_beta(values, self.alpha, self.beta, self.alpha_logscale)
-        alpha = self.alpha[None, :, None]
-        beta = self.beta[None, :, None]
+        alpha, beta = self.alpha[None, :, None], self.beta[None, :, None]
         if self.alpha_logscale:
-            alpha = torch.exp(alpha)
-            beta = torch.exp(beta)
+            alpha, beta = torch.exp(alpha), torch.exp(beta)
         return values + torch.sin(values * alpha).square() / (beta + 1e-9)
 
 
 class Activation1d(nn.Module):
-    def __init__(
-        self,
-        channels: int,
-        alpha_logscale: bool = True,
-        up_ratio: int = 2,
-        down_ratio: int = 2,
-        up_kernel_size: int = 12,
-        down_kernel_size: int = 12,
-    ) -> None:
+    def __init__(self, channels: int, alpha_logscale: bool = True, up_ratio: int = 2, down_ratio: int = 2, up_kernel_size: int = 12, down_kernel_size: int = 12) -> None:
         super().__init__()
-        self.up_ratio = up_ratio
-        self.down_ratio = down_ratio
+        self.up_ratio, self.down_ratio = up_ratio, down_ratio
         self.act = SnakeBeta(channels, alpha_logscale)
         self.upsample = UpSample1d(up_ratio, up_kernel_size)
         self.downsample = DownSample1d(down_ratio, down_kernel_size)
 
     def forward(self, values: Tensor) -> Tensor:
         return self.downsample(self.act(self.upsample(values)))
+
+
+class VocoderResBlock(nn.Module):
+    """Unified HiFi-GAN ResBlock1 and BigVGAN AMPBlock1 preserving exact state_dict keys."""
+
+    def __init__(
+        self, channels: int, kernel_size: int, dilation: Sequence[int],
+        conv_fn: Callable[[int, int, int, int, int], nn.Module],
+        *, snake: bool = True, logarithmic: bool = True, lrelu_slope: float = 0.1,
+    ) -> None:
+        super().__init__()
+        self.convs1 = nn.ModuleList(conv_fn(channels, channels, kernel_size, get_padding(kernel_size, d), d) for d in dilation)
+        self.convs2 = nn.ModuleList(conv_fn(channels, channels, kernel_size, get_padding(kernel_size), 1) for _ in dilation)
+        self._snake, self._lrelu_slope = snake, lrelu_slope
+        if snake:
+            self.activations = nn.ModuleList(Activation1d(channels, logarithmic) for _ in range(2 * len(dilation)))
+
+    def forward(self, x: Tensor) -> Tensor:
+        for i, (c1, c2) in enumerate(zip(self.convs1, self.convs2, strict=True)):
+            if self._snake:
+                x = x + c2(self.activations[2 * i + 1](c1(self.activations[2 * i](x))))
+            else:
+                x = x + c2(F.leaky_relu(c1(F.leaky_relu(x, self._lrelu_slope)), self._lrelu_slope))
+        return x
+
+    def remove_weight_norm(self) -> None:
+        for layer in (*self.convs1, *self.convs2):
+            remove_weight_norm(layer)

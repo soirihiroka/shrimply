@@ -272,7 +272,7 @@ impl Expr {
             span,
         )
     }
-    pub fn visit<'a>(&'a self, visitor: &mut impl FnMut(&'a Expr)) {
+    pub fn visit<'a>(&'a self, visitor: &mut (impl FnMut(&'a Expr) + ?Sized)) {
         self.visit_while(&mut |expr| {
             visitor(expr);
             true
@@ -384,7 +384,7 @@ impl Statement {
         });
     }
     /// Visit executable expressions, excluding nested function declarations.
-    pub fn visit_expressions<'a>(&'a self, visitor: &mut impl FnMut(&'a Expr)) {
+    pub fn visit_expressions<'a>(&'a self, visitor: &mut dyn FnMut(&'a Expr)) {
         self.walk_expressions(visitor, false, true);
     }
     /// Visit all expression syntax, including named and anonymous function bodies.

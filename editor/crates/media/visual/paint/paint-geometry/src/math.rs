@@ -107,11 +107,18 @@ fn point_in_polygon(point: Vec2, polygon: &[Vec2]) -> bool {
 }
 
 /// Applies deterministic smooth normal displacement to a prepared polyline.
-pub(crate) fn apply_path_offsets(points: &mut [Vec2], offsets: &[ResolvedPathOffset]) {
-    if points.len() < 2 || offsets.is_empty() || points.iter().any(|p| !p.is_finite()) {
+pub(crate) fn apply_path_offsets<T>(
+    items: &mut [T],
+    offsets: &[ResolvedPathOffset],
+    mut point: impl FnMut(&mut T) -> &mut Vec2,
+) {
+    if items.len() < 2
+        || offsets.is_empty()
+        || items.iter_mut().any(|item| !point(item).is_finite())
+    {
         return;
     }
-    let mut source = Vec::with_capacity(points.len());
+    let mut source = Vec::with_capacity(items.len());
     for &options in offsets {
         let amplitude = options.amplitude.max(0.0);
         if !amplitude.is_finite()
@@ -124,9 +131,9 @@ pub(crate) fn apply_path_offsets(points: &mut [Vec2], offsets: &[ResolvedPathOff
         }
         let spacing = options.spacing.max(PATH_OFFSET_MINIMUM_SPACING);
         source.clear();
-        source.extend_from_slice(points);
+        source.extend(items.iter_mut().map(|item| *point(item)));
         let mut distance = 0.0;
-        for index in 0..points.len() {
+        for (index, item) in items.iter_mut().enumerate() {
             if index > 0 {
                 distance += source[index - 1].distance(source[index]);
             }
@@ -142,7 +149,7 @@ pub(crate) fn apply_path_offsets(points: &mut [Vec2], offsets: &[ResolvedPathOff
             let start = path_offset_noise(lattice as i64, options.seed);
             let end = path_offset_noise(lattice as i64 + 1, options.seed);
             let smooth = amount * amount * (3.0 - 2.0 * amount);
-            points[index] += tangent.perp() * (start + (end - start) * smooth) * amplitude;
+            *point(item) += tangent.perp() * (start + (end - start) * smooth) * amplitude;
         }
     }
 }
@@ -163,9 +170,9 @@ pub struct EraserInterval {
 }
 
 /// Ramer-Douglas-Peucker simplification over finite raw samples.
-pub(crate) fn simplify_points(points: &[PaintPoint], tolerance: f32) -> Vec<PaintPoint> {
+pub(crate) fn simplify_points(points: Vec<PaintPoint>, tolerance: f32) -> Vec<PaintPoint> {
     if points.len() < 3 || !tolerance.is_finite() || tolerance <= 0.0 {
-        return points.to_vec();
+        return points;
     }
     let mut retained = vec![false; points.len()];
     retained[0] = true;
@@ -195,9 +202,9 @@ pub(crate) fn simplify_points(points: &[PaintPoint], tolerance: f32) -> Vec<Pain
     }
 
     points
-        .iter()
+        .into_iter()
         .zip(retained)
-        .filter_map(|(&point, keep)| keep.then_some(point))
+        .filter_map(|(point, keep)| keep.then_some(point))
         .collect()
 }
 
@@ -246,21 +253,16 @@ pub(crate) fn interpolate_missing_pressures(points: &mut [PaintPoint]) {
 
 /// Inserts linearly interpolated samples directly into `InputPoint`s so no segment exceeds `spacing`.
 pub(crate) fn subdivide_input_points(points: &[PaintPoint], spacing: f32) -> Vec<InputPoint> {
+    let to_input = |p: PaintPoint| InputPoint {
+        point: p.position,
+        pressure: p.pressure,
+    };
     if points.len() < 2 || !spacing.is_finite() || spacing <= 0.0 {
-        return points
-            .iter()
-            .map(|p| InputPoint {
-                point: p.position,
-                pressure: p.pressure,
-            })
-            .collect();
+        return points.iter().copied().map(to_input).collect();
     }
 
     let mut subdivided = Vec::with_capacity(points.len());
-    subdivided.push(InputPoint {
-        point: points[0].position,
-        pressure: points[0].pressure,
-    });
+    subdivided.push(to_input(points[0]));
     for pair in points.windows(2) {
         let distance = pair[0].position.distance(pair[1].position);
         let segments = (distance / spacing).ceil().max(1.0) as usize;
@@ -398,25 +400,17 @@ fn capsule_interval(
         return None;
     }
 
-    let interval_start = if inside(0.0) {
-        0.0
-    } else {
-        boundary(0.0, minimum, &inside, false)
+    let edge = |endpoint: f32| {
+        if inside(endpoint) {
+            endpoint
+        } else {
+            boundary(minimum, endpoint, &inside)
+        }
     };
-    let interval_end = if inside(1.0) {
-        1.0
-    } else {
-        boundary(minimum, 1.0, &inside, true)
-    };
-    Some((interval_start, interval_end))
+    Some((edge(0.0), edge(1.0)))
 }
 
-fn boundary(first: f32, second: f32, inside: &impl Fn(f32) -> bool, first_is_inside: bool) -> f32 {
-    let (mut inside_amount, mut outside_amount) = if first_is_inside {
-        (first, second)
-    } else {
-        (second, first)
-    };
+fn boundary(mut inside_amount: f32, mut outside_amount: f32, inside: impl Fn(f32) -> bool) -> f32 {
     for _ in 0..CAPSULE_BOUNDARY_ITERATIONS {
         let middle = (inside_amount + outside_amount) * 0.5;
         if inside(middle) {

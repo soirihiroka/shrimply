@@ -18,72 +18,35 @@ use shrimply_project_protocol::{
 pub use shrimply_timeline_edit::edit::CollisionBehavior;
 use uuid::Uuid;
 
-pub const EDITING_PROTOCOL: u32 = 2;
+const EDITING_PROTOCOL: u32 = 2;
 pub type MediaRewrites = BTreeMap<PathBuf, PathBuf>;
 
 fn empty_arguments() -> Value {
     serde_json::json!({})
 }
 
-macro_rules! api_structs {
-    (
+macro_rules! def_structs {
+    ([$($shared:meta),*]; $( $(#[$meta:meta])* $name:ident { $( $(#[$fmeta:meta])* $field:ident : $ty:ty ),* $(,)? } )*) => {
         $(
-            $(#[$meta:meta])*
-            $name:ident {
-                $( $(#[$fmeta:meta])* $field:ident : $ty:ty ),* $(,)?
-            }
+            $(#[$shared])*
+            $(#[$meta])*
+            pub struct $name { $( $(#[$fmeta])* pub $field: $ty, )* }
         )*
-    ) => {
+    };
+}
+
+macro_rules! api_enums {
+    ($( $(#[$meta:meta])* $name:ident { $($body:tt)* } )*) => {
         $(
             #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
+            #[serde(rename_all = "snake_case")]
             $(#[$meta])*
-            pub struct $name {
-                $( $(#[$fmeta])* pub $field: $ty, )*
-            }
+            pub enum $name { $($body)* }
         )*
     };
 }
 
-macro_rules! req_structs {
-    (
-        $(
-            $(#[$meta:meta])*
-            $name:ident {
-                $( $(#[$fmeta:meta])* $field:ident : $ty:ty ),* $(,)?
-            }
-        )*
-    ) => {
-        $(
-            #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-            #[serde(deny_unknown_fields)]
-            $(#[$meta])*
-            pub struct $name {
-                $( $(#[$fmeta])* pub $field: $ty, )*
-            }
-        )*
-    };
-}
-
-macro_rules! wire_structs {
-    (
-        $(
-            $(#[$meta:meta])*
-            $name:ident {
-                $( $(#[$fmeta:meta])* $field:ident : $ty:ty ),* $(,)?
-            }
-        )*
-    ) => {
-        $(
-            #[derive(Clone, Debug, Serialize, Deserialize)]
-            $(#[$meta])*
-            pub struct $name {
-                $( $(#[$fmeta])* pub $field: $ty, )*
-            }
-        )*
-    };
-}
-
-api_structs! {
+def_structs! { [derive(Clone, Debug, Serialize, Deserialize, JsonSchema)];
     ExactFraction { numerator: i64, denominator: i64 }
     FrameTime { frame: u64, seconds: ExactFraction }
     FrameRange { start_frame: u64, end_frame: u64 }
@@ -204,7 +167,7 @@ api_structs! {
     EditResponse { operations: Vec<EditOperationResult>, duration: FrameTime, revision: u64 }
 }
 
-wire_structs! {
+def_structs! { [derive(Clone, Debug, Serialize, Deserialize)];
     PlayerSnapshot { position: Time, duration: Time, playing: bool, revision: u64 }
     #[derive(Default)]
     ActiveScopeSnapshot { instance_path: Vec<String>, video_paths: Vec<ScopeRef>, audio_paths: Vec<ScopeRef> }
@@ -250,7 +213,9 @@ wire_structs! {
     EditRequest { history_label: String, frame: Option<u64>, scope: Option<ScopeRef>, operations: Vec<EditOperation> }
 }
 
-req_structs! {
+def_structs! { [derive(Clone, Debug, Serialize, Deserialize, JsonSchema), serde(deny_unknown_fields)];
+    #[derive(Default)]
+    EmptyRequest {}
     ApiCall {
         name: String,
         #[serde(default = "empty_arguments")] arguments: Value,
@@ -312,7 +277,6 @@ req_structs! {
         /// Case-insensitive substring, matched using the launcher search.
         query: Option<String>,
     }
-    ListSessionsRequest {}
     ConnectProjectRequest {
         /// Local project path or a shared project target.
         project_path: Option<String>,
@@ -336,16 +300,10 @@ req_structs! {
         fps: Option<ExactFraction>,
     }
     #[derive(Default)]
-    GetEditorStateRequest {}
-    #[derive(Default)]
     PlayerBenchmarkRequest {
         /// Frames per pass from the start of the project. Defaults to 120 or the project length.
         frames: Option<u64>,
     }
-    #[derive(Default)]
-    GetVersionRequest {}
-    #[derive(Default)]
-    ListScopesRequest {}
     #[derive(Default)]
     QueryClipsRequest {
         /// Return every match; conflicts with offset and limit. Otherwise returns up to 100.
@@ -396,6 +354,7 @@ req_structs! {
     SeekPlayheadRequest { frame: u64 }
     ViewFrameRequest { frame: u64 }
     AnalyzeTransparentFillRequest { address: ClipAddress, modifier_id: String }
+    #[derive(Default)]
     ImportEntry {
         source: String,
         #[serde(default)] offset_frames: i64,
@@ -499,10 +458,6 @@ req_structs! {
         scope: Option<ScopeRef>,
         #[serde(default)] collision: CollisionBehavior,
     }
-    #[derive(Default)]
-    ListTtsModelsRequest {}
-    #[derive(Default)]
-    ListSttModelsRequest {}
     TranscribeAudioRequest {
         /// Transcribe every audio clip on this track. Provide exactly one of track or clips.
         track: Option<TrackAddress>,
@@ -619,6 +574,27 @@ req_structs! {
     }
 }
 
+impl SetClipPropertiesRequest {
+    pub(crate) fn for_address(address: ClipAddress) -> Self {
+        Self {
+            address,
+            text: None,
+            enabled: None,
+            gain_db: None,
+            playback_speed: None,
+            repeat_strategy: None,
+        }
+    }
+
+    pub(crate) fn has_any(&self) -> bool {
+        self.text.is_some()
+            || self.enabled.is_some()
+            || self.gain_db.is_some()
+            || self.playback_speed.is_some()
+            || self.repeat_strategy.is_some()
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", tag = "command", content = "payload")]
 pub enum BridgeCommand {
@@ -629,59 +605,40 @@ pub enum BridgeCommand {
     SessionUpdates(Box<SessionUpdates>),
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum RangeMatch {
-    #[default]
-    Overlaps,
-    Contained,
-    StartsIn,
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case", tag = "kind", content = "value")]
-pub enum ManimParameterValue {
-    Integer(i64),
-    Float(f64),
-    Fraction(ExactFraction),
-    Color(ManimColor),
-    Option(String),
-    Boolean(bool),
-    String(String),
-}
-
-#[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum TtsInputValue {
-    Text { value: String },
-    Select { value: String },
-    Audio { path: String },
-    Toggle { value: bool },
-    Number { value: ExactFraction },
-    Table { rows: Vec<BTreeMap<String, String>> },
-}
-
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum VideoFitMode {
-    Natural,
-    Contain,
-    Cover,
-    Stretch,
-}
-
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum CropMode {
-    Percentage,
-    Pixels,
-}
-
-#[derive(Clone, Copy, Debug, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case", tag = "kind", content = "value")]
-pub enum KeyframeValue {
-    Scalar(f32),
-    Vec2(Vec2Value),
+api_enums! {
+    #[derive(Copy, Default, Eq, PartialEq)]
+    RangeMatch {
+        #[default]
+        Overlaps,
+        Contained,
+        StartsIn,
+    }
+    #[serde(tag = "kind", content = "value")]
+    ManimParameterValue {
+        Integer(i64),
+        Float(f64),
+        Fraction(ExactFraction),
+        Color(ManimColor),
+        Option(String),
+        Boolean(bool),
+        String(String),
+    }
+    #[serde(tag = "kind")]
+    TtsInputValue {
+        Text { value: String },
+        Select { value: String },
+        Audio { path: String },
+        Toggle { value: bool },
+        Number { value: ExactFraction },
+        Table { rows: Vec<BTreeMap<String, String>> },
+    }
+    #[derive(Copy)]
+    VideoFitMode { Natural, Contain, Cover, Stretch }
+    #[derive(Copy)]
+    CropMode { Percentage, Pixels }
+    #[derive(Copy)]
+    #[serde(tag = "kind", content = "value")]
+    KeyframeValue { Scalar(f32), Vec2(Vec2Value) }
 }
 
 #[derive(

@@ -18,11 +18,11 @@ struct Data {
 }
 impl Cycle {
     pub fn new(start: Fraction, end: Fraction) -> Result<Self, String> {
-        let duration = math::sub(end, start)?;
-        if duration <= Fraction::from(0) {
+        crate::temporal::viewport(start)?;
+        crate::temporal::viewport(end)?;
+        if end <= start {
             return Err("repeat(forever) needs a positive finite cycle duration; include wait(...) or a finite animation".into());
         }
-        crate::temporal::end(start, duration)?;
         Ok(Self {
             start,
             end,

@@ -4,6 +4,64 @@ use panko::Vec2;
 use web_time::Instant;
 use winit::keyboard::{Key, NamedKey};
 
+impl super::Dialog {
+    fn is_inline_panel_edit(&self, focused: Option<Action>) -> bool {
+        self.number_edit.is_some()
+            || matches!(focused, Some(Action::Field(_))) && self.panel.is_some()
+    }
+}
+
+impl Action {
+    pub(super) fn is_named_text(self) -> bool {
+        matches!(
+            self,
+            Self::Field(_) | Self::InspectorText(_) | Self::ExpressionText(..)
+        )
+    }
+}
+
+macro_rules! resolve_text_field {
+    ($self:expr, $action:expr, $($mut:ident)? ; $dropdown:ident, $as_ref:ident, $deref:ident, $get:ident, $inspector:ident) => {{
+        if let Some(popup) = $self.ui.$dropdown() {
+            return popup.state.search.$deref();
+        }
+        if let Some(dialog) = $self.ui.dialog.$as_ref() {
+            if let Some(form) = dialog.form.$as_ref() {
+                let Some(Action::Field(i)) = $action else {
+                    return None;
+                };
+                return form.fields.$get(i);
+            }
+            if let Some(Action::Field(i)) = $action {
+                return dialog.panel.$as_ref()?.fields.$get(i);
+            }
+            return dialog
+                .number_edit
+                .$as_ref()
+                .map(|(_, field)| field)
+                .or(dialog.input.$as_ref());
+        }
+        match & $($mut)? $self.screen {
+            Screen::Launcher(launcher) => Some(& $($mut)? launcher.search),
+            Screen::Editor(editor) => {
+                if let Some(action @ (Action::InspectorText(_) | Action::ExpressionText(..))) =
+                    $action
+                {
+                    return editor.$inspector(action);
+                }
+                let has_bin = editor.document.media_bin().is_some();
+                editor
+                    .rename
+                    .$as_ref()
+                    .or_else(|| editor.property_edit.$as_ref().map(|edit| & $($mut)? edit.field))
+                    .or_else(|| has_bin.then_some(& $($mut)? editor.search))
+            }
+            #[cfg(not(target_arch = "wasm32"))]
+            _ => None,
+        }
+    }};
+}
+
 impl App {
     pub(super) fn ime(&mut self, event: winit::event::Ime) {
         use winit::event::Ime;
@@ -68,10 +126,7 @@ impl App {
         {
             Action::DropdownSearch
         } else if let Some(dialog) = &mut self.ui.dialog {
-            if dialog.number_edit.is_some()
-                || matches!(self.ui.controls.focused(), Some(Action::Field(_)))
-                    && dialog.panel.is_some()
-            {
+            if dialog.is_inline_panel_edit(self.ui.controls.focused()) {
                 self.finish_number_edit(0);
             }
             Action::Entry
@@ -145,57 +200,21 @@ impl App {
         }
     }
 
-    pub(super) fn named_field(&self, action: Action) -> Option<&TextField> {
-        match action {
-            Action::Field(i) => {
-                let dialog = self.ui.dialog.as_ref()?;
-                dialog
-                    .form
-                    .as_ref()
-                    .and_then(|f| f.fields.get(i))
-                    .or_else(|| dialog.panel.as_ref()?.fields.get(i))
-            }
-            Action::InspectorText(_) | Action::ExpressionText(..) => match &self.screen {
-                Screen::Editor(editor) => editor.inspector_field(action),
-                _ => None,
-            },
-            _ => None,
-        }
+    pub(super) fn text_field_for(&self, action: Option<Action>) -> Option<&TextField> {
+        resolve_text_field!(
+            self,
+            action,
+            ;
+            active_dropdown,
+            as_ref,
+            as_deref,
+            get,
+            inspector_field
+        )
     }
 
     pub(super) fn text_field(&self) -> Option<&TextField> {
-        if let Some(popup) = self.ui.active_dropdown() {
-            return popup.state.search.as_deref();
-        }
-        if let Some(
-            action @ (Action::Field(_) | Action::InspectorText(_) | Action::ExpressionText(..)),
-        ) = self.ui.controls.focused()
-        {
-            return self.named_field(action);
-        }
-        if let Some(dialog) = &self.ui.dialog {
-            return dialog
-                .number_edit
-                .as_ref()
-                .map(|(_, field)| field)
-                .or(dialog.input.as_ref());
-        }
-        match &self.screen {
-            Screen::Launcher(launcher) => Some(&launcher.search),
-            Screen::Editor(editor) => editor
-                .rename
-                .as_ref()
-                .or_else(|| editor.property_edit.as_ref().map(|edit| &edit.field))
-                .or_else(|| {
-                    editor
-                        .document
-                        .media_bin()
-                        .is_some()
-                        .then_some(&editor.search)
-                }),
-            #[cfg(not(target_arch = "wasm32"))]
-            _ => None,
-        }
+        self.text_field_for(self.ui.controls.focused())
     }
 
     pub(super) fn text(&mut self, text: &str) {
@@ -215,29 +234,24 @@ impl App {
     pub(super) fn text_changed(&mut self) {
         if self.ui.active_dropdown().is_some() {
             if matches!(self.ui.controls.captured(), Some(Action::DropdownOption(_))) {
-                self.ui.controls.dispatch(nori_ui::ControlEvent::Cancel);
+                self.ui.cancel_controls();
             }
-            let appearance = self.appearance.get();
-            self.ui.active_dropdown_mut().unwrap().filter(appearance);
+            self.ui.active_dropdown_mut().unwrap().filter();
             return;
         }
         if let Some(dialog) = &mut self.ui.dialog {
             if dialog.caption.is_some()
                 && let Some(Action::Field(i)) = self.ui.controls.focused()
             {
-                if let Err(error) = dialog.caption_text(i) {
-                    self.report(error);
-                }
+                let res = dialog.caption_text(i);
+                self.report_err(res);
                 return;
             }
             if dialog.creation.is_some() {
                 dialog.validate_creation();
                 return;
             }
-            if dialog.number_edit.is_some()
-                || matches!(self.ui.controls.focused(), Some(Action::Field(_)))
-                    && dialog.panel.is_some()
-            {
+            if dialog.is_inline_panel_edit(self.ui.controls.focused()) {
                 return;
             }
             if let Some(form) = &mut dialog.form {
@@ -258,9 +272,8 @@ impl App {
                     if editor.rename.is_none() && editor.property_edit.is_none() =>
                 {
                     if let Some(Action::InspectorText(i)) = self.ui.controls.focused() {
-                        if let Err(error) = editor.update_text(i) {
-                            self.report(error);
-                        }
+                        let res = editor.update_text(i);
+                        self.report_err(res);
                     } else {
                         self.inspector_scroll.reset();
                         editor.filter_files();
@@ -289,9 +302,7 @@ impl App {
         } else {
             return;
         };
-        if let Err(error) = result {
-            self.report(error);
-        }
+        self.report_err(result);
     }
 
     pub(super) fn edit_text(&mut self, key: &Key, text: Option<&str>) -> bool {
@@ -403,13 +414,7 @@ impl App {
 
     pub(super) fn text_hit(&self, position: Vec2) -> Option<Action> {
         self.ui.controls.hit(position).filter(|&target| {
-            matches!(
-                target,
-                Action::Field(_)
-                    | Action::InspectorText(_)
-                    | Action::ExpressionText(..)
-                    | Action::Entry
-            ) || self.text_action() == Some(target)
+            target.is_named_text() || target == Action::Entry || self.text_action() == Some(target)
         })
     }
 
@@ -418,42 +423,16 @@ impl App {
     }
 
     pub(super) fn input_for(&mut self, action: Option<Action>) -> Option<&mut TextField> {
-        if let Some(popup) = self.ui.active_dropdown_mut() {
-            return popup.state.search.as_deref_mut();
-        }
-        if let Some(dialog) = &mut self.ui.dialog {
-            if let Some(form) = &mut dialog.form {
-                let Action::Field(i) = action? else {
-                    return None;
-                };
-                return form.fields.get_mut(i);
-            }
-            if let Some(Action::Field(i)) = action {
-                return dialog.panel.as_mut()?.fields.get_mut(i);
-            }
-            return dialog
-                .number_edit
-                .as_mut()
-                .map(|(_, field)| field)
-                .or(dialog.input.as_mut());
-        }
-        match &mut self.screen {
-            Screen::Launcher(launcher) => Some(&mut launcher.search),
-            Screen::Editor(editor) => {
-                if let Some(action @ (Action::InspectorText(_) | Action::ExpressionText(..))) =
-                    action
-                {
-                    return editor.inspector_field_mut(action);
-                }
-                editor
-                    .rename
-                    .as_mut()
-                    .or_else(|| editor.property_edit.as_mut().map(|edit| &mut edit.field))
-                    .or(Some(&mut editor.search))
-            }
-            #[cfg(not(target_arch = "wasm32"))]
-            _ => None,
-        }
+        resolve_text_field!(
+            self,
+            action,
+            mut ;
+            active_dropdown_mut,
+            as_mut,
+            as_deref_mut,
+            get_mut,
+            inspector_field_mut
+        )
     }
 
     pub(super) fn text_press(&mut self, position: Vec2) -> bool {

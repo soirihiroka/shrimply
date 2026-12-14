@@ -1,5 +1,5 @@
-use crate::draw_state::{NaturalEndMarker, TimedItemBox};
-use crate::geometry::{rect, ruler_scale};
+use crate::draw_state::{NaturalEndMarker, TimedItemBox, TimelineDraw};
+use crate::geometry::rect;
 use crate::items::TrackKind;
 use crate::math::{item_rect, time_to_x};
 use crate::metrics::*;
@@ -12,6 +12,17 @@ pub struct Icon(pub &'static str);
 
 const ITEM_ICON_SIZE: f32 = 16.0;
 const ITEM_ICON_PADDING: f32 = 6.0;
+
+pub fn draw_framed_rect(
+    painter: &TimelinePainter,
+    bounds: Rect,
+    radius: u8,
+    fill: Color,
+    stroke: Stroke,
+) {
+    painter.rect_filled(bounds, radius, fill);
+    painter.rect_stroke(bounds, radius, stroke, StrokeKind::Inside);
+}
 
 pub fn draw_track_toggle_icon(
     painter: &TimelinePainter,
@@ -58,14 +69,18 @@ pub fn draw_item_icon(painter: &TimelinePainter, item_bounds: Rect, icon: Icon, 
     if item_bounds.width() < ITEM_ICON_SIZE + ITEM_ICON_PADDING * 2.0 {
         return;
     }
-    let icon_rect = Rect::from_min_size(
-        vec2(
-            item_bounds.min.x + ITEM_ICON_PADDING,
-            item_bounds.center().y - ITEM_ICON_SIZE * 0.5,
+    draw_icon(
+        painter,
+        Rect::from_min_size(
+            vec2(
+                item_bounds.min.x + ITEM_ICON_PADDING,
+                item_bounds.center().y - ITEM_ICON_SIZE * 0.5,
+            ),
+            vec2(ITEM_ICON_SIZE, ITEM_ICON_SIZE),
         ),
-        vec2(ITEM_ICON_SIZE, ITEM_ICON_SIZE),
+        icon,
+        color,
     );
-    draw_icon(painter, icon_rect, icon, color);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -101,9 +116,13 @@ pub fn draw_recording_progress(
     if let Some(progress) = shrimply_editor_state::live_state::recording_progress(item_id)
         && progress > 0.0
     {
-        let fill_w = (clip_width * progress.clamp(0.0, 1.0)).max(1.0);
         painter.rect_filled(
-            rect(clip_x, y, fill_w, TRACK_HEIGHT),
+            rect(
+                clip_x,
+                y,
+                (clip_width * progress.clamp(0.0, 1.0)).max(1.0),
+                TRACK_HEIGHT,
+            ),
             4,
             Color::RED4.alpha_multiply(0.45),
         );
@@ -152,8 +171,7 @@ pub fn draw_playhead(
     );
 }
 
-pub fn draw_item_border(painter: &TimelinePainter, item_bounds: Rect, highlight: Option<Color>) {
-    let border_color = highlight.unwrap_or_else(|| crate::theme::current().sidebar_border);
+pub fn draw_item_border(painter: &TimelinePainter, item_bounds: Rect, border_color: Color) {
     let border = ITEM_BORDER_STROKE_WIDTH
         .min(item_bounds.width() * 0.5)
         .min(item_bounds.height() * 0.5);
@@ -169,14 +187,14 @@ pub fn draw_labeled_item_box(
     painter: &TimelinePainter,
     item_bounds: Rect,
     fill: Color,
-    highlight: Option<Color>,
+    border_color: Color,
     label: &str,
 ) {
     if item_bounds.width() <= 0.0 || item_bounds.height() <= 0.0 {
         return;
     }
     painter.rect_filled(item_bounds, 0, fill);
-    draw_item_border(painter, item_bounds, highlight);
+    draw_item_border(painter, item_bounds, border_color);
     let text_color = if fill.to_linear().rec709_luma() >= 0.179 {
         Color::BLACK
     } else {
@@ -200,7 +218,7 @@ pub fn draw_collaborator_selection(
         bounds
     };
     painter.rect_filled(bounds, 0, color.alpha_multiply(fill_alpha));
-    draw_item_border(painter, bounds, Some(color));
+    draw_item_border(painter, bounds, color);
 }
 
 pub fn marker_real_span(marker: NaturalEndMarker) -> Option<(Time, Time)> {
@@ -210,7 +228,7 @@ pub fn marker_real_span(marker: NaturalEndMarker) -> Option<(Time, Time)> {
     (start < end).then_some((start, end))
 }
 
-pub fn draw_timed_item_box(painter: &TimelinePainter, item: TimedItemBox) {
+pub fn draw_timed_item_box(painter: &TimelinePainter, item: TimedItemBox, default_border: Color) {
     if item.bounds.width() <= 0.0 || item.bounds.height() <= 0.0 {
         return;
     }
@@ -237,7 +255,11 @@ pub fn draw_timed_item_box(painter: &TimelinePainter, item: TimedItemBox) {
     draw_item_border(
         painter,
         item.bounds,
-        item.selected.then_some(item.selected_border_color),
+        if item.selected {
+            item.selected_border_color
+        } else {
+            default_border
+        },
     );
 }
 
@@ -249,7 +271,9 @@ pub fn draw_natural_end_marker(
     view: TimelineViewState,
     color: Color,
 ) {
-    let scale = ruler_scale(view);
+    if marker.position.is_none() {
+        return;
+    }
     let visible_left =
         Time::from_seconds((view.scroll_seconds - 2.0 * view.seconds_per_pixel).floor() as i64);
     let marker_color = color.alpha_multiply(0.9);
@@ -261,7 +285,7 @@ pub fn draw_natural_end_marker(
         marker.position,
         marker.repeat_interval,
         |position| {
-            let marker_x = scale.time_to_x(position, x);
+            let marker_x = time_to_x(position.as_secs_f64(), x, view);
             painter.rect_filled(
                 rect(marker_x - 1.0, y + 3.0, 2.0, marker_height),
                 0,
@@ -271,19 +295,17 @@ pub fn draw_natural_end_marker(
     );
 }
 
-pub fn draw_dashed_vertical_line(
-    painter: &TimelinePainter,
+pub fn dashed_vertical_segments(
     x: f64,
     start_y: f64,
     end_y: f64,
     dash: f64,
     gap: f64,
-    stroke: Stroke,
-) {
+) -> impl Iterator<Item = [crate::Vec2; 2]> {
     let step = dash + gap;
     let xf = x as f32;
     let mut y = start_y;
-    let segments = std::iter::from_fn(|| {
+    std::iter::from_fn(move || {
         if y >= end_y {
             return None;
         }
@@ -291,13 +313,16 @@ pub fn draw_dashed_vertical_line(
         let seg = [vec2(xf, y as f32), vec2(xf, seg_end as f32)];
         y += step;
         Some(seg)
-    });
-    painter.stroke_segments(segments, stroke);
+    })
+}
+
+fn draw_transition_handle(painter: &TimelinePainter, x: f64, y: f64, color: Color) {
+    painter.rect_filled(rect(x - 3.0, y, 6.0, 7.0), 1, color);
 }
 
 #[allow(clippy::too_many_arguments)]
 pub fn draw_item_transitions(
-    draw: &crate::draw_state::TimelineDraw<'_>,
+    draw: &TimelineDraw<'_>,
     key: &ItemAddress,
     (start, end): (Time, Time),
     (mut intro, mut outro): (Option<Time>, Option<Time>),
@@ -306,7 +331,6 @@ pub fn draw_item_transitions(
     y: f64,
     color: Color,
 ) {
-    let (painter, x, view) = (draw.painter, draw.timeline_x, draw.view);
     if let Some(drag) = drag.filter(|drag| &drag.key == key) {
         let value = (!drag.remove).then_some(drag.target_timeline_duration);
         match drag.side {
@@ -314,6 +338,10 @@ pub fn draw_item_transitions(
             TransitionSide::Outro => outro = value,
         }
     }
+    if intro.is_none() && outro.is_none() {
+        return;
+    }
+    let (painter, x, view) = (draw.painter, draw.timeline_x, draw.view);
     let start_x = time_to_x(start.as_secs_f64(), x, view);
     let end_x = time_to_x(end.as_secs_f64(), x, view);
     let top = y as f32;
@@ -332,16 +360,8 @@ pub fn draw_item_transitions(
         let boundary_x = time_to_x(boundary_time.as_secs_f64(), x, view);
         let boundary = vec2(boundary_x as f32, top);
         let points = match side {
-            TransitionSide::Intro => [
-                vec2(start_x as f32, top),
-                vec2(start_x as f32, bottom),
-                boundary,
-            ],
-            TransitionSide::Outro => [
-                boundary,
-                vec2(end_x as f32, top),
-                vec2(end_x as f32, bottom),
-            ],
+            TransitionSide::Intro => [vec2(start_x as f32, top), vec2(start_x as f32, bottom), boundary],
+            TransitionSide::Outro => [boundary, vec2(end_x as f32, top), vec2(end_x as f32, bottom)],
         };
         let selected = focused.is_some_and(|(f, s)| f == key && *s == side);
         painter.convex_polygon(
@@ -350,42 +370,42 @@ pub fn draw_item_transitions(
             Stroke::new(if selected { 2.0 } else { 1.0 }, color.alpha_multiply(0.9)),
         );
         if selected {
-            painter.rect_filled(rect(boundary_x - 3.0, y, 6.0, 7.0), 1, color);
+            draw_transition_handle(painter, boundary_x, y, color);
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn draw_clip_transition(
-    draw: &crate::draw_state::TimelineDraw<'_>,
-    key: &ItemAddress,
-    cut: Time,
-    duration: Time,
+pub(in crate::drawing) type ClipTransitionDraw = (ItemAddress, Time, Time, Option<Option<Time>>);
+
+pub(in crate::drawing) fn flush_clip_transitions(
+    draw: &TimelineDraw<'_>,
+    clips: &mut Vec<ClipTransitionDraw>,
     focused: Option<&(ItemAddress, TransitionSide)>,
-    drag_duration: Option<Option<Time>>,
     y: f64,
     color: Color,
 ) {
     let (painter, x, view) = (draw.painter, draw.timeline_x, draw.view);
-    let duration = match drag_duration {
-        Some(Some(d)) => d,
-        Some(None) => return,
-        None => duration,
-    };
-    let half = crate::math::clip_transition_half_duration(duration);
-    let start_x = time_to_x(cut.saturating_sub(half).as_secs_f64(), x, view);
-    let end_x = time_to_x(cut.saturating_add(half).as_secs_f64(), x, view);
-    let transition_rect = rect(start_x, y, (end_x - start_x).max(1.0), TRACK_HEIGHT);
-    painter.rect_filled(transition_rect, 0, color.alpha_multiply(0.3));
-    if focused.is_some_and(|(f, s)| f == key && *s == TransitionSide::Outro) {
-        painter.rect_stroke(
-            transition_rect,
-            0,
-            Stroke::new(2.0, color.alpha_multiply(0.9)),
-            StrokeKind::Inside,
-        );
-        painter.rect_filled(rect(start_x - 3.0, y, 6.0, 7.0), 1, color);
-        painter.rect_filled(rect(end_x - 3.0, y, 6.0, 7.0), 1, color);
+    for (key, cut, duration, drag_duration) in clips.drain(..) {
+        let duration = match drag_duration {
+            Some(Some(d)) => d,
+            Some(None) => continue,
+            None => duration,
+        };
+        let half = crate::math::clip_transition_half_duration(duration);
+        let start_x = time_to_x(cut.saturating_sub(half).as_secs_f64(), x, view);
+        let end_x = time_to_x(cut.saturating_add(half).as_secs_f64(), x, view);
+        let bounds = rect(start_x, y, (end_x - start_x).max(1.0), TRACK_HEIGHT);
+        painter.rect_filled(bounds, 0, color.alpha_multiply(0.3));
+        if focused.is_some_and(|(f, s)| f == &key && *s == TransitionSide::Outro) {
+            painter.rect_stroke(
+                bounds,
+                0,
+                Stroke::new(2.0, color.alpha_multiply(0.9)),
+                StrokeKind::Inside,
+            );
+            draw_transition_handle(painter, start_x, y, color);
+            draw_transition_handle(painter, end_x, y, color);
+        }
     }
 }
 
@@ -396,11 +416,11 @@ pub fn draw_selected_track_fill(
     x: f64,
     y: f64,
     width: f64,
+    fg: Color,
 ) {
     if !selected_tracks.contains(address) {
         return;
     }
-    let fg = crate::theme::current().view_fg;
     let fill = fg.alpha_multiply(TRACK_SELECTION_ROW_ALPHA);
     let edge = fg.alpha_multiply(TRACK_SELECTION_EDGE_ALPHA);
     let height = (TRACK_HEIGHT - 1.0).max(1.0);
@@ -469,6 +489,9 @@ impl<'a> TinyItems<'a> {
     }
 
     pub fn draw_fill(&self, painter: &TimelinePainter, y: f64, fill: Color) {
+        if self.normal.edges.is_empty() {
+            return;
+        }
         let occupied = self
             .normal
             .fill
@@ -478,12 +501,18 @@ impl<'a> TinyItems<'a> {
         draw_tiny_fill(painter, occupied, self.timeline_x, y, fill);
     }
 
-    pub fn draw_borders(&self, painter: &TimelinePainter, y: f64, highlight: Color) {
+    pub fn draw_borders(
+        &self,
+        painter: &TimelinePainter,
+        y: f64,
+        default_border: Color,
+        highlight: Color,
+    ) {
+        if self.normal.edges.is_empty() {
+            return;
+        }
         let inset = ITEM_BORDER_STROKE_WIDTH * 0.5;
-        for (cols, color) in [
-            (&self.normal, crate::theme::current().sidebar_border),
-            (&self.selected, highlight),
-        ] {
+        for (cols, color) in [(&self.normal, default_border), (&self.selected, highlight)] {
             let stroke = Stroke::new(ITEM_BORDER_STROKE_WIDTH, color);
             let vertical = cols
                 .edges

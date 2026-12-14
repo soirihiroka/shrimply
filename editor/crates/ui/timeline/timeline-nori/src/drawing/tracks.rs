@@ -1,6 +1,6 @@
 use super::decoration::*;
 use super::items::*;
-use super::previews::draw_status_box;
+use super::previews::{draw_preview_item, draw_status_box};
 use super::*;
 use crate::items::TimelineItem;
 use crate::project::{AudioSource, ItemAddress, TrackAddress};
@@ -10,6 +10,7 @@ use crate::rows::TrackLayout;
 pub struct TrackDrawInput<'a> {
     pub project: &'a Project,
     pub layout: &'a TrackLayout,
+    pub theme: crate::theme::Theme,
     pub selected_items: &'a [ItemKey],
     pub selected_nested_items: &'a [ItemAddress],
     pub move_preview: &'a MovePreview,
@@ -21,7 +22,6 @@ pub struct TrackDrawInput<'a> {
     pub clip_transition_drag: Option<&'a ClipTransitionDrag>,
     pub focused_transition: Option<&'a (ItemAddress, TransitionSide)>,
     pub live_recording: Option<&'a LiveRecordingDraw>,
-    pub live_video_recording: Option<LiveVideoRecordingDraw>,
     pub visible_times: (Time, Time),
 }
 
@@ -53,6 +53,7 @@ struct VisibleTrack<'a, T> {
     tiny: TinyItems<'a>,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn for_visible_tracks<'a, Track, Item: TimelineItem>(
     draw: &TimelineDraw<'a>,
     input: TrackDrawInput<'a>,
@@ -68,7 +69,6 @@ fn for_visible_tracks<'a, Track, Item: TimelineItem>(
     ),
 ) {
     let right = draw.timeline_x + draw.timeline_width;
-    let divider_color = crate::theme::current().sidebar_shade;
     for (track_index, track) in tracks.iter().enumerate() {
         let Some(row) = input.layout.row_for_track(kind, track_index) else {
             continue;
@@ -85,6 +85,7 @@ fn for_visible_tracks<'a, Track, Item: TimelineItem>(
             draw.timeline_x,
             y,
             draw.timeline_width,
+            input.theme.view_fg,
         );
         let mut ctx = VisibleTrack {
             track_index,
@@ -125,13 +126,23 @@ fn for_visible_tracks<'a, Track, Item: TimelineItem>(
             draw.timeline_x,
             y,
             draw.timeline_width,
-            divider_color,
+            input.theme.sidebar_shade,
         );
     }
 }
 
 pub fn draw_tracks<'a>(draw: &TimelineDraw<'a>, input: TrackDrawInput<'a>, rows: (usize, usize)) {
-    let mut clip_transitions: Vec<(ItemAddress, Time, Time)> = Vec::new();
+    let mut clip_transitions: Vec<ClipTransitionDraw> = Vec::new();
+    let push_clip_transition = |clips: &mut Vec<ClipTransitionDraw>,
+                                address: ItemAddress,
+                                cut: Time,
+                                duration: Time| {
+        let drag_duration = input
+            .clip_transition_drag
+            .filter(|drag| drag.outgoing == address)
+            .map(|drag| drag.target_duration);
+        clips.push((address, cut, duration, drag_duration));
+    };
 
     for_visible_tracks(
         draw,
@@ -182,7 +193,7 @@ pub fn draw_tracks<'a>(draw: &TimelineDraw<'a>, input: TrackDrawInput<'a>, rows:
                 }
             });
             tiny.draw_fill(draw.painter, y, Color::YELLOW5);
-            tiny.draw_borders(draw.painter, y, Color::YELLOW1);
+            tiny.draw_borders(draw.painter, y, draw.border_color, Color::YELLOW1);
         },
     );
 
@@ -224,7 +235,6 @@ pub fn draw_tracks<'a>(draw: &TimelineDraw<'a>, input: TrackDrawInput<'a>, rows:
                     Some(item),
                     &address,
                     icon,
-                    (x, width),
                     y,
                     selected,
                     (
@@ -235,29 +245,23 @@ pub fn draw_tracks<'a>(draw: &TimelineDraw<'a>, input: TrackDrawInput<'a>, rows:
                     input.transition_drag,
                 );
                 if let Some(transition) = item.transitions.to_next.as_ref() {
-                    clip_transitions.push((address, item.end, transition.duration));
+                    push_clip_transition(&mut clip_transitions, address, item.end, transition.duration);
                 }
             });
             tiny.draw_fill(draw.painter, y, Color::BLUE5);
-            tiny.draw_borders(draw.painter, y, Color::BLUE1);
-            flush_clip_transitions(draw, input, &mut clip_transitions, y, Color::BLUE1);
+            tiny.draw_borders(draw.painter, y, draw.border_color, Color::BLUE1);
+            flush_clip_transitions(
+                draw,
+                &mut clip_transitions,
+                input.focused_transition,
+                y,
+                Color::BLUE1,
+            );
             let target = TrackAddress::Video {
                 sequence_path: Vec::new(),
                 track_id,
             };
             draw_cross_track_folded_previews(draw, input, &target, y);
-            if let Some(recording) = input
-                .live_video_recording
-                .filter(|r| r.key.kind == TrackKind::Video && r.key.track_index == ctx.track_index)
-            {
-                draw_video_item(
-                    draw,
-                    NaturalEndMarker::plain(recording.start, recording.end),
-                    Icon("video-camera-symbolic"),
-                    y,
-                    false,
-                );
-            }
         },
     );
 
@@ -314,14 +318,25 @@ pub fn draw_tracks<'a>(draw: &TimelineDraw<'a>, input: TrackDrawInput<'a>, rows:
                         Color::GREEN1,
                     );
                     if let Some(transition) = item.transitions.to_next.as_ref() {
-                        clip_transitions.push((address, item.end, transition.duration));
+                        push_clip_transition(
+                            &mut clip_transitions,
+                            address,
+                            item.end,
+                            transition.duration,
+                        );
                     }
                 }
             });
             tiny.draw_fill(draw.painter, y, Color::GREEN5.alpha_multiply(0.55));
             draw_waveform_columns(draw, y, Color::GREEN1);
-            tiny.draw_borders(draw.painter, y, Color::GREEN1);
-            flush_clip_transitions(draw, input, &mut clip_transitions, y, Color::GREEN1);
+            tiny.draw_borders(draw.painter, y, draw.border_color, Color::GREEN1);
+            flush_clip_transitions(
+                draw,
+                &mut clip_transitions,
+                input.focused_transition,
+                y,
+                Color::GREEN1,
+            );
             let target = TrackAddress::Audio {
                 sequence_path: Vec::new(),
                 track_id,
@@ -335,31 +350,6 @@ pub fn draw_tracks<'a>(draw: &TimelineDraw<'a>, input: TrackDrawInput<'a>, rows:
             }
         },
     );
-}
-
-fn flush_clip_transitions(
-    draw: &TimelineDraw<'_>,
-    input: TrackDrawInput<'_>,
-    clips: &mut Vec<(ItemAddress, Time, Time)>,
-    y: f64,
-    color: Color,
-) {
-    for (address, cut, duration) in clips.drain(..) {
-        let drag_duration = input
-            .clip_transition_drag
-            .filter(|drag| drag.outgoing == address)
-            .map(|drag| drag.target_duration);
-        draw_clip_transition(
-            draw,
-            &address,
-            cut,
-            duration,
-            input.focused_transition,
-            drag_duration,
-            y,
-            color,
-        );
-    }
 }
 
 fn draw_cross_track_folded_previews(
@@ -377,25 +367,17 @@ fn draw_cross_track_folded_previews(
         .filter(|item| &item.target_track == target && &item.key.track() != target)
     {
         let range = (preview.target_start, preview.target_end);
-        match input.project.item(&preview.key) {
-            Some(project::ItemRef::Video(source)) => draw_video_item(
-                draw,
-                preview_video_marker(
-                    source,
-                    input.project.canvas_size,
-                    range.0,
-                    range.1,
-                    PreviewTimeMode::Move,
-                ),
-                video_item_icon(&source.content),
-                y,
-                true,
-            ),
-            Some(project::ItemRef::Audio(source)) => {
-                draw_audio_preview(draw, source, range, PreviewTimeMode::Move, y, true, None);
-            }
-            _ => continue,
-        }
+        draw_preview_item(
+            draw,
+            input.project,
+            &preview.key,
+            range,
+            PreviewTimeMode::Move,
+            y,
+            true,
+            false,
+            None,
+        );
         draw_status_box(draw, range, y, drag.valid_drop, drag.preview_status, false);
     }
 }

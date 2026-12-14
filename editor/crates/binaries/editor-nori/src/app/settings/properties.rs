@@ -175,7 +175,6 @@ impl Dialog {
         let key = categories[0].key;
         let mut dialog = Self::new("", Vec::new());
         dialog.panel = Some(Panel {
-            category: Page::Properties(key),
             pages: categories
                 .iter()
                 .map(|c| c.key)
@@ -199,11 +198,7 @@ impl Dialog {
                 navigation,
                 positions: Vec::new(),
             })),
-            layout: None,
-            fields: Vec::new(),
-            groups: Vec::new(),
-            server_config: false,
-            header_action: None,
+            ..Panel::standalone(Page::Properties(key))
         });
         dialog.property_page(key);
         dialog
@@ -376,21 +371,13 @@ impl Dialog {
                         Some((!checked).to_string()),
                     ));
                     choices[choice].label.clone_from(&title);
-                    Row::Setting {
-                        title,
-                        subtitle: control.subtitle.clone(),
-                        controls: vec![RowControl::Toggle { choice, checked }],
-                    }
+                    Row::toggle(title, &control.subtitle, choice, checked)
                 }
-                kind if kind.is_selector() => Row::Setting {
+                kind if kind.is_selector() => Row::combo(
                     title,
-                    subtitle: control.subtitle.clone(),
-                    controls: vec![RowControl::Button {
-                        choice: bind(Command::PropertyOptions(binding())),
-                        icon: String::new(),
-                        swatch: None,
-                    }],
-                },
+                    &control.subtitle,
+                    bind(Command::PropertyOptions(binding())),
+                ),
                 other => unreachable!("unsupported property section control {other:?}"),
             });
         }
@@ -688,14 +675,9 @@ mod revisions {
             if !history.loaded && history.pending.is_none() {
                 history.load(&self.reactive, self.proxy.clone());
             }
-            let Some(result) = history
-                .pending
-                .as_ref()
-                .and_then(nori_signals::Task::try_take)
-            else {
+            let Some(result) = take_task(&mut history.pending) else {
                 return false;
             };
-            history.pending = None;
             history.loaded = true;
             match result {
                 Ok(page) => {

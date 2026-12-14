@@ -18,10 +18,7 @@ pub fn pixel_effect(
     evaluation: &VisualEvaluation,
     expressions: &mut TransformExpressionCache,
 ) -> Option<PixelEffect> {
-    let mut e = Eval {
-        evaluation,
-        expressions,
-    };
+    let mut e = Eval::new(evaluation, expressions);
     Some(match effect {
         E::DropShadow(m) => PixelEffect::DropShadow(DropShadowParams {
             offset: e.v(&m.offset),
@@ -206,10 +203,7 @@ pub fn corner_pin(
     evaluation: &VisualEvaluation,
     expressions: &mut TransformExpressionCache,
 ) -> Result<PixelEffect, String> {
-    let mut e = Eval {
-        evaluation,
-        expressions,
-    };
+    let mut e = Eval::new(evaluation, expressions);
     let corners = [
         &effect.top_left,
         &effect.top_right,

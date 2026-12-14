@@ -75,13 +75,25 @@ struct FlowCache {
 }
 
 thread_local! {
-    static CACHE: RefCell<FlowCache> = RefCell::new(FlowCache {
-        entries: HashMap::new(),
-        cached_items: 0,
-        scratch: Vec::new(),
-        tree: TaffyTree::new(),
-        nodes: Vec::new(),
+    static CACHE: RefCell<FlowCache> = RefCell::new({
+        let mut tree = TaffyTree::new();
+        tree.disable_rounding();
+        FlowCache {
+            entries: HashMap::new(),
+            cached_items: 0,
+            scratch: Vec::new(),
+            tree,
+            nodes: Vec::new(),
+        }
     });
+}
+
+fn canonical_bits(value: f64) -> u64 {
+    if value == 0.0 {
+        0
+    } else {
+        value.to_bits()
+    }
 }
 
 fn coord(value: f64) -> Result<f32, String> {
@@ -105,6 +117,26 @@ impl Flow {
         children: &mut [Child],
         previous: Option<&Plan>,
     ) -> Result<Arc<Plan>, String> {
+        if children.is_empty() {
+            if let Some(prev) = previous
+                && !prev.items.is_empty()
+            {
+                return Err("layout reflow requires the same set of children".into());
+            }
+            let lim = coord(self.width)?;
+            let pad = coord(self.padding)?;
+            let _ = coord(self.gap)?;
+            let pad2 = pad + pad;
+            let w = if self.fit { pad2.min(lim) } else { lim.max(pad2) };
+            let h = match self.height {
+                Some(h) => coord(h)?.max(pad2),
+                None => pad2,
+            };
+            return Ok(Arc::new(Plan {
+                items: Arc::from([]),
+                size: [f64::from(w), f64::from(h)],
+            }));
+        }
         let main = usize::from(self.direction == Direction::Column);
         if let Some(prev) = previous {
             if prev.items.len() != children.len() {
@@ -133,23 +165,23 @@ impl Flow {
         cache.scratch.clear();
         cache.scratch.reserve(5 + children.len() * 6);
         cache.scratch.extend_from_slice(&[
-            self.width.to_bits(),
-            self.height.map_or(0, f64::to_bits),
-            self.gap.to_bits(),
-            self.padding.to_bits(),
+            canonical_bits(self.width),
+            self.height.map_or(0, canonical_bits),
+            canonical_bits(self.gap),
+            canonical_bits(self.padding),
             flags,
         ]);
         for c in children {
             let (basis, tag) = match c.basis {
                 None => (0, 0),
-                Some(Basis::Length(v)) => (v.to_bits(), 2),
-                Some(Basis::Percent(v)) => (v.to_bits(), 4),
+                Some(Basis::Length(v)) => (canonical_bits(v), 2),
+                Some(Basis::Percent(v)) => (canonical_bits(v), 4),
             };
             cache.scratch.extend_from_slice(&[
-                c.size[0].to_bits(),
-                c.size[1].to_bits(),
-                c.grow.to_bits(),
-                c.shrink.to_bits(),
+                canonical_bits(c.size[0]),
+                canonical_bits(c.size[1]),
+                canonical_bits(c.grow),
+                canonical_bits(c.shrink),
                 basis,
                 tag | u64::from(c.absolute),
             ]);
@@ -159,8 +191,8 @@ impl Flow {
         }
 
         cache.tree.clear();
-        cache.tree.disable_rounding();
         cache.nodes.clear();
+        cache.nodes.reserve(children.len());
         for c in children {
             let style = Style {
                 position: [Position::Relative, Position::Absolute][usize::from(c.absolute)],

@@ -39,10 +39,6 @@ pub(super) struct Context {
     recording_sources: Option<(TrackKind, Vec<Option<String>>)>,
 }
 
-pub(super) fn track_item_count(track: project::TrackRef<'_>) -> usize {
-    track.items().count()
-}
-
 impl Scene {
     pub(super) fn capture_context_selection(&mut self) {
         let project = self.project.borrow();
@@ -526,7 +522,7 @@ impl Scene {
                     .ok_or("playhead target track is unavailable")?;
                 match action {
                     A::AddToTrack => {
-                        self.pending_track_add_menu = Some(TrackAddMenuRequest {
+                        self.pending.track_add_menu = Some(TrackAddMenuRequest {
                             key,
                             touch: self.context.touch,
                             point: self.context.point,
@@ -536,10 +532,10 @@ impl Scene {
                         });
                     }
                     A::RecordAudio if self.recording_available.0 => {
-                        self.pending_audio_record = Some(TrackRecordingRequest { key, position });
+                        self.pending.audio_record = Some(TrackRecordingRequest { key, position });
                     }
                     A::RecordVideo if self.recording_available.1 => {
-                        self.pending_video_record = Some(TrackRecordingRequest { key, position });
+                        self.pending.video_record = Some(TrackRecordingRequest { key, position });
                     }
                     _ => return Err("recording service is unavailable".into()),
                 }
@@ -616,7 +612,7 @@ impl Scene {
                     .project
                     .borrow()
                     .track(track)
-                    .map(track_item_count)
+                    .map(|t| t.items().count())
                     .ok_or("Nested track was removed")?;
                 if count == 0 {
                     self.delete_context_folded_track()?;

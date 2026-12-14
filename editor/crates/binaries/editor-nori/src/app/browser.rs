@@ -31,6 +31,16 @@ extern "C" {
         copy_from: Option<&str>,
     ) -> Result<JsValue, JsValue>;
     fn listen(canvas: &web_sys::HtmlCanvasElement, drop: &Closure<dyn Fn(Promise, f32, f32)>);
+    #[wasm_bindgen(catch)]
+    async fn lookup(key: &str) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch, js_name = storeFile)]
+    async fn store_file(key: &str, file: &JsValue) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch, js_name = storeFiles)]
+    async fn store_files(bindings: &Array, remove: bool) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch, js_name = removeProject)]
+    async fn remove_project(key: &str) -> Result<JsValue, JsValue>;
+    #[wasm_bindgen(catch, js_name = sampleColor)]
+    async fn sample_color() -> Result<JsValue, JsValue>;
 }
 
 #[derive(Default)]
@@ -81,11 +91,16 @@ async fn same_entry(a: &Handle, b: &Handle) -> Result<bool, String> {
         .is_truthy())
 }
 
-async fn prepare(handle: Handle) -> Result<(Handle, ProjectPreparation), String> {
-    access(&handle, "readwrite").await.map_err(error)?;
+async fn save_if_dirty() -> Result<(), String> {
     if project::has_unpublished_edits() {
         project::save().await?;
     }
+    Ok(())
+}
+
+async fn prepare(handle: Handle) -> Result<(Handle, ProjectPreparation), String> {
+    access(&handle, "readwrite").await.map_err(error)?;
+    save_if_dirty().await?;
     let prepared = project::prepare_project(handle.clone()).await?;
     Ok((handle, prepared))
 }
@@ -116,11 +131,7 @@ pub(super) async fn copy_text(text: &str) -> Result<(), String> {
 impl App {
     pub(super) fn poll_files(&mut self) {
         self.poll_capture();
-        if self.export.is_none()
-            && !self.browser.busy
-            && self.browser.recording.is_none()
-            && self.browser.revision != project::history_revision()
-        {
+        if self.can_capture() && self.browser.revision != project::history_revision() {
             self.browser.revision = project::history_revision();
             if self.status.starts_with("Offline media: ") {
                 self.refresh_offline_media();
@@ -136,7 +147,7 @@ impl App {
         task: impl Future<Output = Result<T, String>> + 'static,
         finish: impl FnOnce(&mut App, T) -> Result<(), String> + 'static,
     ) {
-        if self.browser.busy || self.browser.recording.is_some() || self.export.is_some() {
+        if !self.can_capture() {
             self.report("Finish the current operation first");
             return;
         }
@@ -335,9 +346,7 @@ impl App {
                             NewProject::from_settings(&request.name, size, fps, &request.tags)?
                                 .into_document();
                         let handle = pick_handle(&format!("{}.shrimp", project.name), true).await?;
-                        if project::has_unpublished_edits() {
-                            project::save().await?;
-                        }
+                        save_if_dirty().await?;
                         let p = project::create_project_file(handle.clone(), project).await?;
                         Ok((handle, ProjectPreparation::Ready(p)))
                     },
@@ -400,31 +409,21 @@ impl App {
             self.report("Stop recording before closing the project.");
             return;
         }
-        self.file_task(
-            async {
-                if project::has_unpublished_edits() {
-                    project::save().await?;
-                }
-                Ok(())
-            },
-            |app, ()| {
-                if project::has_unpublished_edits() {
-                    return Err(
-                        "Project changed during save. Close again to save new changes.".into(),
-                    );
-                }
-                app.browser.current = None;
-                app.ui.dialog = None;
-                app.ui.controls.focus(Some(Action::Search));
-                let proxy = app.proxy.clone();
-                app.screen =
-                    Screen::Launcher(Box::new(LauncherScreen::new(&app.reactive, move || {
-                        let _ = proxy.send_event(Event::Wake);
-                    })));
-                app.refresh_catalog();
-                Ok(())
-            },
-        );
+        self.file_task(save_if_dirty(), |app, ()| {
+            if project::has_unpublished_edits() {
+                return Err("Project changed during save. Close again to save new changes.".into());
+            }
+            app.browser.current = None;
+            app.ui.dialog = None;
+            app.ui.controls.focus(Some(Action::Search));
+            let proxy = app.proxy.clone();
+            app.screen =
+                Screen::Launcher(Box::new(LauncherScreen::new(&app.reactive, move || {
+                    let _ = proxy.send_event(Event::Wake);
+                })));
+            app.refresh_catalog();
+            Ok(())
+        });
     }
 
     pub(super) fn install_drops(&self) {
@@ -485,20 +484,6 @@ impl App {
         listen(&crate::canvas(), &drop);
         drop.forget();
     }
-}
-
-#[wasm_bindgen(module = "/web/files.js")]
-extern "C" {
-    #[wasm_bindgen(catch)]
-    async fn lookup(key: &str) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(catch,js_name=storeFile)]
-    async fn store_file(key: &str, file: &JsValue) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(catch,js_name=storeFiles)]
-    async fn store_files(bindings: &Array, remove: bool) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(catch,js_name=removeProject)]
-    async fn remove_project(key: &str) -> Result<JsValue, JsValue>;
-    #[wasm_bindgen(catch,js_name=sampleColor)]
-    async fn sample_color() -> Result<JsValue, JsValue>;
 }
 
 async fn resolve(value: JsValue) -> Result<File, String> {
@@ -1055,88 +1040,80 @@ impl App {
                     action
                 };
                 let editor = app.active_editor()?;
-                if let Some(Destination::Live(address, offset)) = destination {
-                    let (_, _, info) = &entries[0];
-                    let mut candidate = candidate;
-                    let source = info.source.clone();
-                    match candidate
-                        .item_mut(&address)
-                        .ok_or("Live clip no longer exists")?
-                    {
-                        project::ItemMut::Video(item) => {
-                            item.file = source;
-                            item.source_width = info.video_sizes[0].x;
-                            item.source_height = info.video_sizes[0].y;
-                            item.source_duration = info.duration;
-                            item.time_offset = offset;
-                            item.mark_live_recorded(Default::default(), &[]);
-                        }
-                        project::ItemMut::Audio(item) => {
-                            item.file = source;
-                            item.source_duration = info.duration;
-                            item.time_offset = offset;
-                            item.mark_live_recorded(Default::default(), &[]);
-                        }
-                        _ => return Err("Unsupported recording target".into()),
-                    }
-                    project::commit_edit_checked(&candidate, "Record live clip")?;
-                    *editor.session.project.borrow_mut() = candidate;
-                    editor.add_sources(entries);
-                    player_state::refresh_project(
-                        &editor.session.player_state,
-                        player_state::ProjectChange {
-                            video: true,
-                            audio: true,
-                            inspector: true,
-                            ..Default::default()
-                        },
-                    );
-                    editor.reload_document();
-                    return Ok(());
-                }
                 let mut notice =
                     lost_target.then(|| "Recording target or device changed".to_owned());
-                let bin = match action {
-                    PathAction::ImportBin | PathAction::Relink(_) => Some(candidate),
-                    PathAction::ImportTrack => {
-                        // A new take can overlap an existing clip. Retain its
-                        // media even if the timeline rejects the placement.
-                        let fallback = recorded.then(|| candidate.clone());
-                        match editor.timeline.import_media(
-                            candidate,
-                            infos,
-                            point,
-                            targets
-                                .as_ref()
-                                .map(|(keys, time)| (keys.as_slice(), *time)),
-                        ) {
-                            Ok(()) => None,
-                            Err(e) if recorded => {
-                                notice = Some(e);
-                                fallback
+                let (commit, refresh_media) =
+                    if let Some(Destination::Live(address, offset)) = destination {
+                        let (_, _, info) = &entries[0];
+                        let mut candidate = candidate;
+                        let source = info.source.clone();
+                        match candidate
+                            .item_mut(&address)
+                            .ok_or("Live clip no longer exists")?
+                        {
+                            project::ItemMut::Video(item) => {
+                                item.file = source;
+                                item.source_width = info.video_sizes[0].x;
+                                item.source_height = info.video_sizes[0].y;
+                                item.source_duration = info.duration;
+                                item.time_offset = offset;
+                                item.mark_live_recorded(Default::default(), &[]);
                             }
-                            Err(e) => {
-                                // Track drops allocate fresh asset IDs. Undo their
-                                // IndexedDB writes if placement rejected the edit.
-                                if bindings.length() != 0 {
-                                    app.file_task(
-                                        async move {
-                                            store_files(&bindings, true).await.map_err(error)?;
-                                            Err(e)
-                                        },
-                                        |_, ()| Ok(()),
-                                    );
-                                    return Ok(());
-                                }
-                                return Err(e);
+                            project::ItemMut::Audio(item) => {
+                                item.file = source;
+                                item.source_duration = info.duration;
+                                item.time_offset = offset;
+                                item.mark_live_recorded(Default::default(), &[]);
                             }
+                            _ => return Err("Unsupported recording target".into()),
                         }
-                    }
-                    _ => return Err("This setting needs a native file path".into()),
-                };
-                let refresh = bin.is_some();
-                if let Some(candidate) = bin {
-                    project::commit_edit_checked(&candidate, "Import media")?;
+                        (Some((candidate, "Record live clip")), true)
+                    } else {
+                        let bin = match action {
+                            PathAction::ImportBin | PathAction::Relink(_) => Some(candidate),
+                            PathAction::ImportTrack => {
+                                // A new take can overlap an existing clip. Retain its
+                                // media even if the timeline rejects the placement.
+                                let fallback = recorded.then(|| candidate.clone());
+                                match editor.timeline.import_media(
+                                    candidate,
+                                    infos,
+                                    point,
+                                    targets
+                                        .as_ref()
+                                        .map(|(keys, time)| (keys.as_slice(), *time)),
+                                ) {
+                                    Ok(()) => None,
+                                    Err(e) if recorded => {
+                                        notice = Some(e);
+                                        fallback
+                                    }
+                                    Err(e) => {
+                                        // Track drops allocate fresh asset IDs. Undo their
+                                        // IndexedDB writes if placement rejected the edit.
+                                        if bindings.length() != 0 {
+                                            app.file_task(
+                                                async move {
+                                                    store_files(&bindings, true)
+                                                        .await
+                                                        .map_err(error)?;
+                                                    Err(e)
+                                                },
+                                                |_, ()| Ok(()),
+                                            );
+                                            return Ok(());
+                                        }
+                                        return Err(e);
+                                    }
+                                }
+                            }
+                            _ => return Err("This setting needs a native file path".into()),
+                        };
+                        (bin.map(|c| (c, "Import media")), false)
+                    };
+                let refresh = commit.is_some();
+                if let Some((candidate, label)) = commit {
+                    project::commit_edit_checked(&candidate, label)?;
                     *editor.session.project.borrow_mut() = candidate;
                 }
                 editor.add_sources(entries);
@@ -1144,13 +1121,17 @@ impl App {
                     player_state::refresh_project(
                         &editor.session.player_state,
                         player_state::ProjectChange {
+                            video: refresh_media,
+                            audio: refresh_media,
                             inspector: true,
                             ..Default::default()
                         },
                     );
                 }
                 editor.reload_document();
-                app.refresh_offline_media();
+                if !refresh_media {
+                    app.refresh_offline_media();
+                }
                 if let Some(reason) = notice {
                     app.report(format!(
                         "{reason}. The recording was saved in the media bin."
@@ -1161,9 +1142,7 @@ impl App {
         );
         Ok(())
     }
-}
 
-impl App {
     pub(super) fn show_media_folder(&mut self, _path: &Path) {
         self.report("Browser file handles do not grant access to the containing folder.");
     }

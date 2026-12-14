@@ -2,13 +2,7 @@ from typing import Annotated, Literal, get_args
 
 from pydantic import Field, TypeAdapter, model_validator
 
-from api.protocol import (
-    ErrorEvent,
-    ProtocolModel,
-    QueuedEvent,
-    decode_event as _decode,
-    encode_event,
-)
+from api.protocol import ErrorEvent, FrameProgressEvent as ProgressEvent, ProtocolModel, QueuedEvent, decode_event as _decode
 
 type ModelId = Literal[
     "facebook/sam2.1-hiera-tiny",
@@ -16,11 +10,9 @@ type ModelId = Literal[
     "facebook/sam2.1-hiera-base-plus",
     "facebook/sam2.1-hiera-large",
 ]
-type WorkerState = Literal["stopped", "loading", "analyzing", "ready"]
 
 MODEL_IDS: tuple[ModelId, ...] = get_args(ModelId.__value__)
 ARCHIVE_MAGIC = b"SHRMSA01"
-ARCHIVE_VERSION = 1
 MASK_BYTES = 256 * 256
 MAXIMUM_ARCHIVE_BYTES = 8 * 1024**3
 MAXIMUM_FRAME_BYTES = 16 * 1024**2
@@ -62,13 +54,6 @@ class AnalysisRequest(ProtocolModel):
         return self
 
 
-class ProgressEvent(ProtocolModel):
-    kind: Literal["progress"] = "progress"
-    message: str
-    completed_frames: int = Field(ge=0)
-    total_frames: int = Field(gt=0)
-
-
 class MaskEvent(ProtocolModel):
     kind: Literal["mask"] = "mask"
     frame_index: int = Field(ge=0)
@@ -80,39 +65,8 @@ class ResultEvent(ProtocolModel):
     completed_frames: int = Field(gt=0)
 
 
-type WorkerEvent = Annotated[
-    ProgressEvent | MaskEvent | ResultEvent | ErrorEvent, Field(discriminator="kind")
-]
+type WorkerEvent = Annotated[ProgressEvent | MaskEvent | ResultEvent | ErrorEvent, Field(discriminator="kind")]
 type PublicEvent = QueuedEvent | WorkerEvent
 ANALYSIS_REQUEST_VALIDATOR = TypeAdapter(AnalysisRequest)
 WORKER_EVENT_VALIDATOR = TypeAdapter(WorkerEvent)
-
-
-def decode_event(payload: bytes) -> WorkerEvent:
-    return _decode(WORKER_EVENT_VALIDATOR, payload)
-
-
-__all__ = [
-    "ANALYSIS_REQUEST_VALIDATOR",
-    "ARCHIVE_MAGIC",
-    "ARCHIVE_VERSION",
-    "AnalysisRequest",
-    "Box",
-    "ErrorEvent",
-    "MASK_BYTES",
-    "MAXIMUM_ARCHIVE_BYTES",
-    "MAXIMUM_FRAME_BYTES",
-    "MODEL_IDS",
-    "MaskEvent",
-    "ModelId",
-    "Point",
-    "ProgressEvent",
-    "PublicEvent",
-    "QueuedEvent",
-    "ResultEvent",
-    "WORKER_EVENT_VALIDATOR",
-    "WorkerEvent",
-    "WorkerState",
-    "decode_event",
-    "encode_event",
-]
+decode_event = lambda payload: _decode(WORKER_EVENT_VALIDATOR, payload)

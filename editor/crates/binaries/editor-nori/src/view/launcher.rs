@@ -141,13 +141,7 @@ fn sidebar(
                             Item::stretch(vec2(0.0, inner.height())),
                         ],
                     );
-                    icon(
-                        painter,
-                        filter.icon,
-                        symbol.center(),
-                        symbol.width(),
-                        colors.sidebar_fg,
-                    );
+                    nori_ui::icon(painter, filter.icon, symbol, colors.sidebar_fg);
                     painter.system_text_ellipsized(
                         label,
                         &filter.name,

@@ -1,57 +1,34 @@
 use crate::{VideoFrameSelection, selection_state};
 use panko_core::Time;
-use shrimply_player_core::{self as player_state, SharedPlayerState};
+use shrimply_player_core as player_state;
 use shrimply_project_document::project::Project;
-use shrimply_timeline_edit::{TrackKind, selection_state::SharedSelectionState};
-use std::{cell::RefCell, rc::Rc};
+use shrimply_timeline_edit::TrackKind;
 
 impl crate::scene::Scene {
     pub fn selected_video_frame(
         &self,
         kind: VideoFrameSelection,
     ) -> (Project, Time, Vec<uuid::Uuid>) {
-        prepare_selected_video_frame(&self.project, &self.player, &self.selection, kind)
+        let project = self.project.borrow().clone();
+        let item_ids = match kind {
+            VideoFrameSelection::Items => selection_state::selected_items(&self.selection)
+                .iter()
+                .filter(|k| k.kind == TrackKind::Video)
+                .filter_map(|k| Some(project.video_tracks.get(k.track_index)?.items.get(k.item_index)?.id))
+                .collect(),
+            VideoFrameSelection::Tracks => selection_state::selected_tracks(&self.selection)
+                .iter()
+                .filter(|k| k.kind == TrackKind::Video)
+                .filter_map(|k| project.video_tracks.get(k.track_index))
+                .flat_map(|t| t.items.iter().map(|i| i.id))
+                .collect(),
+        };
+        (project, player_state::snapshot(&self.player).position, item_ids)
     }
 }
 
-pub fn prepare_selected_video_frame(
-    project: &Rc<RefCell<Project>>,
-    player_state: &SharedPlayerState,
-    selection: &SharedSelectionState,
-    kind: VideoFrameSelection,
-) -> (Project, Time, Vec<uuid::Uuid>) {
-    let project = project.borrow().clone();
-    let item_ids = match kind {
-        VideoFrameSelection::Items => selection_state::selected_items(selection)
-            .iter()
-            .filter(|key| key.kind == TrackKind::Video)
-            .filter_map(|key| {
-                project
-                    .video_tracks
-                    .get(key.track_index)
-                    .and_then(|track| track.items.get(key.item_index))
-                    .map(|item| item.id)
-            })
-            .collect(),
-        VideoFrameSelection::Tracks => selection_state::selected_tracks(selection)
-            .iter()
-            .filter(|key| key.kind == TrackKind::Video)
-            .filter_map(|key| project.video_tracks.get(key.track_index))
-            .flat_map(|track| track.items.iter().map(|item| item.id))
-            .collect(),
-    };
-    (
-        project,
-        player_state::snapshot(player_state).position,
-        item_ids,
-    )
-}
-
 /// Preserve track ordering, enabled state, canvas settings and nested sequence dependencies.
-pub fn selected_video_project(
-    project: &Project,
-    item_ids: &[uuid::Uuid],
-) -> Result<Project, String> {
+pub fn selected_video_project(project: &Project, item_ids: &[uuid::Uuid]) -> Result<Project, String> {
     if item_ids.is_empty() {
         return Err("No video is selected.".into());
     }

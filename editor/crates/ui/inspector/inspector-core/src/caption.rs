@@ -47,14 +47,14 @@ fn number(path: &str, label: &str, value: u16, min: u16, max: u16) -> InspectorC
         .live_commit(EDIT_COMMIT)
 }
 
-fn color(path: &str, label: &str, color: Color<u8>) -> InspectorControl {
+fn color(path: &str, label: &str, color: Color<u8>, tooltip: &'static str) -> InspectorControl {
     InspectorControl::new(ControlKind::Color, path, label)
         .components(
             [color.r, color.g, color.b, color.a]
                 .map(|c| c.to_string())
                 .to_vec(),
         )
-        .tooltip("Caption text color")
+        .tooltip(tooltip)
         .live_commit(EDIT_COMMIT)
 }
 
@@ -235,13 +235,24 @@ pub fn appearance_section(caption: &CaptionItem) -> InspectorSection {
             ),
         ],
     ));
-    section.add(color("/text_color", "Text color", caption.text_color));
+    section.add(color(
+        "/text_color",
+        "Text color",
+        caption.text_color,
+        "Caption text color",
+    ));
     section.add(color(
         "/background_color",
         "Background",
         caption.background_color,
+        "Caption background color",
     ));
-    section.add(color("/edge_color", "Edge color", caption.edge_color));
+    section.add(color(
+        "/edge_color",
+        "Edge color",
+        caption.edge_color,
+        "Caption edge color",
+    ));
     section.set_sensitive(caption.styling_enabled);
     section
 }

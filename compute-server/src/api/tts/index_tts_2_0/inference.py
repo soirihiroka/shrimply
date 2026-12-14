@@ -13,16 +13,9 @@ import torchaudio
 
 from api.media import AudioUpload
 from api.tts.requests import (
-    AudioEmotion,
-    DurationTiming,
-    FactorEmotion,
-    IndexSampling,
-    IndexTts2Request,
-    SpeakerEmotion,
-    SpeedTiming,
-    TextEmotion,
+    AudioEmotion, DurationTiming, FactorEmotion, IndexSampling, IndexTts2Request,
+    SpeakerEmotion, SpeedTiming, TextEmotion,
 )
-
 from .audio_features import decode_audio, mel_spectrogram, speaker_features
 from .emotion_text import load_emotion_text_analyzer
 from .gpt import GenerationOptions
@@ -30,18 +23,12 @@ from .model_loader import IndexModels
 from .semantic_codec import EnhancedCodec
 from .text import GlossaryTerm, MultilingualTextTokenizer
 from .timing import (
-    allocate_duration_frames,
-    allocate_silence_aware_durations,
-    effective_speed_factor,
-    frames_for_speed,
-    low_energy_token_mask,
-    warp_embeddings,
+    allocate_duration_frames, allocate_silence_aware_durations, effective_speed_factor,
+    frames_for_speed, low_energy_token_mask, warp_embeddings,
 )
 
 type StageTimings = dict[str, int]
-_SAMPLE_RATE = 22_050
-_HOP_LENGTH = 256
-_MAX_ACOUSTIC_SEQUENCE = 8_192
+_SAMPLE_RATE, _HOP_LENGTH, _MAX_ACOUSTIC_SEQUENCE = 22_050, 256, 8_192
 _EMOTION_BIASES = (0.9375, 0.875, 1.0, 1.0, 0.9375, 0.9375, 0.6875, 0.5625)
 
 
@@ -82,8 +69,7 @@ class EmotionCondition:
 
 @torch.inference_mode()
 def synthesize(
-    models: IndexModels,
-    request: IndexTts2Request,
+    models: IndexModels, request: IndexTts2Request,
     progress: Callable[[float, str], None] | None = None,
     timings: StageTimings | None = None,
     semantic_tokens: list[list[int]] | None = None,
@@ -103,29 +89,22 @@ def synthesize(
         language = torch.tensor([models.tokenizer.language_index(request.language)], device=models.device)
     else:
         tokens = models.tokenizer.tokenize(request.text, glossary)
-        segments = [
-            models.tokenizer.token_ids(seg)
-            for seg in models.tokenizer.split_segments(tokens, request.max_text_tokens_per_segment)
-        ]
+        segments = [models.tokenizer.token_ids(seg) for seg in models.tokenizer.split_segments(tokens, request.max_text_tokens_per_segment)]
     if not segments:
         raise ValueError("Text produced no IndexTTS tokens")
     duration_frames = (
         allocate_duration_frames(request.timing.seconds, request.intersegment_silence, [len(s) for s in segments])
-        if isinstance(request.timing, DurationTiming)
-        else None
+        if isinstance(request.timing, DurationTiming) else None
     )
     max_frames = _MAX_ACOUSTIC_SEQUENCE - reference.prompt_condition.size(1)
     if duration_frames is not None and max(duration_frames) > max_frames:
         raise ValueError("Duration exceeds the acoustic model sequence limit")
 
-    rendered: list[Tensor] = []
-    natural_samples = 0
+    rendered, natural_samples = [], 0
     for idx, segment in enumerate(segments):
         if progress is not None:
             progress(0.15 + 0.75 * idx / len(segments), f"Synthesizing segment {idx + 1} of {len(segments)}")
-        embeddings, natural_frames = _semantic_embeddings(
-            models, segment, language, reference, emotion, request.sampling, timings, semantic_tokens
-        )
+        embeddings, natural_frames = _semantic_embeddings(models, segment, language, reference, emotion, request.sampling, timings, semantic_tokens)
         if duration_frames is not None:
             natural_wav = _render(models, embeddings, natural_frames, reference, timings)
             natural_samples += natural_wav.shape[-1]
@@ -164,9 +143,8 @@ def _reference_features(models: IndexModels, audio: AudioUpload) -> ReferenceFea
     wav = decode_audio(audio)
     cond = _semantic_conditioning(models, wav.samples)
     mel = mel_spectrogram(wav, models.device).to(models.dtype)
-    target_len = torch.tensor([mel.size(2)], device=models.device)
     prompt_in = cond if isinstance(models.semantic_codec, EnhancedCodec) else models.semantic_codec.quantize(cond)[1]
-    prompt = models.acoustic.regulate_length(prompt_in, target_len)
+    prompt = models.acoustic.regulate_length(prompt_in, torch.tensor([mel.size(2)], device=models.device))
     style = models.speaker_encoder(speaker_features(wav).to(device=models.device, dtype=models.dtype)[None])
     return ReferenceFeatures(cond, prompt, mel, style)
 
@@ -182,11 +160,7 @@ def _semantic_conditioning(models: IndexModels, audio_24khz: Tensor) -> Tensor:
     feats, mask = extracted["input_features"], extracted["attention_mask"]
     if not isinstance(feats, Tensor) or not isinstance(mask, Tensor):
         raise RuntimeError("Wav2Vec2-BERT feature extraction returned invalid tensors")
-    out = models.semantic_model(
-        input_features=feats.to(device=models.device, dtype=models.dtype),
-        attention_mask=mask.to(models.device),
-        output_hidden_states=True,
-    )
+    out = models.semantic_model(input_features=feats.to(device=models.device, dtype=models.dtype), attention_mask=mask.to(models.device), output_hidden_states=True)
     if out.hidden_states is None or len(out.hidden_states) <= 17:
         raise RuntimeError("Wav2Vec2-BERT did not return semantic layer 17")
     return (out.hidden_states[17] - models.semantic_mean) / models.semantic_standard_deviation
@@ -200,16 +174,11 @@ def _emotion_condition(models: IndexModels, request: IndexTts2Request, reference
             return EmotionCondition(reference.conditioning, base)
         case AudioEmotion(audio=audio, strength=strength):
             cond = _emotion_audio_conditioning(models, audio)
-            vec = models.gpt.merge_emotion_vectors(
-                reference.conditioning, cond, spk_len, torch.tensor([cond.shape[1]], device=models.device), strength
-            )
-            return EmotionCondition(cond, vec)
+            return EmotionCondition(cond, models.gpt.merge_emotion_vectors(reference.conditioning, cond, spk_len, torch.tensor([cond.shape[1]], device=models.device), strength))
         case FactorEmotion(factors=factors, strength=strength, randomize=randomize):
             values = factors.values_in_model_order()
         case TextEmotion(text=text, strength=strength, randomize=randomize):
-            values = load_emotion_text_analyzer(models.emotion_text_model, models.device, models.gpt_dtype).analyze(
-                text or request.text
-            )
+            values = load_emotion_text_analyzer(models.emotion_text_model, models.device, models.gpt_dtype).analyze(text or request.text)
     if len(values) != len(_EMOTION_BIASES):
         raise ValueError("IndexTTS requires eight emotion factors")
     adj = [max(0.0, v) * b for v, b in zip(values, _EMOTION_BIASES, strict=True)]
@@ -217,11 +186,7 @@ def _emotion_condition(models: IndexModels, request: IndexTts2Request, reference
     factors_scaled = [(v * 0.8 / total if total > 0.8 else v) * strength for v in adj]
     vector = torch.zeros_like(base)
     for factor, emo_group, spk_group in zip(factors_scaled, models.emotion_prototypes, models.speaker_prototypes, strict=True):
-        idx = (
-            random.randrange(emo_group.shape[0])
-            if randomize
-            else int(torch.argmax(F.cosine_similarity(reference.style.float(), spk_group.float(), dim=1)))
-        )
+        idx = random.randrange(emo_group.shape[0]) if randomize else int(torch.argmax(F.cosine_similarity(reference.style.float(), spk_group.float(), dim=1)))
         vector = vector + factor * emo_group[idx].unsqueeze(0)
     return EmotionCondition(reference.conditioning, vector + (1 - sum(factors_scaled)) * base)
 
@@ -235,15 +200,12 @@ def _semantic_embeddings(
     emo_len = torch.tensor([emotion.conditioning.shape[1]], device=models.device)
     options = GenerationOptions(
         sampling.do_sample, sampling.top_p, sampling.top_k, sampling.temperature, sampling.length_penalty,
-        sampling.num_beams, sampling.repetition_penalty, sampling.max_mel_tokens,
-        sampling.typical_sampling, sampling.typical_mass,
+        sampling.num_beams, sampling.repetition_penalty, sampling.max_mel_tokens, sampling.typical_sampling, sampling.typical_mass,
     )
     if isinstance(models.semantic_codec, EnhancedCodec):
         assert language is not None
         with measure_stage(timings, "gpt_generation", models.device):
-            codes = models.gpt.inference_speech_2_5(
-                reference.style, text, language, emotion.conditioning, emo_len, emotion.vector, options
-            )
+            codes = models.gpt.inference_speech_2_5(reference.style, text, language, emotion.conditioning, emo_len, emotion.vector, options)
         code_len = _trim_code_length(codes, models.gpt.stop_mel_token)
         if semantic_tokens is not None:
             semantic_tokens.append(codes[0, :code_len].tolist())
@@ -253,20 +215,16 @@ def _semantic_embeddings(
     else:
         spk_len = torch.tensor([reference.conditioning.shape[1]], device=models.device)
         with measure_stage(timings, "gpt_generation", models.device):
-            codes, spk_latent = models.gpt.inference_speech(
-                reference.conditioning, text, emotion.conditioning, spk_len, emo_len, emotion.vector, options
-            )
+            codes, spk_latent = models.gpt.inference_speech(reference.conditioning, text, emotion.conditioning, spk_len, emo_len, emotion.vector, options)
         code_len = _trim_code_length(codes, models.gpt.stop_mel_token)
         codes = codes[:, :code_len]
         if semantic_tokens is not None:
             semantic_tokens.append(codes[0].tolist())
         with measure_stage(timings, "gpt_latent", models.device):
-            latent = models.acoustic.project_gpt_latent(
-                models.gpt(
-                    spk_latent, text, torch.tensor([text.shape[-1]], device=models.device),
-                    codes, torch.tensor([code_len], device=models.device), emotion.conditioning, emotion.vector,
-                )
-            )
+            latent = models.acoustic.project_gpt_latent(models.gpt(
+                spk_latent, text, torch.tensor([text.shape[-1]], device=models.device),
+                codes, torch.tensor([code_len], device=models.device), emotion.conditioning, emotion.vector,
+            ))
         with measure_stage(timings, "semantic_codec", models.device):
             embeddings = models.semantic_codec.quantizer.vq2emb(codes.unsqueeze(1)).transpose(1, 2) + latent
         units = code_len
@@ -281,14 +239,9 @@ def _trim_code_length(codes: Tensor, stop_token: int) -> int:
     return length
 
 
-def _render(
-    models: IndexModels, embeddings: Tensor, target_frames: int, reference: ReferenceFeatures, timings: StageTimings | None
-) -> Tensor:
-    gen_cond = models.acoustic.regulate_length(embeddings, torch.tensor([target_frames], device=models.device))
-    condition = torch.cat((reference.prompt_condition, gen_cond), dim=1)
+def _render(models: IndexModels, embeddings: Tensor, target_frames: int, reference: ReferenceFeatures, timings: StageTimings | None) -> Tensor:
+    condition = torch.cat((reference.prompt_condition, models.acoustic.regulate_length(embeddings, torch.tensor([target_frames], device=models.device))), dim=1)
     with measure_stage(timings, "acoustic_flow", models.device):
-        mel = models.acoustic.generate_mel(
-            condition, torch.tensor([condition.size(1)], device=models.device), reference.mel, reference.style
-        )[:, :, reference.mel.size(-1) :]
+        mel = models.acoustic.generate_mel(condition, torch.tensor([condition.size(1)], device=models.device), reference.mel, reference.style)[:, :, reference.mel.size(-1) :]
     with measure_stage(timings, "vocoder", models.device):
         return models.vocoder(mel.to(models.dtype)).squeeze(1)

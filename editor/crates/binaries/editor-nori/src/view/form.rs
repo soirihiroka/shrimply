@@ -3,7 +3,7 @@ use crate::app::settings::form::Form;
 use nori_ui::{ComboRow, Paragraph, RowGroup, TextField, Theme};
 
 pub(super) struct Layout {
-    feedback: Paragraph,
+    feedback: Option<Paragraph>,
     count: usize,
     fields_height: f32,
     group: RowGroup,
@@ -23,24 +23,21 @@ impl Layout {
         let entry =
             minimum.max(FontId::body().line_height() + FontId::supporting().line_height() + 12.);
         let fields_height = group.extent(count, entry);
-        let feedback = Paragraph::new(
-            &form.feedback,
-            FontId::body(),
-            width,
-            nori_ui::canvas::sp(20.),
-            false,
-        );
+        let feedback = (!form.feedback.is_empty()).then(|| {
+            Paragraph::new(
+                &form.feedback,
+                FontId::body(),
+                width,
+                nori_ui::canvas::sp(20.),
+                false,
+            )
+        });
         Self {
             count,
             fields_height,
             group,
             entry,
-            height: fields_height
-                + if form.feedback.is_empty() {
-                    0.
-                } else {
-                    feedback.extent() + 8.
-                },
+            height: fields_height + feedback.as_ref().map_or(0., |p| p.extent() + 8.),
             feedback,
         }
     }
@@ -101,10 +98,12 @@ impl Layout {
             (content.height() - self.fields_height - 8.).max(0.),
         );
         form.feedback_bounds = ui.surface_bounds(ui.hit_bounds(status));
-        self.feedback.draw(
-            &ui.painter,
-            status.min,
-            ui.colors().foreground.alpha_multiply(0.65),
-        );
+        if let Some(feedback) = &self.feedback {
+            feedback.draw(
+                &ui.painter,
+                status.min,
+                ui.colors().foreground.alpha_multiply(0.65),
+            );
+        }
     }
 }

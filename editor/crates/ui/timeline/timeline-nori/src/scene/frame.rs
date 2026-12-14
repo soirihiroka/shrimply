@@ -1,5 +1,6 @@
 use super::*;
 use crate::drawing::{TimelineInput, active_virtual_tracks, draw_timeline};
+use crate::rows::TrackLayout;
 use crate::timeline_operation::SequenceTimeline;
 use nori::scrollbar::{ScrollAnimation, animate_scroll};
 
@@ -22,8 +23,8 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter) {
         scene.audio_monitor_progress = monitor;
         scene.tools_progress = tools;
         scene.view.track_controls_progress = controls;
-        scene.track_controls_animating = t_act || c_act || m_act;
-        if !scene.track_controls_animating {
+        scene.controls.animating = t_act || c_act || m_act;
+        if !scene.controls.animating {
             scene.controls_animation = None;
         }
     }
@@ -32,10 +33,7 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter) {
     let viewport = scene.track_viewport();
     if viewport.timeline_width <= 0.0 {
         scene.media_refresh.overlay.set(false);
-        scene.overscroll = None;
-        scene.horizontal_scrollbar = Default::default();
-        scene.vertical_scrollbar = Default::default();
-        scene.pending_scrolls.clear();
+        scene.scroll = Default::default();
         painter.rect_filled(scene.viewport, 0, crate::theme::current().view_bg);
         return;
     }
@@ -59,15 +57,12 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter) {
 
     pointer::handle_timeline_input(scene, viewport, frame_step_seconds);
     for (bar, value) in [
-        (
-            &mut scene.horizontal_scrollbar,
-            &mut scene.view.scroll_seconds,
-        ),
-        (&mut scene.vertical_scrollbar, &mut scene.view.scroll_y),
+        (&mut scene.scroll.horizontal, &mut scene.view.scroll_seconds),
+        (&mut scene.scroll.vertical, &mut scene.view.scroll_y),
     ] {
         let mut next = *value;
         if bar.apply_scroll(|v| next = v) {
-            scene.track_controls_animating = true;
+            scene.controls.animating = true;
         }
         *value = next;
     }
@@ -75,6 +70,7 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter) {
     let project_rc = scene.project.clone();
     let source_project = project_rc.borrow();
     let preview_project = scene
+        .drags
         .clip_transition_drag
         .as_ref()
         .filter(|drag| drag.center_resize && drag.target_cut != drag.cut)
@@ -90,9 +86,12 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter) {
                 .then_some(preview)
         });
     let project = preview_project.as_ref().unwrap_or(&source_project);
-    let virtual_tracks =
-        active_virtual_tracks(scene.dragged_group.as_ref(), scene.import_preview.as_ref());
-    let track_content_height = timeline_track_content_height(project, &virtual_tracks);
+    let virtual_tracks = active_virtual_tracks(
+        scene.drags.dragged_group.as_ref(),
+        scene.import_preview.as_ref(),
+    );
+    let layout = TrackLayout::build(project, &virtual_tracks);
+    let track_content_height = (layout.entries.len() + 1).max(1) as f64 * TRACK_HEIGHT;
     let mut final_viewport = viewport;
     final_viewport.track_content_height = track_content_height;
     final_viewport.clamp(&mut scene.view, min_spp);
@@ -101,31 +100,31 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter) {
 
     let waveform_chunks_per_second = waveform::chunks_per_second(project.fps);
     #[cfg(not(target_arch = "wasm32"))]
-    let live_recording = scene
-        .active_audio_recording
-        .as_ref()
-        .and_then(|r| r.draw(waveform_chunks_per_second));
-    #[cfg(not(target_arch = "wasm32"))]
-    let (active_video_recording_key, live_video_recording) = scene.video_recording_draw();
-    #[cfg(target_arch = "wasm32")]
-    let (active_video_recording_key, live_video_recording, live_recording) = (
-        scene.recording_key.filter(|k| k.kind == TrackKind::Video),
+    let (live_recording, active_audio_recording_key, active_video_recording_key) = (
+        scene
+            .active_audio_recording
+            .as_ref()
+            .and_then(|r| r.draw(waveform_chunks_per_second)),
+        scene.active_audio_recording.as_ref().map(|r| r.key),
         None,
+    );
+    #[cfg(target_arch = "wasm32")]
+    let (live_recording, active_audio_recording_key, active_video_recording_key) = (
         None::<LiveRecordingDraw>,
+        scene.recording_key.filter(|k| k.kind == TrackKind::Audio),
+        scene.recording_key.filter(|k| k.kind == TrackKind::Video),
     );
 
     let mut track_control_draw = TrackControlDraw {
-        animation_active: &mut scene.track_controls_animating,
-        buttons: &mut scene.track_buttons,
-        touch: scene.pointer_touch,
+        animation_active: &mut scene.controls.animating,
+        buttons: &mut scene.controls.buttons,
+        touch: scene.pointer.touch,
         touch_pressed: scene
+            .pointer
             .touch_button
             .filter(|tb| !tb.cancelled)
             .map(|tb| tb.button),
-        #[cfg(not(target_arch = "wasm32"))]
-        active_audio_recording_key: scene.active_audio_recording.as_ref().map(|r| r.key),
-        #[cfg(target_arch = "wasm32")]
-        active_audio_recording_key: scene.recording_key.filter(|k| k.kind == TrackKind::Audio),
+        active_audio_recording_key,
         active_video_recording_key,
     };
     let selected_items = selection_state::selected_items(&scene.selection);
@@ -140,6 +139,7 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter) {
             scratch,
             painter,
             project,
+            layout: &layout,
             #[cfg(not(target_arch = "wasm32"))]
             waveforms: &scene.waveforms.values,
             #[cfg(target_arch = "wasm32")]
@@ -154,27 +154,25 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter) {
             selected_tracks: &selected_tracks,
             selected_gap,
             track_control_draw: &mut track_control_draw,
-            ruler_backdrop: scene.options.ruler_backdrop,
+            ruler_backdrop: scene.ruler_backdrop,
             dragged_group: scene
+                .drags
                 .dragged_group
                 .as_ref()
                 .filter(|_| scene.view.drag_moved),
-            folded_drag: scene.folded_drag.as_ref().filter(|d| {
+            folded_drag: scene.drags.folded_drag.as_ref().filter(|d| {
                 scene.view.drag_moved || d.kind != folded_sequence::FoldedDragKind::Move
             }),
-            move_preview: &mut scene.move_preview,
-            drag_pointer: scene.pointer_pos,
+            move_preview: &mut scene.drags.move_preview,
+            drag_pointer: scene.pointer.pos,
             snap_moves: scene.snap_enabled,
-            resize_drag: scene.resize_drag.as_ref(),
-            transition_drag: scene.transition_drag.as_ref(),
-            clip_transition_drag: scene.clip_transition_drag.as_ref(),
+            resize_drag: scene.drags.resize_drag.as_ref(),
+            transition_drag: scene.drags.transition_drag.as_ref(),
+            clip_transition_drag: scene.drags.clip_transition_drag.as_ref(),
             focused_transition,
             import_preview: scene.import_preview.as_ref(),
-            #[cfg(not(target_arch = "wasm32"))]
-            text_drop_preview: scene.text_drop_preview.as_ref(),
-            cut_preview: scene.cut_preview.as_ref(),
+            cut_preview: scene.drags.cut_preview.as_ref(),
             live_recording: live_recording.as_ref(),
-            live_video_recording,
             view: scene.view,
             virtual_tracks: &virtual_tracks,
             width,
@@ -190,7 +188,7 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter) {
         scene
             .waveforms
             .request(&source_project, &visible, scene.wake.clone());
-        scene.track_controls_animating |= waveform_animating && scene.waveforms.loading();
+        scene.controls.animating |= waveform_animating && scene.waveforms.loading();
     }
     #[cfg(target_arch = "wasm32")]
     let _ = waveform_animating;
@@ -227,11 +225,12 @@ impl Scene {
             height,
             ..
         } = viewport;
-        let timeline_x = timeline_x(view);
+        let timeline_x = view.timeline_x();
         if timeline_width <= 0.0 {
             return;
         }
         let painter = &TimelinePainter::new(canvas);
+        let theme = crate::theme::current();
         #[cfg(not(target_arch = "wasm32"))]
         crate::drawing::draw_performance_ranges(
             painter,
@@ -239,10 +238,10 @@ impl Scene {
             view,
             timeline_x,
             timeline_width,
+            theme.view_fg,
         );
-        if view.scroll_y > 0.0 && matches!(self.options.ruler_backdrop, RulerBackdrop::ScrollShadow)
-        {
-            ruler::draw_scroll_shadow(painter, width, crate::theme::current().shade);
+        if view.scroll_y > 0.0 && matches!(self.ruler_backdrop, RulerBackdrop::ScrollShadow) {
+            ruler::draw_scroll_shadow(painter, width, theme.shade);
         }
 
         let playhead_x = time_to_x(player.position.as_secs_f64(), timeline_x, view);
@@ -276,21 +275,30 @@ impl Scene {
             );
         }
 
-        let overscroll = self.overscroll.and_then(|o| {
+        let overscroll = self.scroll.overscroll.and_then(|o| {
             let d =
                 shrimply_components_nori::overshoot_distance(o.distance, o.started_at.elapsed());
             (d > shrimply_components_nori::OVERSHOOT_VISIBLE_DISTANCE).then_some((o.edge, d))
         });
         if overscroll.is_none() {
-            self.overscroll = None;
+            self.scroll.overscroll = None;
         }
         let (horizontal, vertical) = self.scrollbars_for(viewport);
         let h_frame = self
-            .horizontal_scrollbar
-            .frame(Some(horizontal), self.pointer_pos);
-        let v_frame = self.vertical_scrollbar.frame(vertical, self.pointer_pos);
+            .scroll
+            .horizontal
+            .frame(Some(horizontal), self.pointer.pos);
+        let v_frame = self.scroll.vertical.frame(vertical, self.pointer.pos);
         if let Some((edge, distance)) = overscroll {
-            draw_timeline_overscroll(painter, timeline_x, timeline_width, height, edge, distance);
+            draw_timeline_overscroll(
+                painter,
+                timeline_x,
+                timeline_width,
+                height,
+                edge,
+                distance,
+                theme.view_fg,
+            );
         }
         for frame in [v_frame, h_frame] {
             if let Some(bar) = frame.scrollbar {
@@ -303,7 +311,7 @@ impl Scene {
                 }
             }
         }
-        if let Some(cursor) = &self.software_cursor {
+        if let Some(cursor) = &self.pointer.software_cursor {
             cursor.cursor.draw(painter.canvas(), cursor.position);
         }
     }

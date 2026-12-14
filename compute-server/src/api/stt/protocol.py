@@ -3,13 +3,7 @@ from typing import Annotated, Literal, get_args
 from pydantic import BaseModel, Field, TypeAdapter, model_validator
 
 from api.media import AudioUpload
-from api.protocol import (
-    ErrorEvent,
-    ProtocolModel,
-    QueuedEvent,
-    decode_event as _decode,
-    encode_event,
-)
+from api.protocol import ErrorEvent, ProtocolModel, QueuedEvent, decode_event as _decode
 
 type ModelId = Literal[
     "nvidia/parakeet-tdt-0.6b-v3",
@@ -58,38 +52,8 @@ class ResultEvent(BaseModel):
     result: Transcription
 
 
-type WorkerEvent = Annotated[
-    ProgressEvent | ResultEvent | ErrorEvent, Field(discriminator="kind")
-]
-type StreamEvent = Annotated[
-    QueuedEvent | ProgressEvent | ResultEvent | ErrorEvent,
-    Field(discriminator="kind"),
-]
+type WorkerEvent = Annotated[ProgressEvent | ResultEvent | ErrorEvent, Field(discriminator="kind")]
+type StreamEvent = Annotated[QueuedEvent | ProgressEvent | ResultEvent | ErrorEvent, Field(discriminator="kind")]
 TRANSCRIPTION_REQUEST_VALIDATOR = TypeAdapter(TranscriptionRequest)
 WORKER_EVENT_VALIDATOR = TypeAdapter(WorkerEvent)
-
-
-def decode_event(payload: bytes) -> WorkerEvent:
-    return _decode(WORKER_EVENT_VALIDATOR, payload)
-
-
-__all__ = [
-    "ErrorEvent",
-    "MODEL_IDS",
-    "MODEL_ID_VALIDATOR",
-    "ModelId",
-    "ProgressEvent",
-    "QueuedEvent",
-    "ResultEvent",
-    "SAMPLE_RATE",
-    "Segment",
-    "StreamEvent",
-    "TRANSCRIPTION_REQUEST_VALIDATOR",
-    "Transcription",
-    "TranscriptionRequest",
-    "WORKER_EVENT_VALIDATOR",
-    "WorkerEvent",
-    "WorkerState",
-    "decode_event",
-    "encode_event",
-]
+decode_event = lambda payload: _decode(WORKER_EVENT_VALIDATOR, payload)

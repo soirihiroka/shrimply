@@ -93,7 +93,7 @@ impl Hatches {
                     self.density,
                     sin,
                     self.width,
-                    f32::from(u8::from(self.cross)),
+                    super::flag(self.cross),
                 ],
                 [self.length, self.roughness, cos, 0.],
             ],

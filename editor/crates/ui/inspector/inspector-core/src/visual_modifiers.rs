@@ -25,8 +25,6 @@ mod vectorize;
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use sam2::ActiveAnalyses as ActiveSam2Analyses;
-pub use sam2::{ANALYZE_TOOLTIP as SAM2_ANALYZE_TOOLTIP, EDIT_COMMIT as SAM2_EDIT_COMMIT};
-pub use transparent_fill::EDIT_COMMIT as TRANSPARENT_FILL_EDIT_COMMIT;
 
 const TEXT_3D_KEYFRAME_COMMITS: KeyframeCommits = KeyframeCommits {
     toggle: "3d-text-keyframes",
@@ -199,7 +197,7 @@ impl InspectorController {
         extract: impl FnOnce(&mut ModifierEffect) -> Option<&mut T>,
     ) -> Result<&'a mut T, String> {
         project
-            .video_item_mut(video_address(target)?)
+            .video_item_mut(crate::timeline::video_item_address(target)?)
             .and_then(|item| item.modifiers.iter_mut().find(|m| m.id == modifier_id))
             .and_then(|m| extract(&mut m.effect))
             .ok_or_else(|| missing.to_string())
@@ -392,13 +390,6 @@ fn visual_modifier_key(effect: &ModifierEffect) -> String {
         .and_then(|effect| effect.get("kind"))
         .and_then(serde_json::Value::as_str)
         .map_or_else(|| stage.to_string(), |kind| format!("{stage}:{kind}"))
-}
-
-fn video_address(target: &InspectorTarget) -> Result<&ItemAddress, String> {
-    match target {
-        InspectorTarget::Item(address @ ItemAddress::Video { .. }) => Ok(address),
-        _ => Err("inspector target is not a video item".to_string()),
-    }
 }
 
 fn edited_chain(

@@ -56,7 +56,13 @@ pub fn nonnegative(name: &str, value: Fraction) -> Result<Fraction, String> {
             "Animation {name} must be a finite nonnegative duration"
         ));
     }
-    math::timeline_end(0.into(), value)
+    if value > Fraction::from(math::MAX_TIMELINE_SECONDS) {
+        return Err(format!(
+            "duration overflow: resolved end {value}s exceeds the two-hour limit ({}s)",
+            math::MAX_TIMELINE_SECONDS
+        ));
+    }
+    Ok(value)
 }
 
 /// Host placement may exceed two hours without lengthening an individual finite animation.
@@ -67,13 +73,17 @@ pub fn end(start: Fraction, span: Fraction) -> Result<Fraction, String> {
 }
 
 pub(crate) fn sum_ends(values: &[Fraction]) -> Result<Fraction, String> {
-    values
-        .iter()
-        .try_fold(Fraction::from(0), |acc, &v| end(acc, v))
+    let mut acc = Fraction::from(0);
+    for &v in values {
+        viewport(v)?;
+        acc = math::add(acc, v)?;
+    }
+    Ok(acc)
 }
 pub fn writer_end(start: Fraction, duration: Fraction) -> Result<Fraction, String> {
+    viewport(start)?;
     nonnegative("writer duration", duration)?;
-    end(start, duration)
+    math::add(start, duration)
 }
 
 /// A compiled writer keeps its natural interpolation span while its active window is cropped.
@@ -89,6 +99,23 @@ pub struct Interval {
     pub interpolation: Option<(Fraction, Fraction)>,
     pub cycle: Option<crate::cycle::Cycle>,
 }
+impl Interval {
+    pub fn progress(&self, time: Fraction) -> Result<Fraction, String> {
+        let time = self.cycle.map_or(Ok(time), |cycle| cycle.time(time))?;
+        let (start, end) = self.interpolation.unwrap_or((self.start, self.end));
+        let time = if self.interpolation.is_some() {
+            time.max(self.start).min(self.end)
+        } else {
+            time
+        };
+        if time >= end {
+            Ok(Fraction::from(1))
+        } else {
+            math::progress(time, start, end)
+        }
+    }
+}
+
 impl Window {
     pub fn interval(self, start: Fraction, duration: Fraction) -> Result<Option<Interval>, String> {
         let natural_end = end(start, duration)?;
@@ -98,11 +125,7 @@ impl Window {
             }
             viewport(a)?;
             viewport(b)?;
-            if start > b
-                || duration > Fraction::from(0) && start >= b
-                || natural_end < a
-                || duration > Fraction::from(0) && b == a
-            {
+            if start > b || natural_end < a {
                 return Ok(None);
             }
             (start.max(a), natural_end.min(b))

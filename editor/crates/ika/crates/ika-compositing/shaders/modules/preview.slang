@@ -881,22 +881,3 @@ void composite_layer(uint3 id : SV_DispatchThreadID,
   }
   output[idx] = pixel;
 }
-
-[shader("compute")][numthreads(COMPUTE_GROUP_SIZE, 1, 1)]
-void tone_map_hdr(uint3 id : SV_DispatchThreadID, StructuredBuffer<Color> input,
-                  StructuredBuffer<Color> background, RWStructuredBuffer<uint> output,
-                  uniform BufferIndex output_count, uniform float levels) {
-  uint i = id.x;
-  if (i >= output_count)
-    return;
-  Color source = input[i], bg = background[i], value = aces_tone_mapped(source);
-  if (levels > 0.0f) {
-    value.r = floor(value.r * levels) / levels;
-    value.g = floor(value.g * levels) / levels;
-    value.b = floor(value.b * levels) / levels;
-  }
-  value.r = clamp(value.r + bg.r, 0.0f, 1.0f);
-  value.g = clamp(value.g + bg.g, 0.0f, 1.0f);
-  value.b = clamp(value.b + bg.b, 0.0f, 1.0f);
-  output[i] = color_to_rgba(linear_to_srgb(color_with_alpha(value, source.a)));
-}

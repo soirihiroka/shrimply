@@ -270,7 +270,7 @@ mod desktop {
 
     static NEXT_BATCH: AtomicU64 = AtomicU64::new(0);
 
-    pub(crate) fn poll_inspection(
+    fn poll_inspection(
         subscription: &mut Subscription<import::InspectionKey, (), import::MediaInfo>,
     ) -> Option<Result<Arc<import::MediaInfo>, String>> {
         loop {
@@ -658,39 +658,19 @@ mod desktop {
             preparation: Option<ProjectFileInspection>,
         ) -> BatchId {
             let batch = self.reserve_batch();
-            self.push(PendingBatch {
+            self.push_for(
                 batch,
-                target: destination.target,
-                start: destination.start,
-                collision: destination.collision,
-                origin: AssetOrigin::Imported,
-                sync_sources: false,
-                phase: Phase::ProjectFile {
+                AssetOrigin::Imported,
+                destination,
+                false,
+                Phase::ProjectFile {
                     project_path,
                     paths,
                     default_duration,
                     preparation,
                 },
-            })
-            .batch
-        }
-
-        pub fn enqueue(
-            &mut self,
-            paths: impl IntoIterator<Item = PathBuf>,
-            project: &Project,
-            placement: Placement,
-            default_duration: Time,
-        ) -> Result<ImportStart, String> {
-            let batch = self.reserve_batch();
-            self.enqueue_batch(
-                batch,
-                paths.into_iter().collect(),
-                project,
-                destination(project, placement)?,
-                default_duration,
-                AssetOrigin::Imported,
             )
+            .batch
         }
 
         pub fn enqueue_destination(
@@ -721,17 +701,14 @@ mod desktop {
             origin: AssetOrigin,
         ) -> Result<ImportStart, String> {
             crate::external_content::validate_dropped_files(&paths)?;
-            Ok(self.push(PendingBatch {
+            let sync = destination.sync_sources && origin == AssetOrigin::Imported && shared_project();
+            Ok(self.push_for(
                 batch,
-                sync_sources: destination.sync_sources
-                    && origin == AssetOrigin::Imported
-                    && shared_project(),
                 origin,
-                target: destination.target,
-                start: destination.start,
-                collision: destination.collision,
-                phase: Phase::new(paths, project.canvas_size, default_duration),
-            }))
+                destination,
+                sync,
+                Phase::new(paths, project.canvas_size, default_duration),
+            ))
         }
 
         pub fn enqueue_tracks(
@@ -768,21 +745,39 @@ mod desktop {
                 }
             }
             let batch = self.reserve_batch();
-            Ok(self.push(PendingBatch {
-                batch,
-                origin: AssetOrigin::Imported,
-                sync_sources: shared_project(),
+            let dest = Destination {
                 target: Target::Tracks(tracks),
                 start,
                 collision: DragCollisionMode::NewTrack,
-                phase: Phase::new(paths, project.canvas_size, default_duration),
-            }))
+                sync_sources: true,
+            };
+            Ok(self.push_for(
+                batch,
+                AssetOrigin::Imported,
+                dest,
+                shared_project(),
+                Phase::new(paths, project.canvas_size, default_duration),
+            ))
         }
 
-        fn push(&mut self, pending: PendingBatch) -> ImportStart {
-            let needs_remux = matches!(pending.phase, Phase::Pending { .. });
-            let batch = pending.batch;
-            self.pending.push_back(pending);
+        fn push_for(
+            &mut self,
+            batch: BatchId,
+            origin: AssetOrigin,
+            destination: Destination,
+            sync_sources: bool,
+            phase: Phase,
+        ) -> ImportStart {
+            let needs_remux = matches!(phase, Phase::Pending { .. });
+            self.pending.push_back(PendingBatch {
+                batch,
+                origin,
+                target: destination.target,
+                start: destination.start,
+                collision: destination.collision,
+                phase,
+                sync_sources,
+            });
             ImportStart { batch, needs_remux }
         }
 

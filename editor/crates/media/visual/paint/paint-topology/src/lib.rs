@@ -82,9 +82,21 @@ pub fn build(centerlines: &[Vec<Vec2>], canvas_size: Vec2, closure_tolerance: f3
     };
 
     let polylines = finite_runs(centerlines, epsilon);
-    let mut segments = clipped_segments(&polylines, canvas, epsilon);
+    let eps_sq = epsilon * epsilon;
+    let mut segments: Vec<Segment> = polylines
+        .iter()
+        .flat_map(|line| line.windows(2))
+        .filter_map(|pair| clip_to_canvas(pair[0], pair[1], canvas))
+        .filter(|(start, end)| start.distance_squared(*end) > eps_sq)
+        .collect();
     segments.extend(closure_segments(&polylines, canvas, tolerance, epsilon));
-    segments.extend(canvas_segments(canvas));
+    let (tr, bl) = (DVec2::new(canvas.x, 0.0), DVec2::new(0.0, canvas.y));
+    segments.extend([
+        (DVec2::ZERO, tr),
+        (tr, canvas),
+        (canvas, bl),
+        (bl, DVec2::ZERO),
+    ]);
     let (vertices, edges) = split_segments(&segments, epsilon);
     let cycles = walk_cycles(&vertices, &edges, epsilon);
     let faces = assemble_faces(cycles, epsilon);
@@ -157,83 +169,66 @@ fn closure_segments(
     endpoints
         .iter()
         .enumerate()
-        .filter_map(|(index, &(polyline, pt))| {
-            let point = polylines[polyline][pt];
-            let target = nearest_snap_target(
-                point,
-                index,
-                &endpoints,
-                polylines,
-                &prefix_lengths,
-                canvas,
-                tolerance,
-                epsilon,
-            )?;
+        .filter_map(|(endpoint_index, &(self_polyline, self_point))| {
+            let point = polylines[self_polyline][self_point];
+            let mut best: Option<(f64, usize, DVec2)> = None;
+            let mut consider = |target: DVec2, order: usize| {
+                let distance = point.distance(target);
+                if distance <= tolerance
+                    && best.is_none_or(|current| {
+                        distance < current.0 - epsilon
+                            || ((distance - current.0).abs() <= epsilon && order < current.1)
+                    })
+                {
+                    best = Some((distance, order, target));
+                }
+            };
+
+            let clamped = point.clamp(DVec2::ZERO, canvas);
+            for (order, target) in [
+                DVec2::new(0.0, clamped.y),
+                DVec2::new(canvas.x, clamped.y),
+                DVec2::new(clamped.x, 0.0),
+                DVec2::new(clamped.x, canvas.y),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                consider(target, order);
+            }
+
+            for (index, &(polyline, pt)) in endpoints.iter().enumerate() {
+                if index != endpoint_index {
+                    consider(polylines[polyline][pt], 4 + index);
+                }
+            }
+
+            let mut order = 4 + endpoints.len();
+            for (polyline, line) in polylines.iter().enumerate() {
+                let prefix = &prefix_lengths[polyline];
+                let total = *prefix.last().unwrap_or(&0.0);
+                for (segment, pair) in line.windows(2).enumerate() {
+                    let local = self_polyline == polyline && {
+                        let arclength = if self_point == 0 {
+                            prefix[segment]
+                        } else {
+                            total - prefix[segment + 1]
+                        };
+                        arclength <= tolerance + epsilon
+                    };
+                    if !local {
+                        consider(closest_point_on_segment(point, pair[0], pair[1]), order);
+                    }
+                    order += 1;
+                }
+            }
+
+            let target = best?.2;
             (point.distance_squared(target) > eps_sq)
                 .then(|| clip_to_canvas(point, target, canvas))
                 .flatten()
         })
         .collect()
-}
-
-#[allow(clippy::too_many_arguments)]
-fn nearest_snap_target(
-    point: DVec2,
-    endpoint_index: usize,
-    endpoints: &[(usize, usize)],
-    polylines: &[Vec<DVec2>],
-    prefix_lengths: &[Vec<f64>],
-    canvas: DVec2,
-    tolerance: f64,
-    epsilon: f64,
-) -> Option<DVec2> {
-    let mut best: Option<(f64, usize, DVec2)> = None;
-    let mut consider = |target: DVec2, order: usize| {
-        let distance = point.distance(target);
-        if distance <= tolerance
-            && best.is_none_or(|current| {
-                distance < current.0 - epsilon
-                    || ((distance - current.0).abs() <= epsilon && order < current.1)
-            })
-        {
-            best = Some((distance, order, target));
-        }
-    };
-
-    let clamped = point.clamp(DVec2::ZERO, canvas);
-    consider(DVec2::new(0.0, clamped.y), 0);
-    consider(DVec2::new(canvas.x, clamped.y), 1);
-    consider(DVec2::new(clamped.x, 0.0), 2);
-    consider(DVec2::new(clamped.x, canvas.y), 3);
-
-    for (index, &(polyline, pt)) in endpoints.iter().enumerate() {
-        if index != endpoint_index {
-            consider(polylines[polyline][pt], 4 + index);
-        }
-    }
-
-    let (self_polyline, self_point) = endpoints[endpoint_index];
-    let mut order = 4 + endpoints.len();
-    for (polyline, line) in polylines.iter().enumerate() {
-        let prefix = &prefix_lengths[polyline];
-        let total = *prefix.last().unwrap_or(&0.0);
-        for (segment, pair) in line.windows(2).enumerate() {
-            let local = self_polyline == polyline && {
-                let arclength = if self_point == 0 {
-                    prefix[segment]
-                } else {
-                    total - prefix[segment + 1]
-                };
-                arclength <= tolerance + epsilon
-            };
-            if !local {
-                consider(closest_point_on_segment(point, pair[0], pair[1]), order);
-            }
-            order += 1;
-        }
-    }
-
-    best.map(|(_, _, target)| target)
 }
 
 fn closest_point_on_segment(point: DVec2, start: DVec2, end: DVec2) -> DVec2 {
@@ -244,16 +239,6 @@ fn closest_point_on_segment(point: DVec2, start: DVec2, end: DVec2) -> DVec2 {
     } else {
         start + segment * ((point - start).dot(segment) / length_squared).clamp(0.0, 1.0)
     }
-}
-
-fn clipped_segments(polylines: &[Vec<DVec2>], canvas: DVec2, epsilon: f64) -> Vec<Segment> {
-    let eps_sq = epsilon * epsilon;
-    polylines
-        .iter()
-        .flat_map(|line| line.windows(2))
-        .filter_map(|pair| clip_to_canvas(pair[0], pair[1], canvas))
-        .filter(|(start, end)| start.distance_squared(*end) > eps_sq)
-        .collect()
 }
 
 fn clip_to_canvas(start: DVec2, end: DVec2, canvas: DVec2) -> Option<Segment> {
@@ -278,16 +263,6 @@ fn clip_to_canvas(start: DVec2, end: DVec2, canvas: DVec2) -> Option<Segment> {
         }
     }
     Some((start + direction * minimum, start + direction * maximum))
-}
-
-fn canvas_segments(canvas: DVec2) -> [Segment; 4] {
-    let (tl, tr, br, bl) = (
-        DVec2::ZERO,
-        DVec2::new(canvas.x, 0.0),
-        canvas,
-        DVec2::new(0.0, canvas.y),
-    );
-    [(tl, tr), (tr, br), (br, bl), (bl, tl)]
 }
 
 #[derive(Clone, Copy)]
@@ -316,38 +291,37 @@ fn split_segments(segments: &[Segment], epsilon: f64) -> (Vec<DVec2>, Vec<(usize
         })
         .collect();
     let eps_sq = epsilon * epsilon;
+    let eps = DVec2::splat(epsilon);
     let mut parameters = vec![vec![0.0, 1.0]; segments.len()];
-    let hits: Vec<_> = (0..meta.len())
+    let hits: Vec<(usize, usize, f64, f64)> = (0..meta.len())
         .into_par_iter()
-        .map(|left| {
+        .flat_map_iter(|left| {
             let l = meta[left];
-            (left + 1..meta.len())
-                .filter_map(|right| {
-                    let r = meta[right];
-                    if l.max.x + epsilon < r.min.x
-                        || r.max.x + epsilon < l.min.x
-                        || l.max.y + epsilon < r.min.y
-                        || r.max.y + epsilon < l.min.y
-                    {
-                        return None;
-                    }
-                    let (found, count) = intersections(l, r, epsilon, eps_sq);
-                    (count > 0).then_some((right, found, count))
-                })
-                .collect::<Vec<_>>()
+            let l_max = l.max + eps;
+            let meta = &meta;
+            (left + 1..meta.len()).flat_map(move |right| {
+                let r = meta[right];
+                let (found, count) = if l_max.cmplt(r.min).any() || (r.max + eps).cmplt(l.min).any()
+                {
+                    ([(0.0, 0.0); 4], 0)
+                } else {
+                    intersections(l, r, epsilon, eps_sq)
+                };
+                found
+                    .into_iter()
+                    .take(count)
+                    .map(move |(lp, rp)| (left, right, lp, rp))
+            })
         })
         .collect();
-    for (left, hits_for_left) in hits.into_iter().enumerate() {
-        for (right, found, count) in hits_for_left {
-            for &(left_parameter, right_parameter) in &found[..count] {
-                parameters[left].push(left_parameter);
-                parameters[right].push(right_parameter);
-            }
-        }
+    for (left, right, left_parameter, right_parameter) in hits {
+        parameters[left].push(left_parameter);
+        parameters[right].push(right_parameter);
     }
 
     let mut vertices = Vec::new();
-    let mut grid: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
+    let mut grid: HashMap<(i64, i64), usize> = HashMap::new();
+    let mut next: Vec<usize> = Vec::new();
     let mut edges = BTreeSet::new();
     for (&(seg_start, seg_end), mut params) in segments.iter().zip(parameters) {
         params.sort_by(f64::total_cmp);
@@ -358,8 +332,8 @@ fn split_segments(segments: &[Segment], epsilon: f64) -> (Vec<DVec2>, Vec<(usize
             if start.distance_squared(end) <= eps_sq {
                 continue;
             }
-            let start = intern_vertex(&mut vertices, &mut grid, start, epsilon, eps_sq);
-            let end = intern_vertex(&mut vertices, &mut grid, end, epsilon, eps_sq);
+            let start = intern_vertex(&mut vertices, &mut grid, &mut next, start, epsilon, eps_sq);
+            let end = intern_vertex(&mut vertices, &mut grid, &mut next, end, epsilon, eps_sq);
             if start != end {
                 edges.insert((start.min(end), start.max(end)));
             }
@@ -400,15 +374,18 @@ fn intersections(
         return (out, 0);
     }
 
-    for (left_parameter, point) in [(0.0, left.start), (1.0, left.end)] {
-        if let Some(right_parameter) = parameter_on_segment(point, right, eps_sq) {
-            out[count] = (left_parameter, right_parameter);
-            count += 1;
-        }
-    }
-    for (right_parameter, point) in [(0.0, right.start), (1.0, right.end)] {
-        if let Some(left_parameter) = parameter_on_segment(point, left, eps_sq) {
-            out[count] = (left_parameter, right_parameter);
+    for (param, point, other, swap) in [
+        (0.0, left.start, right, false),
+        (1.0, left.end, right, false),
+        (0.0, right.start, left, true),
+        (1.0, right.end, left, true),
+    ] {
+        if let Some(other_param) = parameter_on_segment(point, other, eps_sq) {
+            out[count] = if swap {
+                (other_param, param)
+            } else {
+                (param, other_param)
+            };
             count += 1;
         }
     }
@@ -425,7 +402,8 @@ fn parameter_on_segment(point: DVec2, segment: SegMeta, eps_sq: f64) -> Option<f
 
 fn intern_vertex(
     vertices: &mut Vec<DVec2>,
-    grid: &mut HashMap<(i64, i64), Vec<usize>>,
+    grid: &mut HashMap<(i64, i64), usize>,
+    next: &mut Vec<usize>,
     point: DVec2,
     epsilon: f64,
     eps_sq: f64,
@@ -436,14 +414,14 @@ fn intern_vertex(
     let mut found: Option<usize> = None;
     for dx in -1..=1 {
         for dy in -1..=1 {
-            if let Some(bucket) = grid.get(&(cx + dx, cy + dy)) {
-                for &index in bucket {
-                    if vertices[index].distance_squared(point) <= eps_sq
-                        && found.is_none_or(|best| index < best)
-                    {
-                        found = Some(index);
-                    }
+            let mut index = grid.get(&(cx + dx, cy + dy)).copied().unwrap_or(usize::MAX);
+            while index != usize::MAX {
+                if vertices[index].distance_squared(point) <= eps_sq
+                    && found.is_none_or(|best| index < best)
+                {
+                    found = Some(index);
                 }
+                index = next[index];
             }
         }
     }
@@ -452,7 +430,8 @@ fn intern_vertex(
     }
     let index = vertices.len();
     vertices.push(point);
-    grid.entry((cx, cy)).or_default().push(index);
+    let head = grid.insert((cx, cy), index).unwrap_or(usize::MAX);
+    next.push(head);
     index
 }
 
@@ -518,14 +497,8 @@ fn walk_cycles(vertices: &[DVec2], edges: &[(usize, usize)], epsilon: f64) -> Ve
 }
 
 fn assemble_faces(cycles: Vec<Cycle>, epsilon: f64) -> Vec<Face> {
-    let (mut outers, mut holes) = (Vec::new(), Vec::new());
-    for cycle in cycles {
-        if cycle.signed_area > 0.0 {
-            outers.push(cycle);
-        } else if cycle.signed_area < 0.0 {
-            holes.push(cycle);
-        }
-    }
+    let (mut outers, holes): (Vec<_>, Vec<_>) =
+        cycles.into_iter().partition(|c| c.signed_area > 0.0);
     outers.sort_by(|left, right| compare_loops(&left.points, &right.points));
     let outer_bounds: Vec<Rect> = outers.iter().map(|o| polygon_bounds(&o.points)).collect();
 
@@ -569,14 +542,17 @@ fn assemble_faces(cycles: Vec<Cycle>, epsilon: f64) -> Vec<Face> {
         .collect()
 }
 
-fn polygon_signed_area(points: &[Vec2]) -> f64 {
+fn polygon_edges(points: &[Vec2]) -> impl Iterator<Item = (DVec2, DVec2)> {
     points
         .iter()
         .zip(points.iter().cycle().skip(1))
         .take(points.len())
-        .map(|(left, right)| {
-            f64::from(left.x) * f64::from(right.y) - f64::from(left.y) * f64::from(right.x)
-        })
+        .map(|(&a, &b)| (a.as_dvec2(), b.as_dvec2()))
+}
+
+fn polygon_signed_area(points: &[Vec2]) -> f64 {
+    polygon_edges(points)
+        .map(|(start, end)| start.perp_dot(end))
         .sum::<f64>()
         * 0.5
 }
@@ -600,31 +576,23 @@ fn canonicalize_loop(points: &mut [Vec2]) {
 fn compare_loops(left: &[Vec2], right: &[Vec2]) -> Ordering {
     left.iter()
         .zip(right)
-        .find_map(|(l, r)| {
-            let ord = cmp_vec2(l, r);
-            (ord != Ordering::Equal).then_some(ord)
-        })
+        .map(|(l, r)| cmp_vec2(l, r))
+        .find(|&ord| ord != Ordering::Equal)
         .unwrap_or_else(|| left.len().cmp(&right.len()))
 }
 
 fn polygon_bounds(points: &[Vec2]) -> Rect {
-    let (mut min, mut max) = (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY));
-    for &point in points {
-        min = min.min(point);
-        max = max.max(point);
-    }
+    let (min, max) = points.iter().fold(
+        (Vec2::splat(f32::INFINITY), Vec2::splat(f32::NEG_INFINITY)),
+        |(min, max), &p| (min.min(p), max.max(p)),
+    );
     Rect::from_min_max(min, max)
 }
 
 fn point_in_polygon(point: DVec2, polygon: &[Vec2], epsilon: f64) -> bool {
     let eps_sq = epsilon * epsilon;
     let mut inside = false;
-    for (&start, &end) in polygon
-        .iter()
-        .zip(polygon.iter().cycle().skip(1))
-        .take(polygon.len())
-    {
-        let (start, end) = (start.as_dvec2(), end.as_dvec2());
+    for (start, end) in polygon_edges(polygon) {
         let edge = end - start;
         if closest_point_on_segment(point, start, end).distance_squared(point) <= eps_sq {
             return true;

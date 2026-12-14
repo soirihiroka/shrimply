@@ -3,8 +3,7 @@
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -21,8 +20,8 @@ use shrimply_audio_engine::recording::{
 use shrimply_editor_state::live_state::{self, ActiveRecording, LiveCommand};
 use shrimply_editor_state::player_state::{self, ProjectChange, SharedPlayerState};
 use shrimply_project_document::project::{
-    ItemAddress, ItemKind, ItemRef, LiveAutomation, LiveClip, LiveClipPlacement, LiveDeviceRef,
-    Project, commit_edit_checked,
+    ItemAddress, ItemKind, ItemRef, LiveAutomation, LiveClipPlacement, LiveDeviceRef, Project,
+    commit_edit_checked,
 };
 use shrimply_project_evaluation::{TransformExpressionCache, VisualEvaluation, resolve};
 use shrimply_project_protocol::{
@@ -30,7 +29,9 @@ use shrimply_project_protocol::{
     LiveSessionSummary, LiveStreamKind, MAX_LIVE_FRAME_BYTES,
 };
 use shrimply_project_service::{ProjectClient, live as mesh_live};
-use shrimply_project_types::{DeviceFeatureValue, LiveMediaKind, LiveTelemetryMap};
+use shrimply_project_types::{
+    DeviceDescriptor, DeviceFeatureValue, LiveMediaKind, LiveTelemetryMap,
+};
 use shrimply_property_model::timeline_value::TimelineValue;
 use shrimply_resource_pipeline::CancelToken;
 use shrimply_timeline_edit::selection_state::{self, SharedSelectionState};
@@ -41,13 +42,50 @@ use shrimply_video_recording::live_stream::{
 use shrimply_video_recording::{FinishedVideoRecording, LiveVideoConfig};
 use uuid::Uuid;
 
-#[cfg(not(target_os = "android"))]
-use shrimply_audio_engine::recording::local_audio_devices;
-#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
-use shrimply_video_recording::{LiveSessionEvent, LiveVideoSession};
+use crate::{CancelOnDrop, refresh_inspector};
 
-#[cfg(not(target_os = "android"))]
-const DEVICE_DISCOVERY_INTERVAL: Duration = Duration::from_secs(2);
+#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
+use shrimply_video_recording::{LiveSessionEvent, LiveVideoSession, local_video_devices};
+
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+mod video_stub {
+    use super::*;
+    pub(super) enum LiveSessionEvent {
+        Ready { width: u32, height: u32 },
+        Telemetry(LiveTelemetryMap),
+        RecordingStarted,
+        Cancelled,
+        Recorded(Result<FinishedVideoRecording, String>),
+        Error(String),
+    }
+    pub(super) struct LiveVideoSession;
+    impl LiveVideoSession {
+        pub(super) fn start_screen(_: LiveVideoConfig) -> Result<Self, String> {
+            Err("Live video capture is unsupported on this platform".into())
+        }
+        pub(super) fn start_camera(
+            _: &str,
+            _: LiveVideoConfig,
+            _: LiveTelemetryMap,
+        ) -> Result<Self, String> {
+            Err("Live video capture is unsupported on this platform".into())
+        }
+        pub(super) fn apply_features(&self, _: LiveTelemetryMap) {}
+        pub(super) fn begin_recording(&self, _: Fraction) {}
+        pub(super) fn stop_recording(&self) {}
+        pub(super) fn stop(self) {}
+        pub(super) fn try_event(&self) -> Result<LiveSessionEvent, mpsc::TryRecvError> {
+            Err(mpsc::TryRecvError::Empty)
+        }
+    }
+    #[cfg(not(target_os = "android"))]
+    pub(super) fn local_video_devices(_: &[DeviceDescriptor]) -> Vec<DeviceDescriptor> {
+        Vec::new()
+    }
+}
+#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
+use video_stub::{LiveSessionEvent, LiveVideoSession};
+
 const LIVE_STREAM_CANCEL_POLL: Duration = Duration::from_millis(100);
 const LIVE_VIDEO_PACKET_POLL: Duration = Duration::from_millis(3);
 const LIVE_VIDEO_FALLBACK_LONG_EDGE: u32 = 1280;
@@ -56,13 +94,6 @@ const LIVE_VIDEO_SLOW_FRAME_LIMIT: u8 = 8;
 const REMOTE_STREAM_RETRY_DELAY: Duration = Duration::from_millis(500);
 const INPUT_READY_TIMEOUT: Duration = Duration::from_secs(60);
 const AUDIO_PEAK_PUBLISH_INTERVAL: Duration = Duration::from_millis(50);
-
-struct CancelOnDrop(CancelToken);
-impl Drop for CancelOnDrop {
-    fn drop(&mut self) {
-        self.0.cancel();
-    }
-}
 
 #[derive(Clone, Eq, PartialEq)]
 struct VideoSessionKey {
@@ -77,72 +108,39 @@ struct MicSessionKey {
     sample_rate: Option<u32>,
 }
 
-struct VideoExtra {
+struct ActiveVideo {
+    key: VideoSessionKey,
+    session: Option<LiveVideoSession>,
     overrides: LiveTelemetryMap,
     capture_size: Option<[u32; 2]>,
 }
 
-struct LiveSessionSlot<K, S, E = ()> {
-    key: K,
-    session: S,
-    sfu: Option<SfuPublishBridge>,
-    extra: E,
-}
-
-impl<K, S, E> LiveSessionSlot<K, S, E> {
-    fn ensure_sfu(
-        &mut self,
-        mesh: &mesh_live::MeshSnapshot,
-        local_host_id: &str,
-        item_id: Uuid,
-        kind: LiveStreamKind,
-    ) {
-        if self.sfu.is_none() && mesh.connected {
-            self.sfu = maybe_spawn_sfu_publisher(mesh, local_host_id, item_id, kind);
+impl Drop for ActiveVideo {
+    fn drop(&mut self) {
+        if let Some(session) = self.session.take() {
+            session.stop();
         }
+        let id = self.key.config.item_id;
+        live_preview::clear_item(id);
+        live_state::clear_telemetry(id);
     }
 }
 
-#[cfg(any(target_os = "linux", windows, target_os = "macos"))]
-type ActiveVideoEntry = LiveSessionSlot<VideoSessionKey, LiveVideoSession, VideoExtra>;
-#[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
-type ActiveVideoEntry = LiveSessionSlot<VideoSessionKey, (), VideoExtra>;
-
-type ActiveMicEntry = LiveSessionSlot<MicSessionKey, LiveMicSession>;
-
-fn media_kind(kind: ItemKind) -> LiveMediaKind {
-    if kind == ItemKind::Video {
-        LiveMediaKind::Video
-    } else {
-        LiveMediaKind::Audio
-    }
+struct ActiveMic {
+    item_id: Uuid,
+    key: MicSessionKey,
+    session: LiveMicSession,
 }
 
-fn teardown_stale_sessions<V>(
-    sessions: &mut HashMap<Uuid, V>,
-    desired: &HashSet<Uuid>,
-    recordings: &mut HashMap<Uuid, RecordingPass>,
-    disconnect_error: &str,
-    mut on_remove: impl FnMut(Uuid, V),
-) {
-    let stale: Vec<Uuid> = sessions
-        .keys()
-        .copied()
-        .filter(|id| !desired.contains(id))
-        .collect();
-    for id in stale {
-        if let Some(pass) = recordings.get_mut(&id)
-            && pass.started()
-        {
-            pass.phase = RecordingPhase::Finished(Err(disconnect_error.into()));
-        }
-        if let Some(entry) = sessions.remove(&id) {
-            on_remove(id, entry);
-        }
+impl Drop for ActiveMic {
+    fn drop(&mut self) {
+        clear_live_audio_peak(self.item_id);
+        live_state::clear_telemetry(self.item_id);
     }
 }
 
 struct RemoteStreamHandle {
+    item_id: Uuid,
     _cancel: CancelOnDrop,
     source: LiveDeviceRef,
     kind: LiveStreamKind,
@@ -154,26 +152,47 @@ impl Drop for RemoteStreamHandle {
         if let Some(preview) = self.preview {
             preview.finish();
         }
+        clear_live_audio_peak(self.item_id);
     }
 }
 
 struct SfuPublishBridge {
     _cancel: CancelOnDrop,
+    kind: LiveStreamKind,
     demand: Arc<AtomicBool>,
-    pick_epoch: Arc<AtomicU64>,
-    last_handled_pick_epoch: u64,
+    pick_requested: Arc<AtomicBool>,
 }
 
-impl SfuPublishBridge {
-    fn take_pick_request(&mut self) -> bool {
-        let epoch = self.pick_epoch.load(Ordering::Acquire);
-        if epoch > self.last_handled_pick_epoch {
-            self.last_handled_pick_epoch = epoch;
-            true
-        } else {
-            false
+fn mesh_device<'a>(
+    mesh: &'a mesh_live::MeshSnapshot,
+    media: LiveMediaKind,
+    device: &LiveDeviceRef,
+    local_only: bool,
+) -> Option<&'a DeviceDescriptor> {
+    mesh.device(
+        media,
+        (!local_only).then_some(device.host_id.as_deref()).flatten(),
+        device.device_id.as_deref(),
+    )
+}
+
+fn teardown_stale_sessions<V>(
+    sessions: &mut HashMap<Uuid, V>,
+    desired: &HashSet<Uuid>,
+    recordings: &mut HashMap<Uuid, RecordingPass>,
+    disconnect_error: &str,
+) {
+    sessions.retain(|&id, _| {
+        if desired.contains(&id) {
+            return true;
         }
-    }
+        if let Some(pass) = recordings.get_mut(&id)
+            && pass.started()
+        {
+            pass.phase = RecordingPhase::Finished(Err(disconnect_error.into()));
+        }
+        false
+    });
 }
 
 enum RecordedMedia {
@@ -236,26 +255,28 @@ impl RecordingPass {
     }
 }
 
-pub struct LiveRecordingCoordinator {
-    preview_owner: Uuid,
-    local_host_id: String,
-    video_sessions: HashMap<Uuid, ActiveVideoEntry>,
-    pending_video_publishers: HashMap<Uuid, SfuPublishBridge>,
-    mic_sessions: HashMap<Uuid, ActiveMicEntry>,
+#[derive(Default)]
+struct CoordinatorState {
+    video_sessions: HashMap<Uuid, ActiveVideo>,
+    mic_sessions: HashMap<Uuid, ActiveMic>,
+    sfu_publishers: HashMap<Uuid, SfuPublishBridge>,
     remote_streams: HashMap<Uuid, RemoteStreamHandle>,
     capture_retry: HashMap<Uuid, Instant>,
     screen_pick_pending: HashSet<Uuid>,
     recordings: HashMap<Uuid, RecordingPass>,
-    #[cfg(not(target_os = "android"))]
-    last_mesh_publish: Option<Instant>,
-    #[cfg(not(target_os = "android"))]
-    mesh_publish_in_flight: Arc<AtomicBool>,
     seen_recordings: HashSet<Uuid>,
+    denied_previews: HashMap<Uuid, VideoSessionKey>,
+    last_mesh_publish: Option<Instant>,
+    mesh_publish_in_flight: Arc<AtomicBool>,
     device_revision: u64,
     expression_cache: TransformExpressionCache,
     expression_audio: shrimply_audio_engine::streaming::FrameAudioSampler,
-    #[cfg(target_os = "macos")]
-    denied_previews: HashMap<Uuid, VideoSessionKey>,
+}
+
+pub struct LiveRecordingCoordinator {
+    preview_owner: Uuid,
+    local_host_id: String,
+    state: CoordinatorState,
 }
 
 impl Default for LiveRecordingCoordinator {
@@ -269,23 +290,7 @@ impl LiveRecordingCoordinator {
         Self {
             preview_owner: Uuid::new_v4(),
             local_host_id: mesh_live::local_host_id(),
-            video_sessions: HashMap::new(),
-            pending_video_publishers: HashMap::new(),
-            mic_sessions: HashMap::new(),
-            remote_streams: HashMap::new(),
-            capture_retry: HashMap::new(),
-            screen_pick_pending: HashSet::new(),
-            recordings: HashMap::new(),
-            #[cfg(not(target_os = "android"))]
-            last_mesh_publish: None,
-            #[cfg(not(target_os = "android"))]
-            mesh_publish_in_flight: Arc::new(AtomicBool::new(false)),
-            seen_recordings: HashSet::new(),
-            device_revision: 0,
-            expression_cache: TransformExpressionCache::default(),
-            expression_audio: Default::default(),
-            #[cfg(target_os = "macos")]
-            denied_previews: HashMap::new(),
+            state: CoordinatorState::default(),
         }
     }
 
@@ -296,22 +301,15 @@ impl LiveRecordingCoordinator {
         selection_state: &SharedSelectionState,
     ) {
         let mesh = mesh_live::snapshot();
-
         #[cfg(not(target_os = "android"))]
         self.refresh_device_inventory(&mesh);
-        if self.device_revision != mesh.device_revision {
-            self.device_revision = mesh.device_revision;
-            player_state::refresh_project(
-                player_state,
-                ProjectChange {
-                    inspector: true,
-                    ..Default::default()
-                },
-            );
+        if self.state.device_revision != mesh.device_revision {
+            self.state.device_revision = mesh.device_revision;
+            refresh_inspector(player_state);
         }
 
         if mesh.connected {
-            for pass in self.recordings.values_mut() {
+            for pass in self.state.recordings.values_mut() {
                 if let Some(id) = pass.shared_id
                     && mesh
                         .live_recordings
@@ -322,12 +320,13 @@ impl LiveRecordingCoordinator {
                     pass.stop();
                 }
             }
-            self.seen_recordings
+            self.state
+                .seen_recordings
                 .retain(|id| mesh.live_recordings.iter().any(|r| r.recording_id == *id));
             for rec in &mesh.live_recordings {
                 if rec.clip.source_host_id == self.local_host_id
-                    && !self.recordings.contains_key(&rec.clip.item_id)
-                    && self.seen_recordings.insert(rec.recording_id)
+                    && !self.state.recordings.contains_key(&rec.clip.item_id)
+                    && self.state.seen_recordings.insert(rec.recording_id)
                 {
                     self.accept_recording(&project_cell.borrow(), rec);
                 }
@@ -347,30 +346,28 @@ impl LiveRecordingCoordinator {
                     self.handle_pick_screen(&project_cell.borrow(), &mesh, item_id);
                 }
                 LiveCommand::VideoSourceChanged(item_id) => {
-                    if let Some(pass) = self.recordings.get_mut(&item_id) {
+                    if let Some(pass) = self.state.recordings.get_mut(&item_id) {
                         pass.stop();
                     } else {
-                        self.reset_local_video_session(item_id);
+                        self.state.video_sessions.remove(&item_id);
                     }
-                    self.pending_video_publishers.remove(&item_id);
-                    self.remote_streams.remove(&item_id);
-                    self.capture_retry.remove(&item_id);
-                    self.screen_pick_pending.remove(&item_id);
-                    #[cfg(target_os = "macos")]
-                    self.denied_previews.remove(&item_id);
+                    self.state.sfu_publishers.remove(&item_id);
+                    self.state.remote_streams.remove(&item_id);
+                    self.state.capture_retry.remove(&item_id);
+                    self.state.screen_pick_pending.remove(&item_id);
+                    self.state.denied_previews.remove(&item_id);
                 }
             }
         }
 
         self.poll_video_events();
-
         let selected: HashSet<ItemAddress> =
             selection_state::selected_item_addresses(selection_state, &project_cell.borrow())
                 .into_iter()
                 .collect();
         self.sync_live_sessions(&project_cell.borrow(), &selected, player_state, &mesh);
 
-        let mut active: HashMap<_, _> = mesh
+        let active: HashMap<_, _> = mesh
             .live_recordings
             .iter()
             .map(|r| {
@@ -382,63 +379,54 @@ impl LiveRecordingCoordinator {
                     },
                 )
             })
+            .chain(self.state.recordings.iter().map(|(&id, pass)| {
+                (
+                    id,
+                    ActiveRecording {
+                        sequence_path: pass.address.sequence_path().to_vec(),
+                        manual: pass.manual,
+                    },
+                )
+            }))
             .collect();
-        active.extend(self.recordings.iter().map(|(&id, pass)| {
-            (
-                id,
-                ActiveRecording {
-                    sequence_path: pass.address.sequence_path().to_vec(),
-                    manual: pass.manual,
-                },
-            )
-        }));
         live_preview::set_recording_items(self.preview_owner, active.keys().copied().collect());
         if live_state::set_recordings(active) {
-            player_state::refresh_project(
-                player_state,
-                ProjectChange {
-                    inspector: true,
-                    ..Default::default()
-                },
-            );
+            refresh_inspector(player_state);
         }
         self.step_recordings(project_cell, player_state);
     }
 
     #[cfg(not(target_os = "android"))]
     fn refresh_device_inventory(&mut self, mesh: &mesh_live::MeshSnapshot) {
+        const DEVICE_DISCOVERY_INTERVAL: Duration = Duration::from_secs(2);
         #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
-        let _ = mesh;
+        use video_stub::local_video_devices;
+
         if self
+            .state
             .last_mesh_publish
             .is_some_and(|t| t.elapsed() < DEVICE_DISCOVERY_INTERVAL)
             || self
+                .state
                 .mesh_publish_in_flight
                 .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
                 .is_err()
         {
             return;
         }
-        self.last_mesh_publish = Some(Instant::now());
-        let in_flight = self.mesh_publish_in_flight.clone();
-        #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
-        let previous = Arc::clone(&mesh.local_devices);
+        self.state.last_mesh_publish = Some(Instant::now());
+        let (in_flight, previous) = (
+            self.state.mesh_publish_in_flight.clone(),
+            Arc::clone(&mesh.local_devices),
+        );
         thread::spawn(move || {
-            let devices = local_audio_devices();
-            #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
-            let devices: Vec<_> = devices
+            let devices: Vec<_> = shrimply_audio_engine::recording::local_audio_devices()
                 .into_iter()
-                .chain(shrimply_video_recording::local_video_devices(&previous))
+                .chain(local_video_devices(&previous))
                 .collect();
             mesh_live::set_local_devices(devices.into());
             in_flight.store(false, Ordering::Release);
         });
-    }
-
-    fn trigger_screen_pick(&mut self, item_id: Uuid) {
-        self.reset_local_video_session(item_id);
-        self.capture_retry.remove(&item_id);
-        self.screen_pick_pending.insert(item_id);
     }
 
     fn handle_pick_screen(
@@ -447,11 +435,16 @@ impl LiveRecordingCoordinator {
         mesh: &mesh_live::MeshSnapshot,
         item_id: Uuid,
     ) {
-        let Some(live) = find_live_video(project, item_id) else {
+        let Some(live) = project
+            .live_clip_placements()
+            .into_iter()
+            .find(|c| c.address.kind() == ItemKind::Video && c.address.item_id() == item_id)
+            .map(|c| c.live)
+        else {
             return;
         };
         if !live.source.is_screen()
-            || self.recordings.contains_key(&item_id)
+            || self.state.recordings.contains_key(&item_id)
             || mesh
                 .live_recordings
                 .iter()
@@ -464,7 +457,9 @@ impl LiveRecordingCoordinator {
             .device
             .targets_host(&self.local_host_id, mesh.project_id.is_some())
         {
-            self.trigger_screen_pick(item_id);
+            self.state.video_sessions.remove(&item_id);
+            self.state.capture_retry.remove(&item_id);
+            self.state.screen_pick_pending.insert(item_id);
         } else if mesh.connected
             && let (Some(project_id), Some(client)) = (mesh.project_id, mesh.client.clone())
         {
@@ -477,10 +472,10 @@ impl LiveRecordingCoordinator {
     }
 
     fn can_restart_capture(&mut self, item_id: Uuid) -> bool {
-        if self.capture_retry.contains_key(&item_id) {
+        if self.state.capture_retry.contains_key(&item_id) {
             return false;
         }
-        if let Some(pass) = self.recordings.get_mut(&item_id)
+        if let Some(pass) = self.state.recordings.get_mut(&item_id)
             && pass.started()
         {
             pass.stop();
@@ -498,17 +493,18 @@ impl LiveRecordingCoordinator {
     ) {
         let player = player_state::snapshot(player_state);
         let current_time = player.position;
-        self.capture_retry
+        self.state
+            .capture_retry
             .retain(|_, failed_at| failed_at.elapsed() < REMOTE_STREAM_RETRY_DELAY);
         let mut desired_local_videos = HashSet::new();
-        let mut desired_video_publishers = HashSet::new();
-        let mut desired_remote_streams = HashMap::new();
         let mut desired_local_mics = HashSet::new();
+        let mut desired_sfu = HashMap::new();
+        let mut desired_remote_streams = HashMap::new();
         let mut active = HashSet::new();
 
         for clip in project.live_clip_placements() {
             let item_id = clip.address.item_id();
-            let local_pass = self.recordings.get(&item_id);
+            let local_pass = self.state.recordings.get(&item_id);
             if local_pass.is_some_and(|pass| pass.address != clip.address) {
                 continue;
             }
@@ -523,7 +519,11 @@ impl LiveRecordingCoordinator {
             let owner = mesh.playback_owner(item_id);
             let visible = selected.contains(&clip.address)
                 || (clip.visible_start <= current_time && current_time < clip.visible_end);
-            let media = media_kind(clip.address.kind());
+            let media = if clip.address.kind() == ItemKind::Video {
+                LiveMediaKind::Video
+            } else {
+                LiveMediaKind::Audio
+            };
             let device = &clip.live.source.device;
             if device.targets_host(&self.local_host_id, mesh.project_id.is_some()) {
                 if !(recording_target || peer_recording)
@@ -531,31 +531,23 @@ impl LiveRecordingCoordinator {
                 {
                     continue;
                 }
-                let Some(descriptor) = mesh.device(media, None, device.device_id.as_deref()) else {
+                let Some(descriptor) = mesh_device(mesh, media, device, true) else {
                     continue;
                 };
                 let mut peer_viewing = false;
                 if media == LiveMediaKind::Video && mesh.connected {
-                    desired_video_publishers.insert(item_id);
-                    if !self.video_sessions.contains_key(&item_id)
-                        && !self.pending_video_publishers.contains_key(&item_id)
-                        && let Some(pub_bridge) =
-                            maybe_spawn_sfu_publisher(mesh, &self.local_host_id, item_id, media)
-                    {
-                        self.pending_video_publishers.insert(item_id, pub_bridge);
-                    }
+                    desired_sfu.insert(item_id, LiveStreamKind::Video);
                     peer_viewing = self
-                        .video_sessions
+                        .state
+                        .sfu_publishers
                         .get(&item_id)
-                        .and_then(|e| e.sfu.as_ref())
-                        .or_else(|| self.pending_video_publishers.get(&item_id))
                         .is_some_and(|p| p.demand.load(Ordering::Acquire));
                 }
                 if !(visible
                     || owner.is_some()
                     || peer_viewing
                     || recording_target
-                    || self.screen_pick_pending.contains(&item_id))
+                    || self.state.screen_pick_pending.contains(&item_id))
                     || !active.insert(item_id)
                 {
                     continue;
@@ -582,7 +574,7 @@ impl LiveRecordingCoordinator {
                     let eval =
                         evaluation.get_or_insert_with(|| match project.item(&clip.address) {
                             Some(ItemRef::Video(item)) => {
-                                let audio = self.expression_audio.sample(
+                                let audio = self.state.expression_audio.sample(
                                     project,
                                     playhead,
                                     player.revision,
@@ -599,10 +591,10 @@ impl LiveRecordingCoordinator {
                     match curve {
                         LiveAutomation::Number(c) => DeviceFeatureValue::from_f32_for_kind(
                             kind,
-                            resolve(c, eval, &mut self.expression_cache),
+                            resolve(c, eval, &mut self.state.expression_cache),
                         ),
                         LiveAutomation::Boolean(c) => DeviceFeatureValue::Bool(
-                            resolve(c, eval, &mut self.expression_cache).get(),
+                            resolve(c, eval, &mut self.state.expression_cache).get(),
                         )
                         .validated_for(kind),
                     }
@@ -625,7 +617,6 @@ impl LiveRecordingCoordinator {
                             },
                             overrides,
                             recording_target,
-                            mesh,
                         );
                     }
                     LiveMediaKind::Audio => {
@@ -634,78 +625,62 @@ impl LiveRecordingCoordinator {
                             item_id,
                             device.device_id.clone(),
                             &overrides,
-                            mesh,
                         );
+                        if mesh.connected && self.state.mic_sessions.contains_key(&item_id) {
+                            desired_sfu.insert(item_id, LiveStreamKind::Audio);
+                        }
                     }
                 }
             } else if mesh.connected
                 && device.host_id.is_some()
                 && (visible || peer_recording)
-                && mesh
-                    .device(
-                        media,
-                        device.host_id.as_deref(),
-                        device.device_id.as_deref(),
-                    )
-                    .is_some()
+                && mesh_device(mesh, media, device, false).is_some()
             {
                 desired_remote_streams.insert(item_id, (device.clone(), media));
             }
         }
 
         teardown_stale_sessions(
-            &mut self.video_sessions,
+            &mut self.state.video_sessions,
             &desired_local_videos,
-            &mut self.recordings,
+            &mut self.state.recordings,
             "The video source was disconnected",
-            |id, entry| release_local_video_entry(&mut self.pending_video_publishers, id, entry),
         );
-        self.pending_video_publishers.retain(|id, _| {
-            desired_video_publishers.contains(id) && !self.video_sessions.contains_key(id)
-        });
-        #[cfg(target_os = "macos")]
-        self.denied_previews
+        self.state
+            .denied_previews
             .retain(|id, _| desired_local_videos.contains(id));
-
         teardown_stale_sessions(
-            &mut self.mic_sessions,
+            &mut self.state.mic_sessions,
             &desired_local_mics,
-            &mut self.recordings,
+            &mut self.state.recordings,
             "The audio source was disconnected",
-            |id, _| {
-                clear_live_audio_peak(id);
-                live_state::clear_telemetry(id);
-            },
         );
-
-        let stale_remote: Vec<Uuid> = self
-            .remote_streams
-            .iter()
-            .filter_map(|(&id, h)| {
-                desired_remote_streams
-                    .get(&id)
-                    .is_none_or(|(src, kind)| h.source != *src || h.kind != *kind)
-                    .then_some(id)
-            })
-            .collect();
-        for id in stale_remote {
-            self.remote_streams.remove(&id);
-            clear_live_audio_peak(id);
+        self.state
+            .sfu_publishers
+            .retain(|id, p| desired_sfu.get(id) == Some(&p.kind));
+        if mesh.connected {
+            for (item_id, kind) in desired_sfu {
+                if !self.state.sfu_publishers.contains_key(&item_id)
+                    && let Some(publisher) =
+                        maybe_spawn_sfu_publisher(mesh, &self.local_host_id, item_id, kind)
+                {
+                    self.state.sfu_publishers.insert(item_id, publisher);
+                }
+            }
         }
+        self.state.remote_streams.retain(|id, h| {
+            desired_remote_streams
+                .get(id)
+                .is_some_and(|(src, kind)| h.source == *src && h.kind == *kind)
+        });
         if mesh.connected
             && let (Some(project_id), Some(client)) = (mesh.project_id, mesh.client.as_ref())
         {
             for (item_id, (source, kind)) in desired_remote_streams {
-                self.remote_streams.entry(item_id).or_insert_with(|| {
+                self.state.remote_streams.entry(item_id).or_insert_with(|| {
                     spawn_remote_subscriber(client.clone(), project_id, item_id, source, kind)
                 });
             }
-        }
-    }
-
-    fn reset_local_video_session(&mut self, item_id: Uuid) {
-        if let Some(entry) = self.video_sessions.remove(&item_id) {
-            release_local_video_entry(&mut self.pending_video_publishers, item_id, entry);
         }
     }
 
@@ -715,98 +690,81 @@ impl LiveRecordingCoordinator {
         key: VideoSessionKey,
         overrides: LiveTelemetryMap,
         recording_target: bool,
-        mesh: &mesh_live::MeshSnapshot,
     ) {
-        #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
-        let config = key.config;
         let needs_restart = self
+            .state
             .video_sessions
             .get(&item_id)
             .is_none_or(|e| e.key != key);
-
         if needs_restart {
-            if self.capture_retry.contains_key(&item_id) {
-                return;
-            }
             #[cfg(target_os = "linux")]
-            if key.is_screen
-                && let Some(entry) = self.video_sessions.get_mut(&item_id)
+            if !self.state.capture_retry.contains_key(&item_id)
+                && key.is_screen
+                && let Some(entry) = self.state.video_sessions.get_mut(&item_id)
                 && entry.key.device_id == key.device_id
-                && let LiveVideoSession::Screen(screen) = &mut entry.session
+                && let Some(LiveVideoSession::Screen(screen)) = &mut entry.session
             {
                 if !self
+                    .state
                     .recordings
                     .get(&item_id)
                     .is_some_and(RecordingPass::started)
-                    && screen.reconfigure(config)
+                    && screen.reconfigure(key.config)
                 {
                     entry.key = key;
-                    entry.extra.capture_size = None;
-                    entry.sfu = None;
+                    entry.capture_size = None;
+                    self.state.sfu_publishers.remove(&item_id);
                 }
                 return;
             }
             if !self.can_restart_capture(item_id) {
                 return;
             }
-            if let Some(entry) = self.video_sessions.get_mut(&item_id)
-                && entry.key != key
+            if self
+                .state
+                .video_sessions
+                .get(&item_id)
+                .is_some_and(|e| e.key != key)
             {
-                entry.sfu = None;
+                self.state.sfu_publishers.remove(&item_id);
             }
-            self.reset_local_video_session(item_id);
-            #[cfg(target_os = "macos")]
-            if !recording_target && self.denied_previews.get(&item_id) == Some(&key) {
+            self.state.video_sessions.remove(&item_id);
+            if !recording_target && self.state.denied_previews.get(&item_id) == Some(&key) {
                 return;
             }
-            let can_capture_screen =
-                !key.is_screen || self.screen_pick_pending.remove(&item_id) || recording_target;
-            #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
-            let _ = (can_capture_screen, overrides, mesh);
-            #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
-            if can_capture_screen {
+            if !key.is_screen || self.state.screen_pick_pending.remove(&item_id) || recording_target
+            {
                 let started = if key.is_screen {
-                    LiveVideoSession::start_screen(config)
+                    LiveVideoSession::start_screen(key.config)
                 } else {
-                    LiveVideoSession::start_camera(&key.device_id, config, overrides.clone())
+                    LiveVideoSession::start_camera(&key.device_id, key.config, overrides.clone())
                 };
                 match started {
                     Ok(session) => {
-                        let sfu = self.pending_video_publishers.remove(&item_id).or_else(|| {
-                            maybe_spawn_sfu_publisher(
-                                mesh,
-                                &self.local_host_id,
-                                item_id,
-                                LiveStreamKind::Video,
-                            )
-                        });
-                        self.video_sessions.insert(
+                        self.state.video_sessions.insert(
                             item_id,
-                            ActiveVideoEntry {
+                            ActiveVideo {
                                 key,
-                                session,
-                                sfu,
-                                extra: VideoExtra {
-                                    overrides,
-                                    capture_size: None,
-                                },
+                                session: Some(session),
+                                overrides,
+                                capture_size: None,
                             },
                         );
                     }
                     Err(error) => {
                         tracing::warn!(%item_id, %error, "could not start live video session");
-                        live_state::set_last_error(Some(error));
-                        self.capture_retry.insert(item_id, Instant::now());
+                        self.state.capture_retry.insert(item_id, Instant::now());
                     }
                 }
             }
-        } else if let Some(entry) = self.video_sessions.get_mut(&item_id) {
-            if !entry.key.is_screen && entry.extra.overrides != overrides {
-                #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
-                entry.session.apply_features(overrides.clone());
-                entry.extra.overrides = overrides;
+        } else if let Some(entry) = self.state.video_sessions.get_mut(&item_id)
+            && !entry.key.is_screen
+            && entry.overrides != overrides
+        {
+            if let Some(session) = &entry.session {
+                session.apply_features(overrides.clone());
             }
-            entry.ensure_sfu(mesh, &self.local_host_id, item_id, LiveStreamKind::Video);
+            entry.overrides = overrides;
         }
     }
 
@@ -815,7 +773,6 @@ impl LiveRecordingCoordinator {
         item_id: Uuid,
         device_id: Option<String>,
         overrides: &LiveTelemetryMap,
-        mesh: &mesh_live::MeshSnapshot,
     ) {
         let config = LiveMicConfig::from_features(overrides);
         let key = MicSessionKey {
@@ -823,6 +780,7 @@ impl LiveRecordingCoordinator {
             sample_rate: config.sample_rate(),
         };
         let needs_restart = self
+            .state
             .mic_sessions
             .get(&item_id)
             .is_none_or(|e| e.key != key || e.session.input_failed());
@@ -830,77 +788,67 @@ impl LiveRecordingCoordinator {
             if !self.can_restart_capture(item_id) {
                 return;
             }
-            self.mic_sessions.remove(&item_id);
+            self.state.mic_sessions.remove(&item_id);
             match LiveMicSession::start(item_id, device_id.as_deref(), &config) {
                 Ok(session) => {
                     session.set_monitor(live_state::is_mic_monitored(item_id));
-                    let sfu = maybe_spawn_sfu_publisher(
-                        mesh,
-                        &self.local_host_id,
+                    self.state.mic_sessions.insert(
                         item_id,
-                        LiveStreamKind::Audio,
-                    );
-                    self.mic_sessions.insert(
-                        item_id,
-                        ActiveMicEntry {
+                        ActiveMic {
+                            item_id,
                             key,
                             session,
-                            sfu,
-                            extra: (),
                         },
                     );
                 }
                 Err(error) => {
                     tracing::warn!(%item_id, %error, "could not start live microphone session");
-                    if let Some(pass) = self.recordings.get_mut(&item_id) {
+                    if let Some(pass) = self.state.recordings.get_mut(&item_id) {
                         pass.phase = RecordingPhase::Finished(Err(error));
-                    } else {
-                        live_state::set_last_error(Some(error));
                     }
-                    self.capture_retry.insert(item_id, Instant::now());
+                    self.state.capture_retry.insert(item_id, Instant::now());
                 }
             }
-        } else if let Some(entry) = self.mic_sessions.get_mut(&item_id) {
+        } else if let Some(entry) = self.state.mic_sessions.get_mut(&item_id) {
             entry.session.apply_config(&config);
             live_state::set_telemetry(item_id, entry.session.current_telemetry());
             entry
                 .session
                 .set_monitor(live_state::is_mic_monitored(item_id));
-            entry.ensure_sfu(mesh, &self.local_host_id, item_id, LiveStreamKind::Audio);
         }
     }
 
     fn poll_video_events(&mut self) {
         let mut pick_triggered = Vec::new();
-        #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
         let mut drop_sessions = Vec::new();
 
-        for (&item_id, sfu) in &mut self.pending_video_publishers {
-            if sfu.take_pick_request() {
+        for (&item_id, sfu) in &self.state.sfu_publishers {
+            if sfu.kind == LiveStreamKind::Video
+                && sfu.pick_requested.swap(false, Ordering::AcqRel)
+                && self
+                    .state
+                    .video_sessions
+                    .get(&item_id)
+                    .is_none_or(|e| e.key.is_screen)
+            {
                 pick_triggered.push(item_id);
             }
         }
 
-        #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
-        for (&item_id, entry) in &mut self.video_sessions {
-            if entry
-                .sfu
-                .as_mut()
-                .is_some_and(SfuPublishBridge::take_pick_request)
-                && entry.key.is_screen
-            {
-                pick_triggered.push(item_id);
-            }
+        for (&item_id, entry) in &mut self.state.video_sessions {
+            let Some(session) = &entry.session else {
+                continue;
+            };
             loop {
-                match entry.session.try_event() {
+                match session.try_event() {
                     Ok(LiveSessionEvent::Ready { width, height }) => {
-                        entry.extra.capture_size = Some([width, height]);
+                        entry.capture_size = Some([width, height]);
                     }
                     Ok(LiveSessionEvent::Telemetry(values)) => {
                         live_state::set_telemetry(item_id, values);
                     }
                     Ok(LiveSessionEvent::RecordingStarted) => {
-                        if let Some(pass) = self.recordings.get_mut(&item_id)
+                        if let Some(pass) = self.state.recordings.get_mut(&item_id)
                             && matches!(pass.phase, RecordingPhase::Starting(_))
                         {
                             pass.phase = RecordingPhase::Capturing(Instant::now());
@@ -916,18 +864,14 @@ impl LiveRecordingCoordinator {
                         break;
                     }
                     Ok(LiveSessionEvent::Recorded(Ok(finished))) => {
-                        if let Some(pass) = self.recordings.get_mut(&item_id) {
+                        if let Some(pass) = self.state.recordings.get_mut(&item_id) {
                             pass.phase =
                                 RecordingPhase::Finished(Ok(Some(RecordedMedia::Video(finished))));
                         }
                     }
-                    Ok(LiveSessionEvent::Recorded(Err(error))) => {
-                        tracing::error!(%item_id, %error, "live video recording failed");
-                        drop_sessions.push((item_id, true, Some(error)));
-                        break;
-                    }
-                    Ok(LiveSessionEvent::Error(error)) => {
-                        tracing::error!(%item_id, %error, "live video session error");
+                    Ok(LiveSessionEvent::Recorded(Err(error)))
+                    | Ok(LiveSessionEvent::Error(error)) => {
+                        tracing::error!(%item_id, %error, "live video session failed");
                         drop_sessions.push((item_id, true, Some(error)));
                         break;
                     }
@@ -939,32 +883,27 @@ impl LiveRecordingCoordinator {
                 }
             }
         }
-        #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
         for (id, retry, error) in drop_sessions {
             if retry {
-                self.capture_retry.insert(id, Instant::now());
-            }
-            #[cfg(target_os = "macos")]
-            if !retry
-                && let Some(entry) = self.video_sessions.get(&id)
+                self.state.capture_retry.insert(id, Instant::now());
+            } else if cfg!(target_os = "macos")
+                && let Some(entry) = self.state.video_sessions.get(&id)
                 && !entry.key.is_screen
             {
-                self.denied_previews.insert(id, entry.key.clone());
+                self.state.denied_previews.insert(id, entry.key.clone());
             }
-            if let Some(pass) = self.recordings.get_mut(&id) {
-                if !matches!(pass.phase, RecordingPhase::Finished(_)) {
-                    pass.phase = RecordingPhase::Finished(error.map_or(Ok(None), Err));
-                }
-            } else if error.is_some() {
-                live_state::set_last_error(error);
+            if let Some(pass) = self.state.recordings.get_mut(&id)
+                && !matches!(pass.phase, RecordingPhase::Finished(_))
+            {
+                pass.phase = RecordingPhase::Finished(error.map_or(Ok(None), Err));
             }
-            self.video_sessions.remove(&id);
-            live_preview::clear_item(id);
-            live_state::clear_telemetry(id);
+            self.state.video_sessions.remove(&id);
         }
         for id in pick_triggered {
-            if !self.recordings.contains_key(&id) {
-                self.trigger_screen_pick(id);
+            if !self.state.recordings.contains_key(&id) {
+                self.state.video_sessions.remove(&id);
+                self.state.capture_retry.remove(&id);
+                self.state.screen_pick_pending.insert(id);
             }
         }
     }
@@ -977,7 +916,7 @@ impl LiveRecordingCoordinator {
         manual: bool,
     ) -> Result<(), String> {
         let item_id = address.item_id();
-        if let Some(pass) = self.recordings.get_mut(&item_id) {
+        if let Some(pass) = self.state.recordings.get_mut(&item_id) {
             if &pass.address == address && pass.manual == manual {
                 pass.stop();
             }
@@ -999,15 +938,12 @@ impl LiveRecordingCoordinator {
             .find(|c| &c.address == address && c.forward)
             .ok_or("Recording requires an enabled live clip with forward playback")?;
         let device = &clip.live.source.device;
-        let media = media_kind(address.kind());
-        if mesh
-            .device(
-                media,
-                device.host_id.as_deref(),
-                device.device_id.as_deref(),
-            )
-            .is_none()
-        {
+        let media = if address.kind() == ItemKind::Video {
+            LiveMediaKind::Video
+        } else {
+            LiveMediaKind::Audio
+        };
+        if mesh_device(mesh, media, device, false).is_none() {
             return Err("The recording source is unavailable".into());
         }
         if mesh.project_id.is_some() {
@@ -1032,7 +968,8 @@ impl LiveRecordingCoordinator {
                 },
             ));
         } else {
-            self.recordings
+            self.state
+                .recordings
                 .insert(item_id, RecordingPass::new(clip, None, manual));
         }
         Ok(())
@@ -1060,7 +997,7 @@ impl LiveRecordingCoordinator {
                     == (recording.start_frame, recording.end_frame)
         });
         if let Some(clip) = matched {
-            self.recordings.insert(
+            self.state.recordings.insert(
                 clip.address.item_id(),
                 RecordingPass::new(clip, Some(recording.recording_id), recording.manual),
             );
@@ -1079,26 +1016,27 @@ impl LiveRecordingCoordinator {
         project_cell: &RefCell<Project>,
         player_state: &SharedPlayerState,
     ) {
-        if self.recordings.is_empty() {
+        if self.state.recordings.is_empty() {
             return;
         }
         let now = Instant::now();
         let fps = project_cell.borrow().fps;
         let mut finished = Vec::new();
-        for (&id, pass) in &mut self.recordings {
-            let video = self.video_sessions.get(&id);
-            let mic = self.mic_sessions.get(&id);
+        for (&id, pass) in &mut self.state.recordings {
+            let video = self.state.video_sessions.get(&id);
+            let mic = self.state.mic_sessions.get(&id);
             match pass.phase {
                 RecordingPhase::Waiting(requested) => {
                     let ready = match pass.address.kind() {
-                        ItemKind::Video => video.is_some_and(|e| e.extra.capture_size.is_some()),
+                        ItemKind::Video => video.is_some_and(|e| e.capture_size.is_some()),
                         ItemKind::Audio => mic.is_some(),
                         _ => false,
                     };
                     if ready {
-                        #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
-                        if let Some(entry) = video {
-                            entry.session.begin_recording(entry.key.config.fps);
+                        if let Some(entry) = video
+                            && let Some(session) = &entry.session
+                        {
+                            session.begin_recording(entry.key.config.fps);
                             pass.phase = RecordingPhase::Starting(now);
                             continue;
                         }
@@ -1145,10 +1083,9 @@ impl LiveRecordingCoordinator {
             }
             if matches!(pass.phase, RecordingPhase::StopRequested) {
                 pass.phase = if let Some(entry) = video {
-                    #[cfg(not(any(target_os = "linux", windows, target_os = "macos")))]
-                    let _ = entry;
-                    #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
-                    entry.session.stop_recording();
+                    if let Some(session) = &entry.session {
+                        session.stop_recording();
+                    }
                     RecordingPhase::FinalizingVideo
                 } else {
                     RecordingPhase::Finished(
@@ -1170,71 +1107,72 @@ impl LiveRecordingCoordinator {
             let mut project = project_cell.borrow_mut();
             let mesh = mesh_live::snapshot();
             for id in finished {
-                let completed = self.recordings.remove(&id).expect("finished recording");
-                let device = match project.item(&completed.address) {
-                    Some(ItemRef::Video(item)) => {
-                        item.live_item().map(|l| (LiveMediaKind::Video, l))
-                    }
-                    Some(ItemRef::Audio(item)) => {
-                        item.live_item().map(|l| (LiveMediaKind::Audio, l))
-                    }
-                    _ => None,
-                }
-                .and_then(|(media, live)| {
-                    mesh.device(
-                        media,
-                        live.source.device.host_id.as_deref(),
-                        live.source.device.device_id.as_deref(),
-                    )
-                });
-                let features = device.map_or(&[][..], |d| d.features.as_slice());
-                let mut candidate = project.clone();
-                let (mut rec_video, mut rec_audio) = (false, false);
-                let applied = match completed.phase {
-                    RecordingPhase::Finished(Ok(Some(RecordedMedia::Video(mut media)))) => {
-                        candidate.video_item_mut(&completed.address).map(|item| {
-                            item.file = Asset::from(media.path());
-                            item.source_duration = media.duration;
-                            item.source_width = media.width;
-                            item.source_height = media.height;
-                            item.alpha_mask_video = media.alpha_track_id;
-                            if media.rotation_degrees != 0 {
-                                item.transform.rotation_degrees =
-                                    TimelineValue::new_const(media.rotation_degrees as f32);
-                            }
-                            item.time_offset = completed.source_offset;
-                            item.mark_live_recorded(
-                                std::mem::take(&mut media.recorded_telemetry),
-                                features,
-                            );
-                            media.keep();
-                            rec_video = true;
-                        })
-                    }
-                    RecordingPhase::Finished(Ok(Some(RecordedMedia::Audio(media)))) => {
-                        candidate.audio_item_mut(&completed.address).map(|item| {
-                            item.file = Asset::from(media.path.as_path());
-                            item.source_duration = media.duration;
-                            item.time_offset = completed.source_offset;
-                            item.mark_live_recorded(media.recorded_telemetry, features);
-                            rec_audio = true;
-                        })
-                    }
+                let completed = self
+                    .state
+                    .recordings
+                    .remove(&id)
+                    .expect("finished recording");
+                let media = match completed.phase {
+                    RecordingPhase::Finished(Ok(media)) => media,
                     RecordingPhase::Finished(Err(error)) => {
                         live_state::finish_with_error(error);
                         None
                     }
-                    RecordingPhase::Finished(Ok(None)) => None,
                     _ => unreachable!("completed recording must have an outcome"),
                 };
-                if applied.is_some() {
-                    match commit_edit_checked(&candidate, "record-live-clip") {
-                        Ok(()) => {
-                            *project = candidate;
-                            video |= rec_video;
-                            audio |= rec_audio;
+                if let Some(media) = media {
+                    let features = match project.item(&completed.address) {
+                        Some(ItemRef::Video(item)) => {
+                            item.live_item().map(|l| (LiveMediaKind::Video, l))
                         }
-                        Err(error) => live_state::finish_with_error(error),
+                        Some(ItemRef::Audio(item)) => {
+                            item.live_item().map(|l| (LiveMediaKind::Audio, l))
+                        }
+                        _ => None,
+                    }
+                    .and_then(|(m, live)| mesh_device(&mesh, m, &live.source.device, false))
+                    .map_or(&[][..], |d| d.features.as_slice());
+                    let mut candidate = project.clone();
+                    let is_video = match media {
+                        RecordedMedia::Video(mut media) => {
+                            candidate.video_item_mut(&completed.address).map(|item| {
+                                item.file = Asset::from(media.path());
+                                item.source_duration = media.duration;
+                                item.source_width = media.width;
+                                item.source_height = media.height;
+                                item.alpha_mask_video = media.alpha_track_id;
+                                if media.rotation_degrees != 0 {
+                                    item.transform.rotation_degrees =
+                                        TimelineValue::new_const(media.rotation_degrees as f32);
+                                }
+                                item.time_offset = completed.source_offset;
+                                item.mark_live_recorded(
+                                    std::mem::take(&mut media.recorded_telemetry),
+                                    features,
+                                );
+                                media.keep();
+                                true
+                            })
+                        }
+                        RecordedMedia::Audio(media) => {
+                            candidate.audio_item_mut(&completed.address).map(|item| {
+                                item.file = Asset::from(media.path.as_path());
+                                item.source_duration = media.duration;
+                                item.time_offset = completed.source_offset;
+                                item.mark_live_recorded(media.recorded_telemetry, features);
+                                false
+                            })
+                        }
+                    };
+                    if let Some(is_video) = is_video {
+                        match commit_edit_checked(&candidate, "record-live-clip") {
+                            Ok(()) => {
+                                *project = candidate;
+                                video |= is_video;
+                                audio |= !is_video;
+                            }
+                            Err(error) => live_state::finish_with_error(error),
+                        }
                     }
                 }
                 if let Some(id) = completed.shared_id {
@@ -1260,32 +1198,11 @@ impl Drop for LiveRecordingCoordinator {
     fn drop(&mut self) {
         live_preview::set_recording_items(self.preview_owner, HashSet::new());
         live_state::set_recordings(HashMap::new());
-        self.pending_video_publishers.clear();
-        for (id, entry) in self.video_sessions.drain() {
-            #[cfg(any(target_os = "linux", windows, target_os = "macos"))]
-            entry.session.stop();
-            drop(entry);
-            live_preview::clear_item(id);
-        }
-        for id in self.mic_sessions.drain().map(|(id, _)| id) {
-            clear_live_audio_peak(id);
-        }
-        for id in self.remote_streams.drain().map(|(id, _)| id) {
-            clear_live_audio_peak(id);
-        }
+        self.state.sfu_publishers.clear();
+        self.state.video_sessions.clear();
+        self.state.mic_sessions.clear();
+        self.state.remote_streams.clear();
     }
-}
-
-fn release_local_video_entry(
-    pending: &mut HashMap<Uuid, SfuPublishBridge>,
-    item_id: Uuid,
-    mut entry: ActiveVideoEntry,
-) {
-    if let Some(publisher) = entry.sfu.take() {
-        pending.insert(item_id, publisher);
-    }
-    live_preview::clear_item(item_id);
-    live_state::clear_telemetry(item_id);
 }
 
 fn recording_frames(clip: &LiveClipPlacement<'_>, fps: Fraction) -> (i64, i64) {
@@ -1294,14 +1211,6 @@ fn recording_frames(clip: &LiveClipPlacement<'_>, fps: Fraction) -> (i64, i64) {
         .unwrap_or(start)
         .max(start.saturating_add(1));
     (start, end)
-}
-
-fn find_live_video(project: &Project, item_id: Uuid) -> Option<&LiveClip> {
-    project
-        .live_clip_placements()
-        .into_iter()
-        .find(|c| c.address.kind() == ItemKind::Video && c.address.item_id() == item_id)
-        .map(|c| c.live)
 }
 
 fn maybe_spawn_sfu_publisher(
@@ -1316,9 +1225,9 @@ fn maybe_spawn_sfu_publisher(
     let (project_id, worker_client) = (mesh.project_id?, mesh.client.clone()?);
     let cancel = CancelToken::default();
     let demand = Arc::new(AtomicBool::new(false));
-    let pick_epoch = Arc::new(AtomicU64::new(0));
+    let pick_requested = Arc::new(AtomicBool::new(false));
     let (worker_cancel, worker_demand, worker_pick) =
-        (cancel.clone(), demand.clone(), pick_epoch.clone());
+        (cancel.clone(), demand.clone(), pick_requested.clone());
     let summary = LiveSessionSummary {
         item_id,
         host_id: local_host_id.to_owned(),
@@ -1355,6 +1264,7 @@ fn maybe_spawn_sfu_publisher(
             };
             let mut active_stream: Option<ActivePublishStream> = None;
             let mut last_keyframe_epoch = control.keyframe_epoch;
+            let mut replaced = false;
             while !worker_cancel.is_cancelled() {
                 worker_demand.store(control.streaming_needed, Ordering::Release);
                 if !control.streaming_needed
@@ -1381,21 +1291,24 @@ fn maybe_spawn_sfu_publisher(
                 }
                 let pick = (control.session, control.pick_screen_epoch);
                 if pick.1 > 0 && pick != last_pick {
-                    worker_pick.fetch_add(1, Ordering::AcqRel);
+                    worker_pick.store(true, Ordering::Release);
                 }
                 last_pick = pick;
                 match controls.next(LIVE_STREAM_CANCEL_POLL) {
                     Ok(Some(next)) => control = next,
                     Ok(None) => (),
                     Err(error) if error.live_publisher_replaced() => {
-                        worker_demand.store(false, Ordering::Release);
-                        return;
+                        replaced = true;
+                        break;
                     }
                     Err(_) => break,
                 }
             }
             worker_demand.store(false, Ordering::Release);
             drop(active_stream);
+            if replaced {
+                return;
+            }
             if !worker_cancel.is_cancelled() {
                 thread::sleep(REMOTE_STREAM_RETRY_DELAY);
             }
@@ -1405,9 +1318,9 @@ fn maybe_spawn_sfu_publisher(
 
     Some(SfuPublishBridge {
         _cancel: CancelOnDrop(cancel),
+        kind,
         demand,
-        pick_epoch,
-        last_handled_pick_epoch: 0,
+        pick_requested,
     })
 }
 
@@ -1511,11 +1424,11 @@ fn encode_video_loop(
             Ok(Ok((capture_us, frame))) => {
                 let (w, h) = frame.dimensions();
                 let format = ((w, h), frame.display_dimensions());
-                if last_format != format {
-                    long_edge = STREAM_MAX_LONG_EDGE;
-                    slow_frames = 0;
-                }
                 if encoder.is_none() || last_format != format {
+                    if last_format != format {
+                        long_edge = STREAM_MAX_LONG_EDGE;
+                        slow_frames = 0;
+                    }
                     let (width, height) = stream_dimensions(w, h, long_edge);
                     match LiveVideoEncoder::new(width, height, None, allow_hardware) {
                         Ok(enc) => {
@@ -1567,10 +1480,11 @@ fn encode_video_loop(
                 break;
             }
         };
-        let exceeds_limit = packets
+        if packets
             .iter()
-            .any(|p| p.data.len() + p.alpha_zlib.len() > MAX_LIVE_FRAME_BYTES);
-        if exceeds_limit || slow_frames >= LIVE_VIDEO_SLOW_FRAME_LIMIT {
+            .any(|p| p.data.len() + p.alpha_zlib.len() > MAX_LIVE_FRAME_BYTES)
+            || slow_frames >= LIVE_VIDEO_SLOW_FRAME_LIMIT
+        {
             if long_edge == LIVE_VIDEO_FALLBACK_LONG_EDGE {
                 tracing::warn!(%item_id, "live preview packet exceeds server size limit");
                 break;
@@ -1622,9 +1536,8 @@ fn spawn_remote_subscriber(
                 thread::sleep(REMOTE_STREAM_RETRY_DELAY);
                 continue;
             };
-            let mut decoder: Option<LiveVideoDecoder> = None;
-            let mut format = None;
-            let mut last_sequence: Option<u64> = None;
+            let (mut decoder, mut format, mut last_sequence) =
+                (None::<LiveVideoDecoder>, None, None::<u64>);
             while !worker_cancel.is_cancelled() {
                 let frame = match response.next(LIVE_STREAM_CANCEL_POLL) {
                     Ok(Some(frame)) => frame,
@@ -1667,6 +1580,7 @@ fn spawn_remote_subscriber(
     });
 
     RemoteStreamHandle {
+        item_id,
         _cancel: CancelOnDrop(cancel),
         source,
         kind,

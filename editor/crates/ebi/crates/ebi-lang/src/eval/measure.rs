@@ -100,10 +100,10 @@ impl Runtime<'_, '_> {
         self.charge_work(count as u64, span)
     }
     fn measure_type(&self, expr: &Expr, env: &Env) -> Option<Type> {
-        if let ExprKind::Name(name) = &expr.kind {
-            if let Some(ty) = self.binding_type_of(env.get(name)?) {
-                return Some(ty);
-            }
+        if let ExprKind::Name(name) = &expr.kind
+            && let Some(ty) = env.get(name).and_then(|b| self.binding_type_of(b))
+        {
+            return Some(ty);
         }
         self.checked()
             .and_then(|c| crate::analysis::lookup(expr, c))

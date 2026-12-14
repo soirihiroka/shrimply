@@ -221,43 +221,36 @@ impl VertexLayout {
     }
 }
 
+impl Element {
+    fn scalar_index(&self, name: &str) -> Option<usize> {
+        self.properties.iter().position(
+            |property| matches!(property, Property::Scalar { name: candidate, .. } if candidate == name),
+        )
+    }
+
+    fn required_scalar(&self, name: &str, context: &str) -> Result<usize, PlyError> {
+        self.scalar_index(name)
+            .ok_or_else(|| PlyError(format!("{context}: missing `{name}`")))
+    }
+}
+
 impl PointCloudLayout {
     fn new(element: &Element) -> Result<Self, PlyError> {
-        let index = |name: &str| {
-            element.properties.iter().position(
-                |property| matches!(property, Property::Scalar { name: candidate, .. } if candidate == name),
-            )
-        };
-        let required = |name: &str| {
-            index(name).ok_or_else(|| {
-                PlyError(format!(
-                    "PLY is neither 3D Gaussian Splatting data nor a colored point cloud: missing `{name}`"
-                ))
-            })
-        };
+        let ctx = "PLY is neither 3D Gaussian Splatting data nor a colored point cloud";
+        let req = |name: &str| element.required_scalar(name, ctx);
         Ok(Self {
-            position: [required("x")?, required("y")?, required("z")?],
-            color: [required("red")?, required("green")?, required("blue")?],
+            position: [req("x")?, req("y")?, req("z")?],
+            color: [req("red")?, req("green")?, req("blue")?],
         })
     }
 }
 
 impl GaussianLayout {
     fn new(element: &Element) -> Result<Self, PlyError> {
-        let index = |name: &str| {
-            element.properties.iter().position(
-                |property| matches!(property, Property::Scalar { name: candidate, .. } if candidate == name),
-            )
-        };
-        let required = |name: &str| {
-            index(name).ok_or_else(|| {
-                PlyError(format!(
-                    "PLY is not a 3D Gaussian Splatting file: missing `{name}`"
-                ))
-            })
-        };
+        let req =
+            |name: &str| element.required_scalar(name, "PLY is not a 3D Gaussian Splatting file");
         let rest_count = (0..SH_COEFFICIENTS.saturating_sub(1) * SH_CHANNELS)
-            .take_while(|value| index(&format!("f_rest_{value}")).is_some())
+            .take_while(|value| element.scalar_index(&format!("f_rest_{value}")).is_some())
             .count();
         let spherical_harmonic_degree = match rest_count {
             0 => 0,
@@ -272,13 +265,13 @@ impl GaussianLayout {
         };
         let mut spherical_harmonics = [[None; SH_CHANNELS]; SH_COEFFICIENTS];
         for (channel, value) in spherical_harmonics[0].iter_mut().enumerate() {
-            *value = Some(required(&format!("f_dc_{channel}"))?);
+            *value = Some(req(&format!("f_dc_{channel}"))?);
         }
         let coefficients_per_channel = rest_count / SH_CHANNELS;
         for (coefficient, channels) in spherical_harmonics.iter_mut().enumerate().skip(1) {
             for (channel, value) in channels.iter_mut().enumerate() {
                 if coefficient <= coefficients_per_channel {
-                    *value = index(&format!(
+                    *value = element.scalar_index(&format!(
                         "f_rest_{}",
                         channel * coefficients_per_channel + coefficient - 1
                     ));
@@ -286,20 +279,11 @@ impl GaussianLayout {
             }
         }
         Ok(Self {
-            position: [required("x")?, required("y")?, required("z")?],
+            position: [req("x")?, req("y")?, req("z")?],
             spherical_harmonics,
-            opacity: required("opacity")?,
-            scale: [
-                required("scale_0")?,
-                required("scale_1")?,
-                required("scale_2")?,
-            ],
-            rotation: [
-                required("rot_0")?,
-                required("rot_1")?,
-                required("rot_2")?,
-                required("rot_3")?,
-            ],
+            opacity: req("opacity")?,
+            scale: [req("scale_0")?, req("scale_1")?, req("scale_2")?],
+            rotation: [req("rot_0")?, req("rot_1")?, req("rot_2")?, req("rot_3")?],
             spherical_harmonic_degree,
         })
     }
@@ -517,17 +501,22 @@ fn push_vertex(
     Ok(())
 }
 
+fn finite_value(
+    values: &[f64],
+    index: usize,
+    record: usize,
+    kind: &str,
+    name: &str,
+) -> Result<f32, PlyError> {
+    let value = values[index] as f32;
+    value
+        .is_finite()
+        .then_some(value)
+        .ok_or_else(|| PlyError(format!("{kind} record {record} has non-finite `{name}`")))
+}
+
 fn point(values: &[f64], record: usize, layout: &PointCloudLayout) -> Result<Point, PlyError> {
-    let value = |index: usize, name: &str| -> Result<f32, PlyError> {
-        let value = values[index] as f32;
-        if value.is_finite() {
-            Ok(value)
-        } else {
-            Err(PlyError(format!(
-                "point record {record} has non-finite `{name}`"
-            )))
-        }
-    };
+    let value = |index: usize, name: &str| finite_value(values, index, record, "point", name);
     Ok(Point {
         position: Vec3::new(
             value(layout.position[0], "x")?,
@@ -548,16 +537,7 @@ fn gaussian(
     layout: &GaussianLayout,
     higher_order: &mut Vec<f32>,
 ) -> Result<Gaussian, PlyError> {
-    let value = |index: usize, name: &str| -> Result<f32, PlyError> {
-        let value = values[index] as f32;
-        if value.is_finite() {
-            Ok(value)
-        } else {
-            Err(PlyError(format!(
-                "Gaussian record {record} has non-finite `{name}`"
-            )))
-        }
-    };
+    let value = |index: usize, name: &str| finite_value(values, index, record, "Gaussian", name);
     let opacity = values[layout.opacity];
     if opacity.is_nan() {
         return Err(PlyError(format!(

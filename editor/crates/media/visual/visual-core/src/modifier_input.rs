@@ -271,31 +271,6 @@ pub(crate) struct MaskStore<T> {
     pub connection: Connection,
 }
 
-impl<T> MaskStore<T> {
-    pub fn open(path: &Path, memory_frames: usize, schema: &str) -> Result<Self, String> {
-        Ok(Self {
-            memory: LruCache::builder()
-                .max_size(memory_frames)
-                .build()
-                .expect("valid mask memory cache size"),
-            connection: open_cache_db_at(path, true, schema)?,
-        })
-    }
-
-    pub fn clear_key(&mut self, key: &str, label: &str) -> Result<(), String> {
-        self.memory.retain(|(stored, _), _| stored != key);
-        let tx = self
-            .connection
-            .transaction()
-            .map_err(|e| format!("begin {label} cache reset: {e}"))?;
-        tx.execute("DELETE FROM analyses WHERE cache_key = ?1", params![key])
-            .and_then(|_| tx.execute("DELETE FROM masks WHERE cache_key = ?1", params![key]))
-            .map_err(|e| format!("reset {label} mask cache: {e}"))?;
-        tx.commit()
-            .map_err(|e| format!("commit {label} cache reset: {e}"))
-    }
-}
-
 pub(crate) struct MaskCache<T> {
     store: Arc<Mutex<MaskStore<T>>>,
 }
@@ -326,7 +301,13 @@ impl<T> MaskCache<T> {
 
     pub fn open(path: &Path, memory_frames: usize, schema: &str) -> Result<Self, String> {
         Ok(Self {
-            store: Arc::new(Mutex::new(MaskStore::open(path, memory_frames, schema)?)),
+            store: Arc::new(Mutex::new(MaskStore {
+                memory: LruCache::builder()
+                    .max_size(memory_frames)
+                    .build()
+                    .expect("valid mask memory cache size"),
+                connection: open_cache_db_at(path, true, schema)?,
+            })),
         })
     }
 
@@ -340,26 +321,38 @@ impl<T> MaskCache<T> {
         frame: i64,
         load: impl FnOnce(&Connection) -> Result<Option<Arc<[T]>>, String>,
     ) -> Result<Option<Arc<[T]>>, String> {
-        let mut store = self.store.lock().expect("mask cache lock poisoned");
-        let lookup = (key.to_string(), frame);
-        if let Some(mask) = store.memory.cache_get(&lookup).cloned() {
-            return Ok(Some(mask));
-        }
-        let Some(mask) = load(&store.connection)? else {
-            return Ok(None);
-        };
-        store.memory.cache_set(lookup, mask.clone());
-        Ok(Some(mask))
+        self.with_store(|store| {
+            let lookup = (key.to_string(), frame);
+            if let Some(mask) = store.memory.cache_get(&lookup).cloned() {
+                return Ok(Some(mask));
+            }
+            let Some(mask) = load(&store.connection)? else {
+                return Ok(None);
+            };
+            store.memory.cache_set(lookup, mask.clone());
+            Ok(Some(mask))
+        })
     }
 
     pub fn clear_key(&self, key: &str, label: &str) -> Result<(), String> {
-        self.with_store(|s| s.clear_key(key, label))
+        self.with_store(|store| {
+            store.memory.retain(|(stored, _), _| stored != key);
+            let tx = store
+                .connection
+                .transaction()
+                .map_err(|e| format!("begin {label} cache reset: {e}"))?;
+            tx.execute("DELETE FROM analyses WHERE cache_key = ?1", params![key])
+                .and_then(|_| tx.execute("DELETE FROM masks WHERE cache_key = ?1", params![key]))
+                .map_err(|e| format!("reset {label} mask cache: {e}"))?;
+            tx.commit()
+                .map_err(|e| format!("commit {label} cache reset: {e}"))
+        })
     }
 
     pub fn insert_batch(
         &self,
         key: &str,
-        version: u32,
+        version: i64,
         sql: &str,
         label: &str,
         batch: &[(i64, Vec<u8>)],

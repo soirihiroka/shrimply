@@ -1,22 +1,23 @@
-use std::collections::BTreeMap;
-
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
-use shrimply_project_document::project::Project;
+use shrimply_project_document::project::{Project, text_digest};
 
 use crate::{edit, protocol::*, query, text, to_json};
 
-struct Sha256Writer(Sha256);
-
-impl std::io::Write for Sha256Writer {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        self.0.update(buf);
-        Ok(buf.len())
-    }
-    fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
-    }
-}
+const SNAPSHOT_QUERIES: &[&str] = &[
+    "get_editor_state",
+    "project_get",
+    "get_inspector",
+    "list_scopes",
+    "tracks_list",
+    "player_get",
+    "query_clips",
+    "get_clip",
+    "get_clip_info",
+    "get_track",
+    "query_expressions",
+    "list_project_files",
+    "read_project_file",
+];
 
 pub fn revision(project: &Project) -> Result<String, String> {
     let mut value = to_json(project)?;
@@ -25,17 +26,11 @@ pub fn revision(project: &Project) -> Result<String, String> {
         map.insert("timeline_zoom".into(), Value::Null);
         map.insert("expanded_sequence_paths".into(), Value::Array(Vec::new()));
     }
-    let mut writer = Sha256Writer(Sha256::new());
-    serde_json::to_writer(&mut writer, &value).map_err(text)?;
-    Ok(writer
-        .0
-        .finalize()
-        .iter()
-        .map(|b| format!("{b:02x}"))
-        .collect())
+    Ok(text_digest(&serde_json::to_string(&value).map_err(text)?))
 }
 
-pub fn saved_snapshot(project: Project, project_path: String) -> LiveSnapshot {
+#[cfg(test)]
+pub(crate) fn saved_snapshot(project: Project, project_path: String) -> LiveSnapshot {
     LiveSnapshot {
         project_path,
         player: PlayerSnapshot {
@@ -54,7 +49,7 @@ pub fn saved_snapshot(project: Project, project_path: String) -> LiveSnapshot {
         selected_items: Vec::new(),
         focused_track: None,
         selected_tracks: Vec::new(),
-        asset_revisions: BTreeMap::new(),
+        asset_revisions: std::collections::BTreeMap::new(),
     }
 }
 
@@ -87,7 +82,7 @@ pub fn query_call(name: &str, arguments: Value, snapshot: &LiveSnapshot) -> Resu
         "query_clips" => {
             let mut req = decode!(QueryClipsRequest);
             req.scope.get_or_insert_with(ScopeRef::default);
-            to_json(query::query_clips(snapshot, &req)?)
+            to_json(query::query_clips_in_project(&snapshot.project, &req)?)
         }
         "get_clip" => {
             let req = decode!(GetClipRequest);
@@ -117,22 +112,7 @@ pub fn query_call(name: &str, arguments: Value, snapshot: &LiveSnapshot) -> Resu
 }
 
 pub fn is_snapshot_query(name: &str) -> bool {
-    matches!(
-        name,
-        "get_editor_state"
-            | "project_get"
-            | "get_inspector"
-            | "list_scopes"
-            | "tracks_list"
-            | "player_get"
-            | "query_clips"
-            | "get_clip"
-            | "get_clip_info"
-            | "get_track"
-            | "query_expressions"
-            | "list_project_files"
-            | "read_project_file"
-    )
+    SNAPSHOT_QUERIES.contains(&name)
 }
 
 pub fn edit_request(name: &str, arguments: Value) -> Result<Option<EditRequest>, String> {
@@ -171,18 +151,15 @@ pub fn dry_run(call: &ApiCall, snapshot: &LiveSnapshot) -> Result<Value, String>
         return query_call(&call.name, call.arguments.clone(), snapshot);
     }
     if matches!(call.name.as_str(), "history_undo" | "history_redo") {
-        let mut changes = Vec::new();
-        if let Some(mut candidate) =
-            shrimply_project_document::project::history_destination(call.name == "history_redo")
-        {
-            candidate.copy_view_state_from(&snapshot.project);
-            diff(
-                "",
-                &to_json(&snapshot.project)?,
-                &to_json(candidate)?,
-                &mut changes,
-            );
-        }
+        let changes = match shrimply_project_document::project::history_destination(
+            call.name == "history_redo",
+        ) {
+            Some(mut candidate) => {
+                candidate.copy_view_state_from(&snapshot.project);
+                diff_projects(&snapshot.project, &candidate)?
+            }
+            None => Vec::new(),
+        };
         return Ok(
             json!({"dry_run": true, "base_revision": base_revision, "validation": "complete", "changed": !changes.is_empty(), "changes": changes}),
         );
@@ -207,57 +184,7 @@ pub fn dry_run(call: &ApiCall, snapshot: &LiveSnapshot) -> Result<Value, String>
             deferred.push(json!({"index": index, "operation": operation, "reason": "depends on deferred operations"}));
             continue;
         }
-        let mut is_deferred = true;
-        match operation {
-            EditOperation::InsertFiles(req) => {
-                if let Some(s) = &req.scope {
-                    edit::resolve_scope(&project, s)?;
-                }
-                if req.files.is_empty() {
-                    return Err("insert_files requires at least one source file".into());
-                }
-                for file in &req.files {
-                    if !std::path::Path::new(&file.source).is_file() {
-                        return Err(format!("source file does not exist: {}", file.source));
-                    }
-                    for track in &file.targets {
-                        if project.track(track).is_none() {
-                            return Err("import target track was not found".into());
-                        }
-                    }
-                }
-            }
-            EditOperation::AddMediaBinFiles(req) => edit::validate_media_bin_sources(&req.sources)?,
-            EditOperation::ReplaceClipSource(req) => {
-                edit::source_replacement_target(&project, req)?;
-            }
-            EditOperation::InsertTts(req) => {
-                if let Some(s) = &req.scope {
-                    edit::resolve_scope(&project, s)?;
-                }
-            }
-            EditOperation::InsertProjectEbi(req) => {
-                if let Some(s) = &req.scope {
-                    edit::resolve_scope(&project, s)?;
-                }
-                if req
-                    .track
-                    .as_ref()
-                    .is_some_and(|t| t.kind() != ClipKind::Video || project.track(t).is_none())
-                {
-                    return Err("Ebi insertion requires an existing video target track".into());
-                }
-                validate_project_ebi_path(&project, &req.path)?;
-            }
-            EditOperation::ReplaceProjectEbi(req) => {
-                if project.video_item(&req.address).is_none() {
-                    return Err("Ebi replacement target video clip was not found".into());
-                }
-                validate_project_ebi_path(&project, &req.path)?;
-            }
-            _ => is_deferred = false,
-        }
-        if is_deferred {
+        if edit::validate_deferred(&project, operation)? {
             deferred.push(json!({"index": index, "operation": operation, "reason": "media inspection, conversion, or generation requires execution"}));
             continue;
         }
@@ -270,13 +197,7 @@ pub fn dry_run(call: &ApiCall, snapshot: &LiveSnapshot) -> Result<Value, String>
     if deferred.is_empty() {
         project.validate()?;
     }
-    let mut changes = Vec::new();
-    diff(
-        "",
-        &to_json(&snapshot.project)?,
-        &to_json(&project)?,
-        &mut changes,
-    );
+    let changes = diff_projects(&snapshot.project, &project)?;
     Ok(json!({
         "dry_run": true,
         "base_revision": base_revision,
@@ -288,12 +209,10 @@ pub fn dry_run(call: &ApiCall, snapshot: &LiveSnapshot) -> Result<Value, String>
     }))
 }
 
-fn validate_project_ebi_path(project: &Project, path: &str) -> Result<(), String> {
-    shrimply_project_document::project::validate_text_path(path)?;
-    if project.text_files.get(path).is_none() {
-        return Err(format!("project text file {path:?} does not exist"));
-    }
-    Ok(())
+fn diff_projects(before: &Project, after: &Project) -> Result<Vec<Value>, String> {
+    let mut changes = Vec::new();
+    diff("", &to_json(before)?, &to_json(after)?, &mut changes);
+    Ok(changes)
 }
 
 pub(crate) fn escape_json_pointer(key: &str) -> String {

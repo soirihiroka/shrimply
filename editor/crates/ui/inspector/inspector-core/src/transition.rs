@@ -126,9 +126,6 @@ fn set_kind(
     side: TransitionSide,
     kind: Value,
 ) -> Result<(), String> {
-    fn de<T: serde::de::DeserializeOwned>(v: Value) -> Result<T, String> {
-        serde_json::from_value(v).map_err(|e| format!("invalid inspector value: {e}"))
-    }
     match project
         .item_mut(item)
         .ok_or_else(|| "transition is no longer available".to_string())?
@@ -137,9 +134,9 @@ fn set_kind(
             if side == TransitionSide::Outro
                 && let Some(t) = item.transitions.to_next.as_mut()
             {
-                t.set_kind(de(kind)?);
+                t.set_kind(crate::present::from_json(kind)?);
             } else {
-                let kind: VisualTransitionKind = de(kind)?;
+                let kind: VisualTransitionKind = crate::present::from_json(kind)?;
                 match side {
                     TransitionSide::Intro => item.transitions.intro.as_mut(),
                     TransitionSide::Outro => item.transitions.outro.as_mut(),
@@ -154,7 +151,7 @@ fn set_kind(
                 TransitionSide::Outro => item.transitions.outro.as_mut(),
             }
             .ok_or_else(|| "audio transition is no longer available".to_string())?
-            .kind = de(kind)?;
+            .kind = crate::present::from_json(kind)?;
         }
         ItemMut::Comment(_) | ItemMut::Caption(_) => {
             return Err("captions do not have inspector transitions".to_string());

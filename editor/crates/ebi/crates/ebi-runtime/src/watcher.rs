@@ -319,7 +319,7 @@ impl WatchedSources {
         let (watcher, watched) = &mut *self.watches.lock().expect("Ebi watcher poisoned");
         watched.retain(|dir, _| {
             let keep = paths
-                .range::<Path, _>(dir.as_path()..)
+                .range::<PathBuf, _>(dir..)
                 .next()
                 .is_some_and(|p| p.starts_with(dir));
             if !keep {

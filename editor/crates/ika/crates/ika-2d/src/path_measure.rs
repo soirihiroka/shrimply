@@ -20,7 +20,12 @@ impl Edge {
     }
 }
 
-fn measure(path: &Path, tolerance: f32, close_open: bool) -> Result<(Vec<Edge>, f32), String> {
+fn measure(
+    path: &Path,
+    tolerance: f32,
+    close_open: bool,
+    keep_zero_close: bool,
+) -> Result<(Vec<Edge>, f32), String> {
     let mut edges = Vec::new();
     let mut length = 0.;
     let mut new_contour = true;
@@ -38,7 +43,7 @@ fn measure(path: &Path, tolerance: f32, close_open: bool) -> Result<(Vec<Edge>, 
         if edges.len() == MAX_LINES || !(length + distance).is_finite() {
             return Err("path measurement exceeds its geometry budget".into());
         }
-        if distance > 0. || closes {
+        if distance > 0. || (keep_zero_close && closes) {
             edges.push(Edge {
                 from,
                 to,
@@ -58,16 +63,6 @@ fn to_vec2(point: Point) -> panko::Vec2 {
     panko::Vec2::from_array(point.to_array())
 }
 
-fn measured_edges(
-    path: &Path,
-    tolerance: f32,
-    close_open: bool,
-) -> Result<(Vec<Edge>, f32), String> {
-    let (mut edges, length) = measure(path, tolerance, close_open)?;
-    edges.retain(|edge| edge.end > edge.start);
-    Ok((edges, length))
-}
-
 /// A measured open or closed vector path, with constant-time length and indexed distance lookup.
 pub struct PathMeasure {
     edges: Vec<Edge>,
@@ -76,7 +71,7 @@ pub struct PathMeasure {
 
 impl PathMeasure {
     pub fn new(path: &Path, tolerance: f32) -> Result<Self, String> {
-        let (edges, length) = measured_edges(path, tolerance, false)?;
+        let (edges, length) = measure(path, tolerance, false, false)?;
         Ok(Self { edges, length })
     }
 
@@ -107,7 +102,7 @@ pub fn trim(path: &Path, range: Range<f32>, tolerance: f32) -> Result<Path, Stri
     if range.is_empty() {
         return Ok(output.build());
     }
-    let (edges, length) = measure(path, tolerance, false)?;
+    let (edges, length) = measure(path, tolerance, false, true)?;
     let start = range.start * length;
     let end = range.end * length;
     let mut open = false;
@@ -223,7 +218,7 @@ pub fn sample_closed(
     samples: usize,
     tolerance: f32,
 ) -> Result<Vec<panko::Vec2>, String> {
-    let (edges, length) = measured_edges(path, tolerance, true)?;
+    let (edges, length) = measure(path, tolerance, true, false)?;
     if edges.is_empty() {
         return Ok(vec![to_vec2(bounds(path).center()); samples]);
     }

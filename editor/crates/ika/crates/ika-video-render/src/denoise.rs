@@ -1,13 +1,13 @@
 use crate::{Buffer, Renderer, Submission, device::checked_pixel_bytes};
 
 impl Renderer {
-    pub fn denoise_atrous(
-        &mut self,
+    pub(crate) fn encode_denoise_atrous(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
         input: &Buffer,
         output: &Buffer,
         depth_normal: &Buffer,
         size: (u32, u32),
-        submissions: &mut Vec<Submission>,
     ) -> Result<(), String> {
         let length = checked_pixel_bytes(size.0, size.1, size_of::<[f32; 4]>(), "Denoiser").ok();
         if size.0 == 0
@@ -37,7 +37,28 @@ impl Renderer {
                 .set_val("step", step)?;
             stages.push(args);
         }
-        submissions.push(self.dispatch_batch(&stages, [size.0 as usize, size.1 as usize, 1])?);
+        let extent = [size.0 as usize, size.1 as usize, 1];
+        self.encode_batch_extents(encoder, stages.iter().map(|args| (args, extent)));
+        Ok(())
+    }
+
+    pub fn denoise_atrous(
+        &mut self,
+        input: &Buffer,
+        output: &Buffer,
+        depth_normal: &Buffer,
+        size: (u32, u32),
+        submissions: &mut Vec<Submission>,
+    ) -> Result<(), String> {
+        let mut encoder =
+            self.device
+                .device
+                .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                    label: Some("Ika denoise atrous"),
+                });
+        self.encode_denoise_atrous(&mut encoder, input, output, depth_normal, size)?;
+        let index = self.device.queue.submit(Some(encoder.finish()));
+        submissions.push(Submission::from_index(self.device.clone(), index));
         Ok(())
     }
 }

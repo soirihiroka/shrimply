@@ -1,71 +1,48 @@
 from collections import OrderedDict
-from dataclasses import dataclass
+from typing import Literal
 
+from pydantic import BaseModel, ConfigDict
 import torch
 from torch import Tensor, nn
 
-from api.nn import Activation1d, WeightNormConv1d, WeightNormConvTranspose1d, get_padding
+from api.nn import Activation1d, VocoderResBlock, WeightNormConv1d, WeightNormConvTranspose1d
 from api.tts.index_cuda_graph import CudaGraphCache, replay_cuda_graph
 
 
-@dataclass(frozen=True, slots=True)
-class VocoderConfig:
-    mel_channels: int = 80
-    initial_channels: int = 1_536
+class VocoderConfig(BaseModel):
+    model_config = ConfigDict(extra="ignore", strict=True)
+
+    resblock: Literal["1"] = "1"
+    num_mels: int = 80
+    upsample_initial_channel: int = 1_536
     upsample_rates: tuple[int, ...] = (4, 4, 2, 2, 2, 2)
     upsample_kernel_sizes: tuple[int, ...] = (8, 8, 4, 4, 4, 4)
-    residual_kernel_sizes: tuple[int, ...] = (3, 7, 11)
-    residual_dilations: tuple[tuple[int, ...], ...] = ((1, 3, 5), (1, 3, 5), (1, 3, 5))
+    resblock_kernel_sizes: tuple[int, ...] = (3, 7, 11)
+    resblock_dilation_sizes: tuple[tuple[int, ...], ...] = ((1, 3, 5), (1, 3, 5), (1, 3, 5))
+    activation: Literal["snakebeta"] = "snakebeta"
     snake_logscale: bool = True
-    use_final_tanh: bool = False
-    final_bias: bool = False
-
-    def validate(self) -> None:
-        if len(self.upsample_rates) != len(self.upsample_kernel_sizes):
-            raise ValueError("Vocoder upsample rates and kernels must have equal lengths")
-        if len(self.residual_kernel_sizes) != len(self.residual_dilations):
-            raise ValueError("Vocoder residual kernels and dilations must have equal lengths")
-
-
-class AMPBlock1(nn.Module):
-    def __init__(self, channels: int, kernel_size: int, dilations: tuple[int, ...], logarithmic: bool) -> None:
-        super().__init__()
-        self.convs1 = nn.ModuleList(
-            WeightNormConv1d(channels, channels, kernel_size, get_padding(kernel_size, d), d)
-            for d in dilations
-        )
-        self.convs2 = nn.ModuleList(
-            WeightNormConv1d(channels, channels, kernel_size, get_padding(kernel_size))
-            for _ in dilations
-        )
-        self.activations = nn.ModuleList(Activation1d(channels, logarithmic) for _ in range(2 * len(dilations)))
-
-    def forward(self, values: Tensor) -> Tensor:
-        for i, (c1, c2) in enumerate(zip(self.convs1, self.convs2, strict=True)):
-            values = values + c2(self.activations[2 * i + 1](c1(self.activations[2 * i](values))))
-        return values
+    use_bias_at_final: bool = False
+    use_tanh_at_final: bool = False
 
 
 class Vocoder(nn.Module):
     def __init__(self, config: VocoderConfig = VocoderConfig()) -> None:
         super().__init__()
-        config.validate()
-        self.num_kernels = len(config.residual_kernel_sizes)
-        self.num_upsamples = len(config.upsample_rates)
-        self.conv_pre = WeightNormConv1d(config.mel_channels, config.initial_channels, 7, padding=3)
-        self.ups = nn.ModuleList()
-        self.resblocks = nn.ModuleList()
-        ch = config.initial_channels
+        if len(config.upsample_rates) != len(config.upsample_kernel_sizes) or len(config.resblock_kernel_sizes) != len(config.resblock_dilation_sizes):
+            raise ValueError("Vocoder upsample or residual config lengths do not match")
+        self.num_kernels, self.num_upsamples = len(config.resblock_kernel_sizes), len(config.upsample_rates)
+        self.conv_pre = WeightNormConv1d(config.num_mels, config.upsample_initial_channel, 7, padding=3)
+        self.ups, self.resblocks = nn.ModuleList(), nn.ModuleList()
+        ch = config.upsample_initial_channel
         for rate, k in zip(config.upsample_rates, config.upsample_kernel_sizes, strict=True):
             next_ch = ch // 2
             self.ups.append(nn.ModuleList((WeightNormConvTranspose1d(ch, next_ch, k, rate, (k - rate) // 2),)))
-            for rk, dilations in zip(config.residual_kernel_sizes, config.residual_dilations, strict=True):
-                self.resblocks.append(AMPBlock1(next_ch, rk, dilations, config.snake_logscale))
+            for rk, dilations in zip(config.resblock_kernel_sizes, config.resblock_dilation_sizes, strict=True):
+                self.resblocks.append(VocoderResBlock(next_ch, rk, dilations, WeightNormConv1d, snake=True, logarithmic=config.snake_logscale))
             ch = next_ch
         self.activation_post = Activation1d(ch, config.snake_logscale)
-        self.use_bias_at_final = config.final_bias
-        self.conv_post = WeightNormConv1d(ch, 1, 7, padding=3, bias=config.final_bias)
-        self.use_tanh_at_final = config.use_final_tanh
+        self.use_bias_at_final, self.use_tanh_at_final = config.use_bias_at_final, config.use_tanh_at_final
+        self.conv_post = WeightNormConv1d(ch, 1, 7, padding=3, bias=config.use_bias_at_final)
         self.use_cuda_graph = False
         self._cuda_graphs: CudaGraphCache = OrderedDict()
 

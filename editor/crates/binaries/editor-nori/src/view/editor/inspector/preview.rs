@@ -6,7 +6,6 @@ use shrimply_editor_state::preferences;
 use shrimply_inspector_core::preview::{WaveformClip, media_kind};
 use shrimply_project_document::project::ItemKind;
 use shrimply_timeline_nori::{audio::waveform::Waveform, draw_state::WaveformState, scene::Scene};
-use std::time::Duration;
 
 pub(super) struct Clip<'a> {
     pub inspection: &'a mut Inspection,
@@ -21,7 +20,6 @@ pub(super) struct Clip<'a> {
     pub main: Option<&'a crate::gpu::VideoFrame>,
     pub gpu: &'a mut Gpu,
     pub scale: f32,
-    pub elapsed: Duration,
     pub player: player_state::Snapshot,
 }
 
@@ -166,13 +164,10 @@ impl Clip<'_> {
                 _ => return ui.label(bounds, &shrimply_i18n::text("No preview available"), 13.),
             }
         }
-        spinner::draw(
-            ui.painter.canvas(),
+        ui.draw(
+            nori_ui::Spinner::default(),
             Rect::from_center_size(bounds.center(), Vec2::splat(24.)),
-            ui.theme.colors.window_fg,
-            self.elapsed,
         );
-        ui.controls.animating = true;
     }
 }
 

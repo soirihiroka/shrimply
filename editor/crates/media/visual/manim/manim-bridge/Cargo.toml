@@ -8,7 +8,6 @@ shrimply-trust-core.workspace = true
 shrimply-local-ipc.workspace = true
 cached = { workspace = true, features = ["proc_macro"] }
 hashbrown.workspace = true
-libc.workspace = true
 rmp-serde.workspace = true
 shrimply-asset = { workspace = true }
 shrimply-manim-ir = { workspace = true }

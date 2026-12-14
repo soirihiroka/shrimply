@@ -35,7 +35,7 @@ pub fn brush(paint: &usvg::Paint) -> Result<Brush, String> {
     match paint {
         usvg::Paint::Color(color) => Ok(Brush::solid(svg_color(*color))),
         usvg::Paint::LinearGradient(g) => {
-            let (stops, inverse, spread) = gradient(&**g)?;
+            let (stops, inverse, spread) = gradient(g)?;
             Ok(Brush::linear(
                 stops,
                 Brush::linear_axis(
@@ -47,7 +47,7 @@ pub fn brush(paint: &usvg::Paint) -> Result<Brush, String> {
             ))
         }
         usvg::Paint::RadialGradient(g) => {
-            let (stops, inverse, spread) = gradient(&**g)?;
+            let (stops, inverse, spread) = gradient(g)?;
             let center = Vec2::new(g.cx(), g.cy());
             let radius = g.r().get();
             let inverse = Affine2::from_scale(Vec2::splat(radius.recip()))

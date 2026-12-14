@@ -544,7 +544,9 @@ impl Database {
                         columns
                             .iter()
                             .enumerate()
-                            .map(|(i, name)| Ok((name.clone(), Arc::new(dynamic(row.get_value(i))?))))
+                            .map(|(i, name)| {
+                                Ok((name.clone(), Arc::new(dynamic(row.get_value(i))?)))
+                            })
                             .collect::<Result<_, String>>()?,
                     ),
                     Type::Record(types) => Value::record(

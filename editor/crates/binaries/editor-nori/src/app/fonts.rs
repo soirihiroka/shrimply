@@ -16,16 +16,15 @@ pub(super) struct Destination {
     replace: Option<usize>,
 }
 use shrimply_components_nori::font_grid::{self, FontLoader, FontSpecimen};
-use shrimply_inspector_core::{
-    font_cache::{self, FontSource, GoogleFamily},
-    font_selector::{Browser, GOOGLE_LOOKUP_DELAY},
-};
-use std::sync::{Arc, Mutex};
-#[cfg(not(target_arch = "wasm32"))]
-use std::time::Instant;
-#[cfg(target_arch = "wasm32")]
-use web_time::Instant;
+use shrimply_inspector_core::font_cache::FontSource;
+use shrimply_inspector_core::{font_cache, font_selector::Browser};
 use winit::keyboard::{Key, NamedKey};
+#[cfg(not(target_arch = "wasm32"))]
+use {
+    shrimply_inspector_core::{font_cache::GoogleFamily, font_selector::GOOGLE_LOOKUP_DELAY},
+    std::sync::{Arc, Mutex},
+    web_time::Instant,
+};
 
 #[derive(Clone, Hash, Eq, PartialEq)]
 pub(crate) struct KeyFace(pub String, pub FontSource, pub i64, pub bool);
@@ -37,15 +36,18 @@ pub(crate) struct Fonts {
     pub rows: nori_ui::RecycledList<Action, (usize, usize, u64, u64, u64, u64)>,
     pub selected: (String, bool),
     pub columns: usize,
+    #[cfg(not(target_arch = "wasm32"))]
     lookup: Option<(Instant, u64)>,
+    #[cfg(not(target_arch = "wasm32"))]
     remote: Arc<Mutex<Option<GoogleFamily>>>,
 }
 
 impl Fonts {
     pub(super) fn search(&mut self, query: &str) {
-        let generation = self.browser.set_query(query);
-        if !cfg!(target_arch = "wasm32") {
-            self.lookup = Some((Instant::now() + GOOGLE_LOOKUP_DELAY, generation));
+        let _generation = self.browser.set_query(query);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.lookup = Some((Instant::now() + GOOGLE_LOOKUP_DELAY, _generation));
         }
     }
 
@@ -110,7 +112,6 @@ impl App {
         selected: (String, bool),
         destination: Option<Destination>,
     ) {
-        let remote = Arc::new(Mutex::new(None::<GoogleFamily>));
         let specimen_color = |dark: bool| {
             if dark {
                 panko::Color::<f32>::WHITE
@@ -118,6 +119,8 @@ impl App {
                 panko::Color::<f32>::BLACK
             }
         };
+        #[cfg(not(target_arch = "wasm32"))]
+        let remote = Arc::new(Mutex::new(None::<GoogleFamily>));
         #[cfg(not(target_arch = "wasm32"))]
         let lookup = remote.clone();
         #[cfg(not(target_arch = "wasm32"))]
@@ -146,7 +149,9 @@ impl App {
             selected,
             destination,
             columns: 1,
+            #[cfg(not(target_arch = "wasm32"))]
             lookup: None,
+            #[cfg(not(target_arch = "wasm32"))]
             remote,
         }));
         self.ui.dialog = Some(dialog);
@@ -165,9 +170,12 @@ impl App {
         let lookup = false;
         let poll = fonts.browser.poll();
         if poll.visible_changed {
-            *fonts.remote.lock().expect("font lookup") = fonts.browser.lookup().cloned();
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                *fonts.remote.lock().expect("font lookup") = fonts.browser.lookup().cloned();
+            }
             if matches!(self.ui.controls.captured(), Some(Action::Font(_))) {
-                self.ui.controls.dispatch(nori_ui::ControlEvent::Cancel);
+                self.ui.cancel_controls();
             }
         }
         if let Some(Ok(font)) = poll.activations.into_iter().next() {
@@ -210,9 +218,7 @@ impl App {
                     None,
                 )
             };
-            if let Err(err) = result {
-                self.report(err);
-            }
+            self.report_err(result);
         }
         lookup || poll.changed
     }
@@ -245,9 +251,8 @@ impl App {
             (Key::Named(NamedKey::Enter), _)
                 if self.ui.controls.focused() == Some(Action::Entry) =>
             {
-                if let Err(err) = fonts.choose(0) {
-                    self.report(err);
-                }
+                let res = fonts.choose(0);
+                self.report_err(res);
                 return true;
             }
             _ => return false,

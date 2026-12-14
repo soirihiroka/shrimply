@@ -25,7 +25,7 @@ pub(super) struct Sources {
 }
 
 impl Sources {
-    pub fn decorate(&self, document: &mut SettingsDocument) {
+    pub(super) fn decorate(&self, document: &mut SettingsDocument) {
         if let Some((id, kind)) = &self.pending {
             document.source_picker = Some(SourcePicker {
                 title: text("Add trusted source").into_owned(),
@@ -50,7 +50,11 @@ impl Sources {
         Ok(*expected)
     }
 
-    pub fn apply(&mut self, command: &SettingsCommand, path: Option<&Path>) -> Result<(), String> {
+    pub(super) fn apply(
+        &mut self,
+        command: &SettingsCommand,
+        path: Option<&Path>,
+    ) -> Result<(), String> {
         match command {
             SettingsCommand::TrustPick { kind } => {
                 self.pending = Some((uuid::Uuid::new_v4().to_string(), kind.map(to_kind)));
@@ -105,7 +109,7 @@ impl Sources {
         Ok(())
     }
 
-    pub fn page(&self) -> SettingsPage {
+    pub(super) fn page(&self) -> SettingsPage {
         let (rows, mut controls) = match shrimply_trust_core::entries() {
             Ok(entries) => (
                 entries

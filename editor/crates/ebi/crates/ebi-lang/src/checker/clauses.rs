@@ -2,6 +2,8 @@
 use super::*;
 use ebi_core::math::cast::Cast;
 
+type ClauseMatch<'e> = (Signature, Vec<Option<&'e Expr>>, Vec<Option<Type>>);
+
 impl Checker<'_> {
     pub(super) fn declare_clauses(
         &mut self,
@@ -110,7 +112,7 @@ impl Checker<'_> {
         signatures: &[Signature],
         args: &'e [(Option<String>, Expr)],
         span: Span,
-    ) -> Result<(Signature, Vec<Option<&'e Expr>>, Vec<Option<Type>>), Diagnostic> {
+    ) -> Result<ClauseMatch<'e>, Diagnostic> {
         let first = &signatures[0];
         let ordered = self.signature_arguments(args, first, false, span)?;
         let mut actual = ordered

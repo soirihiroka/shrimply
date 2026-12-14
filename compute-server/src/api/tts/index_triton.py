@@ -9,8 +9,7 @@ def _launch(kernel, grid, *args, **kwargs):
 
 @triton.jit
 def _adaptive_rms_norm_kernel(
-    values, scale, bias, norm_weight, output,
-    scale_row_stride, bias_row_stride, sequence_length,
+    values, scale, bias, norm_weight, output, scale_row_stride, bias_row_stride, sequence_length,
     dimension: tl.constexpr, epsilon: tl.constexpr, block_size: tl.constexpr,
 ):
     row = tl.program_id(0)
@@ -24,14 +23,12 @@ def _adaptive_rms_norm_kernel(
     s = tl.load(scale + param_row * scale_row_stride + cols, mask=mask, other=0.0)
     b = tl.load(bias + param_row * bias_row_stride + cols, mask=mask, other=0.0)
     w = tl.load(norm_weight + cols, mask=mask, other=0.0)
-    normed = (xf * inv_rms).to(x.dtype)
-    tl.store(output + offsets, (s * (normed * w).to(x.dtype)).to(x.dtype) + b, mask=mask)
+    tl.store(output + offsets, (s * ((xf * inv_rms).to(x.dtype) * w).to(x.dtype)).to(x.dtype) + b, mask=mask)
 
 
 @triton.jit
 def _snake_beta_kernel(
-    values, alpha, beta, output, elements, channels, length,
-    logarithmic: tl.constexpr, block_size: tl.constexpr,
+    values, alpha, beta, output, elements, channels, length, logarithmic: tl.constexpr, block_size: tl.constexpr,
 ):
     offsets = tl.program_id(0) * block_size + tl.arange(0, block_size)
     mask = offsets < elements
@@ -63,16 +60,12 @@ def require_triton() -> None:
         raise RuntimeError("IndexTTS Triton kernels require CUDA")
 
 
-def adaptive_rms_norm(
-    values: torch.Tensor, scale: torch.Tensor, bias: torch.Tensor, norm_weight: torch.Tensor, epsilon: float
-) -> torch.Tensor:
+def adaptive_rms_norm(values: torch.Tensor, scale: torch.Tensor, bias: torch.Tensor, norm_weight: torch.Tensor, epsilon: float) -> torch.Tensor:
+    dim = values.shape[-1]
     if values.device.type != "cuda":
         raise RuntimeError("IndexTTS adaptive RMSNorm requires CUDA")
-    dim = values.shape[-1]
-    if values.ndim != 3 or scale.ndim != 3 or bias.shape != scale.shape or scale.shape[-1] != dim or norm_weight.shape != (dim,):
+    if values.ndim != 3 or scale.ndim != 3 or bias.shape != scale.shape or scale.shape[-1] != dim or norm_weight.shape != (dim,) or scale.shape[:2] != (values.shape[0], 1):
         raise ValueError("IndexTTS adaptive RMSNorm received invalid tensor shapes")
-    if scale.shape[0] != values.shape[0] or scale.shape[1] != 1:
-        raise ValueError("IndexTTS adaptive RMSNorm requires one condition per batch")
     x = values.contiguous()
     out = torch.empty_like(x)
     _launch(
@@ -91,20 +84,15 @@ def snake_beta(values: torch.Tensor, alpha: torch.Tensor, beta: torch.Tensor, lo
     x = values.contiguous()
     out = torch.empty_like(x)
     n, block = x.numel(), 256
-    _launch(
-        _snake_beta_kernel, (triton.cdiv(n, block),),
-        x, alpha, beta, out, n, values.shape[1], values.shape[2], logarithmic, block, num_warps=4,
-    )
+    _launch(_snake_beta_kernel, (triton.cdiv(n, block),), x, alpha, beta, out, n, values.shape[1], values.shape[2], logarithmic, block, num_warps=4)
     return out
 
 
 def weight_norm(weight_v: torch.Tensor, weight_g: torch.Tensor, *, inplace: bool = False) -> torch.Tensor:
     if weight_v.device.type != "cuda":
         raise RuntimeError("IndexTTS weight normalization requires CUDA")
-    if weight_v.ndim < 2 or weight_g.numel() != weight_v.shape[0]:
-        raise ValueError("IndexTTS weight normalization dimensions do not match")
-    if inplace and not weight_v.is_contiguous():
-        raise ValueError("In-place IndexTTS weight normalization requires contiguous weights")
+    if weight_v.ndim < 2 or weight_g.numel() != weight_v.shape[0] or (inplace and not weight_v.is_contiguous()):
+        raise ValueError("IndexTTS weight normalization dimensions or contiguity invalid")
     x = weight_v if inplace else weight_v.contiguous()
     rows = x.shape[0]
     cols = x.numel() // rows

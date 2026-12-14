@@ -1,31 +1,24 @@
+macro_rules! map_enum {
+    ($value:expr, $src:path => $dst:path { $($variant:ident),+ $(,)? }) => {
+        match $value {
+            $(<$src>::$variant => <$dst>::$variant,)+
+        }
+    };
+}
+
 mod environment;
 mod math;
 pub use environment::{DecodedEnvironment, load_environment};
 
-use std::{fmt, path::PathBuf, sync::Arc};
+use std::{fmt, sync::Arc};
 
 use panko::{Color, Mat4, Vec3};
 use shrimply_asset::{Asset, AssetSnapshot};
 
 pub use math::{resolve_scene_uniforms, software_bvh};
-pub use obj::{ComputeMaterial, ComputePbr, ComputeVertex, OutputSize, SoftwareBvhNode};
 pub use shrimply_transform_3d::Projection as SceneProjection;
 
 include!(concat!(env!("OUT_DIR"), "/slang_bindings.rs"));
-
-fn compute_pbr(pbr: obj::PbrSettings) -> obj::ComputePbr {
-    obj::ComputePbr::new(
-        [
-            pbr.path_tracing as u32,
-            pbr.light_sampling_quality as u32,
-            pbr.render_quality as u32,
-            pbr.denoising,
-        ],
-        [pbr.subsurface, pbr.clearcoat, pbr.sheen, pbr.transmission],
-        pbr.ior,
-        pbr._padding,
-    )
-}
 
 pub const MAX_SCENE_LIGHTS: usize = 32;
 pub const MAX_SCENE_GROUNDS: usize = 32;
@@ -96,104 +89,15 @@ pub struct SurfaceMaterialParams {
 
 #[derive(Clone, Debug)]
 pub struct SceneRenderParams {
-    pub model_position: Vec3,
-    pub model_anchor: Vec3,
-    pub model_rotation_degrees: Vec3,
-    pub model_rotation_order: shrimply_scene_3d::RotationOrder,
-    pub model_scale: Vec3,
-    pub camera_projection: SceneProjection,
-    pub anti_aliasing: obj::AntiAliasing,
-    pub camera_position: Vec3,
-    pub camera_rotation_degrees: Vec3,
-    pub vertical_fov_degrees: f32,
-    pub orthographic_height: f32,
-    pub focus_distance: f32,
-    pub background_distance: f32,
-    pub background_plane_enabled: bool,
-    pub background_intensity: f32,
-    pub background_address_mode: shrimply_scene_3d::BackgroundAddressMode,
-    pub f_stop: f32,
-    pub exposure_ev: f32,
-    pub base_color_linear: Color,
-    pub metallic: f32,
-    pub roughness: f32,
-    pub subsurface: f32,
-    pub clearcoat: f32,
-    pub sheen: f32,
-    pub transmission: f32,
-    pub ior: f32,
-    pub path_tracing: obj::PathTracingMode,
-    pub light_sampling_quality: obj::LightSamplingQuality,
-    pub denoising: shrimply_scene_3d::DenoisingMethod,
+    pub scene: shrimply_scene_3d::ResolvedObjScene,
     pub render_quality: obj::RenderQuality,
-    pub normal_mode: obj::NormalMode,
+    pub denoising: shrimply_scene_3d::DenoisingMethod,
     pub shading_model: obj::ShadingModel,
-    pub toon_bands: f32,
-    pub toon_texture_filter: obj::ToonTextureFilter,
-    pub toon_color_levels: f32,
-    pub toon_kuwahara_radius: f32,
-    pub toon_kuwahara_strength: f32,
-    pub toon_shadow_kind: obj::ToonShadowKind,
-    pub toon_shadow_color_linear: Color,
-    pub toon_shadow_strength: f32,
-    pub toon_shadow_darkest_tone: f32,
-    pub toon_shadow_dot_size: f32,
-    pub toon_shadow_dot_density: f32,
-    pub toon_shadow_dot_distribution_randomness: f32,
-    pub toon_shadow_dot_size_randomness: f32,
-    pub toon_shadow_line_direction_degrees: f32,
-    pub toon_shadow_line_width: f32,
-    pub toon_shadow_line_density: f32,
-    pub toon_shadow_line_distribution_randomness: f32,
-    pub toon_shadow_line_width_randomness: f32,
-    pub toon_shadow_pattern_softness: f32,
-    pub toon_shadow_crosshatch_angle_degrees: f32,
-    pub toon_shadow_crosshatch_max_directions: f32,
-    pub toon_rim_color_linear: Color,
-    pub toon_rim_strength: f32,
-    pub toon_rim_power: f32,
-    pub toon_specular_size: f32,
-    pub toon_specular_strength: f32,
     pub toon_outline_mode: obj::OutlineMode,
     pub toon_outline_method: obj::OutlineMethod,
-    pub toon_outline_quality: obj::OutlineQuality,
-    pub toon_outline_color_linear: Color,
-    pub toon_outline_width: f32,
-    pub toon_outline_opacity: f32,
-    pub toon_outline_depth_threshold: f32,
-    pub toon_outline_normal_angle_degrees: f32,
-    pub toon_outline_dog_inner_radius: f32,
-    pub toon_outline_dog_radius_ratio: f32,
-    pub toon_outline_dog_threshold: f32,
-    pub toon_outline_dog_sharpness: f32,
-    pub toon_outline_offset_variation: f32,
-    pub toon_outline_width_variation: f32,
-    pub toon_outline_offset_frequency: f32,
-    pub toon_outline_width_frequency: f32,
-    pub toon_outline_aggressiveness: f32,
-    pub toon_outline_noise_seed: u32,
-    pub toon_outline_noise_evolution: f32,
     pub point_lights: Vec<PointLightParams>,
     pub sun_lights: Vec<SunLightParams>,
     pub grounds: Vec<GroundParams>,
-    pub ground_shading_model: obj::ShadingModel,
-    pub ground_toon_shadow_kind: obj::ToonShadowKind,
-    pub ground_toon_shadow_color_linear: Color,
-    pub ground_toon_shadow_strength: f32,
-    pub shadow_receiver_enabled: bool,
-    pub ground_composite_enabled: bool,
-    pub ground_intensity: f32,
-    pub shadow_receiver_position: Vec3,
-    pub shadow_receiver_rotation_degrees: Vec3,
-    pub shadow_receiver_opacity: f32,
-    pub ground_shadow_strength: f32,
-    pub ground_reflection: f32,
-    pub ground_roughness: f32,
-    pub environment_source: shrimply_scene_3d::EnvironmentSource,
-    pub environment_file: Option<Asset>,
-    pub environment_solid_color_linear: Color,
-    pub environment_rotation_degrees: Vec3,
-    pub environment_intensity: f32,
 }
 
 impl SceneRenderParams {
@@ -202,130 +106,29 @@ impl SceneRenderParams {
     }
 }
 
-macro_rules! map_enum {
-    ($value:expr, $src:path => $dst:path { $($variant:ident),+ $(,)? }) => {
-        match $value {
-            $(<$src>::$variant => <$dst>::$variant,)+
-        }
-    };
+pub(crate) fn map_normal_mode(mode: shrimply_scene_3d::NormalMode) -> obj::NormalMode {
+    map_enum!(mode, shrimply_scene_3d::NormalMode => obj::NormalMode {
+        Smooth, Spherical, PnTriangle, Flat
+    })
 }
 
 impl From<&shrimply_scene_3d::ResolvedObjScene> for SceneRenderParams {
     fn from(scene: &shrimply_scene_3d::ResolvedObjScene) -> Self {
-        use shrimply_scene_3d::{
-            AntiAliasing, LightSamplingQuality, NormalMode, PathTracingMode, ShadingModel,
-            ToonOutlineMethod, ToonOutlineMode, ToonOutlineQuality, ToonShadowKind,
-            ToonTextureFilter,
-        };
-        let (m, c, mat, sr, env) = (
-            &scene.model,
-            &scene.camera,
-            &scene.material,
-            &scene.shadow_receiver,
-            &scene.environment,
-        );
-        let (t, o) = (&mat.toon, &mat.toon.outline);
-        let shading_model = map_enum!(mat.shading_model, ShadingModel => obj::ShadingModel {
-            Pbr, Toon, Depth
-        });
-        let toon_shadow_kind = map_enum!(t.shadow_kind, ToonShadowKind => obj::ToonShadowKind {
-            Solid, Dots, Lines, Crosshatch
-        });
-        let toon_shadow_color_linear = t.shadow_color.to_linear();
+        use shrimply_scene_3d::{ShadingModel, ToonOutlineMethod, ToonOutlineMode};
+        let (mat, sr) = (&scene.material, &scene.shadow_receiver);
         Self {
-            model_position: m.position,
-            model_anchor: m.anchor,
-            model_rotation_degrees: m.rotation_degrees,
-            model_rotation_order: m.rotation_order,
-            model_scale: m.scale,
-            camera_projection: c.projection,
-            anti_aliasing: map_enum!(c.anti_aliasing, AntiAliasing => obj::AntiAliasing {
-                None, RotatedGrid2x, Grid4x, Stochastic8x
-            }),
-            camera_position: c.position,
-            camera_rotation_degrees: c.rotation_degrees,
-            vertical_fov_degrees: c.vertical_fov_degrees,
-            orthographic_height: c.orthographic_height,
-            focus_distance: c.focus_distance,
-            background_distance: c.background_distance,
-            background_plane_enabled: c.background_plane_enabled,
-            background_intensity: c.background_intensity,
-            background_address_mode: c.background_address_mode,
-            f_stop: c.f_stop,
-            exposure_ev: c.exposure_ev,
-            base_color_linear: mat.base_color.to_linear(),
-            metallic: mat.metallic,
-            roughness: mat.roughness,
-            subsurface: mat.subsurface,
-            clearcoat: mat.clearcoat,
-            sheen: mat.sheen,
-            transmission: mat.transmission,
-            ior: mat.ior,
-            path_tracing: map_enum!(mat.path_tracing, PathTracingMode => obj::PathTracingMode {
-                Off, Samples1, Samples2, Preview, Samples8, Quality, Samples32, Samples64, Samples128
-            }),
-            light_sampling_quality: map_enum!(mat.light_sampling_quality, LightSamplingQuality => obj::LightSamplingQuality {
-                Rays1, Rays2, Standard, High, Ultra, Rays32, Rays64
-            }),
-            denoising: mat.denoising,
+            scene: scene.clone(),
             render_quality: obj::RenderQuality::Final,
-            normal_mode: map_enum!(mat.normal_mode, NormalMode => obj::NormalMode {
-                Smooth, Spherical, PnTriangle, Flat
+            denoising: mat.denoising,
+            shading_model: map_enum!(mat.shading_model, ShadingModel => obj::ShadingModel {
+                Pbr, Toon, Depth
             }),
-            shading_model,
-            toon_bands: t.bands,
-            toon_texture_filter: map_enum!(t.texture_filter, ToonTextureFilter => obj::ToonTextureFilter {
-                Direct, Kuwahara
-            }),
-            toon_color_levels: t.color_levels,
-            toon_kuwahara_radius: t.kuwahara_radius,
-            toon_kuwahara_strength: t.kuwahara_strength,
-            toon_shadow_kind,
-            toon_shadow_color_linear,
-            toon_shadow_strength: t.shadow_strength,
-            toon_shadow_darkest_tone: t.shadow_darkest_tone,
-            toon_shadow_dot_size: t.shadow_dot_size,
-            toon_shadow_dot_density: t.shadow_dot_density,
-            toon_shadow_dot_distribution_randomness: t.shadow_dot_distribution_randomness,
-            toon_shadow_dot_size_randomness: t.shadow_dot_size_randomness,
-            toon_shadow_line_direction_degrees: t.shadow_line_direction_degrees,
-            toon_shadow_line_width: t.shadow_line_width,
-            toon_shadow_line_density: t.shadow_line_density,
-            toon_shadow_line_distribution_randomness: t.shadow_line_distribution_randomness,
-            toon_shadow_line_width_randomness: t.shadow_line_width_randomness,
-            toon_shadow_pattern_softness: t.shadow_pattern_softness,
-            toon_shadow_crosshatch_angle_degrees: t.shadow_crosshatch_angle_degrees,
-            toon_shadow_crosshatch_max_directions: t.shadow_crosshatch_max_directions,
-            toon_rim_color_linear: t.rim_color.to_linear(),
-            toon_rim_strength: t.rim_strength,
-            toon_rim_power: t.rim_power,
-            toon_specular_size: t.specular_size,
-            toon_specular_strength: t.specular_strength,
-            toon_outline_mode: map_enum!(o.mode, ToonOutlineMode => obj::OutlineMode {
+            toon_outline_mode: map_enum!(mat.toon.outline.mode, ToonOutlineMode => obj::OutlineMode {
                 Off, Silhouette, SilhouetteAndCreases
             }),
-            toon_outline_method: map_enum!(o.method, ToonOutlineMethod => obj::OutlineMethod {
+            toon_outline_method: map_enum!(mat.toon.outline.method, ToonOutlineMethod => obj::OutlineMethod {
                 RayTraced, Fresnel, Hybrid, Sobel, RobertsCross, DifferenceOfGaussians, RegionBoundary
             }),
-            toon_outline_quality: map_enum!(o.quality, ToonOutlineQuality => obj::OutlineQuality {
-                Standard, High, Ultra
-            }),
-            toon_outline_color_linear: o.color.to_linear(),
-            toon_outline_width: o.width,
-            toon_outline_opacity: o.opacity,
-            toon_outline_depth_threshold: o.depth_threshold,
-            toon_outline_normal_angle_degrees: o.normal_angle_degrees,
-            toon_outline_dog_inner_radius: o.dog_inner_radius,
-            toon_outline_dog_radius_ratio: o.dog_radius_ratio,
-            toon_outline_dog_threshold: o.dog_threshold,
-            toon_outline_dog_sharpness: o.dog_sharpness,
-            toon_outline_offset_variation: o.offset_variation,
-            toon_outline_width_variation: o.width_variation,
-            toon_outline_offset_frequency: o.offset_frequency,
-            toon_outline_width_frequency: o.width_frequency,
-            toon_outline_aggressiveness: o.aggressiveness,
-            toon_outline_noise_seed: o.noise_seed.round().clamp(0.0, u32::MAX as f32) as u32,
-            toon_outline_noise_evolution: o.noise_evolution,
             point_lights: Vec::new(),
             sun_lights: Vec::new(),
             grounds: sr
@@ -344,60 +147,42 @@ impl From<&shrimply_scene_3d::ResolvedObjScene> for SceneRenderParams {
                 })
                 .into_iter()
                 .collect(),
-            ground_shading_model: shading_model,
-            ground_toon_shadow_kind: toon_shadow_kind,
-            ground_toon_shadow_color_linear: toon_shadow_color_linear,
-            ground_toon_shadow_strength: t.shadow_strength,
-            shadow_receiver_enabled: sr.enabled,
-            ground_composite_enabled: sr.composite_enabled,
-            ground_intensity: sr.intensity,
-            shadow_receiver_position: sr.position,
-            shadow_receiver_rotation_degrees: sr.rotation_degrees,
-            shadow_receiver_opacity: sr.opacity,
-            ground_shadow_strength: sr.shadow_strength,
-            ground_reflection: sr.reflection,
-            ground_roughness: sr.roughness,
-            environment_source: env.source,
-            environment_file: env.file.clone(),
-            environment_solid_color_linear: env.solid_color.to_linear(),
-            environment_rotation_degrees: env.rotation_degrees,
-            environment_intensity: env.intensity,
         }
     }
 }
 
 impl From<&shrimply_scene_3d::ResolvedObjScene> for SurfaceMaterialParams {
     fn from(scene: &shrimply_scene_3d::ResolvedObjScene) -> Self {
-        Self::from(&SceneRenderParams::from(scene))
-    }
-}
-
-impl From<&SceneRenderParams> for SurfaceMaterialParams {
-    fn from(params: &SceneRenderParams) -> Self {
-        let mut pbr = math::pbr_settings(params);
+        let m = &scene.material;
+        let base_color_linear = m.base_color.to_linear();
+        let normal_mode = map_normal_mode(m.normal_mode);
+        let mut pbr = math::pbr_settings(m, obj::RenderQuality::Final);
         pbr.path_tracing = obj::PathTracingMode::Off;
         pbr.denoising = 0;
-        pbr.transmission = params.transmission.clamp(0.0, 1.0);
-        let c = params.base_color_linear.to_array();
-        let identity = vec![
-            c[0].to_bits(),
-            c[1].to_bits(),
-            c[2].to_bits(),
-            c[3].to_bits(),
-            params.metallic.to_bits(),
-            params.roughness.to_bits(),
-            pbr.subsurface.to_bits(),
-            pbr.clearcoat.to_bits(),
-            pbr.sheen.to_bits(),
-            pbr.transmission.to_bits(),
-            pbr.ior.to_bits(),
-            params.normal_mode as u32,
-        ];
+        pbr.transmission = m.transmission.clamp(0.0, 1.0);
+        let c = base_color_linear.to_array();
+        let mut identity: Vec<u32> = [
+            c[0],
+            c[1],
+            c[2],
+            c[3],
+            m.metallic,
+            m.roughness,
+            pbr.subsurface,
+            pbr.clearcoat,
+            pbr.sheen,
+            pbr.transmission,
+            pbr.ior,
+        ]
+        .into_iter()
+        .map(f32::to_bits)
+        .collect();
+        identity.push(normal_mode as u32);
         Self {
-            base_color_linear: params.base_color_linear,
-            metallic: params.metallic,
-            roughness: params.roughness,
-            normal_mode: params.normal_mode,
+            base_color_linear,
+            metallic: m.metallic,
+            roughness: m.roughness,
+            normal_mode,
             pbr,
             identity,
         }
@@ -449,6 +234,10 @@ pub struct PreparedFrame {
     pub height: u32,
 }
 
+fn is_opaque(material: &shrimply_scene_3d::MeshMaterial, force_any_hit: bool) -> bool {
+    !force_any_hit && material.flags[1] == 0
+}
+
 impl ObjRenderSession {
     fn single_mesh(
         source_identity: Option<AssetSnapshot>,
@@ -494,16 +283,15 @@ impl ObjRenderSession {
         Ok(Self::single_mesh(Some(identity), scene_identity, mesh))
     }
 
-    pub fn generated(
-        _label: impl Into<PathBuf>,
-        geometry: Vec<u32>,
-        mesh: shrimply_scene_3d::ObjMesh,
-    ) -> Self {
-        let scene_identity = SceneIdentity {
-            sources: Vec::new(),
-            geometry,
-        };
-        Self::single_mesh(None, scene_identity, mesh)
+    pub fn generated(geometry: Vec<u32>, mesh: shrimply_scene_3d::ObjMesh) -> Self {
+        Self::single_mesh(
+            None,
+            SceneIdentity {
+                sources: Vec::new(),
+                geometry,
+            },
+            mesh,
+        )
     }
 
     pub fn compose(objects: &[SceneObject<'_>]) -> Result<Self, Render3dError> {
@@ -529,35 +317,19 @@ impl ObjRenderSession {
             .map(|(session, _)| session.mesh.positions.len())
             .sum::<usize>()
             .max(3);
-        struct Streams {
-            positions: Vec<[f32; 4]>,
-            normals: Vec<[f32; 4]>,
-            tangents: Vec<[f32; 4]>,
-            tex_coords_0: Vec<[f32; 4]>,
-            tex_coords_1: Vec<[f32; 4]>,
-            colors: Vec<Color>,
-        }
-        impl Streams {
-            fn push(&mut self, mesh: &shrimply_scene_3d::ObjMesh, range: std::ops::Range<usize>) {
-                self.positions
-                    .extend_from_slice(&mesh.positions[range.clone()]);
-                self.normals.extend_from_slice(&mesh.normals[range.clone()]);
-                self.tangents
-                    .extend_from_slice(&mesh.tangents[range.clone()]);
-                self.tex_coords_0
-                    .extend_from_slice(&mesh.tex_coords_0[range.clone()]);
-                self.tex_coords_1
-                    .extend_from_slice(&mesh.tex_coords_1[range.clone()]);
-                self.colors.extend_from_slice(&mesh.colors[range]);
-            }
-        }
-        let mut streams = Streams {
-            positions: Vec::with_capacity(total_vertices),
-            normals: Vec::with_capacity(total_vertices),
-            tangents: Vec::with_capacity(total_vertices),
-            tex_coords_0: Vec::with_capacity(total_vertices),
-            tex_coords_1: Vec::with_capacity(total_vertices),
-            colors: Vec::with_capacity(total_vertices),
+        let mut positions = Vec::with_capacity(total_vertices);
+        let mut normals = Vec::with_capacity(total_vertices);
+        let mut tangents = Vec::with_capacity(total_vertices);
+        let mut tex_coords_0 = Vec::with_capacity(total_vertices);
+        let mut tex_coords_1 = Vec::with_capacity(total_vertices);
+        let mut colors = Vec::with_capacity(total_vertices);
+        let mut push_range = |mesh: &shrimply_scene_3d::ObjMesh, range: std::ops::Range<usize>| {
+            positions.extend_from_slice(&mesh.positions[range.clone()]);
+            normals.extend_from_slice(&mesh.normals[range.clone()]);
+            tangents.extend_from_slice(&mesh.tangents[range.clone()]);
+            tex_coords_0.extend_from_slice(&mesh.tex_coords_0[range.clone()]);
+            tex_coords_1.extend_from_slice(&mesh.tex_coords_1[range.clone()]);
+            colors.extend_from_slice(&mesh.colors[range]);
         };
         let mut geometries = Vec::with_capacity(unique_geometry.len().max(1));
 
@@ -580,7 +352,7 @@ impl ObjRenderSession {
         let mut atlas_x = 0_u32;
         let mut geometry_atlas_x = Vec::with_capacity(unique_geometry.len());
 
-        for (session, force_any_hit) in &unique_geometry {
+        for &(session, force_any_hit) in &unique_geometry {
             let mesh = &session.mesh;
             let count = mesh.positions.len();
             if count != mesh.materials.len() * 3
@@ -604,39 +376,44 @@ impl ObjRenderSession {
                 opaque: [false; 2],
                 geometry_count: 0,
             };
-            let all_opaque = !*force_any_hit && mesh.materials.iter().all(|m| m.flags[1] == 0);
-            let all_transparent = *force_any_hit || mesh.materials.iter().all(|m| m.flags[1] != 0);
+            let uniform_opaque = mesh
+                .materials
+                .first()
+                .map(|m| is_opaque(m, force_any_hit))
+                .filter(|&first| {
+                    mesh.materials
+                        .iter()
+                        .all(|m| is_opaque(m, force_any_hit) == first)
+                });
             for opaque in [true, false] {
-                if (opaque && all_transparent) || (!opaque && all_opaque) {
+                if uniform_opaque.is_some_and(|u| u != opaque) {
                     continue;
                 }
-                let vertex_offset = u32::try_from(streams.positions.len())
+                let vertex_offset = u32::try_from(positions.len())
                     .map_err(|_| Render3dError::message("3D vertex offset overflow"))?;
-                let primitive_count = if all_opaque || all_transparent {
-                    streams.push(mesh, 0..count);
+                let primitive_count = if uniform_opaque.is_some() {
+                    push_range(mesh, 0..count);
                     u32::try_from(mesh.materials.len())
                         .map_err(|_| Render3dError::message("3D primitive count overflow"))?
                 } else {
                     let mut prims = 0_u32;
                     for (tri, material) in mesh.materials.iter().enumerate() {
-                        if (!*force_any_hit && material.flags[1] == 0) != opaque {
-                            continue;
+                        if is_opaque(material, force_any_hit) == opaque {
+                            push_range(mesh, tri * 3..tri * 3 + 3);
+                            prims = prims.checked_add(1).ok_or_else(|| {
+                                Render3dError::message("3D primitive count overflow")
+                            })?;
                         }
-                        streams.push(mesh, tri * 3..tri * 3 + 3);
-                        prims = prims
-                            .checked_add(1)
-                            .ok_or_else(|| Render3dError::message("3D primitive count overflow"))?;
                     }
                     prims
                 };
-                if primitive_count == 0 {
-                    continue;
+                if primitive_count > 0 {
+                    let slot = geometry.geometry_count as usize;
+                    geometry.vertex_offsets[slot] = vertex_offset;
+                    geometry.primitive_counts[slot] = primitive_count;
+                    geometry.opaque[slot] = opaque;
+                    geometry.geometry_count += 1;
                 }
-                let slot = geometry.geometry_count as usize;
-                geometry.vertex_offsets[slot] = vertex_offset;
-                geometry.primitive_counts[slot] = primitive_count;
-                geometry.opaque[slot] = opaque;
-                geometry.geometry_count += 1;
             }
             if geometry.geometry_count == 0 {
                 return Err(Render3dError::message("3D object has no triangles"));
@@ -644,33 +421,25 @@ impl ObjRenderSession {
             geometries.push(geometry);
             geometry_atlas_x.push(atlas_x);
 
-            let source_atlas = &mesh.texture_atlas;
-            let row_width = source_atlas.width as usize;
-            for y in 0..source_atlas.height {
-                let source_start = usize::try_from(u64::from(y) * u64::from(source_atlas.width))
-                    .map_err(|_| Render3dError::message("material atlas row overflow"))?;
-                let target_start =
-                    usize::try_from(u64::from(y) * u64::from(atlas_width) + u64::from(atlas_x))
-                        .map_err(|_| {
-                            Render3dError::message("combined material atlas row overflow")
-                        })?;
-                atlas_pixels[target_start..target_start + row_width]
-                    .copy_from_slice(&source_atlas.pixels[source_start..source_start + row_width]);
+            let src = &mesh.texture_atlas;
+            let rw = src.width as usize;
+            if rw > 0 {
+                for (y, row) in src
+                    .pixels
+                    .chunks_exact(rw)
+                    .take(src.height as usize)
+                    .enumerate()
+                {
+                    let dst = y * atlas_width as usize + atlas_x as usize;
+                    atlas_pixels[dst..dst + rw].copy_from_slice(row);
+                }
             }
-            atlas_x += source_atlas.width;
+            atlas_x += src.width;
         }
-        let Streams {
-            mut positions,
-            mut normals,
-            mut tangents,
-            mut tex_coords_0,
-            mut tex_coords_1,
-            mut colors,
-        } = streams;
 
         let mut transforms = Vec::with_capacity(objects.len());
         for object in objects {
-            let transform = object_matrix(object.transform);
+            let transform = object.transform.matrix();
             if !transform.is_finite() || !transform.inverse().is_finite() {
                 return Err(Render3dError::message("3D object transform is not finite"));
             }
@@ -718,7 +487,7 @@ impl ObjRenderSession {
             let atlas_x = geometry_atlas_x[geometry_index];
             for &opaque in &geometry.opaque[..geometry.geometry_count as usize] {
                 for source in &object.session.mesh.materials {
-                    if (!force_any_hit && source.flags[1] == 0) != opaque {
+                    if is_opaque(source, force_any_hit) != opaque {
                         continue;
                     }
                     let mut material = *source;
@@ -822,14 +591,6 @@ impl ObjRenderSession {
         &self.identity
     }
 
-    pub fn geometries(&self) -> &[MeshGeometry] {
-        &self.geometries
-    }
-
-    pub fn acceleration_instances(&self) -> &[AccelerationInstance] {
-        &self.acceleration_instances
-    }
-
     pub fn mesh_instances(&self) -> &[obj::MeshInstance] {
         &self.mesh_instances
     }
@@ -838,20 +599,14 @@ impl ObjRenderSession {
         &self.mesh
     }
 
-    pub fn positions(&self) -> &[[f32; 4]] {
-        &self.mesh.positions
-    }
-
     pub fn materials(&self) -> &[obj::ComputeMaterial] {
         &self.materials
     }
 
     pub fn compute_vertices(&self) -> Vec<obj::ComputeVertex> {
-        let n = self.mesh.positions.len();
-        (0..n)
+        (0..self.mesh.positions.len())
             .map(|i| {
-                let uv0 = self.mesh.tex_coords_0[i];
-                let uv1 = self.mesh.tex_coords_1[i];
+                let (uv0, uv1) = (self.mesh.tex_coords_0[i], self.mesh.tex_coords_1[i]);
                 obj::ComputeVertex {
                     position: self.mesh.positions[i],
                     normal: self.mesh.normals[i],
@@ -881,25 +636,11 @@ impl SceneIdentity {
         let mut geometry = Vec::with_capacity(geometry_len);
         for object in objects {
             geometry.extend_from_slice(&object.session.identity.geometry);
-            geometry.extend(
-                object_matrix(object.transform)
-                    .to_cols_array()
-                    .map(f32::to_bits),
-            );
+            geometry.extend(object.transform.matrix().to_cols_array().map(f32::to_bits));
             geometry.extend_from_slice(&object.material.identity);
         }
         Self { sources, geometry }
     }
-}
-
-fn object_matrix(transform: shrimply_scene_3d::ResolvedTransform3d) -> Mat4 {
-    math::model_matrix(
-        transform.position,
-        transform.anchor,
-        transform.rotation_degrees,
-        transform.rotation_order,
-        transform.scale,
-    )
 }
 
 fn streaming_bounds(
@@ -954,29 +695,36 @@ fn remap_texture(
     ];
 }
 
-fn reflected_texture_mapping(mapping: shrimply_scene_3d::TextureMapping) -> obj::TextureMapping {
-    obj::TextureMapping {
-        atlas: mapping.atlas,
-        transform: mapping.transform,
-        settings: mapping.settings,
-        rotation_filter: mapping.rotation_filter,
-    }
-}
-
 fn reflected_material(
     material: &shrimply_scene_3d::MeshMaterial,
     surface: [u32; 4],
     pbr: obj::PbrSettings,
 ) -> obj::ComputeMaterial {
+    let map_tex = |m: shrimply_scene_3d::TextureMapping| obj::TextureMapping {
+        atlas: m.atlas,
+        transform: m.transform,
+        settings: m.settings,
+        rotation_filter: m.rotation_filter,
+    };
     obj::ComputeMaterial {
         base_color: material.base_color_factor.to_array(),
         metallic_roughness_normal_alpha: material.metallic_roughness_normal_alpha,
         flags: material.flags,
-        base_color_texture: reflected_texture_mapping(material.base_color_texture),
-        metallic_roughness_texture: reflected_texture_mapping(material.metallic_roughness_texture),
-        normal_texture: reflected_texture_mapping(material.normal_texture),
+        base_color_texture: map_tex(material.base_color_texture),
+        metallic_roughness_texture: map_tex(material.metallic_roughness_texture),
+        normal_texture: map_tex(material.normal_texture),
         surface,
-        pbr: compute_pbr(pbr),
+        pbr: obj::ComputePbr::new(
+            [
+                pbr.path_tracing as u32,
+                pbr.light_sampling_quality as u32,
+                pbr.render_quality as u32,
+                pbr.denoising,
+            ],
+            [pbr.subsurface, pbr.clearcoat, pbr.sheen, pbr.transmission],
+            pbr.ior,
+            pbr._padding,
+        ),
     }
 }
 
@@ -996,84 +744,79 @@ pub fn validate_scene(width: u32, height: u32, p: &SceneRenderParams) -> Result<
             "a scene supports at most {MAX_SCENE_GROUNDS} grounds"
         )));
     }
-    let vecs = [
-        p.model_position,
-        p.model_rotation_degrees,
-        p.model_scale,
-        p.camera_position,
-        p.camera_rotation_degrees,
-        p.shadow_receiver_position,
-        p.shadow_receiver_rotation_degrees,
-        p.environment_rotation_degrees,
-    ];
-    let scalars = [
-        p.vertical_fov_degrees,
-        p.orthographic_height,
-        p.focus_distance,
-        p.background_distance,
-        p.f_stop,
-        p.exposure_ev,
-        p.metallic,
-        p.roughness,
-        p.subsurface,
-        p.clearcoat,
-        p.sheen,
-        p.transmission,
-        p.ior,
-        p.toon_bands,
-        p.toon_color_levels,
-        p.toon_kuwahara_radius,
-        p.toon_kuwahara_strength,
-        p.toon_shadow_strength,
-        p.toon_shadow_darkest_tone,
-        p.toon_shadow_dot_size,
-        p.toon_shadow_dot_density,
-        p.toon_shadow_dot_distribution_randomness,
-        p.toon_shadow_dot_size_randomness,
-        p.toon_shadow_line_direction_degrees,
-        p.toon_shadow_line_width,
-        p.toon_shadow_line_density,
-        p.toon_shadow_line_distribution_randomness,
-        p.toon_shadow_line_width_randomness,
-        p.toon_shadow_pattern_softness,
-        p.toon_shadow_crosshatch_angle_degrees,
-        p.toon_shadow_crosshatch_max_directions,
-        p.toon_rim_strength,
-        p.toon_rim_power,
-        p.toon_specular_size,
-        p.toon_specular_strength,
-        p.toon_outline_width,
-        p.toon_outline_opacity,
-        p.toon_outline_depth_threshold,
-        p.toon_outline_normal_angle_degrees,
-        p.toon_outline_dog_inner_radius,
-        p.toon_outline_dog_radius_ratio,
-        p.toon_outline_dog_threshold,
-        p.toon_outline_dog_sharpness,
-        p.toon_outline_offset_variation,
-        p.toon_outline_width_variation,
-        p.toon_outline_offset_frequency,
-        p.toon_outline_width_frequency,
-        p.toon_outline_aggressiveness,
-        p.toon_outline_noise_evolution,
-        p.ground_toon_shadow_strength,
-        p.shadow_receiver_opacity,
-        p.ground_shadow_strength,
-        p.ground_reflection,
-        p.ground_roughness,
-        p.ground_intensity,
-        p.background_intensity,
-        p.environment_intensity,
-    ];
-    let colors = [
-        p.base_color_linear,
-        p.environment_solid_color_linear,
-        p.toon_shadow_color_linear,
-        p.toon_rim_color_linear,
-        p.toon_outline_color_linear,
-        p.ground_toon_shadow_color_linear,
-    ];
-    let lists_finite = p.point_lights.iter().all(|l| {
+    let (m, c, mat, env) = (
+        &p.scene.model,
+        &p.scene.camera,
+        &p.scene.material,
+        &p.scene.environment,
+    );
+    let (t, o) = (&mat.toon, &mat.toon.outline);
+    let vecs_ok = [
+        m.position,
+        m.rotation_degrees,
+        m.scale,
+        c.position,
+        c.rotation_degrees,
+        env.rotation_degrees,
+    ]
+    .iter()
+    .all(|v| v.is_finite());
+    let scalars_ok = [
+        c.vertical_fov_degrees,
+        c.orthographic_height,
+        c.focus_distance,
+        c.background_distance,
+        c.background_intensity,
+        c.f_stop,
+        c.exposure_ev,
+        mat.metallic,
+        mat.roughness,
+        mat.subsurface,
+        mat.clearcoat,
+        mat.sheen,
+        mat.transmission,
+        mat.ior,
+        t.bands,
+        t.color_levels,
+        t.kuwahara_radius,
+        t.kuwahara_strength,
+        t.shadow_strength,
+        t.shadow_darkest_tone,
+        t.shadow_dot_size,
+        t.shadow_dot_density,
+        t.shadow_dot_distribution_randomness,
+        t.shadow_dot_size_randomness,
+        t.shadow_line_direction_degrees,
+        t.shadow_line_width,
+        t.shadow_line_density,
+        t.shadow_line_distribution_randomness,
+        t.shadow_line_width_randomness,
+        t.shadow_pattern_softness,
+        t.shadow_crosshatch_angle_degrees,
+        t.shadow_crosshatch_max_directions,
+        t.rim_strength,
+        t.rim_power,
+        t.specular_size,
+        t.specular_strength,
+        o.width,
+        o.opacity,
+        o.depth_threshold,
+        o.normal_angle_degrees,
+        o.dog_inner_radius,
+        o.dog_radius_ratio,
+        o.dog_threshold,
+        o.dog_sharpness,
+        o.offset_variation,
+        o.width_variation,
+        o.offset_frequency,
+        o.width_frequency,
+        o.aggressiveness,
+        o.noise_evolution,
+        env.intensity,
+    ]
+    .iter()
+    .all(|v| v.is_finite());
+    let lists_ok = p.point_lights.iter().all(|l| {
         l.position.is_finite()
             && l.color_linear.is_finite()
             && [l.intensity, l.range, l.radius]
@@ -1099,16 +842,12 @@ pub fn validate_scene(width: u32, height: u32, p: &SceneRenderParams) -> Result<
             .iter()
             .all(|v| v.is_finite())
     });
-    if !(vecs.iter().all(|v| v.is_finite())
-        && scalars.iter().all(|v| v.is_finite())
-        && colors.iter().all(|c| c.is_finite())
-        && lists_finite)
-    {
+    if !(vecs_ok && scalars_ok && lists_ok) {
         return Err(Render3dError::message(
             "scene contains a non-finite evaluated value",
         ));
     }
-    if p.model_scale.abs().min_element() <= f32::EPSILON {
+    if m.scale.abs().min_element() <= f32::EPSILON {
         return Err(Render3dError::message("model scale must be nonzero"));
     }
     Ok(())

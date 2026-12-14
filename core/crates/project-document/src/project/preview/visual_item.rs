@@ -13,8 +13,8 @@ use shrimply_preview_provider_nori::{
 
 use super::super::{ResolvedTransform, VisualItem, VisualSource};
 use super::{
-    DragPreview, DragProvider, angle_delta_degrees, decorated_bounds, edit_outcome, editable,
-    invert_mat3, screen_map, set_value, shadow_offset, target_mut,
+    DragPreview, DragProvider, angle_delta_degrees, cancel_snapshot, decorated_bounds,
+    edit_outcome, editable, invert_mat3, screen_map, set_value, shadow_offset, target_mut,
 };
 
 pub const FACET: shrimply_preview_provider_nori::PreviewFacetKey =
@@ -603,14 +603,7 @@ impl DragPreview for TransformHandler {
         let changed = self.drag.take().is_some_and(|drag| drag.changed);
         self.snap_scene = None;
         self.snap_feedback = SnapResult::default();
-        if changed {
-            *target_mut::<VisualItem>(edits, self.target) = self
-                .snapshot
-                .take()
-                .expect("changed visual drag has a snapshot");
-        }
-        self.snapshot = None;
-        PreviewResponse::edited(edit_outcome(changed, false))
+        cancel_snapshot(edits, self.target, &mut self.snapshot, changed)
     }
 }
 

@@ -10,8 +10,6 @@ mod loading;
 pub use loading::LoadingImage;
 pub(crate) mod settings;
 
-use controls::icon;
-
 pub use launcher::{Layout as LauncherLayout, Metrics as LauncherMetrics};
 
 use crate::{
@@ -169,6 +167,12 @@ pub fn draw(
         },
         controls: &mut app.ui.controls,
     };
+    let draw_chrome = |ui: &mut Ui<'_>, nodes: &mut Nodes| {
+        let header = Rect::from_xywh(0., 0., size.x, theme.header_style().height);
+        ui.window_handle(header);
+        nodes.push(("window.title", "drag-region", header));
+        header_controls.draw(ui, maximized, Action::Window);
+    };
     let mut popup_focus = None;
     if app.ui.presenter.is_some() {
         ui.pointer = app.ui.pointer;
@@ -178,10 +182,8 @@ pub fn draw(
         #[cfg(not(target_arch = "wasm32"))]
         if let Screen::Revision(revision) = &mut app.screen {
             let mut preview = body(size, theme.header_style().height);
+            draw_chrome(&mut ui, &mut app.ui.nodes);
             {
-                ui.window_handle(header);
-                app.ui.nodes.push(("window.title", "drag-region", header));
-                header_controls.draw(&mut ui, maximized, Action::Window);
                 let title = header_controls.title_bounds(0., 0., 0.);
                 let mut label = nori_ui::Label::new(&revision.title);
                 let read_only = shrimply_i18n::text("Read Only");
@@ -228,7 +230,7 @@ pub fn draw(
                     && revision.playback.as_ref().is_some_and(|p| p.video.pending))
             {
                 ui.draw(
-                    nori_ui::Spinner(revision.started.elapsed()),
+                    nori_ui::Spinner::default(),
                     Rect::from_center_size(preview.center(), Vec2::splat(32.)),
                 );
             }
@@ -312,22 +314,34 @@ pub fn draw(
             ),
         }
 
-        if !matches!(&app.screen,Screen::Editor(editor) if editor.fullscreen) {
-            let header = Rect::from_xywh(0., 0., size.x, theme.header_style().height);
-            ui.window_handle(header);
-            app.ui.nodes.push(("window.title", "drag-region", header));
-            header_controls.draw(&mut ui, maximized, Action::Window);
+        if !matches!(&app.screen, Screen::Editor(editor) if editor.fullscreen) {
+            draw_chrome(&mut ui, &mut app.ui.nodes);
         }
         #[cfg(not(target_arch = "wasm32"))]
         let ready = app.overlays.as_ref().expect("active renderer").is_ready()
-            && (app.ui.dialog.as_ref().is_none_or(|d| d.panel.is_none())
+            && (app.ui.panel().is_none()
                 || app.settings_text.as_ref().is_some_and(|r| r.is_ready()));
         #[cfg(target_arch = "wasm32")]
         let ready = true;
-        if !ready && let Some(dialog) = &mut app.ui.dialog {
+        let show_dialog = |dialog: &mut crate::app::Dialog,
+                           screen: &mut Screen,
+                           ui: &mut Ui<'_>,
+                           pointer,
+                           nodes| {
+            dialog::draw(
+                dialog,
+                screen,
+                ui,
+                content_bounds,
+                pointer,
+                nodes,
+                appearance,
+            );
+        };
+        if !ready && app.ui.dialog.is_some() {
             ui.controls.modal();
             ui.draw(
-                nori_ui::Spinner(dialog.opened_at.elapsed()),
+                nori_ui::Spinner::default(),
                 Rect::from_center_size(content_bounds.center(), Vec2::splat(32.)),
             );
         } else if let Some(dialog) = &mut app.ui.dialog {
@@ -338,32 +352,18 @@ pub fn draw(
                 editor.document_revision.get();
             }
             for parent in &mut app.ui.modal_parents {
-                dialog::draw(
-                    parent,
-                    &mut app.screen,
-                    &mut ui,
-                    content_bounds,
-                    Default::default(),
-                    None,
-                    appearance,
-                );
+                show_dialog(parent, &mut app.screen, &mut ui, Default::default(), None);
             }
-            #[cfg(target_os = "android")]
             let back_preview = app
                 .ui
-                .back_gesture
-                .filter(|_| app.ui.dropdown.as_ref().is_none_or(|p| p.closed.is_some()));
-            #[cfg(not(target_os = "android"))]
-            let back_preview = None;
+                .back_gesture(app.ui.dropdown.as_ref().is_none_or(|p| p.closed.is_some()));
             with_predictive_back(&canvas, content_bounds, back_preview, || {
-                dialog::draw(
+                show_dialog(
                     dialog,
                     &mut app.screen,
                     &mut ui,
-                    content_bounds,
                     app.ui.pointer,
                     Some(&mut app.ui.nodes),
-                    appearance,
                 );
             });
         }
@@ -375,15 +375,7 @@ pub fn draw(
                 closed.elapsed() < nori_ui::Theme::modal_style(&theme).exit.duration
             }) {
                 ui.without_input(|ui| {
-                    dialog::draw(
-                        dialog,
-                        &mut app.screen,
-                        ui,
-                        content_bounds,
-                        Default::default(),
-                        None,
-                        appearance,
-                    );
+                    show_dialog(dialog, &mut app.screen, ui, Default::default(), None);
                 });
             } else {
                 app.ui.exiting_dialog = None;
@@ -447,19 +439,18 @@ pub fn draw(
                 let state = &mut popup.state;
                 fn options<'a>(
                     items: &'a nori_ui::DropdownItems<crate::app::Choice>,
-                    appearance: crate::app::Appearance,
                 ) -> impl Fn(usize) -> nori_ui::DropdownOption<'a, Action> + Copy {
                     move |index: usize| {
                         let choice = &items[index];
                         nori_ui::DropdownOption {
                             action: Action::DropdownOption(index),
                             label: &choice.label,
-                            selected: choice.is_selected(appearance),
+                            selected: choice.selected,
                             disabled: !choice.enabled,
                         }
                     }
                 }
-                let option = options(choices, appearance);
+                let option = options(choices);
                 let mut menu =
                     nori_ui::Dropdown::indexed(choices.len(), selected, trigger, &option)
                         .stable_labels()
@@ -471,7 +462,7 @@ pub fn draw(
                 }
                 let previous;
                 if let Some(((items, old), elapsed, forward)) = transition {
-                    previous = options(items, appearance);
+                    previous = options(items);
                     menu = menu.slide_from(old, &previous, elapsed, forward);
                 }
                 if let Some(hint) = search {
@@ -526,10 +517,7 @@ pub fn draw(
                         menu.show(&mut ui, content_bounds, state);
                     }
                 } else {
-                    #[cfg(target_os = "android")]
-                    let back_preview = app.ui.back_gesture.filter(|_| popup.closed.is_none());
-                    #[cfg(not(target_os = "android"))]
-                    let back_preview = None;
+                    let back_preview = app.ui.back_gesture(popup.closed.is_none());
                     with_predictive_back(&canvas, content_bounds, back_preview, || {
                         menu.show(&mut ui, content_bounds, state)
                     });

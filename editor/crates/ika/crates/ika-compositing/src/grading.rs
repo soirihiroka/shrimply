@@ -2,7 +2,7 @@
 
 pub use shrimply_braw::{CubeLut, kelvin_tint_relative_gains};
 
-use std::collections::HashMap;
+use shrimply_resource_pipeline::cache::Cache;
 use std::io::{Read, Seek};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -156,13 +156,10 @@ pub enum BrawInputTransform {
     AsShot,
 }
 
-struct CachedLut {
-    modified: Option<SystemTime>,
-    len: u64,
-    lut: Result<Arc<CubeLut>, &'static str>,
-}
+type LutCacheKey = (PathBuf, Option<SystemTime>, u64);
+type LutCacheEntry = Result<Arc<CubeLut>, &'static str>;
 
-static LUT_CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedLut>>> = OnceLock::new();
+static LUT_CACHE: OnceLock<Mutex<Cache<LutCacheKey, (), LutCacheEntry>>> = OnceLock::new();
 
 /// Load a Cube or Sony Pictures Imageworks LUT, caching the result by file metadata.
 pub fn load_lut_cached(path: &str) -> Result<Option<Arc<CubeLut>>, String> {
@@ -173,20 +170,13 @@ pub fn load_lut_cached(path: &str) -> Result<Option<Arc<CubeLut>>, String> {
     let path_buf = PathBuf::from(trimmed);
     let lut_error = |error: &dyn std::fmt::Display| format!("LUT {trimmed}: {error}");
     let meta = std::fs::metadata(&path_buf).map_err(|error| lut_error(&error))?;
-    let modified = meta.modified().ok();
-    let len = meta.len();
+    let key = (path_buf.clone(), meta.modified().ok(), meta.len());
 
-    let cache = LUT_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
-    if let Ok(guard) = cache.lock()
-        && let Some(entry) = guard.get(&path_buf)
-        && entry.modified == modified
-        && entry.len == len
+    let cache = LUT_CACHE.get_or_init(|| Mutex::new(Cache::new(usize::MAX, 32)));
+    if let Ok(mut guard) = cache.lock()
+        && let Some(entry) = guard.get(&key)
     {
-        return entry
-            .lut
-            .clone()
-            .map(Some)
-            .map_err(|error| lut_error(&error));
+        return entry.map(Some).map_err(|error| lut_error(&error));
     }
 
     let text = std::fs::read_to_string(&path_buf).map_err(|error| lut_error(&error))?;
@@ -197,17 +187,7 @@ pub fn load_lut_cached(path: &str) -> Result<Option<Arc<CubeLut>>, String> {
     }
     .map(Arc::new);
     if let Ok(mut guard) = cache.lock() {
-        if guard.len() >= 32 {
-            guard.clear();
-        }
-        guard.insert(
-            path_buf,
-            CachedLut {
-                modified,
-                len,
-                lut: parsed.clone(),
-            },
-        );
+        guard.insert(key, parsed.clone(), 0);
     }
     parsed.map(Some).map_err(|error| lut_error(&error))
 }

@@ -26,7 +26,15 @@ struct HitTarget {
 }
 
 fn in_track_area(view: TimelineViewState, x: f64, y: f64) -> bool {
-    x >= timeline_x(view) && y >= RULER_HEIGHT
+    x >= view.timeline_x() && y >= RULER_HEIGHT
+}
+
+fn transition_local_y(view: TimelineViewState, y: f64, target: &HitTarget) -> Option<f64> {
+    if matches!(target.address.kind(), ItemKind::Caption | ItemKind::Comment) {
+        return None;
+    }
+    let local_y = y + view.scroll_y - row_y(target.row);
+    (0.0..=TRACK_HEIGHT).contains(&local_y).then_some(local_y)
 }
 
 pub(crate) fn projected_resize_edge(
@@ -35,7 +43,7 @@ pub(crate) fn projected_resize_edge(
     end: Time,
     x: f64,
 ) -> Option<ItemEdge> {
-    let (item_x, item_width) = crate::math::item_rect(start, end, timeline_x(view), view);
+    let (item_x, item_width) = crate::math::item_rect(start, end, view.timeline_x(), view);
     if x <= item_x + ITEM_RESIZE_HANDLE_WIDTH {
         Some(ItemEdge::Start)
     } else if x >= item_x + item_width - ITEM_RESIZE_HANDLE_WIDTH {
@@ -110,7 +118,7 @@ pub fn timeline_cursor(project: &Project, state: CursorState, x: f64, y: f64) ->
                     }
                 }
                 if hit_transition_for_target(project, state.view, x, y, &target)
-                    .is_some_and(|hit| !matches!(hit.action, TransitionHitAction::Body))
+                    .is_some_and(|hit| hit.action != TransitionHitAction::Body)
                 {
                     return TimelineCursor::Crosshair;
                 }
@@ -202,7 +210,7 @@ pub fn hit_resize_handle_at(
     }
     let min_time = Time::from_seconds_f64(x_to_time(x - handle_width - 1.0, view));
     let max_time = Time::from_seconds_f64(x_to_time(x + handle_width + 1.0, view));
-    let origin = timeline_x(view);
+    let origin = view.timeline_x();
     let mut hit: Option<(ItemKey, ItemEdge, f64, f64)> = None;
     dispatch_track_kind!(kind, |T| {
         for (item_index, item) in timeline_search::overlapping(
@@ -266,8 +274,7 @@ pub fn hit_transition_at(
     x: f64,
     y: f64,
 ) -> Option<TransitionHit> {
-    let target = hit_target_at(project, view, x, y)?;
-    hit_transition_for_target(project, view, x, y, &target)
+    hit_transition_for_target(project, view, x, y, &hit_target_at(project, view, x, y)?)
 }
 
 fn hit_transition_for_target(
@@ -277,14 +284,8 @@ fn hit_transition_for_target(
     y: f64,
     target: &HitTarget,
 ) -> Option<TransitionHit> {
-    if matches!(target.address.kind(), ItemKind::Caption | ItemKind::Comment) {
-        return None;
-    }
-    let local_y = y + view.scroll_y - row_y(target.row);
-    if !(0.0..=TRACK_HEIGHT).contains(&local_y) {
-        return None;
-    }
-    let origin = timeline_x(view);
+    let local_y = transition_local_y(view, y, target)?;
+    let origin = view.timeline_x();
     let start_x = time_to_x(target.start.as_secs_f64(), origin, view);
     let end_x = time_to_x(target.end.as_secs_f64(), origin, view);
     let (intro, outro) = transition_durations(project, &target.address)?;
@@ -301,14 +302,15 @@ fn hit_transition_for_target(
         ),
     ];
     let top_strip = local_y <= TRANSITION_TOP_STRIP_HEIGHT;
+    let make = |side, action| TransitionHit {
+        key: target.address.clone(),
+        side,
+        action,
+    };
     if top_strip {
         for &(side, _, handle_x) in &sides {
             if handle_x.is_some_and(|hx| (x - hx).abs() <= TRANSITION_HANDLE_RADIUS) {
-                return Some(TransitionHit {
-                    key: target.address.clone(),
-                    side,
-                    action: TransitionHitAction::Handle,
-                });
+                return Some(make(side, TransitionHitAction::Handle));
             }
         }
     }
@@ -317,33 +319,17 @@ fn hit_transition_for_target(
             continue;
         };
         let (in_span, numerator, denom) = match side {
-            TransitionSide::Intro => (
-                x > edge_x + ITEM_RESIZE_HANDLE_WIDTH && x <= hx,
-                hx - x,
-                hx - edge_x,
-            ),
-            TransitionSide::Outro => (
-                x >= hx && x < edge_x - ITEM_RESIZE_HANDLE_WIDTH,
-                x - hx,
-                edge_x - hx,
-            ),
+            TransitionSide::Intro => (x > edge_x + ITEM_RESIZE_HANDLE_WIDTH && x <= hx, hx - x, hx - edge_x),
+            TransitionSide::Outro => (x >= hx && x < edge_x - ITEM_RESIZE_HANDLE_WIDTH, x - hx, edge_x - hx),
         };
         if in_span && local_y <= TRACK_HEIGHT * numerator / denom.max(f64::EPSILON) {
-            return Some(TransitionHit {
-                key: target.address.clone(),
-                side,
-                action: TransitionHitAction::Body,
-            });
+            return Some(make(side, TransitionHitAction::Body));
         }
     }
     if top_strip {
         for &(side, edge_x, handle_x) in &sides {
             if handle_x.is_none() && (x - edge_x).abs() <= TRANSITION_HANDLE_RADIUS {
-                return Some(TransitionHit {
-                    key: target.address.clone(),
-                    side,
-                    action: TransitionHitAction::Create,
-                });
+                return Some(make(side, TransitionHitAction::Create));
             }
         }
     }
@@ -356,8 +342,7 @@ pub fn hit_clip_transition_at(
     x: f64,
     y: f64,
 ) -> Option<ClipTransitionHit> {
-    let target = hit_target_at(project, view, x, y)?;
-    hit_clip_transition_for_target(project, view, x, y, &target)
+    hit_clip_transition_for_target(project, view, x, y, &hit_target_at(project, view, x, y)?)
 }
 
 fn hit_clip_transition_for_target(
@@ -367,16 +352,9 @@ fn hit_clip_transition_for_target(
     y: f64,
     target: &HitTarget,
 ) -> Option<ClipTransitionHit> {
-    if matches!(target.address.kind(), ItemKind::Caption | ItemKind::Comment) {
-        return None;
-    }
-    let local_y = y + view.scroll_y - row_y(target.row);
-    if !(0.0..=TRACK_HEIGHT).contains(&local_y) {
-        return None;
-    }
-    let top_strip = local_y <= TRANSITION_TOP_STRIP_HEIGHT;
+    let top_strip = transition_local_y(view, y, target)? <= TRANSITION_TOP_STRIP_HEIGHT;
     let track = target.address.track();
-    let origin = timeline_x(view);
+    let origin = view.timeline_x();
     let pairs = adjacent_clip_pairs(project.track(&track)?, target.address.item_id())?;
     for (outgoing, incoming) in pairs.into_iter().flatten() {
         if outgoing.end != incoming.start {

@@ -356,12 +356,7 @@ impl Svg {
                             match &baked.source {
                                 PaintSource::Solid(c) => canvas.fill(&baked.path, *c, baked.rule),
                                 PaintSource::Brush(b) => {
-                                    canvas.fill_brush(
-                                        &baked.path,
-                                        b.transformed(Affine2::IDENTITY),
-                                        baked.rule,
-                                        None,
-                                    );
+                                    canvas.fill_brush(&baked.path, b.clone(), baked.rule, None);
                                 }
                                 PaintSource::Pattern(k) => {
                                     let pat = &self.patterns[k];
@@ -375,10 +370,10 @@ impl Svg {
                 }
                 usvg::Node::Image(img) if img.is_visible() => {
                     let s = img.size();
-                    let bounds = draw::rect([0., 0., s.width(), s.height()]);
+                    let bounds = draw::rect_size([s.width(), s.height()]);
                     match img.kind() {
                         usvg::ImageKind::SVG(tree) => with_save(canvas, || {
-                            canvas.clip_rect(bounds, Corners::Round(0.));
+                            canvas.clip_rect(bounds, Corners::SQUARE);
                             self.group(canvas, tree.root(), None);
                         }),
                         kind => {
@@ -407,7 +402,7 @@ impl Svg {
                 match layer {
                     MaskLayer::Clip(c) => canvas.transform(draw::svg::transform(c.transform())),
                     MaskLayer::Mask(m) => {
-                        canvas.clip_rect(usvg_rect(m.rect().to_rect()), Corners::Round(0.))
+                        canvas.clip_rect(draw::svg::rect(m.rect().to_rect()), Corners::SQUARE)
                     }
                 }
                 self.group(canvas, root, None);
@@ -490,12 +485,7 @@ impl Svg {
                             < usize::from(path.fill().is_some())
                                 + usize::from(path.stroke().is_some())
                         {
-                            for p in path
-                                .fill()
-                                .map(usvg::Fill::paint)
-                                .into_iter()
-                                .chain(path.stroke().map(usvg::Stroke::paint))
-                            {
+                            for p in draw::svg::path_paints(path) {
                                 self.paint(p, 1., depth, budget)?;
                             }
                         }
@@ -581,10 +571,9 @@ fn collect_paths(
         match node {
             usvg::Node::Group(g) => collect_paths(g, transform, opacity, paths),
             usvg::Node::Path(p) if p.is_visible() => {
-                let fill_rule = match p.fill().map(usvg::Fill::rule) {
-                    Some(usvg::FillRule::EvenOdd) => FillRule::EvenOdd,
-                    _ => FillRule::NonZero,
-                };
+                let fill_rule = p
+                    .fill()
+                    .map_or(FillRule::NonZero, |f| draw::svg::fill_rule(f.rule()));
                 let fill = p.fill().map(|f| rep(f.paint(), f.opacity().get()));
                 let stroke = p.stroke().map(|s| {
                     let m = transform.matrix2;
@@ -711,10 +700,6 @@ pub(super) fn href_attr<'a, 'input: 'a>(
     node.attributes()
         .find(|a| a.name() == "href")
         .map(|a| a.value())
-}
-
-pub(super) fn usvg_rect(r: usvg::Rect) -> Rect {
-    draw::rect([r.left(), r.top(), r.right(), r.bottom()])
 }
 
 pub(super) fn css_length(

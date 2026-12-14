@@ -13,11 +13,13 @@ use objc2_av_foundation::{
 use objc2_core_media::CMVideoFormatDescriptionGetDimensions;
 use objc2_core_video::kCVPixelFormatType_32BGRA;
 use objc2_foundation::{NSArray, NSDictionary, NSNumber, NSString};
-use panko_core::Fraction;
-use shrimply_project_types::{LiveDeviceDescriptor, LiveMediaKind, LiveTelemetryMap};
+use shrimply_project_types::{LiveDeviceDescriptor, LiveTelemetryMap};
 use std::{sync::mpsc, time::Duration};
 
-use crate::{LiveSessionEvent, LiveVideoConfig};
+use crate::{
+    LiveSessionEvent, LiveVideoConfig,
+    devices::{camera_device_descriptor, resolution_choice_descriptor},
+};
 
 fn camera_inventory() -> Retained<NSArray<AVCaptureDevice>> {
     unsafe {
@@ -44,27 +46,13 @@ pub(super) fn descriptors() -> Vec<LiveDeviceDescriptor> {
     camera_inventory()
         .iter()
         .map(|device| unsafe {
-            let mut sizes: Vec<_> = device
-                .formats()
-                .iter()
-                .map(|format| dimensions(&format))
-                .filter(|&(width, height)| width > 0 && height > 0)
-                .collect();
-            sizes.sort_unstable_by_key(|&(width, height)| {
-                (
-                    std::cmp::Reverse(u64::from(width) * u64::from(height)),
-                    width,
-                    height,
-                )
-            });
-            sizes.dedup();
-            LiveDeviceDescriptor {
-                id: device.uniqueID().to_string(),
-                name: device.localizedName().to_string(),
-                media: LiveMediaKind::Video,
-                device_type: "avfoundation_camera".into(),
-                features: vec![crate::devices::resolution_choice_descriptor(&sizes)],
-            }
+            camera_device_descriptor(
+                device.uniqueID().to_string(),
+                device.localizedName().to_string(),
+                vec![resolution_choice_descriptor(
+                    device.formats().iter().map(|format| dimensions(&format)),
+                )],
+            )
         })
         .collect()
 }
@@ -104,28 +92,18 @@ impl LiveCameraSession {
         Ok(Self { commands, events })
     }
 
-    pub fn begin_recording(&self, _: Fraction) {
-        let _ = self.commands.send(Command::Begin);
-    }
-
-    pub fn stop_recording(&self) {
-        let _ = self.commands.send(Command::End);
-    }
-
     pub fn stop(&self) {
         let _ = self.commands.send(Command::Close);
     }
-
-    pub fn try_event(&self) -> Result<LiveSessionEvent, mpsc::TryRecvError> {
-        self.events.try_recv()
-    }
 }
 
-impl Drop for LiveCameraSession {
-    fn drop(&mut self) {
-        self.stop();
-    }
-}
+crate::impl_live_session!(
+    LiveCameraSession,
+    events,
+    send = |this, cmd| drop(this.commands.send(cmd)),
+    start = |_fps| Command::Begin,
+    stop_recording = Command::End
+);
 
 fn run(
     source: &str,
@@ -204,13 +182,17 @@ fn run(
                 break Err("The camera disconnected or stopped capturing".into());
             }
             match commands.recv_timeout(Duration::from_millis(250)) {
-                Ok(Command::Begin) => match output.output_url("mov") {
-                    Ok(url) => file.startRecordingToOutputFileURL_recordingDelegate(
-                        &url,
-                        ProtocolObject::from_ref(output),
-                    ),
-                    Err(error) => output.finished(Err(error)),
-                },
+                Ok(Command::Begin) => {
+                    output.start_recording("mov", |url| {
+                        unsafe {
+                            file.startRecordingToOutputFileURL_recordingDelegate(
+                                url,
+                                ProtocolObject::from_ref(output),
+                            );
+                        }
+                        Ok(())
+                    });
+                }
                 Ok(Command::End) => file.stopRecording(),
                 Ok(Command::Close) | Err(mpsc::RecvTimeoutError::Disconnected) => break Ok(()),
                 _ => (),

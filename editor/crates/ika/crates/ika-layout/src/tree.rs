@@ -6,7 +6,7 @@ use crate::{
 };
 use fraction::Fraction;
 use ika_animation::math::{
-    arithmetic, finite, float_arithmetic as calc, from_visual_f64, motion_lerp, to_f64,
+    arithmetic, finite, float_arithmetic as calc, from_visual_f64, motion_vector_lerp, to_f64,
     visual_lerp, visual_product,
 };
 use std::{cell::RefCell, collections::HashMap, sync::Arc};
@@ -176,6 +176,9 @@ impl<N: Node, H: Host<N>> Resolver<'_, N, H> {
     }
 
     fn restore(&self, node: &mut N) {
+        if self.inputs.is_empty() {
+            return;
+        }
         if let Some(size) = self.inputs.get(node.id()) {
             node.set_size(*size);
         }
@@ -243,20 +246,6 @@ impl<N: Node, H: Host<N>> Resolver<'_, N, H> {
             return Ok(());
         };
         let style = node.box_style();
-        if child_count == 0
-            && is_box
-            && style.direction.is_some()
-            && !fit_width
-            && style.gap == Fraction::from(0)
-            && style.padding == Fraction::from(0)
-            && let Some(h) = height
-            && [width, h]
-                .into_iter()
-                .all(|s| s >= 0. && s.is_finite() && s == f64::from(s as f32))
-        {
-            node.set_size(point_size::<N::Dimension>([width, h])?);
-            return Ok(());
-        }
         let mut flow_len = child_count;
         if fit_width && let Some(dest) = self.host.destination_len(node.id())? {
             flow_len = flow_len.min(dest);
@@ -661,10 +650,7 @@ fn list_positions<N: Node>(
                 _ => 1.into(),
             };
             Ok(ListPlacement {
-                position: [
-                    motion_lerp(a[0], b[0], sel.progress, true)?,
-                    motion_lerp(a[1], b[1], sel.progress, true)?,
-                ],
+                position: motion_vector_lerp(a, b, sel.progress, true)?,
                 opacity,
                 scale,
             })

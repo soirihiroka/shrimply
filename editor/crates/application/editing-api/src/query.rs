@@ -1,12 +1,12 @@
 use std::collections::HashSet;
 use std::path::Path;
 
-use panko_core::{Fraction, Time, fraction_denominator, fraction_numerator, time_from_frame};
-use serde_json::json;
+use panko_core::{Fraction, Time, fraction_denominator, fraction_numerator};
+use serde::Deserialize;
+use serde_json::{Value, json};
 use shrimply_asset::Asset;
-use shrimply_project_document::project::{
-    AudioSource, ItemRef, Project, VideoItemContent, supported_caption_language,
-};
+use shrimply_project_document::project::{AudioSource, ItemRef, Project, VideoItemContent};
+use shrimply_property_model::timeline_value::TimelineExpression;
 use uuid::Uuid;
 
 use crate::protocol::*;
@@ -22,8 +22,7 @@ struct Presentation<'a> {
 }
 
 pub fn frame_time(frame: u64, fps: Fraction) -> Result<FrameTime, String> {
-    let time = time_from_frame(frame, fps)
-        .ok_or("frame time exceeds the supported exact fraction range")?;
+    let time = crate::edit::frame_at_fps(fps, frame)?;
     Ok(FrameTime {
         frame,
         seconds: exact(time.seconds),
@@ -41,9 +40,8 @@ pub fn frame_time_from_time(time: Time, fps: Fraction, ceil: bool) -> FrameTime 
     }
 }
 
-pub fn editor_state(snapshot: &LiveSnapshot) -> Result<EditorState, String> {
-    let project = &snapshot.project;
-    let active = &snapshot.active_scope;
+pub(crate) fn editor_state(snapshot: &LiveSnapshot) -> Result<EditorState, String> {
+    let (project, active) = (&snapshot.project, &snapshot.active_scope);
     let mut tracks = Vec::new();
     for scope in active.video_paths.iter().chain(&active.audio_paths) {
         tracks.extend(scope_tracks(project, scope)?);
@@ -103,8 +101,7 @@ fn paginate<T>(
     if all && (offset.is_some() || limit.is_some()) {
         return Err("all conflicts with pagination offset/limit".into());
     }
-    let offset = offset.unwrap_or(0);
-    let total = items.len();
+    let (offset, total) = (offset.unwrap_or(0), items.len());
     let limit = if all {
         total
     } else {
@@ -118,11 +115,13 @@ fn paginate<T>(
     ))
 }
 
-pub fn query_clips(
-    snapshot: &LiveSnapshot,
-    request: &QueryClipsRequest,
-) -> Result<QueryClipsResponse, String> {
-    query_clips_in_project(&snapshot.project, request)
+fn clip_order_key(clip: &ClipSummary) -> (u64, u8, Uuid, Uuid) {
+    (
+        clip.projected.start.frame,
+        kind_order(clip.address.kind()),
+        clip.address.track_id(),
+        clip.address.item_id(),
+    )
 }
 
 pub(crate) fn query_clips_in_project(
@@ -135,7 +134,7 @@ pub(crate) fn query_clips_in_project(
         return Err("range must be half-open with end_frame > start_frame".into());
     }
     if let Some(scope) = &request.scope {
-        scope_tracks(project, scope)?;
+        scope_track_addresses(project, &scope.sequence_path)?;
     }
     let scope_path = request.scope.as_ref().map_or(&[][..], |s| &s.sequence_path);
     let mut clips: Vec<_> = collect_presentations(project, |address, _, enabled| {
@@ -177,17 +176,11 @@ pub(crate) fn query_clips_in_project(
                 }
             })
     })
+    .map(|c| c.summary)
     .collect();
-    clips.sort_by_key(|c| {
-        (
-            c.projected_start.as_frame(project.fps),
-            kind_order(c.summary.address.kind()),
-            c.summary.address.track_id(),
-            c.summary.address.item_id(),
-        )
-    });
+    clips.sort_by_key(clip_order_key);
     let (clips, offset, limit, total) = paginate(
-        clips.into_iter().map(|c| c.summary).collect(),
+        clips,
         request.offset,
         request.limit,
         DEFAULT_QUERY_LIMIT,
@@ -201,7 +194,7 @@ pub(crate) fn query_clips_in_project(
     })
 }
 
-pub fn query_expressions(
+pub(crate) fn query_expressions(
     snapshot: &LiveSnapshot,
     request: &QueryExpressionsRequest,
 ) -> Result<QueryExpressionsResponse, String> {
@@ -216,16 +209,13 @@ pub fn query_expressions(
         request.address.as_ref().is_none_or(|t| t == addr)
     }) {
         let metadata = crate::to_json(clip.item)?;
-        expressions.extend(
-            crate::expression::summaries(&metadata, &clip.summary.address)
-                .into_iter()
-                .filter(|e| seen.insert(e.expression_id))
-                .filter(|e| {
-                    request
-                        .source_contains
-                        .as_ref()
-                        .is_none_or(|needle| e.source.contains(needle))
-                }),
+        collect_expressions(
+            &metadata,
+            &clip.summary.address,
+            "",
+            &mut seen,
+            request.source_contains.as_deref(),
+            &mut expressions,
         );
     }
     expressions.sort_by_key(|e| (clip_sort_key(&e.address), e.property_path.clone()));
@@ -244,19 +234,67 @@ pub fn query_expressions(
     })
 }
 
+fn collect_expressions(
+    value: &Value,
+    address: &ClipAddress,
+    path: &str,
+    seen: &mut HashSet<Uuid>,
+    source_contains: Option<&str>,
+    output: &mut Vec<ExpressionSummary>,
+) {
+    match value {
+        Value::Object(object) => {
+            for (key, child) in object {
+                if key == "expression"
+                    && child.get("id").is_some()
+                    && let Ok(expr) = TimelineExpression::deserialize(child)
+                {
+                    if seen.insert(expr.id)
+                        && source_contains.is_none_or(|needle| expr.source.contains(needle))
+                    {
+                        output.push(ExpressionSummary {
+                            address: address.clone(),
+                            expression_id: expr.id,
+                            property_path: path.to_owned(),
+                            source: expr.source,
+                            enabled: expr.enabled,
+                        });
+                    }
+                } else {
+                    let escaped = crate::preview::escape_json_pointer(key);
+                    collect_expressions(
+                        child,
+                        address,
+                        &format!("{path}/{escaped}"),
+                        seen,
+                        source_contains,
+                        output,
+                    );
+                }
+            }
+        }
+        Value::Array(values) => {
+            for (index, child) in values.iter().enumerate() {
+                collect_expressions(
+                    child,
+                    address,
+                    &format!("{path}/{index}"),
+                    seen,
+                    source_contains,
+                    output,
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
 pub(crate) fn all_clips_in_project(project: &Project) -> Vec<ClipSummary> {
     let mut clips: Vec<_> = collect_presentations(project, |_, _, _| true)
         .into_iter()
         .map(|c| c.summary)
         .collect();
-    clips.sort_by_key(|c| {
-        (
-            c.projected.start.frame,
-            kind_order(c.address.kind()),
-            c.address.track_id(),
-            c.address.item_id(),
-        )
-    });
+    clips.sort_by_key(clip_order_key);
     clips
 }
 
@@ -266,7 +304,7 @@ pub fn all_clips(snapshot: &LiveSnapshot) -> Result<ProjectClipsResource, String
     Ok(ProjectClipsResource { clips, total })
 }
 
-pub fn get_clip(
+pub(crate) fn get_clip(
     snapshot: &LiveSnapshot,
     address: Option<&ClipAddress>,
     item_id: Option<Uuid>,
@@ -306,58 +344,50 @@ pub fn get_clip(
     })
 }
 
-pub fn get_clip_info(
+pub(crate) fn get_clip_info(
     snapshot: &LiveSnapshot,
     address: Option<&ClipAddress>,
     item_id: Option<Uuid>,
 ) -> Result<ClipInfo, String> {
     let clip = get_clip(snapshot, address, item_id)?;
-    let asset = clip
+    let mut info = ClipInfo {
+        clip,
+        source: None,
+        selected_stream_index: None,
+        source_error: None,
+    };
+    let asset = info
+        .clip
         .presentations
         .first()
         .and_then(|s| snapshot.project.item(&s.address))
         .and_then(|i| i.asset());
-    let Some(asset) = asset else {
-        return Ok(ClipInfo {
-            clip,
-            source: None,
-            selected_stream_index: None,
-            source_error: None,
-        });
-    };
-    match shrimply_media_info::inspect(asset) {
-        Ok(source) => {
-            let selected_stream_index = (|| {
-                let kind = match clip.presentations.first()?.address.kind() {
-                    ClipKind::Video => "video",
-                    ClipKind::Audio => "audio",
-                    ClipKind::Comment | ClipKind::Caption => return None,
-                };
-                let ordinal = clip.metadata.get("track_id")?.as_u64()? as usize;
-                source
-                    .streams
-                    .iter()
-                    .filter(|s| s.kind == kind)
-                    .nth(ordinal)
-                    .map(|s| s.index)
-            })();
-            Ok(ClipInfo {
-                clip,
-                source: Some((*source).clone()),
-                selected_stream_index,
-                source_error: None,
-            })
+    if let Some(asset) = asset {
+        match shrimply_media_info::inspect(asset) {
+            Ok(source) => {
+                info.selected_stream_index = (|| {
+                    let kind = match info.clip.presentations.first()?.address.kind() {
+                        ClipKind::Video => "video",
+                        ClipKind::Audio => "audio",
+                        ClipKind::Comment | ClipKind::Caption => return None,
+                    };
+                    let ordinal = info.clip.metadata.get("track_id")?.as_u64()? as usize;
+                    source
+                        .streams
+                        .iter()
+                        .filter(|s| s.kind == kind)
+                        .nth(ordinal)
+                        .map(|s| s.index)
+                })();
+                info.source = Some((*source).clone());
+            }
+            Err(error) => info.source_error = Some(error),
         }
-        Err(error) => Ok(ClipInfo {
-            clip,
-            source: None,
-            selected_stream_index: None,
-            source_error: Some(error),
-        }),
     }
+    Ok(info)
 }
 
-pub fn get_track(
+pub(crate) fn get_track(
     snapshot: &LiveSnapshot,
     request: &GetTrackRequest,
 ) -> Result<TrackMetadata, String> {
@@ -402,34 +432,34 @@ pub fn presentations_affected_by_items(
     .collect())
 }
 
-pub fn presentations_for_tracks(
+pub(crate) fn presentations_for_tracks(
     project: &Project,
     track_ids: &HashSet<Uuid>,
-) -> Result<Vec<ClipSummary>, String> {
-    Ok(
-        collect_presentations(project, |addr, _, _| track_ids.contains(&addr.track_id()))
-            .into_iter()
-            .map(|c| c.summary)
-            .collect(),
-    )
+) -> Vec<ClipSummary> {
+    collect_presentations(project, |addr, _, _| track_ids.contains(&addr.track_id()))
+        .into_iter()
+        .map(|c| c.summary)
+        .collect()
 }
 
-pub fn addresses_for_tracks(
+pub(crate) fn addresses_for_tracks(
     project: &Project,
     track_ids: &HashSet<Uuid>,
-) -> Result<Vec<TrackAddress>, String> {
-    let mut addresses = Vec::new();
-    for sequence_path in concrete_scope_paths(project) {
-        addresses.extend(
-            scope_tracks(project, &ScopeRef { sequence_path })?
-                .into_iter()
-                .map(|t| t.address)
-                .filter(|a| track_ids.contains(&a.track_id())),
-        );
-    }
+) -> Vec<TrackAddress> {
+    let mut addresses: Vec<_> = all_track_addresses(project)
+        .into_iter()
+        .filter(|a| track_ids.contains(&a.track_id()))
+        .collect();
     addresses.sort_by_key(track_sort_key);
     addresses.dedup();
-    Ok(addresses)
+    addresses
+}
+
+pub(crate) fn all_track_addresses(project: &Project) -> Vec<TrackAddress> {
+    concrete_scope_paths(project)
+        .into_iter()
+        .flat_map(|path| scope_track_addresses(project, &path).unwrap_or_default())
+        .collect()
 }
 
 pub(crate) fn kind_order(kind: ClipKind) -> u8 {
@@ -507,74 +537,46 @@ fn asset_metadata(
     })
 }
 
-pub(crate) fn scope_tracks(
+pub(crate) fn scope_track_addresses(
     project: &Project,
-    scope: &ScopeRef,
-) -> Result<Vec<TrackSummary>, String> {
-    let path = &scope.sequence_path;
-    let mut tracks = Vec::new();
-    let push = |out: &mut Vec<TrackSummary>, address, enabled, language, clip_count| {
-        out.push(TrackSummary {
-            address,
-            enabled,
-            language,
-            clip_count,
-        });
-    };
+    path: &[Uuid],
+) -> Result<Vec<TrackAddress>, String> {
+    let mut addresses = Vec::new();
     if path.is_empty() {
-        for t in &project.comment_tracks {
-            push(
-                &mut tracks,
-                TrackAddress::Comment { track_id: t.id },
-                t.enabled,
-                None,
-                t.items.len(),
-            );
-        }
-        for t in &project.caption_tracks {
-            push(
-                &mut tracks,
-                TrackAddress::Caption { track_id: t.id },
-                t.enabled,
-                supported_caption_language(&t.language),
-                t.items.len(),
-            );
-        }
+        addresses.extend(
+            project
+                .comment_tracks
+                .iter()
+                .map(|t| TrackAddress::Comment { track_id: t.id }),
+        );
+        addresses.extend(
+            project
+                .caption_tracks
+                .iter()
+                .map(|t| TrackAddress::Caption { track_id: t.id }),
+        );
     }
-    let video_tracks = project.video_tracks_for_path(path);
-    if let Some(ts) = video_tracks {
-        for t in ts {
-            push(
-                &mut tracks,
-                TrackAddress::Video {
-                    sequence_path: path.clone(),
-                    track_id: t.id,
-                },
-                t.enabled,
-                None,
-                t.items.len(),
-            );
-        }
-    }
-    let audio_tracks = project.audio_tracks_for_path(path);
-    if let Some(ts) = audio_tracks {
-        for t in ts {
-            push(
-                &mut tracks,
-                TrackAddress::Audio {
-                    sequence_path: path.clone(),
-                    track_id: t.id,
-                },
-                t.enabled,
-                None,
-                t.items.len(),
-            );
-        }
-    }
-    if !path.is_empty() && video_tracks.is_none() && audio_tracks.is_none() {
+    let video = project.video_tracks_for_path(path);
+    let audio = project.audio_tracks_for_path(path);
+    if !path.is_empty() && video.is_none() && audio.is_none() {
         return Err("scope does not resolve to a concrete sequence presentation".into());
     }
-    Ok(tracks)
+    addresses.extend(video.into_iter().flatten().map(|t| TrackAddress::Video {
+        sequence_path: path.to_vec(),
+        track_id: t.id,
+    }));
+    addresses.extend(audio.into_iter().flatten().map(|t| TrackAddress::Audio {
+        sequence_path: path.to_vec(),
+        track_id: t.id,
+    }));
+    Ok(addresses)
+}
+
+fn scope_tracks(project: &Project, scope: &ScopeRef) -> Result<Vec<TrackSummary>, String> {
+    scope_track_addresses(project, &scope.sequence_path)?
+        .into_iter()
+        .map(|addr| track_summary(project, &addr))
+        .collect()
 }
 
 fn track_summary(project: &Project, address: &TrackAddress) -> Result<TrackSummary, String> {
@@ -638,12 +640,13 @@ fn walk_sequences<'a>(
         on_scope: &mut impl FnMut(Vec<Uuid>),
         on_item: &mut impl FnMut(ClipAddress, ItemRef<'a>, bool),
     ) {
-        let mut visit = |addr: ClipAddress,
+        let mut visit = |track_addr: TrackAddress,
+                         item_id: Uuid,
                          item: ItemRef<'a>,
                          enabled: bool,
-                         child_seq: Option<(Uuid, Uuid)>| {
-            on_item(addr, item, enabled);
-            if let Some((item_id, seq_id)) = child_seq {
+                         child_seq: Option<Uuid>| {
+            on_item(track_addr.item(item_id), item, enabled);
+            if let Some(seq_id) = child_seq {
                 let mut child = path.to_vec();
                 child.push(item_id);
                 on_scope(child.clone());
@@ -652,50 +655,48 @@ fn walk_sequences<'a>(
                 }
             }
         };
-        match kind {
-            ClipKind::Video => {
-                for track in project.video_tracks_for_path(path).into_iter().flatten() {
-                    let enabled = parent_enabled && track.enabled;
-                    for item in &track.items {
-                        let addr = TrackAddress::Video {
+        if kind == ClipKind::Video {
+            for track in project.video_tracks_for_path(path).into_iter().flatten() {
+                let enabled = parent_enabled && track.enabled;
+                for item in &track.items {
+                    let seq = match item.content {
+                        VideoItemContent::FoldedSequence(r) => Some(r.sequence_id),
+                        _ => None,
+                    };
+                    visit(
+                        TrackAddress::Video {
                             sequence_path: path.to_vec(),
                             track_id: track.id,
-                        }
-                        .item(item.id);
-                        let child = match item.content {
-                            VideoItemContent::FoldedSequence(r) => Some((item.id, r.sequence_id)),
-                            _ => None,
-                        };
-                        visit(addr, ItemRef::Video(item), enabled, child);
-                    }
+                        },
+                        item.id,
+                        ItemRef::Video(item),
+                        enabled,
+                        seq,
+                    );
                 }
             }
-            ClipKind::Audio => {
-                for track in project.audio_tracks_for_path(path).into_iter().flatten() {
-                    let track_enabled = parent_enabled && track.enabled;
-                    for item in &track.items {
-                        let addr = TrackAddress::Audio {
+        } else {
+            for track in project.audio_tracks_for_path(path).into_iter().flatten() {
+                let track_enabled = parent_enabled && track.enabled;
+                for item in &track.items {
+                    let seq = match &item.source {
+                        AudioSource::FoldedSequence(r) => Some(r.sequence_id),
+                        _ => None,
+                    };
+                    visit(
+                        TrackAddress::Audio {
                             sequence_path: path.to_vec(),
                             track_id: track.id,
-                        }
-                        .item(item.id);
-                        let child = match &item.source {
-                            AudioSource::FoldedSequence(r) => Some((item.id, r.sequence_id)),
-                            _ => None,
-                        };
-                        visit(
-                            addr,
-                            ItemRef::Audio(item),
-                            track_enabled && item.enabled,
-                            child,
-                        );
-                    }
+                        },
+                        item.id,
+                        ItemRef::Audio(item),
+                        track_enabled && item.enabled,
+                        seq,
+                    );
                 }
             }
-            _ => {}
         }
     }
-
     walk(project, ClipKind::Video, &[], true, on_scope, on_item);
     walk(project, ClipKind::Audio, &[], true, on_scope, on_item);
 }
@@ -710,11 +711,10 @@ fn push_presentation<'a>(
     let (local_start, local_end) = item.times();
     let (projected_start, projected_end) = if address.sequence_path().is_empty() {
         (local_start, local_end)
-    } else {
-        let Some(times) = project.projected_item_times(&address) else {
-            return;
-        };
+    } else if let Some(times) = project.projected_item_times(&address) {
         times
+    } else {
+        return;
     };
     let file_label = |path: &Path, fallback: &str| {
         path.file_name()

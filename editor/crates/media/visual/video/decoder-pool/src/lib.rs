@@ -4,10 +4,17 @@ use std::sync::{Arc, Mutex, MutexGuard, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use hashbrown::HashMap;
+use hashbrown::{HashMap, hash_map::Entry};
 use panko_core::Time;
 
 const FOREGROUND_RECONFIGURE_DELAY: Duration = Duration::from_secs(1);
+
+fn assert_positive_maximum(maximum: usize) {
+    assert!(
+        maximum > 0,
+        "a decoder pool must allow at least one decoder"
+    );
+}
 
 fn adjust(counter: &AtomicUsize, delta: isize, message: &'static str) {
     counter
@@ -15,30 +22,6 @@ fn adjust(counter: &AtomicUsize, delta: isize, message: &'static str) {
             n.checked_add_signed(delta)
         })
         .expect(message);
-}
-
-#[derive(Clone)]
-struct DecoderActivity {
-    pending: Arc<AtomicUsize>,
-}
-
-impl DecoderActivity {
-    fn new() -> Self {
-        Self {
-            pending: Arc::new(AtomicUsize::new(0)),
-        }
-    }
-
-    fn begin(&self) -> DecoderActivityGuard {
-        adjust(&self.pending, 1, "decoder activity count overflowed");
-        DecoderActivityGuard {
-            pending: self.pending.clone(),
-        }
-    }
-
-    fn is_idle(&self) -> bool {
-        self.pending.load(Ordering::Acquire) == 0
-    }
 }
 
 pub struct DecoderActivityGuard {
@@ -130,14 +113,22 @@ impl<D> Drop for Retirement<D> {
 struct TimeEntry<S, D> {
     source: S,
     decoder: D,
-    activity: DecoderActivity,
+    pending: Arc<AtomicUsize>,
     last_access: Instant,
     last_foreground_use: Option<Instant>,
 }
 
-enum Victim<O> {
-    Owned(O),
-    Orphaned(usize),
+impl<S, D> TimeEntry<S, D> {
+    fn is_idle(&self) -> bool {
+        self.pending.load(Ordering::Acquire) == 0
+    }
+
+    fn begin(&self) -> DecoderActivityGuard {
+        adjust(&self.pending, 1, "decoder activity count overflowed");
+        DecoderActivityGuard {
+            pending: self.pending.clone(),
+        }
+    }
 }
 
 fn retire_or_orphan<S, D>(
@@ -145,7 +136,7 @@ fn retire_or_orphan<S, D>(
     orphaned: &mut Vec<TimeEntry<S, D>>,
     retirement: &Retirement<D>,
 ) {
-    if entry.activity.is_idle() {
+    if entry.is_idle() {
         retirement.retire(entry.decoder);
     } else {
         orphaned.push(entry);
@@ -208,10 +199,7 @@ where
     }
 
     pub fn new(maximum: usize, context: D::Context) -> Self {
-        assert!(
-            maximum > 0,
-            "a decoder pool must allow at least one decoder"
-        );
+        assert_positive_maximum(maximum);
         Self {
             state: Mutex::new(PoolState {
                 decoders: HashMap::new(),
@@ -225,10 +213,7 @@ where
     }
 
     pub fn set_maximum(&self, maximum: usize) {
-        assert!(
-            maximum > 0,
-            "a decoder pool must allow at least one decoder"
-        );
+        assert_positive_maximum(maximum);
         let mut state = self.lock();
         state.maximum = maximum;
         state.trim_to_limit(maximum, Duration::ZERO);
@@ -258,7 +243,7 @@ where
             .decoders
             .get_mut(&owner)
             .expect("decoder owner disappeared after allocation");
-        let activity = entry.activity.begin();
+        let activity = entry.begin();
         entry.decoder.request(position, request, activity).map(Some)
     }
 
@@ -326,16 +311,11 @@ where
 
     pub fn touch_foreground(&self, source: &S, owner: &O) {
         let mut state = self.lock();
-        let Some(entry) = state
-            .decoders
-            .get_mut(owner)
-            .filter(|entry| &entry.source == source)
-        else {
-            return;
-        };
-        let now = Instant::now();
-        entry.last_access = now;
-        entry.last_foreground_use = Some(now);
+        if let Some(entry) = state.entry_mut(source, owner) {
+            let now = Instant::now();
+            entry.last_access = now;
+            entry.last_foreground_use = Some(now);
+        }
     }
 
     pub fn prepare(&self, source: S, owner: O, reserved: usize) -> Result<bool, D::Error> {
@@ -375,7 +355,7 @@ where
             .decoders
             .values()
             .chain(&state.orphaned)
-            .filter(|entry| !entry.activity.is_idle())
+            .filter(|entry| !entry.is_idle())
             .count();
         state.maximum.saturating_sub(
             active + state.preparing + state.retirement.pending.load(Ordering::Acquire),
@@ -397,8 +377,8 @@ where
             retirement,
             ..
         } = &mut *state;
-        for (_, entry) in decoders
-            .extract_if(|owner, entry| entry.activity.is_idle() && evict(owner, &entry.source))
+        for (_, entry) in
+            decoders.extract_if(|owner, entry| entry.is_idle() && evict(owner, &entry.source))
         {
             retirement.retire(entry.decoder);
         }
@@ -415,7 +395,7 @@ where
         for (_, entry) in decoders.extract_if(|owner, entry| !retain(owner, &entry.source)) {
             retire_or_orphan(entry, orphaned, retirement);
         }
-        for entry in orphaned.extract_if(.., |entry| entry.activity.is_idle()) {
+        for entry in orphaned.extract_if(.., |entry| entry.is_idle()) {
             retirement.retire(entry.decoder);
         }
     }
@@ -437,13 +417,19 @@ where
             .filter(|entry| &entry.source == source)
     }
 
+    fn entry_mut(&mut self, source: &S, owner: &O) -> Option<&mut TimeEntry<S, D>> {
+        self.decoders
+            .get_mut(owner)
+            .filter(|entry| &entry.source == source)
+    }
+
     fn insert(&mut self, source: S, owner: O, decoder: D, now: Instant, foreground: bool) {
         self.decoders.insert(
             owner,
             TimeEntry {
                 source,
                 decoder,
-                activity: DecoderActivity::new(),
+                pending: Arc::new(AtomicUsize::new(0)),
                 last_access: now,
                 last_foreground_use: foreground.then_some(now),
             },
@@ -473,7 +459,7 @@ where
     fn trim_to_limit(&mut self, limit: usize, foreground_age: Duration) {
         let now = Instant::now();
         let eligible = |entry: &TimeEntry<S, D>| {
-            entry.activity.is_idle()
+            entry.is_idle()
                 && entry
                     .last_foreground_use
                     .is_none_or(|last| now.saturating_duration_since(last) >= foreground_age)
@@ -481,48 +467,44 @@ where
         // Retiring decoders still consume capacity, but selecting them again must not evict
         // additional owners while their destruction runs in the background.
         while self.decoders.len() + self.orphaned.len() > limit {
-            let victim = self
+            let owned = self
                 .decoders
                 .iter()
                 .filter(|(_, entry)| eligible(entry))
-                .map(|(owner, entry)| (Victim::Owned(owner), entry.last_access))
-                .chain(
-                    self.orphaned
-                        .iter()
-                        .enumerate()
-                        .filter(|(_, entry)| eligible(entry))
-                        .map(|(index, entry)| (Victim::Orphaned(index), entry.last_access)),
-                )
-                .min_by_key(|(_, access)| *access)
-                .map(|(victim, _)| match victim {
-                    Victim::Owned(owner) => Victim::Owned(owner.clone()),
-                    Victim::Orphaned(index) => Victim::Orphaned(index),
-                });
-            let Some(victim) = victim else {
-                break;
-            };
-            let entry = match victim {
-                Victim::Owned(owner) => self
-                    .decoders
-                    .remove(&owner)
-                    .expect("idle decoder disappeared"),
-                Victim::Orphaned(index) => self.orphaned.swap_remove(index),
+                .min_by_key(|(_, entry)| entry.last_access)
+                .map(|(owner, entry)| (owner, entry.last_access));
+            let orphaned = self
+                .orphaned
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| eligible(entry))
+                .min_by_key(|(_, entry)| entry.last_access)
+                .map(|(index, entry)| (index, entry.last_access));
+            let entry = match (owned, orphaned) {
+                (Some((owner, owned_at)), Some((_, orphaned_at))) if owned_at <= orphaned_at => {
+                    let owner = owner.clone();
+                    self.decoders
+                        .remove(&owner)
+                        .expect("idle decoder disappeared")
+                }
+                (Some((owner, _)), None) => {
+                    let owner = owner.clone();
+                    self.decoders
+                        .remove(&owner)
+                        .expect("idle decoder disappeared")
+                }
+                (_, Some((index, _))) => self.orphaned.swap_remove(index),
+                (None, None) => break,
             };
             self.retirement.retire(entry.decoder);
         }
     }
 
     fn remove_incompatible_owner(&mut self, source: &S, owner: &O) {
-        if self
-            .decoders
-            .get(owner)
-            .is_some_and(|entry| &entry.source != source)
+        if let Entry::Occupied(entry) = self.decoders.entry(owner.clone())
+            && &entry.get().source != source
         {
-            let entry = self
-                .decoders
-                .remove(owner)
-                .expect("incompatible decoder owner disappeared");
-            retire_or_orphan(entry, &mut self.orphaned, &self.retirement);
+            retire_or_orphan(entry.remove(), &mut self.orphaned, &self.retirement);
         }
     }
 
@@ -539,12 +521,10 @@ where
 
         if !self.decoders.contains_key(owner)
             && let Some(previous) = handoff_from
-            && self.entry(source, previous).is_some()
+            && let Entry::Occupied(entry) = self.decoders.entry(previous.clone())
+            && &entry.get().source == source
         {
-            let entry = self
-                .decoders
-                .remove(previous)
-                .expect("handoff decoder owner disappeared");
+            let entry = entry.remove();
             self.decoders.insert(owner.clone(), entry);
         }
         if let Some(entry) = self.decoders.get_mut(owner) {

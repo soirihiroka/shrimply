@@ -16,13 +16,7 @@ impl Arguments {
     }
 
     pub fn set_buffer(&mut self, name: &str, buffer: &Buffer) -> Result<&mut Self, String> {
-        let slot = self
-            .buffers
-            .iter_mut()
-            .find(|(n, _)| *n == name)
-            .ok_or_else(|| format!("Unknown {} buffer binding {name}", self.kernel.name))?;
-        slot.1 = Some(buffer.clone());
-        Ok(self)
+        self.set_opt_buffer(name, Some(buffer))
     }
 
     pub fn set_opt_buffer(
@@ -91,16 +85,27 @@ impl Arguments {
             ("y_axis", matrix.y_axis),
             ("z_axis", matrix.z_axis),
         ] {
-            let field_name = format!("{name}.{axis}");
-            let length = self
+            let field = self
                 .kernel
                 .fields
                 .iter()
-                .find(|f| f.name == field_name)
-                .ok_or_else(|| format!("Missing matrix argument {field_name}"))?
-                .size;
+                .find(|f| {
+                    f.name
+                        .strip_prefix(name)
+                        .and_then(|rest| rest.strip_prefix('.'))
+                        == Some(axis)
+                })
+                .ok_or_else(|| format!("Missing matrix argument {name}.{axis}"))?;
             let bytes = column.extend(0.0).to_array().map(f32::to_ne_bytes);
-            self.set(&field_name, &bytes.as_flattened()[..length])?;
+            let flat = bytes.as_flattened();
+            if field.size > flat.len() {
+                return Err(format!(
+                    "{} argument {name}.{axis} requires {} bytes",
+                    self.kernel.name, field.size
+                ));
+            }
+            self.uniform_bytes[field.offset..field.offset + field.size]
+                .copy_from_slice(&flat[..field.size]);
         }
         Ok(self)
     }

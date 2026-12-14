@@ -230,23 +230,19 @@ fn rail(
     guides: ReadSignal<bool>,
 ) -> View<Action, Theme, Rail> {
     mount.component(move |_| {
-        let started = web_time::Instant::now();
         move |ui: &mut Ui<'_>, bounds: Rect, props: &Rail| {
             let ocr = props.tools.as_ref().map(|t| t.ocr).unwrap_or_default();
             let metrics = SideRail::GTK;
             for (slot, rect) in props.layout(bounds) {
                 let foreground = ui.theme.colors.window_fg;
                 let busy = |ui: &mut Ui<'_>| {
-                    spinner::draw(
-                        ui.painter.canvas(),
+                    ui.draw(
+                        nori_ui::Spinner::default(),
                         Rect::from_center_size(
                             rect.center(),
                             Vec2::splat(metrics.spinner_size as f32),
                         ),
-                        foreground,
-                        started.elapsed(),
                     );
-                    ui.controls.animating = true;
                 };
                 let slot = match slot {
                     Slot::Paint(tool) => {
@@ -289,11 +285,13 @@ fn rail(
                 };
                 match slot {
                     RailSlot::Status if props.loading => busy(ui),
-                    RailSlot::Status => icon(
+                    RailSlot::Status => nori_ui::icon(
                         &ui.painter,
                         toolbar::READY_ICON,
-                        rect.center(),
-                        metrics.icon_size as f32,
+                        Rect::from_center_size(
+                            rect.center(),
+                            Vec2::splat(metrics.icon_size as f32),
+                        ),
                         foreground,
                     ),
                     RailSlot::FrameRate => continue,
@@ -368,13 +366,14 @@ fn actions<K: Copy + PartialEq>(
     ui: &mut Ui<'_>,
     bounds: Rect,
     key: K,
-    draw: impl FnOnce(&mut Ui<'_>),
+    draw: impl FnOnce(&mut Ui<'_>, Rect),
 ) {
     if ui.theme.header_style().glass_actions {
-        draw(ui);
+        draw(ui, bounds);
     } else {
-        layer.draw(ui, bounds.outset(Vec2::splat(GAP / 2.)), &key, |ui, _| {
-            draw(ui)
+        let pad = Vec2::splat(GAP / 2.);
+        layer.draw_local(ui, bounds.outset(pad), &key, |ui, local| {
+            draw(ui, local.outset(-pad))
         });
     }
 }
@@ -414,7 +413,7 @@ impl Playbar {
         icon: ActionIcon,
         overlay: bool,
     ) {
-        actions(layer, ui, rect, (icon, overlay), |ui| {
+        actions(layer, ui, rect, (icon, overlay), |ui, rect| {
             action_button(ui, rect, icon, overlay, false)
         });
     }
@@ -507,7 +506,7 @@ impl Playbar {
         let buttons = Rect::from_xywh(row.left(), y, start - row.left() - GAP, BUTTON);
         let mut steps = |ui: &mut Ui<'_>| {
             let key = (source, player.playing, overlay, disabled);
-            actions(&mut self.steps, ui, buttons, key, |ui| {
+            actions(&mut self.steps, ui, buttons, key, |ui, local| {
                 let play = if player.playing {
                     ("Pause", toolbar::PAUSE_ICON)
                 } else {
@@ -529,8 +528,12 @@ impl Playbar {
                 .into_iter()
                 .enumerate()
                 {
-                    let rect =
-                        Rect::from_xywh(row.left() + i as f32 * (BUTTON + GAP), y, BUTTON, BUTTON);
+                    let rect = Rect::from_xywh(
+                        local.left() + i as f32 * (BUTTON + GAP),
+                        local.top(),
+                        BUTTON,
+                        BUTTON,
+                    );
                     action_button(ui, rect, spec, overlay, disabled);
                 }
             })

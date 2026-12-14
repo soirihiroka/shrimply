@@ -127,22 +127,24 @@ impl Checked {
         budget: &std::cell::Cell<usize>,
         alias: &str,
     ) -> Result<(), String> {
+        fn charge(remaining: &mut usize, bytes: usize, msg: &str) -> Result<(), String> {
+            *remaining = remaining.checked_sub(bytes).ok_or(msg)?;
+            Ok(())
+        }
         let mut remaining = budget.get();
-        let mut charge = |bytes: usize, msg: &str| {
-            remaining = remaining.checked_sub(bytes).ok_or(msg)?;
-            Ok::<_, String>(())
-        };
         let str_size = std::mem::size_of::<String>();
         // Imports clone only this interface. Private checked maps stay shared
         // with the defining module and are charged by that module's check.
         for name in &self.dynamic_exports {
             charge(
+                &mut remaining,
                 name.len() + str_size,
                 "resolved type budget exceeded while copying imported binding modes",
             )?;
         }
         for (name, ty) in &self.exports {
             charge(
+                &mut remaining,
                 name.len() + str_size,
                 "resolved type budget exceeded while copying an imported interface",
             )?;
@@ -150,6 +152,7 @@ impl Checked {
         }
         for (name, ty) in &self.schemas {
             charge(
+                &mut remaining,
                 alias.len() + 1 + name.len() + str_size,
                 "resolved type budget exceeded while qualifying an imported schema",
             )?;

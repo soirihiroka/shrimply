@@ -45,12 +45,12 @@ fn compile_webgpu(
         Target::Wgsl,
         &[
             "full_screen",
+            "blit_vertex",
+            "blit_linear",
             "straight_alpha",
             "buffer_rgba",
             "pack_straight_rgba",
-            "composite_aligned",
             "apply_pixel_effect",
-            "apply_color_grading",
         ],
     );
     std::fs::write(

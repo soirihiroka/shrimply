@@ -1,10 +1,8 @@
-//! Shared font descriptors, native fallback, and application font registration.
+//! Shared font descriptors, pure-Rust shaping, and application font registration.
 pub mod typography;
 
 #[cfg(any(feature = "catalog", all(target_arch = "wasm32", feature = "portable")))]
 pub mod catalog;
-#[cfg(feature = "native")]
-pub mod native;
 #[cfg(feature = "portable")]
 pub mod portable;
 
@@ -31,7 +29,7 @@ pub fn subscribe(callback: FontChange) -> FontChange {
     callback
 }
 
-#[cfg(any(feature = "native", feature = "portable"))]
+#[cfg(feature = "portable")]
 pub(crate) fn notify_subscribers() {
     let callbacks = {
         let mut subscribers = SUBSCRIBERS
@@ -52,36 +50,112 @@ pub(crate) fn notify_subscribers() {
     }
 }
 
-#[cfg(any(
-    feature = "native",
-    all(feature = "portable", not(target_arch = "wasm32"))
-))]
+#[cfg(all(feature = "portable", not(target_arch = "wasm32")))]
 pub(crate) static APPLICATION_FILES: std::sync::RwLock<Vec<std::path::PathBuf>> =
     std::sync::RwLock::new(Vec::new());
-#[cfg(any(feature = "native", feature = "portable"))]
+#[cfg(feature = "portable")]
 pub(crate) static APPLICATION_REVISION: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
-#[cfg(any(
-    feature = "fontconfig",
-    all(feature = "portable", not(target_arch = "wasm32"))
-))]
+#[cfg(all(feature = "portable", not(target_arch = "wasm32")))]
 pub(crate) static SYSTEM_DIRECTORIES: std::sync::OnceLock<Vec<std::path::PathBuf>> =
     std::sync::OnceLock::new();
-#[cfg(feature = "native")]
-pub(crate) static CACHE_DIRECTORY: std::sync::OnceLock<std::path::PathBuf> =
-    std::sync::OnceLock::new();
 
-#[cfg(feature = "fontconfig")]
-pub(crate) fn set_host_font_resources(directories: &[std::path::PathBuf], cache: &std::path::Path) {
-    if SYSTEM_DIRECTORIES.set(directories.to_vec()).is_ok()
-        | CACHE_DIRECTORY.set(cache.to_path_buf()).is_ok()
-    {
-        APPLICATION_REVISION.fetch_add(1, std::sync::atomic::Ordering::Release);
-        notify_subscribers();
-    }
+#[cfg(feature = "portable")]
+pub fn system_font_epoch() -> FontEpoch {
+    portable::epoch()
 }
 
-/// Explicit font assets or ordered native family fallbacks.
+/// Host-provided system font directories and default sans-serif face (e.g. Android).
+#[cfg(all(feature = "portable", not(target_arch = "wasm32")))]
+#[derive(Clone, Deserialize, PartialEq, Eq)]
+pub struct HostFontResources {
+    pub directories: Vec<std::path::PathBuf>,
+    pub sans_serif: (std::path::PathBuf, u32),
+}
+
+/// Register host system font directories before shaping text on platforms without font discovery.
+#[cfg(all(feature = "portable", not(target_arch = "wasm32")))]
+pub fn initialize_host_fonts(resources: &HostFontResources) -> Result<(), String> {
+    use skrifa::MetadataProvider;
+    static CONFIGURED: std::sync::OnceLock<Result<HostFontResources, String>> =
+        std::sync::OnceLock::new();
+    let configured = CONFIGURED
+        .get_or_init(|| {
+            if resources.directories.is_empty() {
+                return Err("Native font directories are unavailable".into());
+            }
+            let (path, index) = &resources.sans_serif;
+            let bytes = std::fs::read(path)
+                .map_err(|e| format!("Read system font {}: {e}", path.display()))?;
+            let face = skrifa::FontRef::from_index(&bytes, *index)
+                .map_err(|e| format!("Read system font face {}: {e}", path.display()))?;
+            let family = [
+                skrifa::string::StringId::TYPOGRAPHIC_FAMILY_NAME,
+                skrifa::string::StringId::FAMILY_NAME,
+            ]
+            .into_iter()
+            .find_map(|id| {
+                face.localized_strings(id)
+                    .english_or_first()
+                    .map(|s| s.to_string())
+            })
+            .ok_or_else(|| format!("System font {} has no family name", path.display()))?;
+            let _ = SYSTEM_DIRECTORIES.set(resources.directories.clone());
+            portable::configure_default_families(&family, Font::DEFAULT_MONOSPACE_FAMILY);
+            APPLICATION_REVISION.fetch_add(1, std::sync::atomic::Ordering::Release);
+            notify_subscribers();
+            Ok(resources.clone())
+        })
+        .as_ref()
+        .map_err(Clone::clone)?;
+    if configured != resources {
+        return Err("Native font resources cannot change after initialization".into());
+    }
+    Ok(())
+}
+
+#[cfg(all(feature = "portable", not(target_arch = "wasm32")))]
+pub fn register_application_font(path: impl AsRef<std::path::Path>) -> Result<(), String> {
+    register_application_fonts([path])
+}
+
+/// Validate the whole family before publishing any of its files to active render threads.
+#[cfg(all(feature = "portable", not(target_arch = "wasm32")))]
+pub fn register_application_fonts<P: AsRef<std::path::Path>>(
+    paths: impl IntoIterator<Item = P>,
+) -> Result<(), String> {
+    let mut paths = paths
+        .into_iter()
+        .map(|p| {
+            p.as_ref()
+                .canonicalize()
+                .map_err(|e| format!("could not open font {}: {e}", p.as_ref().display()))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    {
+        let mut files = APPLICATION_FILES
+            .write()
+            .expect("application font registry lock died");
+        paths.sort();
+        paths.dedup();
+        paths.retain(|p| !files.contains(p));
+        if paths.is_empty() {
+            return Ok(());
+        }
+        for path in &paths {
+            let bytes = std::fs::read(path)
+                .map_err(|e| format!("could not read font {}: {e}", path.display()))?;
+            portable::validate(&bytes)
+                .map_err(|e| format!("could not register font {}: {e}", path.display()))?;
+        }
+        files.extend(paths);
+        APPLICATION_REVISION.fetch_add(1, std::sync::atomic::Ordering::Release);
+    }
+    notify_subscribers();
+    Ok(())
+}
+
+/// Explicit font assets or ordered family fallbacks.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Font {
     Asset(Arc<Vec<u8>>),
@@ -157,7 +231,7 @@ pub(crate) fn validate_family(family: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// Native outline commands shared by Ebi and the editor's 2D/3D text paths.
+/// Outline commands shared by Ebi and the editor's 2D/3D text paths.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum TextSegment {
     Move([f64; 2]),
@@ -182,7 +256,7 @@ impl FontFamily {
     }
 }
 
-/// Immutable native text geometry, independent of the shaping backend.
+/// Immutable text geometry, independent of the shaping backend.
 pub struct ShapedText {
     /// Bounds and outline use the first-baseline origin (before any alignment).
     pub bounds: [f64; 4],
@@ -192,8 +266,6 @@ pub struct ShapedText {
     pub origin: [f64; 2],
     pub missing_glyphs: i32,
     pub color_glyphs: bool,
-    #[cfg(feature = "native")]
-    pub(crate) asset: Option<Weak<Vec<u8>>>,
 }
 
 impl ShapedText {
@@ -210,8 +282,6 @@ impl ShapedText {
             origin,
             missing_glyphs: 0,
             color_glyphs: false,
-            #[cfg(feature = "native")]
-            asset: None,
         }
     }
 }

@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use panko_core::{Fraction, Time, fraction_new, time_from_frame};
 use shrimply_project_document::project::{
-    AudioTransition, CaptionItem, CommentItem, ItemAddress, ItemKind, ItemMut, Project,
+    AudioTransition, CaptionItem, CommentItem, ItemAddress, ItemKind, ItemMut, ItemRef, Project,
     ProjectItem, SequenceScopeId, Time as ProjectTime, TrackAddress as ModelTrackAddress, TrackRef,
     Transform, TransitionSide, VideoItem, VideoItemContent, VisualModifier, VisualTransition,
     VisualTransitionKind, caption_languages,
@@ -17,9 +17,10 @@ use uuid::Uuid;
 
 use crate::protocol::{
     ClipAddress, ClipKind, ClipSummary, ClipTransitionInput, CollisionBehavior, CropEdges,
-    CropMode, EditOperation, ExactFraction, InsertCaptionsRequest, InsertTextRequest,
-    ReplaceClipSourceRequest, ScopeRef, SetClipPropertiesRequest, SetClipTransitionsRequest,
-    SetVideoTransformRequest, TrackAddress, VideoFitMode,
+    CropMode, DuplicateClipRequest, EditOperation, ExactFraction, InsertCaptionsRequest,
+    InsertTextRequest, ReorderTrackRequest, ReplaceClipSourceRequest, ScopeRef,
+    SetClipPropertiesRequest, SetClipTransitionsRequest, SetVideoTransformRequest,
+    SplitClipRequest, TrackAddress, VideoFitMode,
 };
 
 #[derive(Default)]
@@ -63,7 +64,7 @@ pub(crate) fn snap_to_sequence_path(
         .ok_or_else(|| err.to_string())
 }
 
-pub fn source_replacement_target(
+pub(crate) fn source_replacement_target(
     project: &Project,
     request: &ReplaceClipSourceRequest,
 ) -> Result<ItemAddress, String> {
@@ -97,14 +98,72 @@ pub(crate) fn validate_media_bin_sources(
     Ok(())
 }
 
+/// Validate deferred/import operations for dry-run preview. Returns `Ok(true)` if deferred.
+pub(crate) fn validate_deferred(
+    project: &Project,
+    operation: &EditOperation,
+) -> Result<bool, String> {
+    match operation {
+        EditOperation::InsertFiles(req) => {
+            if let Some(s) = &req.scope {
+                resolve_scope(project, s)?;
+            }
+            if req.files.is_empty() {
+                return Err("insert_files requires at least one source file".into());
+            }
+            if req.link && req.copy_root.is_some() {
+                return Err("link mode forbids copy_root".into());
+            }
+            for file in &req.files {
+                if !std::path::Path::new(&file.source).is_file() {
+                    return Err(format!("source file does not exist: {}", file.source));
+                }
+                for track in &file.targets {
+                    if project.track(track).is_none() {
+                        return Err("import target track was not found".into());
+                    }
+                }
+            }
+        }
+        EditOperation::AddMediaBinFiles(req) => validate_media_bin_sources(&req.sources)?,
+        EditOperation::ReplaceClipSource(req) => {
+            source_replacement_target(project, req)?;
+        }
+        EditOperation::InsertTts(req) => {
+            if let Some(s) = &req.scope {
+                resolve_scope(project, s)?;
+            }
+        }
+        EditOperation::InsertProjectEbi(req) => {
+            if let Some(s) = &req.scope {
+                resolve_scope(project, s)?;
+            }
+            if req
+                .track
+                .as_ref()
+                .is_some_and(|t| t.kind() != ClipKind::Video || project.track(t).is_none())
+            {
+                return Err("Ebi insertion requires an existing video target track".into());
+            }
+            crate::text_files::require_exists(project, &req.path)?;
+        }
+        EditOperation::ReplaceProjectEbi(req) => {
+            if project.video_item(&req.address).is_none() {
+                return Err("Ebi replacement target video clip was not found".into());
+            }
+            crate::text_files::require_exists(project, &req.path)?;
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
 #[derive(Clone)]
 pub(crate) struct ResolvedScope {
     pub(crate) logical: SequenceScopeId,
-    #[cfg(feature = "local")]
     pub(crate) concrete_path: Option<Vec<Uuid>>,
 }
 
-#[cfg(feature = "local")]
 impl ResolvedScope {
     pub(crate) fn concrete_path_for(
         &self,
@@ -127,13 +186,30 @@ impl ResolvedScope {
     }
 }
 
+pub(crate) fn active_resolved_scope(active: SequenceScopeId) -> ResolvedScope {
+    ResolvedScope {
+        concrete_path: active.is_root().then(Vec::new),
+        logical: active,
+    }
+}
+
+pub(crate) fn resolve_scope_or(
+    project: &Project,
+    requested: Option<&ScopeRef>,
+    fallback: impl FnOnce() -> ResolvedScope,
+) -> Result<ResolvedScope, String> {
+    Ok(requested
+        .map(|scope| resolve_scope(project, scope))
+        .transpose()?
+        .unwrap_or_else(fallback))
+}
+
 pub(crate) fn resolve_scope(project: &Project, scope: &ScopeRef) -> Result<ResolvedScope, String> {
     let path = &scope.sequence_path;
     if path.is_empty() {
         return Ok(ResolvedScope {
             logical: SequenceScopeId::root(),
-            #[cfg(feature = "local")]
-            concrete_path: Some(path.clone()),
+            concrete_path: Some(Vec::new()),
         });
     }
     let logical = match (
@@ -150,7 +226,6 @@ pub(crate) fn resolve_scope(project: &Project, scope: &ScopeRef) -> Result<Resol
     };
     Ok(ResolvedScope {
         logical,
-        #[cfg(feature = "local")]
         concrete_path: Some(path.clone()),
     })
 }
@@ -165,16 +240,16 @@ pub fn apply_non_import(
         EditOperation::InsertText(req) => req.scope.as_ref(),
         EditOperation::CreateTrack(req) => req.scope.as_ref(),
         _ => None,
-    }
-    .map(|s| resolve_scope(project, s))
-    .transpose()?;
-    let scope = requested_scope.as_ref().map_or(scope, |r| &r.logical);
+    };
+    let resolved = resolve_scope_or(project, requested_scope, || {
+        active_resolved_scope(scope.clone())
+    })?;
     match operation {
         EditOperation::SetProjectSettings(req) => crate::extra::settings(project, req),
         EditOperation::SetInspector(req) => crate::inspector::set(project, req),
-        EditOperation::SplitClip(req) => crate::extra::split(project, req),
-        EditOperation::DuplicateClip(req) => crate::extra::duplicate(project, req),
-        EditOperation::ReorderTrack(req) => crate::extra::reorder(project, req),
+        EditOperation::SplitClip(req) => split_clip(project, req),
+        EditOperation::DuplicateClip(req) => duplicate_clip(project, req),
+        EditOperation::ReorderTrack(req) => reorder_track(project, req),
         EditOperation::ReplaceText(req) => crate::text::apply(project, req),
         EditOperation::InsertFiles(_)
         | EditOperation::AddMediaBinFiles(_)
@@ -189,61 +264,69 @@ pub fn apply_non_import(
         | EditOperation::MoveProjectFile(_)
         | EditOperation::RemoveProjectFile(_) => crate::text_files::edit(project, operation),
         EditOperation::InsertText(req) => {
-            insert_text(project, req, req.frame.unwrap_or(anchor), scope)
+            insert_text(project, req, req.frame.unwrap_or(anchor), &resolved)
         }
         EditOperation::InsertCaptions(req) => insert_captions(project, req),
         EditOperation::CreateTrack(req) => {
-            let id = edit::create_track(project, scope, req.kind, req.enabled.unwrap_or(true))?;
+            let id = edit::create_track(
+                project,
+                &resolved.logical,
+                req.kind,
+                req.enabled.unwrap_or(true),
+            )?;
             Ok(MutationResult {
-                changed_tracks: crate::query::addresses_for_tracks(project, &HashSet::from([id]))?,
+                changed_tracks: crate::query::addresses_for_tracks(project, &HashSet::from([id])),
                 ..Default::default()
             })
         }
         EditOperation::MoveClip(req) => {
             let address = &req.address;
-            let projected = frame(
-                project,
-                resolve_frame(req.start_frame, req.offset_frames, anchor, "move start")?,
-            )?;
-            let path = req
-                .destination
-                .as_ref()
-                .map_or_else(|| address.sequence_path(), |t| t.sequence_path());
-            let local = snap_to_sequence_path(
+            let destination = req.destination.clone().unwrap_or_else(|| address.track());
+            let local = resolve_local_frame(
                 project,
                 address.kind(),
-                path,
-                projected,
+                destination.sequence_path(),
+                req.start_frame,
+                req.offset_frames,
+                anchor,
+                "move start",
                 "destination scope does not resolve in the project",
             )?;
-            let destination = req.destination.clone().unwrap_or_else(|| address.track());
             let (s, e) = project.item(address).ok_or("clip was not found")?.times();
             let deleted = overwritten_presentations(
                 project,
                 &destination,
                 local,
                 local.saturating_add(e.saturating_sub(s)),
-                address.item_id(),
+                Some(address.item_id()),
                 req.collision,
             )?;
             let result =
                 edit::move_item(project, address, Some(&destination), local, req.collision)?;
-            changed_after_insert(project, &result, &destination, deleted)
+            Ok(changed_after_insert(
+                project,
+                &result,
+                &destination,
+                deleted,
+            ))
         }
         EditOperation::TrimClip(req) => {
             let address = &req.address;
             let resolve_trim = |abs, off, name| {
-                optional_frame(project, abs, off, anchor, name)?
-                    .map(|t| {
-                        snap_to_sequence_path(
-                            project,
-                            address.kind(),
-                            address.sequence_path(),
-                            t,
-                            "clip scope does not resolve in the project",
-                        )
-                    })
-                    .transpose()
+                if abs.is_none() && off.is_none() {
+                    return Ok(None);
+                }
+                resolve_local_frame(
+                    project,
+                    address.kind(),
+                    address.sequence_path(),
+                    abs,
+                    off,
+                    anchor,
+                    name,
+                    "clip scope does not resolve in the project",
+                )
+                .map(Some)
             };
             let start = resolve_trim(req.start_frame, req.start_offset_frames, "trim start")?;
             let end = resolve_trim(req.end_frame, req.end_offset_frames, "trim end")?;
@@ -256,11 +339,16 @@ pub fn apply_non_import(
                 &address.track(),
                 start.unwrap_or(old_start),
                 end.unwrap_or(old_end),
-                address.item_id(),
+                Some(address.item_id()),
                 req.collision,
             )?;
             let result = edit::trim_item(project, address, start, end, req.collision)?;
-            changed_after_insert(project, &result, &address.track(), deleted)
+            Ok(changed_after_insert(
+                project,
+                &result,
+                &address.track(),
+                deleted,
+            ))
         }
         EditOperation::DeleteClips(req) => {
             if req.addresses.is_empty() {
@@ -275,9 +363,7 @@ pub fn apply_non_import(
             addresses.sort_by_key(|a| std::cmp::Reverse(a.sequence_path().len()));
             let mut seen = HashSet::new();
             addresses.retain(|a| seen.insert((a.kind(), a.track_id(), a.item_id())));
-            let item_ids = addresses.iter().map(|a| a.item_id()).collect();
-            let deleted = crate::query::presentations_affected_by_items(project, &item_ids)?;
-            edit::delete_items(project, &addresses)?;
+            let deleted = delete_items_returning_presentations(project, &addresses)?;
             Ok(MutationResult::with_deleted(
                 Vec::new(),
                 deleted,
@@ -286,27 +372,19 @@ pub fn apply_non_import(
         }
         EditOperation::SetClipProperties(req) => set_properties(project, req),
         EditOperation::SetVideoTransform(req) => set_video_transform(project, req),
-        EditOperation::UpsertKeyframes(req) => {
-            Ok(changed(crate::property::upsert_keyframes(project, req)?))
-        }
-        EditOperation::DeleteKeyframes(req) => {
-            Ok(changed(crate::property::delete_keyframes(project, req)?))
-        }
-        EditOperation::UpsertPropertyExpression(req) => {
-            Ok(changed(crate::property::upsert_expression(project, req)?))
-        }
-        EditOperation::DeletePropertyExpression(req) => {
-            Ok(changed(crate::property::delete_expression(project, req)?))
-        }
+        EditOperation::UpsertKeyframes(_)
+        | EditOperation::DeleteKeyframes(_)
+        | EditOperation::UpsertPropertyExpression(_)
+        | EditOperation::DeletePropertyExpression(_) => crate::property::apply(project, operation),
         EditOperation::SetClipTransitions(req) => set_clip_transitions(project, req),
         EditOperation::SetTrackEnabled(req) => {
             edit::set_track_enabled(project, &req.address, req.enabled)
                 .ok_or("track was not found")?;
-            changed_track(project, req.address.track_id())
+            Ok(changed_track(project, req.address.track_id()))
         }
         EditOperation::SetCaptionTrackLanguage(req) => {
             edit::set_caption_track_language(project, &req.address, req.language.as_deref())?;
-            changed_track(project, req.address.track_id())
+            Ok(changed_track(project, req.address.track_id()))
         }
         EditOperation::DeleteTrack(req) => {
             let item_ids = project
@@ -326,6 +404,134 @@ pub fn apply_non_import(
     }
 }
 
+fn split_clip(project: &mut Project, request: &SplitClipRequest) -> Result<MutationResult, String> {
+    let time = frame(project, request.frame)?;
+    let (left, right) = edit::split_item_address(project, &request.address, time)
+        .ok_or("split frame must be inside the clip")?;
+    Ok(MutationResult {
+        changed_item_ids: vec![left.item_id(), right.item_id()],
+        ..Default::default()
+    })
+}
+
+fn duplicate_clip(
+    project: &mut Project,
+    request: &DuplicateClipRequest,
+) -> Result<MutationResult, String> {
+    let address = &request.address;
+    let id = Uuid::new_v4();
+    macro_rules! clone_item {
+        ($src:expr, $wrap:expr $(, $regen:path)?) => {{
+            let mut item = $src.clone();
+            item.id = id;
+            item.group_id = None;
+            $( $regen(&mut item); )?
+            $wrap(item)
+        }};
+    }
+    let src = project.item(address).ok_or("clip was not found")?;
+    let (src_start, src_end) = src.times();
+    let item = match src {
+        ItemRef::Comment(i) => clone_item!(i, ProjectItem::Comment),
+        ItemRef::Caption(i) => clone_item!(i, ProjectItem::Caption),
+        ItemRef::Video(i) => clone_item!(
+            i,
+            |v| ProjectItem::Video(Box::new(v)),
+            Project::regenerate_video_property_ids
+        ),
+        ItemRef::Audio(i) => clone_item!(
+            i,
+            |a| ProjectItem::Audio(Box::new(a)),
+            Project::regenerate_audio_property_ids
+        ),
+    };
+    let destination = request
+        .destination
+        .clone()
+        .unwrap_or_else(|| address.track());
+    if destination.kind() != address.kind()
+        || !project.can_move_item_to_sequence_path(address, destination.sequence_path())
+    {
+        return Err(
+            "duplicate destination is incompatible or would create a recursive sequence".into(),
+        );
+    }
+    let start = project
+        .timeline_time_to_sequence(&destination, frame(project, request.start_frame)?)
+        .ok_or("destination scope was not found")?;
+    let deleted = overwritten_presentations(
+        project,
+        &destination,
+        start,
+        start.saturating_add(src_end.saturating_sub(src_start)),
+        None,
+        request.collision,
+    )?;
+    let original = project.clone();
+    let inserted = project
+        .insert_item(&address.track(), item)
+        .ok_or("could not insert duplicate")?;
+    if let Err(error) = edit::move_item(
+        project,
+        &inserted,
+        Some(&destination),
+        start,
+        request.collision,
+    ) {
+        *project = original;
+        return Err(error);
+    }
+    Ok(MutationResult::with_deleted(vec![id], deleted, Vec::new()))
+}
+
+fn reorder_track(
+    project: &mut Project,
+    request: &ReorderTrackRequest,
+) -> Result<MutationResult, String> {
+    let address = &request.address;
+    let scope = project.track_scope(address).ok_or("track was not found")?;
+    let sequence = project
+        .sequence_id_for_scope(&scope)
+        .ok_or("scope was not found")?;
+    macro_rules! move_track {
+        ($tracks:expr) => {{
+            let tracks = $tracks;
+            if request.index >= tracks.len() {
+                return Err("destination track index is out of range".into());
+            }
+            let current = tracks
+                .iter()
+                .position(|t| t.id == address.track_id())
+                .ok_or("track was not found")?;
+            let track = tracks.remove(current);
+            tracks.insert(request.index, track);
+        }};
+    }
+    match (address.kind(), sequence) {
+        (ClipKind::Comment, None) => move_track!(&mut project.comment_tracks),
+        (ClipKind::Caption, None) => move_track!(&mut project.caption_tracks),
+        (ClipKind::Video, None) => move_track!(&mut project.video_tracks),
+        (ClipKind::Audio, None) => move_track!(&mut project.audio_tracks),
+        (ClipKind::Video, Some(id)) => move_track!(
+            &mut project
+                .folded_sequence_mut(id)
+                .ok_or("sequence was not found")?
+                .video_tracks
+        ),
+        (ClipKind::Audio, Some(id)) => move_track!(
+            &mut project
+                .folded_sequence_mut(id)
+                .ok_or("sequence was not found")?
+                .audio_tracks
+        ),
+        _ => return Err("track kind is not supported in this scope".into()),
+    }
+    Ok(MutationResult {
+        changed_tracks: vec![address.clone()],
+        ..Default::default()
+    })
+}
+
 fn insert_captions(
     project: &mut Project,
     request: &InsertCaptionsRequest,
@@ -338,7 +544,6 @@ fn insert_captions(
     {
         return Err(format!("{language} is not a supported caption language"));
     }
-
     let mut captions = request
         .captions
         .iter()
@@ -372,20 +577,13 @@ fn insert_captions(
     if captions.windows(2).any(|pair| pair[0].end > pair[1].start) {
         return Err("inserted captions cannot overlap each other".into());
     }
-
     let mut target = match &request.track {
-        Some(track) if track.kind() != ItemKind::Caption => {
-            return Err("insert_captions requires a caption track".into());
-        }
         Some(track) => {
-            if project.track(track).is_none() {
-                return Err("caption track was not found".into());
-            }
+            validate_target_track(project, track, ItemKind::Caption, "insert_captions")?;
             track.clone()
         }
         None => create_caption_track(project, request.enabled.unwrap_or(true))?,
     };
-
     let mut collisions = Vec::new();
     for caption in &captions {
         collisions.extend(edit::collision_addresses(
@@ -395,7 +593,7 @@ fn insert_captions(
             caption.end,
         )?);
     }
-    collisions.sort_by_key(|a| a.item_id());
+    collisions.sort_by_key(ItemAddress::item_id);
     collisions.dedup_by_key(|a| a.item_id());
     let deleted_presentations = match request.collision {
         CollisionBehavior::Reject if !collisions.is_empty() => {
@@ -415,10 +613,9 @@ fn insert_captions(
             )?;
             Vec::new()
         }
-        CollisionBehavior::Overwrite => delete_collision_items(project, &collisions)?,
+        CollisionBehavior::Overwrite => delete_items_returning_presentations(project, &collisions)?,
         _ => Vec::new(),
     };
-
     if let Some(enabled) = request.enabled {
         edit::set_track_enabled(project, &target, enabled).ok_or("track was not found")?;
     }
@@ -438,7 +635,7 @@ fn insert_captions(
     Ok(MutationResult::with_deleted(
         changed_item_ids,
         deleted_presentations,
-        crate::query::addresses_for_tracks(project, &HashSet::from([target.track_id()]))?,
+        crate::query::addresses_for_tracks(project, &HashSet::from([target.track_id()])),
     ))
 }
 
@@ -446,7 +643,7 @@ fn insert_text(
     project: &mut Project,
     request: &InsertTextRequest,
     anchor: u64,
-    scope: &SequenceScopeId,
+    scope: &ResolvedScope,
 ) -> Result<MutationResult, String> {
     if request.text.is_empty() {
         return Err("insert_text requires nonempty text".into());
@@ -459,19 +656,14 @@ fn insert_text(
         .ok_or("insert_text end frame overflow")?;
     let (projected_start, projected_end) = (frame(project, anchor)?, frame(project, end_frame)?);
     if let Some(track) = &request.track {
-        if track.kind() != ItemKind::Video {
-            return Err("insert_text requires a video track".into());
-        }
-        if project.track(track).is_none() {
-            return Err("video track was not found".into());
-        }
+        validate_target_track(project, track, ItemKind::Video, "insert_text")?;
     }
-    let path = request
-        .track
-        .as_ref()
-        .map(|t| t.sequence_path().to_vec())
-        .or_else(|| project.sequence_path_for_scope(ItemKind::Video, scope))
-        .ok_or("text insertion scope does not have one concrete video path")?;
+    let path = scope.concrete_path_for(
+        project,
+        ItemKind::Video,
+        request.track.as_ref().map(ModelTrackAddress::sequence_path),
+        "text insertion scope does not have one concrete video path",
+    )?;
     let err = "text insertion scope does not resolve in the project";
     let start = snap_to_sequence_path(project, ItemKind::Video, &path, projected_start, err)?;
     let end = snap_to_sequence_path(project, ItemKind::Video, &path, projected_end, err)?;
@@ -483,12 +675,11 @@ fn insert_text(
         unreachable!("text item constructor");
     };
     text.text = TimelineValue::new_const(request.text.clone());
-    let item_id = item.id;
 
     let target = match &request.track {
         Some(track) => Some(track.clone()),
         None => project
-            .video_tracks_for_scope(scope)
+            .video_tracks_for_scope(&scope.logical)
             .ok_or("text insertion scope was not found")?
             .iter()
             .map(|t| ModelTrackAddress::Video {
@@ -512,7 +703,7 @@ fn insert_text(
                     .ok_or("could not create a video track for the text clip")?,
                 _ => {
                     if request.collision == CollisionBehavior::Overwrite && !collisions.is_empty() {
-                        deleted = delete_collision_items(project, &collisions)?;
+                        deleted = delete_items_returning_presentations(project, &collisions)?;
                     }
                     project
                         .insert_item(&target, ProjectItem::Video(Box::new(item)))
@@ -524,29 +715,42 @@ fn insert_text(
             .insert_item_on_new_track(&path, ProjectItem::Video(Box::new(item)))
             .ok_or("could not create a video track for the text clip")?,
     };
-    let changed_tracks = if request
-        .track
-        .as_ref()
-        .is_none_or(|t| t.track_id() != inserted.track_id())
-    {
-        crate::query::addresses_for_tracks(project, &HashSet::from([inserted.track_id()]))?
-    } else {
-        Vec::new()
-    };
-    Ok(MutationResult::with_deleted(
-        vec![item_id],
+    Ok(changed_after_optional_track(
+        project,
+        &inserted,
+        request.track.as_ref(),
         deleted,
-        changed_tracks,
     ))
 }
 
-fn delete_collision_items(
+fn validate_target_track(
+    project: &Project,
+    track: &ModelTrackAddress,
+    expected: ItemKind,
+    op: &str,
+) -> Result<(), String> {
+    let label = match expected {
+        ItemKind::Caption => "caption",
+        ItemKind::Video => "video",
+        ItemKind::Audio => "audio",
+        ItemKind::Comment => "comment",
+    };
+    if track.kind() != expected {
+        return Err(format!("{op} requires a {label} track"));
+    }
+    if project.track(track).is_none() {
+        return Err(format!("{label} track was not found"));
+    }
+    Ok(())
+}
+
+fn delete_items_returning_presentations(
     project: &mut Project,
-    collisions: &[ItemAddress],
+    addresses: &[ItemAddress],
 ) -> Result<Vec<ClipSummary>, String> {
-    let ids = collisions.iter().map(ItemAddress::item_id).collect();
+    let ids = addresses.iter().map(ItemAddress::item_id).collect();
     let presentations = crate::query::presentations_affected_by_items(project, &ids)?;
-    edit::delete_items(project, collisions)?;
+    edit::delete_items(project, addresses)?;
     Ok(presentations)
 }
 
@@ -565,18 +769,13 @@ pub(crate) fn set_properties(
     project: &mut Project,
     request: &SetClipPropertiesRequest,
 ) -> Result<MutationResult, String> {
-    if request.text.is_none()
-        && request.enabled.is_none()
-        && request.gain_db.is_none()
-        && request.playback_speed.is_none()
-        && request.repeat_strategy.is_none()
-    {
+    if !request.has_any() {
         return Err("set_clip_properties requires at least one property".into());
     }
     let speed = request
         .playback_speed
         .as_ref()
-        .map(positive_fraction)
+        .map(|s| positive_fraction(s, "playback_speed"))
         .transpose()?;
     let audio_only = request.enabled.is_some() || request.gain_db.is_some();
     let playback = speed.is_some() || request.repeat_strategy.is_some();
@@ -638,22 +837,20 @@ fn set_video_transform(
     if request.address.kind() != ClipKind::Video {
         return Err("set_video_transform requires a video clip address".into());
     }
-    if request.fit_mode.is_none()
-        && request.position.is_none()
-        && request.scale.is_none()
-        && request.rotation_degrees.is_none()
-        && request.anchor.is_none()
-        && request.shear.is_none()
-        && request.crop.is_none()
-    {
-        return Err("set_video_transform requires at least one property".into());
-    }
-    for (name, value) in [
+    let vec_fields = [
         ("position", request.position),
         ("scale", request.scale),
         ("anchor", request.anchor),
         ("shear", request.shear),
-    ] {
+    ];
+    if request.fit_mode.is_none()
+        && request.rotation_degrees.is_none()
+        && request.crop.is_none()
+        && vec_fields.iter().all(|(_, v)| v.is_none())
+    {
+        return Err("set_video_transform requires at least one property".into());
+    }
+    for (name, value) in vec_fields {
         if value.is_some_and(|v| !v.x.is_finite() || !v.y.is_finite()) {
             return Err(format!("{name} values must be finite"));
         }
@@ -784,11 +981,15 @@ fn set_clip_transitions(
         .item_mut(&request.address)
         .ok_or("clip was not found")?
     {
-        ItemMut::Comment(_) => {
-            return Err("comment clips do not support intro/outro transitions".into());
-        }
-        ItemMut::Caption(_) => {
-            return Err("caption clips do not support intro/outro transitions".into());
+        ItemMut::Comment(_) | ItemMut::Caption(_) => {
+            let label = if request.address.kind() == ClipKind::Comment {
+                "comment"
+            } else {
+                "caption"
+            };
+            return Err(format!(
+                "{label} clips do not support intro/outro transitions"
+            ));
         }
         ItemMut::Video(item) => {
             if matches!(
@@ -864,50 +1065,47 @@ fn apply_transitions<T>(
     Ok(())
 }
 
-pub fn positive_fraction(value: &ExactFraction) -> Result<Fraction, String> {
+pub(crate) fn positive_fraction(value: &ExactFraction, label: &str) -> Result<Fraction, String> {
     if value.numerator <= 0 || value.denominator <= 0 {
-        return Err("playback_speed must be a positive exact fraction".into());
+        return Err(format!("{label} must be a positive exact fraction"));
     }
     Ok(fraction_new(value.numerator, value.denominator))
 }
 
-fn frame(project: &Project, value: u64) -> Result<Time, String> {
-    time_from_frame(value, project.fps)
+pub(crate) fn frame_at_fps(fps: Fraction, value: u64) -> Result<Time, String> {
+    time_from_frame(value, fps)
         .ok_or_else(|| "frame exceeds the supported exact fraction range".into())
 }
 
-fn optional_frame(
+pub(crate) fn frame(project: &Project, value: u64) -> Result<Time, String> {
+    frame_at_fps(project.fps, value)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn resolve_local_frame(
     project: &Project,
+    kind: ItemKind,
+    path: &[Uuid],
     absolute: Option<u64>,
     offset: Option<i64>,
     anchor: u64,
     name: &str,
-) -> Result<Option<Time>, String> {
-    if absolute.is_none() && offset.is_none() {
-        return Ok(None);
-    }
-    resolve_frame(absolute, offset, anchor, name)
-        .and_then(|v| frame(project, v))
-        .map(Some)
+    scope_err: &str,
+) -> Result<Time, String> {
+    let f = match (absolute, offset) {
+        (Some(f), None) => f,
+        (None, Some(off)) => frame_with_offset(anchor, off).map_err(|e| format!("{name}: {e}"))?,
+        (Some(_), Some(_)) => {
+            return Err(format!(
+                "provide exactly one of {name}_frame and {name}_offset_frames"
+            ));
+        }
+        (None, None) => return Err(format!("{name} frame is required")),
+    };
+    snap_to_sequence_path(project, kind, path, frame(project, f)?, scope_err)
 }
 
-fn resolve_frame(
-    absolute: Option<u64>,
-    offset: Option<i64>,
-    anchor: u64,
-    name: &str,
-) -> Result<u64, String> {
-    match (absolute, offset) {
-        (Some(f), None) => Ok(f),
-        (None, Some(off)) => frame_with_offset(anchor, off).map_err(|e| format!("{name}: {e}")),
-        (Some(_), Some(_)) => Err(format!(
-            "provide exactly one of {name}_frame and {name}_offset_frames"
-        )),
-        (None, None) => Err(format!("{name} frame is required")),
-    }
-}
-
-pub fn frame_with_offset(anchor: u64, offset: i64) -> Result<u64, String> {
+pub(crate) fn frame_with_offset(anchor: u64, offset: i64) -> Result<u64, String> {
     if offset >= 0 {
         anchor
             .checked_add(offset as u64)
@@ -919,16 +1117,16 @@ pub fn frame_with_offset(anchor: u64, offset: i64) -> Result<u64, String> {
     }
 }
 
-pub(crate) fn changed_track(project: &Project, id: Uuid) -> Result<MutationResult, String> {
+pub(crate) fn changed_track(project: &Project, id: Uuid) -> MutationResult {
     let ids = HashSet::from([id]);
-    Ok(MutationResult {
-        changed_item_ids: crate::query::presentations_for_tracks(project, &ids)?
+    MutationResult {
+        changed_item_ids: crate::query::presentations_for_tracks(project, &ids)
             .iter()
             .map(|c| c.address.item_id())
             .collect(),
-        changed_tracks: crate::query::addresses_for_tracks(project, &ids)?,
+        changed_tracks: crate::query::addresses_for_tracks(project, &ids),
         ..Default::default()
-    })
+    }
 }
 
 pub(crate) fn changed(item_id: Uuid) -> MutationResult {
@@ -943,17 +1141,22 @@ fn changed_after_insert(
     result: &ItemAddress,
     requested_track: &ModelTrackAddress,
     deleted: Vec<ClipSummary>,
-) -> Result<MutationResult, String> {
-    let changed_tracks = if result.track_id() != requested_track.track_id() {
-        crate::query::addresses_for_tracks(project, &HashSet::from([result.track_id()]))?
+) -> MutationResult {
+    changed_after_optional_track(project, result, Some(requested_track), deleted)
+}
+
+fn changed_after_optional_track(
+    project: &Project,
+    result: &ItemAddress,
+    requested_track: Option<&ModelTrackAddress>,
+    deleted: Vec<ClipSummary>,
+) -> MutationResult {
+    let changed_tracks = if requested_track.is_none_or(|t| result.track_id() != t.track_id()) {
+        crate::query::addresses_for_tracks(project, &HashSet::from([result.track_id()]))
     } else {
         Vec::new()
     };
-    Ok(MutationResult::with_deleted(
-        vec![result.item_id()],
-        deleted,
-        changed_tracks,
-    ))
+    MutationResult::with_deleted(vec![result.item_id()], deleted, changed_tracks)
 }
 
 fn overwritten_presentations(
@@ -961,7 +1164,7 @@ fn overwritten_presentations(
     track: &ModelTrackAddress,
     start: ProjectTime,
     end: ProjectTime,
-    source: Uuid,
+    exclude: Option<Uuid>,
     collision: CollisionBehavior,
 ) -> Result<Vec<ClipSummary>, String> {
     if collision != CollisionBehavior::Overwrite {
@@ -970,7 +1173,7 @@ fn overwritten_presentations(
     let item_ids = edit::collision_addresses(project, track, start, end)?
         .into_iter()
         .map(|a| a.item_id())
-        .filter(|id| *id != source)
+        .filter(|id| exclude != Some(*id))
         .collect();
     crate::query::presentations_affected_by_items(project, &item_ids)
 }

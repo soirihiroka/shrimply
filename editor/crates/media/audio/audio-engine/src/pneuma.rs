@@ -24,13 +24,6 @@ pub fn set_server_url(url: &str) {
     }
 }
 
-pub fn server_url() -> String {
-    SERVER_URL
-        .read()
-        .expect("Pneuma server URL lock poisoned")
-        .clone()
-}
-
 pub(crate) fn source(
     item: &AudioItem,
     original: &AssetSnapshot,
@@ -51,17 +44,18 @@ pub(crate) fn source(
 
     let cache_dir = project_cache_directory().join("pneuma");
     fs::create_dir_all(&cache_dir).map_err(|e| format!("Could not create Pneuma cache: {e}"))?;
-    let server_url = server_url();
+    let server_url = SERVER_URL
+        .read()
+        .expect("Pneuma server URL lock poisoned")
+        .clone();
     let mut input = original.path().to_path_buf();
-    let mut cumulative = Vec::with_capacity(voice_changes.len());
-    for voice_change in voice_changes {
-        cumulative.push(voice_change);
+    for (i, voice_change) in voice_changes.iter().enumerate() {
         let hash = super::json_hash(&(
             CACHE_VERSION,
             original.cache_key(),
             item.track_id,
             &server_url,
-            &cumulative,
+            &voice_changes[..=i],
         ));
         let output = cache_dir.join(format!("{hash:016x}.opus"));
         if output.is_file() {
@@ -71,7 +65,7 @@ pub(crate) fn source(
         }
         shrimply_profiling::increment("Pneuma cache / Miss");
         let materialized;
-        let upload = if cumulative.len() == 1 && original.bound_reader_identity().is_some() {
+        let upload = if i == 0 && original.bound_reader_identity().is_some() {
             materialized = tempfile::tempdir().map_err(|e| e.to_string())?;
             let filename = original
                 .path()

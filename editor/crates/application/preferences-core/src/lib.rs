@@ -14,7 +14,7 @@ use std::str::FromStr;
 #[cfg(target_arch = "wasm32")]
 use web_sys::Storage as Connection;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
 mod cli;
 mod editor_layout;
 pub mod remote;
@@ -71,12 +71,24 @@ macro_rules! string_enum {
 
 string_enum!(PreviewUpsampleMethod { Nearest => "nearest", Bilinear => "bilinear" });
 string_enum!(PreviewDownsampleMethod { Nearest => "nearest", Bilinear => "bilinear", Trilinear => "trilinear" });
-string_enum!(NoriAppearance {
-    Style => "nori_style",
-    ColorScheme => "nori_color_scheme",
-    Primary => "nori_primary",
-    MaterialSeed => "nori_material_seed",
-});
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum NoriAppearance {
+    Style,
+    ColorScheme,
+    Primary,
+    MaterialSeed,
+}
+
+impl NoriAppearance {
+    const fn key(self) -> &'static str {
+        match self {
+            Self::Style => "nori_style",
+            Self::ColorScheme => "nori_color_scheme",
+            Self::Primary => "nori_primary",
+            Self::MaterialSeed => "nori_material_seed",
+        }
+    }
+}
 
 macro_rules! define_preferences {
     (

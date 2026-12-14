@@ -22,9 +22,7 @@ def decode_audio(encoded: bytes | AudioUpload, sample_rate: int = 24_000, maximu
 
 
 def resample(waveform: Waveform, sample_rate: int) -> Tensor:
-    if waveform.sample_rate == sample_rate:
-        return waveform.samples
-    return torchaudio.functional.resample(waveform.samples, waveform.sample_rate, sample_rate)
+    return waveform.samples if waveform.sample_rate == sample_rate else torchaudio.functional.resample(waveform.samples, waveform.sample_rate, sample_rate)
 
 
 def speaker_features(waveform: Waveform) -> Tensor:
@@ -33,8 +31,7 @@ def speaker_features(waveform: Waveform) -> Tensor:
 
 
 def mel_spectrogram(waveform: Waveform, device: torch.device) -> Tensor:
-    audio = resample(waveform, 22_050).to(device)
-    padded = F.pad(audio.unsqueeze(1), (384, 384), mode="reflect").squeeze(1)
+    padded = F.pad(resample(waveform, 22_050).to(device).unsqueeze(1), (384, 384), mode="reflect").squeeze(1)
     spec = torch.stft(
         padded, 1_024, hop_length=256, win_length=1_024, window=_hann_window(device),
         center=False, pad_mode="reflect", normalized=False, onesided=True, return_complex=True,

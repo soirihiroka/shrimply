@@ -6,7 +6,6 @@ use super::*;
 use crate::editor::{Editor, layout::BUTTON};
 use nori_signals::ReadSignal;
 use nori_ui::{Layer, Mount, View};
-use shrimply_components_nori::spinner;
 use shrimply_cross_ui_core::editor::{EditorTitle, project_menu};
 use shrimply_editor_state::preferences::SharedPreferences;
 use shrimply_preview_render_core::playback::toolbar;
@@ -167,10 +166,10 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, mut ctx: Context<'_>) {
             editor
                 .layers
                 .meter
-                .draw(ui, bounds, &editor.meter_revision, |ui, bounds| {
-                    let canvas = ui.painter.canvas();
-                    canvas.translate(bounds.min);
-                    editor.meter.draw(canvas, bounds.width(), bounds.height());
+                .draw_local(ui, bounds, &editor.meter_revision, |ui, local| {
+                    editor
+                        .meter
+                        .draw(ui.painter.canvas(), local.width(), local.height());
                 });
         }
         if let Some(tracks) = layout.tracks {
@@ -179,12 +178,15 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, mut ctx: Context<'_>) {
             if timeline.tracks_changed() {
                 editor.layers.tracks.invalidate();
             }
-            editor.layers.tracks.draw(ui, tracks, &(), |ui, bounds| {
-                let canvas = ui.painter.canvas();
-                canvas.translate(bounds.min);
-                timeline.set_theme(ui.theme);
-                nori_signals::untrack(|| timeline.draw_tracks(canvas, bounds.size()));
-            });
+            editor
+                .layers
+                .tracks
+                .draw_local(ui, tracks, &(), |ui, local| {
+                    timeline.set_theme(ui.theme);
+                    nori_signals::untrack(|| {
+                        timeline.draw_tracks(ui.painter.canvas(), local.size())
+                    });
+                });
             canvas.save();
             canvas.clip_rect(ika_rect(tracks), ika::draw::Corners::Round(0.0));
             canvas.translate(tracks.min);
@@ -273,13 +275,10 @@ fn header(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>) {
             );
         }
         if editor.title.saving {
-            spinner::draw(
-                ui.painter.canvas(),
+            ui.draw(
+                nori_ui::Spinner::default(),
                 Rect::from_center_size(square(title.left() - BUTTON).center(), Vec2::splat(16.0)),
-                ui.theme.colors.window_fg,
-                editor.started.elapsed(),
             );
-            ui.controls.animating = true;
         } else if editor.title.save_error.is_some() {
             ui.draw(
                 Button::new("Save failed", Action::SaveError)

@@ -755,9 +755,10 @@ pub(super) fn analysis(
     }
     let volume = panko_media::FrameVolumeMixer::resolving(count, move |indices| {
         let mut mix = vec![[0.; 2]; frames];
+        let mut channel = Vec::new();
         for (index, buffer, spans) in &inputs {
             if indices.contains(index) {
-                math::mix_window(&mut mix, buffer, spans);
+                math::mix_window(&mut mix, &mut channel, buffer, spans);
             }
         }
         panko_media::peak_amplitude(mix.as_flattened())
@@ -798,7 +799,8 @@ impl Media {
             ))
         });
         let mut samples = vec![[0.; 2]; frames];
-        math::mix_window(&mut samples, buffer, &spans);
+        let mut channel = Vec::new();
+        math::mix_window(&mut samples, &mut channel, buffer, &spans);
         Ok(Some(samples.into()))
     }
 }
@@ -869,11 +871,11 @@ mod math {
 
     pub(super) fn mix_window(
         output: &mut [[f32; 2]],
+        channel: &mut Vec<f32>,
         buffer: &web_sys::AudioBuffer,
         spans: &[Span],
     ) {
         let rate = buffer.sample_rate();
-        let mut channel = Vec::new();
         for span in spans {
             let mix = &mut output[span.range.clone()];
             let start = span.offset.as_secs_f64() * f64::from(rate);
@@ -890,11 +892,7 @@ mod math {
             for side in 0..2 {
                 if side == 0 || buffer.number_of_channels() > 1 {
                     buffer
-                        .copy_from_channel_with_start_in_channel(
-                            &mut channel,
-                            side as i32,
-                            first as u32,
-                        )
+                        .copy_from_channel_with_start_in_channel(channel, side as i32, first as u32)
                         .expect("valid Web Audio channel and sample range");
                 }
                 for (frame, stereo) in mix.iter_mut().enumerate() {

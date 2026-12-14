@@ -1,11 +1,14 @@
 use hashbrown::HashSet;
-use std::sync::mpsc;
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+    mpsc::{self, TryRecvError},
+};
 
 use shrimply_audio_engine::GeneratedAudio;
 use shrimply_player_core::{self as player_state, ProjectChange};
 
 use crate::{
-    compute_job::{ActiveJob, CancelHandle, JobMessage, PollOutcome},
     items::{ItemKey, TrackKind},
     project::{AudioItem, AudioSource, AudioTrack, Project, Time},
     scene::Scene,
@@ -15,6 +18,70 @@ use crate::{
 const PREVIEW_LENGTH: usize = 80;
 const ERROR_LENGTH: usize = 300;
 const FAILURE_DETAILS: usize = 8;
+
+#[derive(Clone)]
+pub struct Handle {
+    cancelled: Arc<AtomicBool>,
+    active_request: Arc<Mutex<Option<shrimply_tts::CancellationToken>>>,
+}
+
+impl Handle {
+    fn new() -> Self {
+        Self {
+            cancelled: Arc::new(AtomicBool::new(false)),
+            active_request: Arc::new(Mutex::new(None)),
+        }
+    }
+
+    pub fn cancel(&self) {
+        if self.cancelled.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        if let Some(request) = self
+            .active_request
+            .lock()
+            .expect("compute active request poisoned")
+            .as_ref()
+        {
+            request.cancel();
+        }
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+
+    fn begin_request(&self, server_url: &str) -> Result<Option<RequestGuard>, String> {
+        let token = shrimply_tts::CancellationToken::new(server_url)?;
+        *self
+            .active_request
+            .lock()
+            .expect("compute active request poisoned") = Some(token.clone());
+        let guard = RequestGuard {
+            token,
+            active_request: Arc::clone(&self.active_request),
+        };
+        if self.is_cancelled() {
+            guard.token.cancel();
+            return Ok(None);
+        }
+        Ok(Some(guard))
+    }
+}
+
+struct RequestGuard {
+    token: shrimply_tts::CancellationToken,
+    active_request: Arc<Mutex<Option<shrimply_tts::CancellationToken>>>,
+}
+
+impl Drop for RequestGuard {
+    fn drop(&mut self) {
+        self.active_request
+            .lock()
+            .expect("compute active request poisoned")
+            .take();
+    }
+}
 
 #[derive(Clone)]
 struct CaptionSpeechJob {
@@ -56,14 +123,6 @@ impl Plan {
         }
         description
     }
-
-    pub fn chunks(&self) -> usize {
-        self.jobs.len()
-    }
-
-    pub fn skipped(&self) -> usize {
-        self.skipped
-    }
 }
 
 #[derive(Clone)]
@@ -90,17 +149,17 @@ impl Summary {
 }
 
 impl std::fmt::Display for Summary {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
-            formatter,
+            f,
             "Generated: {}\nFailed: {}\nSkipped: {}\nUnattempted: {}",
             self.generated, self.failed, self.skipped, self.unattempted
         )?;
         if self.cancelled {
-            write!(formatter, "\nGeneration was cancelled.")?;
+            write!(f, "\nGeneration was cancelled.")?;
         }
         for detail in &self.details {
-            write!(formatter, "\n\n{detail}")?;
+            write!(f, "\n\n{detail}")?;
         }
         Ok(())
     }
@@ -117,16 +176,22 @@ pub enum Update {
     Failed(String),
 }
 
-pub type Handle = CancelHandle;
-
-pub(crate) struct Progress {
-    current: usize,
-    total: usize,
-    message: String,
-    preview: String,
+enum Message {
+    Progress(usize, usize, String, String),
+    Done(RunResult),
 }
 
-pub(crate) type Job = ActiveJob<Progress, RunResult>;
+pub(crate) struct Job {
+    receiver: mpsc::Receiver<Message>,
+    handle: Handle,
+    revision: u64,
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.handle.cancel();
+    }
+}
 
 struct GeneratedSpeech {
     job: CaptionSpeechJob,
@@ -139,7 +204,7 @@ struct GenerationFailure {
     error: String,
 }
 
-pub(crate) struct RunResult {
+struct RunResult {
     generated: Vec<GeneratedSpeech>,
     failures: Vec<GenerationFailure>,
     skipped: usize,
@@ -147,24 +212,25 @@ pub(crate) struct RunResult {
     cancelled: bool,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-pub fn models(server_url: &str) -> Result<Vec<shrimply_tts::TtsModel>, String> {
-    let models = shrimply_tts::models(server_url)?
-        .into_iter()
-        .filter(shrimply_tts::is_caption_model)
-        .collect::<Vec<_>>();
-    if models.is_empty() {
-        Err("The server does not provide a text-to-speech model with caption timing".into())
-    } else {
-        Ok(models)
-    }
-}
-
 impl Scene {
     pub fn caption_speech_plan(&self) -> Result<Plan, String> {
         let project = self.project.borrow();
         let selected_items = selection_state::selected_items(&self.selection);
-        let mut jobs = jobs_for_items(&project, &selected_items);
+        let mut seen = HashSet::new();
+        let mut jobs: Vec<_> = selected_items
+            .iter()
+            .filter(|key| key.kind == TrackKind::Caption)
+            .filter_map(|key| {
+                let item = project
+                    .caption_tracks
+                    .get(key.track_index)?
+                    .items
+                    .get(key.item_index)?;
+                seen.insert(item.id)
+                    .then(|| job_from_item(key.track_index, key.item_index, item))
+                    .flatten()
+            })
+            .collect();
         let mut candidate_count = selected_items
             .iter()
             .filter(|key| key.kind == TrackKind::Caption)
@@ -174,11 +240,16 @@ impl Scene {
                 .into_iter()
                 .filter(|key| key.kind == TrackKind::Caption)
             {
-                candidate_count += project
-                    .caption_tracks
-                    .get(key.track_index)
-                    .map_or(0, |track| track.items.len());
-                jobs.extend(jobs_for_track(&project, key.track_index));
+                if let Some(track) = project.caption_tracks.get(key.track_index) {
+                    candidate_count += track.items.len();
+                    jobs.extend(
+                        track
+                            .items
+                            .iter()
+                            .enumerate()
+                            .filter_map(|(i, item)| job_from_item(key.track_index, i, item)),
+                    );
+                }
             }
         }
         jobs.sort_by_key(|job| (job.start, job.track_index, job.item_index));
@@ -210,7 +281,7 @@ impl Scene {
             return Err("Text-to-speech settings do not match the selected model".into());
         }
         let (sender, receiver) = mpsc::channel();
-        let handle = CancelHandle::new();
+        let handle = Handle::new();
         let worker = handle.clone();
         #[cfg(not(target_arch = "wasm32"))]
         let directory = crate::project::project_directory();
@@ -225,7 +296,7 @@ impl Scene {
                 &directory,
             )
             .await;
-            let _ = sender.send(JobMessage::Done(result));
+            let _ = sender.send(Message::Done(result));
         };
         #[cfg(target_arch = "wasm32")]
         wasm_bindgen_futures::spawn_local(generate);
@@ -240,8 +311,11 @@ impl Scene {
                 .spawn(move || runtime.block_on(generate))
                 .map_err(|error| format!("Could not start speech generation: {error}"))?;
         }
-        self.active_caption_speech =
-            Some(ActiveJob::new(receiver, handle.clone(), plan.revision, ()));
+        self.active_caption_speech = Some(Job {
+            receiver,
+            handle: handle.clone(),
+            revision: plan.revision,
+        });
         Ok(handle)
     }
 
@@ -250,21 +324,37 @@ impl Scene {
     }
 
     pub(crate) fn poll_caption_speech(&mut self) -> bool {
-        let update = match ActiveJob::poll(&mut self.active_caption_speech) {
-            PollOutcome::Idle | PollOutcome::Running(None) => return false,
-            PollOutcome::Running(Some(p)) => Update::Progress {
-                current: p.current,
-                total: p.total,
-                message: p.message,
-                preview: p.preview,
+        let Some(job) = self.active_caption_speech.as_ref() else {
+            return false;
+        };
+        let mut progress = None;
+        let terminal = loop {
+            match job.receiver.try_recv() {
+                Ok(Message::Progress(current, total, message, preview)) => {
+                    progress = Some(Update::Progress {
+                        current,
+                        total,
+                        message,
+                        preview,
+                    });
+                }
+                Ok(Message::Done(value)) => break Some(Ok(value)),
+                Err(TryRecvError::Empty) => break None,
+                Err(TryRecvError::Disconnected) => break Some(Err(())),
+            }
+        };
+        let update = match terminal {
+            None => match progress {
+                Some(update) => update,
+                None => return false,
             },
-            PollOutcome::Disconnected => {
+            Some(Err(())) => {
+                self.active_caption_speech = None;
                 Update::Failed("Speech generation worker stopped unexpectedly".into())
             }
-            PollOutcome::Finished {
-                value, revision, ..
-            } => {
-                if player_state::snapshot(&self.player).revision != revision {
+            Some(Ok(value)) => {
+                let job = self.active_caption_speech.take().expect("active job exists");
+                if player_state::snapshot(&self.player).revision != job.revision {
                     Update::Failed("The project changed while speech was being generated".into())
                 } else {
                     match self.apply_caption_speech(value) {
@@ -282,16 +372,14 @@ impl Scene {
     fn apply_caption_speech(&mut self, mut result: RunResult) -> Result<Summary, String> {
         let original_successes = result.generated.len();
         let frame_step = self.project.borrow().frame_step();
-        let mut items = result
+        let mut items: Vec<_> = result
             .generated
             .drain(..)
             .map(|speech| {
                 let start = speech.job.start.snapped(frame_step);
                 let item = AudioItem::builder(
                     start,
-                    start
-                        .saturating_add(speech.file.duration)
-                        .snapped(frame_step),
+                    start.saturating_add(speech.file.duration).snapped(frame_step),
                 )
                 .source_duration(speech.file.duration)
                 .source(AudioSource::Tts(Box::new(speech.settings)))
@@ -299,11 +387,10 @@ impl Scene {
                 .build();
                 (item, speech.file)
             })
-            .collect::<Vec<_>>();
+            .collect();
         resolve_overlaps(&mut items, frame_step);
         items.retain(|(item, _)| item.end > item.start && item.time_offset < item.source_duration);
-        let collision_failures = original_successes.saturating_sub(items.len());
-        let mut summary = summary(&result, items.len(), collision_failures);
+        let mut summary = summary(&result, items.len(), original_successes - items.len());
         if items.is_empty() {
             return if summary.cancelled {
                 Ok(summary)
@@ -325,18 +412,17 @@ impl Scene {
                 candidate.audio_tracks.push(AudioTrack::default());
                 candidate.audio_tracks.len() - 1
             });
-        let mut keys = Vec::with_capacity(items.len());
-        for (item, _) in &items {
-            let item_index = crate::items::insert_sorted(
-                &mut candidate.audio_tracks[track_index].items,
-                item.clone(),
-            );
-            keys.push(ItemKey {
+        let keys: Vec<_> = items
+            .iter()
+            .map(|(item, _)| ItemKey {
                 kind: TrackKind::Audio,
                 track_index,
-                item_index,
-            });
-        }
+                item_index: crate::items::insert_sorted(
+                    &mut candidate.audio_tracks[track_index].items,
+                    item.clone(),
+                ),
+            })
+            .collect();
         #[cfg(target_arch = "wasm32")]
         candidate.index_assets()?;
         self.commit_project_edit(
@@ -380,44 +466,16 @@ fn job_from_item(
     })
 }
 
-fn jobs_for_items(project: &Project, keys: &[ItemKey]) -> Vec<CaptionSpeechJob> {
-    let mut seen = HashSet::new();
-    keys.iter()
-        .filter(|key| key.kind == TrackKind::Caption)
-        .filter_map(|key| {
-            let item = project
-                .caption_tracks
-                .get(key.track_index)?
-                .items
-                .get(key.item_index)?;
-            seen.insert(item.id)
-                .then(|| job_from_item(key.track_index, key.item_index, item))
-                .flatten()
-        })
-        .collect()
-}
-
-fn jobs_for_track(project: &Project, track_index: usize) -> Vec<CaptionSpeechJob> {
-    project
-        .caption_tracks
-        .get(track_index)
-        .into_iter()
-        .flat_map(|track| track.items.iter().enumerate())
-        .filter_map(|(item_index, item)| job_from_item(track_index, item_index, item))
-        .collect()
-}
-
 async fn run_generation(
     jobs: Vec<CaptionSpeechJob>,
     skipped: usize,
     options: Options,
     handle: Handle,
-    sender: &mpsc::Sender<JobMessage<Progress, RunResult>>,
+    sender: &mpsc::Sender<Message>,
     #[cfg(not(target_arch = "wasm32"))] directory: &std::path::Path,
 ) -> RunResult {
     let total = jobs.len();
-    let mut generated = Vec::new();
-    let mut failures = Vec::new();
+    let (mut generated, mut failures) = (Vec::new(), Vec::new());
     for (index, job) in jobs.into_iter().enumerate() {
         if handle.is_cancelled() {
             break;
@@ -438,25 +496,29 @@ async fn run_generation(
             }
         };
         let preview = preview(&job.text, PREVIEW_LENGTH);
-        let _ = sender.send(JobMessage::Progress(Progress {
-            current: index + 1,
+        let _ = sender.send(Message::Progress(
+            index + 1,
             total,
-            message: "Sending request…".into(),
-            preview: preview.clone(),
-        }));
+            "Sending request…".into(),
+            preview.clone(),
+        ));
         let result = async {
             let request = shrimply_tts::speech_request(&options.model, &settings)?;
-            let speech =
-                shrimply_tts::synthesize_async(&options.server_url, &guard, &request, |message| {
-                    let _ = sender.send(JobMessage::Progress(Progress {
-                        current: index + 1,
+            let speech = shrimply_tts::synthesize_async(
+                &options.server_url,
+                &guard.token,
+                &request,
+                |message| {
+                    let _ = sender.send(Message::Progress(
+                        index + 1,
                         total,
-                        message: message.to_string(),
-                        preview: preview.clone(),
-                    }));
+                        message.to_string(),
+                        preview.clone(),
+                    ));
                     !handle.is_cancelled()
-                })
-                .await?;
+                },
+            )
+            .await?;
             #[cfg(target_arch = "wasm32")]
             let file = GeneratedAudio::from_wav(&request.filename, speech.wav)?;
             #[cfg(not(target_arch = "wasm32"))]
@@ -479,7 +541,12 @@ async fn run_generation(
             }
             Err(error) => failures.push(GenerationFailure {
                 job,
-                error: shorten_error(&error),
+                error: if error.starts_with("Compute server connection failed") {
+                    tracing::error!(%error, "Caption speech compute connection failed");
+                    "Compute server connection failed".into()
+                } else {
+                    preview(&error, ERROR_LENGTH)
+                },
             }),
         }
     }
@@ -550,14 +617,5 @@ fn preview(text: &str, limit: usize) -> String {
         compact
     } else {
         format!("{}…", compact.chars().take(limit).collect::<String>())
-    }
-}
-
-fn shorten_error(error: &str) -> String {
-    if error.starts_with("Compute server connection failed") {
-        tracing::error!(%error, "Caption speech compute connection failed");
-        "Compute server connection failed".into()
-    } else {
-        preview(error, ERROR_LENGTH)
     }
 }

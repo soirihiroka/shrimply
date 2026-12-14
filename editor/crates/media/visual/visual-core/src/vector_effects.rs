@@ -8,12 +8,31 @@ use shrimply_project_document::project::{TransitionSide, VisualTransitionKind, W
 
 use crate::generated::{GeneratedTransition, VectorOperation};
 
+pub(crate) const SHAKY_WORK_BUDGET: usize = 1_048_576;
+
 fn pt(p: ika::draw::Point) -> Vec2 {
     Vec2::from_array(p.to_array())
 }
 
-fn stroke_opts(width: f32) -> StrokeOptions {
+pub(crate) fn stroke_opts(width: f32) -> StrokeOptions {
     StrokeOptions::default().with_line_width(width)
+}
+
+pub(crate) fn trim_tolerance(canvas: &Canvas) -> f32 {
+    0.2 / canvas.pixel_scale().max_element().max(1.)
+}
+
+pub(crate) fn trace_width(height: f32) -> f32 {
+    height.max(1.) * (2. / 1080.)
+}
+
+pub(crate) fn write_range(side: TransitionSide, progress: f32) -> std::ops::Range<f32> {
+    let visible = progress * 2.;
+    if side == TransitionSide::Outro {
+        (1. - visible)..1.
+    } else {
+        0. ..visible
+    }
 }
 
 pub fn shaky_paths(operations: &[VectorOperation]) -> Vec<ResolvedShakyPath> {
@@ -209,8 +228,11 @@ impl EffectPath<'_> {
             ContourCurrent => {
                 draw(panko_media::vector_reveal_opacity(progress));
                 let trail = transition.effect_detail.clamp(0.04, 0.7);
-                let tol = 0.2 / canvas.pixel_scale().max_element().max(1.);
-                let partial = draw::trim(path, (progress - trail).max(0.)..progress, tol)?;
+                let partial = draw::trim(
+                    path,
+                    (progress - trail).max(0.)..progress,
+                    trim_tolerance(canvas),
+                )?;
                 let alpha = panko_media::transition_accent(progress) * 0.72;
                 let width = (trace_width * 1.6 * transition.effect_amount).max(1.);
                 canvas.stroke(

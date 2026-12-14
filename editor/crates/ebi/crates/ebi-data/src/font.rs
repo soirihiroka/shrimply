@@ -4,7 +4,7 @@ pub(crate) mod portable;
 #[cfg(all(not(feature = "native-text"), not(target_arch = "wasm32")))]
 mod portable {
     use super::{Arc, Font, FontEpoch, Fraction, ShapedText};
-    const UNAVAILABLE: &str = "text layout is unavailable in this build; enable Ebi's native-text feature to shape or validate font assets";
+    const UNAVAILABLE: &str = "native text layout is unavailable in this build; enable Ebi's native-text feature to shape or validate font assets";
     pub fn system_font_epoch() -> Option<FontEpoch> {
         None
     }

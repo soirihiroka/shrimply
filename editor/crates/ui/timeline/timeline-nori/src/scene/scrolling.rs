@@ -34,16 +34,13 @@ impl Scene {
             return;
         };
         let (slider, offset) = match axis {
-            Axis::Horizontal => (
-                &mut self.horizontal_scrollbar,
-                &mut self.view.scroll_seconds,
-            ),
-            Axis::Vertical => (&mut self.vertical_scrollbar, &mut self.view.scroll_y),
+            Axis::Horizontal => (&mut self.scroll.horizontal, &mut self.view.scroll_seconds),
+            Axis::Vertical => (&mut self.scroll.vertical, &mut self.view.scroll_y),
         };
         slider.cancel_scroll();
         slider.end_drag();
         *offset = value;
-        self.overscroll = None;
+        self.scroll.overscroll = None;
         self.media_refresh.redraw.set(true);
     }
 
@@ -63,7 +60,7 @@ impl Scene {
 
     pub(super) fn track_viewport(&self) -> TrackViewport {
         let virtual_tracks = drawing::active_virtual_tracks(
-            self.dragged_group.as_ref(),
+            self.drags.dragged_group.as_ref(),
             self.import_preview.as_ref(),
         );
         self.viewport_for(

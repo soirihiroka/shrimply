@@ -267,9 +267,8 @@ impl App {
         };
         let input = run(&row.core, row.plot);
         let handled = input.handled;
-        if let Err(error) = self.graph_result(i, input) {
-            self.report(error);
-        }
+        let res = self.graph_result(i, input);
+        self.report_err(res);
         handled
     }
 

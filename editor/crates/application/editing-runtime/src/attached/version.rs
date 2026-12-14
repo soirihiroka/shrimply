@@ -1,9 +1,10 @@
-#[cfg(not(target_os = "android"))]
-use std::path::Path;
-use std::{cmp::Ordering, fmt, path::PathBuf};
+use std::{
+    cmp::Ordering,
+    fmt,
+    path::{Path, PathBuf},
+};
 
-#[cfg(not(target_os = "android"))]
-use shrimply_editing_api::bridge::{Bridge, BridgeError};
+use shrimply_editing_api::bridge::Bridge;
 use shrimply_editing_api::protocol::BuildVersion;
 use shrimply_project_document::project::ProjectLockOwner;
 use shrimply_project_service::{
@@ -47,31 +48,30 @@ impl MatchVersion {
         }
     }
 
-    pub fn apply_remote(&self) -> Result<(), String> {
-        let Self::MaintainRemote { server, plan } = self else {
-            return Err("The action requires a local project service.".into());
-        };
-        ProjectClient::new(server)?.apply_maintenance(plan.clone())
-    }
-
     /// Returns true when the current editor should retry opening the project.
-    #[cfg(not(target_os = "android"))]
-    pub fn apply(self, path: &Path) -> Result<bool, String> {
+    pub(super) fn apply(self, path: &Path) -> Result<bool, String> {
         match self {
-            Self::RestartService(owner) | Self::RestartLegacyService(owner) => {
-                Bridge::close_owned(path, &owner).map_err(|error| error.to_string())?;
+            Self::MaintainRemote { server, plan } => {
+                ProjectClient::new(&server)?.apply_maintenance(plan)?;
                 Ok(true)
             }
+            #[cfg(not(target_os = "android"))]
+            Self::RestartService(owner) | Self::RestartLegacyService(owner) => {
+                Bridge::close_owned(path, &owner).map_err(crate::text)?;
+                Ok(true)
+            }
+            #[cfg(not(target_os = "android"))]
             Self::RestartEditor(executable) => {
                 std::process::Command::new(executable)
                     .arg(path)
                     .spawn()
-                    .map_err(|error| error.to_string())?;
+                    .map_err(crate::text)?;
                 Ok(false)
             }
-            Self::MaintainRemote { .. } => {
-                self.apply_remote()?;
-                Ok(true)
+            #[cfg(target_os = "android")]
+            _ => {
+                let _ = path;
+                Err("The action requires a local project service.".into())
             }
         }
     }
@@ -88,7 +88,7 @@ impl VersionPrompt {
         !matches!(self.mismatch, VersionMismatch::LegacyLocal)
     }
 
-    pub fn remote(server: &str) -> Option<Self> {
+    pub(super) fn remote(server: &str) -> Option<Self> {
         let client = ProjectClient::new(server).ok()?;
         let mut prompt = Self::for_remote(server, client.version().ok()?)?;
         let app = BuildVersion::current();
@@ -161,119 +161,116 @@ impl fmt::Display for VersionPrompt {
     }
 }
 
-fn compare_releases(client: &str, service: &str) -> Ordering {
-    let parse = |version: &str| {
-        version
-            .split('.')
-            .map(|part| part.parse::<u64>().ok())
+fn compare_builds(client: &BuildVersion, service: &BuildVersion) -> Ordering {
+    let parse = |v: &str| {
+        v.split('.')
+            .map(|p| p.parse::<u64>().ok())
             .collect::<Option<Vec<_>>>()
     };
-    parse(client)
-        .zip(parse(service))
-        .map_or(Ordering::Equal, |(client, service)| client.cmp(&service))
-}
-
-fn compare_builds(client: &BuildVersion, service: &BuildVersion) -> Ordering {
     client
         .protocol
         .cmp(&service.protocol)
-        .then_with(|| compare_releases(&client.version, &service.version))
+        .then_with(|| {
+            parse(&client.version)
+                .zip(parse(&service.version))
+                .map_or(Ordering::Equal, |(a, b)| a.cmp(&b))
+        })
         .then_with(|| {
             client
                 .source_time
                 .zip(service.source_time)
-                .map_or(Ordering::Equal, |(client, service)| client.cmp(&service))
+                .map_or(Ordering::Equal, |(a, b)| a.cmp(&b))
         })
 }
 
-#[cfg(not(target_os = "android"))]
-type CheckedOwner = (ProjectLockOwner, Result<(), String>);
-
-#[cfg(not(target_os = "android"))]
-static CHECKED_OWNER: std::sync::Mutex<Option<CheckedOwner>> = std::sync::Mutex::new(None);
-
-#[cfg(not(target_os = "android"))]
-pub(super) fn checked_bridge(
-    path: &Path,
-    forced: &[VersionMismatch],
-) -> Result<Bridge, super::OpenError> {
-    check_bridge(path, Bridge::connect_or_launch(path)?, forced)
-}
-
-#[cfg(not(target_os = "android"))]
+#[cfg(target_os = "android")]
 pub(super) fn reconnect(path: &Path) -> Result<Bridge, super::OpenError> {
-    let bridge = Bridge::connect_or_launch(path)?;
-    if let Some((owner, result)) = &*CHECKED_OWNER.lock().expect("checked service owner")
-        && owner == &bridge.owner
-    {
-        result.clone()?;
-        return Ok(bridge);
-    }
-    let owner = bridge.owner.clone();
-    let result = check_bridge(path, bridge, &[]);
-    if let Err(super::OpenError::Version(prompt)) = &result {
-        *CHECKED_OWNER.lock().expect("checked service owner") =
-            Some((owner, Err(prompt.to_string())));
-    }
-    result
+    Bridge::connect_or_launch(path).map_err(Into::into)
 }
 
 #[cfg(not(target_os = "android"))]
-fn check_bridge(
-    path: &Path,
-    bridge: Bridge,
-    forced: &[VersionMismatch],
-) -> Result<Bridge, super::OpenError> {
-    let owner = bridge.owner.clone();
-    let service = bridge.version()?;
-    let app = BuildVersion::current();
-    if !app.matches(&service) {
-        let mismatch = VersionMismatch::Local {
-            owner: owner.clone(),
-            service: service.clone(),
-        };
-        if !forced.contains(&mismatch) {
-            let action = match compare_builds(&app, &service) {
-                Ordering::Greater => Bridge::connect(path)
-                    .ok()
-                    .filter(|bridge| bridge.owner == owner)
-                    .and_then(|bridge| bridge.handshake(Some(super::REQUEST_TIMEOUT)).ok())
-                    .filter(|mode| mode == "headless")
-                    .map(|_| MatchVersion::RestartService(owner.clone())),
-                Ordering::Less => updated_editor(&service).map(MatchVersion::RestartEditor),
-                Ordering::Equal => None,
-            };
-            return Err(super::OpenError::Version(Box::new(VersionPrompt {
-                mismatch,
-                action,
-            })));
+pub(super) use desktop::{check_bridge, reconnect};
+
+#[cfg(not(target_os = "android"))]
+mod desktop {
+    use super::*;
+    use shrimply_editing_api::bridge::BridgeError;
+
+    type CheckedOwner = (ProjectLockOwner, Result<(), String>);
+    static CHECKED_OWNER: std::sync::Mutex<Option<CheckedOwner>> = std::sync::Mutex::new(None);
+
+    pub(in super::super) fn reconnect(path: &Path) -> Result<Bridge, super::super::OpenError> {
+        let bridge = Bridge::connect_or_launch(path)?;
+        if let Some((owner, result)) = &*CHECKED_OWNER.lock().expect("checked service owner")
+            && owner == &bridge.owner
+        {
+            result.clone()?;
+            return Ok(bridge);
         }
+        let owner = bridge.owner.clone();
+        let result = check_bridge(path, bridge, &[]);
+        if let Err(super::super::OpenError::Version(prompt)) = &result {
+            *CHECKED_OWNER.lock().expect("checked service owner") =
+                Some((owner, Err(prompt.to_string())));
+        }
+        result
     }
-    let bridge = Bridge::connect(path)?;
-    if bridge.owner != owner {
-        return Err(BridgeError::Transport(
-            "The local service changed while checking its version. Reopen the project to retry."
-                .into(),
-        )
-        .into());
-    }
-    *CHECKED_OWNER.lock().expect("checked service owner") = Some((owner, Ok(())));
-    Ok(bridge)
-}
 
-#[cfg(not(target_os = "android"))]
-fn updated_editor(service: &BuildVersion) -> Option<PathBuf> {
-    let executable = Bridge::executable().ok()?;
-    let output = std::process::Command::new(&executable)
-        .arg("version")
-        .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
+    pub(in super::super) fn check_bridge(
+        path: &Path,
+        bridge: Bridge,
+        forced: &[VersionMismatch],
+    ) -> Result<Bridge, super::super::OpenError> {
+        let owner = bridge.owner.clone();
+        let service = bridge.version()?;
+        let app = BuildVersion::current();
+        if !app.matches(&service) {
+            let mismatch = VersionMismatch::Local {
+                owner: owner.clone(),
+                service: service.clone(),
+            };
+            if !forced.contains(&mismatch) {
+                let action = match compare_builds(&app, &service) {
+                    Ordering::Greater => Bridge::connect(path)
+                        .ok()
+                        .filter(|b| b.owner == owner)
+                        .and_then(|b| b.handshake(Some(super::super::REQUEST_TIMEOUT)).ok())
+                        .filter(|mode| mode == "headless")
+                        .map(|_| MatchVersion::RestartService(owner.clone())),
+                    Ordering::Less => updated_editor(&service).map(MatchVersion::RestartEditor),
+                    Ordering::Equal => None,
+                };
+                return Err(super::super::OpenError::Version(Box::new(VersionPrompt {
+                    mismatch,
+                    action,
+                })));
+            }
+        }
+        let bridge = Bridge::connect(path)?;
+        if bridge.owner != owner {
+            return Err(BridgeError::Transport(
+                "The local service changed while checking its version. Reopen the project to retry."
+                    .into(),
+            )
+            .into());
+        }
+        *CHECKED_OWNER.lock().expect("checked service owner") = Some((owner, Ok(())));
+        Ok(bridge)
     }
-    let value: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
-    let app: BuildVersion = serde_json::from_value(value.get("cli")?.clone()).ok()?;
-    app.matches(service).then_some(executable)
+
+    fn updated_editor(service: &BuildVersion) -> Option<PathBuf> {
+        let executable = Bridge::executable().ok()?;
+        let output = std::process::Command::new(&executable)
+            .arg("version")
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let value: serde_json::Value = serde_json::from_slice(&output.stdout).ok()?;
+        let app: BuildVersion = serde_json::from_value(value.get("cli")?.clone()).ok()?;
+        app.matches(service).then_some(executable)
+    }
 }
 
 #[cfg(test)]

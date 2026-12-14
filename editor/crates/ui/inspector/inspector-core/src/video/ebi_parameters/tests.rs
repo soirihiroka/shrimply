@@ -1,4 +1,5 @@
 use super::*;
+use shrimply_editor_state::player_state;
 use shrimply_project_document::project::{
     Asset, CanvasSize, Project, Time, VideoItem, VideoItemContent, VisualTrack,
 };

@@ -13,16 +13,15 @@ import numpy as np
 from numpy.typing import NDArray
 import torch
 
-from api import gpu, log_failure, public_error_message
+from api import gpu
 from api.media import PcmAudio, encode_wav
 from api.model_progress import StreamedModelProgress, stream_model_progress
-from api.resource import send_worker_event as _send
+from api.resource import run_worker_loop
 from api.tts.index_tts_2_0.audio_features import decode_audio
 from api.tts.index_tts_2_0.inference import synthesize as synthesize_index
 from api.tts.index_tts_2_0.model_loader import IndexModels, download_model_paths, load_models
 from api.tts.protocol import (
-    ErrorEvent, ModelId, Precision, ProgressEvent, Rational, ResultEvent,
-    SYNTHESIS_REQUEST_VALIDATOR, Speech, WorkerEvent,
+    ModelId, Precision, ProgressEvent, Rational, ResultEvent, SYNTHESIS_REQUEST_VALIDATOR, Speech,
 )
 from api.tts.qwen import Qwen3TTSModel, VoiceClonePromptItem, prepare_qwen_model
 from api.tts.requests import (
@@ -30,7 +29,6 @@ from api.tts.requests import (
     parse_request, request_precision,
 )
 
-logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 logger = logging.getLogger("shrimply.tts_worker")
 VOICE_CLONE_PROMPT_CACHE_ENTRIES = 8
 type VoiceClonePromptCacheKey = tuple[bytes, int | None, int | None, str | None, bool]
@@ -58,8 +56,7 @@ def synthesize_qwen(
             case QwenVoiceCloneRequest():
                 pcm = request.reference_audio if isinstance(request.reference_audio, PcmAudio) else None
                 key = (sha256(request.reference_audio.data).digest(), pcm.sample_rate if pcm else None, pcm.channels if pcm else None, request.reference_text, request.audio_only)
-                prompt = voice_clone_prompts.pop(key, None)
-                if prompt is None:
+                if (prompt := voice_clone_prompts.pop(key, None)) is None:
                     ref = decode_audio(request.reference_audio)
                     prompt = model.create_voice_clone_prompt(
                         ref_audio=(ref.samples.squeeze(0).numpy(), ref.sample_rate),
@@ -79,15 +76,12 @@ def synthesize_qwen(
 
 
 def run(connection: Connection, model_id: ModelId, device_name: str, precision: Precision) -> None:
-    def send(event: WorkerEvent) -> None:
-        _send(connection, event)
-
     device = torch.device(device_name)
-    logger.info("Worker pid=%d initializing model=%s device=%s precision=%s", os.getpid(), model_id, device, precision)
-    try:
+
+    def init(send):
+        logger.info("Worker pid=%d initializing model=%s device=%s precision=%s", os.getpid(), model_id, device, precision)
         send(ProgressEvent(message="Checking model...", model=model_id, state="loading"))
         qwen_model: Qwen3TTSModel | None = None
-        voice_clone_prompts: VoiceClonePromptCache = OrderedDict()
         index_models: IndexModels | None = None
         dtype = gpu.inference_dtype(device, precision)
         model_progress = lambda msg: send(ProgressEvent(message=msg, model=model_id, state="loading"))
@@ -104,48 +98,35 @@ def run(connection: Connection, model_id: ModelId, device_name: str, precision: 
                 prepare_qwen_model(qwen_model)
         send(ProgressEvent(message="Model ready", model=model_id, state="ready"))
         logger.info("Model is ready model=%s dtype=%s", model_id, dtype)
-    except Exception as exc:
-        log_failure(logger, "Text-to-speech worker initialization failed", exc)
-        msg = "Not enough GPU memory to load the text-to-speech model. Try a lower precision." if isinstance(exc, torch.OutOfMemoryError) else public_error_message(exc)
-        send(ErrorEvent(code="worker_initialization_failed", message=msg))
-        connection.close()
-        return
-    while True:
-        try:
-            payload = connection.recv_bytes()
-        except EOFError:
-            break
-        try:
-            wire = SYNTHESIS_REQUEST_VALIDATOR.validate_python(msgspec.msgpack.decode(payload))
-            req = parse_request(wire)
-            if req.model != model_id:
-                raise ValueError(f"Worker loaded {model_id}, but received request for {req.model}")
-            if request_precision(wire) != precision:
-                raise ValueError(f"Worker loaded {precision}, but received a different precision")
-            send(ProgressEvent(message="Generating...", model=model_id, state="generating"))
-            logger.info("Generating speech model=%s text_length=%d", model_id, len(req.text))
-            if isinstance(req, IndexTts2Request):
-                if index_models is None:
-                    raise RuntimeError(f"{req.model} worker did not load its model")
-                out = synthesize_index(index_models, req, lambda _v, msg: send(ProgressEvent(message=msg, model=req.model, state="generating")))
-                speech = speech_from_samples(
-                    out.waveform.squeeze(0).contiguous().float().numpy(), out.sample_rate,
-                    speed_factor=Rational(numerator=out.speed_factor.numerator, denominator=out.speed_factor.denominator),
-                )
-            else:
-                if qwen_model is None:
-                    raise RuntimeError("Qwen worker did not load its model")
-                speech = synthesize_qwen(qwen_model, req, voice_clone_prompts)
-            if device.type == "cuda":
-                with torch.cuda.device(device):
-                    torch.cuda.empty_cache()
-            send(ResultEvent(result=speech))
-            del payload, wire, req, speech
-            logger.info("Speech generation completed model=%s", model_id)
-        except Exception as exc:
-            log_failure(logger, "Speech generation failed", exc)
-            send(ErrorEvent(code="generation_failed", message=public_error_message(exc)))
-            connection.close()
-            return
-    logger.info("Worker input closed; shutting down")
-    connection.close()
+        return qwen_model, index_models, OrderedDict()
+
+    def handle(payload: bytes, state, send) -> None:
+        qwen_model, index_models, voice_clone_prompts = state
+        wire = SYNTHESIS_REQUEST_VALIDATOR.validate_python(msgspec.msgpack.decode(payload))
+        req = parse_request(wire)
+        if req.model != model_id:
+            raise ValueError(f"Worker loaded {model_id}, but received request for {req.model}")
+        if request_precision(wire) != precision:
+            raise ValueError(f"Worker loaded {precision}, but received a different precision")
+        send(ProgressEvent(message="Generating...", model=model_id, state="generating"))
+        logger.info("Generating speech model=%s text_length=%d", model_id, len(req.text))
+        if isinstance(req, IndexTts2Request):
+            if index_models is None:
+                raise RuntimeError(f"{req.model} worker did not load its model")
+            out = synthesize_index(index_models, req, lambda _v, msg: send(ProgressEvent(message=msg, model=req.model, state="generating")))
+            speech = speech_from_samples(
+                out.waveform.squeeze(0).contiguous().float().numpy(), out.sample_rate,
+                speed_factor=Rational(numerator=out.speed_factor.numerator, denominator=out.speed_factor.denominator),
+            )
+        else:
+            if qwen_model is None:
+                raise RuntimeError("Qwen worker did not load its model")
+            speech = synthesize_qwen(qwen_model, req, voice_clone_prompts)
+        send(ResultEvent(result=speech))
+        logger.info("Speech generation completed model=%s", model_id)
+
+    run_worker_loop(
+        connection, device_name, worker_logger=logger, label="Text-to-speech",
+        init=init, handle=handle, error_code="generation_failed", exit_on_error=True, sanitize_errors=True,
+        init_oom_message="Not enough GPU memory to load the text-to-speech model. Try a lower precision.",
+    )

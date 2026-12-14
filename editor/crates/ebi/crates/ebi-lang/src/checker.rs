@@ -934,13 +934,11 @@ impl<'a> Checker<'a> {
                     };
                     let bound = |arg: Option<&TypeExpr>| match arg {
                         Some(TypeExpr::NumericArgument(n)) => Ok(Some(*n)),
-                        Some(_) => {
-                            return Err(self.error(
-                                "S106",
-                                "numeric range arguments require fixed numeric literals",
-                                span,
-                            ));
-                        }
+                        Some(_) => Err(self.error(
+                            "S106",
+                            "numeric range arguments require fixed numeric literals",
+                            span,
+                        )),
                         None => Ok(None),
                     };
                     domain
@@ -976,9 +974,7 @@ impl<'a> Checker<'a> {
                     }
                     let mut dependent = false;
                     for arg in args {
-                        if let arg @ (TypeExpr::NumericArgument(_)) = arg.argument().1 {
-                            let _ = arg;
-                        } else {
+                        if !matches!(arg.argument().1, TypeExpr::NumericArgument(_)) {
                             dependent |= self
                                 .resolve_type(arg.argument().1, variables, depth + 1, span, true)?
                                 .is_none();
@@ -1399,7 +1395,7 @@ impl<'a> Checker<'a> {
     fn check_match(
         &mut self,
         value: &Expr,
-        cases: &[MatchCase],
+        cases: &[Case],
         span: Span,
     ) -> Result<bool, Diagnostic> {
         let ty = self.expression(value, None)?;
@@ -1809,11 +1805,7 @@ impl<'a> Checker<'a> {
                 match ty {
                     Type::List(t, _) | Type::Array(t) => Ok(Type::Option(t)),
                     _ => {
-                        return Err(self.error(
-                            "S122",
-                            "indexing requires a finite collection",
-                            expr.span,
-                        ));
+                        Err(self.error("S122", "indexing requires a finite collection", expr.span))
                     }
                 }
             }

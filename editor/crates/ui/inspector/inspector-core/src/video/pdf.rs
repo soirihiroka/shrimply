@@ -124,10 +124,10 @@ impl InspectorController {
         page: u32,
         commit_name: &str,
     ) -> Result<(), String> {
-        super::validate_video_edit(target, commit_name)?;
-        let InspectorTarget::Item(address) = target else {
-            unreachable!("validated PDF target must be a video item")
-        };
+        let address = crate::timeline::video_item_address(target)?;
+        if commit_name.is_empty() {
+            return Err("video edit has no commit name".into());
+        }
         let source = {
             let project = self.project.borrow();
             let item = project

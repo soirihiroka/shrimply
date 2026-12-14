@@ -257,14 +257,16 @@ impl Runtime<'_, '_> {
                             time: Some(self.cursor),
                         });
                     }
-                    Value::Predicate(predicate) => self.cp.assertions.push_back(Assertion {
-                        predicate,
-                        time,
-                        required,
-                        module: self.module.clone(),
-                        span,
-                        message,
-                    }),
+                    Value::Predicate(predicate) => {
+                        self.cp.assertions.push_back(ebi_core::verify::Contract {
+                            predicate,
+                            time,
+                            required,
+                            module: self.module.clone(),
+                            span,
+                            message,
+                        })
+                    }
                     _ => {
                         return Err(self.error(
                             "S305",

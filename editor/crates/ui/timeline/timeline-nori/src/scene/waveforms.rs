@@ -7,7 +7,6 @@ use uuid::Uuid;
 #[derive(Default)]
 pub(super) struct Waveforms {
     pub(super) values: WaveformMap,
-    pub(super) explicit: HashSet<Uuid>,
     inspected: Option<Uuid>,
     inputs: HashMap<Uuid, Input>,
     job: Option<Job>,
@@ -21,11 +20,9 @@ struct Input {
 
 impl Input {
     fn new(item: &AudioItem, density: u32) -> Self {
-        let source_version = if item.uses_file_asset() && !item.file.has_bound_reader() {
-            item.file.snapshot().ok().map(|source| source.cache_key())
-        } else {
-            None
-        };
+        let source_version = (item.uses_file_asset() && !item.file.has_bound_reader())
+            .then(|| item.file.snapshot().ok().map(|source| source.cache_key()))
+            .flatten();
         Self {
             key: waveform::key(item, density),
             source_version,
@@ -49,16 +46,12 @@ impl Waveforms {
     pub(super) fn refresh(&mut self, project: &Project) {
         let density = waveform::chunks_per_second(project.fps);
         let inspected = self.inspected.take();
-        let mut requested = std::mem::take(&mut self.explicit);
         self.inputs = project
             .audio_items()
             .filter(|item| waveform::supports(item))
             .inspect(|item| {
                 if inspected == Some(item.id) {
                     self.inspected = inspected;
-                }
-                if requested.remove(&item.id) {
-                    self.explicit.insert(item.id);
                 }
             })
             .filter(|item| waveform::is_portable(item))
@@ -90,7 +83,6 @@ impl Waveforms {
             Err(mpsc::TryRecvError::Empty) => return false,
             Err(mpsc::TryRecvError::Disconnected) => None,
         };
-        self.explicit.remove(&job.item);
         self.values.insert(job.item, value);
         self.job = None;
         true
@@ -100,10 +92,7 @@ impl Waveforms {
         if self.inspected == id {
             return;
         }
-        if let Some(job) = &self.job
-            && Some(job.item) == self.inspected
-            && !self.explicit.contains(&job.item)
-        {
+        if self.job.as_ref().is_some_and(|j| Some(j.item) == self.inspected) {
             self.cancel();
         }
         self.inspected = id;
@@ -121,28 +110,17 @@ impl Waveforms {
     ) {
         let inspected = self.pending_inspection();
         if let Some(job) = &self.job {
-            if Some(job.item) == inspected
-                || self.explicit.contains(&job.item)
-                || (inspected.is_none() && visible.contains(&job.item))
-            {
+            if Some(job.item) == inspected || (inspected.is_none() && visible.contains(&job.item)) {
                 return;
             }
             self.cancel();
         }
-        if inspected.is_none()
-            && !visible
-                .iter()
-                .chain(&self.explicit)
-                .any(|id| !self.values.contains_key(id))
-        {
+        if inspected.is_none() && !visible.iter().any(|id| !self.values.contains_key(id)) {
             return;
         }
         let Some(item) = project.audio_items().find(|item| {
             !self.values.contains_key(&item.id)
-                && inspected.map_or_else(
-                    || visible.contains(&item.id) || self.explicit.contains(&item.id),
-                    |id| item.id == id,
-                )
+                && inspected.map_or_else(|| visible.contains(&item.id), |id| item.id == id)
                 && waveform::supports(item)
         }) else {
             return;

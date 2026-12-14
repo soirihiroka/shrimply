@@ -65,6 +65,7 @@ use shrimply_editor_state::{
 use shrimply_export_core::job::Job;
 use shrimply_timeline_nori::{ContextMenuAction, TrackAddAction, scene::TrackAddMenuRequest};
 use std::{cell::Cell, path::PathBuf, rc::Rc, sync::Arc, time::Duration};
+use web_time::Instant;
 use winit::{
     application::ApplicationHandler,
     event::{ElementState, WindowEvent},
@@ -209,6 +210,7 @@ enum Command {
     Scope(shrimply_preview_render_core::scopes::Mode),
     Preview(shrimply_preview_render_core::playback::toolbar::ContextAction),
     Settings(settings::Page),
+    Appearance(AppearanceSelection),
     ThemeColor(settings::Accent),
     SelectSource(usize),
     SettingsApply(preferences::remote::SettingsCommand),
@@ -224,7 +226,6 @@ enum Command {
     SettingsForm(preferences::remote::FormTarget),
     UseServer(String),
     EditColor(String, Color<u8>, preferences::PreferenceId),
-    SettingsChoices(String, Vec<Choice>),
     #[cfg(not(target_arch = "wasm32"))]
     Trust(shrimply_trust_core::Kind),
     VersionForce,
@@ -299,14 +300,7 @@ pub struct Choice {
     pub selected: bool,
     pub enabled: bool,
     selector: Option<String>,
-    action: ChoiceAction,
-    selection: Option<AppearanceSelection>,
-}
-
-#[derive(Clone)]
-enum ChoiceAction {
-    Run(Command),
-    Callback(Rc<dyn Fn()>),
+    action: Command,
 }
 
 #[derive(Clone, Copy)]
@@ -317,17 +311,16 @@ enum AppearanceSelection {
 
 impl Choice {
     pub(crate) fn about_target(&self) -> About {
-        let ChoiceAction::Run(Command::About(target)) = self.action else {
+        let Command::About(target) = self.action else {
             unreachable!("About row")
         };
         target
     }
 
-    fn new(label: impl Into<String>, command: Command) -> Self {
+    fn new(label: impl Into<String>, action: Command) -> Self {
         Self {
             label: label.into(),
-            action: ChoiceAction::Run(command),
-            selection: None,
+            action,
             primary: false,
             selected: false,
             enabled: true,
@@ -335,40 +328,13 @@ impl Choice {
         }
     }
 
-    fn appearance(
-        label: &str,
-        id: &str,
-        selection: AppearanceSelection,
-        handler: impl Fn() + 'static,
-    ) -> Self {
-        Self {
-            label: label.into(),
-            primary: false,
-            selected: false,
-            enabled: true,
-            selector: Some(id.into()),
-            action: ChoiceAction::Callback(Rc::new(handler)),
-            selection: Some(selection),
-        }
-    }
-
-    pub(crate) fn callback(&self) -> Option<Rc<dyn Fn()>> {
-        if let ChoiceAction::Callback(callback) = &self.action {
-            Some(callback.clone())
-        } else {
-            None
-        }
-    }
-
     pub(crate) fn destructive(&self) -> bool {
         matches!(
             self.action,
-            ChoiceAction::Run(
-                Command::ConfirmDeleteProject(_)
-                    | Command::ReplaceFile(..)
-                    | Command::DeleteTracks
-                    | Command::DeleteFoldedTrack
-            )
+            Command::ConfirmDeleteProject(_)
+                | Command::ReplaceFile(..)
+                | Command::DeleteTracks
+                | Command::DeleteFoldedTrack
         )
     }
 
@@ -404,14 +370,13 @@ impl Choice {
         choices.push(self);
         index
     }
+}
 
-    pub(crate) fn is_selected(&self, appearance: Appearance) -> bool {
-        match self.selection {
-            Some(AppearanceSelection::Style(style)) => style == appearance.style,
-            Some(AppearanceSelection::ColorScheme(mode)) => mode == appearance.dark_override,
-            None => self.selected,
-        }
-    }
+#[cfg(not(target_arch = "wasm32"))]
+fn take_task<T>(slot: &mut Option<nori_signals::Task<T>>) -> Option<T> {
+    let result = slot.as_ref().and_then(nori_signals::Task::try_take)?;
+    *slot = None;
+    Some(result)
 }
 
 pub(crate) struct FocusTarget {
@@ -530,6 +495,10 @@ impl Dialog {
         }
     }
 
+    fn single(title: impl Into<String>, label: impl Into<String>, command: Command) -> Self {
+        Self::new(title, vec![Choice::new(label, command)])
+    }
+
     fn return_to(mut self, page: preferences::PreferencePage) -> Self {
         self.settings_return = Some(settings::Page::Category(page));
         self
@@ -580,9 +549,10 @@ impl Dialog {
     }
 
     fn repair(command: Command) -> Self {
-        Self::new(
+        Self::single(
             "Repair the project frame grid?",
-            vec![Choice::new("Repair and Save a Copy", command)],
+            "Repair and Save a Copy",
+            command,
         )
     }
 
@@ -771,6 +741,30 @@ pub(crate) struct WindowState {
 }
 
 impl WindowState {
+    pub(crate) fn back_gesture(&self, active: bool) -> Option<(f32, u8)> {
+        #[cfg(target_os = "android")]
+        {
+            self.back_gesture.filter(|_| active)
+        }
+        #[cfg(not(target_os = "android"))]
+        {
+            let _ = active;
+            None
+        }
+    }
+
+    pub(super) fn panel(&self) -> Option<&settings::Panel> {
+        self.dialog.as_ref()?.panel.as_ref()
+    }
+
+    pub(super) fn editing_number(&self) -> Option<usize> {
+        Some(self.dialog.as_ref()?.number_edit.as_ref()?.0)
+    }
+
+    pub(super) fn cancel_controls(&mut self) {
+        self.controls.dispatch(nori_ui::ControlEvent::Cancel);
+    }
+
     pub(super) fn no_overlay(&self) -> bool {
         self.dialog.is_none() && self.dropdown.is_none()
     }
@@ -1175,6 +1169,12 @@ impl App {
             .push_modal(Dialog::error("Shrimply", Vec::new()).message(error));
     }
 
+    fn report_err(&mut self, result: Result<(), String>) {
+        if let Err(error) = result {
+            self.report(error);
+        }
+    }
+
     fn text_options(&self) -> nori_ui::canvas::TextOptions {
         self.window_preferences
             .as_ref()
@@ -1269,10 +1269,8 @@ impl App {
         }
         if self
             .ui
-            .dialog
-            .as_ref()
-            .and_then(|d| d.number_edit.as_ref())
-            .is_some_and(|(i, _)| self.ui.controls.focused() != Some(Action::Choice(*i)))
+            .editing_number()
+            .is_some_and(|i| self.ui.controls.focused() != Some(Action::Choice(i)))
         {
             self.finish_number_edit(0);
             self.window().request_redraw();
@@ -1495,9 +1493,8 @@ impl App {
             && let Some((_, at)) = &editor.inspector_state.pending_text
         {
             if now >= *at {
-                if let Err(error) = editor.finish_text(true) {
-                    self.report(error);
-                }
+                let res = editor.finish_text(true);
+                self.report_err(res);
                 redraw = true;
             } else {
                 deadline = deadline.into_iter().chain(Some(*at)).min();
@@ -1639,7 +1636,7 @@ impl ApplicationHandler<Event> for App {
         self.window_preferences = Some(window::Preferences::watch(&self.proxy));
         self.refresh_system_dark(window.native().theme());
         #[cfg(not(target_arch = "wasm32"))]
-        match Gpu::new(surface, editing) {
+        match Gpu::new(surface) {
             Ok(gpu) => {
                 let wake = window.surface_handle();
                 self.overlays = Some(self.reactive.resource(
@@ -1812,10 +1809,9 @@ impl ApplicationHandler<Event> for App {
             Event::FileChosen(id, path) => {
                 if let Some(index) = self.child_index(id) {
                     self.in_child(index, |app| app.file_chosen(path, event_loop));
-                    if std::mem::take(&mut self.ui.close_after_picker)
-                        && let Err(error) = self.close(event_loop)
-                    {
-                        self.report(error);
+                    if std::mem::take(&mut self.ui.close_after_picker) {
+                        let res = self.close(event_loop);
+                        self.report_err(res);
                     }
                 } else if id == self.window().id() {
                     self.file_chosen(path, event_loop);
@@ -2145,13 +2141,15 @@ impl App {
                     .warning()
                     .message(prompt.to_string())
             }
-            LoadEvent::ConfirmKdenlive => Dialog::new(
+            LoadEvent::ConfirmKdenlive => Dialog::single(
                 "Import Kdenlive project?",
-                vec![Choice::new("Convert", Command::ImportKdenlive)],
+                "Convert",
+                Command::ImportKdenlive,
             ),
-            LoadEvent::ChooseOtioSettings => Dialog::new(
+            LoadEvent::ChooseOtioSettings => Dialog::single(
                 "Import OTIO",
-                vec![Choice::new("Import at 1080p, 30 fps", Command::ImportOtio)],
+                "Import at 1080p, 30 fps",
+                Command::ImportOtio,
             ),
             LoadEvent::ConfirmFrameGridRepair => Dialog::repair(Command::Repair),
             LoadEvent::ChooseDestination {
@@ -2174,12 +2172,11 @@ impl App {
                 );
                 return;
             }
-            LoadEvent::ImportWarnings(warnings) => Dialog::new(
-                "Import warnings",
-                vec![Choice::new("Continue", Command::ImportWarnings)],
-            )
-            .warning()
-            .message(warnings.join("\n")),
+            LoadEvent::ImportWarnings(warnings) => {
+                Dialog::single("Import warnings", "Continue", Command::ImportWarnings)
+                    .warning()
+                    .message(warnings.join("\n"))
+            }
             LoadEvent::Ready {
                 project, forced, ..
             } => {
@@ -2236,5 +2233,3 @@ fn trust_dialog(review: &shrimply_trust_core::Review) -> Dialog {
         review.details()
     ))
 }
-
-use web_time::Instant;

@@ -24,12 +24,22 @@ pub use optical_flow::OpticalFlow;
 pub use video_surface::decoder_backend;
 
 use crate::device::{Device, checked_rgba_bytes, pod_bytes};
-use ika_compositing::Region;
+use ika_compositing::{
+    Region,
+    wgpu_util::{self, Stage},
+};
 use shrimply_render_core::{LayerKind, Nv12LayerParams};
-use std::sync::Arc;
-use wgpu::util::DeviceExt;
+use std::{num::NonZeroU64, sync::Arc};
 
 include!(concat!(env!("OUT_DIR"), "/kernels.rs"));
+
+const CROP_FIELDS: [&str; 4] = ["p.crop[0]", "p.crop[1]", "p.crop[2]", "p.crop[3]"];
+const PADDING_FIELDS: [&str; 4] = [
+    "p.padding[0]",
+    "p.padding[1]",
+    "p.padding[2]",
+    "p.padding[3]",
+];
 
 #[derive(Clone)]
 pub struct Submission {
@@ -50,12 +60,11 @@ impl Submission {
     }
 
     pub fn completed(&self) -> Result<bool, String> {
-        let Some(_) = &self.index else {
+        if self.index.is_none() {
             return Ok(true);
-        };
+        }
         match self.device.device.poll(wgpu::PollType::Poll) {
-            Ok(wgpu::PollStatus::QueueEmpty) => Ok(true),
-            Ok(wgpu::PollStatus::WaitSucceeded) => Ok(true),
+            Ok(wgpu::PollStatus::QueueEmpty | wgpu::PollStatus::WaitSucceeded) => Ok(true),
             Ok(wgpu::PollStatus::Poll) => Ok(false),
             Err(error) => Err(format!("wgpu poll failed: {error}")),
         }
@@ -96,9 +105,15 @@ pub struct Renderer {
     pub(crate) compositor: ika_compositing::Compositor,
     pub(crate) gaussian: Option<gaussian::State>,
     pub(crate) obj: Option<obj::State>,
-    pub(crate) background_pipeline: Option<wgpu::ComputePipeline>,
-    pub(crate) mip_pipeline: Option<wgpu::RenderPipeline>,
+    pub(crate) background: Option<(Stage<wgpu::ComputePipeline>, wgpu::Buffer)>,
     pub(crate) linear_sampler: wgpu::Sampler,
+    pub(crate) export_staging: Option<(wgpu::Buffer, u64)>,
+    pub(crate) sw_scaler: Option<(
+        ffmpeg_next::format::Pixel,
+        u32,
+        u32,
+        ffmpeg_next::software::scaling::Context,
+    )>,
 }
 
 impl Renderer {
@@ -106,21 +121,22 @@ impl Renderer {
         let device = Device::get()?;
         let compositor =
             ika_compositing::Compositor::new(&device.device, wgpu::TextureFormat::Rgba8Unorm);
-        let linear_sampler = device.device.create_sampler(&wgpu::SamplerDescriptor {
-            label: Some("Ika linear sampler"),
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            mipmap_filter: wgpu::MipmapFilterMode::Linear,
-            ..Default::default()
-        });
+        let linear_sampler = wgpu_util::sampler(
+            &device.device,
+            "Ika linear sampler",
+            true,
+            true,
+            [wgpu::AddressMode::ClampToEdge; 2],
+        );
         Ok(Self {
             device,
             compositor,
             gaussian: None,
             obj: None,
-            background_pipeline: None,
-            mip_pipeline: None,
+            background: None,
             linear_sampler,
+            export_staging: None,
+            sw_scaler: None,
         })
     }
 
@@ -130,10 +146,6 @@ impl Renderer {
 
     pub fn queue(&self) -> &wgpu::Queue {
         &self.device.queue
-    }
-
-    pub fn compositor(&self) -> &ika_compositing::Compositor {
-        &self.compositor
     }
 
     pub fn set_video_context_limit(&mut self, _maximum: usize) {}
@@ -199,26 +211,21 @@ impl Renderer {
         size: [u32; 2],
         mipmaps: bool,
     ) -> wgpu::TextureView {
+        let size = [size[0].max(1), size[1].max(1)];
         let mip_level_count = if mipmaps {
-            size[0].max(size[1]).max(1).ilog2() + 1
+            size[0].max(size[1]).ilog2() + 1
         } else {
             1
         };
-        let texture = self.device.device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("Ika preview texture"),
-            size: wgpu::Extent3d {
-                width: size[0].max(1),
-                height: size[1].max(1),
-                depth_or_array_layers: 1,
-            },
+        let texture = wgpu_util::texture_2d(
+            &self.device.device,
+            "Ika preview texture",
+            size,
             mip_level_count,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-            view_formats: &[],
-            texture_binding_view_dimension: None,
-        });
+            1,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
         let level0 = texture.create_view(&wgpu::TextureViewDescriptor {
             base_mip_level: 0,
             mip_level_count: Some(1),
@@ -244,46 +251,67 @@ impl Renderer {
         texture.create_view(&Default::default())
     }
 
+    pub(crate) fn upload_mipmapped_texture(
+        &self,
+        label: &str,
+        size: [u32; 2],
+        format: wgpu::TextureFormat,
+        bytes_per_pixel: u32,
+        bytes: &[u8],
+    ) -> wgpu::TextureView {
+        let [w, h] = [size[0].max(1), size[1].max(1)];
+        let levels = w.max(h).ilog2() + 1;
+        let texture = wgpu_util::texture_2d(
+            &self.device.device,
+            label,
+            [w, h],
+            levels,
+            1,
+            format,
+            wgpu::TextureUsages::TEXTURE_BINDING
+                | wgpu::TextureUsages::COPY_DST
+                | wgpu::TextureUsages::RENDER_ATTACHMENT,
+        );
+        self.device.queue.write_texture(
+            wgpu::TexelCopyTextureInfo {
+                texture: &texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d::ZERO,
+                aspect: wgpu::TextureAspect::All,
+            },
+            bytes,
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(w * bytes_per_pixel),
+                rows_per_image: Some(h),
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+        );
+        if levels > 1 {
+            let mut encoder = self.device.device.create_command_encoder(&Default::default());
+            self.generate_mips(&mut encoder, &texture, levels);
+            self.device.queue.submit(Some(encoder.finish()));
+        }
+        texture.create_view(&Default::default())
+    }
+
     pub(crate) fn generate_mips(
-        &mut self,
+        &self,
         encoder: &mut wgpu::CommandEncoder,
         texture: &wgpu::Texture,
         levels: u32,
     ) {
-        let format = texture.format();
-        let pipeline = if format == wgpu::TextureFormat::Rgba8Unorm {
-            self.mip_pipeline
-                .get_or_insert_with(|| create_mip_pipeline(&self.device.device, format))
-                as &wgpu::RenderPipeline
-        } else {
-            // Rare HDR environment mipmaps (Rgba16Float)
-            let p = create_mip_pipeline(&self.device.device, format);
-            let layout = p.get_bind_group_layout(0);
-            for level in 1..levels {
-                blit_mip_level(
-                    &self.device.device,
-                    encoder,
-                    &p,
-                    &layout,
-                    &self.linear_sampler,
-                    texture,
-                    level,
-                );
-            }
-            return;
-        };
-        let layout = pipeline.get_bind_group_layout(0);
-        for level in 1..levels {
-            blit_mip_level(
-                &self.device.device,
-                encoder,
-                pipeline,
-                &layout,
-                &self.linear_sampler,
-                texture,
-                level,
-            );
-        }
+        self.compositor.generate_mips(
+            &self.device.device,
+            encoder,
+            &self.linear_sampler,
+            texture,
+            levels,
+        );
     }
 
     pub fn dispatch(&self, arguments: Arguments, extent: [usize; 3]) -> Result<Submission, String> {
@@ -298,6 +326,96 @@ impl Renderer {
         self.dispatch_batch_extents(stages.into_iter().map(|args| (args, extent)))
     }
 
+    pub(crate) fn encode_batch_extents<'a>(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        stages: impl IntoIterator<Item = (&'a Arguments, [usize; 3])>,
+    ) -> bool {
+        let active: Vec<_> = stages
+            .into_iter()
+            .filter(|(_, extent)| !extent.contains(&0))
+            .collect();
+        if active.is_empty() {
+            return false;
+        }
+        let align = self
+            .device
+            .device
+            .limits()
+            .min_uniform_buffer_offset_alignment
+            .max(1) as usize;
+        let mut uniform_data = Vec::new();
+        let mut uniform_slices = Vec::with_capacity(active.len());
+        for (args, _) in &active {
+            if args.kernel.uniform_binding.is_some() {
+                let offset = uniform_data.len();
+                let bytes = if args.uniform_bytes.is_empty() {
+                    &[0u8; 16][..]
+                } else {
+                    &args.uniform_bytes
+                };
+                uniform_data.extend_from_slice(bytes);
+                let padded = uniform_data.len().next_multiple_of(align);
+                uniform_data.resize(padded, 0);
+                uniform_slices.push(Some((offset as u64, bytes.len() as u64)));
+            } else {
+                uniform_slices.push(None);
+            }
+        }
+        let uniform_buf = (!uniform_data.is_empty()).then(|| {
+            wgpu_util::buffer_init_bytes(
+                &self.device.device,
+                "Ika batch uniforms",
+                &uniform_data,
+                wgpu::BufferUsages::UNIFORM,
+            )
+        });
+        let mut entries = Vec::new();
+        let mut prepared = Vec::with_capacity(active.len());
+        for ((args, extent), slice) in active.into_iter().zip(uniform_slices) {
+            let compiled = self.device.pipeline(args.kernel.name, args.kernel.wgsl);
+            entries.clear();
+            if let (Some(binding), Some((offset, size)), Some(buf)) =
+                (args.kernel.uniform_binding, slice, uniform_buf.as_ref())
+            {
+                entries.push(wgpu_util::bg_entry(
+                    binding,
+                    wgpu::BindingResource::Buffer(wgpu::BufferBinding {
+                        buffer: buf,
+                        offset,
+                        size: NonZeroU64::new(size),
+                    }),
+                ));
+            }
+            for (spec, (_, buf)) in args.kernel.bindings.iter().zip(&args.buffers) {
+                let raw = buf.as_ref().map_or(&self.device.dummy_storage, Buffer::raw);
+                entries.push(wgpu_util::bg_buf(spec.binding, raw));
+            }
+            let bg = wgpu_util::bind_group(
+                &self.device.device,
+                args.kernel.name,
+                &compiled.layout,
+                &entries,
+            );
+            let groups = [
+                (extent[0] as u32).div_ceil(args.kernel.workgroup[0]),
+                (extent[1] as u32).div_ceil(args.kernel.workgroup[1]),
+                (extent[2] as u32).div_ceil(args.kernel.workgroup[2]),
+            ];
+            prepared.push((compiled, bg, groups));
+        }
+        let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
+            label: Some("Ika compute batch"),
+            timestamp_writes: None,
+        });
+        for (compiled, bg, [gx, gy, gz]) in &prepared {
+            pass.set_pipeline(&compiled.pipeline);
+            pass.set_bind_group(0, bg, &[]);
+            pass.dispatch_workgroups(*gx, *gy, *gz);
+        }
+        true
+    }
+
     pub fn dispatch_batch_extents<'a>(
         &self,
         stages: impl IntoIterator<Item = (&'a Arguments, [usize; 3])>,
@@ -308,64 +426,7 @@ impl Renderer {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("Ika compute batch"),
                 });
-        let mut any = false;
-        for (args, extent) in stages {
-            if extent.contains(&0) {
-                continue;
-            }
-            any = true;
-            let compiled = self.device.pipeline(args.kernel.name, args.kernel.wgsl);
-            let uniform_buf = args.kernel.uniform_binding.map(|_| {
-                let bytes = if args.uniform_bytes.is_empty() {
-                    &[0u8; 16][..]
-                } else {
-                    &args.uniform_bytes
-                };
-                self.device
-                    .device
-                    .create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                        label: Some(args.kernel.name),
-                        contents: bytes,
-                        usage: wgpu::BufferUsages::UNIFORM,
-                    })
-            });
-            let mut entries = Vec::with_capacity(args.kernel.bindings.len() + 1);
-            if let (Some(binding), Some(buf)) = (args.kernel.uniform_binding, uniform_buf.as_ref())
-            {
-                entries.push(wgpu::BindGroupEntry {
-                    binding,
-                    resource: buf.as_entire_binding(),
-                });
-            }
-            for (spec, (_, buf)) in args.kernel.bindings.iter().zip(&args.buffers) {
-                let raw = buf.as_ref().map_or(&self.device.dummy_storage, Buffer::raw);
-                entries.push(wgpu::BindGroupEntry {
-                    binding: spec.binding,
-                    resource: raw.as_entire_binding(),
-                });
-            }
-            let bind_group = self
-                .device
-                .device
-                .create_bind_group(&wgpu::BindGroupDescriptor {
-                    label: Some(args.kernel.name),
-                    layout: &compiled.layout,
-                    entries: &entries,
-                });
-            let [gx, gy, gz] = [
-                (extent[0] as u32).div_ceil(args.kernel.workgroup[0]),
-                (extent[1] as u32).div_ceil(args.kernel.workgroup[1]),
-                (extent[2] as u32).div_ceil(args.kernel.workgroup[2]),
-            ];
-            let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor {
-                label: Some(args.kernel.name),
-                timestamp_writes: None,
-            });
-            pass.set_pipeline(&compiled.pipeline);
-            pass.set_bind_group(0, &bind_group, &[]);
-            pass.dispatch_workgroups(gx, gy, gz);
-        }
-        if !any {
+        if !self.encode_batch_extents(&mut encoder, stages) {
             return Ok(Submission::empty(self.device.clone()));
         }
         let index = self.device.queue.submit(Some(encoder.finish()));
@@ -408,7 +469,7 @@ impl Renderer {
         let [width, height] = region.size;
         let bytes = checked_rgba_bytes(width, height, "Composite output")?;
         let output = self.allocate(bytes)?;
-        let count = width as u32 * height as u32;
+        let count = width * height;
         if layers.is_empty() {
             let mut args = self.arguments("clear_canvas")?;
             args.set_buffer("output", &output)?
@@ -470,11 +531,11 @@ impl Renderer {
 }
 
 fn set_layer_params(args: &mut Arguments, p: &Nv12LayerParams) -> Result<(), String> {
-    for (i, v) in p.crop.iter().enumerate() {
-        args.set_val(&format!("p.crop[{i}]"), *v)?;
+    for (field, &v) in CROP_FIELDS.iter().zip(&p.crop) {
+        args.set_val(field, v)?;
     }
-    for (i, v) in p.padding.iter().enumerate() {
-        args.set_val(&format!("p.padding[{i}]"), *v)?;
+    for (field, &v) in PADDING_FIELDS.iter().zip(&p.padding) {
+        args.set_val(field, v)?;
     }
     args.set_val("p.y_pitch", p.y_pitch)?
         .set_val("p.uv_pitch", p.uv_pitch)?
@@ -492,87 +553,4 @@ fn set_layer_params(args: &mut Arguments, p: &Nv12LayerParams) -> Result<(), Str
         .set_val("p.address_mode", p.address_mode as u32)?
         .set_val("p.kind", p.kind as u32)?;
     Ok(())
-}
-
-fn create_mip_pipeline(device: &wgpu::Device, format: wgpu::TextureFormat) -> wgpu::RenderPipeline {
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some("Ika video mips"),
-        source: wgpu::ShaderSource::Wgsl(video_mips::WGSL.trim_end_matches('\0').into()),
-    });
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some("Ika video mips"),
-        layout: None,
-        vertex: wgpu::VertexState {
-            module: &module,
-            entry_point: Some(video_mips::VERTEX_ENTRY),
-            compilation_options: Default::default(),
-            buffers: &[],
-        },
-        fragment: Some(wgpu::FragmentState {
-            module: &module,
-            entry_point: Some(video_mips::FRAGMENT_ENTRY),
-            compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: None,
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
-        }),
-        primitive: Default::default(),
-        depth_stencil: None,
-        multisample: Default::default(),
-        multiview_mask: None,
-        cache: None,
-    })
-}
-
-fn blit_mip_level(
-    device: &wgpu::Device,
-    encoder: &mut wgpu::CommandEncoder,
-    pipeline: &wgpu::RenderPipeline,
-    layout: &wgpu::BindGroupLayout,
-    sampler: &wgpu::Sampler,
-    texture: &wgpu::Texture,
-    level: u32,
-) {
-    let src = texture.create_view(&wgpu::TextureViewDescriptor {
-        base_mip_level: level - 1,
-        mip_level_count: Some(1),
-        ..Default::default()
-    });
-    let dst = texture.create_view(&wgpu::TextureViewDescriptor {
-        base_mip_level: level,
-        mip_level_count: Some(1),
-        ..Default::default()
-    });
-    let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: Some("Ika mip blit"),
-        layout,
-        entries: &[
-            wgpu::BindGroupEntry {
-                binding: video_mips::PIXELS_BINDING,
-                resource: wgpu::BindingResource::TextureView(&src),
-            },
-            wgpu::BindGroupEntry {
-                binding: video_mips::LINEAR_FILTER_BINDING,
-                resource: wgpu::BindingResource::Sampler(sampler),
-            },
-        ],
-    });
-    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("Ika mip blit"),
-        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: &dst,
-            depth_slice: None,
-            resolve_target: None,
-            ops: wgpu::Operations {
-                load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
-                store: wgpu::StoreOp::Store,
-            },
-        })],
-        ..Default::default()
-    });
-    pass.set_pipeline(pipeline);
-    pass.set_bind_group(0, &bind_group, &[]);
-    pass.draw(0..3, 0..1);
 }

@@ -5,7 +5,8 @@ use crate::generated::{
     VectorOperation,
 };
 use crate::vector_effects as effects;
-use ika::draw::{self, Corners, FillRule, Path, Rect, ResolvedShakyPath, StrokeOptions};
+use crate::vector_modifiers::Eval;
+use ika::draw::{self, Corners, FillRule, Path, Rect, ResolvedShakyPath};
 use ika::gpu::canvas::Canvas;
 #[cfg(not(target_arch = "wasm32"))]
 use ika::gpu::scene::LayerEffect;
@@ -14,9 +15,7 @@ use panko::Vec2;
 use shrimply_project_document::project::{
     CanvasSize, Color, TextItem, TransitionSide, VideoItem, VisualTransitionKind,
 };
-use shrimply_project_evaluation::{
-    TransformEvaluation, TransformExpressionCache, resolve_color, resolve_scalar, resolve_vec2,
-};
+use shrimply_project_evaluation::{TransformEvaluation, TransformExpressionCache, resolve_scalar};
 use shrimply_visual_modifiers::text_mask::{
     SNAP_THRESHOLD, TextMaskDirection, TextMaskPartialMode,
 };
@@ -153,8 +152,8 @@ impl PreparedText {
         masks: &[TextMaskOperation],
     ) -> Result<(), String> {
         let effects = effects::shaky_paths(operations);
-        let mut work = 1_048_576;
-        let trace = self.canvas_size.height.max(1) as f32 * (2. / 1080.);
+        let mut work = effects::SHAKY_WORK_BUDGET;
+        let trace = effects::trace_width(self.canvas_size.height as f32);
         generated::draw_ika_operations(canvas, operations, &mut || {
             canvas.save();
             canvas.translate(self.content_offset);
@@ -180,16 +179,11 @@ impl PreparedText {
         }
         let draw = &self.draw;
         let to_morph = |path: &Path| {
-            let mut morphed =
-                panko_geometry::morph_path(path, panko_geometry::MorphFillType::Winding);
-            for point in morphed
-                .contours
-                .iter_mut()
-                .flat_map(|contour| contour.curves.iter_mut().flatten())
-            {
-                *point += self.content_offset;
-            }
-            morphed
+            crate::vector_morph::translated_morph_path(
+                path,
+                panko_geometry::MorphFillType::Winding,
+                self.content_offset,
+            )
         };
         use crate::vector_morph::MorphPaintLayer;
         let mut base_appearance = Vec::with_capacity(3);
@@ -302,19 +296,19 @@ fn resolve_text_draw(
     evaluation: &TransformEvaluation,
     expressions: &mut TransformExpressionCache,
 ) -> TextDraw {
-    let s = |expr: &mut TransformExpressionCache, v| resolve_scalar(v, evaluation, expr);
-    let font_size = s(expressions, &text.font_size).max(1.0);
-    let font_weight = s(expressions, &text.font_weight);
-    let tracking = s(expressions, &text.tracking);
-    let line_height = s(expressions, &text.line_height).max(f32::EPSILON);
-    let outline_width = s(expressions, &text.outline_width).max(0.0);
+    let mut e = Eval::new(evaluation, expressions);
+    let font_size = e.s(&text.font_size).max(1.0);
+    let font_weight = e.s(&text.font_weight);
+    let tracking = e.s(&text.tracking);
+    let line_height = e.s(&text.line_height).max(f32::EPSILON);
+    let outline_width = e.s(&text.outline_width).max(0.0);
     let shadow_offset = generated::shadow_offset(
-        s(expressions, &text.shadow_distance),
-        s(expressions, &text.shadow_direction_degrees),
+        e.s(&text.shadow_distance),
+        e.s(&text.shadow_direction_degrees),
         rotation,
     );
-    let shadow_width = s(expressions, &text.shadow_width).max(0.0);
-    let shadow_blur = s(expressions, &text.shadow_blur).max(0.0);
+    let shadow_width = e.s(&text.shadow_width).max(0.0);
+    let shadow_blur = e.s(&text.shadow_blur).max(0.0);
     let layout = crate::text_layout::layout(
         text,
         content,
@@ -322,24 +316,22 @@ fn resolve_text_draw(
         font_weight,
         tracking,
         line_height,
-        evaluation.local_time(),
+        e.t(),
     );
     let empty = content.is_empty();
     let background_roundness = if empty {
         0.0
     } else {
-        s(expressions, &text.background_roundness).max(0.0)
+        e.s(&text.background_roundness).max(0.0)
     };
-    let padding =
-        resolve_vec2(&text.background_padding, evaluation, expressions).max(panko::Vec2::ZERO);
-
+    let padding = e.v(&text.background_padding).max(panko::Vec2::ZERO);
     // Empty text has no glyph or background pixels, so unused appearance
     // expressions must not request analysis or fail an otherwise empty frame.
     let mut color = |value| {
         if empty {
             Color::TRANSPARENT
         } else {
-            resolve_color(value, evaluation, expressions)
+            e.c(value)
         }
     };
     let fill_color = color(&text.color);
@@ -554,8 +546,7 @@ impl TextRendering<'_> {
     }
 
     fn stroke(&self, path: &Path, color: Color, width: f32) {
-        self.canvas
-            .stroke(path, color, StrokeOptions::default().with_line_width(width));
+        self.canvas.stroke(path, color, effects::stroke_opts(width));
     }
 
     fn fill(&self, path: &Path, opacity: f32) {

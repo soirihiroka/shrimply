@@ -40,7 +40,7 @@ use shrimply_project_types::LiveDeviceDescriptor;
 
 use crate::{
     FinishedVideoRecording, LiveSessionEvent, LiveVideoConfig,
-    live_preview::{ItemCapture, PixelFormat},
+    live_preview::{BYTES_PER_PIXEL, ItemCapture, PixelFormat},
     new_recording_path, remove_incomplete_recording,
 };
 
@@ -210,6 +210,27 @@ impl CaptureOutput {
         Ok(url)
     }
 
+    fn start_recording(
+        &self,
+        extension: &str,
+        start: impl FnOnce(&NSURL) -> Result<(), String>,
+    ) -> bool {
+        let url = match self.output_url(extension) {
+            Ok(url) => url,
+            Err(error) => {
+                self.event(LiveSessionEvent::Recorded(Err(error)));
+                return false;
+            }
+        };
+        match start(&url) {
+            Ok(()) => true,
+            Err(error) => {
+                self.finished(Err(error));
+                false
+            }
+        }
+    }
+
     fn finished(&self, result: Result<(), String>) {
         let Some(path) = self.ivars().path.lock().expect("capture file").take() else {
             if let Err(error) = result {
@@ -290,7 +311,7 @@ impl CaptureOutput {
         if !base.is_null() {
             let bytes = unsafe { std::slice::from_raw_parts(base.cast::<u8>(), len) };
             let offset =
-                region.origin.1 as usize * stride + region.origin.0 as usize * size_of::<u32>();
+                region.origin.1 as usize * stride + region.origin.0 as usize * BYTES_PER_PIXEL;
             self.ivars().preview.publish(
                 region.size,
                 region.display_size,

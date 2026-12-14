@@ -116,20 +116,6 @@ pub struct ChainRequest<'a> {
     pub require_complete_assets: bool,
 }
 
-impl<'a> ChainRequest<'a> {
-    fn for_modifier(&self, modifier_index: usize) -> ModifierRequest<'a> {
-        ModifierRequest {
-            project: self.project,
-            address: self.address,
-            item: self.item,
-            position: self.position,
-            scope_positions: self.scope_positions,
-            modifier_index,
-            require_complete_assets: self.require_complete_assets,
-        }
-    }
-}
-
 pub struct ModifierPlan {
     pub source: Vec<usize>,
     pub raster: Vec<usize>,
@@ -150,19 +136,23 @@ pub fn plan(item: &VideoItem) -> Result<ModifierPlan, String> {
 }
 
 pub fn after_source(
-    request: ChainRequest<'_>,
+    r: ChainRequest<'_>,
     evaluation: &VisualEvaluation,
     expressions: &mut TransformExpressionCache,
     content_accurate: bool,
 ) -> Result<Vec<Modifier>, String> {
     let mut resolved = Vec::new();
-    for index in plan(request.item)?.raster {
-        if let Some(m) = modifier(
-            request.for_modifier(index),
-            evaluation,
-            expressions,
-            content_accurate,
-        )? {
+    for modifier_index in plan(r.item)?.raster {
+        let req = ModifierRequest {
+            project: r.project,
+            address: r.address,
+            item: r.item,
+            position: r.position,
+            scope_positions: r.scope_positions,
+            modifier_index,
+            require_complete_assets: r.require_complete_assets,
+        };
+        if let Some(m) = modifier(req, evaluation, expressions, content_accurate)? {
             resolved.push(m);
         }
     }
@@ -237,164 +227,157 @@ pub fn modifier(
         .as_ref()
         .filter(|mask| mask.enabled)
         .map(|mask| crate::alpha_mask::resolve(mask, evaluation, expressions));
-    let mut e = Eval {
-        evaluation,
-        expressions,
-    };
-    let operation =
-        match &**effect {
-            RasterModifierEffect::Sam2(_) => crate::sam2::resolve(
-                request.project,
-                request.address,
-                request.item,
-                request.position,
-                modifier.id,
-                request.modifier_index,
-                request.require_complete_assets,
-            )?
-            .map(Operation::Sam2Mask),
-            RasterModifierEffect::TransparentFill(_) => crate::transparent_fill::resolve(
-                request.project,
-                request.address,
-                request.item,
-                modifier.id,
-                request.modifier_index,
-                request.position,
-                request.require_complete_assets,
-            )?
-            .map(Operation::TransparentFillMask),
-            RasterModifierEffect::Mask(mask) => Some(Operation::Mask(ExternalMask {
-                source: external_mask_source(
-                    request.project,
-                    request.address,
-                    request.scope_positions,
-                    mask.item_id,
-                ),
-                luminance: mask.mode.value_at(e.t())
-                    == shrimply_visual_modifiers::mask::MaskMode::Luminance,
-                invert: mask.invert,
-            })),
-            RasterModifierEffect::Cache(_) => Some(Operation::RasterBoundary),
-            RasterModifierEffect::CornerPin(m) => Some(Operation::Pixel(
-                crate::modifiers::corner_pin(m, e.evaluation, e.expressions)?,
-            )),
-            RasterModifierEffect::Transform(m) => Some(Operation::Transform(
-                crate::vector_modifiers::transform(m, e.evaluation, e.expressions).composed(),
-            )),
-            RasterModifierEffect::Opacity(m) => Some(Operation::Opacity(e.s01(&m.opacity))),
-            RasterModifierEffect::Sampling(m) => Some(Operation::Sampling(
-                crate::generated::sampling(e.r(&m.method), content_accurate),
-            )),
-            RasterModifierEffect::TextureBounds(m) => {
-                use shrimply_property_model::TextureAddressMode as Src;
-                use shrimply_render_core::TextureAddressMode as Dst;
-                Some(Operation::TextureBounds {
-                    edges: [&m.edges.top, &m.edges.right, &m.edges.bottom, &m.edges.left]
-                        .map(|v| e.s(v)),
-                    address_mode: match m.address_mode.value_at(e.t()) {
-                        Src::Transparent => Dst::Transparent,
-                        Src::ClampToEdge => Dst::ClampToEdge,
-                        Src::Repeat => Dst::Repeat,
-                        Src::MirrorRepeat => Dst::MirrorRepeat,
-                        Src::BlurredMirror => Dst::BlurredMirror,
-                        Src::Stochastic => Dst::Stochastic,
-                    },
-                })
-            }
-            RasterModifierEffect::Crop(m) => {
-                use shrimply_visual_modifiers::crop::CropModifier;
-                let (pixels, edges) = match m {
-                    CropModifier::Percentage(edges) => (false, edges),
-                    CropModifier::Pixels(edges) => (true, edges),
-                };
-                let edges = [&edges.top, &edges.right, &edges.bottom, &edges.left].map(|v| e.s(v));
-                Some(if pixels {
-                    Operation::CropPixels(edges)
-                } else {
-                    Operation::CropPercentage(edges.map(|v| (v / 100.0).clamp(0.0, 0.999_99)))
-                })
-            }
-            RasterModifierEffect::Dithering(m) => {
-                use shrimply_render_core::{DitheringColorMode as DstC, DitheringPattern as DstP};
-                use shrimply_visual_modifiers::dithering::{
-                    DitheringColorMode as SrcC, DitheringPattern as SrcP,
-                };
-                Some(Operation::Dithering(Dithering {
-                    pattern: match m.pattern.value_at(e.t()) {
-                        SrcP::Bayer2x2 => DstP::Bayer2x2,
-                        SrcP::Bayer4x4 => DstP::Bayer4x4,
-                        SrcP::Bayer8x8 => DstP::Bayer8x8,
-                    },
-                    color_mode: match m.color_mode.value_at(e.t()) {
-                        SrcC::Color => DstC::Color,
-                        SrcC::Grayscale => DstC::Grayscale,
-                        SrcC::Palette => DstC::Palette,
-                    },
-                    levels: e.sc(&m.levels, 2.0, 256.0),
-                    amount: e.s01(&m.amount),
-                    palette: m.palette.iter().map(|c| e.c(c).to_rgba_u32()).collect(),
-                }))
-            }
-            RasterModifierEffect::ColorGrading(m) => {
-                let (input_transfer, output_transfer, input_gamut, output_gamut, lut) =
-                    if m.use_embedded_braw_lut {
-                        (
-                            Default::default(),
-                            Default::default(),
-                            Default::default(),
-                            Default::default(),
-                            embedded_braw_lut_for_grade(&request.item.file)
-                                .ok()
-                                .flatten(),
-                        )
-                    } else {
-                        (
-                            m.input_transfer,
-                            m.output_transfer,
-                            m.input_gamut,
-                            m.output_gamut,
-                            load_lut_cached(&m.lut_path).ok().flatten(),
-                        )
-                    };
-                let lift = m.lift.each_ref().map(|v| e.sc(v, -1.0, 1.0));
-                let gamma = m.gamma.each_ref().map(|v| e.sc(v, 0.1, 4.0));
-                let gain = m.gain.each_ref().map(|v| e.sc(v, 0.0, 4.0));
-                let offset = m.offset.each_ref().map(|v| e.sc(v, -1.0, 1.0));
-                Some(Operation::ColorGrading(
-                    shrimply_render_core::ColorGradingSpec {
-                        input_transfer,
-                        output_transfer,
-                        input_gamut,
-                        output_gamut,
-                        kelvin: e.sc(&m.kelvin, 2000.0, 15000.0),
-                        tint: e.sc(&m.tint, -100.0, 100.0),
-                        exposure: e.sc(&m.exposure, -10.0, 10.0),
-                        highlight_recovery: e.s01(&m.highlight_recovery),
-                        contrast: e.sc(&m.contrast, 0.0, 2.0),
-                        midpoint: e.sc(&m.midpoint, 0.05, 0.95),
-                        highlights: e.sc(&m.highlights, -1.0, 1.0),
-                        shadows: e.sc(&m.shadows, -1.0, 1.0),
-                        saturation: e.sc(&m.saturation, 0.0, 2.0),
-                        lift,
-                        gamma,
-                        gain,
-                        offset,
-                        hue_shift: e.s(&m.hue_shift) / 360.0,
-                        vibrance: e.sc(&m.vibrance, -1.0, 1.0),
-                        mix: e.s01(&m.mix),
-                        hue_center: e.s(&m.hue_center) / 360.0,
-                        hue_range: (e.s(&m.hue_range) / 360.0).clamp(0.0, 1.0),
-                        luma_min: e.s01(&m.luma_min),
-                        luma_max: e.s01(&m.luma_max),
-                        lut,
-                        lut_intensity: e.s01(&m.lut_intensity),
-                        lut_before_grade: m.use_embedded_braw_lut || m.lut_before_grade,
-                    },
-                ))
-            }
-            _ => crate::modifiers::pixel_effect(effect, e.evaluation, e.expressions)
-                .map(Operation::Pixel),
+    let mut e = Eval::new(evaluation, expressions);
+    macro_rules! map_enum {
+        ($v:expr, $s:path => $d:path { $($k:ident),+ }) => {
+            match $v { $(<$s>::$k => <$d>::$k,)+ }
         };
+    }
+    let operation = match &**effect {
+        RasterModifierEffect::Sam2(_) => crate::sam2::resolve(
+            request.project,
+            request.address,
+            request.item,
+            request.position,
+            modifier.id,
+            request.modifier_index,
+            request.require_complete_assets,
+        )?
+        .map(Operation::Sam2Mask),
+        RasterModifierEffect::TransparentFill(_) => crate::transparent_fill::resolve(
+            request.project,
+            request.address,
+            request.item,
+            modifier.id,
+            request.modifier_index,
+            request.position,
+            request.require_complete_assets,
+        )?
+        .map(Operation::TransparentFillMask),
+        RasterModifierEffect::Mask(mask) => Some(Operation::Mask(ExternalMask {
+            source: external_mask_source(
+                request.project,
+                request.address,
+                request.scope_positions,
+                mask.item_id,
+            ),
+            luminance: mask.mode.value_at(e.t())
+                == shrimply_visual_modifiers::mask::MaskMode::Luminance,
+            invert: mask.invert,
+        })),
+        RasterModifierEffect::Cache(_) => Some(Operation::RasterBoundary),
+        RasterModifierEffect::CornerPin(m) => Some(Operation::Pixel(crate::modifiers::corner_pin(
+            m,
+            e.evaluation,
+            e.expressions,
+        )?)),
+        RasterModifierEffect::Transform(m) => Some(Operation::Transform(
+            crate::vector_modifiers::transform(m, e.evaluation, e.expressions).composed(),
+        )),
+        RasterModifierEffect::Opacity(m) => Some(Operation::Opacity(e.s01(&m.opacity))),
+        RasterModifierEffect::Sampling(m) => Some(Operation::Sampling(crate::generated::sampling(
+            e.r(&m.method),
+            content_accurate,
+        ))),
+        RasterModifierEffect::TextureBounds(m) => Some(Operation::TextureBounds {
+            edges: [&m.edges.top, &m.edges.right, &m.edges.bottom, &m.edges.left].map(|v| e.s(v)),
+            address_mode: map_enum!(
+                m.address_mode.value_at(e.t()),
+                shrimply_property_model::TextureAddressMode => shrimply_render_core::TextureAddressMode {
+                    Transparent, ClampToEdge, Repeat, MirrorRepeat, BlurredMirror, Stochastic
+                }
+            ),
+        }),
+        RasterModifierEffect::Crop(m) => {
+            use shrimply_visual_modifiers::crop::CropModifier;
+            let (pixels, edges) = match m {
+                CropModifier::Percentage(edges) => (false, edges),
+                CropModifier::Pixels(edges) => (true, edges),
+            };
+            let edges = [&edges.top, &edges.right, &edges.bottom, &edges.left].map(|v| e.s(v));
+            Some(if pixels {
+                Operation::CropPixels(edges)
+            } else {
+                Operation::CropPercentage(edges.map(|v| (v / 100.0).clamp(0.0, 0.999_99)))
+            })
+        }
+        RasterModifierEffect::Dithering(m) => Some(Operation::Dithering(Dithering {
+            pattern: map_enum!(
+                m.pattern.value_at(e.t()),
+                shrimply_visual_modifiers::dithering::DitheringPattern => shrimply_render_core::DitheringPattern {
+                    Bayer2x2, Bayer4x4, Bayer8x8
+                }
+            ),
+            color_mode: map_enum!(
+                m.color_mode.value_at(e.t()),
+                shrimply_visual_modifiers::dithering::DitheringColorMode => shrimply_render_core::DitheringColorMode {
+                    Color, Grayscale, Palette
+                }
+            ),
+            levels: e.sc(&m.levels, 2.0, 256.0),
+            amount: e.s01(&m.amount),
+            palette: m.palette.iter().map(|c| e.c(c).to_rgba_u32()).collect(),
+        })),
+        RasterModifierEffect::ColorGrading(m) => {
+            let (input_transfer, output_transfer, input_gamut, output_gamut, lut) =
+                if m.use_embedded_braw_lut {
+                    (
+                        Default::default(),
+                        Default::default(),
+                        Default::default(),
+                        Default::default(),
+                        embedded_braw_lut_for_grade(&request.item.file)
+                            .ok()
+                            .flatten(),
+                    )
+                } else {
+                    (
+                        m.input_transfer,
+                        m.output_transfer,
+                        m.input_gamut,
+                        m.output_gamut,
+                        load_lut_cached(&m.lut_path).ok().flatten(),
+                    )
+                };
+            let lift = m.lift.each_ref().map(|v| e.sc(v, -1.0, 1.0));
+            let gamma = m.gamma.each_ref().map(|v| e.sc(v, 0.1, 4.0));
+            let gain = m.gain.each_ref().map(|v| e.sc(v, 0.0, 4.0));
+            let offset = m.offset.each_ref().map(|v| e.sc(v, -1.0, 1.0));
+            Some(Operation::ColorGrading(
+                shrimply_render_core::ColorGradingSpec {
+                    input_transfer,
+                    output_transfer,
+                    input_gamut,
+                    output_gamut,
+                    kelvin: e.sc(&m.kelvin, 2000.0, 15000.0),
+                    tint: e.sc(&m.tint, -100.0, 100.0),
+                    exposure: e.sc(&m.exposure, -10.0, 10.0),
+                    highlight_recovery: e.s01(&m.highlight_recovery),
+                    contrast: e.sc(&m.contrast, 0.0, 2.0),
+                    midpoint: e.sc(&m.midpoint, 0.05, 0.95),
+                    highlights: e.sc(&m.highlights, -1.0, 1.0),
+                    shadows: e.sc(&m.shadows, -1.0, 1.0),
+                    saturation: e.sc(&m.saturation, 0.0, 2.0),
+                    lift,
+                    gamma,
+                    gain,
+                    offset,
+                    hue_shift: e.s(&m.hue_shift) / 360.0,
+                    vibrance: e.sc(&m.vibrance, -1.0, 1.0),
+                    mix: e.s01(&m.mix),
+                    hue_center: e.s(&m.hue_center) / 360.0,
+                    hue_range: (e.s(&m.hue_range) / 360.0).clamp(0.0, 1.0),
+                    luma_min: e.s01(&m.luma_min),
+                    luma_max: e.s01(&m.luma_max),
+                    lut,
+                    lut_intensity: e.s01(&m.lut_intensity),
+                    lut_before_grade: m.use_embedded_braw_lut || m.lut_before_grade,
+                },
+            ))
+        }
+        _ => crate::modifiers::pixel_effect(effect, e.evaluation, e.expressions)
+            .map(Operation::Pixel),
+    };
     Ok(operation.map(|operation| Modifier {
         operation,
         alpha_mask,

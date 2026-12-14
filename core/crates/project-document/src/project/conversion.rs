@@ -180,18 +180,16 @@ fn walk_kind(value: &mut Value, kind: &str, f: &mut impl FnMut(&mut BTreeMap<Val
     });
 }
 
-fn value_map(value: &mut Value) -> Option<&mut BTreeMap<Value, Value>> {
-    match value {
-        Value::Map(map) => Some(map),
-        Value::Option(Some(v)) | Value::Newtype(v) => value_map(v),
-        _ => None,
+fn unwrap_value(mut value: &mut Value) -> &mut Value {
+    while let Value::Option(Some(inner)) | Value::Newtype(inner) = value {
+        value = inner;
     }
+    value
 }
 
-fn value_sequence(value: &mut Value) -> Option<&mut Vec<Value>> {
-    match value {
-        Value::Seq(values) => Some(values),
-        Value::Option(Some(v)) | Value::Newtype(v) => value_sequence(v),
+fn value_map(value: &mut Value) -> Option<&mut BTreeMap<Value, Value>> {
+    match unwrap_value(value) {
+        Value::Map(map) => Some(map),
         _ => None,
     }
 }
@@ -207,7 +205,10 @@ fn sequence_field<'a>(
     map: &'a mut BTreeMap<Value, Value>,
     field: &str,
 ) -> Option<&'a mut Vec<Value>> {
-    value_sequence(map.get_mut(&key(field))?)
+    match unwrap_value(map.get_mut(&key(field))?) {
+        Value::Seq(values) => Some(values),
+        _ => None,
+    }
 }
 
 fn is_timeline_value(value: &Value) -> bool {

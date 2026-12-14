@@ -13,30 +13,20 @@ pub struct RenderedPage {
 
 pub fn page_sizes(bytes: Vec<u8>) -> Result<Vec<PageSize>, String> {
     let document = document(bytes)?;
-    let page_count = usize::try_from(document.n_pages())
+    let page_count = u32::try_from(document.n_pages())
         .map_err(|_| "PDF reported a negative page count".to_string())?;
     if page_count == 0 {
         return Err("PDF contains no pages".to_string());
     }
     (0..page_count)
-        .map(|index| {
-            let page = document
-                .page(i32::try_from(index).expect("Poppler page index must fit i32"))
-                .ok_or_else(|| format!("PDF page {} does not exist", index + 1))?;
-            page_size(page.size())
-        })
+        .map(|index| Ok(open_page(&document, index)?.1))
         .collect()
 }
 
 pub fn render_page(bytes: Vec<u8>, page_index: u32) -> Result<RenderedPage, String> {
     let document = document(bytes)?;
-    let page = document
-        .page(i32::try_from(page_index).map_err(|_| "PDF page index is too large")?)
-        .ok_or_else(|| format!("PDF page {} does not exist", page_index.saturating_add(1)))?;
-    let size = page_size(page.size())?;
-    let width = i32::try_from(size.width).map_err(|_| "PDF page width is too large")?;
-    let height = i32::try_from(size.height).map_err(|_| "PDF page height is too large")?;
-    let surface = ImageSurface::create(Format::ARgb32, width, height)
+    let (page, size) = open_page(&document, page_index)?;
+    let surface = ImageSurface::create(Format::ARgb32, size.width as i32, size.height as i32)
         .map_err(|error| format!("create PDF page surface: {error}"))?;
     let context = Context::new(&surface)
         .map_err(|error| format!("create PDF page drawing context: {error}"))?;
@@ -54,12 +44,11 @@ pub fn render_page(bytes: Vec<u8>, page_index: u32) -> Result<RenderedPage, Stri
     let data = surface
         .take_data()
         .map_err(|error| format!("read rendered PDF page: {error}"))?;
-    let row_bytes = usize::try_from(size.width)
-        .ok()
-        .and_then(|width| width.checked_mul(4))
+    let row_bytes = (size.width as usize)
+        .checked_mul(4)
         .ok_or("PDF page row size overflow")?;
     let capacity = row_bytes
-        .checked_mul(usize::try_from(size.height).expect("page height must fit usize"))
+        .checked_mul(size.height as usize)
         .ok_or("PDF page pixel size overflow")?;
     let mut rgba = Vec::with_capacity(capacity);
     for row in data.chunks(stride).take(size.height as usize) {
@@ -76,6 +65,17 @@ pub fn render_page(bytes: Vec<u8>, page_index: u32) -> Result<RenderedPage, Stri
 fn document(bytes: Vec<u8>) -> Result<poppler::Document, String> {
     poppler::Document::from_bytes(&glib::Bytes::from_owned(bytes), None)
         .map_err(|error| format!("could not open PDF: {error}"))
+}
+
+fn open_page(
+    document: &poppler::Document,
+    page_index: u32,
+) -> Result<(poppler::Page, PageSize), String> {
+    let page = document
+        .page(i32::try_from(page_index).map_err(|_| "PDF page index is too large")?)
+        .ok_or_else(|| format!("PDF page {} does not exist", page_index.saturating_add(1)))?;
+    let size = page_size(page.size())?;
+    Ok((page, size))
 }
 
 fn page_size((width, height): (f64, f64)) -> Result<PageSize, String> {

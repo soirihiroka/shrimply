@@ -486,9 +486,13 @@ impl PlacedOutline {
             },
             None => (self.position, 0.),
         };
-        let xform =
-            DAffine2::from_scale_angle_translation(DVec2::ONE, self.angle + path_angle, pos);
-        let at = |pt| xform.transform_point2(DVec2::from_array(pt)).to_array();
+        let angle = self.angle + path_angle;
+        let xform = (angle != 0.)
+            .then(|| DAffine2::from_scale_angle_translation(DVec2::ONE, angle, pos));
+        let at = |pt: [f64; 2]| match xform {
+            Some(xform) => xform.transform_point2(DVec2::from_array(pt)).to_array(),
+            None => [pt[0] + pos.x, pt[1] + pos.y],
+        };
         out.push_str("<path d=\"");
         for seg in self.segments.iter() {
             match *seg {

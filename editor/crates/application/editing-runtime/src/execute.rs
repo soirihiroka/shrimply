@@ -11,50 +11,60 @@ pub(super) struct Context<'a> {
     pub peers: &'a RefCell<peers::Peers>,
 }
 
+impl Context<'_> {
+    pub(super) async fn commit(
+        &self,
+        candidate: Project,
+        original: &str,
+        label: &str,
+        change: Option<ProjectChange>,
+        canceled: &CancelToken,
+    ) -> Result<(), String> {
+        let (candidate, _) = commit_candidate(
+            self.project,
+            self.remote,
+            candidate,
+            original,
+            label,
+            None,
+            canceled,
+        )
+        .await?;
+        replace_live_project(self.project, self.player, self.selection, candidate, change);
+        Ok(())
+    }
+}
+
 pub(super) async fn call(
     context: Context<'_>,
     mut call: ApiCall,
-    canceled: Arc<AtomicBool>,
+    canceled: CancelToken,
 ) -> Result<Value, String> {
-    let Context {
-        project,
-        player,
-        selection,
-        preferences,
-        remote,
-        peers,
-    } = context;
     let definition = commands::get(&call.name)?;
     call.arguments = (definition.validate)(call.arguments)?;
     call.name = definition.name.into();
     if call.arguments.get("scope").is_some_and(Value::is_null) {
         call.arguments["scope"] = json!({"sequence_path":[]});
     }
-    if call
-        .if_revision
-        .as_ref()
-        .is_some_and(|expected| preview::revision(&project.borrow()).as_ref() != Ok(expected))
-    {
+    if call.if_revision.as_ref().is_some_and(|expected| {
+        preview::revision(&context.project.borrow()).as_ref() != Ok(expected)
+    }) {
         return Err("revision conflict: project changed; inspect it and retry".into());
     }
-    if matches!(
-        call.name.as_str(),
-        "list_project_versions"
-            | "show_project_version"
-            | "diff_project_versions"
-            | "name_project_version"
-            | "restore_project_version"
-    ) {
-        if remote.is_none() {
+    if project_history::handles(&call.name) {
+        if context.remote.is_none() {
             return Err("Version history requires a shared project".into());
         }
         return project_history::execute(document::active_project_path(), call, canceled).await;
     }
     if call.dry_run {
-        return preview::dry_run(&call, &snapshot(project, player, selection)?);
+        return preview::dry_run(
+            &call,
+            &snapshot(context.project, context.player, context.selection)?,
+        );
     }
     if preview::is_snapshot_query(&call.name) {
-        let snapshot = snapshot(project, player, selection)?;
+        let snapshot = snapshot(context.project, context.player, context.selection)?;
         if call.name == "get_clip_info" {
             return run_blocking("clip metadata", move || {
                 preview::query_call(&call.name, call.arguments, &snapshot)
@@ -65,9 +75,9 @@ pub(super) async fn call(
         return preview::query_call(&call.name, call.arguments, &snapshot);
     }
     if let Some(request) = preview::edit_request(&call.name, call.arguments.clone())? {
-        return apply_edit(context, request, call.if_revision.is_none(), canceled).await;
+        return apply_edit(&context, request, call.if_revision.is_none(), canceled).await;
     }
-    if remote.is_some()
+    if context.remote.is_some()
         && !definition.read_only
         && !matches!(
             call.name.as_str(),
@@ -84,89 +94,121 @@ pub(super) async fn call(
     {
         return Err("this operation requires a shared document edit".into());
     }
-    macro_rules! decode {
-        ($type:ty) => {
-            serde_json::from_value::<$type>(call.arguments).map_err(text)?
-        };
-    }
     let query_revision = definition
         .read_only
-        .then(|| content_revision(&project.borrow()))
+        .then(|| content_revision(&context.project.borrow()))
         .transpose()?;
     let mut result = match call.name.as_str() {
-        "player_performance" => Ok(peers.borrow_mut().performance()),
-        "get_ebi_clip" => ebi::get_ebi_clip(project, decode!(GetEbiClipRequest), canceled).await,
-        "set_ebi_clip" => ebi::set_ebi_clip(context, decode!(SetEbiClipRequest), canceled).await,
+        "player_performance" => Ok(context.peers.borrow_mut().performance()),
+        "get_ebi_clip" => {
+            ebi::get_ebi_clip(
+                context.project,
+                decode!(GetEbiClipRequest, call.arguments),
+                canceled,
+            )
+            .await
+        }
+        "set_ebi_clip" => {
+            ebi::set_ebi_clip(
+                &context,
+                decode!(SetEbiClipRequest, call.arguments),
+                canceled,
+            )
+            .await
+        }
         "check_project_ebi" => {
-            let request = decode!(ProjectFileRequest);
             ebi::check_project_file(
-                project,
-                request.path,
-                preferences::snapshot(preferences).default_visual_duration,
+                &context,
+                decode!(ProjectFileRequest, call.arguments).path,
                 canceled,
             )
             .await
         }
         "get_manim_clip" => {
-            manim::get_manim_clip(project, decode!(GetManimClipRequest), canceled).await
+            manim::get_manim_clip(
+                context.project,
+                decode!(GetManimClipRequest, call.arguments),
+                canceled,
+            )
+            .await
         }
         "set_manim_clip" => {
-            manim::set_manim_clip(project, player, decode!(SetManimClipRequest), canceled).await
+            manim::set_manim_clip(
+                &context,
+                decode!(SetManimClipRequest, call.arguments),
+                canceled,
+            )
+            .await
         }
-        "reload_manim_source" => {
-            manim::reload_manim_source(project, decode!(ReloadManimSourceRequest))
-        }
-        "list_tts_models" => speech::list_tts_models(preferences, canceled).await,
-        "list_stt_models" => speech::list_stt_models(preferences, canceled).await,
+        "reload_manim_source" => manim::reload_manim_source(
+            context.project,
+            decode!(ReloadManimSourceRequest, call.arguments),
+        ),
+        "list_tts_models" => speech::list_tts_models(context.preferences, canceled).await,
+        "list_stt_models" => speech::list_stt_models(context.preferences, canceled).await,
         "transcribe_audio" => {
-            speech::transcribe_audio(context, decode!(TranscribeAudioRequest), canceled).await
+            speech::transcribe_audio(
+                &context,
+                decode!(TranscribeAudioRequest, call.arguments),
+                canceled,
+            )
+            .await
         }
         "generate_tts" => {
-            speech::generate_tts(context, decode!(GenerateTtsRequest), canceled).await
+            speech::generate_tts(
+                &context,
+                decode!(GenerateTtsRequest, call.arguments),
+                canceled,
+            )
+            .await
         }
         "view_frame" => {
-            frames::view_frame(project, decode!(ViewFrameRequest).frame, canceled).await
+            frames::view_frame(
+                context.project,
+                decode!(ViewFrameRequest, call.arguments).frame,
+                canceled,
+            )
+            .await
         }
         "analyze_transparent_fill" => {
             frames::analyze_transparent_fill(
-                project,
-                player,
-                decode!(AnalyzeTransparentFillRequest),
+                &context,
+                decode!(AnalyzeTransparentFillRequest, call.arguments),
                 canceled,
             )
             .await
         }
         "seek_playhead" => {
-            let frame = decode!(SeekPlayheadRequest).frame;
-            let fps = project.borrow().fps;
+            let frame = decode!(SeekPlayheadRequest, call.arguments).frame;
+            let fps = context.project.borrow().fps;
             let position =
                 time_from_frame(frame, fps).ok_or("frame exceeds the supported exact range")?;
-            player_state::seek_time(player, position);
+            player_state::seek_time(context.player, position);
             {
-                let mut current = project.borrow_mut();
+                let mut current = context.project.borrow_mut();
                 current.cursor_position = Some(position);
                 document::save_view_state(&current);
             }
             document::save()?;
             to_json(&shrimply_editing_api::query::frame_time(frame, fps)?)
         }
-        "project_save" => {
+        "project_save" | "project_close" => {
             document::save()?;
-            Ok(json!({"saved":true}))
-        }
-        "project_close" => {
-            document::save()?;
-            Ok(json!({"saved":true,"closing":true}))
+            Ok(if call.name == "project_close" {
+                json!({"saved":true,"closing":true})
+            } else {
+                json!({"saved":true})
+            })
         }
         "history_undo" | "history_redo" => {
-            if canceled.load(Ordering::Acquire) {
+            if canceled.is_cancelled() {
                 return Err("request was canceled before history commit".into());
             }
             let redo = call.name == "history_redo";
-            let captured = EditorSelection::capture(selection, &project.borrow());
-            let changed = if let Some(remote) = remote {
+            let captured = EditorSelection::capture(context.selection, &context.project.borrow());
+            let changed = if let Some(remote) = context.remote {
                 if let Some(mut candidate) = document::history_destination(redo) {
-                    let before = project.borrow().clone();
+                    let before = context.project.borrow().clone();
                     candidate.copy_view_state_from(&before);
                     let (candidate, _) = remote::Session::publish(
                         remote,
@@ -174,10 +216,10 @@ pub(super) async fn call(
                         candidate,
                         if redo { "Redo edit" } else { "Undo edit" },
                         Uuid::new_v4(),
-                        canceled.clone(),
+                        canceled,
                     )
                     .await?;
-                    let mut current = project.borrow_mut();
+                    let mut current = context.project.borrow_mut();
                     let changed = if redo { document::redo } else { document::undo }(&mut current);
                     if changed {
                         *current = candidate;
@@ -187,12 +229,14 @@ pub(super) async fn call(
                     false
                 }
             } else {
-                document::change_history_saved(&mut project.borrow_mut(), redo)?
+                document::change_history_saved(&mut context.project.borrow_mut(), redo)?
             };
             if changed {
-                let current = project.borrow();
-                captured.reconcile(&current).restore(selection, &current);
-                player_state::refresh_project(player, full_project_change(&current));
+                let current = context.project.borrow();
+                captured
+                    .reconcile(&current)
+                    .restore(context.selection, &current);
+                player_state::refresh_project(context.player, full_project_change(&current));
             }
             Ok(json!({
                 "changed": changed,

@@ -684,7 +684,7 @@ pub(crate) fn preference_pages<const N: usize>(
                 }
                 continue;
             }
-            let mut rows: Vec<_> = Id::ALL
+            let rows: Vec<_> = Id::ALL
                 .iter()
                 .copied()
                 .filter(|&id| {
@@ -693,6 +693,8 @@ pub(crate) fn preference_pages<const N: usize>(
                 })
                 .map(|id| preference_row(&snap, id))
                 .collect();
+            #[cfg(target_os = "android")]
+            let mut rows = rows;
             #[cfg(target_os = "android")]
             match (page, group_label) {
                 (PreferencePage::Integrations, "Command Line") => {

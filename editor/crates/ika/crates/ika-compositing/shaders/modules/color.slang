@@ -585,14 +585,22 @@ bool inverse_bilinear_quad(Vec2 corners[4], float2 point, float2 initial, out fl
   return isfinite(x) && isfinite(y);
 }
 
-uint sample_bilinear_rgba(StructuredBuffer<uint> input, uint width, uint height, float x, float y) {
-  uint x0 = uint(floor(x)), y0 = uint(floor(y));
-  uint x1 = min(x0 + 1u, width > 0u ? width - 1u : 0u);
-  uint y1 = min(y0 + 1u, height > 0u ? height - 1u : 0u);
+Color sample_premultiplied(StructuredBuffer<uint> input, uint width, uint height, float x,
+                           float y) {
+  uint max_x = width > 0u ? width - 1u : 0u;
+  uint max_y = height > 0u ? height - 1u : 0u;
+  x = clamp(x, 0.0f, float(max_x));
+  y = clamp(y, 0.0f, float(max_y));
+  uint x0 = uint(floor_f32(x)), y0 = uint(floor_f32(y));
+  uint x1 = min(x0 + 1u, max_x), y1 = min(y0 + 1u, max_y);
   float fx = x - float(x0), fy = y - float(y0);
-  Color tl = color_premultiply(color_from_rgba(input[y0 * width + x0]));
-  Color tr = color_premultiply(color_from_rgba(input[y0 * width + x1]));
-  Color bl = color_premultiply(color_from_rgba(input[y1 * width + x0]));
-  Color br = color_premultiply(color_from_rgba(input[y1 * width + x1]));
-  return color_to_rgba(color_unpremultiply(color_lerp(color_lerp(tl, tr, fx), color_lerp(bl, br, fx), fy)));
+  Color tl = color_premultiply(color_from_rgba(input[y0 * width + x0])),
+        tr = color_premultiply(color_from_rgba(input[y0 * width + x1])),
+        bl = color_premultiply(color_from_rgba(input[y1 * width + x0])),
+        br = color_premultiply(color_from_rgba(input[y1 * width + x1]));
+  return color_lerp(color_lerp(tl, tr, fx), color_lerp(bl, br, fx), fy);
+}
+
+uint sample_bilinear_rgba(StructuredBuffer<uint> input, uint width, uint height, float x, float y) {
+  return color_to_rgba(color_unpremultiply(sample_premultiplied(input, width, height, x, y)));
 }

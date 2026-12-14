@@ -59,25 +59,17 @@ impl Source {
         let evaluation = VisualEvaluation::for_item_with_audio(project, item, position, audio);
         let mut params =
             shrimply_project_evaluation::resolve_gaussian_scene(scene, &evaluation, expressions);
-        if let Some(camera) = crate::camera_reconstruction::sample_for_visual(
+        crate::camera_reconstruction::apply_for_visual(
             project,
             item,
             sequence_path,
             track_id,
             position,
-        )? {
-            let (pos, rot) = panko_geometry::apply_reconstructed_camera_motion(
-                camera.position,
-                camera.rotation,
-                params.camera.position,
-                params.camera.rotation_degrees,
-            );
-            params.camera.position = pos;
-            params.camera.rotation_degrees =
-                shrimply_3dgs_core::rotation_degrees(rot, shrimply_3dgs_core::RotationOrder::Xyz);
-            params.camera.projection = camera.projection;
-            params.camera.vertical_fov_degrees = camera.vertical_fov_degrees;
-        }
+            &mut params.camera.position,
+            &mut params.camera.rotation_degrees,
+            &mut params.camera.projection,
+            &mut params.camera.vertical_fov_degrees,
+        )?;
         Ok(Prepared {
             session: self.session.clone(),
             params,

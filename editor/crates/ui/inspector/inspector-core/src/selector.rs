@@ -1,7 +1,7 @@
 use shrimply_project_document::project::Time;
 use shrimply_property_model::timeline_value::{TimelineStep, TimelineValue};
 
-use crate::{ControlKind, InspectorControl, InspectorRuntime, LayeredState, ScalarGraph};
+use crate::{ControlKind, InspectorControl, InspectorRuntime, LayeredState};
 
 pub fn selector(
     path: impl Into<String>,
@@ -100,7 +100,7 @@ pub fn layered_step_selector<T: TimelineStep>(
         }),
     )
     .layered(path, LayeredState::from(value))
-    .timeline(value.id, step_graph(value, runtime))
+    .timeline(value.id, crate::keyframe_graph::step_graph(value, runtime))
 }
 
 fn build_optional_selector(
@@ -119,13 +119,6 @@ fn build_optional_selector(
         String::new()
     };
     build_selector(kind, path, label, selected, choices)
-}
-
-pub(crate) fn step_graph<T: TimelineStep>(
-    value: &TimelineValue<T>,
-    runtime: InspectorRuntime,
-) -> Option<ScalarGraph> {
-    crate::keyframe_graph::step_graph(value, runtime)
 }
 
 fn build_selector(

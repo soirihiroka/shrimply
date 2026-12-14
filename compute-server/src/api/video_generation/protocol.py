@@ -3,23 +3,21 @@ from typing import Annotated, Literal, Self, get_args
 from pydantic import Field, TypeAdapter, model_validator
 
 from api.protocol import (
-    ErrorEvent,
-    Media,
-    MediaInput,
-    MediaKind,
-    MediaValue,
-    NumberInput,
-    NumberValue,
-    ProtocolModel,
-    QueuedEvent,
-    Rational,
-    SelectInput,
-    SelectOption,
-    SelectValue,
-    TextInput,
-    TextValue,
-    VisibleWhen,
-    ratio,
+    ErrorEvent as ErrorEvent,
+    Media as Media,
+    MediaInput as MediaInput,
+    MediaKind as MediaKind,
+    MediaValue as MediaValue,
+    NumberInput as NumberInput,
+    NumberValue as NumberValue,
+    ProtocolModel as ProtocolModel,
+    QueuedEvent as QueuedEvent,
+    Rational as Rational,
+    SelectInput as SelectInput,
+    SelectValue as SelectValue,
+    TextInput as TextInput,
+    TextValue as TextValue,
+    ratio as ratio,
     validate_model_inputs,
 )
 
@@ -29,21 +27,12 @@ type ModelId = Literal[
     "Wan-AI/Wan2.1-T2V-1.3B-Diffusers",
     "Wan-AI/Wan2.2-TI2V-5B-Diffusers",
 ]
-type WorkerState = Literal[
-    "stopped", "loading", "conditioning", "generating", "decoding", "streaming"
-]
+type WorkerState = Literal["stopped", "loading", "conditioning", "generating", "decoding", "streaming"]
 type WorkerStage = Literal["generation", "decode"]
 MODEL_IDS: tuple[ModelId, ...] = get_args(ModelId.__value__)
-MAXIMUM_MEDIA_BYTES = 256 * 1024 * 1024
 
-type InputDefinition = Annotated[
-    TextInput | SelectInput | NumberInput | MediaInput,
-    Field(discriminator="kind"),
-]
-type InputValue = Annotated[
-    TextValue | SelectValue | NumberValue | MediaValue,
-    Field(discriminator="kind"),
-]
+type InputDefinition = Annotated[TextInput | SelectInput | NumberInput | MediaInput, Field(discriminator="kind")]
+type InputValue = Annotated[TextValue | SelectValue | NumberValue | MediaValue, Field(discriminator="kind")]
 
 
 class ModelOutput(ProtocolModel):
@@ -61,10 +50,6 @@ class ModelInfo(ProtocolModel):
     def validate_inputs(self) -> Self:
         validate_model_inputs(self.id, self.inputs, allow_toggle_controller=False)
         return self
-
-
-class ModelsResponse(ProtocolModel):
-    models: list[ModelInfo]
 
 
 class GenerationRequest(ProtocolModel):
@@ -104,14 +89,7 @@ class ResultEvent(ProtocolModel):
     result: GenerationResult
 
 
-type PublicEvent = (
-    QueuedEvent
-    | ProgressEvent
-    | OutputStartEvent
-    | OutputChunkEvent
-    | ResultEvent
-    | ErrorEvent
-)
+type PublicEvent = QueuedEvent | ProgressEvent | OutputStartEvent | OutputChunkEvent | ResultEvent | ErrorEvent
 
 
 class WorkerResultEvent(ProtocolModel):
@@ -126,51 +104,6 @@ class WorkerCheckpointEvent(ProtocolModel):
     frames: int = Field(gt=0)
 
 
-type WorkerEvent = Annotated[
-    ProgressEvent | WorkerCheckpointEvent | WorkerResultEvent | ErrorEvent,
-    Field(discriminator="kind"),
-]
+type WorkerEvent = Annotated[ProgressEvent | WorkerCheckpointEvent | WorkerResultEvent | ErrorEvent, Field(discriminator="kind")]
 GENERATION_REQUEST_VALIDATOR = TypeAdapter(GenerationRequest)
 WORKER_EVENT_VALIDATOR = TypeAdapter(WorkerEvent)
-
-__all__ = [
-    "ErrorEvent",
-    "GENERATION_REQUEST_VALIDATOR",
-    "GenerationRequest",
-    "GenerationResult",
-    "InputDefinition",
-    "InputValue",
-    "MAXIMUM_MEDIA_BYTES",
-    "MODEL_IDS",
-    "Media",
-    "MediaInput",
-    "MediaKind",
-    "MediaValue",
-    "ModelId",
-    "ModelInfo",
-    "ModelOutput",
-    "ModelsResponse",
-    "NumberInput",
-    "NumberValue",
-    "OutputChunkEvent",
-    "OutputStartEvent",
-    "ProgressEvent",
-    "ProtocolModel",
-    "PublicEvent",
-    "QueuedEvent",
-    "Rational",
-    "ResultEvent",
-    "SelectInput",
-    "SelectOption",
-    "SelectValue",
-    "TextInput",
-    "TextValue",
-    "VisibleWhen",
-    "WORKER_EVENT_VALIDATOR",
-    "WorkerCheckpointEvent",
-    "WorkerEvent",
-    "WorkerResultEvent",
-    "WorkerStage",
-    "WorkerState",
-    "ratio",
-]

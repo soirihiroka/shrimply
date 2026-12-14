@@ -262,7 +262,8 @@ fn pair(value: &Value) -> Result<[u32; 2], String> {
         return Err("texture coordinates require two integer values [x,y]".into());
     }
     let coord = |v: &Value| {
-        u32::try_from(v.number()?.usize()?).map_err(|_| "texture coordinate exceeds u32".to_string())
+        u32::try_from(v.number()?.usize()?)
+            .map_err(|_| "texture coordinate exceeds u32".to_string())
     };
     Ok([coord(&values[0])?, coord(&values[1])?])
 }

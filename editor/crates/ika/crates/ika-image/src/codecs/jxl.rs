@@ -24,9 +24,6 @@ impl JpegXl {
     }
 
     pub(super) fn header(bytes: &[u8], limits: DecodeLimits) -> Result<(Self, &[u8]), String> {
-        if bytes.len() > super::MAX_SOURCE_BYTES {
-            return Err("JPEG XL exceeds the image source byte budget".into());
-        }
         // Allow working planes for decoding and color conversion; cap retained animation
         // references as well as a single frame's dimensions.
         let budget = limits.max_pixels.min(super::MAX_PIXELS) * COLOR_WORKING_BYTES_PER_PIXEL;
@@ -128,13 +125,7 @@ impl JpegXl {
             let mut pixels = read_pixels(&mut stream, 1.0f32)?;
             if premultiplied {
                 for pixel in pixels.as_chunks_mut::<4>().0 {
-                    if pixel[3] > 0. {
-                        for channel in 0..3 {
-                            pixel[channel] /= pixel[3];
-                        }
-                    } else {
-                        pixel[..3].fill(0.);
-                    }
+                    *pixel = panko::Color::from(*pixel).unpremultiply().to_array();
                 }
             }
             PixelData::Rgba32F(pixels.into())

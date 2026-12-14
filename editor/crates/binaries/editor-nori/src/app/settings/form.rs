@@ -69,8 +69,8 @@ impl App {
         } else {
             None
         };
-        let mut dialog = Dialog::new(spec.title.clone(), vec![])
-            .return_to(self.settings.page.unwrap_or(PreferencePage::Appearance));
+        let mut dialog =
+            Dialog::new(spec.title.clone(), vec![]).return_to(self.settings.current_page());
         let mut form = Form {
             spec,
             fields,
@@ -145,10 +145,8 @@ impl App {
                 return;
             }
         }
-        let category = self.settings.page.unwrap_or(PreferencePage::Appearance);
-        let mut panel = model::panel_dialog(Page::Category(category), &document);
-        self.restore_settings_panel(&mut panel);
-        let closed = self.ui.dialog.replace(panel);
+        let category = self.settings.current_page();
+        let closed = self.mount_settings_panel(Page::Category(category), &document);
         self.animate_closed_dialog(closed);
     }
 

@@ -21,7 +21,7 @@ impl Checker<'_> {
             [Some(inner), Some(TypeExpr::Named(name, args))] if name == "_" && args.is_empty() => {
                 Ok((inner, ebi_core::ListLength::Unknown))
             }
-            _ => return Err(self.error("S105", "List requires an element type and optional fixed length, for example List<Number,3>", span)),
+            _ => Err(self.error("S105", "List requires an element type and optional fixed length, for example List<Number,3>", span)),
         }
     }
     pub(super) fn list_literal(

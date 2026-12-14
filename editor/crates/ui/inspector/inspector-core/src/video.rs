@@ -428,18 +428,6 @@ impl InspectorController {
     }
 }
 
-pub(crate) fn validate_video_edit(
-    target: &InspectorTarget,
-    commit_name: &str,
-) -> Result<(), String> {
-    crate::timeline::video_item_address(target)?;
-    if commit_name.is_empty() {
-        Err("video edit has no commit name".into())
-    } else {
-        Ok(())
-    }
-}
-
 pub(crate) fn visual_cards(
     project: &shrimply_project_document::project::Project,
     address: &shrimply_project_document::project::ItemAddress,
@@ -618,15 +606,17 @@ fn stabilization_item(item: &VideoItem) -> InspectorItem {
         .sensitive(!unavailable)
         .busy(shrimply_visual_core::stabilization::is_generating(item)),
     );
-    let mut add_num = |path, label, sub, val: f64, spec: NumberSpec, commit| {
-        section.add(
-            InspectorControl::new(ControlKind::Number, path, label)
-                .value(val.to_string())
-                .subtitle(sub)
-                .number(spec)
-                .sensitive(!unavailable)
-                .immediate_commit(commit),
-        );
+    let mut add_num = |path, label, sub, val: f64, spec: NumberSpec, integer: bool, commit| {
+        let mut c = InspectorControl::new(ControlKind::Number, path, label)
+            .value(val.to_string())
+            .subtitle(sub)
+            .number(spec)
+            .sensitive(!unavailable)
+            .immediate_commit(commit);
+        if integer {
+            c = c.integer();
+        }
+        section.add(c);
     };
     if method != VideoStabilizationMethod::Off {
         section.add(
@@ -668,7 +658,7 @@ fn stabilization_item(item: &VideoItem) -> InspectorItem {
                 "video-stabilization-third-derivative-weight",
             ),
         ] {
-            add_num(path, label, sub, f64::from(val), spec, commit);
+            add_num(path, label, sub, f64::from(val), spec, false, commit);
         }
     } else if method == VideoStabilizationMethod::MeshFlow {
         for (path, label, sub, val, min, max, commit) in [
@@ -715,6 +705,7 @@ fn stabilization_item(item: &VideoItem) -> InspectorItem {
                 sub,
                 f64::from(val),
                 crate::present::int_range(min, max, ""),
+                true,
                 commit,
             );
         }

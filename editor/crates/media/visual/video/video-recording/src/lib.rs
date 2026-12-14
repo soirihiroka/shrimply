@@ -37,17 +37,7 @@ mod windows_capture;
 #[cfg(all(feature = "capture", any(target_os = "linux", windows)))]
 mod writer;
 
-#[cfg(all(feature = "capture", any(target_os = "linux", windows)))]
-pub use camera::LiveCameraSession;
-#[cfg(all(feature = "capture", any(target_os = "linux", windows)))]
-pub use camera_controls::local_video_devices;
-#[cfg(all(feature = "capture", target_os = "macos"))]
-pub use macos::{LiveCameraSession, LiveScreenSession, local_video_devices};
 pub use shrimply_project_types::SCREEN_DEVICE_ID;
-#[cfg(all(feature = "capture", target_os = "linux"))]
-pub use wayland::LiveScreenSession;
-#[cfg(all(feature = "capture", windows))]
-pub use windows_capture::LiveScreenSession;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LiveVideoConfig {
@@ -109,59 +99,141 @@ pub enum LiveSessionEvent {
     feature = "capture",
     any(target_os = "linux", windows, target_os = "macos")
 ))]
-pub enum LiveVideoSession {
-    Camera(LiveCameraSession),
-    Screen(LiveScreenSession),
-}
+mod capture {
+    use super::{LiveSessionEvent, LiveVideoConfig};
+    use panko_core::{Fraction, Time};
+    use shrimply_project_types::LiveTelemetryMap;
+    use std::path::PathBuf;
+    use uuid::Uuid;
 
-#[cfg(all(
-    feature = "capture",
-    any(target_os = "linux", windows, target_os = "macos")
-))]
-macro_rules! delegate_session {
-    ($($vis:vis fn $name:ident(&self $(, $arg:ident : $ty:ty)*) $(-> $ret:ty)?;)+) => {
-        $($vis fn $name(&self $(, $arg: $ty)*) $(-> $ret)? {
-            match self {
-                Self::Camera(session) => session.$name($($arg),*),
-                Self::Screen(session) => session.$name($($arg),*),
-            }
-        })+
-    };
-}
+    #[cfg(target_os = "macos")]
+    pub use crate::macos::{LiveCameraSession, LiveScreenSession, local_video_devices};
+    #[cfg(target_os = "linux")]
+    pub use crate::wayland::LiveScreenSession;
+    #[cfg(windows)]
+    pub use crate::windows_capture::LiveScreenSession;
+    #[cfg(any(target_os = "linux", windows))]
+    pub use crate::{camera::LiveCameraSession, camera_controls::local_video_devices};
 
-#[cfg(all(
-    feature = "capture",
-    any(target_os = "linux", windows, target_os = "macos")
-))]
-impl LiveVideoSession {
-    pub fn start_camera(
-        device_id: &str,
-        config: LiveVideoConfig,
-        initial_features: LiveTelemetryMap,
-    ) -> Result<Self, String> {
-        LiveCameraSession::start(device_id, config, initial_features).map(Self::Camera)
+    pub enum LiveVideoSession {
+        Camera(LiveCameraSession),
+        Screen(LiveScreenSession),
     }
 
-    pub fn start_screen(config: LiveVideoConfig) -> Result<Self, String> {
-        LiveScreenSession::start(config).map(Self::Screen)
+    macro_rules! delegate_session {
+        ($($vis:vis fn $name:ident(&self $(, $arg:ident : $ty:ty)*) $(-> $ret:ty)?;)+) => {
+            $($vis fn $name(&self $(, $arg: $ty)*) $(-> $ret)? {
+                match self {
+                    Self::Camera(session) => session.$name($($arg),*),
+                    Self::Screen(session) => session.$name($($arg),*),
+                }
+            })+
+        };
     }
 
-    pub fn apply_features(&self, updates: LiveTelemetryMap) {
-        #[cfg(any(target_os = "linux", windows))]
-        if let Self::Camera(session) = self {
-            session.apply_features(updates);
+    impl LiveVideoSession {
+        pub fn start_camera(
+            device_id: &str,
+            config: LiveVideoConfig,
+            initial_features: LiveTelemetryMap,
+        ) -> Result<Self, String> {
+            LiveCameraSession::start(device_id, config, initial_features).map(Self::Camera)
         }
-        #[cfg(target_os = "macos")]
-        let _ = updates;
+
+        pub fn start_screen(config: LiveVideoConfig) -> Result<Self, String> {
+            LiveScreenSession::start(config).map(Self::Screen)
+        }
+
+        pub fn apply_features(&self, updates: LiveTelemetryMap) {
+            #[cfg(any(target_os = "linux", windows))]
+            if let Self::Camera(session) = self {
+                session.apply_features(updates);
+            }
+            #[cfg(target_os = "macos")]
+            let _ = updates;
+        }
+
+        delegate_session! {
+            pub fn begin_recording(&self, fps: Fraction);
+            pub fn stop_recording(&self);
+            pub fn stop(&self);
+            pub fn try_event(&self) -> Result<LiveSessionEvent, std::sync::mpsc::TryRecvError>;
+        }
     }
 
-    delegate_session! {
-        pub fn begin_recording(&self, fps: Fraction);
-        pub fn stop_recording(&self);
-        pub fn stop(&self);
-        pub fn try_event(&self) -> Result<LiveSessionEvent, std::sync::mpsc::TryRecvError>;
+    macro_rules! impl_live_session {
+        ($ty:ty, events $(, $($rest:tt)+)?) => {
+            impl $ty {
+                pub fn try_event(
+                    &self,
+                ) -> Result<crate::LiveSessionEvent, std::sync::mpsc::TryRecvError> {
+                    self.events.try_recv()
+                }
+            }
+            crate::impl_live_session!($ty $(, $($rest)+)?);
+        };
+        (
+            $ty:ty,
+            send = |$self:ident, $cmd:ident| $send:expr,
+            start = |$fps:ident| $start:expr,
+            stop_recording = $stop_rec:expr
+        ) => {
+            impl $ty {
+                pub fn begin_recording(&self, $fps: panko_core::Fraction) {
+                    let ($self, $cmd) = (self, $start);
+                    $send;
+                }
+
+                pub fn stop_recording(&self) {
+                    let ($self, $cmd) = (self, $stop_rec);
+                    $send;
+                }
+            }
+            crate::impl_live_session!($ty);
+        };
+        ($ty:ty) => {
+            impl Drop for $ty {
+                fn drop(&mut self) {
+                    self.stop();
+                }
+            }
+        };
+    }
+
+    pub(crate) use impl_live_session;
+
+    pub(crate) fn elapsed_time(started: std::time::Instant) -> Time {
+        Time::from_nanos(u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX))
+    }
+
+    pub(crate) fn positive_fps_parts(fps: Fraction) -> (i64, i64) {
+        let (num, den) = (
+            panko_core::fraction_numerator(fps),
+            panko_core::fraction_denominator(fps),
+        );
+        if num > 0 && den > 0 {
+            (num, den)
+        } else {
+            (30, 1)
+        }
+    }
+
+    pub(crate) fn new_recording_path(extension: &str) -> Result<PathBuf, String> {
+        Ok(shrimply_path_core::recording_directory()?
+            .join(format!("video-{}.{extension}", Uuid::new_v4())))
     }
 }
+
+#[cfg(all(
+    feature = "capture",
+    any(target_os = "linux", windows, target_os = "macos")
+))]
+pub use capture::{LiveCameraSession, LiveScreenSession, LiveVideoSession, local_video_devices};
+#[cfg(all(
+    feature = "capture",
+    any(target_os = "linux", windows, target_os = "macos")
+))]
+pub(crate) use capture::{elapsed_time, impl_live_session, new_recording_path, positive_fps_parts};
 
 pub enum VideoRecordingEvent {
     Ready { width: u32, height: u32 },
@@ -223,33 +295,4 @@ pub(crate) fn remove_incomplete_recording(path: &std::path::Path) {
             tracing::warn!(path = %path.display(), %error, "could not remove incomplete recording")
         }
     }
-}
-
-#[cfg(all(
-    feature = "capture",
-    any(target_os = "linux", windows, target_os = "macos")
-))]
-pub(crate) fn elapsed_time(started: std::time::Instant) -> Time {
-    Time::from_nanos(u64::try_from(started.elapsed().as_nanos()).unwrap_or(u64::MAX))
-}
-
-#[cfg(all(
-    feature = "capture",
-    any(target_os = "linux", windows, target_os = "macos")
-))]
-pub(crate) fn positive_fps(fps: Fraction) -> Fraction {
-    if panko_core::fraction_numerator(fps) > 0 && panko_core::fraction_denominator(fps) > 0 {
-        fps
-    } else {
-        panko_core::fraction_new(30, 1)
-    }
-}
-
-#[cfg(all(
-    feature = "capture",
-    any(target_os = "linux", windows, target_os = "macos")
-))]
-pub(crate) fn new_recording_path(extension: &str) -> Result<PathBuf, String> {
-    Ok(shrimply_path_core::recording_directory()?
-        .join(format!("video-{}.{extension}", Uuid::new_v4())))
 }

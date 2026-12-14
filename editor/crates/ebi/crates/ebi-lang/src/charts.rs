@@ -4,7 +4,7 @@ mod plots;
 
 use crate::{
     native::{self, Context},
-    prelude::{Builtin, Parameter, builtins, params},
+    prelude::{Builtin, Parameter, params, register_builtins},
 };
 use ebi_core::{
     args::Args,
@@ -50,7 +50,7 @@ pub(crate) fn builtins(common: Vec<Parameter>) -> Vec<Builtin> {
     let nums = Type::list(num.clone());
     let axis_shared = || params!["scale": scale_type(), ?"ticks": nums.clone(), ?"tick_count": num.clone(), ?"vertical": Type::Bool, ?"width": len.clone()];
     let mut out = Vec::new();
-    builtins! { out;
+    register_builtins! { out;
         pure "LinearScale"("domain": Type::vec(num.clone(), 2), "range": Type::vec(len.clone(), 2), ?"clamp": Type::Bool)
             -> scale_type(), evaluate, "Map a numeric input domain onto an output range, with optional clamping.";
         pure "scale_value"("scale": scale_type(), "value": num.clone())
@@ -476,9 +476,7 @@ impl<'a> AxisStyle<'a> {
         key: &str,
         tip_key: Option<&str>,
         dir: PlotAxis,
-        span: [f64; 2],
-        baseline: f64,
-        opacity: f64,
+        (span, baseline, opacity): ([f64; 2], f64, f64),
     ) -> Result<(), String> {
         let [a, b] = dir.line(span, baseline);
         chart.line(key, a, b, self.ink, self.width, opacity)?;
@@ -493,10 +491,7 @@ impl<'a> AxisStyle<'a> {
         chart: &mut Chart<'_>,
         key: &str,
         dir: PlotAxis,
-        along: f64,
-        baseline: f64,
-        half: f64,
-        opacity: f64,
+        (along, baseline, half, opacity): (f64, f64, f64, f64),
     ) -> Result<(), String> {
         let [a, b] = dir.mark(along, [baseline - half, baseline + half]);
         chart.line(key, a, b, self.ink, self.width, opacity)
@@ -521,9 +516,7 @@ impl<'a> AxisStyle<'a> {
             &format!("{key}/axis"),
             Some(&format!("{key}/tip")),
             dir,
-            axis.span(),
-            baseline,
-            0.85,
+            (axis.span(), baseline, 0.85),
         )?;
         let ticks = axis.ticks()?;
         let coords = ticks
@@ -542,10 +535,7 @@ impl<'a> AxisStyle<'a> {
                 chart,
                 &format!("{key}/tick/{i}"),
                 dir,
-                at,
-                baseline,
-                self.size / 6.,
-                0.8,
+                (at, baseline, self.size / 6., 0.8),
             )?;
             if self.show_labels && i % label_every == 0 && (tick != 0. || self.show_zero) {
                 let mut label = number_label(tick, false);
@@ -793,7 +783,7 @@ pub(crate) fn evaluate(
                     }
                 }
             } else {
-                axis(&mut chart, a, scale, &values, vertical, dir, &ink, width)?;
+                axis(&mut chart, a, scale, &values, dir, &ink, width)?;
             }
         }
         _ => return Err(format!("unknown native chart '{name}'")),
@@ -801,20 +791,19 @@ pub(crate) fn evaluate(
     chart.finish()
 }
 
-#[allow(clippy::too_many_arguments)]
 fn axis(
     chart: &mut Chart<'_>,
     a: Args<'_>,
     scale: LinearScale,
     values: &[f64],
-    vertical: bool,
     dir: PlotAxis,
     ink: &Value,
     width: f64,
 ) -> Result<(), String> {
+    let vertical = matches!(dir, PlotAxis::Vertical);
     let mut style = AxisStyle::read(a, ink, width, 22., true)?;
     style.tips = false;
-    style.draw_baseline(chart, "baseline", None, dir, scale.range, 0., 0.7)?;
+    style.draw_baseline(chart, "baseline", None, dir, (scale.range, 0., 0.7))?;
     let length = a.positive_f64("tick_length", 5.)?;
     let gap = a.nonnegative_f64_unit("label_gap", Unit::Length, 8.)?;
     let labels = a.opt("labels").map(Value::list).transpose()?;
@@ -831,10 +820,7 @@ fn axis(
             chart,
             &format!("tick/{key}"),
             dir,
-            along,
-            0.,
-            length / 2.,
-            1.,
+            (along, 0., length / 2., 1.),
         )?;
         if !style.show_labels {
             continue;

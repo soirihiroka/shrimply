@@ -72,14 +72,14 @@ pub fn update_nested(drag: &mut FoldedDrag, project: &Project, request: DragRequ
             if drop.target_track().is_none() {
                 drag.items.len() == 1 && drop.can_apply(project)
             } else {
-                folded_sequence::can_apply_move_drag(project, drag, request.collision_mode)
+                folded_sequence::can_apply_drag(project, drag, request.collision_mode)
             }
         });
         drag.preview_status =
             DragPreviewStatus::for_collision(drag.valid_drop, request.collision_mode);
     }
     if let Some((start, end, track, items)) = previous
-        && !folded_sequence::can_apply_drag(project, drag)
+        && !folded_sequence::can_apply_drag(project, drag, DragCollisionMode::Block)
     {
         (
             drag.target_start,
@@ -105,19 +105,18 @@ pub fn finish_nested(
     if drag.kind == FoldedDragKind::Move {
         let item_drop = drop_for(project, request, &context, drag)?;
         let Some(target) = item_drop.target_track().cloned() else {
-            if drag.items.len() != 1 {
-                return None;
-            }
-            return Some(NestedDrop {
-                selected: vec![item_drop.apply(project)?],
-                commit_name: "move-timeline-item-between-tracks",
-            });
+            return (drag.items.len() == 1).then(|| {
+                Some(NestedDrop {
+                    selected: vec![item_drop.apply(project)?],
+                    commit_name: "move-timeline-item-between-tracks",
+                })
+            })?;
         };
         if !drag.set_target_track(&context, project, target) {
             return None;
         }
         Some(NestedDrop {
-            selected: folded_sequence::apply_move_drag(project, drag, request.collision_mode)?,
+            selected: folded_sequence::apply_group_drag(project, drag, request.collision_mode)?,
             commit_name: "move-timeline-items",
         })
     } else {
@@ -126,7 +125,7 @@ pub fn finish_nested(
             mode => mode,
         };
         Some(NestedDrop {
-            selected: folded_sequence::apply_resize_drag(project, drag, mode)?,
+            selected: folded_sequence::apply_group_drag(project, drag, mode)?,
             commit_name: "resize-timeline-items",
         })
     }

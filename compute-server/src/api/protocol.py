@@ -5,7 +5,7 @@ from typing import Any, Literal, Self, TypeVar
 import msgspec
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
-from api.media import AudioUpload
+from api.media import AudioUpload, raw_audio_bytes
 
 type InputPurpose = Literal["text", "duration", "speed_factor"]
 type MediaKind = Literal["image", "video", "audio"]
@@ -41,6 +41,17 @@ class QueuedEvent(ProtocolModel):
     position: int = Field(ge=1)
 
 
+class FrameProgressEvent(ProtocolModel):
+    kind: Literal["progress"] = "progress"
+    message: str
+    completed_frames: int = Field(ge=0)
+    total_frames: int = Field(gt=0)
+
+
+class ModelsResponse[_T](ProtocolModel):
+    models: list[_T]
+
+
 def encode_event(event: BaseModel) -> bytes:
     return msgspec.msgpack.encode(event.model_dump(mode="python"))
 
@@ -60,25 +71,25 @@ class SelectOption(ProtocolModel):
     purpose: InputPurpose | None = None
 
 
-class TextInput(ProtocolModel):
-    kind: Literal["text"] = "text"
+class _InputBase(ProtocolModel):
     key: str = Field(min_length=1)
     label: str = Field(min_length=1)
+    visible_when: VisibleWhen | None = None
+
+
+class TextInput(_InputBase):
+    kind: Literal["text"] = "text"
     default: str = ""
     required: bool = False
     multiline: bool = False
     max_length: int = Field(default=4096, gt=0)
     purpose: InputPurpose | None = None
-    visible_when: VisibleWhen | None = None
 
 
-class SelectInput(ProtocolModel):
+class SelectInput(_InputBase):
     kind: Literal["select"] = "select"
-    key: str = Field(min_length=1)
-    label: str = Field(min_length=1)
     options: list[SelectOption] = Field(min_length=1)
     default: str = Field(min_length=1)
-    visible_when: VisibleWhen | None = None
 
     @model_validator(mode="after")
     def validate_options(self) -> Self:
@@ -90,33 +101,24 @@ class SelectInput(ProtocolModel):
         return self
 
 
-class AudioInput(ProtocolModel):
+class AudioInput(_InputBase):
     kind: Literal["audio"] = "audio"
-    key: str = Field(min_length=1)
-    label: str = Field(min_length=1)
     required: bool = True
-    visible_when: VisibleWhen | None = None
 
 
-class ToggleInput(ProtocolModel):
+class ToggleInput(_InputBase):
     kind: Literal["toggle"] = "toggle"
-    key: str = Field(min_length=1)
-    label: str = Field(min_length=1)
     default: bool = False
-    visible_when: VisibleWhen | None = None
 
 
-class NumberInput(ProtocolModel):
+class NumberInput(_InputBase):
     kind: Literal["number"] = "number"
-    key: str = Field(min_length=1)
-    label: str = Field(min_length=1)
     default: Rational
     minimum: Rational
     maximum: Rational
     step: Rational
     presentation: Literal["number", "slider"] = "number"
     purpose: InputPurpose | None = None
-    visible_when: VisibleWhen | None = None
 
     @model_validator(mode="after")
     def validate_range(self) -> Self:
@@ -134,30 +136,23 @@ class TableColumn(ProtocolModel):
     max_length: int = Field(default=1024, gt=0)
 
 
-class TableInput(ProtocolModel):
+class TableInput(_InputBase):
     kind: Literal["table"] = "table"
-    key: str = Field(min_length=1)
-    label: str = Field(min_length=1)
     columns: list[TableColumn] = Field(min_length=1)
-    visible_when: VisibleWhen | None = None
 
     @model_validator(mode="after")
     def validate_columns(self) -> Self:
-        keys = [col.key for col in self.columns]
-        if len(keys) != len(set(keys)):
+        if len({col.key for col in self.columns}) != len(self.columns):
             raise ValueError(f"Input {self.key} has duplicate table columns")
         return self
 
 
-class MediaInput(ProtocolModel):
+class MediaInput(_InputBase):
     kind: Literal["media"] = "media"
-    key: str = Field(min_length=1)
-    label: str = Field(min_length=1)
     accepted: list[MediaKind] = Field(min_length=1)
     minimum_items: int = Field(ge=0)
     maximum_items: int = Field(gt=0, le=12)
     ordered: bool = False
-    visible_when: VisibleWhen | None = None
 
     @model_validator(mode="after")
     def validate_limits(self) -> Self:
@@ -202,8 +197,7 @@ class Media(ProtocolModel):
     def validate_data(self) -> Self:
         if not isinstance(self.data, bytes) and self.kind != "audio":
             raise ValueError("Typed audio buffers require audio media kind")
-        data = self.data if isinstance(self.data, bytes) else self.data.data
-        if not 0 < len(data) <= 256 * 1024 * 1024:
+        if not 0 < len(raw_audio_bytes(self.data)) <= 256 * 1024 * 1024:
             raise ValueError("Media must be between 1 byte and 256 MiB")
         return self
 
@@ -253,44 +247,45 @@ def is_input_visible(definition: AnyInputDefinition, inputs: Mapping[str, Any]) 
 
 
 def validate_input_value(
-    definition: AnyInputDefinition, value: Any, *, strip_required_text: bool = False, check_number_step: bool = False
+    defn: AnyInputDefinition, value: Any, *, strip_required_text: bool = False, check_number_step: bool = False
 ) -> None:
-    if isinstance(definition, TextInput) and isinstance(value, TextValue):
-        if len(value.value) > definition.max_length:
-            raise ValueError(f"Input {definition.key} is too long")
-        if definition.required and not (value.value.strip() if strip_required_text else value.value):
-            raise ValueError(f"Input {definition.key} is required")
-    elif isinstance(definition, SelectInput) and isinstance(value, SelectValue):
-        if value.value not in {o.value for o in definition.options}:
-            raise ValueError(f"Input {definition.key} has an invalid selection")
-    elif isinstance(definition, AudioInput) and getattr(value, "kind", None) == "audio":
-        pass
-    elif isinstance(definition, ToggleInput) and isinstance(value, ToggleValue):
-        pass
-    elif isinstance(definition, NumberInput) and isinstance(value, NumberValue):
-        n, lo, hi = value.value.fraction(), definition.minimum.fraction(), definition.maximum.fraction()
-        if not lo <= n <= hi:
-            raise ValueError(f"Input {definition.key} is outside its range")
-        if check_number_step and (n - lo) % definition.step.fraction():
-            raise ValueError(f"Input {definition.key} does not align to its step")
-    elif isinstance(definition, TableInput) and isinstance(value, TableValue):
-        cols = {c.key: c for c in definition.columns}
-        for row in value.rows:
-            if unknown := row.keys() - cols.keys():
-                raise ValueError(f"Input {definition.key} contains unknown columns: {sorted(unknown)}")
-            for k, col in cols.items():
-                cell = row.get(k, "")
-                if len(cell) > col.max_length:
-                    raise ValueError(f"Input {definition.key}.{k} is too long")
-                if col.required and not cell.strip():
-                    raise ValueError(f"Input {definition.key}.{k} is required")
-    elif isinstance(definition, MediaInput) and isinstance(value, MediaValue):
-        if not definition.minimum_items <= len(value.items) <= definition.maximum_items:
-            raise ValueError(f"Input {definition.key} has an invalid number of files")
-        if any(item.kind not in set(definition.accepted) for item in value.items):
-            raise ValueError(f"Input {definition.key} contains an unsupported media kind")
-    else:
-        raise ValueError(f"Input {definition.key} has the wrong value type")
+    match defn, value:
+        case TextInput(), TextValue():
+            if len(value.value) > defn.max_length:
+                raise ValueError(f"Input {defn.key} is too long")
+            if defn.required and not (value.value.strip() if strip_required_text else value.value):
+                raise ValueError(f"Input {defn.key} is required")
+        case SelectInput(), SelectValue():
+            if value.value not in {o.value for o in defn.options}:
+                raise ValueError(f"Input {defn.key} has an invalid selection")
+        case AudioInput(), _ if getattr(value, "kind", None) == "audio":
+            pass
+        case ToggleInput(), ToggleValue():
+            pass
+        case NumberInput(), NumberValue():
+            n, lo, hi = value.value.fraction(), defn.minimum.fraction(), defn.maximum.fraction()
+            if not lo <= n <= hi:
+                raise ValueError(f"Input {defn.key} is outside its range")
+            if check_number_step and (n - lo) % defn.step.fraction():
+                raise ValueError(f"Input {defn.key} does not align to its step")
+        case TableInput(), TableValue():
+            cols = {c.key: c for c in defn.columns}
+            for row in value.rows:
+                if unknown := row.keys() - cols.keys():
+                    raise ValueError(f"Input {defn.key} contains unknown columns: {sorted(unknown)}")
+                for k, col in cols.items():
+                    cell = row.get(k, "")
+                    if len(cell) > col.max_length:
+                        raise ValueError(f"Input {defn.key}.{k} is too long")
+                    if col.required and not cell.strip():
+                        raise ValueError(f"Input {defn.key}.{k} is required")
+        case MediaInput(), MediaValue():
+            if not defn.minimum_items <= len(value.items) <= defn.maximum_items:
+                raise ValueError(f"Input {defn.key} has an invalid number of files")
+            if any(item.kind not in set(defn.accepted) for item in value.items):
+                raise ValueError(f"Input {defn.key} contains an unsupported media kind")
+        case _:
+            raise ValueError(f"Input {defn.key} has the wrong value type")
 
 
 def validate_request_inputs(
@@ -345,6 +340,18 @@ def get_input(inputs: Mapping[str, Any], key: str, expected: type[_T]) -> _T:
     if not isinstance(val, expected):
         raise ValueError(f"Input {key} has the wrong value type")
     return val
+
+
+def get_text(inputs: Mapping[str, Any], key: str) -> str:
+    return get_input(inputs, key, TextValue).value
+
+
+def get_select(inputs: Mapping[str, Any], key: str) -> str:
+    return get_input(inputs, key, SelectValue).value
+
+
+def get_toggle(inputs: Mapping[str, Any], key: str) -> bool:
+    return get_input(inputs, key, ToggleValue).value
 
 
 def get_number(inputs: Mapping[str, Any], key: str) -> Fraction:

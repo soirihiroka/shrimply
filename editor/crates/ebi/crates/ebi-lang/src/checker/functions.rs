@@ -179,7 +179,7 @@ impl Checker<'_> {
         try_visit(
             |f| expr.visit(f),
             |node| {
-                if matches!(node.kind, ExprKind::Reflect { .. }) && !self.call_state_effect(node) {
+                if matches!(node.kind, ExprKind::Reflect { .. }) || self.call_state_effect(node) {
                     return Err(self.error("S131", "sig captures must be pure: compute scheduling, mutation, assertions and reflected defaults into a let binding before capturing the result", node.span));
                 }
                 Ok(())

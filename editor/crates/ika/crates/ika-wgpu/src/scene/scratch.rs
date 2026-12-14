@@ -1,7 +1,11 @@
 //! Reuse frame attachments within a single renderer's ordered queue.
 
-use super::{Cache, DEPTH, RGBA, SAMPLES, texture_2d};
-use std::{cell::RefCell, sync::Arc};
+use super::{Cache, DEPTH, RGBA, SAMPLES};
+use crate::gpu;
+use std::{
+    cell::RefCell,
+    sync::{Arc, OnceLock},
+};
 use wgpu::{TextureFormat, TextureUsages};
 
 // Browser WebGPU has no transient attachments. One UHD 4x color target
@@ -38,8 +42,18 @@ struct Key {
 pub(super) struct Target {
     pub(super) texture: wgpu::Texture,
     pub(super) view: wgpu::TextureView,
+    image_bind: OnceLock<Arc<wgpu::BindGroup>>,
     #[cfg(target_arch = "wasm32")]
     retired: Retired,
+}
+
+impl Target {
+    pub(super) fn image_bind(
+        &self,
+        init: impl FnOnce() -> wgpu::BindGroup,
+    ) -> Arc<wgpu::BindGroup> {
+        Arc::clone(self.image_bind.get_or_init(|| Arc::new(init())))
+    }
 }
 
 // WebGPU can retain dropped textures until JavaScript GC. Evictions can
@@ -149,11 +163,12 @@ impl Scratch {
             Kind::BackdropHorizontal => ("Ika horizontal Gaussian", format, 1, sampled),
             Kind::BackdropGaussian => ("Ika Gaussian backdrop", format, 1, sampled),
         };
-        let texture = texture_2d(device, label, size, format, samples, usage);
+        let (texture, view) = gpu::texture_view_2d(device, label, size, format, samples, usage);
         let target = Arc::new(Target {
             #[cfg(target_arch = "wasm32")]
             retired: self.retired.clone(),
-            view: texture.create_view(&Default::default()),
+            image_bind: OnceLock::new(),
+            view,
             texture,
         });
         let bytes_per_texel = format.block_copy_size(None).expect("Ika attachment format") as usize;

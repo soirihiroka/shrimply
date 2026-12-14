@@ -1,9 +1,9 @@
-import logging
-import traceback
 from collections.abc import Generator
 from dataclasses import dataclass
 from functools import lru_cache
+import logging
 from pathlib import Path
+import traceback
 from typing import Literal
 
 import librosa
@@ -11,28 +11,20 @@ import numpy as np
 import torch
 import torch.nn.functional as F
 
+from api import gpu
 from api.pneuma.inference.f0 import extract_f0
 from api.pneuma.inference.hubert import HubertModelWrapper, content_model_for_version
 from api.pneuma.inference.models_v2 import SpeakerConditionedSynthesizer
 from api.pneuma.inference.models_v3 import PneumaModel, build_synthesizer
 from api.pneuma.inference.runtime import (
-    ModelVersion,
-    PitchMethod,
-    chunk_config,
-    convert_legacy_inference_checkpoint,
-    empty_cache,
-    get_device,
-    hubert_output_layer,
-    is_cuda_oom,
-    load_inference_checkpoint,
-    to_half_or_float,
-    use_half_precision,
+    ModelVersion, PitchMethod, chunk_config, convert_legacy_inference_checkpoint,
+    empty_cache, get_device, hubert_output_layer, load_inference_checkpoint,
+    to_half_or_float, use_half_precision,
 )
 
 logger = logging.getLogger("shrimply.pneuma")
 SAMPLE_RATE = 16_000
 WINDOW = 160
-
 type ConversionStatus = Literal["running", "success", "error"]
 type ConversionEvent = tuple[ConversionStatus, str, tuple[int, np.ndarray] | None]
 
@@ -48,8 +40,7 @@ def _coerce_mono_f32(raw_audio: np.ndarray) -> np.ndarray:
     arr = np.asarray(raw_audio)
     if np.issubdtype(arr.dtype, np.integer):
         info = np.iinfo(arr.dtype)
-        scale = float(info.max + 1 if np.issubdtype(arr.dtype, np.signedinteger) else info.max)
-        arr = arr.astype(np.float32) / scale
+        arr = arr.astype(np.float32) / float(info.max + 1 if np.issubdtype(arr.dtype, np.signedinteger) else info.max)
     elif np.issubdtype(arr.dtype, np.floating):
         arr = arr.astype(np.float32, copy=False)
     else:
@@ -66,16 +57,13 @@ def _adjust_speed(audio: np.ndarray, sr: int, speed: float, *, maintain_pitch: b
         raise ValueError(f"Audio speed must be between 0.5x and 2.0x, got {speed!r}.")
     if np.isclose(speed, 1.0):
         return audio
-    if maintain_pitch:
-        return np.asarray(librosa.effects.time_stretch(audio, rate=speed), dtype=np.float32).reshape(-1)
-    return np.asarray(librosa.resample(audio, orig_sr=sr, target_sr=max(1, round(sr / speed))), dtype=np.float32).reshape(-1)
+    out = librosa.effects.time_stretch(audio, rate=speed) if maintain_pitch else librosa.resample(audio, orig_sr=sr, target_sr=max(1, round(sr / speed)))
+    return np.asarray(out, dtype=np.float32).reshape(-1)
 
 
 def _normalize_input(audio: np.ndarray, max_volume: float = 0.9, blend: float = 0.75) -> np.ndarray:
     peak = float(np.abs(audio).max()) if audio.size else 0.0
-    if peak <= 0.0:
-        return audio
-    return np.asarray((audio / peak * (max_volume * blend)) + (1.0 - blend) * audio, dtype=np.float32)
+    return audio if peak <= 0.0 else np.asarray((audio / peak * (max_volume * blend)) + (1.0 - blend) * audio, dtype=np.float32)
 
 
 def _resolve_model_path(model_name: str, weight_root: Path) -> Path:
@@ -105,14 +93,8 @@ def _load_voice_model(model_path: Path, mtime_ns: int, size: int, is_half: bool)
 
 
 def _synthesize_segment(
-    content_model: HubertModelWrapper,
-    net_g: PneumaModel,
-    audio: np.ndarray,
-    coarse_pitch: torch.Tensor,
-    continuous_f0: torch.Tensor,
-    *,
-    is_half: bool,
-    output_layer: int,
+    content_model: HubertModelWrapper, net_g: PneumaModel, audio: np.ndarray,
+    coarse_pitch: torch.Tensor, continuous_f0: torch.Tensor, *, is_half: bool, output_layer: int,
 ) -> np.ndarray:
     device = get_device()
     feats = to_half_or_float(torch.from_numpy(audio), is_half, "audio features").view(1, -1).to(device)
@@ -122,33 +104,32 @@ def _synthesize_segment(
         feats = F.interpolate(feats.permute(0, 2, 1), scale_factor=2).permute(0, 2, 1)
         p_len = min(audio.shape[0] // WINDOW, feats.shape[1])
         p_len_t = torch.tensor([p_len], device=device, dtype=torch.int32)
-        if isinstance(net_g, SpeakerConditionedSynthesizer):
-            out = net_g.infer(feats, p_len_t, coarse_pitch[:, :p_len], continuous_f0[:, :p_len])
-        else:
-            out = net_g.infer(feats, p_len_t, continuous_f0[:, :p_len])
+        out = (
+            net_g.infer(feats, p_len_t, coarse_pitch[:, :p_len], continuous_f0[:, :p_len])
+            if isinstance(net_g, SpeakerConditionedSynthesizer)
+            else net_g.infer(feats, p_len_t, continuous_f0[:, :p_len])
+        )
         segment = np.asarray(out[0, 0].cpu().float().numpy(), dtype=np.float32)
     del feats, p_len_t, padding_mask
     empty_cache()
     return segment
 
 
-def _oom_message(stage: str, error: BaseException) -> str:
-    detail = str(error).splitlines()[0].strip()
-    return f"CUDA out of memory while {stage}." + (f" {detail}" if detail else "")
+def _format_error(stage: str, error: BaseException) -> str:
+    if gpu.is_out_of_memory(error):
+        detail = str(error).splitlines()[0].strip()
+        msg = f"CUDA out of memory while {stage}." + (f" {detail}" if detail else "")
+    else:
+        msg = f"Failed with error:\n{traceback.format_exc()}"
+    logger.warning(msg)
+    return msg
 
 
 def convert_voice_iter(
-    model_name: str,
-    input_audio: tuple[int, np.ndarray],
-    pitch_offset: int,
-    f0_method: PitchMethod,
-    *,
-    weight_root: Path,
-    speed: float = 1.0,
-    maintain_pitch: bool = True,
-) -> Generator[ConversionEvent, None, None]:
-    model_name = model_name.strip()
-    if not model_name:
+    model_name: str, input_audio: tuple[int, np.ndarray], pitch_offset: int, f0_method: PitchMethod,
+    *, weight_root: Path, speed: float = 1.0, maintain_pitch: bool = True,
+) -> Generator[ConversionEvent]:
+    if not (model_name := model_name.strip()):
         yield "error", "Model is required.", None
         return
     sr, raw_audio = input_audio
@@ -163,9 +144,7 @@ def convert_voice_iter(
             yield "running", "Input audio prepared.", None
             yield "success", "No model selected; returned prepared input audio.", (sr, audio)
         except Exception as err:
-            msg = _oom_message("preparing input audio", err) if is_cuda_oom(err) else f"Failed with error:\n{traceback.format_exc()}"
-            logger.warning(msg)
-            yield "error", msg, None
+            yield "error", _format_error("preparing input audio", err), None
         return
 
     yield "running", "Loading voice model.", None
@@ -175,9 +154,7 @@ def convert_voice_iter(
         st = model_path.stat()
         model = _load_voice_model(model_path, st.st_mtime_ns, st.st_size, is_half)
     except Exception as err:
-        msg = _oom_message("loading voice model", err) if is_cuda_oom(err) else f"Failed with error:\n{traceback.format_exc()}"
-        logger.warning(msg)
-        yield "error", msg, None
+        yield "error", _format_error("loading voice model", err), None
         return
     yield "running", "Voice model ready.", None
 
@@ -200,12 +177,10 @@ def convert_voice_iter(
         split_points: list[int] = []
         audio_ref = np.pad(audio, (WINDOW // 2, WINDOW // 2), mode="reflect")
         if audio_ref.shape[0] > t_max:
-            audio_sum = np.zeros_like(audio)
-            for i in range(WINDOW):
-                audio_sum += np.abs(audio_ref[i : i - WINDOW])
+            audio_sum = np.convolve(np.abs(audio_ref), np.ones(WINDOW, dtype=np.float32), mode="valid")[: audio.shape[0]]
             for t in range(t_center, audio.shape[0], t_center):
                 win = audio_sum[t - t_query : t + t_query]
-                split_points.append(t - t_query + int(np.where(win == win.min())[0][0]))
+                split_points.append(t - t_query + int(np.argmin(win)))
 
         audio_pad = np.asarray(np.pad(audio, (t_pad, t_pad), mode="reflect"), dtype=np.float32)
         p_len = audio_pad.shape[0] // WINDOW
@@ -218,18 +193,14 @@ def convert_voice_iter(
         continuous_f0 = continuous_f0[:p_len].to(device=device, dtype=torch.float32).unsqueeze(0)
         yield "running", f"Extracted F0 with {f0_method}", None
 
-        layer = hubert_output_layer(model.version)
-        segments: list[np.ndarray] = []
-        total_segments = len(split_points) + 1
-        start = 0
+        layer, segments, total_segments, start = hubert_output_layer(model.version), [], len(split_points) + 1, 0
         for idx, raw_sp in enumerate([*split_points, None]):
             sp = None if raw_sp is None else raw_sp // WINDOW * WINDOW
             seg_audio = audio_pad[start:] if sp is None else audio_pad[start : sp + t_pad2 + WINDOW]
             p_end = None if sp is None else (sp + t_pad2) // WINDOW
             seg = _synthesize_segment(
                 content_model, model.net_g, seg_audio,
-                coarse_pitch[:, start // WINDOW : p_end],
-                continuous_f0[:, start // WINDOW : p_end],
+                coarse_pitch[:, start // WINDOW : p_end], continuous_f0[:, start // WINDOW : p_end],
                 is_half=is_half, output_layer=layer,
             )
             segments.append(seg[t_pad_tgt:-t_pad_tgt])
@@ -238,13 +209,10 @@ def convert_voice_iter(
                 start = sp
 
         audio_opt = np.asarray(np.concatenate(segments), dtype=np.float32)
-        peak = float(np.abs(audio_opt).max()) if audio_opt.size else 0.0
-        if peak > 0.99:
+        if audio_opt.size and (peak := float(np.abs(audio_opt).max())) > 0.99:
             audio_opt = np.asarray(audio_opt / peak * 0.99, dtype=np.float32)
         del coarse_pitch, continuous_f0
         empty_cache()
         yield "success", "Conversion completed.", (model.target_sr, audio_opt)
     except Exception as err:
-        msg = _oom_message("converting audio", err) if is_cuda_oom(err) else f"Failed with error:\n{traceback.format_exc()}"
-        logger.warning(msg)
-        yield "error", msg, None
+        yield "error", _format_error("converting audio", err), None

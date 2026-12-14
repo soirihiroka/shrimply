@@ -192,7 +192,7 @@ fn evaluate(
     );
     let width = a.positive_f64("width", 2.5)?;
     let ink = paint_or(a, "fill", "blue3")?;
-    let mut shade = |chart: &mut Chart<'_>, key, pts, upper, base, default_opacity| {
+    let shade = |chart: &mut Chart<'_>, key, pts, upper, base, default_opacity| {
         chart.filled_area(
             key,
             pts,

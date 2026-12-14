@@ -163,45 +163,48 @@ impl Runtime<'_, '_> {
         Arc::new(animation)
     }
     pub(super) fn signal_in(&self, expr: &Expr, env: &Env) -> bool {
-        fn check(
+        fn check_node(
             runtime: &Runtime<'_, '_>,
-            expr: &Expr,
+            node: &Expr,
             env: &Env,
             visited: &mut BTreeSet<String>,
         ) -> bool {
-            let mut found = false;
-            expr.visit_while(&mut |node| {
-                if runtime
-                    .resolve_binding(node, env)
-                    .is_some_and(Binding::is_dynamic)
-                {
-                    found = true;
-                } else if let ExprKind::Call { callee, .. } = &node.kind
-                    && let Some(Binding::Value(Value::Function { key, .. })) =
-                        runtime.resolve_binding(callee, env)
-                    && visited.insert(key.clone())
-                    && let Some(group) = runtime.function_group(key)
-                {
-                    found = group.clauses.iter().any(|function| {
-                        runtime.globals.get(&function.module).is_some_and(|scope| {
-                            let mut hit = false;
-                            for statement in &function.body {
-                                statement.visit_expressions(&mut |e| {
-                                    hit = hit || check(runtime, e, scope, visited);
-                                });
-                                if hit {
-                                    break;
-                                }
+            if matches!(
+                runtime.resolve_binding(node, env),
+                Some(Binding::Reactive(_) | Binding::Value(Value::Signal(_)))
+            ) {
+                return true;
+            }
+            if let ExprKind::Call { callee, .. } = &node.kind
+                && let Some(Binding::Value(Value::Function { key, .. })) =
+                    runtime.resolve_binding(callee, env)
+                && visited.insert(key.clone())
+                && let Some(group) = runtime.function_group(key)
+            {
+                return group.clauses.iter().any(|function| {
+                    runtime.globals.get(&function.module).is_some_and(|scope| {
+                        let mut hit = false;
+                        for statement in &function.body {
+                            statement.visit_expressions(&mut |e| {
+                                hit = hit || check_node(runtime, e, scope, visited);
+                            });
+                            if hit {
+                                break;
                             }
-                            hit
-                        })
-                    });
-                }
-                !found
-            });
-            found
+                        }
+                        hit
+                    })
+                });
+            }
+            false
         }
-        check(self, expr, env, &mut BTreeSet::new())
+        let mut visited = BTreeSet::new();
+        let mut found = false;
+        expr.visit_while(&mut |node| {
+            found = check_node(self, node, env, &mut visited);
+            !found
+        });
+        found
     }
     pub(super) fn retain_constructor_signals(
         &mut self,
@@ -219,13 +222,15 @@ impl Runtime<'_, '_> {
             return Ok(());
         };
         let offset = usize::from(has_receiver);
-        let arg_name = |index, label: &Option<String>| {
-            label
-                .as_deref()
-                .or_else(|| builtin.parameters.get(index + offset).map(|p| p.name))
-        };
+        fn arg_name<'a>(
+            builtin: &'static prelude::Builtin,
+            index: usize,
+            label: Option<&'a str>,
+        ) -> Option<&'a str> {
+            label.or_else(|| builtin.parameters.get(index).map(|p| p.name))
+        }
         for (index, ((label, expr), observed)) in args.iter().zip(observed).enumerate() {
-            let label = arg_name(index, label).unwrap_or("");
+            let label = arg_name(builtin, index + offset, label.as_deref()).unwrap_or("");
             let projection = crate::spatial::retained_property(name, label)
                 .or_else(|| crate::charts::retained_property(name, label));
             if label == "children" && projection.is_none() {
@@ -295,10 +300,9 @@ impl Runtime<'_, '_> {
                 ]
                 .into_iter()
                 .filter(|(axis, _)| {
-                    !args
-                        .iter()
-                        .enumerate()
-                        .any(|(i, (l, _))| arg_name(i, l) == Some(*axis))
+                    !args.iter().enumerate().any(|(i, (l, _))| {
+                        arg_name(builtin, i + offset, l.as_deref()) == Some(*axis)
+                    })
                 })
                 .map(|(_, property)| property)
                 .collect()
@@ -615,7 +619,7 @@ impl Runtime<'_, '_> {
                 }
             }
             if let ExprKind::Call { args, .. } = &value.kind {
-                for (name, argument) in args {
+                for (name, argument) in args.iter() {
                     if let Some(name) = name
                         && references_any(argument, locals)
                     {

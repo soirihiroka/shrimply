@@ -6,6 +6,10 @@ use crate::{
 use ebi_core::{args::Args, *};
 
 macro_rules! animations {
+    (@ease) => { easing_type() };
+    (@ease $ce:tt) => { Type::union_of([easing_type(), Type::curve(Type::number())]) };
+    (@dur) => { Fraction::new(3u64, 10u64) };
+    (@dur $dur:expr) => { $dur };
     ($( $kind:ident => $name:literal, $doc:literal, $easing:ident $(, to: $to:expr)? $(, extra: [$($extra:expr),*])? $(, dur: $dur:expr)? $(, curve_ease: $ce:tt)?; )*) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         enum Kind { $($kind),* }
@@ -14,22 +18,16 @@ macro_rules! animations {
             static DEFINITIONS: std::sync::OnceLock<Vec<Definition>> = std::sync::OnceLock::new();
             DEFINITIONS.get_or_init(|| {
                 let target = Type::union_of([Type::Element, Type::list(Type::Element)]);
-                let position = Type::coordinates();
-                let _ = &position;
                 vec![$({
                     let mut parameters = vec![req("element", target.clone())];
                     $( parameters.push(req("to", $to)); )?
-                    let mut ease = easing_type();
-                    $( let _ = stringify!($ce); ease = Type::union_of([ease, Type::curve(Type::number())]); )?
                     parameters.extend([
                         opt("duration", crate::animation_plan::duration_type()),
-                        opt("ease", ease),
+                        opt("ease", animations!(@ease $($ce)?)),
                     ]);
                     $( parameters.extend([$($extra),*]); )?
-                    let mut default = Fraction::new(3u64, 10u64);
-                    $( default = $dur; )?
                     let mut builtin = Builtin::pure($name, $doc, parameters, Type::Animation, execute)
-                        .with_timing(crate::timing::Timing { default, easing: Easing::$easing });
+                        .with_timing(crate::timing::Timing { default: animations!(@dur $($dur)?), easing: Easing::$easing });
                     crate::prelude::finalize(&mut builtin);
                     Definition { builtin, wrapper: stringify!($kind), kind: Kind::$kind }
                 }),*]
@@ -46,8 +44,8 @@ pub(crate) struct Definition {
 
 animations! {
     MoveTo => "Element.move_to", "Animate this element to an absolute position or along a two-dimensional Curve.", Spring,
-        to: Type::union_of([position.clone(), Type::curve(position.clone())]);
-    Shift => "Element.shift", "Animate this element by a relative displacement.", Spring, to: position.clone();
+        to: Type::union_of([Type::coordinates(), Type::curve(Type::coordinates())]);
+    Shift => "Element.shift", "Animate this element by a relative displacement.", Spring, to: Type::coordinates();
     RotateTo => "Element.rotate_to", "Animate this element to an absolute rotation.", Spring, to: Type::angle();
     ScaleTo => "Element.scale_to", "Animate this element to an absolute scale factor.", Spring, to: Type::number();
     FillTo => "Element.fill_to", "Animate this element's fill to a new paint.", Smootherstep, to: Type::Color;

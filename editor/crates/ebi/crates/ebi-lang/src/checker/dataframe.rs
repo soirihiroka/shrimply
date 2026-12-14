@@ -57,7 +57,7 @@ impl Checker<'_> {
         span: Span,
     ) -> Result<Type, Diagnostic> {
         if !groups.is_empty() {
-            return Err(self.error("S122", format!("{}", frame::GROUPED_ROWS_ERROR), index.span));
+            return Err(self.error("S122", frame::GROUPED_ROWS_ERROR, index.span));
         }
         let schema = match row {
             Type::Record(schema) => schema,

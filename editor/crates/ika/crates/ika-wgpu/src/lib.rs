@@ -33,6 +33,17 @@ fn submit(
     Ok(submission)
 }
 
+#[cfg(any(feature = "scene", target_arch = "wasm32"))]
+pub(crate) fn check_dimensions(device: &wgpu::Device, size: [u32; 2]) -> Result<(), String> {
+    let max_texture = device.limits().max_texture_dimension_2d;
+    if size.iter().any(|&side| side == 0 || side > max_texture) {
+        return Err(format!(
+            "WebGPU output dimensions must be between 1 and {max_texture}"
+        ));
+    }
+    Ok(())
+}
+
 /// Allocate a single-layer 2D render or sampled texture.
 pub fn texture_2d(
     device: &wgpu::Device,
@@ -66,12 +77,7 @@ pub fn copy_external_rgba(
     source: &wgpu::ExternalImageSource,
 ) -> Result<wgpu::Texture, String> {
     let size = [source.width(), source.height()];
-    let max = device.limits().max_texture_dimension_2d;
-    if size.iter().any(|&side| side == 0 || side > max) {
-        return Err(format!(
-            "WebGPU image dimensions must be between 1 and {max}"
-        ));
-    }
+    check_dimensions(device, size)?;
     let texture = texture_2d(
         device,
         "Ika browser video",

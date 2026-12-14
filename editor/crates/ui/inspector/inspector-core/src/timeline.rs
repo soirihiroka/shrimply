@@ -236,7 +236,7 @@ impl InspectorController {
         if !edit(&mut value, runtime)? {
             return Ok(());
         }
-        self.commit_timeline_json(target, kind, path, serialize_value(&value), commit)
+        self.commit_timeline_json(target, kind, path, crate::present::json(&value), commit)
     }
 
     pub(crate) fn store_keyframe_clipboard(
@@ -371,7 +371,7 @@ impl InspectorController {
         self.set_live_keyframe_graph_value_with_commit(
             target,
             path,
-            serialize_value(&value),
+            crate::present::json(&value),
             commit,
         )?;
         Ok(moves.into_iter().map(|(_, time)| time).collect())
@@ -515,7 +515,7 @@ impl InspectorController {
             target,
             EditKind::Structural,
             path,
-            serialize_value(&value),
+            crate::present::json(&value),
             commit,
         )?;
         Ok(pasted.len())
@@ -736,7 +736,7 @@ impl InspectorController {
         self.set_live_keyframe_graph_value_with_commit(
             target,
             path,
-            serialize_value(&value),
+            crate::present::json(&value),
             commit,
         )?;
         Ok(moves.iter().map(|c| c.1).collect())
@@ -922,10 +922,6 @@ impl InspectorController {
             error: outcome.error,
         })
     }
-}
-
-pub(crate) fn serialize_value<T: Serialize>(value: &T) -> Value {
-    serde_json::to_value(value).expect("timeline value must serialize")
 }
 
 fn edit_text_value(

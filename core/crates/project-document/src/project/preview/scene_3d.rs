@@ -14,7 +14,7 @@ use shrimply_visual_modifiers::{
 };
 
 use super::super::{VisualItem, VisualSource};
-use super::{DragPreview, DragProvider, edit_outcome, finish_drag_response, set_value, target_mut};
+use super::{DragPreview, DragProvider, cancel_snapshot, edit_outcome, set_value, target_mut};
 
 const POSITION_RADIUS: f32 = 7.0;
 const ARROW_LENGTH: f32 = 48.0;
@@ -83,6 +83,18 @@ struct SceneHandler {
     drag: Option<Drag>,
 }
 
+macro_rules! resolve_3d_transform {
+    ($transform:expr, $builder:expr) => {
+        ResolvedTransform3D {
+            position: $builder.resolve(&($transform).position),
+            anchor: $builder.resolve(&($transform).anchor),
+            rotation_degrees: $builder.resolve(&($transform).rotation_degrees),
+            rotation_order: $builder.resolve(&($transform).rotation_order),
+            scale: $builder.resolve(&($transform).scale),
+        }
+    };
+}
+
 macro_rules! resolve_camera_and_model {
     ($scene:expr, $builder:expr) => {
         (
@@ -98,26 +110,16 @@ macro_rules! resolve_camera_and_model {
     };
 }
 
-macro_rules! resolve_3d_transform {
-    ($transform:expr, $builder:expr) => {
-        ResolvedTransform3D {
-            position: $builder.resolve(&($transform).position),
-            anchor: $builder.resolve(&($transform).anchor),
-            rotation_degrees: $builder.resolve(&($transform).rotation_degrees),
-            rotation_order: $builder.resolve(&($transform).rotation_order),
-            scale: $builder.resolve(&($transform).scale),
-        }
-    };
-}
-
-macro_rules! apply_3d_transform_edit {
-    ($transform:expr, $time:expr, $edit:expr) => {
-        match $edit {
-            Edit::Position(value) => set_value(&mut ($transform).position, $time, value),
-            Edit::Rotation(value) => set_value(&mut ($transform).rotation_degrees, $time, value),
-            Edit::Scale(value) => set_value(&mut ($transform).scale, $time, value),
-        }
-    };
+fn apply_transform_3d_edit(
+    transform: &mut shrimply_scene_3d::Transform3d,
+    time: super::super::Time,
+    edit: Edit,
+) -> bool {
+    match edit {
+        Edit::Position(value) => set_value(&mut transform.position, time, value),
+        Edit::Rotation(value) => set_value(&mut transform.rotation_degrees, time, value),
+        Edit::Scale(value) => set_value(&mut transform.scale, time, value),
+    }
 }
 
 fn viewport_scale(viewport: PreviewViewport) -> f32 {
@@ -380,7 +382,7 @@ impl SceneHandler {
                 let VisualSource::Gaussian(scene) = &mut item.content else {
                     panic!("Gaussian preview target is not Gaussian");
                 };
-                apply_3d_transform_edit!(&mut scene.model, time, edit)
+                apply_transform_3d_edit(&mut scene.model, time, edit)
             }
             _ => {
                 let effect = target_mut::<Scene3dModifierEffect>(edits, entry.target);
@@ -584,10 +586,13 @@ impl DragPreview for SceneHandler {
     fn cancel(&mut self, edits: &mut dyn PreviewEditSink) -> PreviewResponse {
         let changed = self.drag.take().is_some_and(|drag| drag.changed);
         self.hovered = None;
-        if changed {
-            *target_mut::<VisualItem>(edits, self.item_target) = self.snapshot.clone();
-        }
-        finish_drag_response(changed, false, true)
+        cancel_snapshot(
+            edits,
+            self.item_target,
+            self.snapshot.clone(),
+            changed,
+            true,
+        )
     }
 }
 
@@ -599,13 +604,13 @@ fn set_modifier_edit(
 ) -> bool {
     match (effect, kind, edit) {
         (Scene3dModifierEffect::Object(v), TargetKind::Model, edit) => {
-            apply_3d_transform_edit!(&mut v.transform, time, edit)
+            apply_transform_3d_edit(&mut v.transform, time, edit)
         }
         (Scene3dModifierEffect::Text(v), TargetKind::Model, edit) => {
-            apply_3d_transform_edit!(&mut v.transform, time, edit)
+            apply_transform_3d_edit(&mut v.transform, time, edit)
         }
         (Scene3dModifierEffect::Shape(v), TargetKind::Model, edit) => {
-            apply_3d_transform_edit!(&mut v.transform, time, edit)
+            apply_transform_3d_edit(&mut v.transform, time, edit)
         }
         (Scene3dModifierEffect::Ground(v), TargetKind::Ground, Edit::Position(next)) => {
             set_value(&mut v.position, time, next)

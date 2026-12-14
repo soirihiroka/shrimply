@@ -303,8 +303,10 @@ fn feature_control(
                 control =
                     control.layered(path, timeline.map(LayeredState::from).unwrap_or_default());
                 if let Some(timeline) = timeline {
-                    control =
-                        control.timeline(timeline.id, selector::step_graph(timeline, runtime));
+                    control = control.timeline(
+                        timeline.id,
+                        crate::keyframe_graph::step_graph(timeline, runtime),
+                    );
                 }
             }
             control

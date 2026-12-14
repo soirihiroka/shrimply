@@ -7977,8 +7977,6 @@ name = "shrimply-3dgs-shaders"
 version = "0.1.0"
 dependencies = [
  "panko",
- "serde",
- "serde_json",
  "shrimply-3dgs-core",
  "shrimply-slang-build",
 ]
@@ -8097,7 +8095,6 @@ dependencies = [
 name = "shrimply-blender-core"
 version = "0.1.0"
 dependencies = [
- "libc",
  "panko-core",
  "serde",
  "serde_json",
@@ -8689,7 +8686,6 @@ version = "0.1.0"
 dependencies = [
  "cached",
  "hashbrown 0.17.2",
- "libc",
  "objc2 0.6.5",
  "objc2-foundation 0.3.2",
  "panko-core",
@@ -8805,7 +8801,6 @@ dependencies = [
  "panko-geometry",
  "shrimply-affine-l1-stabilization",
  "shrimply-vision",
- "tracing",
 ]
 
 [[package]]

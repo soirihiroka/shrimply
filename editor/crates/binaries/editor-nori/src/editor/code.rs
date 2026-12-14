@@ -3,6 +3,8 @@
 pub(crate) mod copilot;
 
 use crate::{app::Action, view::Ui};
+#[cfg(not(target_arch = "wasm32"))]
+use copilot::Inline;
 use ebi_editor::surface::Editor;
 use nori_ui::{
     Button, Frame, ResolvedTheme, Role, ScrollAxes, canvas::Affine2, text_entry::CursorTimer,
@@ -19,6 +21,7 @@ use std::{
     sync::Arc,
     time::Duration,
 };
+use web_time::Instant;
 
 pub(crate) struct CodeField {
     pub editor: Editor,
@@ -337,8 +340,3 @@ impl Draft {
         changed
     }
 }
-
-use web_time::Instant;
-
-#[cfg(not(target_arch = "wasm32"))]
-use copilot::Inline;

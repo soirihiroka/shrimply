@@ -76,7 +76,7 @@ impl Composite {
         let pipeline = gpu::render_pipeline(
             device,
             "Ika translucent layer composite",
-            &pipeline_layout,
+            Some(&pipeline_layout),
             &shader,
             (bindings::VERTEX_ENTRY, bindings::FRAGMENT_ENTRY),
             None,

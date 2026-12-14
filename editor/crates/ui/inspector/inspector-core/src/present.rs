@@ -52,6 +52,12 @@ pub(crate) fn json(value: &impl Serialize) -> serde_json::Value {
     serde_json::to_value(value).expect("inspector value must serialize")
 }
 
+pub(crate) fn from_json<T: serde::de::DeserializeOwned>(
+    value: serde_json::Value,
+) -> Result<T, String> {
+    serde_json::from_value(value).map_err(|error| format!("invalid inspector value: {error}"))
+}
+
 pub(crate) fn enum_text(value: impl Serialize) -> String {
     match json(&value) {
         serde_json::Value::String(s) => s,
