@@ -89,7 +89,7 @@ impl<A: Copy + Eq + Hash, K: Clone + PartialEq, T: Theme + Copy + PartialEq> Rec
     ) {
         let total = (count as f32 * row_height - gap).max(0.0);
         scroll.set_extent(total, viewport.height());
-        let offset = scroll.offset() - leading_space;
+        let offset = scroll.displaced_offset(ui.theme.scroll_behavior()) - leading_space;
         let visible = if count == 0 || row_height <= 0.0 || viewport.height() <= 0.0 {
             0..0
         } else {
@@ -145,8 +145,8 @@ impl<A: Copy + Eq + Hash, K: Clone + PartialEq, T: Theme + Copy + PartialEq> Rec
             scroll.offset = (scroll.offset + anchor_delta).max(0.0);
         }
         scroll.set_extent(heights.total(), viewport.height());
-        let visible = heights.visible_range(scroll.offset(), viewport.height(), self.overscan);
-        let offset = scroll.offset();
+        let offset = scroll.displaced_offset(ui.theme.scroll_behavior());
+        let visible = heights.visible_range(offset.max(0.0), viewport.height(), self.overscan);
         self.render_slots(
             ui,
             viewport,

@@ -152,14 +152,10 @@ pub(super) fn on_scroll(runtime: &mut Scene, scroll: TimelineScrollEvent) {
     }
     runtime.cancel_scrollbars();
     let previous_zoom = runtime.view.seconds_per_pixel;
-    runtime.scroll.overscroll =
-        handle_scroll(&mut runtime.view, scroll, viewport, frame_step_seconds).map(
-            |(edge, distance)| TimelineOverscroll {
-                edge,
-                started_at: Instant::now(),
-                distance,
-            },
-        );
+    TimelineOverscroll::update(
+        &mut runtime.scroll.overscroll,
+        handle_scroll(&mut runtime.view, scroll, viewport, frame_step_seconds),
+    );
     if runtime.view.seconds_per_pixel != previous_zoom {
         runtime.save_zoom();
     }

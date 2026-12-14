@@ -167,6 +167,10 @@ impl DropdownState {
         }
     }
 
+    pub fn has_section_before(&self, index: usize) -> bool {
+        self.sections.binary_search(&index).is_ok()
+    }
+
     fn item(&mut self, index: usize) -> &mut MenuItem {
         self.measured = 0..0;
         Rc::make_mut(self.items.entry(index).or_default())

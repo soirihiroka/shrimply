@@ -44,7 +44,7 @@ impl GlassHandleStyle {
     };
 
     pub fn size(self, press: f32) -> Vec2 {
-        self.resting.lerp(self.expanded, press.clamp(0., 1.))
+        self.resting.lerp(self.expanded, press.max(0.))
     }
 }
 

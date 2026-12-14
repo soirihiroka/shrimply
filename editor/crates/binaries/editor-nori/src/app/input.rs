@@ -1220,11 +1220,19 @@ impl App {
                 .contains(point)
     }
 
-    fn pan(&mut self, origin: Vec2, delta: Vec2) {
+    fn pan(&mut self, origin: Vec2, delta: Vec2, gesture: bool) {
+        let behavior = self.appearance().style.scroll_behavior();
         if self.projects_at(origin)
             && let Screen::Launcher(launcher) = &mut self.screen
         {
-            launcher.projects.scroll(-delta.y, !launcher.refreshing());
+            launcher.projects.set_scroll_behavior(behavior);
+            if gesture {
+                launcher.projects.scroll(-delta.y, !launcher.refreshing());
+            } else {
+                launcher
+                    .projects
+                    .scroll_view(-delta.y, behavior, false, false);
+            }
         } else {
             self.scroll_at(origin, delta, TimelineScrollInput::Surface);
         }
@@ -1234,11 +1242,21 @@ impl App {
         self.cancel_touch_scroll();
         if let MouseScrollDelta::PixelDelta(pixels) = delta {
             if phase == TouchPhase::Started {
-                self.ui.trackpad = self
+                // macOS AppKit emits a second Started..Ended pair immediately (~8-16ms)
+                // after finger lift for trackpad momentum. Treat that continuation as
+                // momentum rather than a live finger pull.
+                self.ui.trackpad_momentum = self
                     .ui
-                    .pointer
-                    .position
-                    .map(nori_ui::scale::ScrollGesture::new);
+                    .last_trackpad_end
+                    .is_some_and(|ended| ended.elapsed() <= Duration::from_millis(40));
+                self.ui.trackpad = (!self.ui.trackpad_momentum)
+                    .then(|| {
+                        self.ui
+                            .pointer
+                            .position
+                            .map(nori_ui::scale::ScrollGesture::new)
+                    })
+                    .flatten();
             }
             if phase != TouchPhase::Cancelled
                 && let Some(origin) = self
@@ -1250,15 +1268,25 @@ impl App {
             {
                 let delta = pixels.to_logical::<f32>(self.window().scale_factor());
                 if delta.x != 0. || delta.y != 0. {
-                    self.pan(origin, Vec2::new(delta.x, delta.y));
+                    self.pan(
+                        origin,
+                        Vec2::new(delta.x, delta.y),
+                        self.ui.trackpad.is_some() && !self.ui.trackpad_momentum,
+                    );
                 }
             }
             if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
+                let was_momentum = std::mem::take(&mut self.ui.trackpad_momentum);
+                self.ui.last_trackpad_end =
+                    (!was_momentum && phase == TouchPhase::Ended).then(Instant::now);
                 self.ui.trackpad = None;
-                self.end_pull(phase == TouchPhase::Cancelled || self.ui.dialog.is_some());
+                self.end_pull(
+                    was_momentum || phase == TouchPhase::Cancelled || self.ui.dialog.is_some(),
+                );
             }
         } else {
             self.ui.trackpad = None;
+            self.ui.trackpad_momentum = false;
             self.scroll(delta);
         }
     }
@@ -1308,7 +1336,7 @@ impl App {
                         {
                             return;
                         }
-                        self.pan(origin, delta);
+                        self.pan(origin, delta, true);
                     }
                 }
                 TouchPhase::Ended | TouchPhase::Cancelled => {

@@ -75,7 +75,8 @@ use winit::{
 };
 
 const FRAME: Duration = Duration::from_micros(16_667);
-const IDLE_POLL: Duration = Duration::from_millis(50);
+const ACTIVE_POLL: Duration = Duration::from_millis(50);
+const EDITOR_IDLE_POLL: Duration = Duration::from_millis(500);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Action {
@@ -734,6 +735,11 @@ pub(crate) struct WindowState {
     touch_pointer: Option<u64>,
     frame_reaction: Option<Reaction>,
     retry_present: bool,
+    occluded: bool,
+    last_trackpad_end: Option<Instant>,
+    trackpad_momentum: bool,
+    #[cfg(target_os = "macos")]
+    pending_menu_command: Option<Command>,
     #[cfg(not(target_arch = "wasm32"))]
     last_canvas: Option<Canvas>,
     modifiers: ModifiersState,
@@ -1182,7 +1188,7 @@ impl App {
         }
         self.flush_scrub();
         self.reactive.flush();
-        if self.window_closed() {
+        if self.window_closed() || self.ui.occluded {
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
@@ -1370,6 +1376,34 @@ impl App {
         Ok(())
     }
 
+    fn idle_poll_interval(&self, just_updated: bool) -> Option<Duration> {
+        let active_job =
+            self.export.is_some() || !self.children.is_empty() || self.ui.dialog.is_some();
+        #[cfg(not(target_arch = "wasm32"))]
+        let active_job = active_job
+            || self.capture.is_some()
+            || !self.waiters.is_empty()
+            || matches!(self.screen, Screen::Loading(_));
+        if self.ui.occluded {
+            return active_job.then_some(EDITOR_IDLE_POLL);
+        }
+        if active_job || just_updated {
+            return Some(ACTIVE_POLL);
+        }
+        match &self.screen {
+            Screen::Launcher(launcher) => launcher.refreshing().then_some(ACTIVE_POLL),
+            #[cfg(not(target_arch = "wasm32"))]
+            Screen::Loading(_) => Some(ACTIVE_POLL),
+            Screen::Editor(editor) => Some(if editor.has_background_work() {
+                ACTIVE_POLL
+            } else {
+                EDITOR_IDLE_POLL
+            }),
+            #[cfg(not(target_arch = "wasm32"))]
+            Screen::Revision(_) => Some(EDITOR_IDLE_POLL),
+        }
+    }
+
     fn complete_later(&self) -> impl Fn(Completion) + Clone + use<> {
         let queue = self.completions.clone();
         let proxy = self.proxy.clone();
@@ -1382,6 +1416,12 @@ impl App {
     fn tick(&mut self, event_loop: &ActiveEventLoop) {
         #[cfg(target_arch = "wasm32")]
         self.poll_files();
+        #[cfg(target_os = "macos")]
+        if let Some(command) = self.ui.pending_menu_command.take() {
+            let res = self.command(command, None, event_loop);
+            self.report_err(res);
+            self.window().request_redraw();
+        }
         let pending = self.completions.take();
         for callback in pending {
             if let Err(e) = callback(self)
@@ -1519,7 +1559,7 @@ impl App {
                 }
             });
         }
-        if redraw {
+        if redraw && !self.ui.occluded {
             self.window().request_redraw();
         }
         #[cfg(target_arch = "wasm32")]
@@ -1528,7 +1568,9 @@ impl App {
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        let playback = matches!(&self.screen, Screen::Editor(editor) if player_state::snapshot(&editor.session.player_state).playing).then_some(now + FRAME);
+        let playback = (!self.ui.occluded
+            && matches!(&self.screen, Screen::Editor(editor) if player_state::snapshot(&editor.session.player_state).playing))
+            .then_some(now + FRAME);
         // Browser timer callbacks also run after input and redraw. Preserve the
         // project's frame deadline across those wakeups instead of drifting by
         // another display interval every time the event queue goes idle.
@@ -1541,22 +1583,31 @@ impl App {
             _ => None,
         };
 
-        let interval = if child_active
-            || self.ui.controls.animating
-            || self.ui.gesture.auto_scroll().is_some()
-            || self.ui.touch_scroll.animating()
-        {
-            FRAME
+        let animating = child_active
+            || (!self.ui.occluded
+                && (self.ui.controls.animating
+                    || self.ui.gesture.auto_scroll().is_some()
+                    || self.ui.touch_scroll.animating()));
+        let scheduled = [
+            (!self.ui.occluded).then_some(deadline).flatten(),
+            child_deadline,
+            playback,
+        ]
+        .into_iter()
+        .flatten()
+        .filter(|at| *at > now)
+        .min();
+        let next = if animating {
+            Some(scheduled.map_or(now + FRAME, |at| at.min(now + FRAME)))
+        } else if let Some(poll) = self.idle_poll_interval(redraw) {
+            Some(scheduled.map_or(now + poll, |at| at.min(now + poll)))
         } else {
-            IDLE_POLL
+            scheduled
         };
-        let next = [deadline, child_deadline]
-            .into_iter()
-            .flatten()
-            .filter(|deadline| *deadline > now)
-            .fold(now + interval, Instant::min);
-        let next = playback.map_or(next, |deadline| next.min(deadline));
-        event_loop.set_control_flow(ControlFlow::WaitUntil(next));
+        event_loop.set_control_flow(match next {
+            Some(at) => ControlFlow::WaitUntil(at),
+            None => ControlFlow::Wait,
+        });
     }
 }
 
@@ -1765,7 +1816,10 @@ impl ApplicationHandler<Event> for App {
                 // Web dispatches AboutToWait after the wake. Advance the clock
                 // there, but still request the reactive layer's redraw below.
                 #[cfg(not(target_arch = "wasm32"))]
-                self.tick(event_loop)
+                {
+                    self.tick(event_loop);
+                    return;
+                }
             }
             Event::ReportError(error) => self.report(error),
             #[cfg(not(target_arch = "wasm32"))]
@@ -1950,22 +2004,27 @@ impl App {
                 let previous = self.ui.pointer.position;
                 self.motion(point);
                 self.capture_relative_drag(point);
-                // Launcher hover visuals only change at control or scrollbar boundaries.
-                if let Screen::Launcher(launcher) = &self.screen
+                // Skip redraws on pointer motion when no control or scrollbar hover boundary changed.
+                let pure_controls = match (&self.screen, &self.ui.dialog) {
+                    (Screen::Launcher(launcher), dialog)
+                        if dialog.as_ref().is_none_or(|d| d.creation.is_some()) =>
+                    {
+                        !launcher.projects.dragging()
+                            && !launcher.sources.dragging()
+                            && launcher.projects.hit(previous.unwrap_or(point))
+                                == launcher.projects.hit(point)
+                            && launcher.sources.hit(previous.unwrap_or(point))
+                                == launcher.sources.hit(point)
+                    }
+                    (_, Some(dialog)) if dialog.panel.is_none() && dialog.fonts.is_none() => true,
+                    _ => false,
+                };
+                if pure_controls
                     && let Some(old) = previous
                     && !self.ui.pointer.pressed
                     && self.ui.controls.captured().is_none()
                     && self.ui.gesture.is_none()
                     && self.ui.dropdown.is_none()
-                    && self
-                        .ui
-                        .dialog
-                        .as_ref()
-                        .is_none_or(|dialog| dialog.creation.is_some())
-                    && !launcher.projects.dragging()
-                    && !launcher.sources.dragging()
-                    && launcher.projects.hit(old) == launcher.projects.hit(point)
-                    && launcher.sources.hit(old) == launcher.sources.hit(point)
                     && self.ui.controls.targets().iter().all(|target| {
                         target.hover_bounds.contains(old) == target.hover_bounds.contains(point)
                             && target.bounds.contains(old) == target.bounds.contains(point)
@@ -1990,7 +2049,9 @@ impl App {
                 );
             }
             WindowEvent::KeyboardInput { event, .. } if self.ui.presenter.is_none() => {
-                self.preview_key(&event.logical_key, false, event.repeat);
+                if !self.preview_key(&event.logical_key, false, event.repeat) {
+                    return;
+                }
             }
             WindowEvent::Ime(event) => self.ime(event),
             WindowEvent::ModifiersChanged(modifiers) => {
@@ -2010,7 +2071,10 @@ impl App {
                 }
             }
             WindowEvent::Moved(_)
-                if self.ui.dropdown.is_some() || matches!(self.screen, Screen::Launcher(_)) => {}
+                if self.ui.dropdown.is_some()
+                    || (matches!(self.screen, Screen::Launcher(_))
+                        && self.appearance().style == Style::LiquidGlass
+                        && self.gpu.as_ref().is_some_and(|g| g.transparent_surface)) => {}
             WindowEvent::Focused(true) => {
                 #[cfg(target_os = "android")]
                 {
@@ -2035,12 +2099,18 @@ impl App {
                 self.refresh_system_dark(Some(theme));
                 return;
             }
-            WindowEvent::Resized(_)
-            | WindowEvent::ScaleFactorChanged { .. }
-            | WindowEvent::Occluded(false) => {}
+            WindowEvent::Occluded(occluded) => {
+                self.ui.occluded = occluded;
+                if occluded {
+                    return;
+                }
+            }
+            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => {}
             _ => return,
         }
-        self.window().request_redraw();
+        if !self.ui.occluded {
+            self.window().request_redraw();
+        }
     }
 
     #[cfg(target_os = "android")]

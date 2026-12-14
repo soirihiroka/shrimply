@@ -219,11 +219,9 @@ impl<A: Copy + Eq + Hash> Scale<'_, A> {
             self.action,
             self.label,
             state,
-            frame.theme.button_appearance().timing,
+            frame.theme.button_appearance().spatial_timing,
         );
-        let style = frame
-            .theme
-            .scale_style(hover.clamp(0., 1.), press.clamp(0., 1.));
+        let style = frame.theme.scale_style(hover.clamp(0., 1.), press.max(0.));
         let vertical = self.axis == Axis::Vertical;
         let orient = |along, across| {
             if vertical {
@@ -276,11 +274,7 @@ impl<A: Copy + Eq + Hash> Scale<'_, A> {
         let thumb = Rect::from_center_size(center, size);
         let radius = size.min_element() * 0.5;
         if let ThumbDetail::Glass(glass) = style.detail {
-            GlassHandle::new(glass, style.thumb, press, state.pressed).paint(
-                painter.canvas(),
-                thumb,
-                1.,
-            );
+            GlassHandle::new(glass, style.thumb, press).paint(painter.canvas(), thumb, 1.);
         } else {
             let canvas = painter.canvas();
             canvas.offset_shadow(ika_rect(thumb), radius, vec2(0., 2.), 0., 4., style.shadow);

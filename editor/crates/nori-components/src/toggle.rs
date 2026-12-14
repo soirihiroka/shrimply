@@ -99,7 +99,7 @@ impl<A: Copy + Eq + Hash> Switch<'_, A> {
                 style.motion,
             ],
         );
-        let (position, press) = (position.clamp(0., 1.), press.clamp(0., 1.));
+        let (position, press) = (position.clamp(0., 1.), press.max(0.));
         if position != f32::from(u8::from(self.checked)) {
             let other = frame.theme.switch_style(nori_theme::ButtonState {
                 selected: !self.checked,
@@ -145,8 +145,7 @@ impl<A: Copy + Eq + Hash> Switch<'_, A> {
             painter.rect_filled(track, radius, style.state_layer);
             if let Some(glass) = style.glass {
                 let lens = Rect::from_center_size(thumb_center, glass.size(press) * scale);
-                GlassHandle::new(glass, style.thumb, press, state.pressed)
-                    .paint(canvas, lens, scale);
+                GlassHandle::new(glass, style.thumb, press).paint(canvas, lens, scale);
             } else {
                 if let Some(shadow) = style.shadow {
                     canvas.blur(shadow.sigma * scale, || {

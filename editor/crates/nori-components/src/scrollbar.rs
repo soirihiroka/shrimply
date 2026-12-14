@@ -68,18 +68,20 @@ impl ScrollView {
         draw: impl FnOnce(&mut Frame<'_, A, T>, Rect, f32),
     ) {
         list.set_extent(height, self.content.height());
-        self.clip(ui, |ui, content| draw(ui, content, list.offset()));
-        self.overlay(ui, list);
+        ui.controls.animating |= list.advance_overscroll();
+        let offset = list.displaced_offset(ui.theme.scroll_behavior());
+        self.clip(ui, |ui, content| draw(ui, content, offset));
+        self.paint_effects(ui, list);
+        self.indicator(ui, list);
     }
 
     /// Retained content records with clip(), then draws this part every frame
     /// so hover and rebound do not invalidate the mounted rows.
-    pub fn overlay<A: Copy + Eq + Hash, T: Theme>(
+    fn paint_effects<A: Copy + Eq + Hash, T: Theme>(
         self,
         ui: &mut Frame<'_, A, T>,
-        list: &mut VirtualList,
+        list: &VirtualList,
     ) {
-        ui.controls.animating |= list.advance_overscroll();
         if list.overscroll() != 0. {
             ui.draw(
                 ScrollViewEffects::new(nori_theme::ScrollEffect {
@@ -90,6 +92,15 @@ impl ScrollView {
                 self.viewport,
             );
         }
+    }
+
+    pub fn overlay<A: Copy + Eq + Hash, T: Theme>(
+        self,
+        ui: &mut Frame<'_, A, T>,
+        list: &mut VirtualList,
+    ) {
+        ui.controls.animating |= list.advance_overscroll();
+        self.paint_effects(ui, list);
         self.indicator(ui, list);
     }
 

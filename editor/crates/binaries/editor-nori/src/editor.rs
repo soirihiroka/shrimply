@@ -268,6 +268,20 @@ impl Editor {
         }
     }
 
+    pub fn has_background_work(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        let native = !self.retiring.is_empty()
+            || (self.scopes_visible && self.scope.pending())
+            || self.inspection.as_ref().is_some_and(|i| i.video.is_some())
+            || shrimply_editor_state::live_state::is_recording();
+        #[cfg(target_arch = "wasm32")]
+        let native = false;
+        native
+            || self.surface.frame_pending()
+            || self.fullscreen_until.is_some()
+            || self.inspector_state.performance.is_some()
+    }
+
     pub fn poll(&mut self, bounds: &Layout) -> (bool, Option<String>) {
         let update = self.session.poll(true);
         let mut redraw = update.title.is_some();

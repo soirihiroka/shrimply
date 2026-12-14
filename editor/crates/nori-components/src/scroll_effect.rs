@@ -1,6 +1,6 @@
 use crate::{
     Component, Frame, Theme,
-    canvas::{Rect, Stroke, TimelinePainter, ika_rect, vec2},
+    canvas::{Rect, TimelinePainter, ika_rect, vec2},
     icon,
     math::{activity_elapsed, hbar, is_empty, square_at},
 };
@@ -9,12 +9,49 @@ use panko::{Color, Vec2};
 
 pub use nori_theme::{OVERSHOOT_MAX_DISTANCE, OVERSHOOT_VISIBLE_DISTANCE, overshoot_distance};
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Edge {
     Left,
     Right,
     Top,
     Bottom,
+}
+
+#[derive(Clone, Copy)]
+pub struct EdgeOverscroll {
+    pub edge: Edge,
+    started_at: web_time::Instant,
+    distance: f64,
+}
+
+impl EdgeOverscroll {
+    pub fn update(slot: &mut Option<Self>, next: Option<(Edge, f64)>) {
+        *slot = next.map(|(edge, distance)| {
+            if let Some(prev) = *slot
+                && prev.edge == edge
+                && overshoot_distance(prev.distance, prev.started_at.elapsed()) >= distance
+            {
+                prev
+            } else {
+                Self {
+                    edge,
+                    started_at: web_time::Instant::now(),
+                    distance,
+                }
+            }
+        });
+    }
+
+    pub fn sample(slot: &mut Option<Self>) -> Option<(Edge, f64)> {
+        let sampled = (*slot).and_then(|o| {
+            let d = overshoot_distance(o.distance, o.started_at.elapsed());
+            (d > OVERSHOOT_VISIBLE_DISTANCE).then_some((o.edge, d))
+        });
+        if sampled.is_none() {
+            *slot = None;
+        }
+        sampled
+    }
 }
 
 /// GTK snapshots each overshoot node in a strip the size of the
@@ -111,6 +148,62 @@ impl ScrollEffectPainter for IkaEffects<'_, '_> {
             refreshing,
             glyph,
         } = visual;
+        let elapsed = activity_elapsed();
+        if matches!(glyph, RefreshGlyph::RadialBars) {
+            const PETALS: usize = 12;
+            const DEADZONE: f32 = 0.15;
+            if !refreshing && progress <= DEADZONE {
+                return;
+            }
+            let reveal = if refreshing {
+                1.0
+            } else {
+                ((progress - DEADZONE) / (1.0 - DEADZONE)).clamp(0.0, 1.0)
+            };
+            let armed = !refreshing && progress >= 1.0;
+            let scale = if refreshing {
+                (travel / (diameter * 1.4).max(1.0)).clamp(0.0, 1.0)
+            } else if armed {
+                1.06
+            } else {
+                0.76 + 0.24 * reveal
+            };
+            if scale <= 0.05 {
+                return;
+            }
+            let center = vec2(self.bounds.center().x, self.bounds.top() + travel * 0.5);
+            let radius = diameter * 0.5 * scale;
+            let inner = radius * 0.46;
+            let outer = radius * 0.96;
+            let stroke = ika::draw::StrokeOptions::default()
+                .with_line_width((diameter * 0.095 * scale).max(1.2))
+                .with_line_cap(ika::draw::LineCap::Round);
+            let phase = (elapsed.as_secs_f32() * PETALS as f32 / 0.85) % PETALS as f32;
+            let clipped = self.painter.with_clip_rect(self.bounds);
+            let canvas = clipped.canvas();
+            for index in 0..PETALS {
+                let opacity = if refreshing {
+                    let delta = (phase - index as f32).rem_euclid(PETALS as f32);
+                    (0.18 + 0.72 * (-delta * 0.28).exp()) * scale
+                } else {
+                    let petal = (reveal * PETALS as f32 - index as f32).clamp(0.0, 1.0);
+                    if petal <= 0.0 {
+                        continue;
+                    }
+                    petal * if armed { 0.85 } else { 0.58 }
+                };
+                let angle = std::f32::consts::TAU * index as f32 / PETALS as f32;
+                let dir = vec2(angle.sin(), -angle.cos());
+                let start = center + dir * inner;
+                let end = center + dir * outer;
+                let mut builder = ika::draw::Path::builder();
+                builder.begin(lyon_path::math::point(start.x, start.y));
+                builder.line_to(lyon_path::math::point(end.x, end.y));
+                builder.end(false);
+                canvas.stroke(&builder.build(), foreground.alpha_multiply(opacity), stroke);
+            }
+            return;
+        }
         let center = vec2(
             self.bounds.center().x,
             self.bounds.top() + travel - diameter * 0.5,
@@ -123,25 +216,6 @@ impl ScrollEffectPainter for IkaEffects<'_, '_> {
         } else {
             diameter * 0.5
         };
-        let elapsed = activity_elapsed();
-        if matches!(glyph, RefreshGlyph::RadialBars) {
-            const BARS: u32 = 8;
-            let phase = ((elapsed.as_millis() / 100) % u128::from(BARS)) as u32;
-            for index in 0..BARS {
-                let angle = std::f32::consts::TAU * index as f32 / BARS as f32;
-                let dir = vec2(angle.sin(), -angle.cos());
-                let opacity = if refreshing {
-                    1.0 - ((phase + BARS - index) % BARS) as f32 / BARS as f32
-                } else {
-                    (progress * BARS as f32 - index as f32).clamp(0.0, 1.0)
-                };
-                self.painter.line_segment(
-                    [center + dir * (size / 4.0), center + dir * (size / 2.0)],
-                    Stroke::new(size / 10.0, foreground.alpha_multiply(opacity)),
-                );
-            }
-            return;
-        }
         let glyph = square_at(center, size);
         if refreshing {
             crate::spinner::draw(self.painter.canvas(), glyph, foreground, elapsed);

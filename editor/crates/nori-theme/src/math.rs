@@ -60,17 +60,36 @@ pub(super) const NAVIGATION: Timing = Timing {
     easing: |t| critical(t * 0.3 * 1000_f64.sqrt()),
 };
 
-// gtkkineticscrolling.c, initial velocity zero. GtkScrolledWindow uses
-// friction 20. The maximum displacement settles below 0.1px within 1s.
+// Crisp critically-damped edge overshoot decay (~240ms to <1px, ~360ms to <0.1px).
 pub const OVERSHOOT_MAX_DISTANCE: f64 = 100.;
 pub const OVERSHOOT_VISIBLE_DISTANCE: f64 = 0.1;
 pub fn overshoot_distance(distance: f64, elapsed: Duration) -> f64 {
-    distance * (1. - critical(10. * elapsed.as_secs_f64()))
+    distance * (1. - critical(22. * elapsed.as_secs_f64()))
 }
 pub(super) const REBOUND: Timing = Timing {
-    duration: Duration::from_secs(1),
-    easing: |t| critical(10. * t),
+    duration: Duration::from_millis(380),
+    easing: |t| critical(22. * 0.38 * t),
 };
+
+// Apple Liquid Glass interactive spring (slight tactile bounce on press/release).
+pub(crate) const APPLE_SPRING: Timing = Timing {
+    duration: Duration::from_millis(380),
+    easing: |t| damped_response(0.38 * t, 22.0, 0.72),
+};
+
+// Apple NSScrollView/UIScrollView elastic rubber-band spring-back.
+pub(crate) const APPLE_REBOUND: Timing = Timing {
+    duration: Duration::from_millis(420),
+    easing: |t| damped_response(0.42 * t, 17.5, 0.90),
+};
+
+/// Apple UIScrollView/NSScrollView asymptotic rubber-band resistance curve.
+pub fn rubber_band(pull: f32, limit: f32, coefficient: f32) -> f32 {
+    let d = pull.abs();
+    let c = coefficient.max(0.01);
+    let max = limit.max(1.0);
+    ((c * d * max) / (max + c * d)).copysign(-pull)
+}
 
 fn critical(phase: f64) -> f64 {
     1. - (1. + phase) * (-phase).exp()

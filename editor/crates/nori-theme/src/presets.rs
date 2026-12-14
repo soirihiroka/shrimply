@@ -1,5 +1,8 @@
 use super::chrome::MATERIAL_DIALOG_RADIUS;
-use super::math::{FAST_EFFECTS, FAST_SPATIAL, NAVIGATION, OVERSHOOT_MAX_DISTANCE, REBOUND, SHEET};
+use super::math::{
+    APPLE_REBOUND, APPLE_SPRING, FAST_EFFECTS, FAST_SPATIAL, NAVIGATION, OVERSHOOT_MAX_DISTANCE,
+    REBOUND, SHEET,
+};
 use super::{
     ButtonAppearance, ButtonStyle, CaptionStyle, DismissPlacement, DropdownIndicator,
     DropdownPlacement, DropdownStyle, HeaderStyle, ModalStyle, ModalTransition, PlatformPalette,
@@ -260,6 +263,7 @@ pub(crate) const LIQUID_GLASS: StyleSpec = StyleSpec {
     label: "LiquidGlass",
     button: ButtonAppearance {
         radius: 6.0,
+        spatial_timing: APPLE_SPRING,
         ..ButtonAppearance::DEFAULT
     },
     surfaces: SurfaceShapes {
@@ -312,7 +316,13 @@ pub(crate) const LIQUID_GLASS: StyleSpec = StyleSpec {
         scrim_opacity: 0.32,
         ..ModalStyle::DEFAULT
     },
-    scroll_behavior: ScrollBehavior::DEFAULT,
+    scroll_behavior: ScrollBehavior {
+        overshoot_limit: Some(120.0),
+        refresh_threshold: 72.0,
+        pull_multiplier: 0.55,
+        displace_content: true,
+        rebound: APPLE_REBOUND,
+    },
     stepper: StepperStyle::Vertical {
         size: Vec2::new(20., 28.),
         spacing: 4.,

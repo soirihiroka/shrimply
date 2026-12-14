@@ -56,6 +56,8 @@ pub struct VirtualList {
     pull: f32,
     behavior: ScrollBehavior,
     rebound: Transition,
+    refresh_rest: f32,
+    refresh_dismissing: bool,
     release: Option<Instant>,
     wheel_pull: bool,
 }
@@ -227,28 +229,67 @@ impl VirtualList {
     }
 
     pub fn pull_progress(&self) -> f32 {
-        if self.wheel_pull {
+        if self.wheel_pull || self.refresh_dismissing {
             return 0.;
         }
         (self.overscroll() / self.behavior.refresh_threshold.max(1.0)).clamp(0.0, 1.0)
+    }
+
+    /// Effective scroll offset including elastic content displacement when enabled.
+    pub fn displaced_offset(&self, behavior: ScrollBehavior) -> f32 {
+        self.offset
+            - if behavior.displace_content {
+                self.overscroll()
+            } else {
+                0.0
+            }
     }
 
     pub fn set_scroll_behavior(&mut self, behavior: ScrollBehavior) {
         self.behavior = behavior;
     }
 
+    /// Set the resting top displacement while a pull-to-refresh is active.
+    /// Transitions smoothly using the theme spring when entering or leaving refresh.
+    pub fn set_refresh_rest(&mut self, rest: f32) {
+        let rest = rest.max(0.0);
+        if (self.refresh_rest - rest).abs() <= f32::EPSILON {
+            return;
+        }
+        let current = self.overscroll();
+        self.refresh_dismissing = self.refresh_rest > 0.0 && rest == 0.0;
+        self.refresh_rest = rest;
+        if self.pull == 0.0 {
+            self.rebound = Transition::new(f64::from(current));
+            let _ = self
+                .rebound
+                .advance(Instant::now(), f64::from(rest), self.behavior.rebound);
+        }
+    }
+
+    fn rubber_band_limit(&self) -> f32 {
+        self.behavior
+            .overshoot_limit
+            .unwrap_or(self.behavior.refresh_threshold * 2.0)
+            .max(self.behavior.refresh_threshold * 1.5)
+            .max(1.0)
+    }
+
     pub fn overscroll(&self) -> f32 {
         if self.pull == 0.0 {
             self.rebound.value() as f32
+        } else if self.behavior.displace_content {
+            nori_theme::rubber_band(
+                self.pull,
+                self.rubber_band_limit(),
+                self.behavior.pull_multiplier,
+            )
         } else {
             -self.pull * self.behavior.pull_multiplier
         }
     }
 
     pub fn advance_overscroll(&mut self) -> bool {
-        if self.release.is_none() && !self.rebound.pending() {
-            return false;
-        }
         let now = Instant::now();
         if let Some(release) = self.release {
             if now < release {
@@ -256,7 +297,26 @@ impl VirtualList {
             }
             self.end_gesture(true);
         }
-        self.rebound.advance(now, 0.0, self.behavior.rebound)
+        if self.pull != 0.0 {
+            return false;
+        }
+        let delta = (self.rebound.value() as f32 - self.refresh_rest).abs();
+        if !self.rebound.pending() && delta <= 0.05 {
+            if delta > 0.0 {
+                self.rebound = Transition::new(f64::from(self.refresh_rest));
+            }
+            if self.refresh_rest == 0.0 {
+                self.refresh_dismissing = false;
+            }
+            return false;
+        }
+        let running =
+            self.rebound
+                .advance(now, f64::from(self.refresh_rest), self.behavior.rebound);
+        if !running && self.refresh_rest == 0.0 {
+            self.refresh_dismissing = false;
+        }
+        running
     }
 
     /// Standard viewport scrolling never triggers pull-to-refresh.
@@ -277,13 +337,21 @@ impl VirtualList {
         }
     }
 
-    /// GTK waits 50ms after the last detent before releasing the edge.
+    /// Release wheel/momentum edge bounce promptly after the last scroll sample.
     fn wheel(&mut self, delta: f32) {
         let edge = self.behavior.overshoot_limit.is_some() && self.limit > 0.;
-        self.scroll(delta, edge);
+        let damped = if self.behavior.displace_content && delta.is_finite() {
+            let clamped = (self.offset + delta).clamp(0.0, self.limit);
+            let in_bounds = clamped - self.offset;
+            let overflow = delta - in_bounds;
+            in_bounds + overflow * 0.35
+        } else {
+            delta
+        };
+        self.scroll(damped, edge);
         if self.pull != 0. {
             self.wheel_pull = true;
-            self.release = Some(Instant::now() + std::time::Duration::from_millis(50));
+            self.release = Some(Instant::now() + std::time::Duration::from_millis(32));
         }
     }
 
@@ -299,17 +367,26 @@ impl VirtualList {
         let old = self.offset;
         self.release = None;
         self.wheel_pull = false;
+        self.refresh_dismissing = false;
         let remaining = self.offset.clamp(0.0, self.limit) + delta + self.pull;
         self.offset = remaining.clamp(0.0, self.limit);
-        self.rebound = Transition::default();
+        if self.refresh_rest == 0.0 || self.pull != 0.0 {
+            self.rebound = Transition::new(f64::from(self.refresh_rest));
+        }
         self.pull = if gesture {
-            let limit = self
-                .behavior
-                .overshoot_limit
-                .unwrap_or(self.behavior.refresh_threshold)
-                .max(1.0)
-                / self.behavior.pull_multiplier.max(0.01);
-            (remaining - self.offset).clamp(-limit, limit)
+            if self.behavior.displace_content {
+                let limit =
+                    self.rubber_band_limit() * 4.0 / self.behavior.pull_multiplier.max(0.01);
+                (remaining - self.offset).clamp(-limit, limit)
+            } else {
+                let limit = self
+                    .behavior
+                    .overshoot_limit
+                    .unwrap_or(self.behavior.refresh_threshold)
+                    .max(1.0)
+                    / self.behavior.pull_multiplier.max(0.01);
+                (remaining - self.offset).clamp(-limit, limit)
+            }
         } else {
             0.0
         };

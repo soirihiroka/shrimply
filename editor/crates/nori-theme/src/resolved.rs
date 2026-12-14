@@ -500,7 +500,7 @@ impl crate::Theme for ResolvedTheme {
             style.thumb = Color::WHITE;
             style.glass = Some(crate::GlassHandleStyle::LIQUID);
             style.motion = crate::math::SHEET;
-            style.press_motion = Some(self.button_appearance.timing);
+            style.press_motion = Some(crate::math::APPLE_SPRING);
             style.travel = 14.;
             style.padding = 2.0;
             style.track = if state.selected {

@@ -75,12 +75,7 @@ pub struct TimelineScrollEvent {
 
 pub use nori::slider::ScrollInput as TimelineScrollInput;
 
-#[derive(Clone, Copy)]
-pub struct TimelineOverscroll {
-    pub edge: TimelineOverscrollEdge,
-    pub started_at: Instant,
-    pub distance: f64,
-}
+pub use shrimply_components_nori::EdgeOverscroll as TimelineOverscroll;
 
 pub use shrimply_components_nori::Edge as TimelineOverscrollEdge;
 

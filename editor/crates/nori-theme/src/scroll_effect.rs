@@ -81,13 +81,18 @@ pub(crate) fn draw(
         } else {
             effect.pull_progress
         };
-        let (travel, diameter) = override_metrics.unwrap_or(if surface.is_transparent() {
+        let (base_travel, diameter) = override_metrics.unwrap_or(if surface.is_transparent() {
             (32.0, 18.0)
         } else {
             (behavior.refresh_threshold, 40.0)
         });
+        let travel = if behavior.displace_content {
+            effect.overscroll.max(0.0)
+        } else {
+            base_travel * progress
+        };
         painter.indicator(RefreshIndicator {
-            travel: travel * progress,
+            travel,
             diameter,
             surface,
             foreground,

@@ -9,11 +9,11 @@ pub struct GlassHandle {
 }
 
 impl GlassHandle {
-    pub fn new(style: GlassHandleStyle, thumb: Color, press: f32, held: bool) -> Self {
+    pub fn new(style: GlassHandleStyle, thumb: Color, press: f32) -> Self {
         Self {
             style,
             thumb,
-            lift: if held { press.clamp(0., 1.) } else { 0. },
+            lift: press.clamp(0., 1.),
         }
     }
 

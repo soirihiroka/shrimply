@@ -290,12 +290,7 @@ enum ActiveDrag {
     Pan { start_x: f64, start_scroll: f64 },
 }
 
-#[derive(Clone, Copy)]
-struct GraphOverscroll {
-    edge: Edge,
-    started_at: Instant,
-    distance: f64,
-}
+use shrimply_components_nori::EdgeOverscroll as GraphOverscroll;
 
 enum PendingMove {
     Optimistic(KeyframeGraph),
@@ -433,14 +428,7 @@ impl FrameGraphState {
                 bar.outline_color = bar.outline_color.alpha_multiply(frame.opacity);
                 bar
             });
-        let overscroll = self.overscroll.and_then(|o| {
-            let d =
-                shrimply_components_nori::overshoot_distance(o.distance, o.started_at.elapsed());
-            (d > shrimply_components_nori::OVERSHOOT_VISIBLE_DISTANCE).then_some((o.edge, d))
-        });
-        if overscroll.is_none() {
-            self.overscroll = None;
-        }
+        let overscroll = GraphOverscroll::sample(&mut self.overscroll);
         draw_state(self, painter, plot, height, scrollbar, overscroll);
         if let Some(ActiveDrag::SelectBox(Some(sb))) = self.active_drag {
             let (l, r, t, b) = sb.bounds();
@@ -1021,12 +1009,16 @@ impl FrameGraphState {
             None
         };
         self.view.scroll_seconds = target.clamp(min, max);
-        self.overscroll = edge.map(|(edge, dist)| GraphOverscroll {
-            edge,
-            started_at: Instant::now(),
-            distance: (dist / self.view.seconds_per_pixel)
-                .clamp(1.0, shrimply_components_nori::OVERSHOOT_MAX_DISTANCE),
-        });
+        GraphOverscroll::update(
+            &mut self.overscroll,
+            edge.map(|(edge, dist)| {
+                (
+                    edge,
+                    (dist / self.view.seconds_per_pixel)
+                        .clamp(1.0, shrimply_components_nori::OVERSHOOT_MAX_DISTANCE),
+                )
+            }),
+        );
     }
 
     fn scroll_should_propagate(&self, width: f64, delta: f64) -> bool {

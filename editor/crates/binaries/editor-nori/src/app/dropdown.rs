@@ -178,6 +178,14 @@ impl App {
                 state.accelerator(index, chord.label(settings::PLATFORM));
             }
         }
+        #[cfg(target_os = "macos")]
+        if self.appearance().style == Style::LiquidGlass
+            && !state.bottom_sheet
+            && let Anchor::Context(point, _) = anchor
+        {
+            self.show_macos_context_menu(point, &choices, &state);
+            return;
+        }
         state.command_menu();
         self.open_dropdown(anchor, choices, None, state);
         self.ui.dropdown.as_mut().unwrap().mark_commands();
@@ -297,6 +305,66 @@ impl App {
                 None
             }
             other => self.close_dropdown().then_some(other),
+        }
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl App {
+    fn show_macos_context_menu(
+        &mut self,
+        point: Vec2,
+        choices: &[Choice],
+        state: &nori_ui::DropdownState,
+    ) {
+        use nori_winit::popup::NativeMenuItem;
+
+        fn build(
+            choices: &[Choice],
+            state: Option<&nori_ui::DropdownState>,
+            commands: &mut Vec<Command>,
+        ) -> Vec<NativeMenuItem> {
+            let mut items = Vec::with_capacity(choices.len());
+            for (index, choice) in choices.iter().enumerate() {
+                if matches!(choice.action, Command::MenuBack) {
+                    continue;
+                }
+                if state.is_some_and(|s| s.has_section_before(index)) && !items.is_empty() {
+                    items.push(NativeMenuItem::Separator);
+                }
+                match &choice.action {
+                    Command::Submenu(children) => {
+                        let sub = build(children, None, commands);
+                        items.push(NativeMenuItem::Submenu {
+                            label: choice.label.clone(),
+                            items: sub,
+                        });
+                    }
+                    action => {
+                        let id = commands.len();
+                        commands.push(action.clone());
+                        items.push(NativeMenuItem::Action {
+                            label: choice.label.clone(),
+                            enabled: choice.enabled,
+                            checked: choice.selected,
+                            id,
+                        });
+                    }
+                }
+            }
+            items
+        }
+
+        let mut commands = Vec::new();
+        let items = build(choices, Some(state), &mut commands);
+        if items.is_empty() {
+            return;
+        }
+        if let Some(id) = self.window_host().show_context_menu(point, &items)
+            && id < commands.len()
+        {
+            self.ui.pending_menu_command = Some(commands.swap_remove(id));
+            let _ = self.proxy.send_event(Event::Wake);
         }
     }
 }

@@ -57,7 +57,13 @@ pub(super) fn draw(
     toolbar_layer.draw(ui, area, &(title, search.revision()), |ui, _| {
         toolbar(ui, layout, title, search);
     });
-    projects.set_scroll_behavior(ui.theme.scroll_behavior());
+    let behavior = ui.theme.scroll_behavior();
+    projects.set_scroll_behavior(behavior);
+    projects.set_refresh_rest(if behavior.displace_content && refreshing {
+        layout.source_stride
+    } else {
+        0.0
+    });
     ui.controls.animating |= projects.advance_overscroll();
     let empty = search.text().is_empty();
     let rev = *projects_rev;
@@ -212,18 +218,8 @@ fn project_list(
 ) {
     let list = layout.projects;
     let count = projects.len();
-    let behavior = ui.theme.scroll_behavior();
     let pull = scroll.pull_progress();
     let overscroll = scroll.overscroll();
-    let pull_space = if behavior.displace_content {
-        if refreshing {
-            layout.source_stride
-        } else {
-            overscroll * layout.source_stride / behavior.refresh_threshold.max(1.0)
-        }
-    } else {
-        0.0
-    };
     if pull == 0.0 && !refreshing && count == 0 {
         scroll.set_extent(0.0, list.height());
         ui.painter.text(
@@ -245,7 +241,7 @@ fn project_list(
             count,
             layout.project_stride,
             CARD_GAP,
-            pull_space,
+            0.0,
             |index| (index, rev),
             |ui, index, card| {
                 let project = &projects[index];

@@ -124,7 +124,7 @@ impl Gpu {
             surface,
             adapter,
             &formats,
-            wgpu::PresentMode::Mailbox,
+            wgpu::PresentMode::Fifo,
             alpha_mode,
         )?;
         #[cfg(not(target_arch = "wasm32"))]
@@ -326,7 +326,7 @@ impl Gpu {
     ) -> Result<SurfacePresenter, String> {
         self.create_presenter(
             window,
-            wgpu::PresentMode::Mailbox,
+            wgpu::PresentMode::Fifo,
             self.transparent_surface
                 .then_some(wgpu::CompositeAlphaMode::PreMultiplied),
         )

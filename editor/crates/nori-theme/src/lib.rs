@@ -13,7 +13,9 @@ mod resolved;
 pub use colors::Colors;
 pub use resolved::ResolvedTheme;
 mod math;
-pub use math::{OVERSHOOT_MAX_DISTANCE, OVERSHOOT_VISIBLE_DISTANCE, overshoot_distance};
+pub use math::{
+    OVERSHOOT_MAX_DISTANCE, OVERSHOOT_VISIBLE_DISTANCE, overshoot_distance, rubber_band,
+};
 mod presets;
 mod scale;
 mod scroll_effect;
@@ -710,7 +712,7 @@ impl Style {
             Self::LiquidGlass => (
                 Color::TRANSPARENT,
                 RefreshGlyph::RadialBars,
-                Some((38.0, 20.0)),
+                Some((48.0, 22.0)),
             ),
             Self::MaterialExpressive => (colors.surface, RefreshGlyph::Circular, None),
             Self::Adwaita => (Color::TRANSPARENT, RefreshGlyph::Circular, None),

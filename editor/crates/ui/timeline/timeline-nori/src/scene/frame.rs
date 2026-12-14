@@ -298,14 +298,7 @@ impl Scene {
             );
         }
 
-        let overscroll = self.scroll.overscroll.and_then(|o| {
-            let d =
-                shrimply_components_nori::overshoot_distance(o.distance, o.started_at.elapsed());
-            (d > shrimply_components_nori::OVERSHOOT_VISIBLE_DISTANCE).then_some((o.edge, d))
-        });
-        if overscroll.is_none() {
-            self.scroll.overscroll = None;
-        }
+        let overscroll = TimelineOverscroll::sample(&mut self.scroll.overscroll);
         let (horizontal, vertical) = self.scrollbars_for(viewport);
         let h_frame = self
             .scroll
