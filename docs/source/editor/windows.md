@@ -10,6 +10,21 @@ Windows is currently community-supported.
 
 ## Install
 
+### PowerShell
+
+Run this in a regular PowerShell window. You can [review the installer](https://shrimply.pages.dev/install.ps1) first.
+
+```powershell
+irm https://shrimply.pages.dev/install.ps1 | iex
+```
+
+The script checks the ZIP's SHA-256 against the Shrimply WinGet catalog and
+installs the latest listed build for your account. Open **Shrimply Dev** from
+the Start menu.
+
+Run the same command to update. You can delete older version folders from
+`%LOCALAPPDATA%\Programs\Shrimply Dev`.
+
 ### WinGet
 
 Run this one-time setup in an administrator PowerShell window. It checks the

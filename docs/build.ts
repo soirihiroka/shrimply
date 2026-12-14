@@ -51,6 +51,9 @@ export async function renderSite() {
             const commands = text.match(/^\$ (?:flatpak|brew) install .+$/gm);
             installCommands = commands?.map((command) => command.slice(2)).join("\n");
           }
+          if (!installCommands && id === "editor/windows" && info?.language === "powershell") {
+            installCommands = text.trim().match(/^irm https:\/\/\S+ \| iex$/)?.[0];
+          }
           codeBlocks.push({ code: text, language: info?.language?.toLowerCase() ?? "" });
           return text + "\n";
         },
@@ -187,8 +190,9 @@ export async function renderSite() {
 
   const flatpak = pages.get("editor/linux")?.installCommands;
   const homebrew = pages.get("editor/macos")?.installCommands;
+  const powershell = pages.get("editor/windows")?.installCommands;
   const obtainium = pages.get("editor/android")?.obtainium;
-  if (!flatpak || !homebrew || !obtainium) throw new Error("Missing homepage installation instructions in the platform guides");
+  if (!flatpak || !homebrew || !powershell || !obtainium) throw new Error("Missing homepage installation instructions in the platform guides");
 
   const searchIndex = JSON.stringify(order.map((id) => {
     const { title, searchText } = pages.get(id)!;
@@ -207,7 +211,7 @@ export async function renderSite() {
     return aliases.map((alias) => [alias, target] as const);
   }));
   const documents = new Map([
-    ["/index.html", renderLanding({ flatpak, homebrew, obtainium })],
+    ["/index.html", renderLanding({ flatpak, homebrew, powershell, obtainium })],
     ["/docs/search.html", search],
     ...order.map((id, index) => {
       const page = pages.get(id)!;
@@ -216,6 +220,7 @@ export async function renderSite() {
     }),
   ]);
   const staticFiles = new Map([
+    ["/install.ps1", source + "/install.ps1"],
     ...[...assets].map((file) => ["/docs/" + file, source + "/" + file] as const),
     ...[...iconLicenses].map(([file, path]) => ["/docs/" + file, path] as const),
     ...["playground.css", "syntax.css"].map((file) => ["/docs/_ebi/" + file, ebiWeb + "/" + file] as const),

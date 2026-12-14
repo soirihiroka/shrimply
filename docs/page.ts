@@ -86,14 +86,18 @@ function SiteDocument({ title, docsUrl = hostedDocsUrl, head, children }: Docume
 </html>`;
 }
 
-type Installation = { flatpak: string; homebrew: string; obtainium: string };
+type Installation = { flatpak: string; homebrew: string; powershell: string; obtainium: string };
 
-function Landing({ flatpak, homebrew, obtainium }: Installation) {
+function installCommand(command: string, language = "bash") {
+  return template`<pre><code class="language-${language}">${ssr(highlightCode(command, language))}</code></pre>`;
+}
+
+function Landing({ flatpak, homebrew, powershell, obtainium }: Installation) {
   const description = "Shrimply is a modern cross-platform, open-source nonlinear video editor for complex workflows.";
   const platforms = [
-    { id: "linux", name: "Linux", steps: template`<pre><code class="language-bash">${ssr(highlightCode(flatpak, "bash"))}</code></pre>` },
-    { id: "macos", name: "macOS", steps: template`<pre><code class="language-bash">${ssr(highlightCode(homebrew, "bash"))}</code></pre>` },
-    { id: "windows", name: "Windows", steps: template`<p>Install Shrimply Dev with <a href="${hostedDocsUrl("editor/windows.html#winget")}">WinGet</a> or use the <a href="${hostedDocsUrl("editor/windows.html#portable-zip")}">portable ZIP</a>.</p>` },
+    { id: "linux", name: "Linux", steps: installCommand(flatpak) },
+    { id: "macos", name: "macOS", steps: installCommand(homebrew) },
+    { id: "windows", name: "Windows", steps: template`<p>Run in PowerShell</p>${installCommand(powershell, "powershell")}` },
     { id: "android", name: "Android", steps: template`<p>Install <a href="https://obtainium.imranr.dev">Obtainium</a>, then <a href="${attr(obtainium)}">add Shrimply</a>.</p>` },
     { id: "ios", name: "iOS", steps: template`<p>Coming soon.</p>` },
   ];
