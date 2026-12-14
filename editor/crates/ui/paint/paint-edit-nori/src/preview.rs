@@ -1422,10 +1422,10 @@ fn resolved_stroke_at(paint: &PaintItem, time: Time) -> ResolvedTransform2D {
     }
 }
 
-fn editable_drawing<'a>(
-    edits: &'a mut dyn PreviewEditSink,
+fn editable_drawing(
+    edits: &mut dyn PreviewEditSink,
     target: PreviewTarget,
-) -> (&'a mut PaintDrawing, &'a mut u64) {
+) -> (&mut PaintDrawing, &mut u64) {
     let time = edits.keyframe_time();
     editable_drawing_mut(paint_mut(edits, target), time)
 }

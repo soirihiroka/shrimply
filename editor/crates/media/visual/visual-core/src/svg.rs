@@ -117,9 +117,9 @@ impl PreparedSvg {
             });
         };
         let trace_width = effects::trace_width(root.height()).max(1.);
-        let make_effect = |index, g: &VectorPath| EffectPath {
-            path: &g.path,
-            bounds: draw::bounds(&g.path),
+        let make_effect = |index: usize| EffectPath {
+            path: &paths[index].path,
+            bounds: draw::bounds(&paths[index].path),
             transition,
             progress: effects::submobject_progress(transition, index, paths.len()),
             trace_width,
@@ -134,7 +134,7 @@ impl PreparedSvg {
         if paint_mask {
             let err = std::cell::Cell::new(None);
             for (index, g) in paths.iter().enumerate() {
-                make_effect(index, g).draw(
+                make_effect(index).draw(
                     canvas,
                     |path, alpha| {
                         if let Err(e) =
@@ -152,7 +152,7 @@ impl PreparedSvg {
         canvas.mask(paint, || {
             for (index, g) in paths.iter().enumerate() {
                 if let Err(e) =
-                    draw_transition_mask(canvas, g, make_effect(index, g), root, &mut work)
+                    draw_transition_mask(canvas, g, make_effect(index), root, &mut work)
                 {
                     result = Err(e);
                     break;

@@ -20,7 +20,8 @@ impl Scene {
         };
         if !self.external_drop_target(point) {
             if let Some(preview) = self
-                .external.drop_preview
+                .external
+                .drop_preview
                 .as_mut()
                 .filter(|drop| drop.project_path == project_path && drop.paths == paths)
             {
@@ -33,7 +34,8 @@ impl Scene {
             return false;
         }
         if let Some(preview) = self
-            .external.drop_preview
+            .external
+            .drop_preview
             .as_mut()
             .filter(|drop| drop.project_path == project_path && drop.paths == paths)
         {
@@ -48,7 +50,8 @@ impl Scene {
         }
         self.media_refresh.redraw.set(true);
         self.poll_drop_preview();
-        self.external.drop_preview
+        self.external
+            .drop_preview
             .as_ref()
             .is_none_or(|p| !matches!(p.inspection, Some(ProjectFileInspection::Ready(Err(_)))))
     }

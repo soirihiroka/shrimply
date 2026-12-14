@@ -26,7 +26,6 @@ pub(crate) fn require_exists<'a>(project: &'a Project, path: &str) -> Result<&'a
     project
         .text_files
         .get(path)
-        .map(|text| text.as_ref())
         .ok_or_else(|| format!("project text file {path:?} does not exist"))
 }
 

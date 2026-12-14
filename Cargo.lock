@@ -1034,7 +1034,6 @@ checksum = "62bf7f026ae17fe688938438ec1da2b69f69832f1428a17258f6ee9a7f6e1815"
 dependencies = [
  "bitflags 2.13.2",
  "cairo-sys-rs",
- "freetype-rs",
  "glib",
  "libc",
 ]
@@ -1934,7 +1933,6 @@ dependencies = [
  "serde",
  "serde_json",
  "shrimply-cross-ui-theme",
- "shrimply-resource-pipeline",
  "unicode-segmentation",
  "web-time",
 ]
@@ -2460,28 +2458,6 @@ dependencies = [
  "num-bigint",
  "serde",
  "serde_derive",
-]
-
-[[package]]
-name = "freetype-rs"
-version = "0.38.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6d228d6de56c90dd7585341f341849441b3490180c62d27133e525eb726809b4"
-dependencies = [
- "bitflags 2.13.2",
- "freetype-sys",
- "libc",
-]
-
-[[package]]
-name = "freetype-sys"
-version = "0.23.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "eab537ce43cab850c64b4cdc390ce7e4f47f877485ddc323208e268280c308ae"
-dependencies = [
- "cc",
- "libz-sys",
- "pkg-config",
 ]
 
 [[package]]
@@ -3717,7 +3693,6 @@ dependencies = [
  "ika-video",
  "ika-wgpu",
  "lyon_path",
- "pango",
  "panko",
  "panko-geometry",
  "quick-xml 0.42.0",
@@ -3770,16 +3745,11 @@ dependencies = [
 name = "ika-fonts"
 version = "0.1.0"
 dependencies = [
- "cairo-rs",
- "pango",
- "pangocairo",
+ "flate2",
  "parley",
- "quick-xml 0.42.0",
  "serde",
  "shrimply-resource-pipeline",
  "skrifa",
- "tempfile",
- "ttf-parser",
 ]
 
 [[package]]
@@ -4486,18 +4456,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b06e69070b7e12262b0cd90832f0a7396f142a2b330181255562decf9f0c6215"
 dependencies = [
  "cc",
- "pkg-config",
- "vcpkg",
-]
-
-[[package]]
-name = "libz-sys"
-version = "1.1.33"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fee3f59f4321dab0c78d828942e7aa09d0bd8ad6e78a501977e6bf3d02938045"
-dependencies = [
- "cc",
- "libc",
  "pkg-config",
  "vcpkg",
 ]
@@ -5942,54 +5900,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e3b7bb0ecf2e447b1f20ee94ee79ef6eed1e9d4b3c36ce1903b9dea3bf205523"
 dependencies = [
  "bytemuck",
-]
-
-[[package]]
-name = "pango"
-version = "0.22.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b2022dbbd82e1c42bd950a6f1df9b98c796e725dce5ec275e03cbf9772e4efa"
-dependencies = [
- "gio",
- "glib",
- "pango-sys",
-]
-
-[[package]]
-name = "pango-sys"
-version = "0.22.11"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "dd6be7bdb6cde4c49703315c1818a14382ce500dce57179a8d05f1c5efe4955f"
-dependencies = [
- "glib-sys",
- "gobject-sys",
- "libc",
- "system-deps 9.0.1",
-]
-
-[[package]]
-name = "pangocairo"
-version = "0.22.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bd199a0fef965b3ebda91a929a1ab5e7729538882c68e8de38e1904d2e094757"
-dependencies = [
- "cairo-rs",
- "glib",
- "pango",
- "pangocairo-sys",
-]
-
-[[package]]
-name = "pangocairo-sys"
-version = "0.22.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a649a616d67ae68539bc85f00fb45d36fba742ed20fc20e6712a15d8ee52bd3f"
-dependencies = [
- "cairo-sys-rs",
- "glib-sys",
- "libc",
- "pango-sys",
- "system-deps 9.0.1",
 ]
 
 [[package]]
@@ -9448,18 +9358,13 @@ dependencies = [
 name = "shrimply-text-3d"
 version = "0.1.0"
 dependencies = [
- "cairo-rs",
- "glib",
  "hashbrown 0.17.2",
  "ika-fonts",
  "lyon_tessellation",
- "pango",
- "pangocairo",
  "panko",
  "serde",
  "shrimply-property-model",
  "shrimply-scene-3d",
- "tracing",
  "uuid",
 ]
 
@@ -9677,12 +9582,10 @@ dependencies = [
  "ika",
  "ika-fonts",
  "num-traits",
- "pango",
  "panko",
  "panko-core",
  "panko-geometry",
  "panko-media",
- "parley",
  "png",
  "rusqlite",
  "serde",

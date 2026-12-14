@@ -181,7 +181,7 @@ pub mod tools;
 use audio::beat::BeatMap;
 use audio::waveform::{self, WaveformMap};
 use project::{AudioItem, Project, Time, TransitionSide, VideoItemContent};
-use renderer::{FontId, Rect, Stroke, StrokeKind, TimelinePainter, Vec2, vec2};
+use renderer::{FontId, Rect, Stroke, TimelinePainter, Vec2, vec2};
 pub use shrimply_cross_ui_theme as theme;
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_playback_performance as playback_performance;

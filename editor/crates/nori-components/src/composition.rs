@@ -656,10 +656,8 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
 
     pub fn interactive_control<R>(
         &mut self,
-        action: A,
-        label: &str,
+        (action, label, role): (A, &str, crate::Role),
         bounds: Rect,
-        role: crate::Role,
         selected: bool,
         disabled: bool,
         cull_pad: f32,

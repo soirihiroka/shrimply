@@ -121,10 +121,10 @@ pub fn load_project_beats_cancellable(
     let groups: Vec<_> = groups.into_values().collect();
     let cancelled = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::channel();
-    rayon::scope(|scope| {
+    std::thread::scope(|scope| {
         let cancelled_ref = &cancelled;
         let is_cancelled_ref = &is_cancelled;
-        scope.spawn(move |_| {
+        scope.spawn(move || {
             groups.into_par_iter().for_each_with(tx, |tx, group| {
                 if is_cancelled_ref() {
                     cancelled_ref.store(true, Ordering::Relaxed);

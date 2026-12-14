@@ -142,33 +142,34 @@ impl Renderer {
                 repeat_sampler,
             }
         });
-        let pipelines = gpu::cache_try_get_or_insert(&mut self.pipelines, key, || {
-            let vertex = stages[0].as_ref().map_or(DEFAULT_VERTEX, |s| s.source);
-            let fragment = stages[1].as_ref().map_or(DEFAULT_FRAGMENT, |s| s.source);
-            let source = format!("{ADAPTER}\n{WORDS}\n{vertex}\n{fragment}");
-            let bytes = source.len();
-            validate(&source)?;
-            let shader = gpu::wgsl_module(device, "Ika programmable mesh", source);
-            let create = |name, write_depth, targets: &[Option<wgpu::ColorTargetState>]| {
-                geometry_pipeline(
-                    device,
-                    &layout.pipeline,
-                    &shader,
-                    ("mesh_vertex", name),
-                    Vertex::LAYOUT,
-                    Some(depth_state(write_depth)),
-                    targets,
-                )
-            };
-            Ok((
-                Pipelines {
-                    opaque: create("mesh_opaque", true, &[Some(color_target(format))]),
-                    translucent: (!opaque)
-                        .then(|| create("mesh_translucent", false, &transparency::targets())),
-                },
-                bytes,
-            ))
-        })?;
+        let pipelines =
+            gpu::cache_try_get_or_insert(&mut self.pipelines, key, || -> Result<_, String> {
+                let vertex = stages[0].as_ref().map_or(DEFAULT_VERTEX, |s| s.source);
+                let fragment = stages[1].as_ref().map_or(DEFAULT_FRAGMENT, |s| s.source);
+                let source = format!("{ADAPTER}\n{WORDS}\n{vertex}\n{fragment}");
+                let bytes = source.len();
+                validate(&source)?;
+                let shader = gpu::wgsl_module(device, "Ika programmable mesh", source);
+                let create = |name, write_depth, targets: &[Option<wgpu::ColorTargetState>]| {
+                    geometry_pipeline(
+                        device,
+                        &layout.pipeline,
+                        &shader,
+                        ("mesh_vertex", name),
+                        Vertex::LAYOUT,
+                        Some(depth_state(write_depth)),
+                        targets,
+                    )
+                };
+                Ok((
+                    Pipelines {
+                        opaque: create("mesh_opaque", true, &[Some(color_target(format))]),
+                        translucent: (!opaque)
+                            .then(|| create("mesh_translucent", false, &transparency::targets())),
+                    },
+                    bytes,
+                ))
+            })?;
         let owned_buffers = stages.map(|shader| {
             shader.as_ref().map(|stage| {
                 gpu::buffer_init(

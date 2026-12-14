@@ -1,5 +1,11 @@
 use ika::draw::{self, Path};
-use ika_fonts::FontEpoch;
+use ika::portable_text::{PreparedParagraph, bitmap_bounds, glyph_bitmap};
+use ika_fonts::{
+    FontEpoch,
+    portable::{self, Alignment, BitmapData, PositionedGlyph, epoch, shaping},
+    typography::FontStyle,
+};
+use panko::{Affine2, Vec2};
 use shrimply_project_document::project::{
     FontFamily, TextDirection, TextFontStyle, TextHorizontalAlign, TextItem, VerticalAlign,
 };
@@ -12,20 +18,6 @@ use std::{
         atomic::{AtomicU64, Ordering},
     },
 };
-
-#[cfg(not(target_arch = "wasm32"))]
-mod native;
-#[cfg(not(target_arch = "wasm32"))]
-pub use native::ColorGlyphImage;
-#[cfg(not(target_arch = "wasm32"))]
-use native::{build, epoch};
-
-#[cfg(target_arch = "wasm32")]
-mod portable;
-#[cfg(target_arch = "wasm32")]
-use ika_fonts::portable::epoch;
-#[cfg(target_arch = "wasm32")]
-use portable::build;
 
 pub fn anchor(
     size: panko::Vec2,
@@ -54,8 +46,10 @@ pub struct TextLayout {
     pub subpaths: Vec<Path>,
     pub word_subpaths: Vec<Path>,
     pub mask_units: Vec<Path>,
-    #[cfg(not(target_arch = "wasm32"))]
-    color_glyphs: Option<native::ColorGlyphLayout>,
+    paragraph: portable::Paragraph,
+    runs: RefCell<Option<PreparedParagraph>>,
+    transform: Affine2,
+    pub(crate) has_color: bool,
     pub size: panko::Vec2,
 }
 
@@ -95,7 +89,7 @@ pub fn layout(
         return layout;
     }
 
-    let layout = Rc::new(build(&key));
+    let layout = Rc::new(build(&key).expect("shape editor text"));
     key.font_epoch = epoch();
     LAYOUTS.with(|layouts| {
         let paths_bytes = |paths: &[Path]| paths.iter().map(path_bytes).sum::<usize>();
@@ -155,4 +149,232 @@ fn normalized_variations(text: &TextItem) -> Vec<([u8; 4], u32)> {
     variations.sort_unstable_by_key(|&(tag, _)| tag);
     variations.dedup_by_key(|&mut (tag, _)| tag);
     variations
+}
+
+impl TextLayout {
+    pub(crate) fn draw(
+        &self,
+        canvas: &ika::gpu::canvas::Canvas,
+        color: panko::Color,
+    ) -> Result<(), String> {
+        canvas.save();
+        canvas.transform(self.transform);
+        let result = PreparedParagraph::draw(
+            &self.paragraph,
+            &self.runs,
+            canvas,
+            color,
+            None,
+            MAX_LAYOUT_CACHE_BYTES,
+        );
+        canvas.restore();
+        result
+    }
+}
+
+fn build(key: &Key) -> Result<TextLayout, String> {
+    let content = key.text.as_ref();
+    let direction = key.direction;
+    let paragraph = shaping::paragraph(
+        &key.font_families
+            .iter()
+            .map(|font| font.name().to_owned())
+            .collect::<Vec<_>>()
+            .into(),
+        if content.is_empty() { " " } else { content },
+        &shaping::Options {
+            weight: key.font_weight,
+            style: match key.font_style {
+                TextFontStyle::Normal => FontStyle::Normal,
+                TextFontStyle::Italic => FontStyle::Italic,
+                TextFontStyle::Oblique => FontStyle::Oblique,
+            },
+            variations: key
+                .font_variations
+                .iter()
+                .map(|(tag, value)| {
+                    (
+                        std::str::from_utf8(tag)
+                            .expect("ascii variation tag")
+                            .to_owned(),
+                        f32::from_bits(*value),
+                    )
+                })
+                .collect(),
+            vertical: direction == TextDirection::Vertical,
+            alignment: match direction {
+                TextDirection::Horizontal => match key.h_align {
+                    TextHorizontalAlign::Left => Alignment::Left,
+                    TextHorizontalAlign::Fill => Alignment::Justify,
+                    TextHorizontalAlign::Center => Alignment::Center,
+                    TextHorizontalAlign::Right => Alignment::Right,
+                },
+                TextDirection::Vertical => match key.v_align {
+                    VerticalAlign::Top => Alignment::Left,
+                    VerticalAlign::Middle => Alignment::Center,
+                    VerticalAlign::Bottom => Alignment::Right,
+                },
+            },
+            tracking: f64::from(f32::from_bits(key.tracking)),
+            line_spacing: f64::from(f32::from_bits(key.line_height).max(f32::EPSILON)),
+            ..shaping::Options::new(f64::from(f32::from_bits(key.font_size).max(1.0)))
+        },
+    )?;
+
+    let mut clusters = Vec::<(usize, draw::PathBuilder)>::new();
+    let mut bounds = draw::rect_size([paragraph.full_width(), paragraph.height()]);
+    let mut has_color = false;
+    for run in portable::glyph_runs(&paragraph, None) {
+        portable::visit_clusters(&run, |range, glyph| {
+            if clusters
+                .last()
+                .is_none_or(|(index, _)| *index != range.start)
+            {
+                clusters.push((range.start, Path::builder()));
+            }
+            let (_, cluster) = clusters.last_mut().expect("current text cluster");
+            let mut append = |path: Path| {
+                if !path.as_slice().is_empty() {
+                    bounds = bounds.union(&draw::bounds(&path));
+                    cluster.extend_from_paths(&[path.as_slice()]);
+                }
+            };
+            match glyph {
+                PositionedGlyph::Outline(g) => append(draw::transform_path(
+                    draw::outline(&g.outline()?),
+                    Affine2::from_translation(Vec2::from_array(g.position)),
+                )),
+                PositionedGlyph::Raster(g) => {
+                    if let Some((bitmap, units)) = g.bitmap()
+                        && !matches!(bitmap.data, BitmapData::Mask(_))
+                    {
+                        let rect = bitmap_bounds(&g, &bitmap, units);
+                        let image = glyph_bitmap(bitmap, panko::Color::WHITE)?;
+                        append(bitmap_silhouette(&image, rect));
+                        has_color = true;
+                    } else if let Some(layers) = g.colr_layers([1.; 4]) {
+                        for layer in layers? {
+                            append(draw::outline(&layer.outline));
+                        }
+                        has_color = true;
+                    } else {
+                        append(draw::outline(&g.fallback_outline()?));
+                    }
+                }
+            }
+            Ok(())
+        })?;
+    }
+    let (transform, size) = match direction {
+        TextDirection::Horizontal => (
+            Affine2::from_translation(-Vec2::new(bounds.min.x, bounds.min.y)),
+            Vec2::new(bounds.width(), bounds.height()),
+        ),
+        TextDirection::Vertical => (
+            Affine2::from_cols_array(&[0.,1.,-1.,0.,bounds.max.y,-bounds.min.x]),
+            Vec2::new(bounds.height(), bounds.width()),
+        ),
+    };
+    let mut path = Path::builder();
+    let mut mask_units = Vec::with_capacity(clusters.len());
+    let mut subpaths = Vec::new();
+    let mut word = Path::builder();
+    let mut word_subpaths = Vec::new();
+    for (index, cluster) in clusters {
+        let unit = draw::transform_path(cluster.build(), transform);
+        if content[index..].starts_with(char::is_whitespace) {
+            word_subpaths.push(std::mem::replace(&mut word, Path::builder()).build());
+        }
+        if !unit.as_slice().is_empty() {
+            path.extend_from_paths(&[unit.as_slice()]);
+            word.extend_from_paths(&[unit.as_slice()]);
+            subpaths.push(unit.clone());
+        }
+        mask_units.push(unit);
+    }
+    word_subpaths.push(word.build());
+    word_subpaths.retain(|path| !path.as_slice().is_empty());
+    Ok(TextLayout {
+        revision: NEXT_LAYOUT.fetch_add(1, Ordering::Relaxed),
+        path: path.build(),
+        mask_units,
+        subpaths,
+        word_subpaths,
+        size,
+        transform,
+        paragraph,
+        runs: RefCell::default(),
+        has_color,
+    })
+}
+
+// Trace the alpha boundary only for path effects. The GPU paints the original strike.
+fn bitmap_silhouette(image: &ika::gpu::canvas::Bitmap, bounds: draw::Rect) -> Path {
+    let pixels = image.pixels();
+    let [width, height] = image.size().map(|side| side as usize);
+    let gw = width + 1;
+    let active = |x: i32, y: i32| {
+        x >= 0
+            && y >= 0
+            && (x as usize) < width
+            && (y as usize) < height
+            && pixels[(y as usize * width + x as usize) * 4 + 3] != 0
+    };
+    let mut grid = vec![0u8; gw * (height + 1)];
+    for y in 0..height as i32 {
+        for x in 0..width as i32 {
+            if !active(x, y) {
+                continue;
+            }
+            for (direction, (nx, ny, cx, cy)) in [
+                (x, y - 1, x, y),
+                (x + 1, y, x + 1, y),
+                (x, y + 1, x + 1, y + 1),
+                (x - 1, y, x, y + 1),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if !active(nx, ny) {
+                    grid[cy as usize * gw + cx as usize] |= 1 << direction;
+                }
+            }
+        }
+    }
+
+    let mut path = Path::builder();
+    let point = |x: i32, y: i32| {
+        draw::Point::new(
+            bounds.min.x + x as f32 * bounds.width() / width as f32,
+            bounds.min.y + y as f32 * bounds.height() / height as f32,
+        )
+    };
+    let delta = [[1, 0], [0, 1], [-1, 0], [0, -1]];
+    for start_idx in 0..grid.len() {
+        while grid[start_idx] != 0 {
+            let (sx, sy) = ((start_idx % gw) as i32, (start_idx / gw) as i32);
+            let mut direction = grid[start_idx].trailing_zeros() as usize;
+            let (mut cx, mut cy) = (sx, sy);
+            path.begin(point(sx, sy));
+            loop {
+                grid[cy as usize * gw + cx as usize] &= !(1 << direction);
+                cx += delta[direction][0];
+                cy += delta[direction][1];
+                if cx == sx && cy == sy {
+                    break;
+                }
+                let available = grid[cy as usize * gw + cx as usize];
+                let next = [(direction + 1) & 3, direction, (direction + 3) & 3]
+                    .into_iter()
+                    .find(|&index| available & (1 << index) != 0)
+                    .expect("color glyph boundary has a successor");
+                if next != direction {
+                    path.line_to(point(cx, cy));
+                }
+                direction = next;
+            }
+            path.close();
+        }
+    }
+    path.build()
 }

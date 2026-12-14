@@ -258,7 +258,8 @@ impl Scene {
             return ContextMenu::default();
         };
         let project = self.project.borrow();
-        let sections = &mut self.context.menu.sections;
+        let mut menu_sections = Vec::new();
+        let sections = &mut menu_sections;
         match target {
             TimelineContextTarget::Header => {
                 self.context.at_top = true;
@@ -466,6 +467,7 @@ impl Scene {
             }
         }
         let paste = action_entry(A::Paste);
+        self.context.menu.sections = menu_sections;
         if self.context.menu.actions().any(|i| i.action == A::Cut) {
             self.context.menu.sections[0].push(paste);
         } else {

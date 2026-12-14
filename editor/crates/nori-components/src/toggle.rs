@@ -106,10 +106,7 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for Switch<'_, A> {
             busy,
         } = self;
         frame.interactive_control(
-            action,
-            label,
-            bounds,
-            crate::Role::Switch,
+            (action, label, crate::Role::Switch), bounds,
             checked,
             disabled,
             8.0,

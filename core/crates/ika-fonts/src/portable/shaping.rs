@@ -4,7 +4,9 @@ use super::{
     parse_face,
 };
 use crate::{Font, FontEpoch, ShapedText, TextSegment, typography::FontStyle};
-use parley::{Alignment, FontVariations, FontWeight, LineHeight, StyleProperty, style::OverflowWrap};
+use parley::{
+    Alignment, FontVariations, FontWeight, LineHeight, StyleProperty, style::OverflowWrap,
+};
 use shrimply_resource_pipeline::cache::Cache;
 use skrifa::{
     MetadataProvider,
@@ -258,7 +260,12 @@ fn extract_shaped(para: &Paragraph, vertical: bool) -> Result<ShapedText, String
     let advance = f64::from(para.full_width());
     let height = f64::from(para.height());
     let mut pen = Pen {
-        bounds: [0., f64::from(-baseline), advance, height - f64::from(baseline)],
+        bounds: [
+            0.,
+            f64::from(-baseline),
+            advance,
+            height - f64::from(baseline),
+        ],
         ..Pen::default()
     };
     let mut missing_glyphs = 0i32;
@@ -292,7 +299,12 @@ fn extract_shaped(para: &Paragraph, vertical: bool) -> Result<ShapedText, String
                 pen.draw(&outline, size, LocationRef::new(&coords), "glyph outline")?;
                 if embolden {
                     pen.offset[0] += f64::from(run.font_size()) / 24.;
-                    pen.draw(&outline, size, LocationRef::new(&coords), "bold glyph outline")?;
+                    pen.draw(
+                        &outline,
+                        size,
+                        LocationRef::new(&coords),
+                        "bold glyph outline",
+                    )?;
                 }
             }
         }
@@ -359,7 +371,12 @@ pub fn glyph_outlines(
                     pen.draw(&outline, size, LocationRef::new(&coords), "glyph outline")?;
                     if embolden {
                         pen.offset[0] += f64::from(run.font_size()) / 24.;
-                        pen.draw(&outline, size, LocationRef::new(&coords), "bold glyph outline")?;
+                        pen.draw(
+                            &outline,
+                            size,
+                            LocationRef::new(&coords),
+                            "bold glyph outline",
+                        )?;
                     }
                 }
                 result.push(GlyphOutline {

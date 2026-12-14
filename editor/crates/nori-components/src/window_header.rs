@@ -203,10 +203,7 @@ pub(super) fn traffic_button<A: Copy + Eq + Hash, T: Theme>(
     restore: bool,
 ) {
     ui.interactive_control(
-        id,
-        label,
-        bounds,
-        crate::Role::Button,
+        (id, label, crate::Role::Button), bounds,
         false,
         false,
         4.0,

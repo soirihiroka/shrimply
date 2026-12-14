@@ -7,8 +7,8 @@ license.workspace = true
 [features]
 surface = [
     "dep:ika", "dep:ika-fonts", "dep:nori", "dep:panko", "dep:panko-geometry", "dep:parley",
-    "dep:shrimply-cross-ui-theme", "dep:shrimply-resource-pipeline", "dep:web-time",
-    "ika/draw", "ika/scene",
+    "dep:shrimply-cross-ui-theme", "dep:web-time",
+    "ika/portable-text",
 ]
 
 [dependencies]
@@ -24,7 +24,6 @@ regex.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 shrimply-cross-ui-theme = { workspace = true, optional = true }
-shrimply-resource-pipeline = { workspace = true, optional = true }
 unicode-segmentation = "1"
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]

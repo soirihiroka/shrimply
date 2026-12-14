@@ -201,7 +201,7 @@ pub fn effective_item_at(
         let key = cache_key(address, m.id);
         cache_directory(&key)
             .exists()
-            .then(|| ready_entry(&key).map(|entry| (i, entry)))
+            .then(|| (i, ready_entry(&key)))
     }) else {
         return Ok(None);
     };

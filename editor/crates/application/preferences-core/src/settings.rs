@@ -225,12 +225,10 @@ impl Preferences {
 
     pub fn has_pending_changes(&self) -> bool {
         #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
-        if self.desktop.pending() {
-            return true;
-        }
+        { self.desktop.pending() }
         #[cfg(target_arch = "wasm32")]
-        return !self.requests.is_empty();
-        #[cfg(not(target_arch = "wasm32"))]
+        { !self.requests.is_empty() }
+        #[cfg(target_os = "android")]
         false
     }
 
@@ -339,7 +337,7 @@ impl Preferences {
                 server_info_row("CUDA", &cuda),
             ];
             if !s.torch.devices.is_empty() {
-                let device_label = |d: &shrimply_compute_client::DeviceInfo| {
+                let device_label = |d: &shrimply_compute_client::Device| {
                     d.total_memory_bytes.map_or_else(
                         || d.name.clone(),
                         |b| {
@@ -430,14 +428,11 @@ impl Preferences {
             compute.extend([
                 server_info_row("Jobs", &jobs),
                 server_info_row("Reserved memory", &reservations),
-                server_info_row(
-                    "Workers",
-                    if workers.is_empty() {
-                        &text("None")
-                    } else {
-                        &workers
-                    },
-                ),
+                if workers.is_empty() {
+                    server_info_row("Workers", &text("None"))
+                } else {
+                    server_info_row("Workers", &workers)
+                },
             ]);
             let features = if s.capabilities.is_empty() {
                 text("None").into_owned()

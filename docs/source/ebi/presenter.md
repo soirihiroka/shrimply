@@ -33,7 +33,6 @@ page()
 Tags beginning with `ebi-presenter-v` publish release archives to GitHub
 Releases:
 
-* **Linux (x86_64)**: targets Ubuntu 26.04 with GTK 4 and Pango 1.57
-  (`libgtk-4-1`, `libpango-1.0-0`, `libpangocairo-1.0-0`).
+* **Linux (x86_64)** targets Ubuntu 26.04 with Vulkan and either Wayland or X11.
 * **macOS (Apple Silicon)**: includes native libraries in `lib/`; keep that
   directory beside the executable.

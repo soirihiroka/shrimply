@@ -56,7 +56,7 @@ struct VisibleTrack<'a, T> {
 
 #[allow(clippy::too_many_arguments)]
 fn for_visible_tracks<'a, Track, Item: TimelineItem>(
-    draw: &TimelineDraw<'a>,
+    draw: &TimelineDraw<'_>,
     input: TrackDrawInput<'a>,
     kind: TrackKind,
     tracks: &'a [Track],
@@ -65,7 +65,7 @@ fn for_visible_tracks<'a, Track, Item: TimelineItem>(
     track_items: impl Fn(&Track) -> &[Item],
     mut before_cull: impl FnMut(usize, usize),
     mut on_track: impl FnMut(
-        &mut VisibleTrack<'a, Track>,
+        &mut VisibleTrack<'_, Track>,
         &mut dyn FnMut(&mut dyn FnMut(&Item, (f64, f64, f64), bool)),
     ),
 ) {
@@ -134,7 +134,7 @@ fn for_visible_tracks<'a, Track, Item: TimelineItem>(
     }
 }
 
-pub fn draw_tracks<'a>(draw: &TimelineDraw<'a>, input: TrackDrawInput<'a>, rows: (usize, usize)) {
+pub fn draw_tracks<'a>(draw: &TimelineDraw<'_>, input: TrackDrawInput<'a>, rows: (usize, usize)) {
     let mut clip_transitions: Vec<ClipTransitionDraw> = Vec::new();
     let push_clip_transition =
         |clips: &mut Vec<ClipTransitionDraw>, address: ItemAddress, cut: Time, duration: Time| {

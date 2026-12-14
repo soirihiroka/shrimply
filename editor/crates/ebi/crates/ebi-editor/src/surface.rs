@@ -51,7 +51,6 @@ pub struct Editor {
     layout: Option<parley::Layout<panko::Color>>,
     layout_revision: u64,
     gutter_width: f32,
-    glyphs: paint::GlyphCache,
     width: f32,
     height: f32,
     surface_height: f32,
@@ -93,7 +92,6 @@ impl Editor {
             layout: None,
             layout_revision: 0,
             gutter_width: 0.0,
-            glyphs: paint::new_glyph_cache(),
             width: 0.0,
             height: 0.0,
             surface_height: 0.0,
@@ -198,8 +196,8 @@ impl Editor {
     }
     pub fn replace_utf16(&mut self, range: Option<Range<usize>>, value: &str) {
         self.edit_active(
-            |f| f.replace_utf16(range, value),
-            |b| b.replace_utf16(range, value),
+            |f| f.replace_utf16(range.clone(), value),
+            |b| b.replace_utf16(range.clone(), value),
         );
     }
     pub fn compose_utf16(
@@ -209,8 +207,8 @@ impl Editor {
         selection: Range<usize>,
     ) {
         self.edit_active(
-            |f| f.compose_utf16(range, value, selection),
-            |b| b.compose_utf16(range, value, selection),
+            |f| f.compose_utf16(range.clone(), value, selection.clone()),
+            |b| b.compose_utf16(range.clone(), value, selection.clone()),
         );
     }
     pub fn cancel_composition(&mut self) {

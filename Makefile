@@ -144,7 +144,7 @@ windows-native-deps:
 	@test "$(HOST_OS)" = Windows_NT || { echo "Windows targets require native Windows" >&2; exit 1; }
 	@command -v cl.exe >/dev/null 2>&1 || { echo "Missing MSVC compiler (cl.exe)" >&2; exit 1; }
 	@powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File packaging/windows/verify-ffmpeg.ps1 -FfmpegRoot "$(FFMPEG_DIR)" -DevelopmentFilesOnly
-	@$(PKG_CONFIG) --exists poppler-glib pango pangocairo || { echo "Missing vcpkg application libraries" >&2; exit 1; }
+	@$(PKG_CONFIG) --exists poppler-glib || { echo "Missing vcpkg application libraries" >&2; exit 1; }
 
 ifeq ($(HOST_OS),Linux)
 dev: build

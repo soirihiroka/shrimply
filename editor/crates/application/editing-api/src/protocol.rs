@@ -26,12 +26,13 @@ fn empty_arguments() -> Value {
 }
 
 macro_rules! def_structs {
-    ([$($shared:meta),*]; $( $(#[$meta:meta])* $name:ident { $( $(#[$fmeta:meta])* $field:ident : $ty:ty ),* $(,)? } )*) => {
-        $(
-            $(#[$shared])*
-            $(#[$meta])*
-            pub struct $name { $( $(#[$fmeta])* pub $field: $ty, )* }
-        )*
+    ($shared:tt; $( $(#[$meta:meta])* $name:ident { $($fields:tt)* } )*) => {
+        $(def_structs!(@one $shared $(#[$meta])* $name { $($fields)* });)*
+    };
+    (@one [$($shared:meta),*] $(#[$meta:meta])* $name:ident { $( $(#[$fmeta:meta])* $field:ident : $ty:ty ),* $(,)? }) => {
+        $(#[$shared])*
+        $(#[$meta])*
+        pub struct $name { $( $(#[$fmeta])* pub $field: $ty, )* }
     };
 }
 

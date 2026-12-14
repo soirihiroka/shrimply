@@ -8,7 +8,7 @@ use cached::{Cached, stores::LruCache};
 use ika::{
     draw::{self, Corners, FillRule, Path, StrokeOptions},
     gpu::canvas::Canvas,
-    portable_text::{PreparedParagraph, TextRun},
+    portable_text::PreparedParagraph,
 };
 use ika_fonts::{
     portable,
@@ -252,9 +252,10 @@ type TextKey = (
     TextFlow,
     Arc<str>,
 );
+type TextCacheState = (Option<ika_fonts::FontEpoch>, TextCache, String, Option<Arc<str>>);
 type TextCache = LruCache<TextKey, Rc<CachedText>>;
 thread_local! {
-    static TEXT: RefCell<(Option<ika_fonts::FontEpoch>, TextCache, String, Option<Arc<str>>)> = RefCell::new((
+    static TEXT: RefCell<TextCacheState> = RefCell::new((
         None,
         LruCache::builder().max_size(512).build().expect("valid Nori text cache"),
         String::new(),
@@ -889,58 +890,15 @@ impl<'a> TimelinePainter<'a> {
                     && scale.x.fract() == 0.0
                     && scale.y.fract() == 0.0
             });
-        // Coverage masks resolve four texels per device pixel. Round the
-        // scale in mask pixels so small spring overshoots reuse the same mesh.
-        let required_scale = (scale.max_element().max(1.) * 4.).round() / 4.;
-        let mut prepared = layout.runs.borrow_mut();
-        if prepared.as_ref().is_none_or(|p| p.scale != required_scale) {
-            *prepared = Some(
-                PreparedParagraph::new(&layout.paragraph, required_scale, 4 * 1024 * 1024)
-                    .expect("prepare Nori UI text"),
-            );
-        }
-        for run in &prepared.as_ref().expect("prepared UI text").runs {
-            match run {
-                TextRun::Outline { fill, coverage } => {
-                    if let Some((order, background)) = lcd {
-                        let axis = match order {
-                            SubpixelOrder::Rgb => Vec2::X,
-                            SubpixelOrder::Bgr => -Vec2::X,
-                            SubpixelOrder::VerticalRgb => Vec2::Y,
-                            SubpixelOrder::VerticalBgr => -Vec2::Y,
-                        };
-                        self.canvas.fill_subpixel(fill, color, background, axis);
-                    } else if !coverage
-                        .as_ref()
-                        .is_some_and(|(bounds, tile)| self.canvas.tint_tile(*bounds, tile, color))
-                    {
-                        // Joining glyphs overlap. Apply translucent ink once,
-                        // even for runs too large to fit a cached coverage tile.
-                        if color.a == 1. {
-                            self.canvas.fill_prepared(fill, color);
-                        } else {
-                            self.canvas.save_layer(color.a);
-                            self.canvas.fill_prepared(fill, color.with_alpha(1.));
-                            self.canvas.restore();
-                        }
-                    }
-                }
-                TextRun::ColorLayer {
-                    fill,
-                    coverage,
-                    color: layer_color,
-                } => {
-                    let ink = layer_color.with_alpha(layer_color.a * color.a);
-                    if !coverage
-                        .as_ref()
-                        .is_some_and(|(bounds, tile)| self.canvas.tint_tile(*bounds, tile, ink))
-                    {
-                        self.canvas.fill_prepared(fill, ink);
-                    }
-                }
-                TextRun::Bitmap(bitmap, bounds) => self.canvas.image(*bounds, bitmap, color.a),
-            }
-        }
+        PreparedParagraph::draw(
+            &layout.paragraph,
+            &layout.runs,
+            self.canvas,
+            color,
+            lcd,
+            4 * 1024 * 1024,
+        )
+        .expect("prepare Nori UI text");
         self.canvas.restore();
     }
 

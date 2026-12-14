@@ -10,7 +10,7 @@ use shrimply_player_core::{self as player_state, ProjectChange};
 
 use crate::{
     items::{ItemKey, TrackKind},
-    project::{AudioItem, AudioSource, AudioTrack, Project, Time},
+    project::{AudioItem, AudioSource, AudioTrack, Time},
     scene::Scene,
     selection_state,
 };
@@ -499,12 +499,12 @@ async fn run_generation(
                 continue;
             }
         };
-        let preview = preview(&job.text, PREVIEW_LENGTH);
+        let job_preview = preview(&job.text, PREVIEW_LENGTH);
         let _ = sender.send(Message::Progress(
             index + 1,
             total,
             "Sending request…".into(),
-            preview.clone(),
+            job_preview.clone(),
         ));
         let result = async {
             let request = shrimply_tts::speech_request(&options.model, &settings)?;
@@ -517,7 +517,7 @@ async fn run_generation(
                         index + 1,
                         total,
                         message.to_string(),
-                        preview.clone(),
+                        job_preview.clone(),
                     ));
                     !handle.is_cancelled()
                 },

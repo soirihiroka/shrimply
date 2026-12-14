@@ -5,8 +5,9 @@ use crate::{
     fonts::{
         TextSegment,
         portable::{self, BitmapData, BitmapGlyph, PositionedGlyph},
+        typography::SubpixelOrder,
     },
-    gpu::canvas::{Bitmap, CoverageBatch, PreparedFill, VectorTile},
+    gpu::canvas::{Bitmap, Canvas, CoverageBatch, ImageSampling, PreparedFill, VectorTile},
 };
 use panko::{Color, Vec2};
 use shrimply_resource_pipeline::cache::Cache;
@@ -18,7 +19,7 @@ thread_local! {
         RefCell::new(Cache::new(8 * 1024 * 1024, 4096));
 }
 
-pub enum TextRun {
+enum TextRun {
     Outline {
         fill: PreparedFill,
         coverage: Option<(Rect, VectorTile)>,
@@ -32,8 +33,8 @@ pub enum TextRun {
 }
 
 pub struct PreparedParagraph {
-    pub scale: f32,
-    pub runs: Vec<TextRun>,
+    scale: f32,
+    runs: Vec<TextRun>,
 }
 
 fn charge(remaining: &mut usize, bytes: usize) -> Result<(), String> {
@@ -58,12 +59,86 @@ fn push_glyph(
 }
 
 impl PreparedParagraph {
+    pub fn draw(
+        paragraph: &portable::Paragraph,
+        cache: &RefCell<Option<Self>>,
+        canvas: &Canvas,
+        color: Color,
+        lcd: Option<(SubpixelOrder, Color)>,
+        mut max_bytes: usize,
+    ) -> Result<(), String> {
+        let scale = canvas.pixel_scale();
+        // Coverage masks resolve four texels per device pixel. Round the
+        // scale in mask pixels so small spring overshoots reuse the same mesh.
+        let required_scale = (scale.max_element().max(1.) * 4.).round() / 4.;
+        let mut prepared = cache.borrow_mut();
+        if prepared.as_ref().is_none_or(|p| p.scale != required_scale) {
+            *prepared = Some(Self::new(portable::glyph_runs(paragraph, None), required_scale, &mut max_bytes)?);
+        }
+        prepared.as_ref().expect("prepared UI text").paint(canvas, color, lcd);
+        Ok(())
+    }
+
+    pub fn draw_styled(canvas: &Canvas, layout: &portable::Layout<Color>, visible_y: Option<[f32; 2]>, mut remaining: usize) -> Result<(), String> {
+        let scale = canvas.pixel_scale().max_element().max(1.);
+        for run in portable::glyph_runs(layout, visible_y) {
+            let color = run.style().brush;
+            Self::new(std::iter::once(run), scale, &mut remaining)?.paint(canvas, color, None);
+        }
+        Ok(())
+    }
+
+    fn paint(&self, canvas: &Canvas, color: Color, lcd: Option<(SubpixelOrder, Color)>) {
+        for run in &self.runs {
+            match run {
+                TextRun::Outline { fill, coverage } => {
+                    if let Some((order, background)) = lcd {
+                        let axis = match order {
+                            SubpixelOrder::Rgb => Vec2::X,
+                            SubpixelOrder::Bgr => -Vec2::X,
+                            SubpixelOrder::VerticalRgb => Vec2::Y,
+                            SubpixelOrder::VerticalBgr => -Vec2::Y,
+                        };
+                        canvas.fill_subpixel(fill, color, background, axis);
+                    } else if !coverage
+                        .as_ref()
+                        .is_some_and(|(bounds, tile)| canvas.tint_tile(*bounds, tile, color))
+                    {
+                        // Joining glyphs overlap. Apply translucent ink once,
+                        // even for runs too large to fit a cached coverage tile.
+                        if color.a == 1. {
+                            canvas.fill_prepared(fill, color);
+                        } else {
+                            canvas.save_layer(color.a);
+                            canvas.fill_prepared(fill, color.with_alpha(1.));
+                            canvas.restore();
+                        }
+                    }
+                }
+                TextRun::ColorLayer {
+                    fill,
+                    coverage,
+                    color: layer_color,
+                } => {
+                    let ink = layer_color.with_alpha(layer_color.a * color.a);
+                    if !coverage
+                        .as_ref()
+                        .is_some_and(|(bounds, tile)| canvas.tint_tile(*bounds, tile, ink))
+                    {
+                        canvas.fill_prepared(fill, ink);
+                    }
+                }
+                TextRun::Bitmap(bitmap, bounds) => canvas.image_sampled(*bounds, bitmap, color.a, ImageSampling::Bicubic),
+            }
+        }
+    }
+
     /// Preserve drawing order around bitmap fallback. A font run issues one
     /// coverage draw irrespective of its glyph count or cache hit rate.
-    pub fn new(
-        paragraph: &portable::Paragraph,
+    fn new<'a, B: portable::Brush + 'a>(
+        groups: impl Iterator<Item = portable::GlyphRun<'a, B>>,
         scale: f32,
-        mut remaining: usize,
+        remaining: &mut usize,
     ) -> Result<Self, String> {
         let mut runs = Vec::new();
         let mut batch = CoverageBatch::default();
@@ -76,7 +151,7 @@ impl PreparedParagraph {
             }
         };
         GLYPHS.with_borrow_mut(|cache| -> Result<(), String> {
-            for group in portable::glyph_runs(paragraph, None) {
+            for group in groups {
                 portable::visit_glyphs(&group, |glyph| match glyph {
                     PositionedGlyph::Outline(g) => {
                         let (key, pos) = (
@@ -84,7 +159,7 @@ impl PreparedParagraph {
                             Vec2::from_array(g.position),
                         );
                         if let Some(saved) = cache.get(&key) {
-                            charge(&mut remaining, saved.1)?;
+                            charge(remaining, saved.1)?;
                             batch.push(&saved.0, pos)
                         } else {
                             let saved = push_glyph(
@@ -92,7 +167,7 @@ impl PreparedParagraph {
                                 &g.outline_hinted(scale)?,
                                 scale,
                                 pos,
-                                &mut remaining,
+                                remaining,
                             )?;
                             let bytes = saved.0.retained_bytes();
                             cache.insert(key, Arc::new(saved), bytes);
@@ -104,23 +179,12 @@ impl PreparedParagraph {
                             && !matches!(bm.data, BitmapData::Mask(_))
                         {
                             flush(&mut runs, &mut batch);
-                            let ratio = Vec2::new(g.size / bm.ppem_x, g.size / bm.ppem_y);
-                            let size = Vec2::new(bm.width as f32, bm.height as f32) * ratio;
-                            let mut origin = Vec2::from_array(g.position)
-                                + Vec2::new(bm.bearing_x, -bm.bearing_y) * units
-                                + Vec2::new(bm.inner_bearing_x, -bm.inner_bearing_y) * ratio;
-                            if bm.placement_origin == portable::BitmapOrigin::BottomLeft {
-                                origin.y -= size.y;
-                            }
-                            let rect = Rect::new(
-                                origin.to_array().into(),
-                                (origin + size).to_array().into(),
-                            );
+                            let rect = bitmap_bounds(&g, &bm, units);
                             runs.push(TextRun::Bitmap(glyph_bitmap(bm, Color::WHITE)?, rect));
                         } else if let Some(layers) = g.colr_layers([1., 1., 1., 1.]) {
                             flush(&mut runs, &mut batch);
                             for layer in layers? {
-                                charge(&mut remaining, size_of_val(layer.outline.as_slice()))?;
+                                charge(remaining, size_of_val(layer.outline.as_slice()))?;
                                 let fill = PreparedFill::for_coverage(
                                     &draw::outline(&layer.outline),
                                     FillRule::NonZero,
@@ -129,7 +193,7 @@ impl PreparedParagraph {
                                 runs.push(TextRun::ColorLayer {
                                     coverage: fill.coverage_tile(scale),
                                     fill,
-                                    color: Color::from_array(layer.color),
+                                    color: Color::from(layer.color),
                                 });
                             }
                         } else {
@@ -138,7 +202,7 @@ impl PreparedParagraph {
                                 &g.fallback_outline()?,
                                 scale,
                                 Vec2::ZERO,
-                                &mut remaining,
+                                remaining,
                             )?;
                         }
                         Ok(())
@@ -176,4 +240,16 @@ pub fn glyph_bitmap(glyph: BitmapGlyph<'_>, color: Color) -> Result<Bitmap, Stri
             Bitmap::new(size, rgba)
         }
     }
+}
+
+pub fn bitmap_bounds(g: &portable::RasterGlyph<'_>, bm: &BitmapGlyph<'_>, units: f32) -> Rect {
+    let ratio = Vec2::new(g.size / bm.ppem_x, g.size / bm.ppem_y);
+    let size = Vec2::new(bm.width as f32, bm.height as f32) * ratio;
+    let mut origin = Vec2::from_array(g.position)
+        + Vec2::new(bm.bearing_x, -bm.bearing_y) * units
+        + Vec2::new(bm.inner_bearing_x, -bm.inner_bearing_y) * ratio;
+    if bm.placement_origin == portable::BitmapOrigin::BottomLeft {
+        origin.y -= size.y;
+    }
+    Rect::new(origin.to_array().into(), (origin + size).to_array().into())
 }

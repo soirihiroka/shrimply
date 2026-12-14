@@ -23,7 +23,6 @@
   ninja,
   nv-codec-headers-12,
   openssl,
-  pango,
   pipewire,
   pkg-config,
   poppler_gi,
@@ -77,7 +76,6 @@ rustPlatform.buildRustPackage {
     libx11
     nv-codec-headers-12
     openssl
-    pango
     pipewire
     poppler_gi
     shrimply-slang

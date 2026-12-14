@@ -100,11 +100,11 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y clang cmake libclang-dev libgtk-4-dev libpango1.0-dev lld ninja-build pkg-config
+          sudo apt-get install -y clang cmake libclang-dev libxkbcommon-dev libavcodec-dev libavformat-dev libavutil-dev libavfilter-dev libavdevice-dev libswscale-dev libswresample-dev lld ninja-build pkg-config
 
       - name: Install macOS build dependencies
         if: runner.os == 'macOS'
-        run: brew install dylibbundler pango pkgconf
+        run: brew install dylibbundler ffmpeg pkgconf
 
       - name: Build presenter
         run: |

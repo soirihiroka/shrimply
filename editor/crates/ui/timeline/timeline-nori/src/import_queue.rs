@@ -519,11 +519,16 @@ mod desktop {
                 } => {
                     if *project_path != project::active_project_path() {
                         return Some(Err(
-                            "The project changed while the file drop was pending".into(),
+                            "The project changed while the file drop was pending".into()
                         ));
                     }
                     let inspection = preparation.get_or_insert_with(|| {
-                        ProjectFileInspection::start(project, paths, default_duration, wake.cloned())
+                        ProjectFileInspection::start(
+                            project,
+                            paths,
+                            default_duration,
+                            wake.cloned(),
+                        )
                     });
                     inspection.poll();
                     return match inspection {
@@ -555,9 +560,9 @@ mod desktop {
                 match poll_inspection(&mut inspection.subscription)? {
                     Ok(info) => {
                         if info.source.path() != inspection.path {
-                            return Some(Err(
-                                "Media inspection returned a different source".into(),
-                            ));
+                            return Some(
+                                Err("Media inspection returned a different source".into()),
+                            );
                         }
                         inspection.info = Some(info);
                     }
@@ -821,7 +826,9 @@ mod desktop {
                 return None;
             }
             let pending = self.pending.front_mut()?;
-            let status = pending.phase.poll(project, pending.default_duration, wake)?;
+            let status = pending
+                .phase
+                .poll(project, pending.default_duration, wake)?;
             let PendingBatch {
                 batch,
                 origin,

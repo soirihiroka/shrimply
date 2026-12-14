@@ -424,7 +424,7 @@ impl VariableHeights {
         self.tree.resize(count + 1, 0.0);
         for i in 1..=count {
             self.tree[i] += stride;
-            let parent = i + (i & i.wrapping_neg());
+            let parent = i + i.isolate_lowest_one();
             if parent <= count {
                 self.tree[parent] += self.tree[i];
             }
@@ -465,7 +465,7 @@ impl VariableHeights {
         let len = self.tree.len();
         while i < len {
             self.tree[i] += delta;
-            i += i & i.wrapping_neg();
+            i += i.isolate_lowest_one();
         }
         delta
     }
@@ -476,7 +476,7 @@ impl VariableHeights {
         let mut sum = 0.0;
         while i > 0 {
             sum += self.tree[i];
-            i -= i & i.wrapping_neg();
+            i -= i.isolate_lowest_one();
         }
         sum
     }

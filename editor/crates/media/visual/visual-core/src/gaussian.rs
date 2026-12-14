@@ -65,10 +65,8 @@ impl Source {
             sequence_path,
             track_id,
             position,
-            &mut params.camera.position,
-            &mut params.camera.rotation_degrees,
-            &mut params.camera.projection,
-            &mut params.camera.vertical_fov_degrees,
+            (&mut params.camera.position, &mut params.camera.rotation_degrees),
+            (&mut params.camera.projection, &mut params.camera.vertical_fov_degrees),
         )?;
         Ok(Prepared {
             session: self.session.clone(),

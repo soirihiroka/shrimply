@@ -290,7 +290,7 @@ mod desktop {
                         .borrow_mut()
                         .set_url(&pref.compute_server_url);
                 }
-                let next = resource_config(&pref);
+                let next = resource_config(pref);
                 if configured.replace(next) != next {
                     send(&media.video_tx, VideoCommand::ConfigureResources(next));
                 }

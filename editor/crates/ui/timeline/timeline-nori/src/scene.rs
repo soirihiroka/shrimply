@@ -582,7 +582,8 @@ impl Scene {
 
     fn redraw_pending(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
-        if self.active_audio_recording.is_some() || shrimply_editor_state::live_state::is_recording()
+        if self.active_audio_recording.is_some()
+            || shrimply_editor_state::live_state::is_recording()
         {
             return true;
         }
@@ -600,8 +601,11 @@ impl Scene {
                 dragged_group: self.drags.dragged_group.as_ref(),
                 resize_drag: self.drags.resize_drag.as_ref(),
                 #[cfg(not(target_arch = "wasm32"))]
-                beats: (self.beat_grid_enabled && self.snap_enabled)
-                    .then_some((&self.beats.map, self.beats.revision, self.view)),
+                beats: (self.beat_grid_enabled && self.snap_enabled).then_some((
+                    &self.beats.map,
+                    self.beats.revision,
+                    self.view,
+                )),
                 playhead,
                 distance: self
                     .snap_enabled

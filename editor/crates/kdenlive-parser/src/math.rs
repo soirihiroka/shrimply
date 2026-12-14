@@ -227,25 +227,9 @@ pub fn rect_animation(
 }
 
 fn parse_rect(value: &str, frame_size: Vec2) -> Result<RectValue, String> {
-    let mut parts = [""; 5];
-    let mut len = 0;
-    let mut collect_from = |iter: &mut dyn Iterator<Item = &str>| {
-        len = 0;
-        for token in iter {
-            if len < 5 {
-                parts[len] = token;
-            }
-            len += 1;
-        }
-    };
-    collect_from(&mut value.split_whitespace());
-    if len < 4 {
-        collect_from(
-            &mut value
-                .split(|c: char| c.is_whitespace() || matches!(c, '/' | ':' | 'x'))
-                .filter(|s| !s.is_empty()),
-        );
-    }
+    let parts: Vec<_> = value.split(|c: char| c.is_whitespace() || matches!(c, '/' | ':' | 'x'))
+        .filter(|s| !s.is_empty()).take(5).collect();
+    let len = parts.len();
     if len < 4 {
         return Err("animated rectangle has fewer than four values".to_owned());
     }

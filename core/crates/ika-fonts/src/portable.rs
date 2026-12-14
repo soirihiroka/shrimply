@@ -18,12 +18,15 @@ pub use parley::layout::{Affinity, Alignment, Cursor, Selection};
 pub use skrifa::bitmap::{BitmapData, BitmapGlyph, Origin as BitmapOrigin};
 
 use crate::{ShapedText, TextSegment, typography};
-use parley::{Brush, FontData, GlyphRun, Layout, PositionedLayoutItem};
+pub use parley::{Brush, GlyphRun, Layout};
+use parley::{FontData, PositionedLayoutItem};
 use skrifa::{
     FontRef, MetadataProvider,
     color::{Brush as ColrBrush, ColorPainter, CompositeMode, Transform as ColrTransform},
     instance::{LocationRef, NormalizedCoord, Size},
-    outline::{DrawSettings, Engine, HintingInstance, HintingOptions, OutlinePen, SmoothMode, Target},
+    outline::{
+        DrawSettings, Engine, HintingInstance, HintingOptions, OutlinePen, SmoothMode, Target,
+    },
     raw::TableProvider,
 };
 use std::sync::Arc;

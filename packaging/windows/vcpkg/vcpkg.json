@@ -25,7 +25,6 @@
         "zlib"
       ]
     },
-    "pango",
     {
       "name": "poppler",
       "default-features": false,

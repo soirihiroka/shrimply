@@ -1,6 +1,6 @@
 use ebi_core::{Fraction, math};
 use ebi_lang::{Engine, FileSources, PageStop, Preparation};
-use ebi_render::{Frame, Options, Recording, Renderer, Scene, VideoMode};
+use ebi_render::{Options, Recording, Renderer, Scene, VideoMode};
 use panko_core::{Time, nonnegative_frame_index};
 use std::{collections::BTreeMap, path::Path, sync::Arc, time::Instant};
 
@@ -13,7 +13,6 @@ pub struct Player {
     playback: Option<(Instant, Fraction, usize)>,
     position: Fraction,
     displayed: Option<(Fraction, Arc<Recording>)>,
-    failure: Option<String>,
 }
 
 impl Player {
@@ -45,26 +44,8 @@ impl Player {
                 playback: None,
                 position: 0.into(),
                 displayed: None,
-                failure: None,
             },
         ))
-    }
-
-    #[cfg(target_os = "macos")]
-    pub fn frame_period(&self) -> Result<std::time::Duration, String> {
-        Ok(Time {
-            seconds: self.scene.animation().frame_time(1)?,
-        }
-        .as_nonnegative_duration_ceil())
-    }
-
-    #[cfg(target_os = "macos")]
-    pub fn failed(&self) -> bool {
-        self.failure.is_some()
-    }
-
-    pub fn finish(&mut self) -> Result<(), String> {
-        self.failure.take().map_or(Ok(()), Err)
     }
 
     pub fn next(&mut self, now: Instant) {
@@ -87,30 +68,11 @@ impl Player {
         }
     }
 
-    pub fn step(
-        &mut self,
-        now: Instant,
-        present: impl FnOnce(Arc<Frame>) -> Result<(), String>,
-        close: impl FnOnce(),
-    ) -> bool {
-        match self.frame(now).and_then(|frame| {
-            if let Some(frame) = frame {
-                present(frame)?;
-            }
-            Ok(self.playback.is_some()
-                || self.renderer.video_pending()
-                || self.renderer.video_changed())
-        }) {
-            Ok(more) => more,
-            Err(error) => {
-                self.failure = Some(error);
-                close();
-                false
-            }
-        }
+    pub fn animating(&self) -> bool {
+        self.playback.is_some() || self.renderer.video_pending() || self.renderer.video_changed()
     }
 
-    fn frame(&mut self, now: Instant) -> Result<Option<Arc<Frame>>, String> {
+    pub fn frame(&mut self, now: Instant) -> Result<Option<Arc<Recording>>, String> {
         if let Some((started, from, next_stop)) = self.playback {
             let elapsed = Time::from_duration(now.saturating_duration_since(started));
             let stop = self.stops[next_stop].at;
@@ -146,10 +108,7 @@ impl Player {
             .displayed
             .as_ref()
             .is_some_and(|(_, p)| Arc::ptr_eq(p, &recording));
-        let frame = (!unchanged)
-            .then(|| recording.rasterize_opaque().map(Arc::new))
-            .transpose()?;
-        self.displayed = Some((self.position, recording));
-        Ok(frame)
+        self.displayed = Some((self.position, recording.clone()));
+        Ok((!unchanged).then_some(recording))
     }
 }

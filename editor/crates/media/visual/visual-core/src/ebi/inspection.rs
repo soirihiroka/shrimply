@@ -316,12 +316,12 @@ mod native {
             line_text: Arc::from(prepared.source_line(source).unwrap_or("")),
         };
         let inspection = Inspection {
+            source_element: origin.map(|(id, _)| id.clone()),
             id: hit.id,
             kind: hit.kind,
             ancestors: hit.ancestors,
             quad: hit.quad,
             creation: source.map(|source| location(&source.creation)),
-            source_element: origin.map(|(id, _)| id.clone()),
             call_sites: source
                 .map(|source| source.call_sites.iter().map(location).collect())
                 .unwrap_or_default(),

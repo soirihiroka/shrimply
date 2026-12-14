@@ -281,7 +281,6 @@ shrimply-audio = { path = "vendor/libcodec/shrimply-audio" }
 shrimply-npm = { path = "vendor/npm" }
 shrimply-vision = { path = "vendor/vision" }
 shrimply-rubberband = { path = "vendor/rubberband" }
-pango = "0.22"
 parley = { version = "0.14", default-features = false, features = ["std"] }
 pipewire = { version = "0.10", features = ["v0_3_44"] }
 png = "0.18"

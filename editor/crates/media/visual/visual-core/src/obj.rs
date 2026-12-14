@@ -65,10 +65,8 @@ impl State {
             request.sequence_path,
             request.track_id,
             request.position,
-            &mut params.scene.camera.position,
-            &mut params.scene.camera.rotation_degrees,
-            &mut params.scene.camera.projection,
-            &mut params.scene.camera.vertical_fov_degrees,
+            (&mut params.scene.camera.position, &mut params.scene.camera.rotation_degrees),
+            (&mut params.scene.camera.projection, &mut params.scene.camera.vertical_fov_degrees),
         )?;
 
         let mut objects = Vec::new();
@@ -317,9 +315,7 @@ fn hash_f32s(h: &mut DefaultHasher, values: &[f32]) {
 
 fn text_geometry_key(g: &shrimply_text_3d::Geometry<'_>) -> u64 {
     let mut h = DefaultHasher::new();
-    ika_fonts::native::system_font_epoch()
-        .expect("load shared native font map")
-        .hash(&mut h);
+    ika_fonts::portable::epoch().hash(&mut h);
     (
         g.text,
         g.font_families,

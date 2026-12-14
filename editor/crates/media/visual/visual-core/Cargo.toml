@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+ika-fonts = { workspace = true, features = ["system"] }
+ika = { workspace = true, features = ["portable-text"] }
 ebi-runtime.workspace = true
 ebi-core.workspace = true
 uuid.workspace = true
@@ -18,19 +20,15 @@ panko = { workspace = true }
 shrimply-project-document = { workspace = true, features = ["editor", "preview"] }
 
 [target.'cfg(target_arch = "wasm32")'.dependencies]
-ika.workspace = true
 shrimply-media-import.workspace = true
 ebi-data = { workspace = true, features = ["media"] }
 serde_json.workspace = true
 shrimply-render-core = { workspace = true, features = ["background"] }
-ika-fonts = { workspace = true, features = ["system"] }
-parley.workspace = true
 shrimply-visual-modifiers.workspace = true
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 ika = { workspace = true, features = ["media", "loading", "video"] }
 shrimply-i18n.workspace = true
-ika-fonts = { workspace = true, features = ["native"] }
 ebi-data = { workspace = true, features = ["native-text", "media"] }
 shrimply-paint-render = { workspace = true }
 shrimply-render-core = { workspace = true, features = ["shaders", "webgpu"] }
@@ -42,7 +40,6 @@ shrimply-affine-l1-stabilization.workspace = true
 shrimply-mesh-flow-stabilization = { workspace = true }
 cached.workspace = true
 tracing.workspace = true
-pango = { workspace = true, features = ["v1_57"] }
 shrimply-path-core.workspace = true
 shrimply-compute-client = { workspace = true }
 shrimply-text-3d = { workspace = true, features = ["mesh"] }

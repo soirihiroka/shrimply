@@ -73,7 +73,7 @@ impl Scene {
         vector: Option<generated::PreparedVector>,
         children: Option<Vec<Layer>>,
     ) -> Result<Option<ResolvedSource>, String> {
-        let mut out = |source, width, height| {
+        let out = |source, width, height| {
             Ok(Some(ResolvedSource {
                 source,
                 width,

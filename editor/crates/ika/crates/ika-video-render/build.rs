@@ -90,11 +90,12 @@ fn main() {
                 shrimply_slang_build::Target::Wgsl,
                 &[&entry],
             );
-            generated.push_str(&shrimply_slang_build::generate_wgpu_module(
+            generated.push_str(&shrimply_slang_build::generate_wgpu_module_with_types(
                 &mod_name,
                 &artifacts.filename,
                 &artifacts.abi,
                 &artifacts.reflection,
+                (entry != "clear_canvas").then_some("k_clear_canvas"),
             ));
             writeln!(
                 table,
@@ -104,8 +105,8 @@ fn main() {
                  \x20       workgroup: {mod_name}::KERNELS[0].workgroup,\n\
                  \x20       uniform_binding: {mod_name}::KERNELS[0].uniform_binding,\n\
                  \x20       uniform_size: {mod_name}::KERNELS[0].uniform_size,\n\
-                 \x20       bindings: unsafe {{ ::std::mem::transmute({mod_name}::KERNELS[0].bindings) }},\n\
-                 \x20       fields: unsafe {{ ::std::mem::transmute({mod_name}::KERNELS[0].fields) }},\n\
+                 \x20       bindings: {mod_name}::KERNELS[0].bindings,\n\
+                 \x20       fields: {mod_name}::KERNELS[0].fields,\n\
                  \x20   }},"
             )
             .unwrap();

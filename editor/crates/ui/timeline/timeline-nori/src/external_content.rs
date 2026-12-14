@@ -313,7 +313,7 @@ impl crate::scene::Scene {
             match download.receiver.try_recv() {
                 Ok(result) => {
                     let pending = self
-                        .external_downloads
+                        .external.downloads
                         .pop_front()
                         .expect("external download exists");
                     let enqueued = result.and_then(|(file, url)| {
@@ -339,7 +339,7 @@ impl crate::scene::Scene {
                 Err(mpsc::TryRecvError::Empty) => {}
                 Err(mpsc::TryRecvError::Disconnected) => {
                     let pending = self
-                        .external_downloads
+                        .external.downloads
                         .pop_front()
                         .expect("external download exists");
                     self.fail_external_batch(
@@ -349,9 +349,9 @@ impl crate::scene::Scene {
                 }
             }
         }
-        while let Some(completion) = self
-            .external_imports
-            .poll(&mut self.project.borrow_mut(), self.wake.as_ref())
+        while let Some(completion) = { let next = self
+            .external.imports
+            .poll(&mut self.project.borrow_mut(), self.wake.as_ref()); next }
         {
             if completion.cancelled {
                 self.fail_external_batch(completion.batch, None);
@@ -364,7 +364,8 @@ impl crate::scene::Scene {
             ) {
                 Ok(()) => {
                     self.external.imports.finish_owned_sources(
-                        self.external.owned_files
+                        self.external
+                            .owned_files
                             .remove(&completion.batch)
                             .unwrap_or_default(),
                         &completion.paths,

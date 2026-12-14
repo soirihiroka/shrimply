@@ -21,8 +21,6 @@ VORBIS_VERSION = "1.3.7"
 VORBIS_SHA256 = "b33cc4934322bcbf6efcbacf49e3ca01aadbea4114ec9589d1b1e9d20f72954b"
 VPX_VERSION = "1.15.2"
 VPX_SHA256 = "26fcd3db88045dee380e581862a6ef106f49b74b6396ee95c2993a260b4636aa"
-PANGO_VERSION = "1.58.2"
-PANGO_SHA256 = "342385b6ca3b7c73455d7c80a13b7dbe4489e00bc3bd4c5bd6ed4dce421e374a"
 WRAPDB_REVISION = "cc81edad31940dce5d9595905529a5899a4319b4"
 WRAPDB_SHA256 = "a1f3dbf2c7385be2f612c50b7fa949d3e1fce27752d742d1739b2081437cb1db"
 JPEG_VERSION = "3.1.2"
@@ -66,26 +64,28 @@ def cmake_build(args, root, name, directory, options, required_cache=None):
     return build
 
 
-def build_text(args, sources, root, compiler):
+def build_pdf_support(args, sources, root, compiler):
     prefix, toolchain = root / "install", compiler.parent
     arch, profile, ndk, jobs = ABIS[args.abi][0], args.profile, args.ndk.resolve(), args.jobs
     identity = hashlib.sha256(Path(__file__).read_bytes() + (ndk / "source.properties").read_bytes()).hexdigest()
-    stamp = root / "text.sha256"
-    if stamp.exists() and stamp.read_text() == identity and (prefix / "lib/libpangocairo-1.0.a").is_file():
-        print(f"Android native text dependencies are current: {prefix}", flush=True)
+    stamp = root / "pdf-support.sha256"
+    if stamp.exists() and stamp.read_text() == identity and (prefix / "lib/libcairo-gobject.a").is_file() and (root / "pdf-cross.ini").is_file():
+        print(f"Android PDF support libraries are current: {prefix}", flush=True)
         return
-    pango = source(sources, f"pango-{PANGO_VERSION}", f"https://download.gnome.org/sources/pango/1.58/pango-{PANGO_VERSION}.tar.xz", PANGO_SHA256)
     wraps = source(sources, f"wrapdb-{WRAPDB_REVISION}", f"https://codeload.github.com/mesonbuild/wrapdb/tar.gz/{WRAPDB_REVISION}", WRAPDB_SHA256)
-    directory = root / f"pango-{PANGO_VERSION}"
-    shutil.copytree(pango, directory, dirs_exist_ok=True)
-    # Pin fallback sources and Meson port files instead of following upstream's
-    # development-branch wraps. Meson verifies every dependency archive hash.
+    # Poppler's GLib API needs Cairo and its GObject bindings.
+    directory = root / "pdf-support"
+    (directory / "subprojects").mkdir(parents=True, exist_ok=True)
+    (directory / "meson.build").write_text("""project('pdf-support', 'c', 'cpp')
+subproject('glib')
+subproject('cairo')
+""")
     for wrap in (wraps / "subprojects").glob("*.wrap"):
         shutil.copy2(wrap, directory / "subprojects" / wrap.name)
     freetype_wrap = directory / "subprojects/freetype2.wrap"
     freetype_wrap.write_text(freetype_wrap.read_text().replace("https://download.savannah.gnu.org/", "https://download-mirror.savannah.gnu.org/"))
     shutil.copytree(wraps / "subprojects/packagefiles", directory / "subprojects/packagefiles", dirs_exist_ok=True)
-    cross = root / "text-cross.ini"
+    cross = root / "pdf-cross.ini"
     cross.write_text(f"""[binaries]
 c = '{compiler}'
 cpp = '{compiler}++'
@@ -106,18 +106,15 @@ cpp_args = ['-fPIC']
 c_link_args = ['-Wl,-z,max-page-size=16384']
 cpp_link_args = ['-Wl,-z,max-page-size=16384']
 """)
-    build = root / "text-build"
+    build = root / "pdf-support-build"
     options = [
         "-Ddefault_library=static", "-Dauto_features=disabled", "-Db_staticpic=true",
-        "-Dbuild-testsuite=false", "-Dbuild-examples=false", "-Dintrospection=disabled",
-        "-Dcairo=enabled", "-Dfreetype=enabled", "-Dfontconfig=enabled",
         "-Dglib:tests=false", "-Dglib:nls=disabled", "-Dglib:libmount=disabled",
         "-Dglib:selinux=disabled", "-Dglib:sysprof=disabled",
         "-Dcairo:freetype=enabled", "-Dcairo:fontconfig=enabled", "-Dcairo:glib=enabled", "-Dcairo:png=enabled",
         "-Dfreetype2:png=enabled", "-Dfreetype2:zlib=system",
         "-Dfontconfig:xml-backend=expat", "-Dfontconfig:cache-build=disabled",
         "-Dfontconfig:tests-external-fonts=disabled",
-        "-Dharfbuzz:freetype=enabled", "-Dharfbuzz:glib=enabled", "-Dharfbuzz:gobject=enabled",
     ]
     subprocess.run(["meson", "setup", str(build), str(directory), "--reconfigure", "--cross-file", str(cross), f"--prefix={prefix}", "--libdir=lib", "--wrap-mode=default", f"--buildtype={'debug' if profile == 'debug' else 'release'}", *options], check=True)
     subprocess.run(["meson", "compile", "-C", str(build), "-j", str(jobs)], check=True)
@@ -160,7 +157,7 @@ def build_pdf(args, sources, root):
     cmake_build(args, root, "openjpeg", openjpeg, ["-DBUILD_CODEC=OFF", "-DBUILD_TESTING=OFF"])
     lcms = source(sources, f"lcms2-{LCMS_VERSION}", f"https://github.com/mm2/Little-CMS/releases/download/lcms{LCMS_VERSION}/lcms2-{LCMS_VERSION}.tar.gz", LCMS_SHA256)
     lcms_build = root / "lcms-build"
-    subprocess.run(["meson", "setup", str(lcms_build), str(lcms), "--reconfigure", "--cross-file", str(root / "text-cross.ini"), f"--prefix={prefix}", "--libdir=lib", f"--buildtype={'debug' if args.profile == 'debug' else 'release'}", "-Ddefault_library=static", "-Db_staticpic=true", "-Dauto_features=disabled", "-Dtests=disabled", "-Dutils=false"], check=True)
+    subprocess.run(["meson", "setup", str(lcms_build), str(lcms), "--reconfigure", "--cross-file", str(root / "pdf-cross.ini"), f"--prefix={prefix}", "--libdir=lib", f"--buildtype={'debug' if args.profile == 'debug' else 'release'}", "-Ddefault_library=static", "-Db_staticpic=true", "-Dauto_features=disabled", "-Dtests=disabled", "-Dutils=false"], check=True)
     subprocess.run(["meson", "compile", "-C", str(lcms_build), "-j", str(args.jobs)], check=True)
     subprocess.run(["meson", "install", "-C", str(lcms_build), "--no-rebuild"], check=True)
     directory = source(sources, f"poppler-{POPPLER_VERSION}", f"https://poppler.freedesktop.org/poppler-{POPPLER_VERSION}.tar.xz", POPPLER_SHA256)
@@ -311,7 +308,7 @@ def main():
         sources = cache / "sources"
         sources.mkdir(exist_ok=True)
         build_media(args, sources, root, compiler)
-        build_text(args, sources, root, compiler)
+        build_pdf_support(args, sources, root, compiler)
         build_highs(args, sources, root)
         build_pdf(args, sources, root)
 

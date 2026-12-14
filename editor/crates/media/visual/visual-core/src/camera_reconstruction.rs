@@ -388,10 +388,8 @@ pub(crate) fn apply_for_visual(
     sequence_path: &[Uuid],
     track_id: Uuid,
     position: Time,
-    camera_position: &mut Vec3,
-    camera_rotation_degrees: &mut Vec3,
-    projection: &mut Projection,
-    vertical_fov_degrees: &mut f32,
+    (camera_position, camera_rotation_degrees): (&mut Vec3, &mut Vec3),
+    (projection, vertical_fov_degrees): (&mut Projection, &mut f32),
 ) -> Result<(), String> {
     let Some(source) = item.tracking_camera_source() else {
         return Ok(());

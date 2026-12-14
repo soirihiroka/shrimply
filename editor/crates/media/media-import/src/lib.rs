@@ -699,10 +699,10 @@ pub fn inspect_asset(
             );
             info.layered_image_layers = image
                 .entries
-                .into_iter()
+                .iter()
                 .map(|entry| LayerVisibility {
                     id: uuid::Uuid::new_v4(),
-                    path: entry.path,
+                    path: entry.path.clone(),
                     visibility: None,
                 })
                 .collect();

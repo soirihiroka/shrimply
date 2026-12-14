@@ -942,7 +942,7 @@ impl<'a> CameraOverrides<'a> {
         };
         let mut required = BTreeSet::new();
         for id in settings.keys() {
-            if links.iter().any(|&&(cid, _)| cid == id.as_str()) {
+            if links.iter().any(|&(cid, _)| cid == id.as_str()) {
                 required.insert(id.as_str());
                 required.extend(auto_of(id));
                 required.extend(

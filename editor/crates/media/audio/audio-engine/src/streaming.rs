@@ -206,8 +206,7 @@ pub(super) fn mix_project_selected_into(
     project: &Project,
     sessions: &mut HashMap<AudioSourceKey, AudioRenderSession>,
     indices: &[usize],
-    start_frame: u64,
-    frame_count: usize,
+    (start_frame, frame_count): (u64, usize),
     sample_rate: u32,
     out: &mut Vec<f32>,
     scratch: &mut MixScratch,
@@ -1155,9 +1154,8 @@ impl AudioDecoderSession {
             } else {
                 let first_len = (front.len() - src_offset).min(dst.len());
                 dst[..first_len].copy_from_slice(&front[src_offset..src_offset + first_len]);
-                if first_len < dst.len() {
-                    dst[first_len..].copy_from_slice(&back[..dst.len() - first_len]);
-                }
+                let tail = &mut dst[first_len..];
+                tail.copy_from_slice(&back[..tail.len()]);
             }
         }
         self.buffer

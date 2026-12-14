@@ -220,21 +220,21 @@ pub(crate) fn collect_analysis_frames(
     Ok(frames)
 }
 
-pub(crate) fn extract_raster<'a, T>(
-    effect: &'a ModifierEffect,
+pub(crate) fn extract_raster<T>(
+    effect: &ModifierEffect,
     extract: fn(&RasterModifierEffect) -> Option<&T>,
-) -> Option<&'a T> {
+) -> Option<&T> {
     let ModifierEffect::Raster(raster) = effect else {
         return None;
     };
     extract(raster)
 }
 
-pub(crate) fn find_raster_modifier<'a, T>(
-    item: &'a VideoItem,
+pub(crate) fn find_raster_modifier<T>(
+    item: &VideoItem,
     modifier_id: Uuid,
     extract: fn(&RasterModifierEffect) -> Option<&T>,
-) -> Option<(usize, &'a T)> {
+) -> Option<(usize, &T)> {
     item.modifiers
         .iter()
         .enumerate()

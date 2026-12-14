@@ -136,7 +136,7 @@ impl Ruler {
 
     pub fn draw_labels(&self, painter: &TimelinePainter) {
         let mut buf = [0u8; 32];
-        let mut draw = |time: Time, label: &str| {
+        let draw = |time: Time, label: &str| {
             painter.text(
                 vec2((self.tick_x(time) + 3.0) as f32, 7.0),
                 Align2::LEFT_TOP,

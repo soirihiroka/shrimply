@@ -1385,7 +1385,7 @@ fn reads_backdrop(items: &[Item]) -> bool {
     })
 }
 
-fn push_clip(state: &mut State, bounds: Rect, corners: Corners, exclude: bool) {
+fn push_clip(state: &mut DrawingState, bounds: Rect, corners: Corners, exclude: bool) {
     Arc::make_mut(&mut state.clips).push(Clip {
         inverse: state.transform.inverse(),
         bounds,

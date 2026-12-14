@@ -134,9 +134,9 @@ impl Source {
             .iter()
             .find(|s| blender.scene.is_empty() || s.name == blender.scene)
             .ok_or_else(|| format!("Blender scene {:?} was not found", blender.scene))?;
-        let scene_name = pick(&blender.scene, &scene.name);
-        let view_layer = pick(&blender.view_layer, &scene.active_view_layer);
-        let camera = pick(&blender.camera, &scene.active_camera);
+        let scene_name = pick(&blender.scene, &scene.name).to_owned();
+        let view_layer = pick(&blender.view_layer, &scene.active_view_layer).to_owned();
+        let camera = pick(&blender.camera, &scene.active_camera).to_owned();
         if view_layer.is_empty() || camera.is_empty() {
             return Err(format!(
                 "Blender scene {scene_name:?} has no view layer or camera"
@@ -167,9 +167,9 @@ impl Source {
             return Ok(Status::Ready(Arc::clone(frame)));
         }
         let rendered = match session.render(shrimply_blender_core::RenderRequest {
-            scene: scene_name,
-            view_layer,
-            camera,
+            scene: &scene_name,
+            view_layer: &view_layer,
+            camera: &camera,
             method,
             width: render_size.width,
             height: render_size.height,

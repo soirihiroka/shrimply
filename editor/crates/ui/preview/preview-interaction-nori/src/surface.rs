@@ -594,6 +594,7 @@ impl Surface {
             self.finish_response(&mut response, leave);
             return Ok(response);
         }
+        let was_guide_cursor = self.guides.cursor().is_some();
         if let Some((guide, committed)) = self.guides.pointer(
             &mut project.preview_guides,
             layout.viewport,

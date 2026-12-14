@@ -1,9 +1,4 @@
 mod player;
-#[cfg(target_os = "linux")]
-#[path = "gtk.rs"]
-mod window;
-#[cfg(target_os = "macos")]
-#[path = "appkit.rs"]
 mod window;
 
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]

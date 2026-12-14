@@ -78,6 +78,7 @@ pub struct ExternalMask {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Hash)]
 pub struct ExternalDependency {
     pub address: ItemAddress,
     pub scope_positions: Vec<Time>,

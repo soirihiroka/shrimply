@@ -263,7 +263,7 @@ impl TextEntry {
         }
     }
 
-    fn from_display_offset(&self, offset: usize) -> usize {
+    fn source_offset(&self, offset: usize) -> usize {
         if self.password {
             self.byte_index(offset / BULLET.len())
         } else {
@@ -693,7 +693,7 @@ impl TextEntry {
         let local = position - self.origin(entry, layout.size.y);
         let cursor = Cursor::from_point(&layout.paragraph, local.x, local.y);
         (
-            self.from_display_offset(cursor.index()),
+            self.source_offset(cursor.index()),
             cursor.affinity(),
             local,
         )

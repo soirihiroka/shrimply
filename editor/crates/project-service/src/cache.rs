@@ -107,7 +107,7 @@ impl MediaCache {
             let mut entries = Self::entries(generation)?;
             entries.sort_unstable_by_key(|(_, _, used)| *used);
             for (path, _, _) in entries
-                .into_iter()
+                .iter()
                 .take(entries.len().saturating_sub(CAPACITY - HEADROOM))
             {
                 fs::remove_file(path)?;

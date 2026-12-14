@@ -320,26 +320,25 @@ pub(crate) fn pbr_settings(
     render_quality: obj::RenderQuality,
 ) -> obj::PbrSettings {
     let is_pbr = m.shading_model == s3d::ShadingModel::Pbr;
-    obj::PbrSettings {
-        path_tracing: if is_pbr {
+    let mut settings = obj::PbrSettings::default();
+    settings.path_tracing = if is_pbr {
             map_enum!(m.path_tracing, s3d::PathTracingMode => obj::PathTracingMode {
                 Off, Samples1, Samples2, Preview, Samples8, Quality, Samples32, Samples64, Samples128
             })
         } else {
             obj::PathTracingMode::Off
-        },
-        light_sampling_quality: map_enum!(m.light_sampling_quality, s3d::LightSamplingQuality => obj::LightSamplingQuality {
+        };
+    settings.light_sampling_quality = map_enum!(m.light_sampling_quality, s3d::LightSamplingQuality => obj::LightSamplingQuality {
             Rays1, Rays2, Standard, High, Ultra, Rays32, Rays64
-        }),
-        render_quality,
-        denoising: if is_pbr { m.denoising as u32 } else { 0 },
-        subsurface: unit(m.subsurface),
-        clearcoat: unit(m.clearcoat),
-        sheen: unit(m.sheen),
-        transmission: if is_pbr { unit(m.transmission) } else { 0.0 },
-        ior: m.ior.clamp(s3d::MIN_IOR, s3d::MAX_IOR),
-        ..Default::default()
-    }
+        });
+    settings.render_quality = render_quality;
+    settings.denoising = if is_pbr { m.denoising as u32 } else { 0 };
+    settings.subsurface = unit(m.subsurface);
+    settings.clearcoat = unit(m.clearcoat);
+    settings.sheen = unit(m.sheen);
+    settings.transmission = if is_pbr { unit(m.transmission) } else { 0.0 };
+    settings.ior = m.ior.clamp(s3d::MIN_IOR, s3d::MAX_IOR);
+    settings
 }
 
 fn toon_settings(p: &SceneRenderParams) -> obj::ToonSettings {

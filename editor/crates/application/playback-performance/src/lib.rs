@@ -227,10 +227,8 @@ fn worker(
                         project_fps,
                     },
                 ) => {
-                    let Some(s) = session.as_mut().filter(|s| s.requests.remove(&request_id))
-                    else {
-                        continue;
-                    };
+                    let Some(s) = session.as_mut() else { continue; };
+                    if !s.requests.remove(&request_id) { continue; }
                     let frame = frame_at(position, project_fps);
                     s.requests.retain(|id| *id > request_id);
                     let level = classify(elapsed, project_fps);

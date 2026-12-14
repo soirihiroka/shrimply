@@ -406,7 +406,7 @@ impl Client {
                 }
             }
             Some(_) if !id.is_null() => {
-                self.connection_mut().send_rpc(json!({
+                self.connection_mut().process.send(json!({
                     "jsonrpc":"2.0","id":id,"error":{"code":-32601,"message":"Method not supported"}
                 }))?;
             }

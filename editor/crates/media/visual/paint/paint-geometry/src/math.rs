@@ -404,7 +404,7 @@ fn capsule_interval(
         if inside(endpoint) {
             endpoint
         } else {
-            boundary(minimum, endpoint, &inside)
+            boundary(minimum, endpoint, inside)
         }
     };
     Some((edge(0.0), edge(1.0)))

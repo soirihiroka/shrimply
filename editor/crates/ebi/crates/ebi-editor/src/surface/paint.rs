@@ -2,7 +2,7 @@ use super::Editor;
 use crate::{DisplayText, FindControl, LintSeverity, context::ByteHighlights};
 use ebi_core::code::Highlight;
 use ika::{
-    draw::{self, Corners, FillRule, StrokeOptions},
+    draw::{self, Corners, StrokeOptions},
     gpu::canvas::Canvas,
 };
 use ika_fonts::{
@@ -199,97 +199,12 @@ fn label_layout(text: &str, color: Color, palette: Theme) -> Layout<Color> {
     )
 }
 
-#[cfg(not(target_arch = "wasm32"))]
-#[derive(Clone, Eq, Hash, PartialEq)]
-pub(super) struct GlyphKey {
-    font: u64,
-    face: u32,
-    id: u32,
-    size: u32,
-    color: [u32; 4],
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) struct GlyphBitmap {
-    bitmap: ika::gpu::canvas::Bitmap,
-    origin: [i32; 2],
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub(super) type GlyphCache =
-    shrimply_resource_pipeline::cache::Cache<GlyphKey, Option<GlyphBitmap>>;
-#[cfg(target_arch = "wasm32")]
-pub(super) type GlyphCache = ();
-
-pub(super) fn new_glyph_cache() -> GlyphCache {
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        shrimply_resource_pipeline::cache::Cache::new(4 * 1024 * 1024, 256)
-    }
-}
-
 fn draw_layout(
     canvas: &Canvas,
     layout: &Layout<Color>,
     visible_y: Option<[f32; 2]>,
-    _cache: &mut GlyphCache,
 ) -> Result<(), String> {
-    portable::visit_runs(layout, visible_y, OUTLINE_BUDGET, |color, drawing| {
-        match drawing {
-            portable::GlyphDrawing::Outline(outline) => {
-                canvas.fill(&draw::outline(outline), *color, FillRule::NonZero)
-            }
-            #[cfg(target_arch = "wasm32")]
-            portable::GlyphDrawing::Raster(glyph) => canvas.fill(
-                &draw::outline(&glyph.fallback_outline()?),
-                *color,
-                FillRule::NonZero,
-            ),
-            #[cfg(not(target_arch = "wasm32"))]
-            portable::GlyphDrawing::Raster(glyph) => {
-                let scale = canvas.pixel_scale().max_element().max(1.);
-                let key = GlyphKey {
-                    font: glyph.font.data.id(),
-                    face: glyph.font.index,
-                    id: glyph.id,
-                    size: (glyph.size * scale).to_bits(),
-                    color: color.to_array().map(f32::to_bits),
-                };
-                let saved = if let Some(saved) = _cache.get(&key) {
-                    saved
-                } else {
-                    let mut bytes = 0;
-                    let saved = std::sync::Arc::new(
-                        glyph
-                            .rasterize(scale, color.to_array())?
-                            .map(|r| {
-                                bytes = r.pixels.len();
-                                Ok::<_, String>(GlyphBitmap {
-                                    origin: r.origin,
-                                    bitmap: ika::gpu::canvas::Bitmap::from_premultiplied(
-                                        r.size, r.pixels,
-                                    )?,
-                                })
-                            })
-                            .transpose()?,
-                    );
-                    _cache.insert(key, saved.clone(), bytes);
-                    saved
-                };
-                if let Some(raster) = saved.as_ref() {
-                    let [x, y] = glyph.position;
-                    let [left, top] = raster.origin.map(|s| s as f32 / scale);
-                    let [w, h] = raster.bitmap.size().map(|s| s as f32 / scale);
-                    canvas.image(
-                        draw::rect([x + left, y + top, x + left + w, y + top + h]),
-                        &raster.bitmap,
-                        1.,
-                    );
-                }
-            }
-        }
-        Ok(())
-    })
+    ika::portable_text::PreparedParagraph::draw_styled(canvas, layout, visible_y, OUTLINE_BUDGET)
 }
 
 fn draw_translated(
@@ -297,11 +212,10 @@ fn draw_translated(
     offset: Vec2,
     layout: &Layout<Color>,
     visible_y: Option<[f32; 2]>,
-    cache: &mut GlyphCache,
 ) -> Result<(), String> {
     canvas.save();
     canvas.translate(offset);
-    let result = draw_layout(canvas, layout, visible_y, cache);
+    let result = draw_layout(canvas, layout, visible_y);
     canvas.restore();
     result
 }
@@ -474,12 +388,7 @@ impl Editor {
                 fill_boxes(canvas, range_boxes(layout, display, range), color);
             }
         }
-        let drawn = draw_layout(
-            canvas,
-            layout,
-            Some([-origin.y, viewport[1] - origin.y]),
-            &mut self.glyphs,
-        );
+        let drawn = draw_layout(canvas, layout, Some([-origin.y, viewport[1] - origin.y]));
         let underlines = marks
             .into_iter()
             .chain(definition.map(|r| (r, theme.accent_blue_standalone)))
@@ -510,7 +419,6 @@ impl Editor {
                             offset,
                             &label,
                             Some([-offset.y, viewport[1] - offset.y]),
-                            &mut self.glyphs,
                         );
                         if inline_drawn.is_err() {
                             break;
@@ -577,7 +485,7 @@ impl Editor {
                 popup.left() + INSET,
                 top + (SUGGESTION_HEIGHT - label.height()) / 2.,
             );
-            result = draw_translated(canvas, pos, &label, None, &mut self.glyphs);
+            result = draw_translated(canvas, pos, &label, None);
             if result.is_err() {
                 break;
             }
@@ -638,7 +546,6 @@ impl Editor {
                 ),
                 &label,
                 None,
-                &mut self.glyphs,
             )?;
             if let Some(folded) = row.folded {
                 let center = Vec2::new(self.gutter_width - FOLD_WIDTH / 2., (top + bottom) / 2.);
@@ -747,10 +654,9 @@ impl Editor {
                         canvas,
                         &label_layout(control.label(), theme.view_fg.alpha_multiply(0.55), theme),
                         None,
-                        &mut self.glyphs,
                     )
                 } else {
-                    draw_layout(canvas, &layout, None, &mut self.glyphs)
+                    draw_layout(canvas, &layout, None)
                 };
                 canvas.restore();
                 result?;
@@ -799,7 +705,7 @@ impl Editor {
                 bounds.left() + ((bounds.width() - label.width()) / 2.).max(0.),
                 bounds.top() + (bounds.height() - label.height()) / 2.,
             );
-            let result = draw_translated(canvas, pos, &label, None, &mut self.glyphs);
+            let result = draw_translated(canvas, pos, &label, None);
             canvas.restore();
             result?;
         }
@@ -818,10 +724,8 @@ impl Editor {
 
     pub(super) fn code_caret_rect(&mut self) -> Rect {
         self.layout();
-        let byte = self
-            .buffer
-            .display()
-            .offset_bytes(self.buffer.core.caret, false);
+        let caret = self.buffer.core.caret;
+        let byte = self.buffer.display().offset_bytes(caret, false);
         caret_box(
             self.layout.as_ref().expect("editor layout"),
             byte,

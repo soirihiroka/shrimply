@@ -178,10 +178,7 @@ impl<A: Copy + Eq + Hash> Scale<'_, A> {
         self.fraction = self.fraction.clamp(0., 1.);
         let handle = frame
             .interactive_control(
-                self.action,
-                self.label,
-                bounds,
-                crate::Role::Slider,
+                (self.action, self.label, crate::Role::Slider), bounds,
                 false,
                 self.disabled,
                 8.0,

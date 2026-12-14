@@ -7,6 +7,7 @@ dependencies = ["av>=19.0.2", "cyclopts>=5.7.2", "manimgl", "msgpack", "pywavefr
 
 [tool.uv]
 package = false
+exclude-dependencies = ["manimpango"]
 
 [tool.uv.sources]
 manimgl = { path = "../../../../../../../external/manim", editable = true }

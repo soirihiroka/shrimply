@@ -55,9 +55,7 @@ fn portable_shaping_validates_resources_and_retains_intrinsic_empty_width() {
     let mut invalid = options.clone();
     invalid.line_spacing = f64::MAX;
     assert!(shaping::shape(&font, "x", &invalid).is_err());
-    assert!(
-        shaping::shape(&font, &"x".repeat(shaping::MAX_TEXT_BYTES + 1), &options).is_err()
-    );
+    assert!(shaping::shape(&font, &"x".repeat(shaping::MAX_TEXT_BYTES + 1), &options).is_err());
 }
 
 #[test]
@@ -100,14 +98,22 @@ fn application_fonts_are_atomic_and_reach_already_running_render_threads() {
     let (resume, wait_resume) = std::sync::mpsc::channel();
     let worker = std::thread::spawn(move || {
         let before = ika_fonts::system_font_epoch();
-        let _ = shaping::paragraph(&Font::default(), "Shared fonts", &shaping::Options::new(24.))
-            .unwrap();
+        let _ = shaping::paragraph(
+            &Font::default(),
+            "Shared fonts",
+            &shaping::Options::new(24.),
+        )
+        .unwrap();
         ready.send(before.revision).unwrap();
         wait_resume.recv().unwrap();
         let after = ika_fonts::system_font_epoch();
         assert!(after.revision > before.revision);
-        let _ = shaping::paragraph(&Font::default(), "Shared fonts", &shaping::Options::new(24.))
-            .unwrap();
+        let _ = shaping::paragraph(
+            &Font::default(),
+            "Shared fonts",
+            &shaping::Options::new(24.),
+        )
+        .unwrap();
         after.revision
     });
     let revision = wait_ready.recv().unwrap();

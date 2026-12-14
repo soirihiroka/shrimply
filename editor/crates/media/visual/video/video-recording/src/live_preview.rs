@@ -451,7 +451,7 @@ mod stream_pixels {
     }
 
     impl FrameLayout {
-        pub(crate) fn rows<'a>(self, bytes: &'a [u8]) -> impl Iterator<Item = &'a [u8]> + Clone {
+        pub(crate) fn rows(self, bytes: &[u8]) -> impl Iterator<Item = &[u8]> + Clone {
             (0..self.height).map(move |row| {
                 let source = if self.bottom_up {
                     self.height - 1 - row

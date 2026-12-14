@@ -505,8 +505,7 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         frame: &mut Frame<'_, A, T>,
         style: &DropdownStyle,
         state: &mut DropdownState,
-        panel: Rect,
-        header: f32,
+        (panel, header): (Rect, f32),
         font: FontId,
         slide: Option<(PageSlide<'a, A>, f32)>,
     ) {
@@ -644,7 +643,7 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
                     .show(frame, parent, frame.pointer, |frame, panel| {
                         let capacity = (panel.height() - header - 2. * style.padding).max(0.);
                         self.layout_rows(&style, state, list_extent, capacity);
-                        self.paint_contents(frame, &style, state, panel, header, font, slide);
+                        self.paint_contents(frame, &style, state, (panel, header), font, slide);
                     });
             });
             return Ok(());
@@ -720,7 +719,7 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
                                 style.surface,
                             );
                         }
-                        self.paint_contents(frame, &style, state, panel, header, font, slide);
+                        self.paint_contents(frame, &style, state, (panel, header), font, slide);
                     },
                 );
             });
@@ -841,6 +840,14 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
 }
 
 /// Page-wide column metrics computed once per dropdown frame.
+type RowMeta<'b> = (
+        Option<&'b Rc<MenuItem>>,
+        Option<(&'b str, f32)>,
+        bool,
+        f32,
+        f32,
+    );
+
 struct MenuMetrics<'a> {
     style: &'a DropdownStyle,
     font: FontId,
@@ -891,13 +898,7 @@ impl<'a> MenuMetrics<'a> {
         &self,
         state: &'b DropdownState,
         index: usize,
-    ) -> (
-        Option<&'b Rc<MenuItem>>,
-        Option<(&'b str, f32)>,
-        bool,
-        f32,
-        f32,
-    ) {
+    ) -> RowMeta<'b> {
         let metadata = state.items.get(&index);
         let submenu = metadata.is_some_and(|item| item.submenu);
         let shortcut = metadata

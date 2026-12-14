@@ -260,6 +260,9 @@ macro_rules! dispatch_session {
     };
 }
 
+type BackendFactory<'a> =
+    dyn FnMut(&ffmpeg::codec::Parameters) -> Result<DecoderBackend, String> + 'a;
+
 impl VideoDecoderSession {
     pub fn open_vendor(
         source: &AssetSnapshot,
@@ -276,16 +279,14 @@ impl VideoDecoderSession {
         max_pixels: Option<i64>,
         cancellation: Option<&DecodeControl>,
         preview: bool,
-        #[allow(unused_variables)] cuda_backend: Option<
-            &mut dyn FnMut(&ffmpeg::codec::Parameters) -> Result<DecoderBackend, String>,
-        >,
+        _cuda_backend: Option<&mut BackendFactory<'_>>,
     ) -> Result<Option<Self>, String> {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         if let Some(decoder) =
             crate::vendor::VendorSession::open(source, track, max_pixels, cancellation, preview)?
         {
             #[cfg(target_os = "linux")]
-            let decoder = if let Some(backend) = cuda_backend {
+            let decoder = if let Some(backend) = _cuda_backend {
                 decoder.prefer_cuda(backend, max_pixels, cancellation)
             } else {
                 decoder

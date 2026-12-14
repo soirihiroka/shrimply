@@ -3,7 +3,7 @@ use rayon::prelude::*;
 use super::beat::BeatAnalysis;
 
 pub(crate) fn detect_beats(samples: &[f32], sample_rate: u32) -> Option<BeatAnalysis> {
-    use easyfft::const_size::realfft::RealFft;
+    use easyfft::prelude::DynRealFft;
 
     const FFT_SIZE: usize = 2_048;
     const HOP_SIZE: usize = 512;
@@ -285,9 +285,9 @@ fn median_in_place(values: &mut [f32]) -> f32 {
     if values.is_empty() {
         return 0.0;
     }
-    let mid = values.len() / 2;
+    let len = values.len(); let mid = len / 2;
     let (left, &mut mid_val, _) = values.select_nth_unstable_by(mid, f32::total_cmp);
-    if values.len().is_multiple_of(2) {
+    if len.is_multiple_of(2) {
         let prev = left
             .iter()
             .copied()

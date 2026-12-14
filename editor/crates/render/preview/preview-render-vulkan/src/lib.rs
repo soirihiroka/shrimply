@@ -103,7 +103,7 @@ impl Compositor {
     }
 
     #[cfg(not(target_os = "android"))]
-    pub(super) fn manim_frame(
+    fn manim_frame(
         &mut self,
         frame: &shrimply_preview_render_core::ManimFrame,
     ) -> Result<Buffer, String> {
@@ -156,7 +156,7 @@ impl Compositor {
         self.scene.prepare(project, time, accuracy)
     }
 
-    pub(super) fn prepare_strict(
+    fn prepare_strict(
         &mut self,
         project: &Project,
         position: Time,

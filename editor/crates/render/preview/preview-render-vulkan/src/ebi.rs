@@ -40,7 +40,7 @@ pub(super) fn render_generated(
                 let imported = super::gpu::ImportedFrame::import(renderer, input.frame.clone())?;
                 let size = [input.frame.native().width(), input.frame.native().height()];
                 inputs.push((
-                    input.id,
+                    input.frame.id(),
                     renderer.unpack_to_texture(&imported.output, size, false),
                 ));
             }

@@ -184,10 +184,7 @@ impl ColorPicker {
         let draft = self.draft;
         let current = self.color();
         ui.interactive_control(
-            id,
-            label,
-            area,
-            Role::Slider,
+            (id, label, Role::Slider), area,
             false,
             false,
             4.0,
@@ -351,10 +348,7 @@ fn draw_swatch<A: Copy + Eq + Hash, T: Theme>(
     radius: f32,
 ) {
     ui.interactive_control(
-        id,
-        label,
-        rect,
-        Role::ListBoxOption,
+        (id, label, Role::ListBoxOption), rect,
         selected,
         false,
         0.,

@@ -338,7 +338,7 @@ pub fn apply_non_import(
         }
         EditOperation::TrimClip(req) => {
             let address = &req.address;
-            let resolve_trim = |abs, off, name| {
+            let resolve_trim = |abs: Option<u64>, off: Option<i64>, name| {
                 if abs.is_none() && off.is_none() {
                     return Ok(None);
                 }

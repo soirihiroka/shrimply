@@ -286,8 +286,8 @@ fn join(
                 pt(from.lerp(corner, scale)),
                 pt(to.lerp(corner, scale)),
                 pt(to),
-            );
+            )
         }
         ShapeRoundingStrategy::Chamfer => path.line_to(pt(to)),
-    }
+    };
 }

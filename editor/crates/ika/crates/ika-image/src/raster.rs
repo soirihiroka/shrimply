@@ -52,24 +52,12 @@ impl PixelData {
     }
 
     fn fill_f32_chunk(&self, start_channel: usize, dst: &mut [f32]) {
-        match self {
-            Self::Rgba8(p) => {
-                for (o, &v) in dst
-                    .iter_mut()
-                    .zip(&p[start_channel..start_channel + dst.len()])
-                {
-                    *o = f32::from(v) / 255.;
-                }
+        if let Self::Rgba32F(p) = self {
+            dst.copy_from_slice(&p[start_channel..start_channel + dst.len()]);
+        } else {
+            for (i, out) in dst.iter_mut().enumerate() {
+                *out = self.sample_channel(start_channel + i);
             }
-            Self::Rgba16(p) => {
-                for (o, &v) in dst
-                    .iter_mut()
-                    .zip(&p[start_channel..start_channel + dst.len()])
-                {
-                    *o = f32::from(v) / 65535.;
-                }
-            }
-            Self::Rgba32F(p) => dst.copy_from_slice(&p[start_channel..start_channel + dst.len()]),
         }
     }
 
@@ -271,7 +259,8 @@ impl Raster {
             } else {
                 for (x, d) in dst.iter_mut().enumerate() {
                     let offset = row_start + x * 4;
-                    let sample = std::array::from_fn(|c| self.0.pixels.sample_channel(offset + c));
+                    let sample: [f32; 4] =
+                        std::array::from_fn(|c| self.0.pixels.sample_channel(offset + c));
                     let c = Color::from(sample);
                     let c = if is_srgb { c.to_linear() } else { c };
                     *d = if opaque { c } else { c.premultiply() };

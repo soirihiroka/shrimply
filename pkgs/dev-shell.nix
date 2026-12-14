@@ -15,7 +15,6 @@
   ninja,
   nv-codec-headers-12,
   openssl,
-  pango,
   pkg-config,
   pipewire,
   poppler_gi,
@@ -46,7 +45,6 @@ mkShell {
     ninja
     nv-codec-headers-12
     openssl
-    pango
     pkg-config
     pipewire
     poppler_gi

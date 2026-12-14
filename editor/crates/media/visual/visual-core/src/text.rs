@@ -8,10 +8,6 @@ use crate::vector_effects as effects;
 use crate::vector_modifiers::Eval;
 use ika::draw::{self, Corners, FillRule, Path, Rect, ResolvedShakyPath};
 use ika::gpu::canvas::Canvas;
-#[cfg(not(target_arch = "wasm32"))]
-use ika::gpu::scene::LayerEffect;
-#[cfg(not(target_arch = "wasm32"))]
-use panko::Vec2;
 use shrimply_project_document::project::{
     CanvasSize, Color, TextItem, TransitionSide, VideoItem, VisualTransitionKind,
 };
@@ -84,8 +80,7 @@ pub struct RasterKey {
 impl GeneratedVisual for PreparedText {
     fn supports_local_raster(&self) -> bool {
         let text = &self.draw;
-        #[cfg(not(target_arch = "wasm32"))]
-        if text.color_glyphs.is_some() {
+        if text.layout.has_color {
             return false;
         }
         text.shadow_color.a == 0
@@ -283,8 +278,6 @@ struct TextDraw {
     background_color: Color<u8>,
     outline_color: Color<u8>,
     shadow_color: Color<u8>,
-    #[cfg(not(target_arch = "wasm32"))]
-    color_glyphs: Option<crate::text_layout::ColorGlyphImage>,
 }
 
 // Resolve properties while the frame can still defer pending audio analysis.
@@ -338,8 +331,6 @@ fn resolve_text_draw(
     let background_color = color(&text.background_color);
     let outline_color = color(&text.outline_color);
     let shadow_color = color(&text.shadow_color);
-    #[cfg(not(target_arch = "wasm32"))]
-    let color_glyphs = (!empty).then(|| layout.color_glyphs(fill_color)).flatten();
 
     TextDraw {
         empty,
@@ -354,8 +345,6 @@ fn resolve_text_draw(
         background_color,
         outline_color,
         shadow_color,
-        #[cfg(not(target_arch = "wasm32"))]
-        color_glyphs,
     }
 }
 
@@ -443,6 +432,15 @@ impl TextRendering<'_> {
     fn record_glyphs(&self, shaky: &[ResolvedShakyPath], work: &mut usize) -> Result<(), String> {
         let layout = &self.text.layout;
         let Some(transition) = self.transition else {
+            if shaky.is_empty() {
+                self.shadow(&layout.path, self.text.shadow_color.into());
+                self.stroke(
+                    &layout.path,
+                    self.text.outline_color.into(),
+                    self.text.outline_width,
+                );
+                return layout.draw(self.canvas, self.text.fill_color.into());
+            }
             let path = draw::shake(&layout.path, shaky, work)?;
             self.paint(&path, 1.);
             return Ok(());
@@ -552,36 +550,18 @@ impl TextRendering<'_> {
     fn fill(&self, path: &Path, opacity: f32) {
         let canvas = self.canvas;
         let color = self.text.fill_color.alpha_multiply(opacity);
-        #[cfg(target_arch = "wasm32")]
-        canvas.fill(path, color.into(), FillRule::NonZero);
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let Some(glyphs) = &self.text.color_glyphs else {
-                canvas.fill(path, color.into(), FillRule::NonZero);
-                return;
-            };
-            if color.a == 0 {
-                return;
-            }
-            canvas.save_layer(1.);
-            canvas.fill(path, color.into(), FillRule::NonZero);
-            canvas.save_layer_with(1., LayerEffect::DestinationOut);
-            canvas.fill(&glyphs.silhouette, Color::WHITE, FillRule::NonZero);
-            canvas.restore();
-            let [width, height] = glyphs.image.size().map(|side| side as f32);
-            let end = glyphs.offset + Vec2::new(width, height);
-            let bounds = Rect::new(glyphs.offset.to_array().into(), end.to_array().into());
+        if self.text.layout.has_color {
             canvas.mask(
                 || {
-                    canvas.image(
-                        bounds,
-                        &glyphs.image,
-                        f32::from(self.text.fill_color.a) / 255. * opacity,
-                    )
+                    self.text
+                        .layout
+                        .draw(canvas, color.into())
+                        .expect("paint color glyphs")
                 },
                 || canvas.fill(path, Color::WHITE, FillRule::NonZero),
             );
-            canvas.restore();
+        } else {
+            canvas.fill(path, color.into(), FillRule::NonZero);
         }
     }
 
