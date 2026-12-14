@@ -613,8 +613,13 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
 }
 .bento-import .bento-bg { color: color-mix(in srgb, var(--text) 3.2%, transparent); }
 @media (hover: hover) {
-  .bento-bg { opacity: .4; transition: opacity calc(var(--control-motion) * 1.75) ease; }
-  .bento-card:hover > .bento-bg { opacity: 1; }
+  .bento-bg {
+    color: color-mix(in srgb, var(--text) 2.6%, transparent);
+    transition: color calc(var(--control-motion) * 1.75) ease;
+  }
+  .bento-import > .bento-bg { color: color-mix(in srgb, var(--text) 1.4%, transparent); }
+  .bento-card:hover > .bento-bg { color: color-mix(in srgb, var(--text) 6.5%, transparent); }
+  .bento-import:hover > .bento-bg { color: color-mix(in srgb, var(--text) 3.2%, transparent); }
 }
 .bento-raw {
   grid-column: span 5;
