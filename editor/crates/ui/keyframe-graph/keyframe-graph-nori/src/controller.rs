@@ -2,7 +2,6 @@ mod input;
 pub use input::FrameGraphInputResult;
 
 use std::ops::{Deref, DerefMut};
-use web_time::Instant;
 
 pub use nori::slider::ScrollInput as FrameGraphScrollInput;
 use nori::{

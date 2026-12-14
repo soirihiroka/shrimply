@@ -20,7 +20,7 @@ pub enum Edge {
 #[derive(Clone, Copy)]
 pub struct EdgeOverscroll {
     pub edge: Edge,
-    started_at: web_time::Instant,
+    started_at: nori::animation::Instant,
     distance: f64,
 }
 
@@ -35,7 +35,7 @@ impl EdgeOverscroll {
             } else {
                 Self {
                     edge,
-                    started_at: web_time::Instant::now(),
+                    started_at: nori::animation::Instant::now(),
                     distance,
                 }
             }
