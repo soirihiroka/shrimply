@@ -347,7 +347,10 @@ async fn read_response(url: &str, response: Response, budget: usize) -> Result<V
         return Ok(Vec::new());
     };
     let err = |e| js_error(&context, e);
-    let reader: ReadableStreamDefaultReader = body.get_reader().dyn_into().map_err(|e| js_error(&context, e))?;
+    let reader: ReadableStreamDefaultReader = body
+        .get_reader()
+        .dyn_into()
+        .map_err(|e| js_error(&context, e))?;
     let mut bytes = Vec::new();
     loop {
         let chunk = JsFuture::from(reader.read()).await.map_err(err)?;
