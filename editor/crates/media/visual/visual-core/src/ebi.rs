@@ -112,7 +112,7 @@ pub struct Source {
     renderer: Renderer,
     video_mode: VideoMode,
     video_backend: Option<VideoBackend>,
-    scene: Option<(String, CanvasSize, Scene)>,
+    scene: Option<(String, CanvasSize, Arc<Scene>, bool)>,
     initial_frame: Option<(ebi_core::Fraction, Arc<Recording>)>,
     scene_prep: Option<frame::ScenePrep>,
     scene_error: Option<(String, CanvasSize, String)>,
@@ -403,8 +403,16 @@ impl Source {
         } else {
             self.video_mode
         };
+        let next_time = (mode == VideoMode::Playback && !strict && rate > ebi_core::Fraction::from(0))
+            .then(|| {
+                let next_pos = Time {
+                    seconds: position.seconds + (ebi_core::Fraction::from(1) / rate),
+                };
+                sample_time(item, next_pos, &prepared).filter(|&next| next != time)
+            })
+            .flatten();
         let frame = if !strict && self.waker.is_some() {
-            match self.record_frame_async(&prepared, time, canvas, mode)? {
+            match self.record_frame_async(&prepared, time, next_time, canvas, mode)? {
                 Some(frame) => frame,
                 None => {
                     let state = latest_state.as_ref().expect("interactive snapshot");
@@ -412,7 +420,7 @@ impl Source {
                 }
             }
         } else {
-            self.record_frame(&prepared, time, canvas, mode)?
+            self.record_frame(&prepared, time, next_time, canvas, mode)?
         };
         if !strict
             && let Some(state) = latest_state.as_ref()

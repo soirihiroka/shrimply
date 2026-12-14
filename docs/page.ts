@@ -103,7 +103,7 @@ function buildImportTimelineBg() {
     const n = Math.floor(w / step);
     const pts = [`M${x0} ${yBottom}`];
     for (let i = 0; i <= n; i++) {
-      const t = i / Math.max(n, 1);
+      const t = i / n;
       const syllable = Math.abs(Math.sin((i + seed * 3.1) * 0.27)) * 0.65 + Math.abs(Math.sin((i + seed * 7.3) * 0.71)) * 0.35;
       const burst = 0.2 + 0.8 * (0.5 + 0.5 * Math.sin((t * 4.5 + seed * 0.6) * Math.PI));
       const edge = Math.min(1, i / 2.5, (n - i) / 2.5);
@@ -112,8 +112,8 @@ function buildImportTimelineBg() {
     }
     return `${pts.join("")}L${x0 + w} ${yBottom}Z`;
   };
-  type Track = { kind: "caption" | "video" | "audio"; h: number; clips: [number, number][] };
-  const tracks: Track[] = [
+  type Kind = "caption" | "video" | "audio";
+  const tracks: { kind: Kind; h: number; clips: [number, number][] }[] = [
     { kind: "caption", h: 18, clips: [[-80, 22], [-55, 18], [-34, 26], [-5, 19], [17, 24], [54, 16], [73, 28], [104, 19], [126, 25], [154, 15], [186, 30], [219, 18], [240, 26], [269, 20], [306, 22], [331, 17], [351, 29], [383, 21], [407, 18], [440, 25], [468, 22], [493, 28], [524, 20]] },
     { kind: "video", h: 20, clips: [[-60, 58], [62, 44], [218, 36], [306, 62], [434, 74]] },
     { kind: "video", h: 20, clips: [[-74, 86], [24, 64], [126, 52], [182, 48], [296, 86], [412, 62], [480, 74]] },
@@ -123,35 +123,29 @@ function buildImportTimelineBg() {
     { kind: "audio", h: 20, clips: [[-54, 108], [68, 146], [234, 182], [432, 118]] },
     { kind: "audio", h: 20, clips: [[-66, 138], [92, 116], [224, 134], [374, 164]] },
     { kind: "audio", h: 18, clips: [[-48, 154], [126, 176], [322, 198]] },
+    { kind: "audio", h: 18, clips: [[-64, 120], [84, 164], [272, 142], [434, 120]] },
+    { kind: "audio", h: 18, clips: [[-32, 142], [134, 192], [348, 178]] },
   ];
   const rulerY = 24;
   const majorTicks: string[] = [];
   const minorTicks: string[] = [];
   for (let x = -80, i = 0; x <= 560; x += 16, i++) {
-    (i % 4 === 0 ? majorTicks : minorTicks).push(`M${x} ${rulerY - 14}v${i % 4 === 0 ? 10 : 5}`);
+    const major = i % 4 === 0;
+    (major ? majorTicks : minorTicks).push(`M${x} ${rulerY}v-${major ? 10 : 5}`);
   }
-  const lanes: string[] = [];
-  const captionRects: string[] = [];
-  const videoRects: string[] = [];
-  const audioBgs: string[] = [];
+  const rects: Record<Kind, string[]> = { caption: [], video: [], audio: [] };
   const audioWaves: string[] = [];
   let y = rulerY + 10;
   let seed = 1;
-  for (const track of tracks) {
-    lanes.push(`<rect x="-80" y="${y}" width="640" height="${track.h + 4}" rx="4"/>`);
-    for (const [x, w] of track.clips) {
-      if (track.kind === "caption") {
-        captionRects.push(`<rect x="${x}" y="${y + 2}" width="${w}" height="${track.h}" rx="2.5"/>`);
-      } else if (track.kind === "video") {
-        videoRects.push(`<rect x="${x}" y="${y + 2}" width="${w}" height="${track.h}" rx="3"/>`);
-      } else {
-        audioBgs.push(`<rect x="${x}" y="${y + 2}" width="${w}" height="${track.h}" rx="3"/>`);
-        audioWaves.push(wavePath(x, y + 2 + track.h, track.h, w, seed++));
-      }
+  for (const { kind, h, clips } of tracks) {
+    const rx = kind === "caption" ? 2.5 : 3;
+    for (const [x, w] of clips) {
+      rects[kind].push(`<rect x="${x}" y="${y + 2}" width="${w}" height="${h}" rx="${rx}"/>`);
+      if (kind === "audio") audioWaves.push(wavePath(x, y + 2 + h, h, w, seed++));
     }
-    y += track.h + 9;
+    y += h + 9;
   }
-  return ssr(`<svg class="bento-bg" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 460 280" preserveAspectRatio="xMidYMid slice"><g transform="translate(230 144) rotate(-15) translate(-230 -150)" fill="currentColor"><path d="M-80 ${rulerY}h640" fill="none" stroke="currentColor" stroke-width="1.2" stroke-opacity=".35"/><path d="${majorTicks.join("")}" fill="none" stroke="currentColor" stroke-width="1.4" stroke-opacity=".75"/><path d="${minorTicks.join("")}" fill="none" stroke="currentColor" stroke-width=".9" stroke-opacity=".4"/><g fill-opacity=".14">${lanes.join("")}</g><g fill-opacity=".68">${captionRects.join("")}</g><g fill-opacity=".76">${videoRects.join("")}</g><g fill-opacity=".2">${audioBgs.join("")}</g><path d="${audioWaves.join("")}" fill-opacity=".82"/></g></svg>`);
+  return ssr(`<svg class="bento-bg" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 460 280" preserveAspectRatio="xMidYMid slice"><g transform="translate(230 144) rotate(-15) translate(-230 -150)" fill="currentColor"><path d="M-80 ${rulerY}h640" fill="none" stroke="currentColor" stroke-width="1.2" stroke-opacity=".35"/><path d="${majorTicks.join("")}" fill="none" stroke="currentColor" stroke-width="1.4" stroke-opacity=".75"/><path d="${minorTicks.join("")}" fill="none" stroke="currentColor" stroke-width=".9" stroke-opacity=".4"/><g fill-opacity=".68">${rects.caption.join("")}</g><g fill-opacity=".76">${rects.video.join("")}</g><g fill-opacity=".3">${rects.audio.join("")}</g><path d="${audioWaves.join("")}" fill-opacity=".85"/></g></svg>`);
 }
 const importTimelineBg = buildImportTimelineBg();
 

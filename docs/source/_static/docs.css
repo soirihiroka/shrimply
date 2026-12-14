@@ -666,7 +666,8 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
   grid-template-rows: minmax(0, 1fr);
 }
 .bento-links { display: flex; flex-wrap: wrap; align-self: end; gap: .5rem; }
-.bento-link { gap: .25rem; min-height: 2rem; padding-block: .25rem; padding-inline: .75rem .5rem; backdrop-filter: blur(8px); }
+.bento-link { gap: .25rem; min-height: 2rem; padding-block: .25rem; padding-inline: .75rem .5rem; }
+:is(.bento-ai, .bento-raw, .bento-import) .bento-link { backdrop-filter: blur(8px); }
 .bento-link .icon { width: .85rem; height: .85rem; color: var(--muted); }
 
 :is(.bento-open-stage, .bento-ebi-stage, .bento-timeline, .bento-pillars li, .bento-raw-badge) {
