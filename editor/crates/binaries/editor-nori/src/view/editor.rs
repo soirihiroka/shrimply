@@ -44,7 +44,6 @@ pub(crate) struct PreviewOverlayKey {
 }
 
 pub(crate) type PreviewOverlayLayer = Layer<Action, PreviewOverlayKey>;
-type WaveformLayer = Layer<Action, (PtrArc<[u8]>, shrimply_inspector_core::preview::WaveformClip)>;
 type HeaderProps = (PtrRc<EditorTitle>, [bool; 3], (f32, f32), Option<u64>);
 pub(crate) struct Layers {
     header: Layer<Action, HeaderProps>,
@@ -53,7 +52,6 @@ pub(crate) struct Layers {
     tracks: Layer<Action, ()>,
     timeline_overlay: Layer<Action, [u64; 10]>,
     pub(crate) preview_overlay: PreviewOverlayLayer,
-    waveform: WaveformLayer,
     inspector_header: Layer<Action, inspector::Header>,
     pub(crate) inspector: Layer<Action, (usize, f32, Option<u64>)>,
     pub(crate) media_bin: nori_ui::RecycledList<Action, (usize, bool, u64)>,
@@ -76,7 +74,6 @@ impl Layers {
             timeline_overlay: mount.layer(),
             preview_overlay: mount.layer(),
             inspector_header: mount.layer(),
-            waveform: mount.layer(),
             inspector: mount.layer(),
             media_bin: nori_ui::RecycledList::default(),
             tools: tools::toolbar(

@@ -1200,12 +1200,17 @@ impl GpuRenderer {
                     let indices = frame.push(geometry, None, region, mode, uv)?;
                     append_draw(draws, indices, image, Coverage::Translucent);
                 }
-                Command::Material { geometry, material } => {
+                Command::Material {
+                    geometry,
+                    material,
+                    values,
+                } => {
                     let indices = frame.push(geometry, None, region, 1, None)?;
                     let prepared = self.materials.prepare(
                         &self.device,
                         self.format,
                         material,
+                        values,
                         geometry,
                         region,
                     )?;

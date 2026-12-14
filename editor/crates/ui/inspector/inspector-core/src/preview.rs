@@ -65,28 +65,12 @@ impl WaveformClip {
         })
     }
 
-    pub fn columns(
-        self,
-        len: usize,
-        width: f64,
-    ) -> impl Iterator<Item = (f64, std::ops::Range<usize>)> {
+    pub fn bin_span(self, len: usize) -> [f32; 2] {
         let [a, b] = self.offsets;
-        let span = panko_core::frame_range(a.min(b), a.max(b), self.density.into())
-            .expect("positive waveform density");
-        let bounded = |edge: u64| edge.min(len as u64) as usize;
-        let span = bounded(span.start)..bounded(span.end);
-        let reverse = a > b;
-        let count = ((width / 4.) as usize).max(1).min(span.len());
-        let edge =
-            move |i: usize| span.start + ((i as u64 * span.len() as u64) / count as u64) as usize;
-        (0..count).map(move |i| {
-            let column = if reverse { count - 1 - i } else { i };
-            let start = edge(column);
-            (
-                (i as f64 + 0.5) * width / count as f64,
-                start..edge(column + 1).max(start + 1),
-            )
-        })
+        let limit = len.saturating_sub(1) as f64;
+        let density = f64::from(self.density);
+        let to_bin = |time: Time| (time.as_secs_f64() * density).clamp(0.0, limit) as f32;
+        [to_bin(a), to_bin(b)]
     }
 }
 

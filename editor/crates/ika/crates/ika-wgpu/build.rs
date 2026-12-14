@@ -35,6 +35,7 @@ fn compile() {
         ("backdrop_blur", &["vertex", "fragment"][..], true),
         ("material_glass", material_entries, false),
         ("material_shadow", material_entries, false),
+        ("material_waveform", material_entries, false),
         ("material_hatches", material_entries, false),
         ("material_marble", material_entries, false),
         ("material_paper", material_entries, false),

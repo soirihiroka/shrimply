@@ -497,93 +497,114 @@ fn draw_audio_body(
         _ => None,
     };
 
-    if batch.columns.is_empty() {
-        batch.columns = draw.scratch.slice(draw.timeline_width.ceil() as usize, 0.0);
-    }
-    let first =
-        ((visible_clip_x - draw.timeline_x).floor().max(0.0) as usize).min(batch.columns.len());
-    let end_col = ((visible_clip_x + visible_clip_width - draw.timeline_x)
-        .ceil()
-        .max(0.0) as usize)
-        .min(batch.columns.len());
-    if first >= end_col {
-        return (clip_x, clip_width);
-    }
-    batch.touched = if batch.touched.is_empty() {
-        first..end_col
-    } else {
-        batch.touched.start.min(first)..batch.touched.end.max(end_col)
-    };
-    let columns = &mut batch.columns[first..end_col];
     let Some(waveform) = waveform else {
-        for column in columns {
-            *column = (*column).max(1.0);
-        }
+        batch.draws.push(crate::draw_state::WaveformDraw::Flat {
+            x: visible_clip_x,
+            width: visible_clip_width,
+        });
         return (clip_x, clip_width);
     };
-    let max_height = TRACK_HEIGHT - 6.0;
     let start_secs = start.as_secs_f64();
     let dur_over_width = end.signed_sub(start).as_secs_f64() / clip_width;
     let wave_start_secs = waveform_start.as_secs_f64();
     let cps = f64::from(draw.waveform_chunks_per_second);
-    let inv_u8 = 1.0 / f64::from(u8::MAX);
-    let has_transitions = item.transitions.intro.is_some() || item.transitions.outro.is_some();
-    let transition_shift_secs = item.start.signed_sub(start).as_secs_f64();
-    let intro_end_secs = item
-        .transitions
-        .intro
-        .as_ref()
-        .map_or(f64::NEG_INFINITY, |t| {
-            item.start.saturating_add(t.duration).as_secs_f64()
-        });
-    let outro_start_secs = item.transitions.outro.as_ref().map_or(f64::INFINITY, |t| {
-        item.end.saturating_sub(t.duration).as_secs_f64()
-    });
     let vis_right = visible_clip_x + visible_clip_width;
-    for (column, height) in (first..end_col).zip(columns) {
-        let bar_left = (draw.timeline_x + column as f64).max(visible_clip_x);
-        let bar_right = (draw.timeline_x + column as f64 + 1.0).min(vis_right);
-        let left_secs = start_secs + (bar_left - clip_x).clamp(0.0, clip_width) * dur_over_width;
-        let right_secs = start_secs + (bar_right - clip_x).clamp(0.0, clip_width) * dur_over_width;
-        let s_idx = (left_secs - wave_start_secs).max(0.0) * cps;
-        let e_idx = (right_secs - wave_start_secs).max(0.0) * cps;
-        let peak = waveform.range(s_idx.min(e_idx), s_idx.max(e_idx));
-        let gain = if has_transitions {
-            let mid_secs = 0.5 * (left_secs + right_secs) + transition_shift_secs;
-            if mid_secs < intro_end_secs || mid_secs > outro_start_secs {
-                f64::from(item.transition_gain(Time::from_seconds_f64(mid_secs)))
-            } else {
-                1.0
-            }
+    let left_secs = start_secs + (visible_clip_x - clip_x).clamp(0.0, clip_width) * dur_over_width;
+    let right_secs = start_secs + (vis_right - clip_x).clamp(0.0, clip_width) * dur_over_width;
+    let bin_start = ((left_secs - wave_start_secs) * cps) as f32;
+    let bin_end = ((right_secs - wave_start_secs) * cps) as f32;
+    let vis_span = right_secs - left_secs;
+    let shift = item.start.signed_sub(start).as_secs_f64();
+    let time_to_u = |t: Time| {
+        if vis_span.abs() <= 1e-12 {
+            0.0
         } else {
-            1.0
-        };
-        let normalized = (peak * gain * inv_u8).clamp(0.0, 1.0);
-        if normalized > 0.0 {
-            *height = (*height).max((normalized.sqrt() * max_height).max(1.0) as f32);
+            ((t.as_secs_f64() - shift - left_secs) / vis_span) as f32
         }
-    }
+    };
+    let fade_curve = |interp: panko_interpolation::Interpolation| {
+        if interp == panko_interpolation::Interpolation::Linear {
+            0.0
+        } else {
+            let mid = interp.value(0.5);
+            if mid < 0.4 {
+                1.0
+            } else if mid > 0.6 {
+                2.0
+            } else {
+                3.0
+            }
+        }
+    };
+    let (in_start, in_end, in_curve) = item.transitions.intro.as_ref().map_or((0.0, 0.0, 0.0), |t| {
+        (
+            time_to_u(item.start),
+            time_to_u(item.start.saturating_add(t.duration)),
+            fade_curve(t.interpolation),
+        )
+    });
+    let (out_start, out_end, out_curve) = item.transitions.outro.as_ref().map_or((1.0, 1.0, 0.0), |t| {
+        (
+            time_to_u(item.end.saturating_sub(t.duration)),
+            time_to_u(item.end),
+            fade_curve(t.interpolation),
+        )
+    });
+    let (key, samples) = waveform.gpu_pyramid();
+    batch.draws.push(crate::draw_state::WaveformDraw::Gpu {
+        x: visible_clip_x,
+        width: visible_clip_width,
+        values: ika::gpu::scene::LayerValues::with_key(std::sync::Arc::clone(key), std::sync::Arc::clone(samples)),
+        bin_count: waveform.peaks.len() as u32,
+        bin_range: [bin_start, bin_end],
+        fades: [in_start, in_end, out_start, out_end],
+        fade_curves: [in_curve, out_curve],
+    });
     (clip_x, clip_width)
 }
 
 pub fn draw_waveform_columns(draw: &TimelineDraw<'_>, y: f64, color: Color) {
     let mut batch = draw.batch.borrow_mut();
-    let touched = std::mem::take(&mut batch.touched);
-    if touched.is_empty() {
+    if batch.draws.is_empty() {
         return;
     }
-    let baseline = (y + TRACK_HEIGHT - 3.0) as f32;
-    let segments = touched
-        .clone()
-        .zip(&batch.columns[touched.clone()])
-        .filter(|&(_, &h)| h > 0.0)
-        .map(|(col, &h)| {
-            let x = (draw.timeline_x + col as f64 + 0.5) as f32;
-            [vec2(x, baseline - h), vec2(x, baseline)]
-        });
-    draw.painter
-        .stroke_segments(segments, Stroke::new(1.0, color));
-    batch.columns[touched].fill(0.0);
+    let baseline = y + TRACK_HEIGHT - 3.0;
+    for item in batch.draws.drain(..) {
+        match item {
+            crate::draw_state::WaveformDraw::Flat { x, width } => {
+                draw.painter
+                    .rect_filled(rect(x, baseline - 1.0, width.max(1.0), 1.0), 0, color);
+            }
+            crate::draw_state::WaveformDraw::Gpu {
+                x,
+                width,
+                values,
+                bin_count,
+                bin_range,
+                fades,
+                fade_curves,
+            } => {
+                draw.painter.canvas().audio_waveform(
+                    ika::draw::rect([
+                        x as f32,
+                        y as f32,
+                        (x + width) as f32,
+                        (y + TRACK_HEIGHT) as f32,
+                    ]),
+                    ika::gpu::canvas::AudioWaveform {
+                        values,
+                        bin_count,
+                        bin_range,
+                        color,
+                        style: ika::gpu::canvas::AudioWaveformStyle::Timeline {
+                            fades,
+                            fade_curves,
+                        },
+                    },
+                );
+            }
+        }
+    }
 }
 
 fn draw_loading_waveform(

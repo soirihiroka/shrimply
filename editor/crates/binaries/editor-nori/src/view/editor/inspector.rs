@@ -104,7 +104,6 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, 
             #[cfg(target_arch = "wasm32")]
             media: &mut editor.media,
             timeline: &mut editor.timeline,
-            mask: &mut editor.layers.waveform,
             scale: ctx.scale,
             gpu: ctx.gpu,
             player,

@@ -108,17 +108,32 @@ pub enum PreviewTimeMode {
     Resize,
 }
 
+pub(crate) enum WaveformDraw {
+    Flat {
+        x: f64,
+        width: f64,
+    },
+    Gpu {
+        x: f64,
+        width: f64,
+        values: ika::gpu::scene::LayerValues,
+        bin_count: u32,
+        bin_range: [f32; 2],
+        fades: [f32; 4],
+        fade_curves: [f32; 2],
+    },
+}
+
 #[derive(Default)]
-pub(crate) struct WaveformBatch<'a> {
-    pub columns: &'a mut [f32],
-    pub touched: std::ops::Range<usize>,
+pub(crate) struct WaveformBatch {
+    pub draws: Vec<WaveformDraw>,
     pub animating: bool,
 }
 
 #[derive(Clone, Copy)]
 pub struct TimelineDraw<'a> {
     pub scratch: nori_ui::frame::FrameScratch<'a>,
-    pub(crate) batch: &'a std::cell::RefCell<WaveformBatch<'a>>,
+    pub(crate) batch: &'a std::cell::RefCell<WaveformBatch>,
     pub painter: &'a TimelinePainter<'a>,
     pub project: &'a Project,
     pub(crate) layout: &'a crate::rows::TrackLayout,

@@ -11,7 +11,7 @@
 use super::*;
 use crate::gpu;
 use crate::shaders::backdrop_blur as blur_bindings;
-pub(crate) use crate::shaders::builtin_materials::SHADOW;
+pub(crate) use crate::shaders::builtin_materials::{SHADOW, WAVEFORM};
 use crate::shaders::builtin_materials::{
     ALL as BUILTIN_SHADERS, EGGSHELL, GLASS, HATCHES, LAYER, MARBLE, PAPER, RIPPLE,
 };
@@ -264,7 +264,7 @@ impl Renderer {
                 4,
                 wgpu::BufferUsages::STORAGE,
             ),
-            values: Cache::new(2 * 1024 * 1024, 64),
+            values: Cache::new(16 * 1024 * 1024, 128),
             builtins: Arc::new(std::array::from_fn(|_| OnceLock::new())),
             pipelines: Cache::new(1024 * 1024, 32),
             input_bytes: Vec::new(),
@@ -322,6 +322,7 @@ impl Renderer {
         device: &wgpu::Device,
         format: wgpu::TextureFormat,
         material: Material<'_>,
+        values: Option<&LayerValues>,
         geometry: &Geometry,
         region: Region,
     ) -> Result<Prepared, String> {
@@ -335,6 +336,10 @@ impl Renderer {
             }
             _ => (0., None),
         };
+        let values = values
+            .map(|values| self.layer_values(device, values))
+            .transpose()?
+            .flatten();
         let mut prepared = self.prepare_program(
             device,
             format,
@@ -345,7 +350,7 @@ impl Renderer {
             std::array::from_fn(|row| material.inputs.get(row).copied().unwrap_or_default()),
             blur_sigma,
             None,
-            None,
+            values,
         )?;
         prepared.blur = area;
         Ok(prepared)

@@ -310,6 +310,7 @@ impl render::DrawCommand for Command {
                 Payload::Surface(surface) => render::Command::Material {
                     geometry: &draw.geometry,
                     material: surface.material(),
+                    values: None,
                 },
                 Payload::Stroke(stroke, width) => render::Command::Stroke {
                     geometry: &draw.geometry,

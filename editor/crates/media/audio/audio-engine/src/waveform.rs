@@ -1,6 +1,7 @@
 #[cfg(not(target_arch = "wasm32"))]
 use std::fs;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use hashbrown::HashMap;
 use panko_core::{Fraction, fraction_denominator, fraction_numerator};
@@ -20,11 +21,15 @@ const SAMPLE_RATE: u32 = 48_000;
 
 pub type WaveformMap = HashMap<uuid::Uuid, Option<Waveform>>;
 
+static NEXT_WAVEFORM_ID: AtomicU64 = AtomicU64::new(1);
+
 #[derive(Clone, Debug)]
 pub struct Waveform {
+    id: u64,
     pub peaks: Arc<[u8]>,
     pub max_peak: u8,
     peak_pyramid: Arc<[Vec<u8>]>,
+    gpu_pyramid: Arc<OnceLock<(Arc<str>, Arc<[f32]>)>>,
 }
 
 pub fn chunks_per_second(fps: Fraction) -> u32 {
@@ -176,10 +181,28 @@ pub fn from_stereo_samples(samples: &[f32], sample_rate: u32, density: u32) -> W
 impl Waveform {
     pub fn new(peaks: Vec<u8>) -> Self {
         Self {
+            id: NEXT_WAVEFORM_ID.fetch_add(1, Ordering::Relaxed),
             max_peak: peaks.iter().copied().max().unwrap_or(0),
             peak_pyramid: peak_pyramid(&peaks).into(),
             peaks: peaks.into(),
+            gpu_pyramid: Arc::new(OnceLock::new()),
         }
+    }
+
+    /// Flattened 1D max-mip pyramid normalized to `0.0..=1.0` for the GPU waveform shader.
+    pub fn gpu_pyramid(&self) -> (&Arc<str>, &Arc<[f32]>) {
+        let (key, samples) = self.gpu_pyramid.get_or_init(|| {
+            let total = self.peaks.len()
+                + self.peak_pyramid.iter().map(Vec::len).sum::<usize>();
+            let inv = 1.0 / f32::from(u8::MAX);
+            let mut flat = Vec::with_capacity(total);
+            flat.extend(self.peaks.iter().map(|&p| f32::from(p) * inv));
+            for level in self.peak_pyramid.iter() {
+                flat.extend(level.iter().map(|&p| f32::from(p) * inv));
+            }
+            (format!("wave:{}", self.id).into(), flat.into())
+        });
+        (key, samples)
     }
 
     /// A whole source with no time remapping uses its existing bins directly.

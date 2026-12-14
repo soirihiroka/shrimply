@@ -10,7 +10,6 @@ use shrimply_timeline_nori::{audio::waveform::Waveform, draw_state::WaveformStat
 pub(super) struct Clip<'a> {
     pub inspection: &'a mut Inspection,
     pub timeline: &'a mut Scene,
-    pub mask: &'a mut WaveformLayer,
     pub session: &'a EditorSession,
     #[cfg(target_arch = "wasm32")]
     pub media: &'a mut crate::editor::browser::Media,
@@ -158,7 +157,7 @@ impl Clip<'_> {
                 self.timeline.inspect_waveform(clip.map(|clip| clip.id)),
             ) {
                 (Some(clip), WaveformState::Loaded(Some(wave))) => {
-                    return waveform(ui, bounds, self.player, wave, clip, self.mask);
+                    return waveform(ui, bounds, self.player, wave, clip);
                 }
                 (_, WaveformState::Loading) => {}
                 _ => return ui.label(bounds, &shrimply_i18n::text("No preview available"), 13.),
@@ -177,7 +176,6 @@ fn waveform(
     player: player_state::Snapshot,
     wave: &Waveform,
     clip: WaveformClip,
-    mask: &mut WaveformLayer,
 ) {
     use shrimply_preview_render_core::playback::visible_times;
     static LABEL: std::sync::LazyLock<String> =
@@ -190,29 +188,26 @@ fn waveform(
         |ui, bounds, fraction| {
             let head = bounds.left() + bounds.width() * fraction;
             let accent = ui.theme.colors.accent_bg;
-            let stops = [accent, ui.theme.colors.view_fg.alpha_multiply(0.5)].map(|color| {
-                let [r, g, b, a] = color.to_array();
-                [r, g, b, a, 0.]
-            });
-            let brush =
-                ika::gpu::scene::Brush::linear(stops.into(), [1., 0., -head], Default::default());
-            mask.draw_with(
-                ui,
-                bounds,
-                &(PtrArc(wave.peaks.clone()), clip),
-                Some(brush),
-                |ui, bounds| {
-                    for (x, span) in clip.columns(wave.peaks.len(), bounds.width().into()) {
-                        let peak = wave.range(span.start as f64, (span.end - 1) as f64) as f32
-                            / f32::from(u8::MAX);
-                        let radius = ((bounds.height() / 2. - 3.) * peak).max(1.);
-                        let center = vec2(bounds.left() + x as f32, bounds.center().y);
-                        ui.painter.rect_filled(
-                            Rect::from_center_size(center, vec2(2., radius * 2.)),
-                            1.,
-                            Color::WHITE,
-                        );
-                    }
+            let (key, samples) = wave.gpu_pyramid();
+            ui.painter.canvas().audio_waveform(
+                ika::draw::rect([
+                    bounds.left(),
+                    bounds.top(),
+                    bounds.right(),
+                    bounds.bottom(),
+                ]),
+                ika::gpu::canvas::AudioWaveform {
+                    values: ika::gpu::scene::LayerValues::with_key(
+                        Arc::clone(key),
+                        Arc::clone(samples),
+                    ),
+                    bin_count: wave.peaks.len() as u32,
+                    bin_range: clip.bin_span(wave.peaks.len()),
+                    color: accent,
+                    style: ika::gpu::canvas::AudioWaveformStyle::Centered {
+                        secondary: ui.theme.colors.view_fg.alpha_multiply(0.5),
+                        split: fraction,
+                    },
                 },
             );
             ui.painter.rect_filled(

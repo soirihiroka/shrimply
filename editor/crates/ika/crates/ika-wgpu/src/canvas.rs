@@ -22,6 +22,28 @@ const MAX_PATH_WORK: usize = 1_048_576;
 static NEXT_IMAGE: AtomicU64 = AtomicU64::new(1);
 
 /// Immutable RGBA pixels. Clones share the GPU upload identity.
+#[derive(Clone, Copy)]
+pub enum AudioWaveformStyle {
+    Timeline {
+        /// `[fade_in_start_u, fade_in_end_u, fade_out_start_u, fade_out_end_u]`.
+        fades: [f32; 4],
+        fade_curves: [f32; 2],
+    },
+    Centered {
+        secondary: Color,
+        split: f32,
+    },
+}
+
+#[derive(Clone)]
+pub struct AudioWaveform {
+    pub values: LayerValues,
+    pub bin_count: u32,
+    pub bin_range: [f32; 2],
+    pub color: Color,
+    pub style: AudioWaveformStyle,
+}
+
 #[derive(Clone)]
 pub struct Bitmap {
     revision: u64,
@@ -211,7 +233,7 @@ pub(crate) enum DrawKind {
     ),
     AlphaPattern(AlphaPattern),
     Tile(VectorTile, Option<Affine2>, TileSampling),
-    Material(Material<'static>),
+    Material(Material<'static>, Option<LayerValues>),
 }
 
 impl Item {
@@ -313,9 +335,10 @@ impl DrawCommand for Item {
                 uv: *uv,
                 sampling: *sampling,
             },
-            Self::Draw(geometry, DrawKind::Material(material)) => Command::Material {
+            Self::Draw(geometry, DrawKind::Material(material, values)) => Command::Material {
                 geometry,
                 material: *material,
+                values: values.as_ref(),
             },
             Self::Draw(geometry, kind) => Command::Draw {
                 geometry,
@@ -350,7 +373,7 @@ impl DrawCommand for Item {
                         pixels: &pattern.pixels,
                         uv: pattern.uv,
                     }),
-                    DrawKind::Tile(..) | DrawKind::Material(_) => unreachable!(),
+                    DrawKind::Tile(..) | DrawKind::Material(..) => unreachable!(),
                 },
             },
         }
@@ -1223,7 +1246,40 @@ impl Canvas {
 
     pub fn material(&self, bounds: Rect, corners: Corners, material: Material<'static>) {
         self.draw_box(bounds, corners, Brush::solid(Color::WHITE), |geometry| {
-            Item::Draw(geometry, DrawKind::Material(material))
+            Item::Draw(geometry, DrawKind::Material(material, None))
+        });
+    }
+
+    /// Draw a GPU-evaluated audio waveform using a subpixel max-mip pyramid
+    /// and monotone cubic Hermite interpolation when zoomed in.
+    pub fn audio_waveform(&self, bounds: Rect, waveform: AudioWaveform) {
+        let (p1, p3, mode) = match waveform.style {
+            AudioWaveformStyle::Timeline {
+                fades,
+                fade_curves,
+            } => (fades, [fade_curves[0], fade_curves[1], 0., 0.], 0.),
+            AudioWaveformStyle::Centered {
+                secondary,
+                split,
+            } => (secondary.to_array(), [split, 0., 0., 0.], 1.),
+        };
+        let material = Material {
+            wgsl: crate::scene::materials::WAVEFORM,
+            inputs: [
+                waveform.color.to_array(),
+                p1,
+                [
+                    waveform.bin_range[0],
+                    waveform.bin_range[1],
+                    waveform.bin_count.max(1) as f32,
+                    mode,
+                ],
+                p3,
+            ],
+            backdrop: None,
+        };
+        self.draw_box(bounds, Corners::ZERO, Brush::solid(Color::WHITE), |geometry| {
+            Item::Draw(geometry, DrawKind::Material(material, Some(waveform.values)))
         });
     }
 

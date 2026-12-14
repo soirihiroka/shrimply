@@ -469,9 +469,16 @@ impl LayerValues {
     pub fn new(samples: impl Into<std::sync::Arc<[f32]>>) -> Self {
         let samples = samples.into();
         let key = shrimply_resource_pipeline::fingerprint::digest(bytemuck::cast_slice(&samples));
+        Self::with_key(key, samples)
+    }
+
+    pub fn with_key(
+        key: impl Into<std::sync::Arc<str>>,
+        samples: impl Into<std::sync::Arc<[f32]>>,
+    ) -> Self {
         Self {
             key: key.into(),
-            samples,
+            samples: samples.into(),
         }
     }
 }
@@ -662,6 +669,7 @@ pub enum Command<'a, C> {
     Material {
         geometry: &'a Geometry,
         material: Material<'a>,
+        values: Option<&'a LayerValues>,
     },
     Layer {
         depth: bool,
