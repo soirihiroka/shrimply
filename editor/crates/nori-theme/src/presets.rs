@@ -299,7 +299,7 @@ pub(crate) const LIQUID_GLASS: StyleSpec = StyleSpec {
         margin: 32.,
         sidebar_search: Some(28.),
         grouped_sidebar: false,
-        detail_opacity: 0.90,
+        detail_opacity: 1.0,
         row_height: 38.,
         control_height: 34.,
         search_radius: Radius::Style,
@@ -413,7 +413,7 @@ pub(crate) fn palette(
             Some(PlatformPalette {
                 window_bg: color(0xffffff, 0x1e1e1e),
                 window_fg: foreground,
-                view_bg: color(0xfbfbfb, 0x1e1e1e),
+                view_bg: color(0xffffff, 0x1e1e1e),
                 view_fg: foreground,
                 alternate_bg: color(0xededed, 0x252525),
                 button_bg: color(0xffffff, 0x363636),

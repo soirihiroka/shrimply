@@ -185,7 +185,7 @@ pub(super) fn draw(editor: &mut Editor, ui: &mut Ui<'_>, ctx: &mut Context<'_>, 
                             );
                             rect.max.x = x - 6.0;
                         }
-                        p.system_text_ellipsized(rect, &file.label, FontId::body(), color);
+                        p.system_text_ellipsized_start(rect, &file.label, FontId::body(), color);
                     });
             },
         );

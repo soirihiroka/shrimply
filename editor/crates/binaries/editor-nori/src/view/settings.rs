@@ -335,8 +335,6 @@ fn navigation(
         let color = ui.colors().sidebar;
         let background = if theme.style == Style::LiquidGlass {
             color.alpha_multiply(if theme.colors.dark { 0.82 } else { 0.68 })
-        } else if theme.glass_style().is_some() {
-            color.alpha_multiply(0.16)
         } else {
             color
         };

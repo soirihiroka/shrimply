@@ -85,16 +85,53 @@ pub(super) fn draw(
 }
 
 pub(super) fn logo(ui: &Ui<'_>, bounds: Rect) {
-    thread_local! {static LOGO:ika::svg::Svg={
-        ika::svg::Svg::parse(
+    const MACOS_SHRIMP: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../../packaging/macos/Shrimply.icon/Assets/Shrimp.svg"
+    ));
+    const MACOS_EYE: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../../../packaging/macos/Shrimply.icon/Assets/Eye.svg"
+    ));
+    const ANDROID_LOGO: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128"><defs><linearGradient id="shell" gradientUnits="userSpaceOnUse" x1="22" y1="18" x2="91" y2="102"><stop stop-color="#f6a054"/><stop offset=".48" stop-color="#fa745a"/><stop offset="1" stop-color="#f8468d"/></linearGradient></defs><g transform="translate(.5 4)"><path d="M12 18H78C99 18 116 37 116 60C116 83 100 102 80 102C91 102 99 92 99 81C99 69 91 61 80 61H48C28 61 12 42 12 18Z M12 77L80 102H34C21 102 12 92 12 77Z M48 77H59C71 77 80 88 80 102Z" fill="url(#shell)"/><circle cx="33.5" cy="34" r="4.5" fill="#302527"/></g></svg>"##;
+
+    thread_local! {
+        static ADWAITA: ika::svg::Svg = ika::svg::Svg::parse(
             ika::icons::svg("dev.shrimply.Shrimply")
                 .expect("bundled Shrimply logo")
                 .as_bytes(),
         )
-        .expect("valid Shrimply logo")
-    };}
-    LOGO.with(|logo| logo.draw(ui.painter.canvas(), ika_rect(bounds), 1.0))
-        .expect("draw Shrimply logo");
+        .expect("valid Shrimply logo");
+        static MACOS: [ika::svg::Svg; 2] = [
+            ika::svg::Svg::parse(MACOS_SHRIMP.as_bytes()).expect("valid macOS shrimp logo"),
+            ika::svg::Svg::parse(MACOS_EYE.as_bytes()).expect("valid macOS eye logo"),
+        ];
+        static ANDROID: ika::svg::Svg =
+            ika::svg::Svg::parse(ANDROID_LOGO.as_bytes()).expect("valid Android shrimp logo");
+    }
+    let canvas = ui.painter.canvas();
+    match ui.theme.style {
+        Style::Adwaita => ADWAITA
+            .with(|logo| logo.draw(canvas, ika_rect(bounds), 1.0))
+            .expect("draw Shrimply logo"),
+        Style::LiquidGlass => {
+            // Shrimp.svg and Eye.svg sit at 0.8 scale inside the 128x128 macOS icon canvas.
+            let expanded = ika_rect(Rect::from_center_size(
+                bounds.center(),
+                bounds.size() * 1.25,
+            ));
+            MACOS.with(|layers| {
+                for layer in layers {
+                    layer
+                        .draw(canvas, expanded, 1.0)
+                        .expect("draw macOS Shrimply logo");
+                }
+            });
+        }
+        Style::MaterialExpressive => ANDROID
+            .with(|logo| logo.draw(canvas, ika_rect(bounds), 1.0))
+            .expect("draw Android Shrimply logo"),
+    }
 }
 
 fn identity() -> Label<'static> {
@@ -128,6 +165,12 @@ fn sidebar(
             2.0,
             0.0,
         );
+        let liquid_glass = ui.theme.style == Style::LiquidGlass;
+        let icon_color = if liquid_glass {
+            ui.colors().primary
+        } else {
+            colors.sidebar_fg
+        };
         for (index, source_row) in cells {
             let filter = &sources[index];
             let bounds = Rect::from_min_max(
@@ -137,26 +180,29 @@ fn sidebar(
             if bounds.height() <= 0.0 {
                 continue;
             }
-            Button::new(&filter.name, Action::Source(index))
-                .selected(filter.selected)
-                .draw_with(ui, bounds, |painter, _, _| {
-                    let inner = source_row.outset(vec2(-MARGIN, 0.0));
-                    let [symbol, label] = row(
-                        inner,
-                        TOOL_GAP,
-                        [
-                            Item::square(ICON_SIZE),
-                            Item::stretch(vec2(0.0, inner.height())),
-                        ],
-                    );
-                    nori_ui::icon(painter, filter.icon, symbol, colors.sidebar_fg);
-                    painter.system_text_ellipsized(
-                        label,
-                        &filter.name,
-                        FontId::body(),
-                        colors.sidebar_fg,
-                    );
-                });
+            let mut button =
+                Button::new(&filter.name, Action::Source(index)).selected(filter.selected);
+            if liquid_glass {
+                button = button.radius(nori_ui::button::Radius::Fixed(ui.theme.radius));
+            }
+            let font = if liquid_glass && filter.selected {
+                FontId::body().semibold()
+            } else {
+                FontId::body()
+            };
+            button.draw_with(ui, bounds, |painter, _, _| {
+                let inner = source_row.outset(vec2(-MARGIN, 0.0));
+                let [symbol, label] = row(
+                    inner,
+                    TOOL_GAP,
+                    [
+                        Item::square(ICON_SIZE),
+                        Item::stretch(vec2(0.0, inner.height())),
+                    ],
+                );
+                nori_ui::icon(painter, filter.icon, symbol, icon_color);
+                painter.system_text_ellipsized(label, &filter.name, font, colors.sidebar_fg);
+            });
         }
     }
     ui.draw(

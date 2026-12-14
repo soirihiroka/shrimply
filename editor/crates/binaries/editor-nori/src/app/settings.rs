@@ -739,8 +739,8 @@ impl App {
             },
         });
         #[cfg(target_os = "macos")]
-        if matches!(selection, AppearanceSelection::ColorScheme(_)) {
-            self.refresh_system_theme(self.window().theme());
+        if let AppearanceSelection::ColorScheme(mode) = selection {
+            self.refresh_system_theme_with_override(self.window().theme(), mode);
         }
         Ok(())
     }

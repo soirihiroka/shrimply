@@ -1,6 +1,6 @@
 use super::*;
 use ebi_core::{Animation, Color, Element, Font, Fraction, Geometry, Unit, Vec2, math::to_f64};
-use ebi_runtime::{Progress, State};
+use ebi_runtime::Progress;
 
 pub(super) const REFRESH_INTERVAL: Duration = Duration::from_millis(200);
 
@@ -24,6 +24,7 @@ pub(super) fn record(
     canvas: CanvasSize,
     progress: &Progress,
     error: Option<&str>,
+    failed: bool,
     preparing_scene: bool,
     base: Option<Arc<Recording>>,
 ) -> Result<Arc<Recording>, String> {
@@ -37,7 +38,6 @@ pub(super) fn record(
     let margin = if overlay { size * 0.5 } else { size };
     let font = Font::default();
     let text_size = Fraction::from(size);
-    let failed = error.is_some() || (!preparing_scene && progress.state == State::Failed);
     let title = match (failed, overlay) {
         (true, true) => "Ebi reload failed — showing last valid animation",
         (true, false) => "Ebi could not load",

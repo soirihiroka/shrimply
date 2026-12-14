@@ -39,13 +39,15 @@ impl Drop for MacColorObserver {
 #[cfg(windows)]
 struct WindowsColorWatcher {
     settings: windows::UI::ViewManagement::UISettings,
-    token: i64,
+    token: Option<i64>,
 }
 
 #[cfg(windows)]
 impl Drop for WindowsColorWatcher {
     fn drop(&mut self) {
-        let _ = self.settings.RemoveColorValuesChanged(self.token);
+        if let Some(token) = self.token {
+            let _ = self.settings.RemoveColorValuesChanged(token);
+        }
     }
 }
 
@@ -106,6 +108,7 @@ impl Preferences {
         let windows = watch_windows_colors(proxy.clone());
         #[cfg(any(target_arch = "wasm32", target_os = "android"))]
         let _ = proxy;
+        #[cfg_attr(not(any(windows, target_os = "android")), allow(unused_mut))]
         let mut prefs = Self {
             buttons: WindowButtons::from_layout(layout),
             #[cfg(not(target_arch = "wasm32"))]
@@ -316,19 +319,25 @@ fn macos_accent(dark: bool) -> Option<Color<u8>> {
 
 #[cfg(windows)]
 fn watch_windows_colors(proxy: EventLoopProxy<Event>) -> Option<WindowsColorWatcher> {
-    use windows::{Foundation::TypedEventHandler, UI::ViewManagement::UISettings};
+    use std::sync::Mutex;
+    use windows::{
+        Foundation::TypedEventHandler, UI::ViewManagement::UISettings, core::IInspectable,
+    };
 
     let settings = UISettings::new()
         .inspect_err(|error| tracing::warn!(%error, "Windows UISettings unavailable"))
         .ok()?;
-    let handler = TypedEventHandler::new(move |_, _| {
-        let _ = proxy.send_event(Event::WindowPreferences);
+    let proxy = Mutex::new(proxy);
+    let handler = TypedEventHandler::<UISettings, IInspectable>::new(move |_, _| {
+        if let Ok(proxy) = proxy.lock() {
+            let _ = proxy.send_event(Event::WindowPreferences);
+        }
         Ok(())
     });
     let token = settings
         .ColorValuesChanged(&handler)
         .inspect_err(|error| tracing::warn!(%error, "Windows color change listener unavailable"))
-        .ok()?;
+        .ok();
     Some(WindowsColorWatcher { settings, token })
 }
 

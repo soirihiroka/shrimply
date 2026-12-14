@@ -206,7 +206,7 @@ pub struct Device {
     #[cfg(feature = "renderer")]
     pub(crate) min_uniform_align: u64,
     #[cfg(feature = "renderer")]
-    max_buffer_size: u64,
+    max_storage_binding_size: u64,
     #[cfg(feature = "renderer")]
     buffer_pool: Mutex<BufferPool>,
     #[cfg(feature = "renderer")]
@@ -263,7 +263,9 @@ impl Device {
             #[cfg(feature = "renderer")]
             min_uniform_align: u64::from(limits.min_uniform_buffer_offset_alignment.max(4)),
             #[cfg(feature = "renderer")]
-            max_buffer_size: limits.max_buffer_size,
+            max_storage_binding_size: limits
+                .max_buffer_size
+                .min(u64::from(limits.max_storage_buffer_binding_size)),
             #[cfg(feature = "renderer")]
             buffer_pool: Mutex::new(BufferPool::default()),
             #[cfg(feature = "renderer")]
@@ -321,8 +323,13 @@ impl Device {
     #[cfg(feature = "renderer")]
     pub(crate) fn acquire_buffer(&self, size: u64) -> PooledBuffer {
         let aligned = size.max(4).next_multiple_of(4);
-        let bucket = pool_bucket_size(aligned, self.max_buffer_size);
-        let max_match = bucket.max(aligned.saturating_mul(2));
+        let limit = self.max_storage_binding_size;
+        let bucket = pool_bucket_size(aligned, limit);
+        let max_match = if aligned <= limit {
+            bucket.max(aligned.saturating_mul(2)).min(limit)
+        } else {
+            bucket
+        };
         if let Some(buffer) = self
             .buffer_pool
             .lock()

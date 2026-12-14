@@ -428,15 +428,11 @@ impl Source {
         base: Option<Arc<Recording>>,
         preparing_scene: bool,
     ) -> Result<Arc<Recording>, String> {
-        let error = (!preparing_scene)
-            .then(|| {
-                state
-                    .diagnostic
-                    .as_ref()
-                    .filter(|_| !state.preparing)
-                    .map(ToString::to_string)
-            })
-            .flatten();
+        let error = state
+            .diagnostic
+            .as_ref()
+            .filter(|_| !preparing_scene && !state.preparing)
+            .map(ToString::to_string);
         let failed = error.is_some()
             || (!preparing_scene && state.progress.state == ebi_runtime::State::Failed);
         let elapsed_tenths = state.progress.elapsed_micros / 100_000;
@@ -465,6 +461,7 @@ impl Source {
             canvas,
             &state.progress,
             error.as_deref(),
+            failed,
             preparing_scene,
             base.clone(),
         )?;

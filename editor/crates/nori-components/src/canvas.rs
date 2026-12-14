@@ -210,6 +210,7 @@ pub(crate) struct CachedText {
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
 pub(crate) enum TextFlow {
     Ellipsize,
+    EllipsizeStart,
     Wrap,
     Block { line_height: u32, centered: bool },
 }
@@ -522,37 +523,55 @@ fn prepare_text(text: &str, font: &TextStyle, width: Option<f32>, flow: TextFlow
             centered,
         ),
         TextFlow::Wrap => portable::ui_paragraph(text, font, width),
-        TextFlow::Ellipsize => portable::ui_layout(text, font),
+        TextFlow::Ellipsize | TextFlow::EllipsizeStart => portable::ui_layout(text, font),
     }
     .expect("shape Nori UI text");
-    if let Some(width) =
-        width.filter(|width| flow == TextFlow::Ellipsize && paragraph.full_width() > *width)
-    {
+    if let Some(width) = width.filter(|width| {
+        matches!(flow, TextFlow::Ellipsize | TextFlow::EllipsizeStart)
+            && paragraph.full_width() > *width
+    }) {
         let ellipsis = "…";
         let fit = (width - shape(ellipsis).full_width()).max(0.0);
-        let cursor = portable::Cursor::from_point(
-            &paragraph,
-            if paragraph.is_rtl() {
-                paragraph.full_width() - fit
-            } else {
-                fit
-            },
-            0.0,
-        );
-        let mut end = cursor.index().min(text.len());
-        let mut buf = String::with_capacity(end + ellipsis.len());
-        loop {
-            buf.clear();
-            buf.push_str(&text[..end]);
-            buf.push_str(ellipsis);
-            paragraph = shape(&buf);
-            if paragraph.full_width() <= width || end == 0 {
-                break;
+        let from_start = flow == TextFlow::EllipsizeStart;
+        let x = if paragraph.is_rtl() ^ from_start {
+            (paragraph.full_width() - fit).max(0.0)
+        } else {
+            fit
+        };
+        let index = portable::Cursor::from_point(&paragraph, x, 0.0)
+            .index()
+            .min(text.len());
+        let mut buf = String::with_capacity(text.len() + ellipsis.len());
+        if from_start {
+            let mut start = text.ceil_char_boundary(index);
+            loop {
+                buf.clear();
+                buf.push_str(ellipsis);
+                buf.push_str(&text[start..]);
+                paragraph = shape(&buf);
+                if paragraph.full_width() <= width || start == text.len() {
+                    break;
+                }
+                start = text[start..]
+                    .char_indices()
+                    .nth(1)
+                    .map_or(text.len(), |(offset, _)| start + offset);
             }
-            end = text[..end]
-                .char_indices()
-                .next_back()
-                .map_or(0, |(index, _)| index);
+        } else {
+            let mut end = text.floor_char_boundary(index);
+            loop {
+                buf.clear();
+                buf.push_str(&text[..end]);
+                buf.push_str(ellipsis);
+                paragraph = shape(&buf);
+                if paragraph.full_width() <= width || end == 0 {
+                    break;
+                }
+                end = text[..end]
+                    .char_indices()
+                    .next_back()
+                    .map_or(0, |(index, _)| index);
+            }
         }
     }
     let size = vec2(paragraph.full_width(), paragraph.height());
@@ -824,6 +843,19 @@ impl<'a> TimelinePainter<'a> {
         self.text(pos, Align2::LeftTop, text, font, color);
     }
 
+    fn system_text_ellipsized_flow(
+        &self,
+        bounds: Rect,
+        text: &str,
+        style: TextStyle,
+        color: Color,
+        flow: TextFlow,
+    ) {
+        self.draw_ellipsized_core(bounds, text, color, false, None, |w| {
+            cached_layout(text, &style, style.size, style.weight, style.style, w, flow)
+        });
+    }
+
     pub fn system_text_ellipsized(
         &self,
         bounds: Rect,
@@ -831,11 +863,29 @@ impl<'a> TimelinePainter<'a> {
         font: impl Into<TextStyle>,
         color: Color,
     ) {
-        let text = text.as_ref();
-        let style = font.into();
-        self.draw_ellipsized_core(bounds, text, color, false, None, |w| {
-            text_layout_with_style(text, &style, w, false)
-        });
+        self.system_text_ellipsized_flow(
+            bounds,
+            text.as_ref(),
+            font.into(),
+            color,
+            TextFlow::Ellipsize,
+        );
+    }
+
+    pub fn system_text_ellipsized_start(
+        &self,
+        bounds: Rect,
+        text: impl AsRef<str>,
+        font: impl Into<TextStyle>,
+        color: Color,
+    ) {
+        self.system_text_ellipsized_flow(
+            bounds,
+            text.as_ref(),
+            font.into(),
+            color,
+            TextFlow::EllipsizeStart,
+        );
     }
 
     pub(crate) fn draw_text_in(&self, clip: Rect, origin: Vec2, layout: &CachedText, color: Color) {

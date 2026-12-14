@@ -1,7 +1,7 @@
 use crate::{
     Buffer, Renderer, Submission,
     device::{checked_pixel_bytes, checked_rgba_bytes, pod_bytes},
-    renderer::BindGroupKey,
+    renderer::{BindGroupKey, MAX_CACHED_BIND_BUFFERS},
 };
 use ika_compositing::wgpu_util::{self, Stage};
 use shrimply_render_core::background_shader as bg;
@@ -90,7 +90,7 @@ impl Renderer {
         let uniform_size = size_of::<bg::BackgroundUniforms>() as u64;
         let (uniform_buf, uniform_buf_id, uniform_offset) =
             self.upload_uniform(uniforms.as_bytes());
-        let mut buffers = [0u64; 8];
+        let mut buffers = [0u64; MAX_CACHED_BIND_BUFFERS];
         buffers[0] = output.raw_id();
         let bind_group = self.cached_bind_group(
             BindGroupKey {

@@ -11,7 +11,6 @@ struct PrepJob {
     key: PrepKey,
     prepared: Arc<Prepared>,
     warm_time: ebi_core::Fraction,
-    video_mode: VideoMode,
 }
 
 struct PreparedScene {
@@ -71,31 +70,30 @@ impl ScenePrep {
         self.shared.has_result.load(Ordering::Acquire)
     }
 
-    fn request(&self, job: PrepJob) {
-        let mut state = self.shared.state.lock().expect("Ebi scene prep poisoned");
-        if state.in_flight.as_ref() == Some(&job.key)
-            || state.pending.as_ref().is_some_and(|p| p.key == job.key)
-        {
-            return;
-        }
-        state.pending = Some(job);
-        self.shared.wake.notify_one();
-    }
-
-    fn take_result_if(
-        &self,
-        matches: impl FnOnce(&PrepKey) -> bool,
-    ) -> Option<(PrepKey, Result<PreparedScene, String>)> {
+    fn take_result(&self) -> Option<(PrepKey, Result<PreparedScene, String>)> {
         if !self.has_result() {
             return None;
         }
         let mut state = self.shared.state.lock().expect("Ebi scene prep poisoned");
-        if state.result.as_ref().is_some_and(|(key, _)| matches(key)) {
-            self.shared.has_result.store(false, Ordering::Release);
-            state.result.take()
-        } else {
-            None
+        self.shared.has_result.store(false, Ordering::Release);
+        state.result.take()
+    }
+
+    fn poll_or_request(&self, job: PrepJob) -> Option<Result<PreparedScene, String>> {
+        let mut state = self.shared.state.lock().expect("Ebi scene prep poisoned");
+        self.shared.has_result.store(false, Ordering::Release);
+        if let Some((key, outcome)) = state.result.take()
+            && key == job.key
+        {
+            return Some(outcome);
         }
+        if state.in_flight.as_ref() != Some(&job.key)
+            && state.pending.as_ref().is_none_or(|p| p.key != job.key)
+        {
+            state.pending = Some(job);
+            self.shared.wake.notify_one();
+        }
+        None
     }
 }
 
@@ -131,15 +129,18 @@ fn prepare_scene_job(job: &PrepJob) -> Result<PreparedScene, String> {
         .map_err(|e| e.to_string())?;
     let mut renderer = Renderer::default();
     let scene = renderer.prepare(animation)?;
-    let initial_frame = if !animation_has_video(scene.animation()) {
-        let mut options = Options::for_animation(scene.animation());
-        options.encode_png = false;
-        let recording =
-            renderer.record_gpu_video(&scene, job.warm_time, &options, job.video_mode)?;
-        Some((job.warm_time, recording))
-    } else {
-        None
-    };
+    // Warm up global font/code/media caches off the compositor thread without
+    // letting a timestamp-specific error poison scene preparation for other times.
+    let initial_frame = (!animation_has_video(scene.animation()))
+        .then(|| {
+            let mut options = Options::for_animation(scene.animation());
+            options.encode_png = false;
+            renderer
+                .record_gpu(&scene, job.warm_time, &options)
+                .ok()
+                .map(|recording| (job.warm_time, recording))
+        })
+        .flatten();
     Ok(PreparedScene {
         key: job.key.clone(),
         scene,
@@ -168,11 +169,7 @@ fn run_scene_prep(shared: Arc<PrepShared>) {
             if state.stopped {
                 return;
             }
-            let superseded = state
-                .pending
-                .as_ref()
-                .is_some_and(|next| next.key != job.key);
-            if !superseded {
+            if state.pending.is_none() {
                 state.result = Some((job.key, outcome));
                 shared.has_result.store(true, Ordering::Release);
                 state.waker.clone()
@@ -229,10 +226,9 @@ impl Source {
                 fingerprint: prepared.fingerprint.clone(),
                 canvas,
             };
-            if let Some((_, ready)) = self
-                .scene_prep
-                .as_ref()
-                .and_then(|prep| prep.take_result_if(|k| *k == key))
+            if let Some((result_key, ready)) =
+                self.scene_prep.as_ref().and_then(ScenePrep::take_result)
+                && result_key == key
             {
                 self.install_prepared_scene(ready?);
             } else {
@@ -259,23 +255,10 @@ impl Source {
         canvas: CanvasSize,
         mode: VideoMode,
     ) -> Result<Option<Arc<Recording>>, String> {
-        if let Some((result_key, outcome)) = self
-            .scene_prep
-            .as_ref()
-            .and_then(|prep| prep.take_result_if(|_| true))
-            && result_key.canvas == canvas
-            && result_key.fingerprint == prepared.fingerprint
-        {
-            match outcome {
-                Ok(ready) => self.install_prepared_scene(ready),
-                Err(error) => {
-                    self.scene_error =
-                        Some((result_key.fingerprint, result_key.canvas, error.clone()));
-                    return Err(error);
-                }
-            }
-        }
         if self.scene_matches(&prepared.fingerprint, canvas) {
+            if let Some(prep) = &self.scene_prep {
+                let _ = prep.take_result();
+            }
             return self.record_prepared_scene(time, mode).map(Some);
         }
         if let Some((fingerprint, size, error)) = &self.scene_error
@@ -288,19 +271,31 @@ impl Source {
         if self.scene_prep.is_none() {
             self.scene_prep = Some(ScenePrep::new(self.waker.clone())?);
         }
-        self.scene_prep
+        let outcome = self
+            .scene_prep
             .as_ref()
             .expect("Ebi scene prep")
-            .request(PrepJob {
+            .poll_or_request(PrepJob {
                 key: PrepKey {
                     fingerprint: prepared.fingerprint.clone(),
                     canvas,
                 },
                 prepared: prepared.clone(),
                 warm_time: time,
-                video_mode: mode,
             });
-        Ok(None)
+        let Some(outcome) = outcome else {
+            return Ok(None);
+        };
+        match outcome {
+            Ok(ready) => {
+                self.install_prepared_scene(ready);
+                self.record_prepared_scene(time, mode).map(Some)
+            }
+            Err(error) => {
+                self.scene_error = Some((prepared.fingerprint.clone(), canvas, error.clone()));
+                Err(error)
+            }
+        }
     }
 }
 

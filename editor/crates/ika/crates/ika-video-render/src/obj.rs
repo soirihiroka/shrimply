@@ -351,6 +351,7 @@ impl Renderer {
         let gx = width.div_ceil(shader::OBJ_COMPUTE_WORKGROUP[0]);
         let gy = height.div_ceil(shader::OBJ_COMPUTE_WORKGROUP[1]);
 
+        let _ = self.flush_frame_encoder();
         let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
             label: Some("Shrimply 3D OBJ"),
         });

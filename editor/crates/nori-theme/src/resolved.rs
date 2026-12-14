@@ -183,11 +183,7 @@ impl crate::Theme for ResolvedTheme {
         let mac = self.style == Style::LiquidGlass;
         crate::RowGroupStyle {
             fill: palette.list_surface,
-            outer: if mac {
-                palette.list_radius
-            } else {
-                palette.corner_radius
-            },
+            outer: palette.list_radius,
             inner: 0.,
             // Adwaita boxed rows allocate a 1px bottom border except on the last row.
             gap: if self.style == Style::Adwaita { 1. } else { 0. },

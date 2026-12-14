@@ -37,14 +37,18 @@ pub(super) fn render_generated(
             (state.ebi.record_canvas_region(&canvas, region)?, region)
         }
         Source::Ebi(visual) => {
-            let mut inputs = Vec::new();
-            for input in visual.video_frames() {
+            let frames = visual.video_frames();
+            let owned = frames.len() > 3;
+            let mut inputs = Vec::with_capacity(frames.len());
+            for input in frames {
                 let imported = super::gpu::ImportedFrame::import(renderer, input.frame.clone())?;
                 let size = [input.frame.native().width(), input.frame.native().height()];
-                inputs.push((
-                    input.frame.id(),
-                    renderer.unpack_to_texture(&imported.output, size, false),
-                ));
+                let view = if owned {
+                    renderer.unpack_to_owned_texture(&imported.output, size, false)
+                } else {
+                    renderer.unpack_to_texture(&imported.output, size, false)
+                };
+                inputs.push((input.frame.id(), view));
             }
             let view = state.ebi.render_premultiplied(
                 visual,

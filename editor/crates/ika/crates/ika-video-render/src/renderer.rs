@@ -41,7 +41,7 @@ use std::{
 include!(concat!(env!("OUT_DIR"), "/kernels.rs"));
 
 const INITIAL_UNIFORM_ARENA_BYTES: u64 = 64 * 1024;
-const MAX_CACHED_BIND_BUFFERS: usize = 8;
+pub(crate) const MAX_CACHED_BIND_BUFFERS: usize = 8;
 const BIND_GROUP_CACHE_LIMIT: usize = 64;
 const UNPACK_POOL_SLOTS: usize = 3;
 const UNPACK_POOL_MAX_KEYS: usize = 6;
@@ -135,7 +135,12 @@ impl Submission {
             .expect("submission index lock poisoned")
             .clone();
         let Some(index) = index else {
-            return Ok(());
+            if state.done.load(Ordering::Acquire) {
+                return Ok(());
+            }
+            return Err(
+                "Cannot wait on an unsubmitted frame batch; finish or flush the batch first".into(),
+            );
         };
         self.device
             .device
@@ -276,10 +281,57 @@ impl BindGroupCache {
 }
 
 struct UnpackSlot {
-    _texture: wgpu::Texture,
     full_view: wgpu::TextureView,
     mip_views: Vec<wgpu::TextureView>,
     mip_bind_groups: Vec<wgpu::BindGroup>,
+}
+
+impl UnpackSlot {
+    fn new(
+        device: &wgpu::Device,
+        pipelines: &crate::device::UnpackPipelines,
+        linear_sampler: &wgpu::Sampler,
+        size: [u32; 2],
+        mip_level_count: u32,
+    ) -> Self {
+        let texture = wgpu_util::texture_2d(
+            device,
+            "Ika preview texture",
+            size,
+            mip_level_count,
+            1,
+            wgpu::TextureFormat::Rgba8Unorm,
+            wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        );
+        let full_view = texture.create_view(&Default::default());
+        let mip_views: Vec<wgpu::TextureView> = (0..mip_level_count)
+            .map(|base_mip_level| {
+                texture.create_view(&wgpu::TextureViewDescriptor {
+                    base_mip_level,
+                    mip_level_count: Some(1),
+                    ..Default::default()
+                })
+            })
+            .collect();
+        let mip_bind_groups: Vec<wgpu::BindGroup> = (1..mip_level_count as usize)
+            .map(|level| {
+                wgpu_util::bind_group(
+                    device,
+                    "Ika preview mip",
+                    &pipelines.blit_linear.layout,
+                    &[
+                        wgpu_util::bg_tex(2, &mip_views[level - 1]),
+                        wgpu_util::bg_sampler(3, linear_sampler),
+                    ],
+                )
+            })
+            .collect();
+        Self {
+            full_view,
+            mip_views,
+            mip_bind_groups,
+        }
+    }
 }
 
 struct UnpackPoolEntry {
@@ -303,6 +355,14 @@ impl FrameBatch {
             submission_state: SubmissionState::pending(),
             submitted: false,
         }
+    }
+
+    fn encoder(&mut self, device: &wgpu::Device) -> &mut wgpu::CommandEncoder {
+        self.encoder.get_or_insert_with(|| {
+            device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Ika frame batch"),
+            })
+        })
     }
 
     fn finish(mut self, device: &Arc<Device>) -> Option<Submission> {
@@ -356,7 +416,6 @@ pub struct Renderer {
 impl Renderer {
     pub fn new() -> Result<Self, String> {
         let device = Device::get()?;
-        let _ = device.compositor();
         let linear_sampler = wgpu_util::sampler(
             &device.device,
             "Ika linear sampler",
@@ -461,14 +520,6 @@ impl Renderer {
         self.take_and_submit_batch(false)
     }
 
-    pub fn cancel_frame_encoder(&self) {
-        let batch = self.batch.lock().expect("frame batch poisoned").take();
-        if batch.is_some() {
-            drop(batch);
-            self.reset_uniform_cursor();
-        }
-    }
-
     pub(crate) fn upload_uniform(&self, bytes: &[u8]) -> (wgpu::Buffer, u64, u64) {
         self.uniforms
             .lock()
@@ -512,13 +563,7 @@ impl Renderer {
     ) -> Result<Submission, String> {
         let mut guard = self.batch.lock().expect("frame batch poisoned");
         if let Some(batch) = guard.as_mut() {
-            let encoder = batch.encoder.get_or_insert_with(|| {
-                self.device
-                    .device
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("Ika frame batch"),
-                    })
-            });
+            let encoder = batch.encoder(&self.device.device);
             encode(encoder, Some(&mut batch.keepalive))?;
             return Ok(Submission::from_state(
                 self.device.clone(),
@@ -579,125 +624,41 @@ impl Renderer {
         Ok((output, submission))
     }
 
-    pub fn unpack_to_texture(
-        &mut self,
-        buffer: &Buffer,
-        size: [u32; 2],
-        mipmaps: bool,
-    ) -> wgpu::TextureView {
-        let size = [size[0].max(1), size[1].max(1)];
-        let mip_level_count = if mipmaps {
-            size[0].max(size[1]).ilog2() + 1
-        } else {
-            1
-        };
-        if self.unpack_width != size[0] {
+    fn prepare_unpack_bg(&mut self, buffer: &Buffer, width: u32) -> wgpu::BindGroup {
+        if self.unpack_width != width {
             self.device
                 .queue
-                .write_buffer(&self.unpack_width_buf, 0, &size[0].to_ne_bytes());
-            self.unpack_width = size[0];
+                .write_buffer(&self.unpack_width_buf, 0, &width.to_ne_bytes());
+            self.unpack_width = width;
         }
-
         let eviction_gen = self.device.pool_eviction_gen();
         if self.unpack_bg_eviction_gen != eviction_gen {
             self.unpack_bg_cache.clear();
             self.unpack_bg_eviction_gen = eviction_gen;
         }
         let raw_id = buffer.raw_id();
+        if let Some(bg) = self.unpack_bg_cache.get(&raw_id) {
+            return bg.clone();
+        }
+        if self.unpack_bg_cache.len() >= UNPACK_BG_CACHE_LIMIT {
+            self.unpack_bg_cache.clear();
+        }
         let pipelines = self.device.unpack_pipelines();
-        let unpack_bg = if let Some(bg) = self.unpack_bg_cache.get(&raw_id) {
-            bg.clone()
-        } else {
-            if self.unpack_bg_cache.len() >= UNPACK_BG_CACHE_LIMIT {
-                self.unpack_bg_cache.clear();
-            }
-            let bg = wgpu_util::bind_group(
-                &self.device.device,
-                "Ika unpack rgba",
-                &pipelines.buffer_rgba.layout,
-                &[
-                    wgpu_util::bg_buf(0, buffer.raw()),
-                    wgpu_util::bg_buf(1, &self.unpack_width_buf),
-                ],
-            );
-            self.unpack_bg_cache.insert(raw_id, bg.clone());
-            bg
-        };
+        let bg = wgpu_util::bind_group(
+            &self.device.device,
+            "Ika unpack rgba",
+            &pipelines.buffer_rgba.layout,
+            &[
+                wgpu_util::bg_buf(0, buffer.raw()),
+                wgpu_util::bg_buf(1, &self.unpack_width_buf),
+            ],
+        );
+        self.unpack_bg_cache.insert(raw_id, bg.clone());
+        bg
+    }
 
-        let key = (size, mipmaps);
-        let slot_index = {
-            if !self.unpack_pool.contains_key(&key)
-                && self.unpack_pool.len() >= UNPACK_POOL_MAX_KEYS
-                && let Some(oldest) = self
-                    .unpack_pool
-                    .iter()
-                    .min_by_key(|(_, entry)| entry.last_used)
-                    .map(|(&k, _)| k)
-            {
-                self.unpack_pool.remove(&oldest);
-            }
-            self.unpack_clock = self.unpack_clock.wrapping_add(1);
-            let clock = self.unpack_clock;
-            let device = &self.device.device;
-            let linear_sampler = &self.linear_sampler;
-            let entry = self
-                .unpack_pool
-                .entry(key)
-                .or_insert_with(|| UnpackPoolEntry {
-                    slots: Vec::with_capacity(UNPACK_POOL_SLOTS),
-                    next: 0,
-                    last_used: clock,
-                });
-            entry.last_used = clock;
-            if entry.slots.len() < UNPACK_POOL_SLOTS {
-                let texture = wgpu_util::texture_2d(
-                    device,
-                    "Ika preview texture",
-                    size,
-                    mip_level_count,
-                    1,
-                    wgpu::TextureFormat::Rgba8Unorm,
-                    wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
-                );
-                let full_view = texture.create_view(&Default::default());
-                let mip_views: Vec<wgpu::TextureView> = (0..mip_level_count)
-                    .map(|base_mip_level| {
-                        texture.create_view(&wgpu::TextureViewDescriptor {
-                            base_mip_level,
-                            mip_level_count: Some(1),
-                            ..Default::default()
-                        })
-                    })
-                    .collect();
-                let mip_bind_groups: Vec<wgpu::BindGroup> = (1..mip_level_count as usize)
-                    .map(|level| {
-                        wgpu_util::bind_group(
-                            device,
-                            "Ika preview mip",
-                            &pipelines.blit_linear.layout,
-                            &[
-                                wgpu_util::bg_tex(2, &mip_views[level - 1]),
-                                wgpu_util::bg_sampler(3, linear_sampler),
-                            ],
-                        )
-                    })
-                    .collect();
-                entry.slots.push(UnpackSlot {
-                    _texture: texture,
-                    full_view,
-                    mip_views,
-                    mip_bind_groups,
-                });
-                entry.slots.len() - 1
-            } else {
-                let idx = entry.next;
-                entry.next = (idx + 1) % entry.slots.len();
-                idx
-            }
-        };
-        let slot = &self.unpack_pool[&key].slots[slot_index];
-        let full_view = slot.full_view.clone();
-
+    fn submit_unpack_slot(&self, buffer: &Buffer, unpack_bg: &wgpu::BindGroup, slot: &UnpackSlot) {
+        let pipelines = self.device.unpack_pipelines();
         let encode_unpack = |encoder: &mut wgpu::CommandEncoder| {
             {
                 let mut pass = wgpu_util::render_pass(
@@ -712,7 +673,7 @@ impl Renderer {
                     None,
                 );
                 pass.set_pipeline(&pipelines.buffer_rgba.pipeline);
-                pass.set_bind_group(0, &unpack_bg, &[]);
+                pass.set_bind_group(0, unpack_bg, &[]);
                 pass.draw(0..3, 0..1);
             }
             for (level, bg) in slot.mip_bind_groups.iter().enumerate() {
@@ -735,14 +696,7 @@ impl Renderer {
 
         let mut guard = self.batch.lock().expect("frame batch poisoned");
         if let Some(batch) = guard.as_mut() {
-            let encoder = batch.encoder.get_or_insert_with(|| {
-                self.device
-                    .device
-                    .create_command_encoder(&wgpu::CommandEncoderDescriptor {
-                        label: Some("Ika frame batch"),
-                    })
-            });
-            encode_unpack(encoder);
+            encode_unpack(batch.encoder(&self.device.device));
             batch.keepalive.push(buffer.clone());
             drop(guard);
             let _ = self.flush_frame_encoder();
@@ -757,6 +711,91 @@ impl Renderer {
             encode_unpack(&mut encoder);
             self.device.queue.submit(Some(encoder.finish()));
         }
+    }
+
+    pub fn unpack_to_texture(
+        &mut self,
+        buffer: &Buffer,
+        size: [u32; 2],
+        mipmaps: bool,
+    ) -> wgpu::TextureView {
+        let size = [size[0].max(1), size[1].max(1)];
+        let mip_level_count = if mipmaps {
+            size[0].max(size[1]).ilog2() + 1
+        } else {
+            1
+        };
+        let unpack_bg = self.prepare_unpack_bg(buffer, size[0]);
+        let key = (size, mipmaps);
+        let slot_index = {
+            if !self.unpack_pool.contains_key(&key)
+                && self.unpack_pool.len() >= UNPACK_POOL_MAX_KEYS
+                && let Some(oldest) = self
+                    .unpack_pool
+                    .iter()
+                    .min_by_key(|(_, entry)| entry.last_used)
+                    .map(|(&k, _)| k)
+            {
+                self.unpack_pool.remove(&oldest);
+            }
+            self.unpack_clock = self.unpack_clock.wrapping_add(1);
+            let clock = self.unpack_clock;
+            let pipelines = self.device.unpack_pipelines();
+            let device = &self.device.device;
+            let linear_sampler = &self.linear_sampler;
+            let entry = self
+                .unpack_pool
+                .entry(key)
+                .or_insert_with(|| UnpackPoolEntry {
+                    slots: Vec::with_capacity(UNPACK_POOL_SLOTS),
+                    next: 0,
+                    last_used: clock,
+                });
+            entry.last_used = clock;
+            if entry.slots.len() < UNPACK_POOL_SLOTS {
+                entry.slots.push(UnpackSlot::new(
+                    device,
+                    pipelines,
+                    linear_sampler,
+                    size,
+                    mip_level_count,
+                ));
+                entry.slots.len() - 1
+            } else {
+                let idx = entry.next;
+                entry.next = (idx + 1) % entry.slots.len();
+                idx
+            }
+        };
+        let slot = &self.unpack_pool[&key].slots[slot_index];
+        let full_view = slot.full_view.clone();
+        self.submit_unpack_slot(buffer, &unpack_bg, slot);
+        full_view
+    }
+
+    /// Unpack into a dedicated texture that will never alias pooled preview slots.
+    pub fn unpack_to_owned_texture(
+        &mut self,
+        buffer: &Buffer,
+        size: [u32; 2],
+        mipmaps: bool,
+    ) -> wgpu::TextureView {
+        let size = [size[0].max(1), size[1].max(1)];
+        let mip_level_count = if mipmaps {
+            size[0].max(size[1]).ilog2() + 1
+        } else {
+            1
+        };
+        let unpack_bg = self.prepare_unpack_bg(buffer, size[0]);
+        let slot = UnpackSlot::new(
+            &self.device.device,
+            self.device.unpack_pipelines(),
+            &self.linear_sampler,
+            size,
+            mip_level_count,
+        );
+        let full_view = slot.full_view.clone();
+        self.submit_unpack_slot(buffer, &unpack_bg, &slot);
         full_view
     }
 
@@ -900,7 +939,7 @@ impl Renderer {
                 }
             });
 
-            let build_bg = || {
+            let mut build_bg = || {
                 entries.clear();
                 if let Some((binding, buf, _, offset, size)) = uniform_binding {
                     entries.push(wgpu_util::bg_entry(

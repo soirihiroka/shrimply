@@ -613,8 +613,25 @@ impl Appearance {
     }
 
     pub(crate) fn effective_accent(self) -> Color<u8> {
-        self.accent_override
-            .unwrap_or_else(|| Color::from_srgba(self.theme().colors.accent_bg.to_array()))
+        if self.style != Style::MaterialExpressive
+            && let Some(color) = self.accent_override.or(self.system_accent)
+        {
+            return color;
+        }
+        let tokens = self.style.tokens_with_material(
+            self.dark(),
+            self.accent_override.or(self.system_accent),
+            self.accent_override
+                .is_none()
+                .then_some(self.system_material)
+                .flatten(),
+        );
+        let accent = tokens
+            .palette
+            .map_or(nori_ui::theme::Colors::new(self.dark()).accent_bg, |p| {
+                p.accent_bg
+            });
+        Color::from_srgba(accent.to_array())
     }
 
     fn theme(self) -> shrimply_components_nori::theme::Theme {
@@ -1142,14 +1159,25 @@ impl App {
     }
 
     pub(super) fn refresh_system_theme(&mut self, fallback: Option<Theme>) {
+        let dark_override = self.appearance().dark_override;
+        self.refresh_system_theme_with_override(fallback, dark_override);
+    }
+
+    pub(super) fn refresh_system_theme_with_override(
+        &mut self,
+        fallback: Option<Theme>,
+        dark_override: Option<bool>,
+    ) {
         let system_dark = self.system_dark().unwrap_or(fallback == Some(Theme::Dark));
         #[cfg(target_os = "macos")]
         {
-            let effective_dark = self.appearance().dark_override.unwrap_or(system_dark);
+            let effective_dark = dark_override.unwrap_or(system_dark);
             if let Some(prefs) = self.window_preferences.as_mut() {
                 prefs.reload_accent(effective_dark);
             }
         }
+        #[cfg(not(target_os = "macos"))]
+        let _ = dark_override;
         let system_accent = self.window_preferences.as_ref().and_then(|p| p.accent);
         let system_material = self.window_preferences.as_ref().and_then(|p| p.material);
         self.set_appearance.update(|current| Appearance {

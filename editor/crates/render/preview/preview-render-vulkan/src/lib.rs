@@ -247,7 +247,8 @@ impl Compositor {
         match self.render_gpu_inner(plan, background) {
             Ok(rendered) => Ok(rendered),
             Err(error) => {
-                self.renderer.cancel_frame_encoder();
+                // Submit any already-encoded producer passes so source/layer caches stay valid.
+                let _ = self.renderer.finish_frame_encoder();
                 Err(error)
             }
         }

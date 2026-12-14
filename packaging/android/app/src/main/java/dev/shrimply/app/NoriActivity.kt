@@ -113,7 +113,7 @@ open class NoriActivity : NativeActivity() {
     fun nori(action: String, data: String): String? {
         when (action) {
             "dark" -> return resources.configuration.isNightModeActive.toString()
-            "accent" -> return String.format(java.util.Locale.ROOT, "#%06x", getColor(android.R.color.system_accent1_500) and 0xFFFFFF)
+            "accent" -> return hexColor(android.R.color.system_accent1_500)
             "materialPalette" -> return materialPalette()
             "insets" -> {
                 val root = window.decorView.rootWindowInsets?.getInsets(INSET_TYPES)
@@ -176,10 +176,12 @@ open class NoriActivity : NativeActivity() {
         return null
     }
 
+    private fun hexColor(id: Int) =
+        String.format(java.util.Locale.ROOT, "#%06x", getColor(id) and 0xFFFFFF)
+
     private fun materialPalette(): String? {
         if (Build.VERSION.SDK_INT < 34) return null
-        fun hex(id: Int) = String.format(java.util.Locale.ROOT, "#%06x", getColor(id) and 0xFFFFFF)
-        fun scheme(ids: IntArray) = JSONArray(ids.map(::hex))
+        fun scheme(ids: IntArray) = JSONArray(ids.map(::hexColor))
         val light = intArrayOf(
             android.R.color.system_surface_light,
             android.R.color.system_surface_bright_light,
