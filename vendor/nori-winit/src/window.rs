@@ -661,6 +661,9 @@ fn configure_macos_window(window: &Window, custom_titlebar: bool) {
     use objc2_app_kit::{NSToolbar, NSView, NSViewLayerContentsPlacement, NSWindowToolbarStyle};
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
     let Ok(handle) = window.window_handle() else {
         return;
     };
@@ -673,9 +676,6 @@ fn configure_macos_window(window: &Window, custom_titlebar: bool) {
     if !custom_titlebar {
         return;
     }
-    let Some(mtm) = MainThreadMarker::new() else {
-        return;
-    };
     let Some(ns_window) = view.window() else {
         return;
     };

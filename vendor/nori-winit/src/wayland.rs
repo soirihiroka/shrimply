@@ -320,6 +320,7 @@ delegate_noop!(State: ignore OrgKdeKwinAppmenuManager);
 delegate_noop!(State: ignore OrgKdeKwinAppmenu);
 
 pub(crate) struct AppMenu {
+    connection: wayland_client::Connection,
     _queue: EventQueue<State>,
     manager: OrgKdeKwinAppmenuManager,
     menu: OrgKdeKwinAppmenu,
@@ -327,14 +328,15 @@ pub(crate) struct AppMenu {
 
 impl AppMenu {
     pub fn supported(window: &Window) -> bool {
+        use wayland_client::Proxy;
         let Some(objects) = window.xdg_surface() else {
             return false;
         };
-        let queue = objects.connection.new_event_queue::<State>();
+        let name = OrgKdeKwinAppmenuManager::interface().name;
         objects
             .globals
-            .bind::<OrgKdeKwinAppmenuManager, _, _>(&queue.handle(), 1..=2, ())
-            .is_ok()
+            .contents()
+            .with_list(|list| list.iter().any(|g| g.interface == name))
     }
 
     pub fn attach(window: &Window, service: &str, path: &str) -> Option<Self> {
@@ -346,6 +348,7 @@ impl AppMenu {
         menu.set_address(service.to_string(), path.to_string());
         let _ = objects.connection.flush();
         Some(Self {
+            connection: objects.connection,
             _queue: queue,
             manager,
             menu,
@@ -359,5 +362,6 @@ impl Drop for AppMenu {
         if self.manager.version() >= 2 {
             self.manager.release();
         }
+        let _ = self.connection.flush();
     }
 }

@@ -348,7 +348,7 @@ impl App {
                         items.push(NativeMenuItem::Action {
                             label: choice.label.clone(),
                             enabled: choice.enabled,
-                            checked: choice.selected,
+                            checked: choice.selected.then_some(true),
                             id,
                             shortcut: None,
                         });

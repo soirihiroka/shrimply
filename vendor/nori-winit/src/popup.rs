@@ -274,7 +274,10 @@ impl PopupWindow {
         #[cfg(target_os = "macos")]
         {
             let Kind::Window(window, ..) = &self.kind;
-            window.has_focus() || macos_popup::pointer_inside_active(window)
+            let scale = window.scale_factor() as f32;
+            let origin = self.panel.min - self.placement.offset / scale;
+            let local_panel = Rect::from_min_size(origin, self.panel.size());
+            window.has_focus() || macos_popup::pointer_inside_active(window, local_panel)
         }
         #[cfg(not(target_os = "macos"))]
         self.native().is_some_and(Window::has_focus)
@@ -332,6 +335,7 @@ mod macos_popup {
     };
 
     fn ns_window(window: &Window) -> Option<objc2::rc::Retained<NSWindow>> {
+        let _mtm = objc2::MainThreadMarker::new()?;
         let RawWindowHandle::AppKit(handle) = window.window_handle().ok()?.as_raw() else {
             return None;
         };
@@ -352,16 +356,18 @@ mod macos_popup {
             unsafe {
                 parent.addChildWindow_ordered(&child, NSWindowOrderingMode::Above);
             }
+            child.setLevel(NSPopUpMenuWindowLevel);
         }
     }
 
     pub(super) fn order_front(popup: &Window) {
         if let Some(child) = ns_window(popup) {
+            child.setLevel(NSPopUpMenuWindowLevel);
             child.orderFront(None);
         }
     }
 
-    pub(super) fn pointer_inside_active(popup: &Window) -> bool {
+    pub(super) fn pointer_inside_active(popup: &Window, panel: super::Rect) -> bool {
         let Some(mtm) = objc2::MainThreadMarker::new() else {
             return false;
         };
@@ -373,10 +379,11 @@ mod macos_popup {
         };
         let frame = child.frame();
         let pt = objc2_app_kit::NSEvent::mouseLocation();
-        pt.x >= frame.origin.x
-            && pt.x <= frame.origin.x + frame.size.width
-            && pt.y >= frame.origin.y
-            && pt.y <= frame.origin.y + frame.size.height
+        let left = frame.origin.x + f64::from(panel.min.x);
+        let right = frame.origin.x + f64::from(panel.max.x);
+        let top = frame.origin.y + frame.size.height - f64::from(panel.min.y);
+        let bottom = frame.origin.y + frame.size.height - f64::from(panel.max.y);
+        pt.x >= left && pt.x <= right && pt.y >= bottom && pt.y <= top
     }
 
     pub(super) fn detach(popup: &Window) {

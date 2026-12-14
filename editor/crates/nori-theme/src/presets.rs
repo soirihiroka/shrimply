@@ -119,7 +119,6 @@ pub(crate) const ADWAITA: StyleSpec = StyleSpec {
             easing: panko_interpolation::ease_out_cubic,
         },
         shadow: 7.0,
-        shadow_strength: 1.,
         scrim_opacity: 0.38,
         outer_padding: |size| {
             let progress = ((size - Vec2::splat(720.0)) / 720.0).max(Vec2::ZERO);
@@ -312,7 +311,6 @@ pub(crate) const LIQUID_GLASS: StyleSpec = StyleSpec {
             easing: |t| t * t,
         },
         shadow: 12.,
-        shadow_strength: 2.5,
         scrim_opacity: 0.32,
         ..ModalStyle::DEFAULT
     },

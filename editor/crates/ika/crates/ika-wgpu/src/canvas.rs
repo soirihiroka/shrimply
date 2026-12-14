@@ -1254,12 +1254,15 @@ impl Canvas {
     /// Draw a GPU-evaluated audio waveform using a subpixel max-mip pyramid
     /// and monotone cubic Hermite interpolation when zoomed in.
     pub fn audio_waveform(&self, bounds: Rect, waveform: AudioWaveform) {
+        let finite = |v: f32| if v.is_finite() { v } else { 0. };
         let (p1, p3, mode) = match waveform.style {
-            AudioWaveformStyle::Timeline { fades, fade_curves } => {
-                (fades, [fade_curves[0], fade_curves[1], 0., 0.], 0.)
-            }
+            AudioWaveformStyle::Timeline { fades, fade_curves } => (
+                fades.map(finite),
+                [finite(fade_curves[0]), finite(fade_curves[1]), 0., 0.],
+                0.,
+            ),
             AudioWaveformStyle::Centered { secondary, split } => {
-                (secondary.to_array(), [split, 0., 0., 0.], 1.)
+                (secondary.to_array(), [finite(split), 0., 0., 0.], 1.)
             }
         };
         let material = Material {
@@ -1268,8 +1271,8 @@ impl Canvas {
                 waveform.color.to_array(),
                 p1,
                 [
-                    waveform.bin_range[0],
-                    waveform.bin_range[1],
+                    finite(waveform.bin_range[0]),
+                    finite(waveform.bin_range[1]),
                     waveform.bin_count.max(1) as f32,
                     mode,
                 ],

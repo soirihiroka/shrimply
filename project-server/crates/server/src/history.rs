@@ -1,12 +1,12 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, future::Future, pin::Pin};
 
-use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_value::Value;
 use shrimply_resource_pipeline::fingerprint::digest_bytes;
 use shrimply_rpc::project::{RevisionInfo, RevisionList};
+use turso::{Connection, Row};
 
-use crate::store::{Document, Failure, decode_document, has_project_column};
+use crate::store::{Document, Failure, decode_document, has_project_column, query_optional};
 
 const PAGE_ENTRIES: usize = 64;
 const INLINE_BYTES: usize = 128;
@@ -48,7 +48,7 @@ enum Packing {
 }
 
 impl Objects {
-    pub(super) fn pack(
+    pub(super) async fn pack(
         document: &Document,
         previous: Option<(Reader<'_>, &Document, Digest)>,
     ) -> Result<(Digest, Self), Failure> {
@@ -57,32 +57,31 @@ impl Objects {
             reader: previous.map(|(r, _, _)| r),
         };
         let mut old_fields = match previous {
-            Some((reader, _, root)) => reader.map(root)?,
+            Some((reader, _, root)) => reader.map(root).await?,
             None => BTreeMap::new(),
         };
-        let fields = document
-            .iter()
-            .map(|(key, value)| {
-                let k = Value::String(key.clone());
-                let old = previous
-                    .and_then(|(_, d, _)| d.get(key))
-                    .zip(old_fields.remove(&k));
-                let pack = if key == "text_files" {
-                    Packing::TextFiles
-                } else {
-                    Packing::Normal
-                };
-                Ok((k, encoder.part(value, old, pack)?))
-            })
-            .collect::<Result<Vec<_>, Failure>>()?;
+        let mut fields = Vec::with_capacity(document.len());
+        for (key, value) in document {
+            let k = Value::String(key.clone());
+            let old = previous
+                .and_then(|(_, d, _)| d.get(key))
+                .zip(old_fields.remove(&k));
+            let pack = if key == "text_files" {
+                Packing::TextFiles
+            } else {
+                Packing::Normal
+            };
+            fields.push((k, encoder.part(value, old, pack).await?));
+        }
         Ok((encoder.pages(fields, Node::Map)?, encoder.objects))
     }
 
-    pub(super) fn write(self, db: &Connection, project: &str) -> Result<(), Failure> {
-        let mut stmt =
-            db.prepare_cached("INSERT OR IGNORE INTO project_objects VALUES (?1, ?2, ?3)")?;
+    pub(super) async fn write(self, db: &Connection, project: &str) -> Result<(), Failure> {
+        let mut stmt = db
+            .prepare_cached("INSERT OR IGNORE INTO project_objects VALUES (?1, ?2, ?3)")
+            .await?;
         for (digest, bytes) in self.0 {
-            stmt.execute(params![project, &digest[..], bytes])?;
+            stmt.execute((project, &digest[..], bytes)).await?;
         }
         Ok(())
     }
@@ -112,76 +111,77 @@ impl Encoder<'_> {
         self.add(Node::Pages(pages))
     }
 
-    fn part(
-        &mut self,
-        value: &Value,
-        old: Option<(&Value, Part)>,
+    fn part<'b>(
+        &'b mut self,
+        value: &'b Value,
+        old: Option<(&'b Value, Part)>,
         packing: Packing,
-    ) -> Result<Part, Failure> {
-        let old = match old {
-            Some((prior, part)) if same_value(prior, value) => return Ok(part),
-            old => old,
-        };
-        let separate = matches!(packing, Packing::TextFile)
-            || matches!(value, Value::String(s) if s.len() > INLINE_BYTES)
-            || matches!(value, Value::Bytes(b) if b.len() > INLINE_BYTES);
-        if separate {
-            return self.add(Node::Value(value.clone())).map(Part::Object);
-        }
-        let digest = match value {
-            Value::Map(fields) => {
-                let mut prior = match (self.reader, old) {
-                    (Some(reader), Some((Value::Map(vals), Part::Object(d)))) => reader
-                        .map(d)?
-                        .into_iter()
-                        .filter_map(|(k, p)| vals.get(&k).map(|v| (k, (v, p))))
-                        .collect(),
-                    _ => BTreeMap::new(),
-                };
-                let child = if matches!(packing, Packing::TextFiles) {
-                    Packing::TextFile
-                } else {
-                    Packing::Normal
-                };
-                let entries = fields
-                    .iter()
-                    .map(|(k, v)| Ok((k.clone(), self.part(v, prior.remove(k), child)?)))
-                    .collect::<Result<Vec<_>, Failure>>()?;
-                self.pages(entries, Node::Map)?
+    ) -> Pin<Box<dyn Future<Output = Result<Part, Failure>> + Send + 'b>> {
+        Box::pin(async move {
+            let old = match old {
+                Some((prior, part)) if same_value(prior, value) => return Ok(part),
+                old => old,
+            };
+            let separate = matches!(packing, Packing::TextFile)
+                || matches!(value, Value::String(s) if s.len() > INLINE_BYTES)
+                || matches!(value, Value::Bytes(b) if b.len() > INLINE_BYTES);
+            if separate {
+                return self.add(Node::Value(value.clone())).map(Part::Object);
             }
-            Value::Seq(values) => {
-                let (old_vals, old_parts) = match (self.reader, old) {
-                    (Some(reader), Some((Value::Seq(vals), Part::Object(d)))) => {
-                        (vals.as_slice(), reader.sequence(d)?)
+            let digest = match value {
+                Value::Map(fields) => {
+                    let mut prior = match (self.reader, old) {
+                        (Some(reader), Some((Value::Map(vals), Part::Object(d)))) => reader
+                            .map(d)
+                            .await?
+                            .into_iter()
+                            .filter_map(|(k, p)| vals.get(&k).map(|v| (k, (v, p))))
+                            .collect(),
+                        _ => BTreeMap::new(),
+                    };
+                    let child = if matches!(packing, Packing::TextFiles) {
+                        Packing::TextFile
+                    } else {
+                        Packing::Normal
+                    };
+                    let mut entries = Vec::with_capacity(fields.len());
+                    for (k, v) in fields {
+                        entries.push((k.clone(), self.part(v, prior.remove(k), child).await?));
                     }
-                    _ => (&[][..], Vec::new()),
-                };
-                let mut prev = old_vals.iter().zip(old_parts);
-                let id_key = Value::String("id".into());
-                let mut by_id = (!old_vals.is_empty()
-                    && old_vals
-                        .iter()
-                        .chain(values)
-                        .all(|v| item_id(v, &id_key).is_some()))
-                .then(|| {
-                    prev.by_ref()
-                        .map(|(v, p)| (item_id(v, &id_key), (v, p)))
-                        .collect::<BTreeMap<_, _>>()
-                });
-                let entries = values
-                    .iter()
-                    .map(|v| {
+                    self.pages(entries, Node::Map)?
+                }
+                Value::Seq(values) => {
+                    let (old_vals, old_parts) = match (self.reader, old) {
+                        (Some(reader), Some((Value::Seq(vals), Part::Object(d)))) => {
+                            (vals.as_slice(), reader.sequence(d).await?)
+                        }
+                        _ => (&[][..], Vec::new()),
+                    };
+                    let mut prev = old_vals.iter().zip(old_parts);
+                    let id_key = Value::String("id".into());
+                    let mut by_id = (!old_vals.is_empty()
+                        && old_vals
+                            .iter()
+                            .chain(values)
+                            .all(|v| item_id(v, &id_key).is_some()))
+                    .then(|| {
+                        prev.by_ref()
+                            .map(|(v, p)| (item_id(v, &id_key), (v, p)))
+                            .collect::<BTreeMap<_, _>>()
+                    });
+                    let mut entries = Vec::with_capacity(values.len());
+                    for v in values {
                         let old = by_id
                             .as_mut()
                             .map_or_else(|| prev.next(), |m| m.remove(&item_id(v, &id_key)));
-                        self.part(v, old, Packing::Normal)
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                self.pages(entries, Node::Sequence)?
-            }
-            _ => return Ok(Part::Inline(value.clone())),
-        };
-        Ok(Part::Object(digest))
+                        entries.push(self.part(v, old, Packing::Normal).await?);
+                    }
+                    self.pages(entries, Node::Sequence)?
+                }
+                _ => return Ok(Part::Inline(value.clone())),
+            };
+            Ok(Part::Object(digest))
+        })
     }
 }
 
@@ -216,75 +216,98 @@ fn same_value(left: &Value, right: &Value) -> bool {
     }
 }
 
-impl Reader<'_> {
-    fn node(self, digest: Digest) -> Result<Node, Failure> {
-        let bytes: Vec<u8> = self
-            .db
-            .prepare_cached(
-                "SELECT object FROM project_objects WHERE project = ?1 AND digest = ?2",
-            )?
-            .query_row(params![self.project, &digest[..]], |row| row.get(0))?;
-        if digest_bytes(&bytes) != digest {
-            return Err(Failure::storage("project history object checksum mismatch"));
-        }
-        match shrimply_rpc::decode(&bytes).map_err(Failure::storage)? {
-            Node::Pages(pages) => {
-                let mut pages = pages.into_iter();
-                let mut node = self.node(
-                    pages
-                        .next()
-                        .ok_or_else(|| Failure::storage("empty project history pages"))?,
-                )?;
-                for page in pages {
-                    match (&mut node, self.node(page)?) {
-                        (Node::Map(a), Node::Map(b)) => a.extend(b),
-                        (Node::Sequence(a), Node::Sequence(b)) => a.extend(b),
-                        _ => return Err(Failure::storage("inconsistent project history pages")),
-                    }
-                }
-                Ok(node)
+impl<'a> Reader<'a> {
+    fn node(
+        self,
+        digest: Digest,
+    ) -> Pin<Box<dyn Future<Output = Result<Node, Failure>> + Send + 'a>> {
+        Box::pin(async move {
+            let mut stmt = self
+                .db
+                .prepare_cached(
+                    "SELECT object FROM project_objects WHERE project = ?1 AND digest = ?2",
+                )
+                .await?;
+            let bytes: Vec<u8> = stmt
+                .query_row((self.project, &digest[..]))
+                .await?
+                .get(0)?;
+            if digest_bytes(&bytes) != digest {
+                return Err(Failure::storage("project history object checksum mismatch"));
             }
-            node => Ok(node),
-        }
+            match shrimply_rpc::decode(&bytes).map_err(Failure::storage)? {
+                Node::Pages(pages) => {
+                    let mut pages = pages.into_iter();
+                    let first = pages
+                        .next()
+                        .ok_or_else(|| Failure::storage("empty project history pages"))?;
+                    let mut node = self.node(first).await?;
+                    for page in pages {
+                        match (&mut node, self.node(page).await?) {
+                            (Node::Map(a), Node::Map(b)) => a.extend(b),
+                            (Node::Sequence(a), Node::Sequence(b)) => a.extend(b),
+                            _ => {
+                                return Err(Failure::storage("inconsistent project history pages"));
+                            }
+                        }
+                    }
+                    Ok(node)
+                }
+                node => Ok(node),
+            }
+        })
     }
 
-    fn map(self, digest: Digest) -> Result<BTreeMap<Value, Part>, Failure> {
-        match self.node(digest)? {
+    async fn map(self, digest: Digest) -> Result<BTreeMap<Value, Part>, Failure> {
+        match self.node(digest).await? {
             Node::Map(entries) => Ok(entries.into_iter().collect()),
             _ => Err(Failure::storage("expected a project history map")),
         }
     }
 
-    fn sequence(self, digest: Digest) -> Result<Vec<Part>, Failure> {
-        match self.node(digest)? {
+    async fn sequence(self, digest: Digest) -> Result<Vec<Part>, Failure> {
+        match self.node(digest).await? {
             Node::Sequence(entries) => Ok(entries),
             _ => Err(Failure::storage("expected a project history sequence")),
         }
     }
 
-    fn unpack(self, digest: Digest) -> Result<Value, Failure> {
-        let part = |p| match p {
-            Part::Inline(v) => Ok(v),
-            Part::Object(d) => self.unpack(d),
-        };
-        Ok(match self.node(digest)? {
-            Node::Value(v) => v,
-            Node::Map(entries) => Value::Map(
-                entries
-                    .into_iter()
-                    .map(|(k, v)| part(v).map(|v| (k, v)))
-                    .collect::<Result<_, _>>()?,
-            ),
-            Node::Sequence(entries) => {
-                Value::Seq(entries.into_iter().map(part).collect::<Result<_, _>>()?)
-            }
-            Node::Pages(_) => unreachable!("reader expands page references"),
+    fn unpack(
+        self,
+        digest: Digest,
+    ) -> Pin<Box<dyn Future<Output = Result<Value, Failure>> + Send + 'a>> {
+        Box::pin(async move {
+            Ok(match self.node(digest).await? {
+                Node::Value(v) => v,
+                Node::Map(entries) => {
+                    let mut map = BTreeMap::new();
+                    for (k, v) in entries {
+                        let v = match v {
+                            Part::Inline(v) => v,
+                            Part::Object(d) => self.unpack(d).await?,
+                        };
+                        map.insert(k, v);
+                    }
+                    Value::Map(map)
+                }
+                Node::Sequence(entries) => {
+                    let mut seq = Vec::with_capacity(entries.len());
+                    for p in entries {
+                        seq.push(match p {
+                            Part::Inline(v) => v,
+                            Part::Object(d) => self.unpack(d).await?,
+                        });
+                    }
+                    Value::Seq(seq)
+                }
+                Node::Pages(_) => unreachable!("reader expands page references"),
+            })
         })
     }
 }
 
-pub(super) fn migrate(db: &mut Connection) -> Result<(), Failure> {
-    let db = db.transaction()?;
+pub(super) async fn migrate(db: &mut Connection) -> Result<(), Failure> {
+    let db = db.transaction().await?;
     db.execute_batch(
         "CREATE TABLE IF NOT EXISTS project_objects (
              project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -302,33 +325,37 @@ pub(super) fn migrate(db: &mut Connection) -> Result<(), Failure> {
              PRIMARY KEY (project, revision),
              FOREIGN KEY (project, root) REFERENCES project_objects(project, digest)
          ) WITHOUT ROWID;",
-    )?;
-    if has_project_column(&db, "document")? {
-        let rows = db
-            .prepare("SELECT id, revision, document FROM projects")?
-            .query_map([], |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, Vec<u8>>(2)?,
-                ))
-            })?
-            .collect::<Result<Vec<_>, _>>()?;
+    )
+    .await?;
+    if has_project_column(&db, "document").await? {
+        let mut query = db
+            .query("SELECT id, revision, document FROM projects", ())
+            .await?;
+        let mut rows = Vec::new();
+        while let Some(r) = query.next().await? {
+            rows.push((
+                r.get::<String>(0)?,
+                r.get::<i64>(1)?,
+                r.get::<Vec<u8>>(2)?,
+            ));
+        }
         for (id, revision, bytes) in rows {
-            let (root, objects) = Objects::pack(&decode_document(&bytes)?, None)?;
-            objects.write(&db, &id)?;
+            let (root, objects) = Objects::pack(&decode_document(&bytes)?, None).await?;
+            objects.write(&db, &id).await?;
             db.execute(
                 "INSERT INTO project_revisions (project, revision, root, label) VALUES (?1, ?2, ?3, 'History started')",
-                params![id, revision, &root[..]],
-            )?;
+                (id.as_str(), revision, &root[..]),
+            )
+            .await?;
         }
-        db.execute_batch("ALTER TABLE projects DROP COLUMN document")?;
+        db.execute("ALTER TABLE projects DROP COLUMN document", ())
+            .await?;
     }
-    db.commit()?;
+    db.commit().await?;
     Ok(())
 }
 
-pub(super) fn record(
+pub(super) async fn record(
     db: &Connection,
     project: &str,
     revision: i64,
@@ -337,25 +364,26 @@ pub(super) fn record(
 ) -> Result<(), Failure> {
     db.execute(
         "INSERT INTO project_revisions (project, revision, root, created_at, label) VALUES (?1, ?2, ?3, unixepoch(), ?4)",
-        params![project, revision, &root[..], label],
-    )?;
+        (project, revision, &root[..], label),
+    )
+    .await?;
     Ok(())
 }
 
-pub(super) fn load(
+pub(super) async fn load(
     db: &Connection,
     project: &str,
     revision: i64,
 ) -> Result<(Document, Digest), Failure> {
-    let root: Digest = db
-        .query_row(
-            "SELECT root FROM project_revisions WHERE project = ?1 AND revision = ?2",
-            params![project, revision],
-            |r| r.get(0),
-        )
-        .optional()?
-        .ok_or(Failure::Missing)?;
-    let Value::Map(fields) = (Reader { db, project }).unpack(root)? else {
+    let root: Digest = query_optional(
+        db,
+        "SELECT root FROM project_revisions WHERE project = ?1 AND revision = ?2",
+        (project, revision),
+    )
+    .await?
+    .ok_or(Failure::Missing)?
+    .get(0)?;
+    let Value::Map(fields) = (Reader { db, project }).unpack(root).await? else {
         return Err(Failure::storage("invalid history root"));
     };
     let document = fields
@@ -368,7 +396,7 @@ pub(super) fn load(
     Ok((document, root))
 }
 
-pub(super) fn list(
+pub(super) async fn list(
     db: &Connection,
     project: &str,
     before: Option<u64>,
@@ -379,10 +407,14 @@ pub(super) fn list(
         .map(sql_revision)
         .transpose()?
         .map_or(i64::MAX, |b| b - 1);
-    let mut revisions = db
-        .prepare_cached("SELECT revision, created_at, label, name FROM project_revisions WHERE project = ?1 AND revision <= ?2 ORDER BY revision DESC LIMIT ?3")?
-        .query_map(params![project, max_rev, limit + 1], info)?
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut stmt = db
+        .prepare_cached("SELECT revision, created_at, label, name FROM project_revisions WHERE project = ?1 AND revision <= ?2 ORDER BY revision DESC LIMIT ?3")
+        .await?;
+    let mut rows = stmt.query((project, max_rev, limit + 1)).await?;
+    let mut revisions = Vec::new();
+    while let Some(row) = rows.next().await? {
+        revisions.push(info(&row)?);
+    }
     let next_before = (revisions.len() > limit as usize)
         .then(|| {
             revisions.pop();
@@ -395,27 +427,26 @@ pub(super) fn list(
     })
 }
 
-pub(super) fn name(
+pub(super) async fn name(
     db: &Connection,
     project: &str,
     revision: u64,
     name: &str,
 ) -> Result<RevisionInfo, Failure> {
     let name = shrimply_project_protocol::version_name(name).map_err(Failure::bad_request)?;
-    db.query_row(
+    let row = query_optional(
+        db,
         "UPDATE project_revisions SET name = ?3 WHERE project = ?1 AND revision = ?2 RETURNING revision, created_at, label, name",
-        params![project, sql_revision(revision)?, name],
-        info,
+        (project, sql_revision(revision)?, name),
     )
-    .optional()?
-    .ok_or(Failure::Missing)
+    .await?
+    .ok_or(Failure::Missing)?;
+    info(&row)
 }
 
-fn info(row: &rusqlite::Row<'_>) -> rusqlite::Result<RevisionInfo> {
-    let rev: i64 = row.get(0)?;
+fn info(row: &Row) -> Result<RevisionInfo, Failure> {
     Ok(RevisionInfo {
-        revision: u64::try_from(rev)
-            .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(0, rev))?,
+        revision: row.get(0)?,
         created_at: row.get(1)?,
         label: row.get(2)?,
         name: row.get(3)?,
@@ -429,11 +460,27 @@ pub(super) fn sql_revision(revision: u64) -> Result<i64, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::{open_memory, query_one};
 
-    #[test]
-    fn migration_keeps_the_real_revision_and_reuses_unchanged_content() {
-        let mut db = Connection::open_in_memory().unwrap();
-        db.execute_batch("PRAGMA foreign_keys=ON; CREATE TABLE projects (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, document BLOB NOT NULL)").unwrap();
+    async fn object_bytes(db: &Connection) -> i64 {
+        query_one(db, "SELECT sum(length(object)) FROM project_objects", ())
+            .await
+            .unwrap()
+            .get(0)
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn migration_keeps_the_real_revision_and_reuses_unchanged_content() {
+        let database = open_memory().await.unwrap();
+        let mut db = database.connect().unwrap();
+        db.pragma_update("foreign_keys", "ON").await.unwrap();
+        db.execute(
+            "CREATE TABLE projects (id TEXT PRIMARY KEY, revision INTEGER NOT NULL, document BLOB NOT NULL)",
+            (),
+        )
+        .await
+        .unwrap();
         let mut document = Document::from([
             (
                 "visual_tracks".into(),
@@ -461,24 +508,17 @@ mod tests {
             "INSERT INTO projects VALUES ('test', 19, ?1)",
             [shrimply_rpc::encode(&document).unwrap()],
         )
+        .await
         .unwrap();
-        migrate(&mut db).unwrap();
-        migrate(&mut db).unwrap();
+        migrate(&mut db).await.unwrap();
+        migrate(&mut db).await.unwrap();
         assert_eq!(
-            list(&db, "test", None, 1).unwrap().revisions[0].revision,
+            list(&db, "test", None, 1).await.unwrap().revisions[0].revision,
             19
         );
-        let (migrated, prior_root) = load(&db, "test", 19).unwrap();
+        let (migrated, prior_root) = load(&db, "test", 19).await.unwrap();
         assert_eq!(migrated, document);
-        let bytes = |db: &Connection| {
-            db.query_row(
-                "SELECT sum(length(object)) FROM project_objects",
-                [],
-                |row| row.get::<_, i64>(0),
-            )
-            .unwrap()
-        };
-        let before = bytes(&db);
+        let before = object_bytes(&db).await;
         document.insert("source".into(), Value::String("wait(2s)".into()));
         document.insert("zero".into(), Value::F64(-0.0));
         let previous = (
@@ -489,17 +529,17 @@ mod tests {
             &migrated,
             prior_root,
         );
-        let (root, next) = Objects::pack(&document, Some(previous)).unwrap();
-        assert_eq!(Objects::pack(&document, None).unwrap().0, root);
-        next.write(&db, "test").unwrap();
-        record(&db, "test", 20, root, "Edit source").unwrap();
-        assert_eq!(load(&db, "test", 19).unwrap().0, migrated);
-        assert_eq!(load(&db, "test", 20).unwrap().0, document);
-        let Value::F64(zero) = load(&db, "test", 20).unwrap().0["zero"] else {
+        let (root, next) = Objects::pack(&document, Some(previous)).await.unwrap();
+        assert_eq!(Objects::pack(&document, None).await.unwrap().0, root);
+        next.write(&db, "test").await.unwrap();
+        record(&db, "test", 20, root, "Edit source").await.unwrap();
+        assert_eq!(load(&db, "test", 19).await.unwrap().0, migrated);
+        assert_eq!(load(&db, "test", 20).await.unwrap().0, document);
+        let Value::F64(zero) = load(&db, "test", 20).await.unwrap().0["zero"] else {
             panic!("float value")
         };
         assert_eq!(zero.to_bits(), (-0.0_f64).to_bits());
-        assert!(bytes(&db) - before < before / 100);
+        assert!(object_bytes(&db).await - before < before / 100);
 
         let prior = document.clone();
         let Some(Value::Seq(items)) = document.get_mut("visual_tracks") else {
@@ -521,19 +561,22 @@ mod tests {
             &prior,
             root,
         );
-        let (root, objects) = Objects::pack(&document, Some(previous)).unwrap();
-        assert_eq!(Objects::pack(&document, None).unwrap().0, root);
-        let before = bytes(&db);
-        objects.write(&db, "test").unwrap();
-        record(&db, "test", 21, root, "Edit timeline").unwrap();
-        assert_eq!(load(&db, "test", 21).unwrap().0, document);
-        assert!(bytes(&db) - before < before / 10);
-        db.execute("DELETE FROM projects WHERE id = 'test'", [])
+        let (root, objects) = Objects::pack(&document, Some(previous)).await.unwrap();
+        assert_eq!(Objects::pack(&document, None).await.unwrap().0, root);
+        let before = object_bytes(&db).await;
+        objects.write(&db, "test").await.unwrap();
+        record(&db, "test", 21, root, "Edit timeline")
+            .await
             .unwrap();
-        let count: i64 = db
-            .query_row("SELECT count(*) FROM project_objects", [], |row| {
-                row.get::<_, i64>(0)
-            })
+        assert_eq!(load(&db, "test", 21).await.unwrap().0, document);
+        assert!(object_bytes(&db).await - before < before / 10);
+        db.execute("DELETE FROM projects WHERE id = 'test'", ())
+            .await
+            .unwrap();
+        let count: i64 = query_one(&db, "SELECT count(*) FROM project_objects", ())
+            .await
+            .unwrap()
+            .get(0)
             .unwrap();
         assert_eq!(count, 0);
     }

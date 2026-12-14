@@ -16,7 +16,7 @@ http-body-util = "0.1"
 mdns-sd = { version = "0.22", default-features = false }
 rmp-serde = "1"
 branches = { version = "0.4", features = ["std"], default-features = false }
-turso = "0.8"
+turso = { version = "0.8", default-features = false }
 serde = "1"
 serde-value = "0.7"
 serde_json = "1"

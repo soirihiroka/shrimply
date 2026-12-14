@@ -8,6 +8,7 @@ use crate::WindowHost;
 pub struct MenuShortcut {
     pub key: String,
     pub primary: bool,
+    pub secondary: bool,
     pub shift: bool,
     pub alt: bool,
 }
@@ -18,7 +19,7 @@ pub enum NativeMenuItem {
     Action {
         label: String,
         enabled: bool,
-        checked: bool,
+        checked: Option<bool>,
         id: usize,
         shortcut: Option<MenuShortcut>,
     },
@@ -121,6 +122,9 @@ pub(crate) mod macos {
         if shortcut.primary {
             mask |= NSEventModifierFlags::Command;
         }
+        if shortcut.secondary {
+            mask |= NSEventModifierFlags::Control;
+        }
         if shortcut.shift {
             mask |= NSEventModifierFlags::Shift;
         }
@@ -153,8 +157,9 @@ pub(crate) mod macos {
         items: &[NativeMenuItem],
         target: &MenuTarget,
         mtm: MainThreadMarker,
+        autoenable: bool,
     ) {
-        menu.setAutoenablesItems(false);
+        menu.setAutoenablesItems(autoenable);
         let empty = NSString::from_str("");
         for entry in items {
             match entry {
@@ -169,8 +174,10 @@ pub(crate) mod macos {
                     shortcut,
                 } => {
                     let title = NSString::from_str(label);
-                    let key = shortcut
+                    let modified = shortcut
                         .as_ref()
+                        .filter(|s| s.primary || s.secondary || s.alt);
+                    let key = modified
                         .map(|s| NSString::from_str(&s.key))
                         .unwrap_or_else(|| empty.clone());
                     let item = unsafe {
@@ -181,12 +188,12 @@ pub(crate) mod macos {
                             &key,
                         )
                     };
-                    if let Some(shortcut) = shortcut {
+                    if let Some(shortcut) = modified {
                         item.setKeyEquivalentModifierMask(modifier_mask(shortcut));
                     }
                     item.setTag(*id as isize);
                     item.setEnabled(*enabled);
-                    if *checked {
+                    if *checked == Some(true) {
                         item.setState(NSControlStateValueOn);
                     }
                     unsafe {
@@ -210,7 +217,7 @@ pub(crate) mod macos {
                     };
                     item.setEnabled(*enabled);
                     let sub = NSMenu::initWithTitle(mtm.alloc(), &title);
-                    populate(&sub, items, target, mtm);
+                    populate(&sub, items, target, mtm, false);
                     item.setSubmenu(Some(&sub));
                     menu.addItem(&item);
                 }
@@ -245,7 +252,7 @@ pub(crate) mod macos {
             // Application menu (Shrimply)
             let app_item = NSMenuItem::new(mtm);
             let app_menu = NSMenu::initWithTitle(mtm.alloc(), &NSString::from_str(app_name));
-            populate(&app_menu, app_items, &self.target, mtm);
+            populate(&app_menu, app_items, &self.target, mtm, true);
             if !app_items.is_empty() {
                 app_menu.addItem(&NSMenuItem::separatorItem(mtm));
             }
@@ -297,7 +304,7 @@ pub(crate) mod macos {
                     let top = NSMenuItem::new(mtm);
                     top.setEnabled(*enabled);
                     let sub = NSMenu::initWithTitle(mtm.alloc(), &NSString::from_str(label));
-                    populate(&sub, items, &self.target, mtm);
+                    populate(&sub, items, &self.target, mtm, false);
                     top.setSubmenu(Some(&sub));
                     menubar.addItem(&top);
                 }
@@ -320,13 +327,6 @@ pub(crate) mod macos {
                 "",
                 None,
             ));
-            window_menu.addItem(&selector_item(
-                mtm,
-                "Enter Full Screen",
-                Some(sel!(toggleFullScreen:)),
-                "f",
-                Some(NSEventModifierFlags::Control | NSEventModifierFlags::Command),
-            ));
             window_menu.addItem(&NSMenuItem::separatorItem(mtm));
             window_menu.addItem(&selector_item(
                 mtm,
@@ -341,6 +341,14 @@ pub(crate) mod macos {
             app.setServicesMenu(Some(&services_menu));
             app.setWindowsMenu(Some(&window_menu));
             app.setMainMenu(Some(&menubar));
+        }
+    }
+
+    impl Drop for MenuBar {
+        fn drop(&mut self) {
+            if let Some(mtm) = MainThreadMarker::new() {
+                NSApplication::sharedApplication(mtm).setMainMenu(None);
+            }
         }
     }
 
@@ -364,7 +372,7 @@ pub(crate) mod macos {
         let sink = chosen.clone();
         let target = MenuTarget::new(mtm, move |id| sink.set(Some(id)));
         let menu = NSMenu::new(mtm);
-        populate(&menu, items, &target, mtm);
+        populate(&menu, items, &target, mtm, false);
         let _ = menu.popUpMenuPositioningItem_atLocation_inView(
             None,
             NSPoint::new(f64::from(point.x), y),

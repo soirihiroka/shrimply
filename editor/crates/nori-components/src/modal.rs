@@ -187,7 +187,6 @@ impl Modal {
                 };
                 let glass = frame.theme.glass_style().is_some();
                 if !compact && style.shadow > 0.0 {
-                    let s = style.shadow_strength;
                     let layers = if glass {
                         [
                             (6., 0., style.shadow * 2.5, 0.16),
@@ -196,9 +195,9 @@ impl Modal {
                         ]
                     } else {
                         [
-                            (0., 2., style.shadow * 2., 0.03 * s),
-                            (0., 2., style.shadow * (10. / 14.), 0.10 * s),
-                            (0., 1., 0., 0.05 * s),
+                            (0., 2., style.shadow * 2., 0.03),
+                            (0., 2., style.shadow * (10. / 14.), 0.10),
+                            (0., 1., 0., 0.05),
                         ]
                     };
                     frame.painter.offset_shadows(

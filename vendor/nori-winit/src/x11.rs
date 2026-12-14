@@ -208,7 +208,7 @@ pub(crate) fn window_id(native: &Window) -> Option<u32> {
     }
 }
 
-pub(crate) fn set_appmenu_properties(native: &Window, service: &str, path: &str) -> Option<u32> {
+pub(crate) fn set_appmenu_properties(native: &Window, service: &str, path: &str) -> Option<()> {
     let window = window_id(native)?;
     let (connection, _) = x11rb::connect(None).ok()?;
     let utf8 = connection
@@ -227,9 +227,10 @@ pub(crate) fn set_appmenu_properties(native: &Window, service: &str, path: &str)
             .reply()
             .ok()?
             .atom;
-        let _ =
-            connection.change_property8(PropMode::REPLACE, window, atom, utf8, value.as_bytes());
+        connection
+            .change_property8(PropMode::REPLACE, window, atom, utf8, value.as_bytes())
+            .ok()?;
     }
-    let _ = connection.flush();
-    Some(window)
+    connection.flush().ok()?;
+    Some(())
 }

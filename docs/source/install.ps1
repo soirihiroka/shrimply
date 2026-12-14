@@ -18,10 +18,14 @@
     if (!$source -or !(Test-Path 'Cert:\LocalMachine\TrustedPeople\824313E51B64C69D1AB2063877510AA2C20D5CA0')) {
         Write-Host 'Approve the administrator prompt to trust the Shrimply catalog certificate and register its WinGet source.'
         $setup = {
-            param($url, $addSource)
+            param($url, $addSource, $userSid)
             $ErrorActionPreference = 'Stop'
+            if ($addSource -and [Security.Principal.WindowsIdentity]::GetCurrent().User.Value -ne $userSid) {
+                throw 'WinGet sources belong to the user who registers them.'
+            }
             $cert = Invoke-WebRequest -UseBasicParsing -Uri ($url + 'catalog.cer')
             $stream = $cert.RawContentStream
+            $stream.Position = 0
             if ((Get-FileHash -InputStream $stream -Algorithm SHA256).Hash -ne '125eb197b73a3c87c3d6fb0b9525f0c1da6736fe8cd248cd452dbe8a86ad7160') {
                 throw 'Shrimply WinGet catalog certificate checksum mismatch.'
             }
@@ -38,9 +42,10 @@
             }
         }
         $powershell = "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe"
-        $command = "& { $setup } '$url' $([int](!$source))"
+        $userSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+        $command = "& { $setup } '$url' $([int](!$source)) '$userSid'"
         $process = Start-Process $powershell -Verb RunAs -Wait -PassThru -ArgumentList "-NoProfile -Command `"$command`""
-        if ($process.ExitCode) { throw 'Shrimply WinGet source setup failed.' }
+        if ($process.ExitCode) { throw 'Shrimply WinGet setup failed. Approve the administrator prompt with the same Windows account.' }
     }
 
     winget.exe install --source shrimply --id Soirihiroka.Shrimply.Dev --exact --scope user

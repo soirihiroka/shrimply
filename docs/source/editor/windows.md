@@ -18,7 +18,8 @@ Run this in PowerShell with [WinGet](https://aka.ms/getwinget) installed.
 irm https://shrimply.pages.dev/install.ps1 | iex
 ```
 
-On first use, approve the administrator prompt. The [setup script](https://shrimply.pages.dev/install.ps1)
+On first use, approve the administrator prompt with the same Windows account.
+The [setup script](https://shrimply.pages.dev/install.ps1)
 checks the catalog certificate's SHA-256 before trusting it on this computer
 and registering the Shrimply source. WinGet then installs Shrimply Dev for
 your account. Open a new terminal to run `shrimply`.

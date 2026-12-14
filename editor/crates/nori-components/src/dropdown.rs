@@ -568,11 +568,7 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
             });
         }
         viewport.max.x = panel.right();
-        let top_inset = if viewport.top() <= panel.top() + style.padding + 1. {
-            (style.radius * 0.65 - (viewport.top() - panel.top())).max(0.)
-        } else {
-            0.
-        };
+        let top_inset = (style.radius * 0.65 - (viewport.top() - panel.top())).max(0.);
         let bottom_inset = (style.radius * 0.65 - (panel.bottom() - viewport.bottom())).max(0.);
         ScrollView::new(viewport)
             .scrollbar_insets(top_inset, bottom_inset)

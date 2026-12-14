@@ -121,38 +121,32 @@ impl SurfacePresenter {
         }
         #[cfg(not(target_arch = "wasm32"))]
         let start = tracing::enabled!(tracing::Level::TRACE).then(std::time::Instant::now);
-        let surface_texture = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(texture) => texture,
-            wgpu::CurrentSurfaceTexture::Suboptimal(texture) => {
-                self.configured = false;
-                texture
-            }
-            wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
-                self.surface
-                    .configure(renderer.device(), &self.configuration);
-                self.configured = true;
-                match self.surface.get_current_texture() {
-                    wgpu::CurrentSurfaceTexture::Success(texture) => texture,
-                    wgpu::CurrentSurfaceTexture::Suboptimal(texture) => {
-                        self.configured = false;
-                        texture
-                    }
-                    wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
-                        self.configured = false;
-                        return Ok(false);
-                    }
-                    wgpu::CurrentSurfaceTexture::Occluded
-                    | wgpu::CurrentSurfaceTexture::Timeout => return Ok(false),
-                    wgpu::CurrentSurfaceTexture::Validation => {
-                        return Err("Ika surface texture failed validation".into());
-                    }
+        let mut retried = false;
+        let surface_texture = loop {
+            match self.surface.get_current_texture() {
+                wgpu::CurrentSurfaceTexture::Success(texture) => break texture,
+                wgpu::CurrentSurfaceTexture::Suboptimal(texture) => {
+                    self.configured = false;
+                    break texture;
                 }
-            }
-            wgpu::CurrentSurfaceTexture::Occluded | wgpu::CurrentSurfaceTexture::Timeout => {
-                return Ok(false);
-            }
-            wgpu::CurrentSurfaceTexture::Validation => {
-                return Err("Ika surface texture failed validation".into());
+                wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated
+                    if !retried =>
+                {
+                    retried = true;
+                    self.surface
+                        .configure(renderer.device(), &self.configuration);
+                    self.configured = true;
+                }
+                wgpu::CurrentSurfaceTexture::Lost | wgpu::CurrentSurfaceTexture::Outdated => {
+                    self.configured = false;
+                    return Ok(false);
+                }
+                wgpu::CurrentSurfaceTexture::Occluded | wgpu::CurrentSurfaceTexture::Timeout => {
+                    return Ok(false);
+                }
+                wgpu::CurrentSurfaceTexture::Validation => {
+                    return Err("Ika surface texture failed validation".into());
+                }
             }
         };
         #[cfg(not(target_arch = "wasm32"))]

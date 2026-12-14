@@ -10,11 +10,13 @@ use winit::keyboard::Key;
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct MenuBarKey {
     editing: bool,
+    accepts_text: bool,
     can_undo: bool,
     can_redo: bool,
     export_open: bool,
     inspector_open: bool,
     timeline_open: bool,
+    prefs_hash: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -38,7 +40,7 @@ pub(super) struct SystemMenuBar {
     #[cfg(target_os = "macos")]
     native: nori_winit::menu_bar::MenuBar,
     #[cfg(target_os = "linux")]
-    linux: Option<linux_dbus::Host>,
+    linux: linux_dbus::Host,
 }
 
 impl SystemMenuBar {
@@ -58,11 +60,11 @@ impl SystemMenuBar {
         #[cfg(target_os = "linux")]
         {
             let target = window.linux_appmenu_target()?;
-            let linux = linux_dbus::Host::start(window, target, proxy);
+            let linux = linux_dbus::Host::start(window, target, proxy)?;
             Some(Self {
                 key: None,
                 commands: Vec::new(),
-                linux: Some(linux),
+                linux,
             })
         }
     }
@@ -70,13 +72,34 @@ impl SystemMenuBar {
 
 fn shortcut_for(keymap: &shortcuts::Keymap, command: Shortcut) -> Option<MenuShortcut> {
     let chord = keymap.bindings(command, settings::PLATFORM).next()?;
-    let key = chord.key.to_lowercase().to_string();
+    let m = chord.modifiers;
+    let is_fn_key = (shortcuts::F1..=shortcuts::F24).contains(&chord.key);
+    if !(m.primary || m.secondary || m.alt || (cfg!(target_os = "linux") && is_fn_key)) {
+        return None;
+    }
+    let key = if cfg!(target_os = "linux") {
+        shortcuts::named_key(chord.key).unwrap_or_else(|| chord.key.to_uppercase().to_string())
+    } else {
+        chord.key.to_lowercase().to_string()
+    };
     Some(MenuShortcut {
         key,
-        primary: chord.modifiers.primary,
-        shift: chord.modifiers.shift,
-        alt: chord.modifiers.alt,
+        primary: m.primary,
+        secondary: m.secondary,
+        shift: m.shift,
+        alt: m.alt,
     })
+}
+
+fn prefs_hash(prefs: &preferences::PreferencesSnapshot) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    prefs.language.hash(&mut h);
+    for (k, v) in &prefs.shortcuts {
+        k.hash(&mut h);
+        v.hash(&mut h);
+    }
+    h.finish()
 }
 
 impl App {
@@ -103,13 +126,16 @@ impl App {
             ),
             _ => (false, false, false, false, false),
         };
+        let accepts_text = self.accepts_text();
         let key = MenuBarKey {
             editing,
+            accepts_text,
             can_undo,
             can_redo,
             export_open: self.export.is_some(),
             inspector_open,
             timeline_open,
+            prefs_hash: prefs_hash(&self.preferences),
         };
         if self
             .ui
@@ -124,7 +150,7 @@ impl App {
         let mut action = |label: &str,
                           cmd: MenuCommand,
                           enabled: bool,
-                          checked: bool,
+                          checked: Option<bool>,
                           shortcut: Option<Shortcut>| {
             let id = commands.len() + 1;
             commands.push(cmd);
@@ -144,7 +170,7 @@ impl App {
                 "About Shrimply",
                 MenuCommand::Project(Project::About),
                 true,
-                false,
+                None,
                 None,
             ),
             NativeMenuItem::Separator,
@@ -152,14 +178,14 @@ impl App {
                 "Settings…",
                 MenuCommand::Project(Project::Preferences),
                 true,
-                false,
+                None,
                 Some(Shortcut::Preferences),
             ),
             action(
                 "Keyboard Shortcuts",
                 MenuCommand::Project(Project::Shortcuts),
                 true,
-                false,
+                None,
                 Some(Shortcut::Shortcuts),
             ),
         ];
@@ -204,14 +230,14 @@ impl App {
                 "New Project",
                 MenuCommand::Project(Project::NewProject),
                 true,
-                false,
+                None,
                 Some(Shortcut::NewProject),
             ),
             action(
                 "Open Project…",
                 MenuCommand::Project(Project::OpenProject),
                 true,
-                false,
+                None,
                 Some(Shortcut::OpenProject),
             ),
             NativeMenuItem::Separator,
@@ -221,21 +247,21 @@ impl App {
                 "Save",
                 MenuCommand::Project(Project::Save),
                 editing,
-                false,
+                None,
                 Some(Shortcut::Save),
             ),
             action(
                 "Save As…",
                 MenuCommand::Project(Project::SaveAs),
                 editing,
-                false,
+                None,
                 Some(Shortcut::SaveAs),
             ),
             action(
                 "Export…",
                 MenuCommand::Export,
                 editing && !key.export_open,
-                false,
+                None,
                 Some(Shortcut::Export),
             ),
             NativeMenuItem::Separator,
@@ -243,7 +269,7 @@ impl App {
                 "Close Window",
                 MenuCommand::Project(Project::Close),
                 !key.export_open,
-                false,
+                None,
                 Some(Shortcut::Close),
             ),
             #[cfg(target_os = "linux")]
@@ -253,7 +279,7 @@ impl App {
                 "Settings…",
                 MenuCommand::Project(Project::Preferences),
                 true,
-                false,
+                None,
                 Some(Shortcut::Preferences),
             ),
         ];
@@ -262,31 +288,37 @@ impl App {
             action(
                 "Undo",
                 MenuCommand::Project(Project::Undo),
-                can_undo,
-                false,
+                can_undo || accepts_text,
+                None,
                 Some(Shortcut::Undo),
             ),
             action(
                 "Redo",
                 MenuCommand::Project(Project::Redo),
-                can_redo,
-                false,
+                can_redo || accepts_text,
+                None,
                 Some(Shortcut::Redo),
             ),
             NativeMenuItem::Separator,
-            action("Cut", MenuCommand::Cut, editing, false, Some(Shortcut::Cut)),
+            action(
+                "Cut",
+                MenuCommand::Cut,
+                editing || accepts_text,
+                None,
+                Some(Shortcut::Cut),
+            ),
             action(
                 "Copy",
                 MenuCommand::Copy,
-                editing,
-                false,
+                editing || accepts_text,
+                None,
                 Some(Shortcut::Copy),
             ),
             action(
                 "Paste",
                 MenuCommand::Paste,
-                editing,
-                false,
+                editing || accepts_text,
+                None,
                 Some(Shortcut::Paste),
             ),
             NativeMenuItem::Separator,
@@ -294,21 +326,21 @@ impl App {
                 "Split",
                 MenuCommand::Split,
                 editing,
-                false,
+                None,
                 Some(Shortcut::Split),
             ),
             action(
                 "Group",
                 MenuCommand::Group,
                 editing,
-                false,
+                None,
                 Some(Shortcut::Group),
             ),
             action(
                 "Ungroup",
                 MenuCommand::Ungroup,
                 editing,
-                false,
+                None,
                 Some(Shortcut::Ungroup),
             ),
         ];
@@ -318,14 +350,14 @@ impl App {
                 "Inspector",
                 MenuCommand::Inspector,
                 editing,
-                inspector_open,
+                Some(inspector_open),
                 Some(Shortcut::Inspector),
             ),
             action(
                 "Timeline",
                 MenuCommand::Timeline,
                 editing,
-                timeline_open,
+                Some(timeline_open),
                 Some(Shortcut::Timeline),
             ),
             NativeMenuItem::Separator,
@@ -333,7 +365,7 @@ impl App {
                 "Fullscreen",
                 MenuCommand::Fullscreen,
                 editing,
-                false,
+                None,
                 Some(Shortcut::Fullscreen),
             ),
             NativeMenuItem::Separator,
@@ -341,7 +373,7 @@ impl App {
                 "Restart Local Service",
                 MenuCommand::Project(Project::RestartService),
                 editing,
-                false,
+                None,
                 None,
             ),
             #[cfg(target_os = "linux")]
@@ -351,7 +383,7 @@ impl App {
                 "Keyboard Shortcuts",
                 MenuCommand::Project(Project::Shortcuts),
                 true,
-                false,
+                None,
                 Some(Shortcut::Shortcuts),
             ),
             #[cfg(target_os = "linux")]
@@ -359,7 +391,7 @@ impl App {
                 "About Shrimply",
                 MenuCommand::Project(Project::About),
                 true,
-                false,
+                None,
                 None,
             ),
         ];
@@ -388,9 +420,7 @@ impl App {
         #[cfg(target_os = "macos")]
         bar.native.update("Shrimply", &app_items, &menus);
         #[cfg(target_os = "linux")]
-        if let Some(linux) = &bar.linux {
-            linux.update(menus);
-        }
+        bar.linux.update(menus);
     }
 
     pub(super) fn dispatch_menu_bar(&mut self, id: usize, event_loop: &ActiveEventLoop) {
@@ -418,6 +448,22 @@ impl App {
             }
             MenuCommand::Project(project_menu::Action::Close) => {
                 self.activate(Action::Window(window::Command::Close), event_loop);
+            }
+            MenuCommand::Project(
+                action @ (project_menu::Action::Undo | project_menu::Action::Redo),
+            ) if self.accepts_text() => {
+                let prev = self.ui.modifiers;
+                let mut mods = if cfg!(target_os = "macos") {
+                    ModifiersState::SUPER
+                } else {
+                    ModifiersState::CONTROL
+                };
+                if matches!(action, project_menu::Action::Redo) {
+                    mods |= ModifiersState::SHIFT;
+                }
+                self.ui.modifiers = mods;
+                self.edit_text(&Key::Character("z".into()), None);
+                self.ui.modifiers = prev;
             }
             MenuCommand::Project(action) => self.project_action(action, event_loop),
             MenuCommand::Export => self.activate(Action::Export, event_loop),
@@ -485,6 +531,7 @@ mod linux_dbus {
     use zbus::zvariant::{OwnedValue, Value};
 
     const OBJECT_PATH: &str = "/MenuBar";
+    const STRUCTURAL_ID_START: i32 = 100_000;
     type LayoutNode = (i32, HashMap<String, OwnedValue>, Vec<OwnedValue>);
 
     #[derive(Clone)]
@@ -519,7 +566,7 @@ mod linux_dbus {
         fn replace(&mut self, menus: &[NativeMenuItem]) {
             self.revision = self.revision.wrapping_add(1).max(1);
             self.nodes.clear();
-            let mut next_structural_id: i32 = 100_000;
+            let mut next_structural_id: i32 = STRUCTURAL_ID_START;
             fn build(
                 items: &[NativeMenuItem],
                 nodes: &mut HashMap<i32, Node>,
@@ -562,17 +609,23 @@ mod linux_dbus {
                             );
                             props.insert("enabled".to_string(), OwnedValue::from(*enabled));
                             props.insert("visible".to_string(), OwnedValue::from(true));
-                            if *checked {
+                            if let Some(state) = *checked {
                                 props.insert(
                                     "toggle-type".to_string(),
                                     OwnedValue::from(zbus::zvariant::Str::from("checkmark")),
                                 );
-                                props.insert("toggle-state".to_string(), OwnedValue::from(1i32));
+                                props.insert(
+                                    "toggle-state".to_string(),
+                                    OwnedValue::from(i32::from(state)),
+                                );
                             }
                             if let Some(sc) = shortcut {
                                 let mut parts = Vec::new();
                                 if sc.primary {
                                     parts.push("Control".to_string());
+                                }
+                                if sc.secondary {
+                                    parts.push("Super".to_string());
                                 }
                                 if sc.shift {
                                     parts.push("Shift".to_string());
@@ -581,7 +634,7 @@ mod linux_dbus {
                                     parts.push("Alt".to_string());
                                 }
                                 if !sc.key.is_empty() {
-                                    parts.push(sc.key.to_uppercase());
+                                    parts.push(sc.key.clone());
                                 }
                                 if let Ok(val) = OwnedValue::try_from(Value::from(vec![parts])) {
                                     props.insert("shortcut".to_string(), val);
@@ -727,14 +780,14 @@ mod linux_dbus {
         }
 
         fn event(&self, id: i32, event_id: String, _data: OwnedValue, _timestamp: u32) {
-            if event_id == "clicked" && id > 0 && id < 100_000 {
+            if event_id == "clicked" && id > 0 && id < STRUCTURAL_ID_START {
                 let _ = self.proxy.send_event(Event::MenuBar(id as usize));
             }
         }
 
         fn event_group(&self, events: Vec<(i32, String, OwnedValue, u32)>) -> Vec<i32> {
             for (id, event_id, _, _) in events {
-                if event_id == "clicked" && id > 0 && id < 100_000 {
+                if event_id == "clicked" && id > 0 && id < STRUCTURAL_ID_START {
                     let _ = self.proxy.send_event(Event::MenuBar(id as usize));
                 }
             }
@@ -760,8 +813,8 @@ mod linux_dbus {
     pub(super) struct Host {
         state: Arc<Mutex<State>>,
         notify: Arc<Notify>,
-        _handle: Arc<Mutex<Option<LinuxAppMenuHandle>>>,
-        task: Option<tokio::task::JoinHandle<()>>,
+        _handle: LinuxAppMenuHandle,
+        task: tokio::task::JoinHandle<()>,
     }
 
     impl Host {
@@ -769,17 +822,13 @@ mod linux_dbus {
             window: &WindowHost,
             target: LinuxAppMenuTarget,
             proxy: EventLoopProxy<Event>,
-        ) -> Self {
+        ) -> Option<Self> {
             let state = Arc::new(Mutex::new(State::new()));
             let notify = Arc::new(Notify::new());
-            let handle: Arc<Mutex<Option<LinuxAppMenuHandle>>> = Arc::new(Mutex::new(None));
-            // For Wayland, attach once we have the session bus unique name.
-            // We create the session bus connection synchronously on Tokio only when needed.
             let state_bg = state.clone();
             let notify_bg = notify.clone();
-            let attach_result = shrimply_rpc::block_on(async {
+            let (conn, unique) = shrimply_rpc::block_on(async {
                 let conn = zbus::Connection::session().await.ok()?;
-                // On X11, only export DBusMenu if a global menu registrar is active.
                 if let LinuxAppMenuTarget::X11(_) = target {
                     let dbus = zbus::fdo::DBusProxy::new(&conn).await.ok()?;
                     let name =
@@ -800,45 +849,41 @@ mod linux_dbus {
                     .await
                     .ok()?;
                 Some((conn, unique))
-            });
-            let task = if let Ok(Some((conn, unique))) = attach_result {
-                *handle.lock().unwrap() = window.attach_linux_appmenu(&unique, OBJECT_PATH);
-                shrimply_rpc::spawn(async move {
-                    if let LinuxAppMenuTarget::X11(xid) = target
-                        && let Ok(registrar) = zbus::Proxy::new(
-                            &conn,
-                            "com.canonical.AppMenu.Registrar",
-                            "/com/canonical/AppMenu/Registrar",
-                            "com.canonical.AppMenu.Registrar",
-                        )
+            })
+            .ok()??;
+            let handle = window.attach_linux_appmenu(&unique, OBJECT_PATH)?;
+            let task = shrimply_rpc::spawn(async move {
+                if let LinuxAppMenuTarget::X11(xid) = target
+                    && let Ok(registrar) = zbus::Proxy::new(
+                        &conn,
+                        "com.canonical.AppMenu.Registrar",
+                        "/com/canonical/AppMenu/Registrar",
+                        "com.canonical.AppMenu.Registrar",
+                    )
+                    .await
+                    && let Ok(path) = zbus::zvariant::ObjectPath::try_from(OBJECT_PATH)
+                {
+                    let _: zbus::Result<()> = registrar.call("RegisterWindow", &(xid, path)).await;
+                }
+                loop {
+                    notify_bg.notified().await;
+                    let rev = state_bg.lock().unwrap().revision;
+                    if let Ok(iface) = conn
+                        .object_server()
+                        .interface::<_, DBusMenu>(OBJECT_PATH)
                         .await
-                        && let Ok(path) = zbus::zvariant::ObjectPath::try_from(OBJECT_PATH)
                     {
-                        let _: zbus::Result<()> =
-                            registrar.call("RegisterWindow", &(xid, path)).await;
+                        let _ = DBusMenu::layout_updated(iface.signal_emitter(), rev, 0).await;
                     }
-                    loop {
-                        notify_bg.notified().await;
-                        let rev = state_bg.lock().unwrap().revision;
-                        if let Ok(iface) = conn
-                            .object_server()
-                            .interface::<_, DBusMenu>(OBJECT_PATH)
-                            .await
-                        {
-                            let _ = DBusMenu::layout_updated(iface.signal_emitter(), rev, 0).await;
-                        }
-                    }
-                })
-                .ok()
-            } else {
-                None
-            };
-            Self {
+                }
+            })
+            .ok()?;
+            Some(Self {
                 state,
                 notify,
                 _handle: handle,
                 task,
-            }
+            })
         }
 
         pub(super) fn update(&self, menus: Vec<NativeMenuItem>) {
@@ -849,9 +894,7 @@ mod linux_dbus {
 
     impl Drop for Host {
         fn drop(&mut self) {
-            if let Some(task) = &self.task {
-                task.abort();
-            }
+            self.task.abort();
         }
     }
 }

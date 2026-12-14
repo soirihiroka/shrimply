@@ -205,7 +205,6 @@ pub struct ModalStyle {
     pub motion: Timing,
     pub exit: Timing,
     pub shadow: f32,
-    pub shadow_strength: f32,
     pub scrim_opacity: f32,
     pub outer_padding: fn(Vec2) -> Vec2,
 }
@@ -223,7 +222,6 @@ impl ModalStyle {
             easing: panko_interpolation::ease_out_cubic,
         },
         shadow: 7.0,
-        shadow_strength: 1.,
         scrim_opacity: 0.38,
         outer_padding: |_| Vec2::ZERO,
     };

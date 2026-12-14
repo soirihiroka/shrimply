@@ -7,7 +7,6 @@ use std::{
 };
 
 use base64::{Engine, engine::general_purpose::STANDARD};
-use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_value::Value;
 use shrimply_project_document::project::{Project, decode_shrimp};
@@ -16,6 +15,7 @@ use shrimply_project_protocol::{
     PublishRequest, SyncResponse, blob_digest, valid_digest,
 };
 use shrimply_rpc::{decode, project as rpc};
+use turso::{Builder, Connection, Database, IntoParams, Row};
 use uuid::Uuid;
 
 use crate::{
@@ -26,6 +26,7 @@ use crate::{
 const LEGACY_HEADER: &[u8] = b"SHRIMP\0\x01\x07\0\0\0";
 const PRESENCE_TTL: Duration = Duration::from_secs(5);
 const HTTP_CAPTURE_LEASE_SECONDS: i64 = 90;
+pub(super) const DB_BUSY_TIMEOUT: Duration = Duration::from_secs(5);
 
 pub(super) type Document = BTreeMap<String, Value>;
 
@@ -65,18 +66,75 @@ impl Failure {
     }
 }
 
-impl From<rusqlite::Error> for Failure {
-    fn from(error: rusqlite::Error) -> Self {
+impl From<turso::Error> for Failure {
+    fn from(error: turso::Error) -> Self {
         Self::storage(error)
     }
 }
 
-pub(super) fn has_project_column(db: &Connection, column: &str) -> Result<bool, Failure> {
-    Ok(db.query_row(
+async fn open_database(path: &Path) -> Result<Database, Failure> {
+    let path = path
+        .to_str()
+        .ok_or_else(|| Failure::Storage("database path must be UTF-8".into()))?;
+    #[cfg(target_os = "linux")]
+    if path != ":memory:" {
+        match Builder::new_local(path)
+            .experimental_without_rowid(true)
+            .with_io("io_uring")
+            .build()
+            .await
+        {
+            Ok(db) => return Ok(db),
+            Err(error) => {
+                eprintln!("Turso io_uring unavailable ({error}); falling back to syscall I/O");
+            }
+        }
+    }
+    Ok(Builder::new_local(path)
+        .experimental_without_rowid(true)
+        .build()
+        .await?)
+}
+
+#[cfg(test)]
+pub(super) async fn open_memory() -> Result<Database, Failure> {
+    Ok(Builder::new_local(":memory:")
+        .experimental_without_rowid(true)
+        .build()
+        .await?)
+}
+
+pub(super) async fn query_optional(
+    db: &Connection,
+    sql: &str,
+    params: impl IntoParams,
+) -> Result<Option<Row>, Failure> {
+    let mut rows = db.query(sql, params).await?;
+    let row = rows.next().await?;
+    if row.is_some() {
+        while rows.next().await?.is_some() {}
+    }
+    Ok(row)
+}
+
+pub(super) async fn query_one(
+    db: &Connection,
+    sql: &str,
+    params: impl IntoParams,
+) -> Result<Row, Failure> {
+    query_optional(db, sql, params)
+        .await?
+        .ok_or_else(|| Failure::storage(turso::Error::QueryReturnedNoRows))
+}
+
+pub(super) async fn has_project_column(db: &Connection, column: &str) -> Result<bool, Failure> {
+    Ok(query_one(
+        db,
         "SELECT EXISTS(SELECT 1 FROM pragma_table_info('projects') WHERE name = ?1)",
         [column],
-        |row| row.get(0),
-    )?)
+    )
+    .await?
+    .get(0)?)
 }
 
 struct Session {
@@ -172,7 +230,7 @@ pub(super) struct PreparedDocument {
 }
 
 impl PreparedDocument {
-    pub(super) fn parse(
+    pub(super) async fn parse(
         payload: &[u8],
         previous: Option<(Reader<'_>, &Document, Digest)>,
     ) -> Result<Self, Failure> {
@@ -186,7 +244,7 @@ impl PreparedDocument {
         typed.validate_text_files().map_err(Failure::BadRequest)?;
         typed.validate_asset_files().map_err(Failure::BadRequest)?;
         let media = document_media(&typed)?;
-        let (root, objects) = Objects::pack(&document, previous)?;
+        let (root, objects) = Objects::pack(&document, previous).await?;
         Ok(Self {
             document,
             root,
@@ -196,9 +254,9 @@ impl PreparedDocument {
         })
     }
 
-    pub(super) fn history(db: &Connection, id: Uuid, revision: u64) -> Result<Self, Failure> {
+    pub(super) async fn history(db: &Connection, id: Uuid, revision: u64) -> Result<Self, Failure> {
         let (document, root) =
-            history::load(db, &id.to_string(), history::sql_revision(revision)?)?;
+            history::load(db, &id.to_string(), history::sql_revision(revision)?).await?;
         let media = document_media(&typed_document(&document)?)?;
         Ok(Self {
             document,
@@ -217,72 +275,83 @@ pub(super) struct Store {
 }
 
 impl Store {
-    pub(super) fn open(path: &Path, blobs: Arc<BlobStore>) -> Result<Self, Failure> {
-        let mut connection = Connection::open(path)?;
-        connection.execute_batch(
-            "PRAGMA journal_mode=WAL;
-             PRAGMA foreign_keys=ON;
-             CREATE TABLE IF NOT EXISTS server_auth (
-                 id INTEGER PRIMARY KEY CHECK (id = 1),
-                 key BLOB NOT NULL
-             );
-             CREATE TABLE IF NOT EXISTS projects (
-                 id TEXT PRIMARY KEY,
-                 revision INTEGER NOT NULL,
-                 name TEXT NOT NULL,
-                 opened_at INTEGER
-             );
-             CREATE TABLE IF NOT EXISTS waveforms (
-                 project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-                 key TEXT NOT NULL,
-                 bins BLOB NOT NULL,
-                 PRIMARY KEY (project, key)
-             ) WITHOUT ROWID;
-             CREATE TABLE IF NOT EXISTS operation_receipts (
-                 project TEXT NOT NULL REFERENCES projects(id),
-                 operation TEXT NOT NULL,
-                 request BLOB NOT NULL,
-                 revision INTEGER NOT NULL,
-                 PRIMARY KEY (project, operation)
-             );
-             CREATE TABLE IF NOT EXISTS blobs (
-                 digest TEXT PRIMARY KEY,
-                 length INTEGER NOT NULL,
-                 original_filename TEXT,
-                 display_name TEXT NOT NULL,
-                 metadata BLOB
-             ) WITHOUT ROWID;
-             CREATE TABLE IF NOT EXISTS project_media (
-                 project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-                 digest TEXT NOT NULL REFERENCES blobs(digest),
-                 PRIMARY KEY (project, digest)
-             ) WITHOUT ROWID;
-             CREATE INDEX IF NOT EXISTS media_by_digest ON project_media(digest);
-             CREATE TABLE IF NOT EXISTS project_http_assets (
-                 project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-                 url TEXT NOT NULL,
-                 digest TEXT,
-                 lease TEXT,
-                 expires_at INTEGER,
-                 PRIMARY KEY (project, url)
-             ) WITHOUT ROWID;",
-        )?;
-        if !has_project_column(&connection, "opened_at")? {
-            connection.execute("ALTER TABLE projects ADD COLUMN opened_at INTEGER", [])?;
+    pub(super) async fn open(
+        path: &Path,
+        blobs: Arc<BlobStore>,
+    ) -> Result<(Database, Self), Failure> {
+        let database = open_database(path).await?;
+        let mut connection = database.connect()?;
+        connection.busy_timeout(DB_BUSY_TIMEOUT)?;
+        connection.pragma_update("journal_mode", "WAL").await?;
+        connection.pragma_update("foreign_keys", "ON").await?;
+        connection
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS server_auth (
+                     id INTEGER PRIMARY KEY CHECK (id = 1),
+                     key BLOB NOT NULL
+                 );
+                 CREATE TABLE IF NOT EXISTS projects (
+                     id TEXT PRIMARY KEY,
+                     revision INTEGER NOT NULL,
+                     name TEXT NOT NULL,
+                     opened_at INTEGER
+                 );
+                 CREATE TABLE IF NOT EXISTS waveforms (
+                     project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                     key TEXT NOT NULL,
+                     bins BLOB NOT NULL,
+                     PRIMARY KEY (project, key)
+                 ) WITHOUT ROWID;
+                 CREATE TABLE IF NOT EXISTS operation_receipts (
+                     project TEXT NOT NULL REFERENCES projects(id),
+                     operation TEXT NOT NULL,
+                     request BLOB NOT NULL,
+                     revision INTEGER NOT NULL,
+                     PRIMARY KEY (project, operation)
+                 );
+                 CREATE TABLE IF NOT EXISTS blobs (
+                     digest TEXT PRIMARY KEY,
+                     length INTEGER NOT NULL,
+                     original_filename TEXT,
+                     display_name TEXT NOT NULL,
+                     metadata BLOB
+                 ) WITHOUT ROWID;
+                 CREATE TABLE IF NOT EXISTS project_media (
+                     project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                     digest TEXT NOT NULL REFERENCES blobs(digest),
+                     PRIMARY KEY (project, digest)
+                 ) WITHOUT ROWID;
+                 CREATE INDEX IF NOT EXISTS media_by_digest ON project_media(digest);
+                 CREATE TABLE IF NOT EXISTS project_http_assets (
+                     project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                     url TEXT NOT NULL,
+                     digest TEXT,
+                     lease TEXT,
+                     expires_at INTEGER,
+                     PRIMARY KEY (project, url)
+                 ) WITHOUT ROWID;",
+            )
+            .await?;
+        if !has_project_column(&connection, "opened_at").await? {
+            connection
+                .execute("ALTER TABLE projects ADD COLUMN opened_at INTEGER", ())
+                .await?;
         }
-        if !has_project_column(&connection, "name")? {
-            let tx = connection.transaction()?;
+        if !has_project_column(&connection, "name").await? {
+            let tx = connection.transaction().await?;
             tx.execute(
                 "ALTER TABLE projects ADD COLUMN name TEXT NOT NULL DEFAULT ''",
-                [],
-            )?;
+                (),
+            )
+            .await?;
             let names = {
                 #[derive(Deserialize)]
                 struct Name {
                     name: String,
                 }
-                let mut stmt = tx.prepare("SELECT id, document FROM projects")?;
-                stmt.query_map([], |row| {
+                let mut rows = tx.query("SELECT id, document FROM projects", ()).await?;
+                let mut names = Vec::new();
+                while let Some(row) = rows.next().await? {
                     let doc: Vec<u8> = row.get(1)?;
                     let name = if let Some(payload) = doc.strip_prefix(LEGACY_HEADER) {
                         rmp_serde::from_slice::<Name>(payload).ok()
@@ -291,66 +360,71 @@ impl Store {
                     } else {
                         decode::<Name>(&doc).ok()
                     };
-                    Ok((
-                        row.get::<_, String>(0)?,
-                        name.map_or(String::new(), |n| n.name),
-                    ))
-                })?
-                .collect::<Result<Vec<_>, _>>()?
+                    names.push((row.get::<String>(0)?, name.map_or(String::new(), |n| n.name)));
+                }
+                names
             };
             for (id, name) in names {
                 tx.execute(
                     "UPDATE projects SET name = ?1 WHERE id = ?2",
-                    params![name, id],
-                )?;
+                    (name.as_str(), id.as_str()),
+                )
+                .await?;
             }
-            tx.commit()?;
+            tx.commit().await?;
         }
-        history::migrate(&mut connection)?;
-        Ok(Self {
-            connection,
-            sessions: BTreeMap::new(),
-            blobs,
-        })
+        history::migrate(&mut connection).await?;
+        Ok((
+            database,
+            Self {
+                connection,
+                sessions: BTreeMap::new(),
+                blobs,
+            },
+        ))
     }
 
-    pub(super) fn signing_key(&self) -> Result<ring::hmac::Key, Failure> {
+    pub(super) async fn signing_key(&self) -> Result<ring::hmac::Key, Failure> {
         use ring::rand::{SecureRandom, SystemRandom};
         let mut key = [0; 32];
         SystemRandom::new()
             .fill(&mut key)
             .map_err(|_| Failure::Storage("could not generate a signing key".into()))?;
-        self.connection.execute(
-            "INSERT INTO server_auth (id, key) VALUES (1, ?1) ON CONFLICT DO NOTHING",
-            [&key[..]],
-        )?;
-        Ok(self
-            .connection
-            .query_row("SELECT key FROM server_auth", [], |row| {
-                let key: Vec<u8> = row.get(0)?;
-                Ok(ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &key))
-            })?)
+        self.connection
+            .execute(
+                "INSERT INTO server_auth (id, key) VALUES (1, ?1) ON CONFLICT DO NOTHING",
+                [&key[..]],
+            )
+            .await?;
+        let key: Vec<u8> = query_one(&self.connection, "SELECT key FROM server_auth", ())
+            .await?
+            .get(0)?;
+        Ok(ring::hmac::Key::new(ring::hmac::HMAC_SHA256, &key))
     }
 
-    pub(super) fn list(&self) -> Result<Vec<ProjectSummary>, Failure> {
-        let mut stmt = self.connection.prepare(
-            "SELECT id, name, opened_at FROM projects ORDER BY opened_at DESC, name COLLATE NOCASE, id",
-        )?;
-        stmt.query_map([], |r| {
-            Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?, r.get(2)?))
-        })?
-        .map(|row| {
-            let (id, name, opened_at) = row?;
-            Ok(ProjectSummary {
+    pub(super) async fn list(&self) -> Result<Vec<ProjectSummary>, Failure> {
+        let mut rows = self
+            .connection
+            .query(
+                "SELECT id, name, opened_at FROM projects ORDER BY opened_at DESC, name COLLATE NOCASE, id",
+                (),
+            )
+            .await?;
+        let mut projects = Vec::new();
+        while let Some(row) = rows.next().await? {
+            let id: String = row.get(0)?;
+            let name: String = row.get(1)?;
+            let opened_at: Option<i64> = row.get(2)?;
+            projects.push(ProjectSummary {
                 id: Uuid::parse_str(&id).map_err(Failure::storage)?,
                 name: if name.trim().is_empty() { id } else { name },
                 opened_at,
-            })
-        })
-        .collect()
+            });
+        }
+        Ok(projects)
     }
 
-    pub(super) fn create(
+    pub(super) async fn create(
         &mut self,
         id: Uuid,
         prepared: PreparedDocument,
@@ -370,69 +444,84 @@ impl Store {
             return Err(Failure::BadRequest("new projects need a document".into()));
         };
         let key = id.to_string();
-        let tx = self.connection.transaction()?;
-        let created = tx.execute(
-            "INSERT INTO projects (id, revision, name, opened_at) VALUES (?1, 0, ?2, unixepoch()) ON CONFLICT(id) DO NOTHING",
-            params![key, project_name(&document)],
-        )?;
+        let tx = self.connection.transaction().await?;
+        let created = tx
+            .execute(
+                "INSERT INTO projects (id, revision, name, opened_at) VALUES (?1, 0, ?2, unixepoch()) ON CONFLICT(id) DO NOTHING",
+                (key.as_str(), project_name(&document)),
+            )
+            .await?;
         if created == 0 {
-            tx.rollback()?;
-            return Err(Failure::Conflict(self.session(id)?.revision));
+            tx.rollback().await?;
+            return Err(Failure::Conflict(self.session(id).await?.revision));
         }
-        objects.write(&tx, &key)?;
-        history::record(&tx, &key, 0, root, "Create project")?;
-        tx.commit()?;
+        objects.write(&tx, &key).await?;
+        history::record(&tx, &key, 0, root, "Create project").await?;
+        tx.commit().await?;
         let session = Session::new(0, document, root);
         let version = session.version();
         self.sessions.insert(id, session);
         Ok(version)
     }
 
-    pub(super) fn exists(&mut self, id: Uuid) -> Result<(), Failure> {
-        self.session(id).map(|_| ())
+    pub(super) async fn exists(&mut self, id: Uuid) -> Result<(), Failure> {
+        self.session(id).await.map(|_| ())
     }
 
-    pub(super) fn get(&mut self, id: Uuid) -> Result<ProjectVersion<Document>, Failure> {
-        let version = self.session(id)?.version();
-        self.record_access(id)?;
+    pub(super) async fn get(&mut self, id: Uuid) -> Result<ProjectVersion<Document>, Failure> {
+        let version = self.session(id).await?.version();
+        self.record_access(id).await?;
         Ok(version)
     }
 
-    pub(super) fn publication_base(
+    pub(super) async fn publication_base(
         &mut self,
         id: Uuid,
     ) -> Result<(Arc<Document>, Digest), Failure> {
-        let session = self.session(id)?;
+        let session = self.session(id).await?;
         Ok((session.document.clone(), session.root))
     }
 
-    fn record_access(&self, id: Uuid) -> Result<(), Failure> {
-        self.connection.execute(
-            "UPDATE projects SET opened_at = unixepoch() WHERE id = ?1",
-            [id.to_string()],
-        )?;
+    async fn record_access(&self, id: Uuid) -> Result<(), Failure> {
+        self.connection
+            .execute(
+                "UPDATE projects SET opened_at = unixepoch() WHERE id = ?1",
+                [id.to_string()],
+            )
+            .await?;
         Ok(())
     }
 
-    pub(super) fn delete(&mut self, id: Uuid) -> Result<(), Failure> {
+    pub(super) async fn delete(&mut self, id: Uuid) -> Result<(), Failure> {
         let key = id.to_string();
-        let tx = self.connection.transaction()?;
+        let tx = self.connection.transaction().await?;
         let unreferenced = {
-            let mut query = tx.prepare(
-                "SELECT digest FROM project_media AS current WHERE project = ?1 AND NOT EXISTS (
-                    SELECT 1 FROM project_media WHERE digest = current.digest AND project <> ?1
-                )",
-            )?;
-            query
-                .query_map([&key], |row| row.get::<_, String>(0))?
-                .collect::<Result<Vec<_>, _>>()?
+            let mut rows = tx
+                .query(
+                    "SELECT digest FROM project_media AS current WHERE project = ?1 AND NOT EXISTS (
+                        SELECT 1 FROM project_media WHERE digest = current.digest AND project <> ?1
+                    )",
+                    [key.as_str()],
+                )
+                .await?;
+            let mut digests = Vec::new();
+            while let Some(row) = rows.next().await? {
+                digests.push(row.get::<String>(0)?);
+            }
+            digests
         };
-        tx.execute("DELETE FROM operation_receipts WHERE project = ?1", [&key])?;
-        tx.execute("DELETE FROM projects WHERE id = ?1", [&key])?;
+        tx.execute(
+            "DELETE FROM operation_receipts WHERE project = ?1",
+            [key.as_str()],
+        )
+        .await?;
+        tx.execute("DELETE FROM projects WHERE id = ?1", [key.as_str()])
+            .await?;
         for digest in &unreferenced {
-            tx.execute("DELETE FROM blobs WHERE digest = ?1", [digest])?;
+            tx.execute("DELETE FROM blobs WHERE digest = ?1", [digest.as_str()])
+                .await?;
         }
-        tx.commit()?;
+        tx.commit().await?;
         self.sessions.remove(&id);
         for digest in unreferenced {
             if let Err(error) = self.blobs.remove_blob(&digest) {
@@ -445,52 +534,54 @@ impl Store {
         Ok(())
     }
 
-    pub(super) fn waveform(&self, project: Uuid, key: &str) -> Result<Vec<u8>, Failure> {
-        self.connection
-            .query_row(
-                "SELECT bins FROM waveforms WHERE project = ?1 AND key = ?2",
-                params![project.to_string(), key],
-                |row| row.get(0),
-            )
-            .optional()?
-            .ok_or(Failure::Missing)
+    pub(super) async fn waveform(&self, project: Uuid, key: &str) -> Result<Vec<u8>, Failure> {
+        Ok(query_optional(
+            &self.connection,
+            "SELECT bins FROM waveforms WHERE project = ?1 AND key = ?2",
+            (project.to_string(), key),
+        )
+        .await?
+        .ok_or(Failure::Missing)?
+        .get(0)?)
     }
 
-    pub(super) fn put_waveform(
+    pub(super) async fn put_waveform(
         &mut self,
         project: Uuid,
         key: &str,
         bins: &[u8],
     ) -> Result<(), Failure> {
-        self.exists(project)?;
-        self.connection.execute(
-            "INSERT INTO waveforms (project, key, bins) VALUES (?1, ?2, ?3)
-             ON CONFLICT(project, key) DO UPDATE SET bins = excluded.bins
-             WHERE length(waveforms.bins) != length(excluded.bins)",
-            params![project.to_string(), key, bins],
-        )?;
+        self.exists(project).await?;
+        self.connection
+            .execute(
+                "INSERT INTO waveforms (project, key, bins) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(project, key) DO UPDATE SET bins = excluded.bins
+                 WHERE length(waveforms.bins) != length(excluded.bins)",
+                (project.to_string(), key, bins),
+            )
+            .await?;
         Ok(())
     }
 
-    pub(super) fn media(&self, project: Uuid, digest: &str) -> Result<rpc::Blob, Failure> {
+    pub(super) async fn media(&self, project: Uuid, digest: &str) -> Result<rpc::Blob, Failure> {
         validate_digest(digest)?;
-        self.connection
-            .query_row(
-                "SELECT blob.digest, blob.length, blob.original_filename, blob.display_name
-                 FROM project_media JOIN blobs AS blob USING (digest) WHERE project = ?1 AND digest = ?2",
-                params![project.to_string(), digest],
-                |row| blob_fields(row, 0),
-            )
-            .optional()?
-            .ok_or(Failure::Missing)
+        let row = query_optional(
+            &self.connection,
+            "SELECT blob.digest, blob.length, blob.original_filename, blob.display_name
+             FROM project_media JOIN blobs AS blob USING (digest) WHERE project = ?1 AND digest = ?2",
+            (project.to_string(), digest),
+        )
+        .await?
+        .ok_or(Failure::Missing)?;
+        blob_fields(&row, 0)
     }
 
-    pub(super) fn completed_upload(
+    pub(super) async fn completed_upload(
         &self,
         project: Uuid,
         digest: &str,
     ) -> Result<Option<rpc::UploadReceipt>, Failure> {
-        match self.media(project, digest) {
+        match self.media(project, digest).await {
             Ok(blob) => Ok(Some(rpc::UploadReceipt {
                 offset: blob.length,
                 complete: true,
@@ -500,8 +591,8 @@ impl Store {
         }
     }
 
-    pub(super) fn record_blob(
-        &self,
+    pub(super) async fn record_blob(
+        &mut self,
         project: Uuid,
         digest: &str,
         length: u64,
@@ -510,48 +601,54 @@ impl Store {
         let display_name = filename
             .and_then(|n| Path::new(n).file_stem()?.to_str())
             .unwrap_or(digest);
-        let tx = self.connection.unchecked_transaction()?;
+        let tx = self.connection.transaction().await?;
         tx.execute(
             "INSERT INTO blobs (digest, length, original_filename, display_name) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(digest) DO NOTHING",
-            params![digest, history::sql_revision(length)?, filename, display_name],
-        )?;
+            (digest, history::sql_revision(length)?, filename, display_name),
+        )
+        .await?;
         tx.execute(
             "INSERT INTO project_media VALUES (?1, ?2) ON CONFLICT(project, digest) DO NOTHING",
-            params![project.to_string(), digest],
-        )?;
-        tx.commit()?;
+            (project.to_string(), digest),
+        )
+        .await?;
+        tx.commit().await?;
         Ok(())
     }
 
-    pub(super) fn blob_metadata(&self, digest: &str) -> Result<Option<Vec<u8>>, Failure> {
-        Ok(self.connection.query_row(
+    pub(super) async fn blob_metadata(&self, digest: &str) -> Result<Option<Vec<u8>>, Failure> {
+        Ok(query_one(
+            &self.connection,
             "SELECT metadata FROM blobs WHERE digest = ?1",
             [digest],
-            |row| row.get(0),
-        )?)
+        )
+        .await?
+        .get(0)?)
     }
 
-    pub(super) fn record_blob_metadata(
+    pub(super) async fn record_blob_metadata(
         &self,
         digest: &str,
         metadata: &[u8],
     ) -> Result<(), Failure> {
-        self.connection.execute(
-            "UPDATE blobs SET metadata = ?2 WHERE digest = ?1 AND metadata IS NULL",
-            params![digest, metadata],
-        )?;
+        self.connection
+            .execute(
+                "UPDATE blobs SET metadata = ?2 WHERE digest = ?1 AND metadata IS NULL",
+                (digest, metadata),
+            )
+            .await?;
         Ok(())
     }
 
-    pub(super) fn resolve_http_asset(
+    pub(super) async fn resolve_http_asset(
         &mut self,
         project: Uuid,
         url: String,
         lease: &str,
     ) -> Result<rpc::HttpAsset, Failure> {
-        self.exists(project)?;
-        if let Some(blob) = self.http_blob(project, &url)? {
+        self.exists(project).await?;
+        if let Some(blob) = self.http_blob(project, &url).await? {
             return Ok(rpc::HttpAsset {
                 url,
                 blob: Some(blob),
@@ -560,20 +657,36 @@ impl Store {
         }
         let lease = if lease.is_empty() {
             let lease = Uuid::new_v4().to_string();
-            let acquired = self.connection.execute(
-                "INSERT INTO project_http_assets (project, url, lease, expires_at)
-                 VALUES (?1, ?2, ?3, unixepoch() + ?4)
-                 ON CONFLICT(project, url) DO UPDATE SET lease = ?3, expires_at = unixepoch() + ?4
-                 WHERE digest IS NULL AND expires_at <= unixepoch()",
-                params![project.to_string(), url, lease, HTTP_CAPTURE_LEASE_SECONDS],
-            )?;
+            let acquired = self
+                .connection
+                .execute(
+                    "INSERT INTO project_http_assets (project, url, lease, expires_at)
+                     VALUES (?1, ?2, ?3, unixepoch() + ?4)
+                     ON CONFLICT(project, url) DO UPDATE SET lease = ?3, expires_at = unixepoch() + ?4
+                     WHERE digest IS NULL AND expires_at <= unixepoch()",
+                    (
+                        project.to_string(),
+                        url.as_str(),
+                        lease.as_str(),
+                        HTTP_CAPTURE_LEASE_SECONDS,
+                    ),
+                )
+                .await?;
             (acquired != 0).then_some(lease)
         } else {
-            let renewed = self.connection.execute(
-                "UPDATE project_http_assets SET expires_at = unixepoch() + ?4
-                 WHERE project = ?1 AND url = ?2 AND lease = ?3 AND expires_at > unixepoch()",
-                params![project.to_string(), url, lease, HTTP_CAPTURE_LEASE_SECONDS],
-            )?;
+            let renewed = self
+                .connection
+                .execute(
+                    "UPDATE project_http_assets SET expires_at = unixepoch() + ?4
+                     WHERE project = ?1 AND url = ?2 AND lease = ?3 AND expires_at > unixepoch()",
+                    (
+                        project.to_string(),
+                        url.as_str(),
+                        lease,
+                        HTTP_CAPTURE_LEASE_SECONDS,
+                    ),
+                )
+                .await?;
             (renewed != 0).then(|| lease.to_owned())
         };
         Ok(rpc::HttpAsset {
@@ -583,31 +696,36 @@ impl Store {
         })
     }
 
-    pub(super) fn finish_http_asset(
+    pub(super) async fn finish_http_asset(
         &self,
         project: Uuid,
         url: String,
         lease: &str,
         digest: Option<&str>,
     ) -> Result<rpc::HttpAsset, Failure> {
-        let blob = if let Some(blob) = self.http_blob(project, &url)? {
+        let blob = if let Some(blob) = self.http_blob(project, &url).await? {
             Some(blob)
         } else if let Some(digest) = digest {
-            let blob = self.media(project, digest)?;
-            let updated = self.connection.execute(
-                "UPDATE project_http_assets SET digest = ?4, lease = NULL, expires_at = NULL
-                 WHERE project = ?1 AND url = ?2 AND lease = ?3 AND expires_at > unixepoch()",
-                params![project.to_string(), url, lease, digest],
-            )?;
+            let blob = self.media(project, digest).await?;
+            let updated = self
+                .connection
+                .execute(
+                    "UPDATE project_http_assets SET digest = ?4, lease = NULL, expires_at = NULL
+                     WHERE project = ?1 AND url = ?2 AND lease = ?3 AND expires_at > unixepoch()",
+                    (project.to_string(), url.as_str(), lease, digest),
+                )
+                .await?;
             if updated == 0 {
                 return Err(Failure::BadRequest("HTTP capture lease expired".into()));
             }
             Some(blob)
         } else {
-            self.connection.execute(
-                "DELETE FROM project_http_assets WHERE project = ?1 AND url = ?2 AND lease = ?3",
-                params![project.to_string(), url, lease],
-            )?;
+            self.connection
+                .execute(
+                    "DELETE FROM project_http_assets WHERE project = ?1 AND url = ?2 AND lease = ?3",
+                    (project.to_string(), url.as_str(), lease),
+                )
+                .await?;
             None
         };
         Ok(rpc::HttpAsset {
@@ -617,42 +735,49 @@ impl Store {
         })
     }
 
-    pub(super) fn http_assets(&mut self, project: Uuid) -> Result<Vec<rpc::HttpAsset>, Failure> {
-        self.exists(project)?;
-        let mut query = self.connection.prepare(
-            "SELECT asset.url, blob.digest, blob.length, blob.original_filename, blob.display_name
-             FROM project_http_assets AS asset JOIN blobs AS blob USING (digest) WHERE asset.project = ?1",
-        )?;
-        Ok(query
-            .query_map([project.to_string()], |row| {
-                Ok(rpc::HttpAsset {
-                    url: row.get(0)?,
-                    blob: Some(blob_fields(row, 1)?),
-                    lease: None,
-                })
-            })?
-            .collect::<Result<_, _>>()?)
-    }
-
-    fn http_blob(&self, project: Uuid, url: &str) -> Result<Option<rpc::Blob>, Failure> {
-        let digest: Option<String> = self
+    pub(super) async fn http_assets(&mut self, project: Uuid) -> Result<Vec<rpc::HttpAsset>, Failure> {
+        self.exists(project).await?;
+        let mut rows = self
             .connection
-            .query_row(
-                "SELECT digest FROM project_http_assets WHERE project = ?1 AND url = ?2 AND digest IS NOT NULL",
-                params![project.to_string(), url],
-                |row| row.get(0),
+            .query(
+                "SELECT asset.url, blob.digest, blob.length, blob.original_filename, blob.display_name
+                 FROM project_http_assets AS asset JOIN blobs AS blob USING (digest) WHERE asset.project = ?1",
+                [project.to_string()],
             )
-            .optional()?;
-        digest.map(|d| self.media(project, &d)).transpose()
+            .await?;
+        let mut assets = Vec::new();
+        while let Some(row) = rows.next().await? {
+            assets.push(rpc::HttpAsset {
+                url: row.get(0)?,
+                blob: Some(blob_fields(&row, 1)?),
+                lease: None,
+            });
+        }
+        Ok(assets)
     }
 
-    pub(super) fn sync(
+    async fn http_blob(&self, project: Uuid, url: &str) -> Result<Option<rpc::Blob>, Failure> {
+        let digest = query_optional(
+            &self.connection,
+            "SELECT digest FROM project_http_assets WHERE project = ?1 AND url = ?2 AND digest IS NOT NULL",
+            (project.to_string(), url),
+        )
+        .await?
+        .map(|row| row.get::<String>(0))
+        .transpose()?;
+        match digest {
+            Some(digest) => Ok(Some(self.media(project, &digest).await?)),
+            None => Ok(None),
+        }
+    }
+
+    pub(super) async fn sync(
         &mut self,
         id: Uuid,
         revision: u64,
         presence: impl IntoIterator<Item = Presence>,
     ) -> Result<SyncResponse<Document, Presence>, Failure> {
-        let session = self.session(id)?;
+        let session = self.session(id).await?;
         let joined = session.update_presence(presence)?;
         let response = SyncResponse {
             version: (revision != session.revision).then(|| session.version()),
@@ -668,29 +793,32 @@ impl Store {
             live_playback: session.live_playback(),
         };
         if joined {
-            self.record_access(id)?;
+            self.record_access(id).await?;
         }
         Ok(response)
     }
 
-    fn operation(&self, id: Uuid, operation: Uuid) -> Result<Option<(u64, Vec<u8>)>, Failure> {
-        let row = self
-            .connection
-            .query_row(
-                "SELECT revision, request FROM operation_receipts WHERE project = ?1 AND operation = ?2",
-                params![id.to_string(), operation.to_string()],
-                |row| Ok((row.get::<_, i64>(0)?, row.get::<_, Vec<u8>>(1)?)),
-            )
-            .optional()?;
-        row.map(|(rev, digest)| Ok((from_disk_revision(rev)?, digest)))
-            .transpose()
+    async fn operation(&self, id: Uuid, operation: Uuid) -> Result<Option<(u64, Vec<u8>)>, Failure> {
+        let Some(row) = query_optional(
+            &self.connection,
+            "SELECT revision, request FROM operation_receipts WHERE project = ?1 AND operation = ?2",
+            (id.to_string(), operation.to_string()),
+        )
+        .await?
+        else {
+            return Ok(None);
+        };
+        Ok(Some((
+            from_disk_revision(row.get::<i64>(0)?)?,
+            row.get::<Vec<u8>>(1)?,
+        )))
     }
 
-    pub(super) fn receipt(&self, id: Uuid, operation: Uuid) -> Result<Option<u64>, Failure> {
-        Ok(self.operation(id, operation)?.map(|(rev, _)| rev))
+    pub(super) async fn receipt(&self, id: Uuid, operation: Uuid) -> Result<Option<u64>, Failure> {
+        Ok(self.operation(id, operation).await?.map(|(rev, _)| rev))
     }
 
-    pub(super) fn publish(
+    pub(super) async fn publish(
         &mut self,
         id: Uuid,
         request: PublishRequest<PreparedDocument>,
@@ -698,7 +826,7 @@ impl Store {
         if !valid_digest(&request.operation_digest) {
             return Err(Failure::BadRequest("invalid operation digest".into()));
         }
-        if let Some((revision, recorded)) = self.operation(id, request.operation_id)? {
+        if let Some((revision, recorded)) = self.operation(id, request.operation_id).await? {
             if !recorded.starts_with(b"{") && recorded != request.operation_digest.as_bytes() {
                 return Err(Failure::BadRequest(
                     "operation ID was used for a different edit".into(),
@@ -707,7 +835,7 @@ impl Store {
             return Ok(revision);
         }
         let (current_revision, session_root) = {
-            let session = self.session(id)?;
+            let session = self.session(id).await?;
             (session.revision, session.root)
         };
         if request.base_revision != current_revision
@@ -719,7 +847,7 @@ impl Store {
             return Err(Failure::Conflict(current_revision));
         }
         for digest in request.media.iter().chain(request.project.media.iter()) {
-            match self.media(id, digest) {
+            match self.media(id, digest).await {
                 Ok(blob) if self.blobs.has_blob(digest, blob.length)? => {}
                 Ok(_) | Err(Failure::Missing) => {
                     return Err(Failure::BadRequest(format!(
@@ -738,7 +866,7 @@ impl Store {
         let key = id.to_string();
         let previous_revision = i64::try_from(current_revision)
             .map_err(|_| Failure::Storage("project revision exhausted".into()))?;
-        let tx = self.connection.transaction()?;
+        let tx = self.connection.transaction().await?;
         let revision = if root == session_root {
             previous_revision
         } else {
@@ -746,31 +874,39 @@ impl Store {
                 .checked_add(1)
                 .ok_or_else(|| Failure::Storage("project revision exhausted".into()))?
         };
-        let changed = tx.execute(
-            "UPDATE projects SET revision = ?1, name = ?2 WHERE id = ?3 AND revision = ?4",
-            params![revision, project_name(&document), key, previous_revision],
-        )?;
+        let changed = tx
+            .execute(
+                "UPDATE projects SET revision = ?1, name = ?2 WHERE id = ?3 AND revision = ?4",
+                (
+                    revision,
+                    project_name(&document),
+                    key.as_str(),
+                    previous_revision,
+                ),
+            )
+            .await?;
         if changed != 1 {
-            tx.rollback()?;
+            tx.rollback().await?;
             self.sessions.remove(&id);
-            return Err(Failure::Conflict(self.session(id)?.revision));
+            return Err(Failure::Conflict(self.session(id).await?.revision));
         }
         if revision != previous_revision {
             if let Some(objects) = objects {
-                objects.write(&tx, &key)?;
+                objects.write(&tx, &key).await?;
             }
-            history::record(&tx, &key, revision, root, &request.label)?;
+            history::record(&tx, &key, revision, root, &request.label).await?;
         }
         tx.execute(
             "INSERT INTO operation_receipts VALUES (?1, ?2, ?3, ?4)",
-            params![
-                key,
+            (
+                key.as_str(),
                 request.operation_id.to_string(),
                 request.operation_digest.as_bytes(),
-                revision
-            ],
-        )?;
-        tx.commit()?;
+                revision,
+            ),
+        )
+        .await?;
+        tx.commit().await?;
         let revision = from_disk_revision(revision)?;
         if revision != current_revision {
             let session = self.sessions.get_mut(&id).expect("session was opened");
@@ -781,43 +917,38 @@ impl Store {
         Ok(revision)
     }
 
-    pub(super) fn name_revision(
+    pub(super) async fn name_revision(
         &self,
         id: Uuid,
         revision: u64,
         name: &str,
     ) -> Result<rpc::RevisionInfo, Failure> {
-        history::name(&self.connection, &id.to_string(), revision, name)
+        history::name(&self.connection, &id.to_string(), revision, name).await
     }
 
-    fn session(&mut self, id: Uuid) -> Result<&mut Session, Failure> {
-        use std::collections::btree_map::Entry;
-        match self.sessions.entry(id) {
-            Entry::Occupied(entry) => Ok(entry.into_mut()),
-            Entry::Vacant(entry) => {
-                let key = id.to_string();
-                let revision: i64 = self
-                    .connection
-                    .query_row(
-                        "SELECT revision FROM projects WHERE id = ?1",
-                        [&key],
-                        |row| row.get(0),
-                    )
-                    .optional()?
-                    .ok_or(Failure::Missing)?;
-                let (project, root) = history::load(&self.connection, &key, revision)?;
-                Ok(entry.insert(Session::new(from_disk_revision(revision)?, project, root)))
-            }
+    async fn session(&mut self, id: Uuid) -> Result<&mut Session, Failure> {
+        if !self.sessions.contains_key(&id) {
+            let key = id.to_string();
+            let revision: i64 = query_optional(
+                &self.connection,
+                "SELECT revision FROM projects WHERE id = ?1",
+                [key.as_str()],
+            )
+            .await?
+            .ok_or(Failure::Missing)?
+            .get(0)?;
+            let (project, root) = history::load(&self.connection, &key, revision).await?;
+            self.sessions
+                .insert(id, Session::new(from_disk_revision(revision)?, project, root));
         }
+        Ok(self.sessions.get_mut(&id).expect("session was loaded"))
     }
 }
 
-fn blob_fields(row: &rusqlite::Row<'_>, first: usize) -> rusqlite::Result<rpc::Blob> {
-    let length: i64 = row.get(first + 1)?;
+fn blob_fields(row: &Row, first: usize) -> Result<rpc::Blob, Failure> {
     Ok(rpc::Blob {
         digest: row.get(first)?,
-        length: u64::try_from(length)
-            .map_err(|_| rusqlite::Error::IntegralValueOutOfRange(first + 1, length))?,
+        length: row.get(first + 1)?,
         original_filename: row.get(first + 2)?,
         display_name: row.get(first + 3)?,
     })

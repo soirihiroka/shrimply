@@ -269,24 +269,9 @@ pub(crate) fn draw(
                 };
                 let sheet = nori_ui::Sheet::with_response(ui, bounds, bounds, false, response);
                 nori_ui::Sheet::title(ui, sheet.header, &dialog.title, ui.colors().background);
-                let corner = |at_edge: bool| {
-                    if at_edge {
-                        ui.colors().dialog_radius * 0.75
-                    } else {
-                        0.
-                    }
-                };
-                draw_page(
-                    dialog,
-                    ui,
-                    sheet.content,
-                    [
-                        corner(sheet.content.top() <= bounds.top() + 1.),
-                        corner(sheet.content.bottom() >= bounds.bottom() - 1.),
-                    ],
-                    appearance,
-                    footer_action,
-                );
+                let insets =
+                    sheet_scrollbar_insets(sheet.content, bounds, ui.colors().dialog_radius);
+                draw_page(dialog, ui, sheet.content, insets, appearance, footer_action);
             } else {
                 let mut slide = std::mem::take(&mut dialog.slide);
                 let mut page = dialog.navigation;
@@ -371,25 +356,17 @@ fn navigation(
             theme.colors.window_bg
         };
         nori_ui::Sheet::title(ui, sheet.header, &dialog.title, background);
-        let corner = |at_edge: bool| {
-            if at_edge {
-                ui.colors().dialog_radius * 0.75
-            } else {
-                0.
-            }
-        };
-        draw_page(
-            dialog,
-            ui,
-            sheet.content,
-            [
-                corner(sheet.content.top() <= bounds.top() + 1.),
-                corner(sheet.content.bottom() >= bounds.bottom() - 1.),
-            ],
-            appearance,
-            false,
-        );
+        let insets = sheet_scrollbar_insets(sheet.content, bounds, ui.colors().dialog_radius);
+        draw_page(dialog, ui, sheet.content, insets, appearance, false);
     }
+}
+
+fn sheet_scrollbar_insets(content: Rect, bounds: Rect, radius: f32) -> [f32; 2] {
+    let inset = |at_edge: bool| if at_edge { radius * 0.75 } else { 0. };
+    [
+        inset(content.top() <= bounds.top() + 1.),
+        inset(content.bottom() >= bounds.bottom() - 1.),
+    ]
 }
 
 fn draw_sidebar(
