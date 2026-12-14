@@ -37,22 +37,6 @@ fn reveal_file(path: &Path, activation_token: Option<&str>) -> bool {
             .is_ok()
     }
 
-    #[cfg(target_os = "macos")]
-    {
-        let _ = activation_token;
-        std::process::Command::new("open")
-            .arg("-R")
-            .arg(path)
-            .spawn()
-            .is_ok()
-    }
-
-    #[cfg(target_os = "android")]
-    {
-        let _ = (activation_token, path);
-        false
-    }
-
     #[cfg(target_os = "linux")]
     {
         use shrimply_local_ipc::portal;
