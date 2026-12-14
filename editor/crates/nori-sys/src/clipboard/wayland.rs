@@ -15,7 +15,7 @@ use std::{
         Arc, Mutex, OnceLock,
         mpsc::{self, TryRecvError},
     },
-    time::{Duration, Instant},
+    time::Instant,
 };
 use wayland_client::{
     Connection, Dispatch, Proxy, QueueHandle, WEnum,
@@ -36,7 +36,6 @@ const TEXT_MIMES: &[&str] = &[
 ];
 const PNG_MIMES: &[&str] = &["image/png"];
 const INLINE_SEND_LIMIT: usize = 4096;
-const READ_TIMEOUT: Duration = Duration::from_secs(10);
 
 static CLIENT: OnceLock<Option<Client>> = OnceLock::new();
 
@@ -106,16 +105,6 @@ pub(super) fn copy_png(png: Vec<u8>) -> Result<(), String> {
     publish(PNG_MIMES, png)
 }
 
-pub(super) fn paste_text() -> Result<String, String> {
-    let (mime, bytes) = receive(super::MAX_TEXT_BYTES, true)?;
-    super::decode_text(&mime, bytes)
-}
-
-pub(super) fn read(limit: usize) -> Result<super::Content, String> {
-    let (mime, bytes) = receive(limit, false)?;
-    super::decode(&mime, bytes)
-}
-
 fn publish(mimes: &'static [&'static str], bytes: Vec<u8>) -> Result<(), String> {
     let (reply, rx) = mpsc::channel();
     client()?.send(Request::Publish {
@@ -127,7 +116,7 @@ fn publish(mimes: &'static [&'static str], bytes: Vec<u8>) -> Result<(), String>
         .map_err(|_| "Wayland clipboard thread stopped".to_owned())?
 }
 
-fn receive(limit: usize, text_only: bool) -> Result<(String, Vec<u8>), String> {
+pub(super) fn receive(limit: usize, text_only: bool) -> Result<(String, Vec<u8>), String> {
     let (reply, rx) = mpsc::channel();
     client()?.send(Request::Receive { text_only, reply })?;
     let (mime, read_fd) = rx
@@ -138,18 +127,18 @@ fn receive(limit: usize, text_only: bool) -> Result<(String, Vec<u8>), String> {
 }
 
 fn read_pipe(fd: OwnedFd, limit: usize) -> Result<Vec<u8>, String> {
-    let deadline = Instant::now() + READ_TIMEOUT;
+    let deadline = Instant::now() + super::READ_TIMEOUT;
     let mut bytes = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
         let remaining = deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
-            return Err("Clipboard owner did not respond".into());
+            return Err(super::TIMED_OUT.into());
         }
         let timeout: Timespec = remaining.try_into().map_err(|_| "Invalid timeout")?;
         let mut fds = [PollFd::new(&fd, PollFlags::IN)];
         match poll(&mut fds, Some(&timeout)) {
-            Ok(0) => return Err("Clipboard owner did not respond".into()),
+            Ok(0) => return Err(super::TIMED_OUT.into()),
             Ok(_) => {}
             Err(Errno::INTR) => continue,
             Err(error) => return Err(error.to_string()),
@@ -168,10 +157,11 @@ fn read_pipe(fd: OwnedFd, limit: usize) -> Result<Vec<u8>, String> {
     }
 }
 
-fn flush(connection: &Connection) -> Result<(), WaylandError> {
+/// Returns `Ok(true)` when the socket send buffer is full and needs `PollFlags::OUT`.
+fn flush(connection: &Connection) -> Result<bool, WaylandError> {
     match connection.flush() {
-        Ok(()) => Ok(()),
-        Err(WaylandError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => Ok(()),
+        Ok(()) => Ok(false),
+        Err(WaylandError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => Ok(true),
         Err(error) => Err(error),
     }
 }
@@ -198,7 +188,14 @@ fn run(connection: Connection, rx: mpsc::Receiver<Request>, wakeup: Arc<OwnedFd>
         let mut disconnected = false;
         loop {
             match rx.try_recv() {
-                Ok(request) => state.handle_request(request, &qh, &connection),
+                Ok(request) => {
+                    // Dispatch any events winit read into our queue up through the triggering input.
+                    if queue.dispatch_pending(&mut state).is_err() {
+                        disconnected = true;
+                        break;
+                    }
+                    state.handle_request(request, &qh, &connection);
+                }
                 Err(TryRecvError::Empty) => break,
                 Err(TryRecvError::Disconnected) => {
                     disconnected = true;
@@ -206,16 +203,24 @@ fn run(connection: Connection, rx: mpsc::Receiver<Request>, wakeup: Arc<OwnedFd>
                 }
             }
         }
-        if disconnected || flush(&connection).is_err() {
+        if disconnected {
             break;
         }
+        let Ok(pending_flush) = flush(&connection) else {
+            break;
+        };
         let Some(guard) = queue.prepare_read() else {
             continue;
+        };
+        let wl_flags = if pending_flush {
+            PollFlags::IN | PollFlags::OUT
+        } else {
+            PollFlags::IN
         };
         let wl_revents = {
             let wl_fd = guard.connection_fd();
             let mut fds = [
-                PollFd::new(&wl_fd, PollFlags::IN),
+                PollFd::new(&wl_fd, wl_flags),
                 PollFd::new(&*wakeup, PollFlags::IN),
             ];
             match poll(&mut fds, None) {
@@ -224,7 +229,7 @@ fn run(connection: Connection, rx: mpsc::Receiver<Request>, wakeup: Arc<OwnedFd>
                 Err(_) => break,
             }
         };
-        if !wl_revents.is_empty() {
+        if wl_revents.intersects(PollFlags::IN | PollFlags::ERR | PollFlags::HUP) {
             match guard.read() {
                 Ok(_) => {}
                 Err(WaylandError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => {}
@@ -309,14 +314,15 @@ struct State {
     data_device_manager: Option<wl_data_device_manager::WlDataDeviceManager>,
     seats: HashMap<u32, SeatState>,
     pending_offers: HashMap<ObjectId, OfferState>,
-    sources: HashMap<ObjectId, wl_data_source::WlDataSource>,
     last_input_seat: Option<u32>,
     last_selection_seat: Option<u32>,
 }
 
 impl State {
-    fn record_serial(&mut self, seat_name: u32, serial: u32) {
-        if let Some(seat) = self.seats.get_mut(&seat_name) {
+    fn record_serial(&mut self, seat_name: u32, serial: u32, overwrite: bool) {
+        if let Some(seat) = self.seats.get_mut(&seat_name)
+            && (overwrite || seat.serial.is_none())
+        {
             seat.serial = Some(serial);
             self.last_input_seat = Some(seat_name);
         }
@@ -386,7 +392,6 @@ impl State {
                         source.offer(mime.to_owned());
                     }
                     device.set_selection(Some(&source), serial);
-                    self.sources.insert(source.id(), source);
                     flush(connection).map_err(|e| e.to_string())?;
                     Ok(())
                 })();
@@ -525,7 +530,7 @@ impl Dispatch<wl_keyboard::WlKeyboard, u32> for State {
         if let wl_keyboard::Event::Enter { serial, .. } | wl_keyboard::Event::Key { serial, .. } =
             event
         {
-            state.record_serial(seat_name, serial);
+            state.record_serial(seat_name, serial, true);
         }
     }
 }
@@ -539,10 +544,14 @@ impl Dispatch<wl_pointer::WlPointer, u32> for State {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_pointer::Event::Enter { serial, .. } | wl_pointer::Event::Button { serial, .. } =
-            event
-        {
-            state.record_serial(seat_name, serial);
+        match event {
+            wl_pointer::Event::Button { serial, .. } => {
+                state.record_serial(seat_name, serial, true);
+            }
+            wl_pointer::Event::Enter { serial, .. } => {
+                state.record_serial(seat_name, serial, false);
+            }
+            _ => {}
         }
     }
 }
@@ -557,7 +566,7 @@ impl Dispatch<wl_touch::WlTouch, u32> for State {
         _: &QueueHandle<Self>,
     ) {
         if let wl_touch::Event::Down { serial, .. } = event {
-            state.record_serial(seat_name, serial);
+            state.record_serial(seat_name, serial, true);
         }
     }
 }
@@ -596,7 +605,11 @@ impl Dispatch<wl_data_device::WlDataDevice, u32> for State {
                         old.offer.destroy();
                     }
                     seat.selection = pending;
-                    state.last_selection_seat = seat.selection.as_ref().map(|_| seat_name);
+                    if seat.selection.is_some() {
+                        state.last_selection_seat = Some(seat_name);
+                    } else if state.last_selection_seat == Some(seat_name) {
+                        state.last_selection_seat = None;
+                    }
                 } else if let Some(offer) = pending {
                     offer.offer.destroy();
                 }
@@ -656,7 +669,7 @@ impl Dispatch<wl_data_offer::WlDataOffer, ()> for State {
 
 impl Dispatch<wl_data_source::WlDataSource, SourceData> for State {
     fn event(
-        state: &mut Self,
+        _: &mut Self,
         source: &wl_data_source::WlDataSource,
         event: wl_data_source::Event,
         data: &SourceData,
@@ -679,10 +692,7 @@ impl Dispatch<wl_data_source::WlDataSource, SourceData> for State {
                         });
                 }
             }
-            wl_data_source::Event::Cancelled => {
-                state.sources.remove(&source.id());
-                source.destroy();
-            }
+            wl_data_source::Event::Cancelled => source.destroy(),
             _ => {}
         }
     }

@@ -65,8 +65,7 @@ impl ToolRail {
 
     pub fn divider<A: Copy + Eq + Hash, T: Theme>(&mut self, ui: &Frame<'_, A, T>) {
         let rect = self.divider_rect();
-        ui.painter
-            .rect_filled(rect, 0.0, ui.theme.palette().border);
+        ui.painter.rect_filled(rect, 0.0, ui.theme.palette().border);
     }
 
     pub fn height(&self) -> f32 {

@@ -23,24 +23,32 @@ pub fn draw_with_stylesheet(
 ) -> Result<(), String> {
     let axes = canvas.local_to_device().matrix2;
     let density = axes.x_axis.x;
-    let extent = Vec2::new(bounds.width(), bounds.height()) * density;
+    let logical = Vec2::new(bounds.width(), bounds.height());
+    let extent = logical * density;
     if density > 0.
         && axes.y_axis.y == density
         && axes.x_axis.y == 0.
         && axes.y_axis.x == 0.
+        && logical.is_finite()
+        && logical.min_element() > 0.
+        && logical.max_element() <= 64.
         && extent.is_finite()
-        && extent.min_element() > 0.
-        && extent.max_element() <= 64.
+        && extent.max_element() <= 512.
         && color.is_finite()
     {
-        let scale = TileSampling::CachedMask4x.scale();
+        let sampling = if density >= 2. {
+            TileSampling::CachedMask
+        } else {
+            TileSampling::CachedMask4x
+        };
+        let scale = sampling.scale();
         let size = extent
             .round()
             .max(Vec2::ONE)
             .to_array()
             .map(|s| s as u32 * scale);
         let tile = icon_tile(name, stylesheet, size)?;
-        if canvas.tint_tile(bounds, &tile, color.map(|c| c.clamp(0., 1.))) {
+        if canvas.tint_tile(bounds, &tile, color.map(|c| c.clamp(0., 1.)), sampling) {
             return Ok(());
         }
     }

@@ -368,6 +368,8 @@ pub enum TileSampling {
     /// Immutable premultiplied display list, linearly sampled when scaled.
     RetainedLinear,
     Repeat,
+    /// Cached 1x coverage mask sampled linearly for high-DPI displays.
+    CachedMask,
     CachedMask4x,
 }
 
@@ -377,7 +379,11 @@ impl TileSampling {
 
     pub const fn scale(self) -> u32 {
         match self {
-            Self::Retained | Self::RetainedMask | Self::RetainedLinear | Self::Repeat => 1,
+            Self::Retained
+            | Self::RetainedMask
+            | Self::RetainedLinear
+            | Self::Repeat
+            | Self::CachedMask => 1,
             Self::CachedMask4x => 4,
         }
     }

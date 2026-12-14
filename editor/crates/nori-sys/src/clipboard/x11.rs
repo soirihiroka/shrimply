@@ -175,14 +175,14 @@ fn wait(
                 Some(&remaining.try_into()?),
             )? == 0
         {
-            return Err("Clipboard owner did not respond".into());
+            return Err(super::TIMED_OUT.into());
         }
     }
 }
 
 pub(super) fn read(limit: usize, text_only: bool) -> Result<(String, Vec<u8>), Box<dyn Error>> {
     let (c, atoms, window) = endpoint()?;
-    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    let deadline = std::time::Instant::now() + super::READ_TIMEOUT;
     let convert = |target: Atom, bytes: usize| -> Result<GetPropertyReply, Box<dyn Error>> {
         c.convert_selection(window, atoms.CLIPBOARD, target, target, CURRENT_TIME)?;
         wait(
@@ -243,7 +243,7 @@ pub(super) fn read(limit: usize, text_only: bool) -> Result<(String, Vec<u8>), B
                     target,
                     AtomEnum::ANY,
                     0,
-                    remaining.div_ceil(4).max(1).min(u32::MAX as usize) as u32,
+                    remaining.div_ceil(4).clamp(1, u32::MAX as usize) as u32,
                 )?
                 .reply()?;
             if part.bytes_after != 0 || part.value.len() > remaining {

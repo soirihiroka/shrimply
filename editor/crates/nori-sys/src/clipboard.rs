@@ -11,6 +11,10 @@ mod x11;
 
 #[cfg(target_os = "linux")]
 const MAX_TEXT_BYTES: usize = 64 * 1024 * 1024;
+#[cfg(target_os = "linux")]
+const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+#[cfg(target_os = "linux")]
+const TIMED_OUT: &str = "Clipboard owner did not respond";
 
 pub fn attach(display: &impl HasDisplayHandle) {
     #[cfg(target_os = "linux")]
@@ -81,15 +85,15 @@ fn output_text(mut paste: Command) -> Result<String, String> {
 pub fn paste() -> Result<String, String> {
     #[cfg(target_os = "linux")]
     {
-        if wayland::is_attached() {
-            return wayland::paste_text();
-        }
-        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+        let (mime, bytes) = if wayland::is_attached() {
+            wayland::receive(MAX_TEXT_BYTES, true)?
+        } else if std::env::var_os("WAYLAND_DISPLAY").is_some() {
             let mut paste = Command::new("wl-paste");
             paste.args(["--no-newline", "--type", "text"]);
             return output_text(paste);
-        }
-        let (mime, bytes) = x11::read(MAX_TEXT_BYTES, true).map_err(|e| e.to_string())?;
+        } else {
+            x11::read(MAX_TEXT_BYTES, true).map_err(|e| e.to_string())?
+        };
         decode_text(&mime, bytes)
     }
     #[cfg(target_os = "macos")]
@@ -252,10 +256,9 @@ fn read_command(command: &mut Command, limit: usize) -> Result<Vec<u8>, String> 
 /// Read a file list, image or text on a worker. The limit is in bytes.
 #[cfg(target_os = "linux")]
 pub fn read(limit: usize) -> Result<Content, String> {
-    if wayland::is_attached() {
-        return wayland::read(limit);
-    }
-    if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+    let (mime, bytes) = if wayland::is_attached() {
+        wayland::receive(limit, false)?
+    } else if std::env::var_os("WAYLAND_DISPLAY").is_some() {
         let offered = read_command(Command::new("wl-paste").arg("--list-types"), 64 * 1024)?;
         let offered = std::str::from_utf8(&offered).map_err(|e| e.to_string())?;
         let mime = preferred(offered.lines(), false)?;
@@ -263,9 +266,10 @@ pub fn read(limit: usize) -> Result<Content, String> {
             Command::new("wl-paste").args(["--no-newline", "--type", mime]),
             limit,
         )?;
-        return decode(mime, bytes);
-    }
-    let (mime, bytes) = x11::read(limit, false).map_err(|e| e.to_string())?;
+        (mime.to_owned(), bytes)
+    } else {
+        x11::read(limit, false).map_err(|e| e.to_string())?
+    };
     decode(&mime, bytes)
 }
 

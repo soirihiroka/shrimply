@@ -28,7 +28,12 @@ impl SurfacePresenter {
             .find(|format| capabilities.formats.contains(format))
             .ok_or("Native surface does not support a compatible Ika pixel format")?;
         configuration.format = format;
-        configuration.usage |= capabilities.usages & wgpu::TextureUsages::COPY_SRC;
+        // Android has no multi-window popups, and COPY_SRC disables AFBC/UBWC
+        // hardware framebuffer compression on Mali and Adreno GPUs.
+        #[cfg(not(target_os = "android"))]
+        {
+            configuration.usage |= capabilities.usages & wgpu::TextureUsages::COPY_SRC;
+        }
         if capabilities.present_modes.contains(&present_mode) {
             configuration.present_mode = present_mode;
         }

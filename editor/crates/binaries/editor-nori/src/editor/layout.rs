@@ -3,10 +3,10 @@ use nori::{
     animation::{Instant, Timing, Transition, ease_out_cubic},
     split::{Axis, Split},
 };
+use nori_ui::ToolRail;
 use shrimply_components_core::layout::{
     self, INSPECTOR_MIN_WIDTH, MIN_PREVIEW_WIDTH, PANEL_ANIMATION_DURATION_MS,
 };
-use nori_ui::ToolRail;
 use shrimply_components_nori::audio_meter;
 use std::time::Duration;
 
@@ -138,12 +138,7 @@ impl Layout {
 }
 
 pub fn rail_bounds(host: Rect) -> Rect {
-    Rect::from_xywh(
-        host.left(),
-        host.top(),
-        ToolRail::WIDTH,
-        host.height(),
-    )
+    Rect::from_xywh(host.left(), host.top(), ToolRail::WIDTH, host.height())
 }
 
 pub fn stacked_transport(width: f32) -> bool {

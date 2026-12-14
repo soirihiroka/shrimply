@@ -887,8 +887,14 @@ impl Canvas {
         }
     }
 
-    /// Draw a supersampled coverage tile with a color supplied at composition time.
-    pub fn tint_tile(&self, bounds: Rect, tile: &VectorTile, color: Color) -> bool {
+    /// Draw a cached coverage tile with a color supplied at composition time.
+    pub fn tint_tile(
+        &self,
+        bounds: Rect,
+        tile: &VectorTile,
+        color: Color,
+        sampling: TileSampling,
+    ) -> bool {
         let area = tile.list.size[0] as usize * tile.list.size[1] as usize;
         {
             let mut recording = self.recording.borrow_mut();
@@ -904,12 +910,7 @@ impl Canvas {
                 bounds,
                 Corners::Round(0.0),
                 Brush::solid(color),
-                |geometry| {
-                    Item::Draw(
-                        geometry,
-                        DrawKind::Tile(tile.clone(), None, TileSampling::CachedMask4x),
-                    )
-                },
+                |geometry| Item::Draw(geometry, DrawKind::Tile(tile.clone(), None, sampling)),
             );
         }
         true

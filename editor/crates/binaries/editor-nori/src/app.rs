@@ -1646,10 +1646,7 @@ impl App {
         // On Android, winit's NativeActivity overrides ControlFlow::WaitUntil to
         // Duration::ZERO whenever pending_redraw is set. Pace continuous redraws
         // to the display refresh interval so we never spin-loop or overfill the swapchain.
-        let frame_due = self
-            .ui
-            .last_frame
-            .map_or(now, |last| last + frame_interval);
+        let frame_due = self.ui.last_frame.map_or(now, |last| last + frame_interval);
         let pace_redraw = cfg!(target_os = "android") && now < frame_due;
         if redraw && !self.ui.occluded && !pace_redraw {
             self.window().request_redraw();

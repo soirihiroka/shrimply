@@ -58,7 +58,10 @@ pub fn toolbar<A: Copy + Hash + Eq + 'static>(
                     let button = ToolRail::button(&labels[index], action(section_start + index))
                         .selected(selected == Some(index))
                         .on_click(move || tool.activate(&tools));
-                    ui.draw(button.child(Icon::new(tool.description().icon)), rail.slot());
+                    ui.draw(
+                        button.child(Icon::new(tool.description().icon)),
+                        rail.slot(),
+                    );
                 }
             }
         }));

@@ -144,14 +144,9 @@ impl PreparedParagraph {
                         };
                         canvas.fill_subpixel(fill, color, background, axis);
                     } else {
-                        // Apply translucent ink once even where joining glyphs overlap.
-                        if color.a == 1. {
-                            canvas.fill_prepared(fill, color);
-                        } else {
-                            canvas.save_layer(color.a);
-                            canvas.fill_prepared(fill, color.with_alpha(1.));
-                            canvas.restore();
-                        }
+                        // Coverage batching unions joining glyphs into one non-overlapping pass,
+                        // so translucent ink is already applied once per pixel.
+                        canvas.fill_prepared(fill, color);
                     }
                 }
                 TextRun::ColorLayer {

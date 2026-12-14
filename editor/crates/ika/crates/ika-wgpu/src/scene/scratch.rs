@@ -1,6 +1,6 @@
 //! Reuse frame attachments within a single renderer's ordered queue.
 
-use super::{Cache, DEPTH, RGBA, SAMPLES};
+use super::{Cache, DEPTH, RGBA, SPATIAL_SAMPLES};
 use crate::gpu;
 use std::{
     cell::RefCell,
@@ -138,25 +138,30 @@ impl Scratch {
             ),
             Kind::ResolvedLayer => ("Ika layer color", format, 1, sampled),
             Kind::FilteredLayer => ("Ika filtered layer color", format, 1, sampled),
-            Kind::Multisample => ("Ika layer multisample color", format, SAMPLES, attachment),
+            Kind::Multisample => (
+                "Ika layer multisample color",
+                format,
+                SPATIAL_SAMPLES,
+                attachment,
+            ),
             Kind::TransientMultisample => (
                 "Ika transient multisample color",
                 format,
-                SAMPLES,
+                SPATIAL_SAMPLES,
                 transient,
             ),
-            Kind::Depth => ("Ika layer depth", DEPTH, SAMPLES, attachment),
-            Kind::TransientDepth => ("Ika transient depth", DEPTH, SAMPLES, transient),
+            Kind::Depth => ("Ika layer depth", DEPTH, SPATIAL_SAMPLES, attachment),
+            Kind::TransientDepth => ("Ika transient depth", DEPTH, SPATIAL_SAMPLES, transient),
             Kind::Accumulated => (
                 "Ika transparency accumulation",
                 super::transparency::ACCUMULATED,
-                SAMPLES,
+                SPATIAL_SAMPLES,
                 sampled,
             ),
             Kind::Revealage => (
                 "Ika transparency revealage",
                 super::transparency::REVEALAGE,
-                SAMPLES,
+                SPATIAL_SAMPLES,
                 sampled,
             ),
             Kind::Backdrop => ("Ika backdrop snapshot", format, 1, sampled),
@@ -171,10 +176,17 @@ impl Scratch {
             view,
             texture,
         });
+        // Transient attachments stay on-chip on Vulkan TBDR and should not evict
+        // real retained scratch attachments at full MSAA byte cost.
+        let charged_samples = if usage.contains(TextureUsages::TRANSIENT_ATTACHMENT) {
+            if cfg!(target_os = "android") { 0 } else { 1 }
+        } else {
+            samples as usize
+        };
         let bytes_per_texel = format.block_copy_size(None).expect("Ika attachment format") as usize;
         let bytes = (size[0] as usize)
             .saturating_mul(size[1] as usize)
-            .saturating_mul(samples as usize * bytes_per_texel);
+            .saturating_mul(charged_samples * bytes_per_texel);
         cache.insert(key, Arc::clone(&target), bytes);
         target
     }
