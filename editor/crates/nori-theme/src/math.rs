@@ -91,6 +91,29 @@ pub fn rubber_band(pull: f32, limit: f32, coefficient: f32) -> f32 {
     ((c * d * max) / (max + c * d)).copysign(-pull)
 }
 
+/// Inverse of [`rubber_band`], recovering the pull distance for an active displacement.
+pub fn rubber_band_inverse(overscroll: f32, limit: f32, coefficient: f32) -> f32 {
+    if overscroll == 0.0 {
+        return 0.0;
+    }
+    let c = coefficient.max(0.01);
+    let max = limit.max(1.0);
+    let y = overscroll.abs().min(max * 0.98);
+    ((y * max) / (c * (max - y))).copysign(-overscroll)
+}
+
+/// Time to peak for [`edge_bounce`] (`1 / EDGE_BOUNCE_OMEGA`).
+pub const EDGE_BOUNCE_PEAK: Duration = Duration::from_millis(85);
+const EDGE_BOUNCE_OMEGA: f32 = 12.0;
+
+/// Critically damped impulse response for momentum impacting a scroll boundary.
+/// `velocity` is signed logical px/s (positive at top edge, negative at bottom edge).
+pub fn edge_bounce(velocity: f32, limit: f32, coefficient: f32, elapsed: Duration) -> f32 {
+    let t = elapsed.as_secs_f32();
+    let raw = velocity * t * (-EDGE_BOUNCE_OMEGA * t).exp();
+    rubber_band(-raw, limit, coefficient)
+}
+
 fn critical(phase: f64) -> f64 {
     1. - (1. + phase) * (-phase).exp()
 }
@@ -103,9 +126,9 @@ pub(crate) fn adwaita_dialog_open(progress: f64) -> f64 {
 // SwiftUI's zero-bounce response. The perceptual duration sets the
 // frequency. Continue sampling the tail until subpixel displacement.
 pub(crate) const SHEET: Timing = Timing {
-    duration: Duration::from_millis(280),
+    duration: Duration::from_millis(180),
     easing: |t| {
-        let phase = std::f64::consts::TAU * t * 280. / 180.;
+        let phase = std::f64::consts::TAU * t * 180. / 115.;
         critical(phase)
     },
 };

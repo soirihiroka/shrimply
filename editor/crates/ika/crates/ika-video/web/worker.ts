@@ -62,7 +62,7 @@ const grainSlots = 32;
 const decodeTimeout = 2_000;
 const decodeTasks = new MessageChannel();
 let loaded: Promise<Module> | undefined;
-let active: { cursor?: string; playback?: boolean; controller: AbortController } | undefined;
+let active: { cursor?: string; sequential?: boolean; controller: AbortController } | undefined;
 let cachedBytes = 0;
 let queue = Promise.resolve();
 
@@ -184,7 +184,7 @@ async function read(id: number, offset: number, length: number) {
     }
   }
   const nextKey = `${id}:${end}`;
-  if (active?.playback && end < source.length &&
+  if (active?.sequential && end < source.length &&
       offset + length >= start + readAhead / 2 && !blocks.has(nextKey) && source.prefetch?.start !== end) {
     source.prefetch?.abort.abort();
     const abort = new AbortController();
@@ -219,11 +219,24 @@ function release(ffmpeg: Module, session: Session, frame: Frame) {
   else if (!(frame.decoded instanceof Uint8Array)) frame.decoded.close();
 }
 
-function reset(ffmpeg: Module, session: Session) {
-  if (session.codec && session.codec.state !== "closed") session.codec.close();
+function reset(ffmpeg: Module, session: Session, closing = false) {
+  if (session.codec && session.codec.state !== "closed") {
+    if (!closing && !session.grain && !session.failure) {
+      try {
+        session.codec.reset();
+      } catch {
+        session.codec.close();
+        session.codec = undefined;
+      }
+    } else {
+      session.codec.close();
+      session.codec = undefined;
+    }
+  } else {
+    session.codec = undefined;
+  }
   for (const frame of session.frames) release(ffmpeg, session, frame);
   session.frames.length = 0;
-  session.codec = undefined;
   if (session.grain) call(ffmpeg, "split_close", session.grain.handle);
   session.grain = undefined;
   session.failure = undefined;
@@ -233,7 +246,7 @@ function reset(ffmpeg: Module, session: Session) {
 }
 
 function close(ffmpeg: Module, session: Session) {
-  reset(ffmpeg, session);
+  reset(ffmpeg, session, true);
   call(ffmpeg, "ika_video_close", session.context);
 }
 
@@ -312,6 +325,25 @@ async function supportedConfig(ffmpeg: Module, session: Session, metadata: Metad
 
 function configure(ffmpeg: Module, session: Session, info: VideoDecoderConfig | null, split = false) {
   if (!info) return;
+  const optimizeForLatency = session.mode === "export" ||
+    (session.mode === "scrub" && info.hardwareAcceleration === "prefer-hardware");
+  const config = { ...info, optimizeForLatency };
+  const handle = split && info.codec.startsWith("av01")
+    ? call(ffmpeg, "split_open", info.codedWidth!, info.codedHeight!, grainSlots) : 0;
+  // Reuse the reset VideoDecoder across seeks to avoid GPU-process teardown/re-init latency.
+  if (!handle && session.codec && session.codec.state !== "closed") {
+    try {
+      session.codec.configure(config);
+      session.failure = undefined;
+      return;
+    } catch {
+      session.codec.close();
+      session.codec = undefined;
+    }
+  } else if (session.codec && session.codec.state !== "closed") {
+    session.codec.close();
+    session.codec = undefined;
+  }
   const decoder = new VideoDecoder({
     output(frame) {
       if (session.codec === decoder) {
@@ -330,13 +362,6 @@ function configure(ffmpeg: Module, session: Session, info: VideoDecoderConfig | 
     },
   });
   try {
-    // Low-latency software decoding serializes the frames between the
-    // keyframe and a seek target. Let WebCodecs decode them in parallel.
-    const optimizeForLatency = session.mode === "export" ||
-      (session.mode === "scrub" && info.hardwareAcceleration === "prefer-hardware");
-    const config = { ...info, optimizeForLatency };
-    const handle = split && info.codec.startsWith("av01")
-      ? call(ffmpeg, "split_open", info.codedWidth!, info.codedHeight!, grainSlots) : 0;
     if (handle) {
       session.grain = { handle, first: config, pending: new Map(), free: Array.from({ length: grainSlots }, (_, i) => i) };
     } else decoder.configure(config);
@@ -344,6 +369,7 @@ function configure(ffmpeg: Module, session: Session, info: VideoDecoderConfig | 
     session.codec = decoder;
   } catch {
     decoder.close();
+    session.codec = undefined;
   }
 }
 
@@ -569,12 +595,30 @@ function softwarePixels(ffmpeg: Module, session: Session, decoded: number, metad
     const pixels = new Uint8Array(length);
     const input = new Uint32Array(view.buffer, view.byteOffset, length / 4);
     const rotated = new Uint32Array(pixels.buffer);
-    for (let y = 0; y < height; y++) {
-      for (let x = 0; x < width; x++) {
-        const target = rotation === 90 ? x * height + height - 1 - y
-          : rotation === 180 ? (height - 1 - y) * width + width - 1 - x
-          : (width - 1 - x) * height + y;
-        rotated[target] = input[y * width + x];
+    if (rotation === 180) {
+      for (let y = 0; y < height; y++) {
+        const srcRow = y * width;
+        const dstRow = (height - 1 - y) * width;
+        for (let x = 0; x < width; x++) {
+          rotated[dstRow + (width - 1 - x)] = input[srcRow + x];
+        }
+      }
+      return pixels;
+    }
+    const tile = 32;
+    for (let y0 = 0; y0 < height; y0 += tile) {
+      const y1 = Math.min(y0 + tile, height);
+      for (let x0 = 0; x0 < width; x0 += tile) {
+        const x1 = Math.min(x0 + tile, width);
+        for (let y = y0; y < y1; y++) {
+          const srcRow = y * width;
+          for (let x = x0; x < x1; x++) {
+            const target = rotation === 90
+              ? x * height + (height - 1 - y)
+              : (width - 1 - x) * height + y;
+            rotated[target] = input[srcRow + x];
+          }
+        }
       }
     }
     return pixels;
@@ -595,9 +639,13 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
     session = undefined;
   }
   const fresh = !session;
-  if (!session) {
+  if (session) {
+    // Refresh LRU order on hit.
+    sessions.delete(request.cursor);
+    sessions.set(request.cursor, session);
+  } else {
     if (sessions.size >= maximumSessions) {
-      const key = [...sessions.keys()].pop()!;
+      const key = sessions.keys().next().value!;
       close(ffmpeg, sessions.get(key)!);
       sessions.delete(key);
     }
@@ -633,10 +681,12 @@ async function sample(ffmpeg: Module, request: Extract<Request, { type: "sample"
     request.time < (session.discardedTimestamp ?? Infinity);
   const rewind = request.time < session.target &&
     (session.mode !== "scrub" || request.time < (session.frames[0]?.time ?? Infinity));
+  const forwardThreshold = session.mode === "scrub" ? scrubSeek : smallForwardSeek;
   const seek = !continuingRefine && (session.needsSeek || modeChanged || rewind ||
     request.time >= (session.discardedTimestamp ?? Infinity) ||
     (behind ? call(ffmpeg, "ika_video_can_advance", session.context, previous, request.time) !== 0
-      : advance > (session.mode === "scrub" ? scrubSeek : smallForwardSeek)));
+      : advance > forwardThreshold &&
+        call(ffmpeg, "ika_video_can_advance", session.context, Math.max(0, session.target), request.time) !== 0));
   session.target = request.time;
   session.needsSeek = false;
   session.pendingRefine = undefined;
@@ -767,7 +817,7 @@ context.onmessage = (event: MessageEvent<Request>) => {
       } else {
         if (queued.get(request.cursor) !== request.request) throw new Error("Video request superseded");
         queued.delete(request.cursor);
-        active = { cursor: request.cursor, playback: request.mode === "playback", controller: new AbortController() };
+        active = { cursor: request.cursor, sequential: request.mode !== "scrub", controller: new AbortController() };
         await sample(ffmpeg, request);
       }
     } catch (error) {

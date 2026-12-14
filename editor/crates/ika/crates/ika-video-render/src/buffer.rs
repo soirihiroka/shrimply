@@ -78,12 +78,25 @@ impl Buffer {
             return Ok(Vec::new());
         }
         let size = (self.0.len as u64).next_multiple_of(4);
-        let staging = wgpu_util::buffer(
-            &self.0.device.device,
-            "Ika GPU readback",
-            size,
-            wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
-        );
+        let mut staging_guard = self
+            .0
+            .device
+            .readback_staging
+            .lock()
+            .expect("Ika readback staging lock poisoned");
+        let needs_alloc = staging_guard
+            .as_ref()
+            .is_none_or(|(_, capacity)| *capacity < size);
+        if needs_alloc {
+            let buffer = wgpu_util::buffer(
+                &self.0.device.device,
+                "Ika GPU readback",
+                size,
+                wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+            );
+            *staging_guard = Some((buffer, size));
+        }
+        let staging = &staging_guard.as_ref().expect("allocated readback staging").0;
         let mut encoder =
             self.0
                 .device
@@ -91,16 +104,15 @@ impl Buffer {
                 .create_command_encoder(&wgpu::CommandEncoderDescriptor {
                     label: Some("Ika GPU readback"),
                 });
-        encoder.copy_buffer_to_buffer(self.raw(), 0, &staging, 0, size);
+        encoder.copy_buffer_to_buffer(self.raw(), 0, staging, 0, size);
         let submission = self.0.device.queue.submit(Some(encoder.finish()));
-        wgpu_util::map_buffer_sync(&self.0.device.device, &staging, submission)?;
-        let mapped = staging
-            .slice(..)
+        wgpu_util::map_buffer_sync(&self.0.device.device, staging, submission)?;
+        let result = staging
+            .slice(..size)
             .get_mapped_range()
-            .map_err(|error| format!("GPU readback range failed: {error}"))?;
-        let data = mapped[..self.0.len].to_vec();
-        drop(mapped);
+            .map(|mapped| mapped[..self.0.len].to_vec())
+            .map_err(|error| format!("GPU readback range failed: {error}"));
         staging.unmap();
-        Ok(data)
+        result
     }
 }

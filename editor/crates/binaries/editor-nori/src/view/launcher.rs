@@ -37,10 +37,13 @@ pub(super) fn draw(
         projects_rev,
         ..
     } = screen;
+    let behavior = ui.theme.scroll_behavior();
+    sources.set_scroll_behavior(behavior);
+    ui.controls.animating |= sources.advance_overscroll();
     sidebar_layer.draw(
         ui,
         layout.sidebar,
-        &(layout.logo, sources.offset()),
+        &(layout.logo, sources.displaced_offset(behavior)),
         |ui, _| source_rows.with(|rows| sidebar(ui, layout, sources, rows)),
     );
     let mut source_viewport = layout.sources;
@@ -57,7 +60,6 @@ pub(super) fn draw(
     toolbar_layer.draw(ui, area, &(title, search.revision()), |ui, _| {
         toolbar(ui, layout, title, search);
     });
-    let behavior = ui.theme.scroll_behavior();
     projects.set_scroll_behavior(behavior);
     projects.set_refresh_rest(if behavior.displace_content && refreshing {
         layout.source_stride
@@ -268,7 +270,8 @@ fn project_list(
     let count = projects.len();
     let pull = scroll.pull_progress();
     let overscroll = scroll.overscroll();
-    if pull == 0.0 && !refreshing && count == 0 {
+    let dismissing = scroll.is_refresh_dismissing();
+    if pull == 0.0 && !refreshing && !dismissing && count == 0 {
         scroll.set_extent(0.0, list.height());
         ui.painter.text(
             list.center(),
@@ -306,12 +309,12 @@ fn project_list(
             },
         );
     }
-    if overscroll != 0.0 || refreshing {
+    if overscroll != 0.0 || refreshing || dismissing {
         ui.draw(
             nori_ui::ScrollViewEffects::new(nori_ui::theme::ScrollEffect {
                 overscroll,
                 pull_progress: pull,
-                refreshing,
+                refreshing: refreshing || dismissing,
             }),
             list,
         );

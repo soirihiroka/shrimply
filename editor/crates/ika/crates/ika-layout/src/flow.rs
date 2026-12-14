@@ -1,10 +1,14 @@
 //! Bounded flex reflow cache and layout in logical coordinates.
 
-use std::{cell::RefCell, collections::HashMap, sync::Arc};
+use std::{
+    cell::RefCell,
+    collections::{HashMap, VecDeque},
+    sync::Arc,
+};
 use taffy::{NodeId, Rect, prelude::*};
 
-const MAX_CACHED_LAYOUTS: usize = 64;
-const MAX_CACHED_ITEMS: usize = 32_768;
+const MAX_CACHED_LAYOUTS: usize = 1024;
+const MAX_CACHED_ITEMS: usize = 65_536;
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Direction {
@@ -67,7 +71,9 @@ pub struct Plan {
 }
 
 struct FlowCache {
-    entries: HashMap<Box<[u64]>, Arc<Plan>>,
+    entries: HashMap<Box<[u64]>, (u64, Arc<Plan>)>,
+    lru: VecDeque<(u64, Box<[u64]>)>,
+    clock: u64,
     cached_items: usize,
     scratch: Vec<u64>,
     tree: TaffyTree<()>,
@@ -80,6 +86,8 @@ thread_local! {
         tree.disable_rounding();
         FlowCache {
             entries: HashMap::new(),
+            lru: VecDeque::new(),
+            clock: 0,
             cached_items: 0,
             scratch: Vec::new(),
             tree,
@@ -186,8 +194,14 @@ impl Flow {
                 tag | u64::from(c.absolute),
             ]);
         }
-        if let Some(plan) = cache.entries.get(cache.scratch.as_slice()) {
-            return Ok(plan.clone());
+        if let Some((stamp, plan)) = cache.entries.get_mut(cache.scratch.as_slice()) {
+            cache.clock = cache.clock.wrapping_add(1);
+            *stamp = cache.clock;
+            let plan = plan.clone();
+            if cache.lru.len() <= MAX_CACHED_LAYOUTS * 4 {
+                cache.lru.push_back((cache.clock, cache.scratch.as_slice().into()));
+            }
+            return Ok(plan);
         }
 
         cache.tree.clear();
@@ -292,16 +306,28 @@ impl Flow {
             items,
         });
         if children.len() <= MAX_CACHED_ITEMS {
-            if cache.entries.len() >= MAX_CACHED_LAYOUTS
+            while cache.entries.len() >= MAX_CACHED_LAYOUTS
                 || cache.cached_items + children.len() > MAX_CACHED_ITEMS
             {
-                cache.entries.clear();
-                cache.cached_items = 0;
+                let Some((stamp, oldest)) = cache.lru.pop_front() else {
+                    cache.entries.clear();
+                    cache.cached_items = 0;
+                    break;
+                };
+                if cache
+                    .entries
+                    .get(&oldest)
+                    .is_some_and(|(cur, _)| *cur == stamp)
+                    && let Some((_, evicted)) = cache.entries.remove(&oldest)
+                {
+                    cache.cached_items = cache.cached_items.saturating_sub(evicted.items.len());
+                }
             }
+            cache.clock = cache.clock.wrapping_add(1);
+            let key: Box<[u64]> = cache.scratch.as_slice().into();
             cache.cached_items += children.len();
-            cache
-                .entries
-                .insert(cache.scratch.as_slice().into(), plan.clone());
+            cache.lru.push_back((cache.clock, key.clone()));
+            cache.entries.insert(key, (cache.clock, plan.clone()));
         }
         Ok(plan)
     }

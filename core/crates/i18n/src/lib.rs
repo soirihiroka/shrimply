@@ -6,7 +6,7 @@ rust_i18n::i18n!("locales", fallback = "en");
 const DEFAULT_LOCALE: &str = "en";
 const SUPPORTED_LOCALES: &[&str] = &[
     "en", "es", "fr", "de", "ja", "zh-CN", "zh-TW", "ko", "pt", "ru", "tr", "it", "id", "pl", "ar",
-    "vi", "hi",
+    "vi", "hi", "he",
 ];
 
 pub fn init_system_locale() {
@@ -60,6 +60,9 @@ fn normalize_locale(locale: &str) -> String {
             "zh-CN"
         }
         .to_string();
+    }
+    if language == "iw" {
+        return "he".to_string();
     }
     language.to_string()
 }

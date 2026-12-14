@@ -3,7 +3,7 @@ use crate::{RgbaReadback, gpu};
 use bytemuck::{Pod, Zeroable};
 use panko::{Affine2, Vec2};
 use shrimply_resource_pipeline::cache::Cache;
-use std::{collections::HashMap, ops::Range, sync::Arc};
+use std::{collections::{HashMap, HashSet}, ops::Range, sync::Arc};
 use wgpu::{AddressMode, BufferBindingType, BufferUsages, LoadOp, ShaderStages, StoreOp};
 
 const FLAT_SAMPLES: u32 = 1;
@@ -214,14 +214,17 @@ struct RetainedLayer {
     image: Arc<wgpu::BindGroup>,
 }
 
+type TextureBindings = Vec<((wgpu::TextureView, ImageSampling), Arc<wgpu::BindGroup>)>;
+
 #[derive(Default)]
 struct FrameData {
     #[cfg(target_arch = "wasm32")]
     video_images: HashMap<u32, std::rc::Rc<CachedImage>>,
-    used_images: Vec<(u64, wgpu::TextureFormat)>,
+    used_images: HashSet<(u64, wgpu::TextureFormat)>,
     shader_images: HashMap<usize, Arc<wgpu::BindGroup>>,
-    texture_bindings: HashMap<(wgpu::TextureView, ImageSampling), Arc<wgpu::BindGroup>>,
+    texture_bindings: TextureBindings,
     tiles: HashMap<TileKey, Arc<wgpu::BindGroup>>,
+    layer_slots: HashMap<(scratch::Kind, [u32; 2]), usize>,
     tile_pixels: usize,
     retained_pixels: usize,
     vertices: Vec<Vertex>,
@@ -232,6 +235,7 @@ struct FrameData {
     edges: Vec<[f32; 4]>,
     area: area::AreaScratch,
     last_clips: Option<(usize, [u32; 2], [u32; 2])>,
+    clip_ranges: HashMap<(usize, [u32; 2]), [u32; 2]>,
     passes: Vec<Pass>,
 }
 
@@ -245,6 +249,7 @@ impl FrameData {
         self.shader_images.clear();
         self.texture_bindings.clear();
         self.tiles.clear();
+        self.layer_slots.clear();
         self.tile_pixels = 0;
         self.retained_pixels = 0;
         self.vertices.clear();
@@ -254,6 +259,7 @@ impl FrameData {
         self.clips.clear();
         self.edges.clear();
         self.last_clips = None;
+        self.clip_ranges.clear();
         self.passes.clear();
     }
 }
@@ -317,8 +323,9 @@ pub struct GpuRenderer {
     images: Cache<(u64, wgpu::TextureFormat), CachedImage>,
     sampled_tiles: Cache<TileKey, wgpu::BindGroup>,
     retained_layers: Cache<TileKey, RetainedLayer>,
-    prev_texture_bindings: HashMap<(wgpu::TextureView, ImageSampling), Arc<wgpu::BindGroup>>,
-    input_textures: HashMap<u64, (Arc<wgpu::BindGroup>, bool)>,
+    prev_texture_bindings: TextureBindings,
+    input_textures: HashMap<u64, (wgpu::TextureView, bool)>,
+    shader_digests: HashMap<String, [u8; 32]>,
     #[cfg(target_arch = "wasm32")]
     external_pipeline: std::cell::OnceCell<(wgpu::BindGroupLayout, wgpu::RenderPipeline)>,
     #[cfg(target_arch = "wasm32")]
@@ -408,8 +415,9 @@ impl GpuRenderer {
             // Independent of glyph/icon eviction. Bounded even when a scrolling
             // view generates a new display list on every frame.
             retained_layers: Cache::new(128 * 1024 * 1024, 512),
-            prev_texture_bindings: HashMap::new(),
+            prev_texture_bindings: Vec::new(),
             input_textures: HashMap::new(),
+            shader_digests: HashMap::new(),
             #[cfg(target_arch = "wasm32")]
             external_pipeline: Default::default(),
             #[cfg(target_arch = "wasm32")]
@@ -544,8 +552,7 @@ impl GpuRenderer {
                 view.texture().format(),
                 RGBA | wgpu::TextureFormat::Bgra8Unorm
             );
-            let bind = Arc::new(self.bind_image(&self.linear_sampler, &view));
-            self.input_textures.insert(id, (bind, normalized));
+            self.input_textures.insert(id, (view, normalized));
         }
         let result = self.render(size, commands, target, clear);
         self.input_textures.clear();
@@ -992,34 +999,27 @@ impl GpuRenderer {
                             view,
                             sampling,
                             premultiplied,
-                        }) => {
-                            let group = match frame.texture_bindings.entry((view.clone(), sampling))
-                            {
-                                std::collections::hash_map::Entry::Occupied(entry) => {
-                                    entry.get().clone()
-                                }
-                                std::collections::hash_map::Entry::Vacant(entry) => {
-                                    let group = self
-                                        .prev_texture_bindings
-                                        .remove(entry.key())
-                                        .unwrap_or_else(|| {
-                                            Arc::new(
-                                                self.bind_image(self.image_sampler(sampling), view),
-                                            )
-                                        });
-                                    entry.insert(group).clone()
-                                }
-                            };
-                            (group, image_flags(sampling, premultiplied), None)
-                        }
-                        Some(Image::Input(id)) => (
-                            self.input_textures
-                                .get(&id)
-                                .map(|(bind, _)| bind.clone())
-                                .ok_or("Ika render input was not imported")?,
-                            image_flags(ImageSampling::Linear, true),
+                        }) => (
+                            self.texture_binding(view, sampling, &mut frame.texture_bindings),
+                            image_flags(sampling, premultiplied),
                             None,
                         ),
+                        Some(Image::Input(id)) => {
+                            let view = self
+                                .input_textures
+                                .get(&id)
+                                .map(|(view, _)| view.clone())
+                                .ok_or("Ika render input was not imported")?;
+                            (
+                                self.texture_binding(
+                                    &view,
+                                    ImageSampling::Linear,
+                                    &mut frame.texture_bindings,
+                                ),
+                                image_flags(ImageSampling::Linear, true),
+                                None,
+                            )
+                        }
                         #[cfg(target_arch = "wasm32")]
                         Some(Image::WebVideo {
                             frame: pixels,
@@ -1108,8 +1108,7 @@ impl GpuRenderer {
                         )?);
                     }
                     let mut program = self.meshes.prepare(
-                        &self.device,
-                        &self.queue,
+                        (&self.device, &self.queue),
                         &self.scene_layout,
                         self.format,
                         [mesh.vertex, mesh.fragment],
@@ -1346,10 +1345,15 @@ impl GpuRenderer {
                     )?;
                     if let LayerEffect::Pixel(effect) = effect {
                         effect.validate()?;
+                        let filter_slot = frame
+                            .layer_slots
+                            .entry((scratch::Kind::FilteredLayer, child_target.size))
+                            .and_modify(|s| *s += 1)
+                            .or_insert(0);
                         let filtered = self.scratch_target(
                             scratch::Kind::FilteredLayer,
                             child_target.size,
-                            pass,
+                            *filter_slot,
                         );
                         view = filtered.view.clone();
                         scratch = Some(filtered);
@@ -1430,7 +1434,13 @@ impl GpuRenderer {
             );
             (view, None)
         } else {
-            let target = self.scratch_target(scratch::Kind::ResolvedLayer, target.size, pass);
+            let resolved_slot = frame
+                .layer_slots
+                .entry((scratch::Kind::ResolvedLayer, target.size))
+                .and_modify(|s| *s += 1)
+                .or_insert(0);
+            let target =
+                self.scratch_target(scratch::Kind::ResolvedLayer, target.size, *resolved_slot);
             (target.view.clone(), Some(target))
         };
         frame.passes.push(Pass {
@@ -1517,6 +1527,43 @@ impl GpuRenderer {
         }
     }
 
+    pub(super) fn shader_digest(&mut self, wgsl: &str) -> [u8; 32] {
+        if let Some(&digest) = self.shader_digests.get(wgsl) {
+            return digest;
+        }
+        let digest = shrimply_resource_pipeline::fingerprint::digest_bytes(wgsl.as_bytes());
+        if self.shader_digests.len() >= 64 {
+            self.shader_digests.clear();
+        }
+        self.shader_digests.insert(wgsl.to_owned(), digest);
+        digest
+    }
+
+    fn texture_binding(
+        &mut self,
+        view: &wgpu::TextureView,
+        sampling: ImageSampling,
+        frame_bindings: &mut TextureBindings,
+    ) -> Arc<wgpu::BindGroup> {
+        if let Some((_, group)) = frame_bindings
+            .iter()
+            .find(|((v, s), _)| v == view && *s == sampling)
+        {
+            return group.clone();
+        }
+        let group = if let Some(pos) = self
+            .prev_texture_bindings
+            .iter()
+            .position(|((v, s), _)| v == view && *s == sampling)
+        {
+            self.prev_texture_bindings.swap_remove(pos).1
+        } else {
+            Arc::new(self.bind_image(self.image_sampler(sampling), view))
+        };
+        frame_bindings.push(((view.clone(), sampling), group.clone()));
+        group
+    }
+
     fn image(
         &mut self,
         revision: u64,
@@ -1524,7 +1571,7 @@ impl GpuRenderer {
         pixels: &[u8],
         repeat: bool,
         sampling: ImageSampling,
-        used: &mut Vec<(u64, wgpu::TextureFormat)>,
+        used: &mut HashSet<(u64, wgpu::TextureFormat)>,
     ) -> Result<Arc<wgpu::BindGroup>, String> {
         let format = if repeat {
             wgpu::TextureFormat::R8Unorm
@@ -1558,12 +1605,10 @@ impl GpuRenderer {
         size: [u32; 2],
         pixels: &[u8],
         format: wgpu::TextureFormat,
-        used: &mut Vec<(u64, wgpu::TextureFormat)>,
+        used: &mut HashSet<(u64, wgpu::TextureFormat)>,
     ) -> Result<Arc<CachedImage>, String> {
         let key = (revision, format);
-        if !used.contains(&key) {
-            used.push(key);
-        }
+        used.insert(key);
         if let Some(image) = self.images.get(&key) {
             return Ok(image);
         }
@@ -2073,6 +2118,9 @@ impl FrameData {
             && prev_origin == region.origin
         {
             range
+        } else if let Some(&range) = self.clip_ranges.get(&(clips_ptr, region.origin)) {
+            self.last_clips = Some((clips_ptr, region.origin, range));
+            range
         } else {
             let start = self.clips.len() as u32;
             self.clips.extend(primitive.clips.iter().map(|clip| {
@@ -2109,6 +2157,7 @@ impl FrameData {
             }));
             let range = [start, self.clips.len() as u32];
             self.last_clips = Some((clips_ptr, region.origin, range));
+            self.clip_ranges.insert((clips_ptr, region.origin), range);
             range
         };
         let (axis, radial, radial_mode) = match primitive.brush.gradient {

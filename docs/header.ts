@@ -8,6 +8,7 @@ function normalizeLocale(tag: string) {
     return parts.some((part) => part === "hant" || part === "tw" || part === "hk" || part === "mo")
       ? "zh-TW" : "zh-CN";
   }
+  if (language === "iw") return "he";
   return language;
 }
 

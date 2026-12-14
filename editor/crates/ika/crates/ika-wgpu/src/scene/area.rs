@@ -408,10 +408,7 @@ impl QuadEmitter {
         &self,
         frame: &mut FrameData,
         v_base: &mut u32,
-        x0: f32,
-        x1: f32,
-        y0: f32,
-        y1: f32,
+        [x0, x1, y0, y1]: [f32; 4],
         uv: [f32; 2],
     ) {
         let nx0 = x0 * self.inv_w2 - 1.;
@@ -494,10 +491,7 @@ impl QuadEmitter {
             self.push_quad(
                 frame,
                 &mut v_base,
-                s.x0 as f32,
-                s.x1 as f32,
-                y0,
-                y0 + rows,
+                [s.x0 as f32, s.x1 as f32, y0, y0 + rows],
                 uv,
             );
         }
@@ -545,7 +539,7 @@ impl QuadEmitter {
                 continue;
             }
             let uv = [(base_edge + s.rel_base as usize) as f32, s.edge_count as f32];
-            self.push_quad(frame, &mut v_base, x0, x1, y0, y1, uv);
+            self.push_quad(frame, &mut v_base, [x0, x1, y0, y1], uv);
         }
         Ok(())
     }
@@ -555,10 +549,7 @@ impl QuadEmitter {
         frame: &mut FrameData,
         base_edge: usize,
         strips: &[LocalStrip],
-        sx0: f32,
-        sx1: f32,
-        sy_base: f32,
-        size_y: f32,
+        [sx0, sx1, sy_base, size_y]: [f32; 4],
     ) -> Result<(), String> {
         let strip_count = strips.len();
         if strip_count == 0 {
@@ -587,7 +578,7 @@ impl QuadEmitter {
                 continue;
             }
             let uv = [(base_edge + s.rel_base as usize) as f32, s.edge_count as f32];
-            self.push_quad(frame, &mut v_base, sx0, sx1, y0, y1, uv);
+            self.push_quad(frame, &mut v_base, [sx0, sx1, y0, y1], uv);
         }
         Ok(())
     }
@@ -1088,10 +1079,7 @@ impl FrameData {
                 self,
                 base_edge,
                 &cached.strips,
-                sx0,
-                sx1_cached,
-                sy_base,
-                size.y,
+                [sx0, sx1_cached, sy_base, size.y],
             )?;
             scratch.cache.frame_bases.insert(local_key, base_edge);
             scratch.cache.last_edges_len = self.edges.len();

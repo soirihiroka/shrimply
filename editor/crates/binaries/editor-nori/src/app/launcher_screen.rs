@@ -7,6 +7,7 @@ use nori_ui::{ControlEvent, Layer, Mount, canvas::Rect};
 use std::time::Duration;
 
 const SEARCH_DELAY: Duration = Duration::from_millis(150);
+const PULL_REFRESH_MIN_SPIN: Duration = Duration::from_millis(750);
 
 pub struct LauncherScreen {
     pub model: launcher::Launcher,
@@ -24,6 +25,7 @@ pub struct LauncherScreen {
     set_projects: WriteSignal<Vec<ProjectRow>>,
     #[cfg(not(target_arch = "wasm32"))]
     refresh_queued: bool,
+    refresh_hold_until: Option<Instant>,
     search_deadline: Option<Instant>,
 }
 
@@ -90,6 +92,7 @@ impl LauncherScreen {
             catalog_load: None,
             #[cfg(not(target_arch = "wasm32"))]
             refresh_queued: false,
+            refresh_hold_until: None,
             search_deadline: None,
         }
     }
@@ -100,8 +103,26 @@ impl LauncherScreen {
         self.projects_rev = self.projects_rev.wrapping_add(1);
     }
 
+    pub fn start_pull_refresh(&mut self) {
+        self.refresh_hold_until = Some(Instant::now() + PULL_REFRESH_MIN_SPIN);
+    }
+
     pub fn refreshing(&self) -> bool {
         self.catalog_load.is_some()
+            || self
+                .refresh_hold_until
+                .is_some_and(|until| Instant::now() < until)
+    }
+
+    pub fn poll_refresh_hold(&mut self) -> bool {
+        if self
+            .refresh_hold_until
+            .is_some_and(|until| Instant::now() >= until)
+        {
+            self.refresh_hold_until = None;
+            return true;
+        }
+        false
     }
 
     pub fn update_search(&mut self) {
@@ -172,7 +193,7 @@ impl App {
             let Screen::Launcher(launcher) = &mut self.screen else {
                 return;
             };
-            if launcher.refreshing() {
+            if launcher.catalog_load.is_some() {
                 launcher.refresh_queued = true;
                 return;
             }

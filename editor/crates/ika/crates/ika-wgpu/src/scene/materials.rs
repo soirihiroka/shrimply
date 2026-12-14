@@ -1066,7 +1066,8 @@ impl<'a> FlatFrame<'a> {
             gpu.apply_filter(encoder, pass);
             return;
         };
-        let backdrop = gpu.scratch_target(scratch::Kind::Backdrop, pass.size, level);
+        let mut slot = 0usize;
+        let mut backdrop = gpu.scratch_target(scratch::Kind::Backdrop, pass.size, level * 2);
         {
             let mut before = begin(
                 encoder,
@@ -1093,10 +1094,13 @@ impl<'a> FlatFrame<'a> {
             // A dependent layer reads a resolved snapshot, then blends its
             // complete result back into the preserved parent's samples.
             let filtered = self.prepare_backdrop_batch(encoder, level, &backdrop, batch);
-            let (resolve, store) = if next_backdrop.is_some() {
-                (&backdrop.view, wgpu::StoreOp::Store)
-            } else {
-                (&pass.target, wgpu::StoreOp::Discard)
+            let next_target = next_backdrop.map(|_| {
+                slot = 1 - slot;
+                gpu.scratch_target(scratch::Kind::Backdrop, pass.size, level * 2 + slot)
+            });
+            let (resolve, store) = match &next_target {
+                Some(target) => (&target.view, wgpu::StoreOp::Store),
+                None => (&pass.target, wgpu::StoreOp::Discard),
             };
             {
                 let mut rp = begin(encoder, msaa, Some(resolve), wgpu::LoadOp::Load, store);
@@ -1108,9 +1112,12 @@ impl<'a> FlatFrame<'a> {
                     &pass.draws[batch_end..segment_end],
                 );
             }
-            match next_backdrop {
-                Some(next) => index = next,
-                None => break,
+            match (next_backdrop, next_target) {
+                (Some(next), Some(target)) => {
+                    backdrop = target;
+                    index = next;
+                }
+                _ => break,
             }
         }
         gpu.apply_filter(encoder, pass);
@@ -1123,10 +1130,82 @@ impl<'a> FlatFrame<'a> {
         backdrop: &scratch::Target,
         batch: &[Draw],
     ) -> Vec<Option<Arc<scratch::Target>>> {
-        let mut filtered = Vec::with_capacity(batch.len());
-        for draw in batch {
-            filtered.push(self.prepare_backdrop(encoder, level, backdrop, draw));
+        let mut filtered = vec![None; batch.len()];
+        let mut touched_sizes: Vec<[u32; 2]> = Vec::new();
+        let mut group: Vec<(usize, &Prepared, &BlurPlan)> = Vec::new();
+        let mut group_size: Option<[u32; 2]> = None;
+
+        let flush_group = |this: &Self,
+                           encoder: &mut wgpu::CommandEncoder,
+                           group: &mut Vec<(usize, &Prepared, &BlurPlan)>,
+                           group_size: &mut Option<[u32; 2]>,
+                           touched_sizes: &mut Vec<[u32; 2]>,
+                           filtered: &mut [Option<Arc<scratch::Target>>]| {
+            let Some(size) = group_size.take() else {
+                return;
+            };
+            let first_touch = !touched_sizes.contains(&size);
+            if first_touch {
+                touched_sizes.push(size);
+            }
+            let result = this.blur_backdrop_group(
+                encoder,
+                level,
+                &backdrop.view,
+                size,
+                group,
+                first_touch,
+            );
+            for (idx, _, _) in group.drain(..) {
+                filtered[idx] = Some(result.clone());
+            }
+        };
+
+        for (idx, draw) in batch.iter().enumerate() {
+            match &draw.kind {
+                DrawKind::Material(material) => {
+                    let Some(plan) = material.blur.as_ref() else {
+                        continue;
+                    };
+                    let compatible = group_size == Some(plan.size)
+                        && group.iter().all(|(_, _, prev)| {
+                            prev.sigma == plan.sigma
+                                || !rects_overlap(prev.scissors[0], plan.scissors[0])
+                        });
+                    if !compatible {
+                        flush_group(
+                            self,
+                            encoder,
+                            &mut group,
+                            &mut group_size,
+                            &mut touched_sizes,
+                            &mut filtered,
+                        );
+                        group_size = Some(plan.size);
+                    }
+                    group.push((idx, material, plan));
+                }
+                _ => {
+                    flush_group(
+                        self,
+                        encoder,
+                        &mut group,
+                        &mut group_size,
+                        &mut touched_sizes,
+                        &mut filtered,
+                    );
+                    filtered[idx] = self.prepare_backdrop(encoder, level, backdrop, draw);
+                }
+            }
         }
+        flush_group(
+            self,
+            encoder,
+            &mut group,
+            &mut group_size,
+            &mut touched_sizes,
+            &mut filtered,
+        );
         filtered
     }
 
@@ -1218,16 +1297,31 @@ impl<'a> FlatFrame<'a> {
         material: &Prepared,
     ) -> Option<Arc<scratch::Target>> {
         let plan = material.blur.as_ref()?;
+        Some(self.blur_backdrop_group(
+            encoder,
+            level,
+            backdrop,
+            plan.size,
+            &[(0, material, plan)],
+            false,
+        ))
+    }
+
+    fn blur_backdrop_group(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        level: usize,
+        backdrop: &wgpu::TextureView,
+        size: [u32; 2],
+        group: &[(usize, &Prepared, &BlurPlan)],
+        first_touch: bool,
+    ) -> Arc<scratch::Target> {
         let gpu = self.renderer;
         let [horizontal, result] = [
             scratch::Kind::BackdropHorizontal,
             scratch::Kind::BackdropGaussian,
         ]
-        .map(|kind| gpu.scratch_target(kind, plan.size, level));
-        let [from_backdrop, from_horizontal] = [backdrop, &horizontal.view].map(|source| {
-            gpu.materials
-                .bind(&gpu.device, Some(source), None, material)
-        });
+        .map(|kind| gpu.scratch_target(kind, size, level));
         let blur = gpu.materials.gaussian.get_or_init(|| {
             let layout = gpu::pipeline_layout(
                 &gpu.device,
@@ -1251,31 +1345,43 @@ impl<'a> FlatFrame<'a> {
                 1,
             )
         });
-        for (axis, ((target, bindings), [x, y, w, h])) in (0..2).zip(
-            [
-                (&horizontal.view, &from_backdrop),
-                (&result.view, &from_horizontal),
-            ]
-            .into_iter()
-            .zip(plan.scissors),
-        ) {
-            let mut p = begin(
-                encoder,
-                target,
-                None,
-                wgpu::LoadOp::Load,
-                wgpu::StoreOp::Store,
-            );
+        let dont_care = || {
+            // SAFETY: The Gaussian blur pipeline uses `blend: None` and overwrites every
+            // texel inside each draw's scissor rect; `blur_plan` pads horizontal scissors
+            // by the full vertical support so vertical taps never sample unwritten texels.
+            wgpu::LoadOp::DontCare(unsafe { wgpu::LoadOpDontCare::enabled() })
+        };
+        let load_h = dont_care();
+        let load_v = if first_touch {
+            dont_care()
+        } else {
+            wgpu::LoadOp::Load
+        };
+        for (axis, target, source, load) in [
+            (0u32, &horizontal.view, backdrop, load_h),
+            (1u32, &result.view, &horizontal.view, load_v),
+        ] {
+            let bindings: Vec<_> = group
+                .iter()
+                .map(|(_, material, _)| {
+                    gpu.materials
+                        .bind(&gpu.device, Some(source), None, material)
+                })
+                .collect();
+            let mut p = begin(encoder, target, None, load, wgpu::StoreOp::Store);
             p.set_pipeline(blur);
-            p.set_scissor_rect(x, y, w, h);
-            p.set_bind_group(
-                blur_bindings::SOURCE_GROUP,
-                bindings.as_ref(),
-                &[material.offset],
-            );
-            p.draw(0..3, axis..axis + 1);
+            for ((_, material, plan), binding) in group.iter().zip(&bindings) {
+                let [x, y, w, h] = plan.scissors[axis as usize];
+                p.set_scissor_rect(x, y, w, h);
+                p.set_bind_group(
+                    blur_bindings::SOURCE_GROUP,
+                    binding.as_ref(),
+                    &[material.offset],
+                );
+                p.draw(0..3, axis..axis + 1);
+            }
         }
-        Some(result)
+        result
     }
 
     fn blit_backdrop(&self, pass: &mut wgpu::RenderPass<'_>, source: &scratch::Target) {

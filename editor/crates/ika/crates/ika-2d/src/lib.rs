@@ -11,6 +11,38 @@ use std::cell::RefCell;
 thread_local! {
     static FILL_TESSELLATOR: RefCell<FillTessellator> = RefCell::new(FillTessellator::new());
     static STROKE_TESSELLATOR: RefCell<StrokeTessellator> = RefCell::new(StrokeTessellator::new());
+    static STROKE_MESH: RefCell<Mesh> = RefCell::new(VertexBuffers::new());
+    static HALF_EDGES: RefCell<Vec<((u64, u64), i32)>> = const { RefCell::new(Vec::new()) };
+}
+
+struct BudgetFlattened<'a, I> {
+    iter: I,
+    count: &'a mut usize,
+    limit: usize,
+    exceeded: &'a mut bool,
+}
+
+impl<I: Iterator<Item = lyon_path::Event<Point, Point>>> Iterator for BudgetFlattened<'_, I> {
+    type Item = lyon_path::PathEvent;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let event = self.iter.next()?;
+        *self.count += 1;
+        if *self.count > self.limit {
+            *self.exceeded = true;
+            return None;
+        }
+        Some(match event {
+            lyon_path::Event::Begin { at } => lyon_path::PathEvent::Begin { at },
+            lyon_path::Event::Line { from, to } => lyon_path::PathEvent::Line { from, to },
+            lyon_path::Event::End { last, first, close } => {
+                lyon_path::PathEvent::End { last, first, close }
+            }
+            lyon_path::Event::Quadratic { .. } | lyon_path::Event::Cubic { .. } => {
+                unreachable!("flattened iterator only emits linear events")
+            }
+        })
+    }
 }
 
 mod circular_arc;
@@ -135,88 +167,101 @@ pub fn stroke_edges(
         return Ok(Vec::new());
     }
     let tolerance = (FILL_TOLERANCE_PX / scale).max(0.001);
-    if path.iter().flattened(tolerance).take(limit + 1).count() > limit {
-        return Err("outline exceeds path rendering budget".into());
-    }
-    let mut mesh: Mesh = VertexBuffers::new();
-    STROKE_TESSELLATOR
-        .with_borrow_mut(|tessellator| {
-            tessellator.tessellate_path(
-                path,
+    STROKE_MESH.with_borrow_mut(|mesh| {
+        mesh.vertices.clear();
+        mesh.indices.clear();
+        let mut flattened_count = 0usize;
+        let mut exceeded = false;
+        let events = BudgetFlattened {
+            iter: path.iter().flattened(tolerance),
+            count: &mut flattened_count,
+            limit,
+            exceeded: &mut exceeded,
+        };
+        let result = STROKE_TESSELLATOR.with_borrow_mut(|tessellator| {
+            tessellator.tessellate(
+                events,
                 &stroke.with_tolerance(tolerance),
-                &mut BuffersBuilder::new(&mut mesh, |vertex: StrokeVertex| {
+                &mut BuffersBuilder::new(mesh, |vertex: StrokeVertex| {
                     vertex.position().to_array()
                 }),
             )
-        })
-        .map_err(|error| format!("path tessellation: {error:?}"))?;
-    if mesh
-        .vertices
-        .iter()
-        .any(|&[x, y]| !x.is_finite() || !y.is_finite())
-    {
-        return Err("outline exceeds path rendering budget".into());
-    }
-    let canonical = |[x, y]: [f32; 2]| {
-        [
-            if x == 0. { 0 } else { x.to_bits() },
-            if y == 0. { 0 } else { y.to_bits() },
-        ]
-    };
-    type HalfEdgeKey = ([u32; 2], [u32; 2]);
-    let mut half_edges: Vec<(HalfEdgeKey, i32)> = Vec::with_capacity(mesh.indices.len());
-    for triangle in mesh.indices.as_chunks::<3>().0 {
-        let p0 = mesh.vertices[triangle[0] as usize];
-        let mut p1 = mesh.vertices[triangle[1] as usize];
-        let mut p2 = mesh.vertices[triangle[2] as usize];
-        let cross = (f64::from(p1[0]) - f64::from(p0[0])) * (f64::from(p2[1]) - f64::from(p0[1]))
-            - (f64::from(p1[1]) - f64::from(p0[1])) * (f64::from(p2[0]) - f64::from(p0[0]));
-        if cross == 0. {
-            continue;
-        }
-        if cross < 0. {
-            std::mem::swap(&mut p1, &mut p2);
-        }
-        for (a, b) in [(p0, p1), (p1, p2), (p2, p0)] {
-            let ka = canonical(a);
-            let kb = canonical(b);
-            if ka < kb {
-                half_edges.push(((ka, kb), 1));
-            } else if kb < ka {
-                half_edges.push(((kb, ka), -1));
-            }
-        }
-    }
-    half_edges.sort_unstable_by_key(|&(key, _)| key);
-    let mut edges = Vec::new();
-    let mut i = 0;
-    while i < half_edges.len() {
-        let key = half_edges[i].0;
-        let mut count = half_edges[i].1;
-        i += 1;
-        while i < half_edges.len() && half_edges[i].0 == key {
-            count += half_edges[i].1;
-            i += 1;
-        }
-        if count == 0 {
-            continue;
-        }
-        let (a, b) = if count > 0 { key } else { (key.1, key.0) };
-        let edge = [
-            f32::from_bits(a[0]),
-            f32::from_bits(a[1]),
-            f32::from_bits(b[0]),
-            f32::from_bits(b[1]),
-        ];
-        let repeat = count.unsigned_abs() as usize;
-        if edges.len().saturating_add(repeat) > limit {
+        });
+        if exceeded {
             return Err("outline exceeds path rendering budget".into());
         }
-        for _ in 0..repeat {
-            edges.push(edge);
+        result.map_err(|error| format!("path tessellation: {error:?}"))?;
+        if mesh
+            .vertices
+            .iter()
+            .any(|&[x, y]| !x.is_finite() || !y.is_finite())
+        {
+            return Err("outline exceeds path rendering budget".into());
         }
-    }
-    Ok(edges)
+        let pack = |[x, y]: [f32; 2]| -> u64 {
+            let xb = if x == 0. { 0 } else { x.to_bits() };
+            let yb = if y == 0. { 0 } else { y.to_bits() };
+            (u64::from(xb) << 32) | u64::from(yb)
+        };
+        HALF_EDGES.with_borrow_mut(|half_edges| {
+            half_edges.clear();
+            half_edges.reserve(mesh.indices.len());
+            for triangle in mesh.indices.as_chunks::<3>().0 {
+                let p0 = mesh.vertices[triangle[0] as usize];
+                let mut p1 = mesh.vertices[triangle[1] as usize];
+                let mut p2 = mesh.vertices[triangle[2] as usize];
+                let cross = (f64::from(p1[0]) - f64::from(p0[0]))
+                    * (f64::from(p2[1]) - f64::from(p0[1]))
+                    - (f64::from(p1[1]) - f64::from(p0[1]))
+                        * (f64::from(p2[0]) - f64::from(p0[0]));
+                if cross == 0. {
+                    continue;
+                }
+                if cross < 0. {
+                    std::mem::swap(&mut p1, &mut p2);
+                }
+                for (a, b) in [(p0, p1), (p1, p2), (p2, p0)] {
+                    let ka = pack(a);
+                    let kb = pack(b);
+                    if ka < kb {
+                        half_edges.push(((ka, kb), 1));
+                    } else if kb < ka {
+                        half_edges.push(((kb, ka), -1));
+                    }
+                }
+            }
+            half_edges.sort_unstable_by_key(|&(key, _)| key);
+            let mut edges = Vec::new();
+            let mut i = 0;
+            while i < half_edges.len() {
+                let key = half_edges[i].0;
+                let mut count = half_edges[i].1;
+                i += 1;
+                while i < half_edges.len() && half_edges[i].0 == key {
+                    count += half_edges[i].1;
+                    i += 1;
+                }
+                if count == 0 {
+                    continue;
+                }
+                let (a, b) = if count > 0 { key } else { (key.1, key.0) };
+                let edge = [
+                    f32::from_bits((a >> 32) as u32),
+                    f32::from_bits(a as u32),
+                    f32::from_bits((b >> 32) as u32),
+                    f32::from_bits(b as u32),
+                ];
+                let repeat = count.unsigned_abs() as usize;
+                if edges.len().saturating_add(repeat) > limit {
+                    return Err("outline exceeds path rendering budget".into());
+                }
+                for _ in 0..repeat {
+                    edges.push(edge);
+                }
+            }
+            Ok(edges)
+        })
+    })
 }
 
 pub type Mesh = VertexBuffers<[f32; 2], u32>;
@@ -283,30 +328,40 @@ fn tessellate_vertices<T>(
 ) -> Result<VertexBuffers<T, u32>, String> {
     let mut mesh = VertexBuffers::new();
     // Refuse unbounded subdivision before admitting a tessellated path to the frame.
-    let path_cost = path.iter().flattened(tolerance).take(*work + 1).count();
-    *work = work
-        .checked_sub(path_cost)
-        .ok_or("path rendering exceeds render work budget")?;
-    if let Some(stroke) = stroke {
+    let mut path_cost = 0usize;
+    let mut exceeded = false;
+    let events = BudgetFlattened {
+        iter: path.iter().flattened(tolerance),
+        count: &mut path_cost,
+        limit: *work,
+        exceeded: &mut exceeded,
+    };
+    let result = if let Some(stroke) = stroke {
         STROKE_TESSELLATOR.with_borrow_mut(|tessellator| {
-            tessellator.tessellate_path(
-                path,
+            tessellator.tessellate(
+                events,
                 &stroke.with_tolerance(tolerance),
                 &mut BuffersBuilder::new(&mut mesh, stroke_vertex),
             )
         })
     } else {
         FILL_TESSELLATOR.with_borrow_mut(|tessellator| {
-            tessellator.tessellate_path(
-                path,
+            tessellator.tessellate(
+                events,
                 &FillOptions::default()
                     .with_fill_rule(fill)
                     .with_tolerance(tolerance),
                 &mut BuffersBuilder::new(&mut mesh, fill_vertex),
             )
         })
+    };
+    if exceeded {
+        return Err("path rendering exceeds render work budget".into());
     }
-    .map_err(|error| format!("path tessellation: {error:?}"))?;
+    *work = work
+        .checked_sub(path_cost)
+        .ok_or("path rendering exceeds render work budget")?;
+    result.map_err(|error| format!("path tessellation: {error:?}"))?;
     *work = work
         .checked_sub(mesh.indices.len())
         .ok_or("path triangles exceed render work budget")?;

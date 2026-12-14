@@ -63,7 +63,7 @@ pub use label::{Label, Readout};
 pub use list_item::ListItem;
 pub use modal::{BackPreview, Modal};
 pub use nori::input::drag;
-pub use nori::virtual_list::{RecyclePool, VariableHeights, VirtualList};
+pub use nori::virtual_list::{RecyclePool, ScrollInput, VariableHeights, VirtualList};
 pub use nori_frame as frame;
 pub use nori_input::{
     AutoScroll, ControlEvent, Dispatch, Pointer, Progress, Role, ScrollAxes, accesskit,

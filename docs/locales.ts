@@ -4,7 +4,7 @@ export const defaultLocale = "en" as const;
 
 export type LocaleCode =
   | "en" | "es" | "fr" | "de" | "ja" | "zh-CN" | "zh-TW"
-  | "ko" | "pt" | "ru" | "tr" | "it" | "id" | "pl" | "ar" | "vi" | "hi";
+  | "ko" | "pt" | "ru" | "tr" | "it" | "id" | "pl" | "ar" | "vi" | "hi" | "he";
 
 export type Locale = {
   code: LocaleCode;

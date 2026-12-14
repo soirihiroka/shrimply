@@ -153,29 +153,31 @@ pub(super) fn shape(
     });
     let font_key = FontKey::of(font);
     let epoch = matches!(font, Font::Family(_)).then(portable::epoch);
-    let lookup_or_shape = |target_recipe: Option<Recipe>| -> Result<Arc<(Font, Arc<ShapedText>, f32)>, String> {
-        let key = ShapeKey {
-            font: font_key.clone(),
-            epoch,
-            text: text.to_owned(),
-            size,
-            weight,
-            italic,
-            recipe: target_recipe,
+    let lookup_or_shape =
+        |target_recipe: Option<Recipe>| -> Result<Arc<(Font, Arc<ShapedText>, f32)>, String> {
+            let key = ShapeKey {
+                font: font_key.clone(),
+                epoch,
+                text: text.to_owned(),
+                size,
+                weight,
+                italic,
+                recipe: target_recipe,
+            };
+            CACHE.get_or_try_insert_with(key, || {
+                let layout =
+                    paragraph_layout(font, text, size, weight, italic, target_recipe, &mut [])?;
+                let full_width = layout.full_width();
+                let shape = shape_outlines(font, &layout, max_bytes)?;
+                let retained = text.len()
+                    + std::mem::size_of_val(shape.outline.as_slice())
+                    + match font {
+                        Font::Asset(bytes) => bytes.len(),
+                        Font::Family(names) => names.iter().map(String::len).sum(),
+                    };
+                Ok((Arc::new((font.clone(), shape, full_width)), retained))
+            })
         };
-        CACHE.get_or_try_insert_with(key, || {
-            let layout = paragraph_layout(font, text, size, weight, italic, target_recipe, &mut [])?;
-            let full_width = layout.full_width();
-            let shape = shape_outlines(font, &layout, max_bytes)?;
-            let retained = text.len()
-                + std::mem::size_of_val(shape.outline.as_slice())
-                + match font {
-                    Font::Asset(bytes) => bytes.len(),
-                    Font::Family(names) => names.iter().map(String::len).sum(),
-                };
-            Ok((Arc::new((font.clone(), shape, full_width)), retained))
-        })
-    };
     if let Some(r) = recipe
         && let Some(max_w) = r.width
     {

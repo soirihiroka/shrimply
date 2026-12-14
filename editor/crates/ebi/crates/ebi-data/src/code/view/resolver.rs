@@ -334,42 +334,42 @@ pub fn resolve_pending(element: &mut Element, _time: Fraction) -> Result<(), Str
                 PatchAnimation::Morph,
             )
         };
-    let (resolved, mut children, mut size, has_cursors) = if raw_progress == 0.into() || raw_progress == 1.into()
-    {
-        let snapshot = if raw_progress == 0.into() { &from } else { &to };
-        let resolved = endpoint(&element.id, snapshot, recipe, &element.layout.text.cursors)?;
-        let children = resolved.elements.clone();
-        let size = resolved.size;
-        (resolved, children, size, true)
-    } else {
-        let old = endpoint(&element.id, &from, recipe, &[])?;
-        let new = endpoint(&element.id, &to, recipe, &element.layout.text.cursors)?;
-        let (progress, fold) = if animation == PatchAnimation::Collapse {
-            // Whitespace that joins logical lines has no separate body viewport.
-            let fold = if recipe.white_space.preserves_newlines() {
-                fold_clip(&element.id, &from, &to, &old, &new, appearance)?
-            } else {
-                None
-            };
-            (appearance, fold)
+    let (resolved, mut children, mut size, has_cursors) =
+        if raw_progress == 0.into() || raw_progress == 1.into() {
+            let snapshot = if raw_progress == 0.into() { &from } else { &to };
+            let resolved = endpoint(&element.id, snapshot, recipe, &element.layout.text.cursors)?;
+            let children = resolved.elements.clone();
+            let size = resolved.size;
+            (resolved, children, size, true)
         } else {
-            (progress, None)
+            let old = endpoint(&element.id, &from, recipe, &[])?;
+            let new = endpoint(&element.id, &to, recipe, &element.layout.text.cursors)?;
+            let (progress, fold) = if animation == PatchAnimation::Collapse {
+                // Whitespace that joins logical lines has no separate body viewport.
+                let fold = if recipe.white_space.preserves_newlines() {
+                    fold_clip(&element.id, &from, &to, &old, &new, appearance)?
+                } else {
+                    None
+                };
+                (appearance, fold)
+            } else {
+                (progress, None)
+            };
+            let children = transition::sample(
+                &old.tokens,
+                &new.tokens,
+                progress,
+                appearance,
+                raw_progress,
+                animation,
+                fold,
+            )?;
+            let size = [
+                math::motion_lerp(old.size[0], new.size[0], progress, true)?.max(0.),
+                math::motion_lerp(old.size[1], new.size[1], progress, true)?.max(0.),
+            ];
+            (new, children, size, false)
         };
-        let children = transition::sample(
-            &old.tokens,
-            &new.tokens,
-            progress,
-            appearance,
-            raw_progress,
-            animation,
-            fold,
-        )?;
-        let size = [
-            math::motion_lerp(old.size[0], new.size[0], progress, true)?.max(0.),
-            math::motion_lerp(old.size[1], new.size[1], progress, true)?.max(0.),
-        ];
-        (new, children, size, false)
-    };
     if animation == PatchAnimation::Typewriter
         && raw_progress > 0.into()
         && raw_progress < 1.into()

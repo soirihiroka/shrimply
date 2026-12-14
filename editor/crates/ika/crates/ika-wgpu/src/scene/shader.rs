@@ -117,7 +117,7 @@ impl GpuRenderer {
         shader: Shader<'_>,
         slot: usize,
     ) -> Result<Arc<wgpu::BindGroup>, String> {
-        let program = digest_bytes(shader.wgsl.as_bytes());
+        let program = self.shader_digest(shader.wgsl);
         let key = TargetKey {
             program,
             size: shader.size,

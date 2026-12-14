@@ -7,28 +7,60 @@ import scene_geometry;
 #include "surface_parameters.slang"
 
 // Draw the original controls over an accent-tinted Gaussian halo.
-float4 outline_layer(float2 uv, float sigma, float alpha_gain, float4 tint) {
-    let size = int2(texture_size(ika_surface_layer));
-    let source = ika_surface_layer.SampleLevel(image_sampler, uv, 0.0);
+float4 outline_layer(float2 uv, float4 source, float sigma, float alpha_gain, float4 tint) {
     if (sigma <= 0.0 || alpha_gain <= 0.0 || tint.a <= 0.0 || source.a >= 1.0) {
         return source;
     }
+    let size = int2(texture_size(ika_surface_layer));
     let center = int2(uv * float2(size));
     let radius = int(ceil(3.0 * sigma));
-    let coefficient = -0.5 / (sigma * sigma);
+    // Separable Gaussian weight product w(x, y) = w(x) * w(y) using 1 exp() per pixel.
+    let inv_sigma = 1.0 / sigma;
+    let g = exp(-0.5 * inv_sigma * inv_sigma);
+    let d = g * g;
     float alpha = 0.0;
-    float total = 0.0;
-    for (int y = -radius; y <= radius; y += 1) {
-        for (int x = -radius; x <= radius; x += 1) {
-            let delta = int2(x, y);
-            let point = center + delta;
-            let weight = exp(float(x * x + y * y) * coefficient);
-            total += weight;
-            if (all(point >= int2(0)) && all(point < size)) {
-                alpha += ika_surface_layer.Load(int3(point, 0)).a * weight;
-            }
+    float weight_1d = 1.0;
+    float wy = 1.0;
+    float my = g;
+    for (int y = 0; y <= radius; y += 1) {
+        if (y > 0) {
+            wy *= my;
+            my *= d;
+            weight_1d += 2.0 * wy;
         }
+        let y_pos = center.y + y;
+        let y_neg = center.y - y;
+        let in_pos_y = y_pos >= 0 && y_pos < size.y;
+        let in_neg_y = y > 0 && y_neg >= 0 && y_neg < size.y;
+        if (!in_pos_y && !in_neg_y) {
+            continue;
+        }
+        float row_alpha = 0.0;
+        float wx = 1.0;
+        float mx = g;
+        for (int x = 0; x <= radius; x += 1) {
+            if (x > 0) {
+                wx *= mx;
+                mx *= d;
+            }
+            let x_pos = center.x + x;
+            let x_neg = center.x - x;
+            let in_pos_x = x_pos >= 0 && x_pos < size.x;
+            let in_neg_x = x > 0 && x_neg >= 0 && x_neg < size.x;
+            float tap = 0.0;
+            if (in_pos_y) {
+                if (in_pos_x) { tap += ika_surface_layer.Load(int3(x_pos, y_pos, 0)).a; }
+                if (in_neg_x) { tap += ika_surface_layer.Load(int3(x_neg, y_pos, 0)).a; }
+            }
+            if (in_neg_y) {
+                if (in_pos_x) { tap += ika_surface_layer.Load(int3(x_pos, y_neg, 0)).a; }
+                if (in_neg_x) { tap += ika_surface_layer.Load(int3(x_neg, y_neg, 0)).a; }
+            }
+            row_alpha += tap * wx;
+        }
+        alpha += row_alpha * wy;
     }
+    let total = weight_1d * weight_1d;
     let halo = min(alpha / total * alpha_gain, 1.0) * tint.a * (1.0 - source.a);
     return source + float4(tint.rgb * halo, halo);
 }
@@ -228,30 +260,34 @@ float4 material(SurfaceInput input) {
     let settings = param(0u);
     let effect = uint(settings.x);
     let opacity = settings.y;
-    let source = ika_surface_layer.SampleLevel(image_sampler, input.uv, 0.0);
     switch (effect) {
         case 1u: {
+            let source = ika_surface_layer.SampleLevel(image_sampler, input.uv, 0.0);
             let linear_space = settings.w != 0.0;
             let foreground = for_compositing(source, linear_space) * opacity;
             let background = for_compositing(backdrop(input.pixel), linear_space);
             return from_compositing(blend_layer(foreground, background, uint(settings.z)), linear_space);
         }
         case 2u: {
+            let source = ika_surface_layer.SampleLevel(image_sampler, input.uv, 0.0);
             let color = straight(source);
             return float4(shift_hsv(color.rgb, param(1u).xyz), color.a * opacity);
         }
         case 3u: {
-            return straight(outline_layer(input.uv, settings.z, settings.w, param(1u)) * opacity);
+            let source = ika_surface_layer.SampleLevel(image_sampler, input.uv, 0.0);
+            return straight(outline_layer(input.uv, source, settings.z, settings.w, param(1u)) * opacity);
         }
         case 4u: {
             let direction = settings.w != 0.0 ? float2(1., 0.) : float2(0., 1.);
             return straight(gaussian_axis(ika_surface_layer, image_sampler, input.uv, settings.z, direction, false, false) * opacity);
         }
         case 8u: {
+            let source = ika_surface_layer.SampleLevel(image_sampler, input.uv, 0.0);
             let coverage = settings.z != 0.0 ? dot(source.rgb, float3(0.2126, 0.7152, 0.0722)) : source.a;
             return float4(0., 0., 0., coverage * opacity);
         }
         case 9u: {
+            let source = ika_surface_layer.SampleLevel(image_sampler, input.uv, 0.0);
             let linear_space = settings.z != 0.0;
             let color = straight(source);
             let rgb = clamp(color.rgb, float3(0.0), float3(1.0));
@@ -271,12 +307,14 @@ float4 material(SurfaceInput input) {
             return straight(gaussian_axis(ika_surface_layer, image_sampler, input.uv, settings.z, param(1u).xy, settings.w != 0.0, false) * opacity);
         }
         case 12u: {
+            let source = ika_surface_layer.SampleLevel(image_sampler, input.uv, 0.0);
             let linear_space = settings.w != 0.0;
             let foreground = for_compositing(source, linear_space) * opacity;
             let background = for_compositing(backdrop(input.pixel), linear_space);
             return from_compositing(compose(foreground, background, uint(settings.z)), linear_space);
         }
         case 5u: {
+            let source = ika_surface_layer.SampleLevel(image_sampler, input.uv, 0.0);
             let color = straight(source);
             return float4(color.rgb, smoothstep(settings.z, settings.w, color.a) * opacity);
         }
@@ -295,6 +333,7 @@ float4 material(SurfaceInput input) {
             return straight(morphology(input.uv, settings.zw, int(configuration.x), configuration.y != 0.0) * opacity);
         }
         case 15u: {
+            let source = ika_surface_layer.SampleLevel(image_sampler, input.uv, 0.0);
             let linear_space = settings.z != 0.0;
             let source_color = clamp(straight(for_compositing(source, linear_space)), float4(0.0), float4(1.0));
             float4 transformed = float4(0.0);
@@ -305,6 +344,7 @@ float4 material(SurfaceInput input) {
             return float4(linear_space ? svg_srgb(transformed.rgb) : transformed.rgb, transformed.a * opacity);
         }
         case 16u: {
+            let source = ika_surface_layer.SampleLevel(image_sampler, input.uv, 0.0);
             let shade = lighting(input.uv, source.a, settings.z, settings.w != 0.0);
             return float4(shade.rgb, shade.a * opacity);
         }
@@ -312,7 +352,10 @@ float4 material(SurfaceInput input) {
             let noise = turbulence(input.uv, settings.z != 0.0, settings.w != 0.0);
             return float4(noise.rgb, noise.a * opacity);
         }
-        default: { return straight(source * opacity); }
+        default: {
+            let source = ika_surface_layer.SampleLevel(image_sampler, input.uv, 0.0);
+            return straight(source * opacity);
+        }
     }
 }
 

@@ -127,7 +127,7 @@ impl SurfacePresenter {
             .contains(wgpu::TextureUsages::COPY_SRC)
         {
             self.idle_copy_frames = self.idle_copy_frames.saturating_add(1);
-            if self.idle_copy_frames >= 2 {
+            if self.idle_copy_frames >= 60 {
                 self.configuration
                     .usage
                     .remove(wgpu::TextureUsages::COPY_SRC);

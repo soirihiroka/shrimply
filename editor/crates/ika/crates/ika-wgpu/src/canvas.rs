@@ -411,12 +411,28 @@ impl DrawCommand for Item {
     }
 }
 
-#[derive(Clone, Default)]
+fn empty_clips() -> Arc<Vec<Clip>> {
+    static EMPTY: std::sync::OnceLock<Arc<Vec<Clip>>> = std::sync::OnceLock::new();
+    Arc::clone(EMPTY.get_or_init(|| Arc::new(Vec::new())))
+}
+
+#[derive(Clone)]
 struct DrawingState {
     transform: Affine2,
     clips: Arc<Vec<Clip>>,
     depth: Option<[f32; 3]>,
     normal: Option<[f32; 3]>,
+}
+
+impl Default for DrawingState {
+    fn default() -> Self {
+        Self {
+            transform: Affine2::IDENTITY,
+            clips: empty_clips(),
+            depth: None,
+            normal: None,
+        }
+    }
 }
 
 impl DrawingState {
@@ -1085,20 +1101,39 @@ impl Canvas {
         let continuous = f32::from(matches!(corners, Corners::Continuous(_)));
         let sigma = blur.max(0.) * 0.5;
         let pad = Self::shadow_padding(offset, spread, blur);
-        self.material(
-            bounds.inflate(pad, pad),
-            Corners::Round(0.),
-            Material {
-                wgsl: crate::scene::materials::SHADOW,
-                inputs: [
-                    color.to_array(),
-                    [radius, spread, sigma, continuous],
-                    [bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y],
-                    [offset.x, offset.y, 0., 0.],
-                ],
-                backdrop: None,
-            },
-        );
+        let outer = bounds.inflate(pad, pad);
+        let material = Material {
+            wgsl: crate::scene::materials::SHADOW,
+            inputs: [
+                color.to_array(),
+                [radius, spread, sigma, continuous],
+                [bounds.min.x, bounds.min.y, bounds.max.x, bounds.max.y],
+                [offset.x, offset.y, 0., 0.],
+            ],
+            backdrop: None,
+        };
+        let mut recording = self.recording.borrow_mut();
+        let transform = recording.state.transform;
+        let determinant = transform.matrix2.determinant();
+        if !determinant.is_finite() || determinant == 0.0 {
+            return;
+        }
+        let inverse = transform.inverse();
+        let local_pixel = inverse.matrix2.x_axis.abs() + inverse.matrix2.y_axis.abs();
+        let hole = bounds.inflate(-(radius + 2.0 * local_pixel.x), -(radius + 2.0 * local_pixel.y));
+        let (mesh, cost) = if !hole.is_empty() {
+            (hollow_frame_mesh(outer, hole), 24)
+        } else {
+            (quad_mesh(crate::gpu::rect_corners(outer)), 6)
+        };
+        if !recording.charge(cost) {
+            return;
+        }
+        let geometry = recording.state.geometry(mesh, outer, Brush::solid(Color::WHITE), None);
+        recording.items.push(Item::Draw(
+            geometry,
+            DrawKind::Material(material, None),
+        ));
     }
 
     /// An inset stroke uses the same analytic edge coverage as filled shapes.
@@ -1111,18 +1146,56 @@ impl Canvas {
         let corners = corners.into();
         let radius = corners.fitted_radius(bounds);
         let inner = bounds.inflate(-width, -width);
-        self.save();
-        if !inner.is_empty() {
-            let mut recording = self.recording.borrow_mut();
-            push_clip(
-                &mut recording.state,
-                inner,
-                corners.with_radius((radius - width).max(f32::EPSILON)),
-                true,
-            );
+        if inner.is_empty() {
+            self.rect(bounds, corners.with_radius(radius), color);
+            return;
         }
-        self.rect(bounds, corners.with_radius(radius), color);
-        self.restore();
+        let mut recording = self.recording.borrow_mut();
+        let transform = recording.state.transform;
+        let determinant = transform.matrix2.determinant();
+        if !determinant.is_finite() || determinant == 0.0 {
+            return;
+        }
+        let inverse = transform.inverse();
+        let local_pixel = inverse.matrix2.x_axis.abs() + inverse.matrix2.y_axis.abs();
+        let inner_radius = (radius - width).max(f32::EPSILON);
+        let hole = inner.inflate(
+            -(inner_radius + 2.0 * local_pixel.x),
+            -(inner_radius + 2.0 * local_pixel.y),
+        );
+        let outer = if radius > 0.0 {
+            bounds.inflate(local_pixel.x, local_pixel.y)
+        } else {
+            bounds
+        };
+        let (mesh, cost) = if !hole.is_empty() {
+            (hollow_frame_mesh(outer, hole), 24)
+        } else {
+            (quad_mesh(crate::gpu::rect_corners(outer)), 6)
+        };
+        if !recording.charge(cost) {
+            return;
+        }
+        let mut clips = Arc::clone(&recording.state.clips);
+        let clip_list = Arc::make_mut(&mut clips);
+        clip_list.push(Clip {
+            exclude: true,
+            inverse,
+            bounds: inner,
+            corners: corners.with_radius(inner_radius),
+        });
+        if radius > 0.0 {
+            clip_list.push(Clip {
+                exclude: false,
+                inverse,
+                bounds,
+                corners: corners.with_radius(radius),
+            });
+        }
+        let geometry = recording
+            .state
+            .geometry(mesh, bounds, Brush::solid(color), Some(clips));
+        recording.items.push(Item::Draw(geometry, DrawKind::Solid));
     }
 
     pub fn rounded_rect(&self, shape: draw::RoundedRect) {
@@ -1472,6 +1545,27 @@ fn quad_mesh(vertices: [[f32; 2]; 4]) -> Arc<Mesh> {
         vertices: vertices.into(),
         indices: crate::gpu::QUAD_INDICES.into(),
     })
+}
+
+/// 8-triangle (4-strip) hollow frame covering `outer - hole` with zero interior overdraw.
+fn hollow_frame_mesh(outer: Rect, hole: Rect) -> Arc<Mesh> {
+    let vertices = vec![
+        [outer.min.x, outer.min.y], // 0: outer TL
+        [outer.max.x, outer.min.y], // 1: outer TR
+        [outer.max.x, outer.max.y], // 2: outer BR
+        [outer.min.x, outer.max.y], // 3: outer BL
+        [hole.min.x, hole.min.y],   // 4: inner TL
+        [hole.max.x, hole.min.y],   // 5: inner TR
+        [hole.max.x, hole.max.y],   // 6: inner BR
+        [hole.min.x, hole.max.y],   // 7: inner BL
+    ];
+    let indices = vec![
+        0, 1, 5, 0, 5, 4, // top strip
+        1, 2, 6, 1, 6, 5, // right strip
+        2, 3, 7, 2, 7, 6, // bottom strip
+        3, 0, 4, 3, 4, 7, // left strip
+    ];
+    Arc::new(Mesh { vertices, indices })
 }
 
 fn layer_region(size: [u32; 2], children: &[Item], effect: &LayerEffect) -> Option<Region> {

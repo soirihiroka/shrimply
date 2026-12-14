@@ -176,6 +176,7 @@ impl crate::Theme for ResolvedTheme {
                 inner: 4.,
                 gap: 2.,
                 separator: None,
+                separator_inset: 0.,
                 border: None,
                 card_shadow: false,
             };
@@ -188,15 +189,14 @@ impl crate::Theme for ResolvedTheme {
             // Adwaita boxed rows allocate a 1px bottom border except on the last row.
             gap: if self.style == Style::Adwaita { 1. } else { 0. },
             separator: Some(if mac {
-                self.colors.window_fg.alpha_multiply(0.08)
+                self.colors
+                    .window_fg
+                    .alpha_multiply(if self.colors.dark { 0.09 } else { 0.06 })
             } else {
                 self.colors.card_shade
             }),
-            border: mac.then(|| {
-                self.colors
-                    .window_fg
-                    .alpha_multiply(if self.colors.dark { 0.08 } else { 0.05 })
-            }),
+            separator_inset: if mac { 12. } else { 0. },
+            border: None,
             card_shadow: self.style == Style::Adwaita,
         }
     }

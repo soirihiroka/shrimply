@@ -2,11 +2,15 @@
 use crate::wgpu_util::{
     Stage, bg_buf, bg_sampler, bg_tex, bind_group, buffer_init_bytes, dispatch_2d, wgsl_module,
 };
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use wgpu::BufferUsages;
 
 include!(concat!(env!("OUT_DIR"), "/bindings.rs"));
 use composite::*;
+
+const BIND_CACHE_CAP: usize = 16;
+
+type BindCache<K> = Mutex<Vec<(K, Arc<wgpu::BindGroup>)>>;
 
 fn shader(device: &wgpu::Device) -> wgpu::ShaderModule {
     wgsl_module(device, "Ika texture compositing", WGSL)
@@ -21,12 +25,35 @@ fn uniform(device: &wgpu::Device, bytes: &[u8]) -> wgpu::Buffer {
     )
 }
 
+fn cache_get_or_insert<K: PartialEq, V: Clone>(
+    cache: &Mutex<Vec<(K, V)>>,
+    key: K,
+    build: impl FnOnce() -> V,
+) -> V {
+    let mut entries = cache.lock().expect("Ika compositor cache");
+    if let Some(pos) = entries.iter().position(|(k, _)| *k == key) {
+        let entry = entries.remove(pos);
+        let value = entry.1.clone();
+        entries.push(entry);
+        return value;
+    }
+    let value = build();
+    if entries.len() >= BIND_CACHE_CAP {
+        entries.remove(0);
+    }
+    entries.push((key, value.clone()));
+    value
+}
+
 pub struct Compositor {
     shader: wgpu::ShaderModule,
     straight_alpha: Stage<wgpu::RenderPipeline>,
     buffer_rgba: Stage<wgpu::RenderPipeline>,
     pack_rgba: Stage<wgpu::ComputePipeline>,
     mip_stages: Mutex<Vec<(wgpu::TextureFormat, Stage<wgpu::RenderPipeline>)>>,
+    straight_binds: BindCache<wgpu::TextureView>,
+    pack_binds: BindCache<(wgpu::TextureView, wgpu::Buffer)>,
+    width_uniforms: Mutex<Vec<(u32, wgpu::Buffer)>>,
 }
 
 impl Compositor {
@@ -52,6 +79,9 @@ impl Compositor {
             pack_rgba: Stage::compute(device, &shader, PACK_STRAIGHT_RGBA_ENTRY, FOREGROUND_GROUP),
             shader,
             mip_stages: Mutex::new(Vec::new()),
+            straight_binds: Mutex::new(Vec::new()),
+            pack_binds: Mutex::new(Vec::new()),
+            width_uniforms: Mutex::new(Vec::new()),
         }
     }
 
@@ -62,13 +92,16 @@ impl Compositor {
         source: &wgpu::TextureView,
         target: &wgpu::TextureView,
     ) {
-        self.straight_alpha.draw(
-            device,
-            encoder,
-            FOREGROUND_GROUP,
-            &[bg_tex(FOREGROUND_BINDING, source)],
-            target,
-        );
+        let bindings = cache_get_or_insert(&self.straight_binds, source.clone(), || {
+            Arc::new(bind_group(
+                device,
+                "Ika straight alpha input",
+                &self.straight_alpha.layout,
+                &[bg_tex(FOREGROUND_BINDING, source)],
+            ))
+        });
+        self.straight_alpha
+            .draw_bound(encoder, FOREGROUND_GROUP, &bindings, target);
     }
 
     pub fn unpack_rgba(
@@ -80,7 +113,9 @@ impl Compositor {
         target: &wgpu::TextureView,
     ) {
         const _: () = assert!(PACKED_RGBA_GROUP == BUFFER_PARAMS_GROUP);
-        let uniforms = uniform(device, BufferParameters::new(width).as_bytes());
+        let uniforms = cache_get_or_insert(&self.width_uniforms, width, || {
+            uniform(device, BufferParameters::new(width).as_bytes())
+        });
         self.buffer_rgba.draw(
             device,
             encoder,
@@ -101,18 +136,21 @@ impl Compositor {
         output: &wgpu::Buffer,
     ) {
         const _: () = assert!(FOREGROUND_GROUP == ALIGNED_OUTPUT_GROUP);
-        let bindings = bind_group(
-            device,
-            "Ika straight RGBA output",
-            &self.pack_rgba.layout,
-            &[
-                bg_tex(FOREGROUND_BINDING, source),
-                bg_buf(ALIGNED_OUTPUT_BINDING, output),
-            ],
-        );
+        let bindings =
+            cache_get_or_insert(&self.pack_binds, (source.clone(), output.clone()), || {
+                Arc::new(bind_group(
+                    device,
+                    "Ika straight RGBA output",
+                    &self.pack_rgba.layout,
+                    &[
+                        bg_tex(FOREGROUND_BINDING, source),
+                        bg_buf(ALIGNED_OUTPUT_BINDING, output),
+                    ],
+                ))
+            });
         let mut pass = encoder.begin_compute_pass(&Default::default());
         pass.set_pipeline(&self.pack_rgba.pipeline);
-        pass.set_bind_group(FOREGROUND_GROUP, &bindings, &[]);
+        pass.set_bind_group(FOREGROUND_GROUP, bindings.as_ref(), &[]);
         let size = source.texture().size();
         dispatch_2d(
             &mut pass,
@@ -172,18 +210,26 @@ impl Compositor {
     }
 }
 
-pub struct PixelPipeline(Stage<wgpu::RenderPipeline>);
+pub struct PixelPipeline {
+    stage: Stage<wgpu::RenderPipeline>,
+    uniforms: Mutex<Vec<(Vec<u8>, wgpu::Buffer)>>,
+    binds: BindCache<(wgpu::TextureView, wgpu::Buffer)>,
+}
 
 impl PixelPipeline {
     pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
-        Self(Stage::fullscreen(
-            device,
-            &shader(device),
-            FULL_SCREEN_ENTRY,
-            APPLY_PIXEL_EFFECT_ENTRY,
-            format,
-            FOREGROUND_GROUP,
-        ))
+        Self {
+            stage: Stage::fullscreen(
+                device,
+                &shader(device),
+                FULL_SCREEN_ENTRY,
+                APPLY_PIXEL_EFFECT_ENTRY,
+                format,
+                FOREGROUND_GROUP,
+            ),
+            uniforms: Mutex::new(Vec::new()),
+            binds: Mutex::new(Vec::new()),
+        }
     }
 
     pub fn apply(
@@ -224,19 +270,22 @@ impl PixelPipeline {
                 (PixelEffectKind::ChannelMixer, 0.)
             }
         };
-        let params = uniform(
-            device,
-            PixelParameters::new(mode, amount, values).as_bytes(),
-        );
-        self.0.draw(
-            device,
-            encoder,
-            FOREGROUND_GROUP,
-            &[
-                bg_tex(FOREGROUND_BINDING, source),
-                bg_buf(PIXEL_PARAMS_BINDING, &params),
-            ],
-            target,
-        );
+        let encoded = PixelParameters::new(mode, amount, values);
+        let bytes = encoded.as_bytes();
+        let params = cache_get_or_insert(&self.uniforms, bytes.to_vec(), || uniform(device, bytes));
+        let bindings =
+            cache_get_or_insert(&self.binds, (source.clone(), params.clone()), || {
+                Arc::new(bind_group(
+                    device,
+                    "Ika pixel effect input",
+                    &self.stage.layout,
+                    &[
+                        bg_tex(FOREGROUND_BINDING, source),
+                        bg_buf(PIXEL_PARAMS_BINDING, &params),
+                    ],
+                ))
+            });
+        self.stage
+            .draw_bound(encoder, FOREGROUND_GROUP, &bindings, target);
     }
 }

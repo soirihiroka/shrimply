@@ -167,15 +167,25 @@ fn pack_rgba_into(
     let raw = unsafe { &*frame.as_ptr() };
     let first_row = raw.data[0];
     let stride = raw.linesize[0] as isize;
+    let last_row = height.saturating_sub(1);
     if first_row.is_null()
         || stride.unsigned_abs() < row_bytes
         || output.len() != length
-        || !(0..height).all(|y| isize::try_from(y).ok().and_then(|y| y.checked_mul(stride)).is_some())
+        || isize::try_from(last_row)
+            .ok()
+            .and_then(|y| y.checked_mul(stride))
+            .is_none()
     {
         return Err("RGBA frame layout is invalid".into());
     }
     let out_ptr = output.as_mut_ptr().cast::<u8>();
     if rotation == 0 {
+        if stride == row_bytes as isize {
+            unsafe {
+                std::ptr::copy_nonoverlapping(first_row, out_ptr, length);
+            }
+            return Ok(());
+        }
         for y in 0..height {
             let row = unsafe { first_row.offset(y as isize * stride) };
             unsafe {
@@ -184,18 +194,48 @@ fn pack_rgba_into(
         }
         return Ok(());
     }
-    for y in 0..height {
-        let row = unsafe { std::slice::from_raw_parts(first_row.offset(y as isize * stride), row_bytes) };
-        for x in 0..width {
-            let src = &row[x * 4..x * 4 + 4];
-            let target = match rotation {
-                90 => (x * height + (height - 1 - y)) * 4,
-                180 => ((height - 1 - y) * width + (width - 1 - x)) * 4,
-                270 => ((width - 1 - x) * height + y) * 4,
-                _ => return Err("Unsupported video rotation".into()),
-            };
-            unsafe {
-                std::ptr::copy_nonoverlapping(src.as_ptr(), out_ptr.add(target), 4);
+    if rotation == 180 {
+        for y in 0..height {
+            let row =
+                unsafe { std::slice::from_raw_parts(first_row.offset(y as isize * stride), row_bytes) };
+            let dst_row = (height - 1 - y) * row_bytes;
+            for x in 0..width {
+                let target = dst_row + (width - 1 - x) * 4;
+                unsafe {
+                    std::ptr::copy_nonoverlapping(row.as_ptr().add(x * 4), out_ptr.add(target), 4);
+                }
+            }
+        }
+        return Ok(());
+    }
+    if rotation != 90 && rotation != 270 {
+        return Err("Unsupported video rotation".into());
+    }
+    // 32x32 blocked transpose avoids L1/TLB thrashing on tall rotated frames.
+    const TILE: usize = 32;
+    let dst_row_bytes = height * 4;
+    for y0 in (0..height).step_by(TILE) {
+        let y1 = (y0 + TILE).min(height);
+        for x0 in (0..width).step_by(TILE) {
+            let x1 = (x0 + TILE).min(width);
+            for y in y0..y1 {
+                let row = unsafe {
+                    std::slice::from_raw_parts(first_row.offset(y as isize * stride), row_bytes)
+                };
+                for x in x0..x1 {
+                    let target = if rotation == 90 {
+                        x * dst_row_bytes + (height - 1 - y) * 4
+                    } else {
+                        (width - 1 - x) * dst_row_bytes + y * 4
+                    };
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            row.as_ptr().add(x * 4),
+                            out_ptr.add(target),
+                            4,
+                        );
+                    }
+                }
             }
         }
     }

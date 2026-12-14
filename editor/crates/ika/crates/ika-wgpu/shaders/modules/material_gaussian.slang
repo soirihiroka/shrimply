@@ -74,18 +74,26 @@ float4 gaussian_axis(Texture2D<float4> source, SamplerState source_sampler, floa
     if (extend_edges || in_unit_bounds(uv)) {
         total = gaussian_sample(source, source_sampler, uv, linear_space);
     }
+    // Multiplicative Gaussian recurrence: exp(-0.5 * (i * k)^2) using 1 exp() per pixel.
+    let k = step * inv_sigma;
+    let g = exp(-0.5 * k * k);
+    let d = g * g;
+    float w = 1.0;
+    float m = g;
     if (!linear_space && step == 1.0 && axis_aligned) {
         // Exact linear-filtered paired Gaussian taps: combining adjacent unit-spaced
         // taps (i, i + 1) with weight w_a + w_b at offset i + w_b / (w_a + w_b) is
-        // mathematically identical under bilinear filtering while halving taps and exp().
+        // mathematically identical under bilinear filtering while halving texture fetches.
         for (int i = 1; i <= taps; i += 2) {
             let o_a = float(i);
-            let n_a = o_a * inv_sigma;
-            let w_a = exp(-0.5 * n_a * n_a);
+            w *= m;
+            m *= d;
+            let w_a = w;
             if (i + 1 <= taps) {
                 let o_b = float(i + 1);
-                let n_b = o_b * inv_sigma;
-                let w_b = exp(-0.5 * n_b * n_b);
+                w *= m;
+                m *= d;
+                let w_b = w;
                 let w_pair = w_a + w_b;
                 let offset = o_a + w_b / w_pair;
                 weight_sum += 2.0 * w_pair;
@@ -122,8 +130,9 @@ float4 gaussian_axis(Texture2D<float4> source, SamplerState source_sampler, floa
     } else {
         for (int i = 1; i <= taps; i++) {
             let offset = float(i) * step;
-            let normalized = offset * inv_sigma;
-            let weight = exp(-0.5 * normalized * normalized);
+            w *= m;
+            m *= d;
+            let weight = w;
             let delta = direction * offset;
             weight_sum += 2.0 * weight;
             let pos_uv = uv + delta;

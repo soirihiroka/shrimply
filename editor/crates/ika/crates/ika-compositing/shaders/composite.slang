@@ -56,7 +56,11 @@ Color straight_color(int2 pixel) {
 
 [shader("fragment")]
 float4 apply_pixel_effect(float4 position : SV_Position) : SV_Target {
-  Color result = straight_color(int2(position.xy));
+  let sample = foreground.Load(int3(int2(position.xy), 0));
+  if (sample.a <= 0.0f) {
+    return float4(0.0f);
+  }
+  Color result = color_unpremultiply(color(sample.r, sample.g, sample.b, sample.a));
   let first = pixel_params.values[0];
   let second = pixel_params.values[1];
   let third = pixel_params.values[2];

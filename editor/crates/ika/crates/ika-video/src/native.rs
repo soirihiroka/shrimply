@@ -18,10 +18,10 @@ use std::{
 
 const WORKER_LANES: usize = 2;
 // Budgets are per lane so total memory and warm sessions stay bounded across all lanes.
-const MAX_WARM_SESSIONS: usize = 2;
+const MAX_WARM_SESSIONS: usize = 4;
 const MAX_PIXELS: i64 = 4096 * 2160;
-const SCRUB_HISTORY_FRAMES: usize = 12;
-const SCRUB_HISTORY_BYTES: usize = 32 * 1024 * 1024;
+const SCRUB_HISTORY_FRAMES: usize = 24;
+const SCRUB_HISTORY_BYTES: usize = 64 * 1024 * 1024;
 
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 
@@ -88,6 +88,7 @@ struct Request {
     target: Target,
     control: DecodeControl,
     refine: bool,
+    prefetch: bool,
 }
 
 #[derive(Default)]
@@ -96,14 +97,17 @@ struct Cursor {
     requested: Option<Target>,
     pending: Option<Request>,
     result: Option<Result<Sample, String>>,
+    lookahead: Option<(Time, Option<Time>, Sample)>,
     approximate: bool,
     running: bool,
+    running_prefetch: bool,
     seen: u64,
 }
 
 struct CachedFrame {
     source: Arc<str>,
-    target: Time,
+    start: Time,
+    end: Option<Time>,
     sample: Sample,
     bytes: usize,
 }
@@ -116,17 +120,17 @@ struct ScrubHistory {
 
 impl ScrubHistory {
     fn get(&mut self, source: &str, target: Time) -> Option<Sample> {
-        let index = self
-            .entries
-            .iter()
-            .rposition(|e| e.source.as_ref() == source && e.target == target)?;
+        let index = self.entries.iter().rposition(|e| {
+            e.source.as_ref() == source
+                && (e.start == target || (e.start <= target && e.end.is_some_and(|end| target < end)))
+        })?;
         let entry = self.entries.remove(index)?;
         let sample = entry.sample.clone();
         self.entries.push_back(entry);
         Some(sample)
     }
 
-    fn insert(&mut self, source: Arc<str>, target: Time, sample: Sample) {
+    fn insert(&mut self, source: Arc<str>, start: Time, end: Option<Time>, sample: Sample) {
         // Never pin hardware decoder surfaces in scrub history; hardware pools are small.
         let Some(rgba) = sample.rgba.as_ref() else {
             return;
@@ -138,7 +142,7 @@ impl ScrubHistory {
         if let Some(index) = self
             .entries
             .iter()
-            .position(|e| e.source == source && e.target == target)
+            .position(|e| e.source == source && e.start == start)
             && let Some(old) = self.entries.remove(index)
         {
             self.bytes -= old.bytes;
@@ -146,7 +150,8 @@ impl ScrubHistory {
         self.bytes += bytes;
         self.entries.push_back(CachedFrame {
             source,
-            target,
+            start,
+            end,
             sample,
             bytes,
         });
@@ -219,8 +224,9 @@ type Shared = (Mutex<Work>, Condvar);
 
 #[derive(Default)]
 struct Router {
-    lanes: HashMap<CursorKey, usize>,
+    lanes: HashMap<CursorKey, (usize, u64)>,
     pixels: u64,
+    epoch: u64,
 }
 
 /// Parallel worker lanes with bounded warm source cursors for a render host.
@@ -270,19 +276,26 @@ impl Decoder {
                 .expect("Ika video work")
                 .cursors
                 .values()
-                .any(|slot| slot.running || slot.pending.is_some())
+                .any(|slot| {
+                    (slot.running && !slot.running_prefetch)
+                        || slot.pending.as_ref().is_some_and(|req| !req.prefetch)
+                })
         })
     }
 
     /// Bracket visible cursor requests with this method and `end_frame`.
     pub fn begin_frame(&self) {
-        self.router.lock().expect("Ika video router").pixels = 0;
-        for lane in &self.lanes {
-            let mut work = lane.0.lock().expect("Ika video work");
-            work.epoch = work
+        let epoch = {
+            let mut router = self.router.lock().expect("Ika video router");
+            router.pixels = 0;
+            router.epoch = router
                 .epoch
                 .checked_add(1)
                 .expect("Ika video epoch exhausted");
+            router.epoch
+        };
+        for lane in &self.lanes {
+            lane.0.lock().expect("Ika video work").epoch = epoch;
         }
     }
 
@@ -295,6 +308,7 @@ impl Decoder {
             if epoch == 0 {
                 continue;
             }
+            let before = expired_keys.len();
             let Work { cursors, order, .. } = &mut *work;
             cursors.retain(|key, cursor| {
                 if cursor.seen != epoch {
@@ -305,8 +319,10 @@ impl Decoder {
                     true
                 }
             });
-            order.retain(|key| cursors.contains_key(key));
-            changed.notify_all();
+            if expired_keys.len() > before {
+                order.retain(|key| cursors.contains_key(key));
+                changed.notify_all();
+            }
         }
         if !expired_keys.is_empty() {
             let mut router = self.router.lock().expect("Ika video router");
@@ -320,22 +336,24 @@ impl Decoder {
         &self,
         source: &Source,
         cursor: &str,
-    ) -> Result<(usize, Option<CursorKey>, bool), String> {
+    ) -> Result<(usize, Option<CursorKey>), String> {
         let lookup = CursorLookup(&source.key, cursor);
         let mut router = self.router.lock().expect("Ika video router");
-        if let Some(&lane) = router.lanes.get(&lookup as &dyn CursorKeyRef) {
-            return Ok((lane, None, false));
+        let epoch = router.epoch;
+        if let Some(&(lane, seen)) = router.lanes.get(&lookup as &dyn CursorKeyRef) {
+            if seen != epoch || epoch == 0 {
+                super::reserve_frame(&mut router.pixels, source.metadata)?;
+                if let Some(entry) = router.lanes.get_mut(&lookup as &dyn CursorKeyRef) {
+                    entry.1 = epoch;
+                }
+            }
+            return Ok((lane, None));
         }
         super::reserve_frame(&mut router.pixels, source.metadata)?;
         let lane = self.next_lane.fetch_add(1, Ordering::Relaxed) % WORKER_LANES;
         let key = CursorKey(source.key.clone(), Arc::from(cursor));
-        router.lanes.insert(key.clone(), lane);
-        Ok((lane, Some(key), true))
-    }
-
-    fn reserve(&self, metadata: Metadata) -> Result<(), String> {
-        let mut router = self.router.lock().expect("Ika video router");
-        super::reserve_frame(&mut router.pixels, metadata)
+        router.lanes.insert(key.clone(), (lane, epoch));
+        Ok((lane, Some(key)))
     }
 
     /// Preview returns the latest available sample, if any. Export waits for the
@@ -347,23 +365,12 @@ impl Decoder {
         time: Time,
         mode: Mode,
     ) -> Result<Option<Sample>, String> {
-        let (lane_index, new_key, already_reserved) =
-            self.lookup_or_reserve_lane(source, cursor)?;
+        let (lane_index, new_key) = self.lookup_or_reserve_lane(source, cursor)?;
         let (lock, changed) = &*self.lanes[lane_index];
         let mut work = lock.lock().expect("Ika video work");
         let lookup = CursorLookup(&source.key, cursor);
         let target = Target { time, mode };
         let epoch = work.epoch;
-        let needs_reserve = !already_reserved
-            && work
-                .cursors
-                .get(&lookup as &dyn CursorKeyRef)
-                .is_none_or(|slot| slot.seen != epoch);
-        if needs_reserve {
-            drop(work);
-            self.reserve(source.metadata)?;
-            work = lock.lock().expect("Ika video work");
-        }
         let w = &mut *work;
         let slot = if let Some(slot) = w.cursors.get_mut(&lookup as &dyn CursorKeyRef) {
             slot.seen = epoch;
@@ -376,6 +383,36 @@ impl Decoder {
             slot
         };
         if slot.requested != Some(target) {
+            if mode == Mode::Playback
+                && let Some((start, end, sample)) = slot.lookahead.take()
+            {
+                if start == time || (start <= time && end.is_some_and(|next| time < next)) {
+                    slot.requested = Some(target);
+                    slot.approximate = false;
+                    slot.result = Some(Ok(sample.clone()));
+                    // Prefetch the following frame in the background while this frame renders.
+                    if let Some(next_time) = end
+                        && !slot.running
+                        && slot.pending.is_none()
+                    {
+                        let generation = slot.generation.load(Ordering::Acquire);
+                        slot.pending = Some(Request {
+                            source: source.clone(),
+                            target: Target {
+                                time: next_time,
+                                mode: Mode::Playback,
+                            },
+                            control: DecodeControl::new(generation, slot.generation.clone()),
+                            refine: false,
+                            prefetch: true,
+                        });
+                        changed.notify_all();
+                    }
+                    return Ok(Some(sample));
+                }
+            } else {
+                slot.lookahead = None;
+            }
             if mode == Mode::Scrub
                 && let Some(cached) = w.history.get(&source.key, time)
             {
@@ -412,6 +449,7 @@ impl Decoder {
                     target,
                     control: DecodeControl::new(generation, slot.generation.clone()),
                     refine: mode == Mode::Export,
+                    prefetch: false,
                 });
                 changed.notify_all();
             }
@@ -457,49 +495,95 @@ fn decode(shared: Arc<Shared>, backend: DecoderBackend) {
                 if work.stopped {
                     return;
                 }
-                if let Some(expired) = sessions
+                // Keep warm sessions alive up to MAX_WARM_SESSIONS across brief cursor
+                // absences so scrubbing back across a clip edge does not reopen the file.
+                let index = work
+                    .order
                     .iter()
-                    .position(|(key, _)| !work.cursors.contains_key(key))
-                {
-                    let expired = sessions.remove(expired);
-                    drop(work);
-                    drop(expired);
-                    work = lock.lock().expect("Ika video work");
-                    continue;
-                }
-                if let Some(index) = work.order.iter().position(|key| {
-                    work.cursors
-                        .get(key)
-                        .is_some_and(|slot| slot.pending.is_some())
-                }) {
+                    .position(|key| {
+                        work.cursors
+                            .get(key)
+                            .is_some_and(|slot| slot.pending.as_ref().is_some_and(|r| !r.prefetch))
+                    })
+                    .or_else(|| {
+                        work.order.iter().position(|key| {
+                            work.cursors
+                                .get(key)
+                                .is_some_and(|slot| slot.pending.is_some())
+                        })
+                    });
+                if let Some(index) = index {
                     let key = work.order.remove(index).expect("queued video cursor");
                     work.order.push_back(key.clone());
                     let slot = work.cursors.get_mut(&key).expect("queued video cursor");
+                    let request = slot.pending.take().expect("queued video sample");
                     slot.running = true;
-                    break (key, slot.pending.take().expect("queued video sample"));
+                    slot.running_prefetch = request.prefetch;
+                    break (key, request);
                 }
                 work = changed.wait(work).expect("Ika video request");
             }
         };
-        let (result, approximate) = sample(&mut sessions, key.clone(), &request, &backend);
+        let (result, approximate, next_time) =
+            sample(&mut sessions, key.clone(), &request, &backend);
         let wake = {
             let mut work = lock.lock().expect("Ika video work");
             if request.control.superseded() {
                 if let Some(slot) = work.cursors.get_mut(&key) {
                     slot.running = false;
+                    slot.running_prefetch = false;
                 }
                 changed.notify_all();
                 continue;
             }
-            if !approximate && let Ok(sample) = &result && request.target.mode == Mode::Scrub {
-                work.history
-                    .insert(request.source.key.clone(), request.target.time, sample.clone());
+            if !approximate
+                && let Ok(sample) = &result
+                && request.target.mode == Mode::Scrub
+            {
+                work.history.insert(
+                    request.source.key.clone(),
+                    sample.position,
+                    next_time,
+                    sample.clone(),
+                );
             }
             let Some(slot) = work.cursors.get_mut(&key) else {
                 continue;
             };
             slot.running = false;
+            slot.running_prefetch = false;
+            if request.prefetch {
+                let mut wake_for_hit = None;
+                if let Ok(sample) = result {
+                    let satisfied = slot.pending.as_ref().is_some_and(|pending| {
+                        !pending.prefetch
+                            && pending.target.mode == Mode::Playback
+                            && (sample.position == pending.target.time
+                                || (sample.position <= pending.target.time
+                                    && next_time.is_some_and(|end| pending.target.time < end)))
+                    });
+                    if satisfied {
+                        slot.pending = None;
+                        slot.approximate = false;
+                        slot.result = Some(Ok(sample));
+                        wake_for_hit = work.wake.clone();
+                    } else {
+                        slot.lookahead = Some((sample.position, next_time, sample));
+                    }
+                }
+                changed.notify_all();
+                drop(work);
+                if let Some(wake) = wake_for_hit {
+                    wake();
+                }
+                continue;
+            }
             slot.approximate = approximate && result.is_ok();
+            let playback_next = (!slot.approximate
+                && request.target.mode == Mode::Playback
+                && result.is_ok())
+            .then_some(next_time)
+            .flatten();
             slot.result = Some(result);
             if slot.approximate && slot.pending.is_none() {
                 // Immediately refine the best-effort keyframe to the time-accurate frame
@@ -510,6 +594,22 @@ fn decode(shared: Arc<Shared>, backend: DecoderBackend) {
                     target: refine_target,
                     control: request.control,
                     refine: true,
+                    prefetch: false,
+                });
+            } else if let Some(next_time) = playback_next
+                && slot.pending.is_none()
+                && slot.lookahead.is_none()
+            {
+                // Overlap decoding the next sequential playback frame with GPU rendering.
+                slot.pending = Some(Request {
+                    source: request.source,
+                    target: Target {
+                        time: next_time,
+                        mode: Mode::Playback,
+                    },
+                    control: request.control,
+                    refine: false,
+                    prefetch: true,
                 });
             }
             changed.notify_all();
@@ -574,16 +674,13 @@ fn sample(
     key: CursorKey,
     request: &Request,
     backend: &DecoderBackend,
-) -> (Result<Sample, String>, bool) {
-    // Use the last slot for overflow so stable layers keep their decoders warm.
-    let index = sessions
-        .iter()
-        .position(|(cached, _)| *cached == key)
-        .unwrap_or_else(|| sessions.len().min(MAX_WARM_SESSIONS - 1));
-    let cached = (index < sessions.len()).then(|| sessions.remove(index));
-    let mut session = if let Some((_, session)) = cached.filter(|(cached, _)| *cached == key) {
-        session
+) -> (Result<Sample, String>, bool, Option<Time>) {
+    let mut session = if let Some(pos) = sessions.iter().position(|(cached, _)| *cached == key) {
+        sessions.remove(pos).1
     } else {
+        if sessions.len() >= MAX_WARM_SESSIONS {
+            sessions.pop();
+        }
         match Session::open(request, backend.clone()).or_else(|error| {
             if matches!(backend, DecoderBackend::Software) || request.control.superseded() {
                 return Err(error);
@@ -591,7 +688,7 @@ fn sample(
             Session::open(request, DecoderBackend::Software)
         }) {
             Ok(session) => session,
-            Err(error) => return (Err(error), false),
+            Err(error) => return (Err(error), false, None),
         }
     };
     let (result, approximate) = match decode_sample(&mut session, request) {
@@ -610,10 +707,11 @@ fn sample(
         Ok((sample, approx)) => (Ok(sample), approx),
         Err(e) => (Err(e), false),
     };
+    let next_time = session.decoder.next_frame_time();
     if result.is_ok() || request.control.superseded() {
-        sessions.insert(index, (key, session));
+        sessions.insert(0, (key, session));
     }
-    (result, approximate)
+    (result, approximate, next_time)
 }
 
 fn decode_sample(session: &mut Session, request: &Request) -> Result<(Sample, bool), String> {

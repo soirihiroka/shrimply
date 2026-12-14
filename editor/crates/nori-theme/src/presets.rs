@@ -111,11 +111,11 @@ pub(crate) const ADWAITA: StyleSpec = StyleSpec {
         bottom_sheet: math::adwaita_bottom_sheet,
         transition: ModalTransition::Zoom(0.8),
         motion: Timing {
-            duration: Duration::from_millis(350),
+            duration: Duration::from_millis(200),
             easing: math::adwaita_dialog_open,
         },
         exit: Timing {
-            duration: Duration::from_millis(200),
+            duration: Duration::from_millis(130),
             easing: panko_interpolation::ease_out_cubic,
         },
         shadow: 7.0,
@@ -208,11 +208,11 @@ pub(crate) const MATERIAL_EXPRESSIVE: StyleSpec = StyleSpec {
         // Material3 dialog's m3_motion_fade_enter and m3_motion_fade_exit.
         transition: ModalTransition::ZoomIn(0.8),
         motion: Timing {
-            duration: Duration::from_millis(400),
+            duration: Duration::from_millis(220),
             easing: math::material_dialog_enter,
         },
         exit: Timing {
-            duration: Duration::from_millis(150),
+            duration: Duration::from_millis(120),
             easing: math::material_dialog_exit,
         },
         ..ModalStyle::DEFAULT
@@ -310,8 +310,8 @@ pub(crate) const LIQUID_GLASS: StyleSpec = StyleSpec {
         transition: ModalTransition::SlideFromTop,
         motion: SHEET,
         exit: Timing {
-            duration: Duration::from_millis(200),
-            easing: |t| t * t,
+            duration: Duration::from_millis(120),
+            easing: panko_interpolation::ease_out_cubic,
         },
         shadow: 12.,
         scrim_opacity: 0.32,

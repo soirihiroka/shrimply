@@ -762,17 +762,36 @@ fn macos_caption_inset(window: &Window) -> Option<f32> {
     Some(right)
 }
 
-/// Returns whether the AppKit event currently being dispatched is a post-release
-/// trackpad momentum scroll event (`NSEvent.momentumPhase != NSEventPhaseNone`).
+/// Source phase of the AppKit scroll wheel event currently being dispatched.
 #[cfg(target_os = "macos")]
-pub fn macos_scroll_is_momentum() -> bool {
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MacScrollPhase {
+    /// Mouse wheel without trackpad gesture phases.
+    Wheel,
+    /// Active fingers touching the trackpad (`NSEvent.phase != None`).
+    Touch,
+    /// Post-release trackpad inertia (`NSEvent.momentumPhase != None`).
+    Momentum,
+}
+
+/// Inspects the AppKit event currently being dispatched to distinguish direct
+/// trackpad touch, post-release momentum, and non-phased mouse wheels.
+#[cfg(target_os = "macos")]
+pub fn macos_scroll_phase() -> MacScrollPhase {
     use objc2::MainThreadMarker;
     use objc2_app_kit::{NSApplication, NSEventPhase};
 
     let Some(mtm) = MainThreadMarker::new() else {
-        return false;
+        return MacScrollPhase::Wheel;
     };
-    NSApplication::sharedApplication(mtm)
-        .currentEvent()
-        .is_some_and(|event| event.momentumPhase() != NSEventPhase::None)
+    let Some(event) = NSApplication::sharedApplication(mtm).currentEvent() else {
+        return MacScrollPhase::Wheel;
+    };
+    if event.momentumPhase() != NSEventPhase::None {
+        MacScrollPhase::Momentum
+    } else if event.phase() != NSEventPhase::None {
+        MacScrollPhase::Touch
+    } else {
+        MacScrollPhase::Wheel
+    }
 }

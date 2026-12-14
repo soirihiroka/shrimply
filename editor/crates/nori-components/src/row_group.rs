@@ -1,6 +1,6 @@
 //! Grouped preferences. The group owns both the layout and the clip used
 //! for backgrounds, hover states and child controls.
-use crate::{Frame, Theme, canvas::Rect, math::hbar};
+use crate::{Frame, Theme, canvas::{Rect, vec2}, math::hbar};
 use panko::Color;
 use std::hash::Hash;
 
@@ -24,6 +24,7 @@ impl RowGroup {
                 inner: 0.,
                 gap,
                 separator: None,
+                separator_inset: 0.,
                 border: None,
                 card_shadow: false,
             },
@@ -106,7 +107,11 @@ impl RowGroup {
                             draw(ui, entry, slot);
                             if row_visible && i + 1 < count {
                                 let y = slot.bottom() + (self.style.gap - 1.) * 0.5;
-                                ui.painter.rect_filled(hbar(slot, y, 1.), 0., separator);
+                                let line = hbar(slot, y, 1.)
+                                    .outset(vec2(-self.style.separator_inset, 0.));
+                                if line.width() > 0. {
+                                    ui.painter.rect_filled(line, 0., separator);
+                                }
                             }
                         } else {
                             if row_visible {

@@ -26,6 +26,7 @@
 :lang(ko) { --font-sans: "Inter", "Noto Sans KR", system-ui, sans-serif; }
 :lang(ar) { --font-sans: "Inter", "Noto Sans Arabic", system-ui, sans-serif; }
 :lang(hi) { --font-sans: "Inter", "Noto Sans Devanagari", system-ui, sans-serif; }
+:lang(he) { --font-sans: "Inter", "Noto Sans Hebrew", system-ui, sans-serif; }
 
 @media (min-width: 700px) { :root { font-size: 18px; } }
 @media (prefers-reduced-motion: reduce) {
@@ -668,7 +669,7 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
 }
 .bento-links { display: flex; flex-wrap: wrap; align-self: end; gap: .5rem; }
 .bento-link { gap: .25rem; min-height: 2rem; padding-block: .25rem; padding-inline: .75rem .5rem; }
-:is(.bento-ai, .bento-raw, .bento-import) .bento-link { backdrop-filter: blur(8px); }
+:is(.bento-ai, .bento-raw, .bento-import) :is(.bento-icon, .bento-link) { backdrop-filter: blur(8px); }
 .bento-link .icon { width: .85rem; height: .85rem; color: var(--muted); }
 
 :is(.bento-open-stage, .bento-ebi-stage, .bento-timeline, .bento-pillars li, .bento-raw-badge) {

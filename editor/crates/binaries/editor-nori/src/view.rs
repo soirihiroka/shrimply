@@ -139,6 +139,15 @@ pub fn draw(
         window.native_caption_inset(),
     );
     let (leading, trailing) = header_controls.insets();
+    app.ui.controls.modal_top_inset = if matches!(
+        theme.header_style().caption,
+        nori_ui::theme::CaptionStyle::TrafficLights
+    ) && leading > 0.0
+    {
+        theme.header_style().height
+    } else {
+        0.0
+    };
     let mut ui = Frame {
         painter,
         scratch,

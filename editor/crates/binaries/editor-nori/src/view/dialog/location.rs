@@ -45,6 +45,10 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
         );
         viewport.min.y = (top + 44.).min(viewport.bottom());
         let height = ui.theme.sheet_style().row_height.min(40.);
+        let behavior = ui.theme.scroll_behavior();
+        dialog.scroll.set_scroll_behavior(behavior);
+        ui.controls.animating |= dialog.scroll.advance_overscroll();
+        let scroll_offset = dialog.scroll.displaced_offset(behavior);
         let visible = dialog
             .scroll
             .visible(browser.entries.len(), height, viewport.height());
@@ -89,7 +93,7 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
                 let name = entry.path.file_name().expect("file name").to_string_lossy();
                 let row = Rect::from_xywh(
                     left,
-                    viewport.top() + height * i as f32 - dialog.scroll.offset,
+                    viewport.top() + height * i as f32 - scroll_offset,
                     right - left,
                     height,
                 );

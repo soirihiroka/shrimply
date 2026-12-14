@@ -201,10 +201,17 @@ impl Modal {
             if !is_alert {
                 padding = (style.outer_padding)(parent_size).max(padding);
             }
-            Rect::from_center_size(
-                parent.center(),
-                self.size.min((parent_size - padding * 2.).max(Vec2::ZERO)),
-            )
+            let top_pad = padding.y.max(frame.controls.modal_top_inset);
+            let bottom_pad = padding.y;
+            let available = vec2(
+                (parent_size.x - padding.x * 2.).max(0.0),
+                (parent_size.y - top_pad - bottom_pad).max(0.0),
+            );
+            let size = self.size.min(available);
+            let min_y = parent.top() + top_pad;
+            let max_y = (parent.bottom() - bottom_pad - size.y).max(min_y);
+            let top = (parent.center().y - size.y * 0.5).clamp(min_y, max_y);
+            Rect::from_min_size(vec2(parent.center().x - size.x * 0.5, top), size)
         };
         let (opened, progress, animating) = open_exit_progress(
             style.motion,

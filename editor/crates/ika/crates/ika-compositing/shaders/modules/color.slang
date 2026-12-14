@@ -67,15 +67,21 @@ float3 hsv_to_rgb(float3 hsv) {
 }
 
 Color color_corrected(Color value, ColorCorrectionParams params) {
-  float3 rgb = color_rgb(value) * pow(2.0f, params.exposure);
+  float3 rgb = color_rgb(value) * exp2(params.exposure);
   rgb += float3(params.temperature * 0.1f + params.tint * 0.03f, -params.tint * 0.08f,
                 -params.temperature * 0.1f + params.tint * 0.03f);
   rgb = clamp((rgb - 0.5f) * max(1.0f + params.contrast, 0.0f) + 0.5f + params.brightness, 0.0f, 1.0f);
-  float3 hsv = rgb_to_hsv(rgb);
-  hsv.x += params.hue_turns;
-  hsv.y = clamp(hsv.y * max(params.saturation, 0.0f), 0.0f, 1.0f);
-  hsv.z = clamp(hsv.z * max(params.value, 0.0f), 0.0f, 1.0f);
-  return color_from_rgb(pow(hsv_to_rgb(hsv), 1.0f / max(params.gamma, 0.01f)), value.a);
+  if (params.hue_turns != 0.0f || params.saturation != 1.0f || params.value != 1.0f) {
+    float3 hsv = rgb_to_hsv(rgb);
+    hsv.x += params.hue_turns;
+    hsv.y = clamp(hsv.y * max(params.saturation, 0.0f), 0.0f, 1.0f);
+    hsv.z = clamp(hsv.z * max(params.value, 0.0f), 0.0f, 1.0f);
+    rgb = hsv_to_rgb(hsv);
+  }
+  if (params.gamma != 1.0f) {
+    rgb = pow(rgb, 1.0f / max(params.gamma, 0.01f));
+  }
+  return color_from_rgb(rgb, value.a);
 }
 
 float srgb_to_linear_channel(float v) {

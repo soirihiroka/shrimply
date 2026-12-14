@@ -8,7 +8,10 @@ float4 material(SurfaceInput input) {
     let shape = param(1u);
     let continuous = shape.w > 0.5;
     let edge = box_edge(input.local, param(2u), shape.x, continuous);
-    let d = box_edge(input.local - param(3u).xy, param(2u), shape.x, continuous);
+    let offset = param(3u).xy;
+    let d = any(offset != float2(0.0))
+        ? box_edge(input.local - offset, param(2u), shape.x, continuous)
+        : edge;
     let pixel = max(fwidth(d), 0.0001);
     let z = (d - shape.y) / max(shape.z, 0.001);
     let coverage = shape.z > 0.0

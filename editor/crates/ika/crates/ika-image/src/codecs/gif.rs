@@ -34,6 +34,8 @@ pub(super) struct Gif {
     size: [u32; 2],
     frames: Vec<Frame>,
     canvas: Vec<u8>,
+    compressed: Vec<u8>,
+    indices: Vec<u8>,
     next: usize,
 }
 
@@ -196,6 +198,8 @@ impl Gif {
             size,
             frames,
             canvas: Vec::new(),
+            compressed: Vec::new(),
+            indices: Vec::new(),
             next: 0,
         })
     }
@@ -215,26 +219,27 @@ impl Gif {
             self.next = 0;
         }
         while self.next <= index {
-            let frame = &self.frames[self.next];
-            let indices = self.indices(frame)?;
+            let frame_index = self.next;
+            let current = frame_index == index;
+            self.decode_indices(frame_index)?;
+            let frame = &self.frames[frame_index];
             let palette = &self.bytes[frame.palette.clone()];
             let entries = palette.len() / 3;
-            if indices.iter().any(|&value| {
+            if self.indices.iter().any(|&value| {
                 usize::from(value) >= entries && frame.control.transparent != Some(value)
             }) {
                 return Err("GIF color index is outside the palette".into());
             }
-            let current = self.next == index;
             self.next += 1;
             if frame.control.disposal == 3 {
                 if current {
                     let mut pixels = self.canvas.clone();
-                    frame.draw(&mut pixels, width, &indices, palette);
+                    frame.draw(&mut pixels, width, &self.indices, palette);
                     return Raster::from_rgba8(self.size, pixels);
                 }
                 continue;
             }
-            frame.draw(&mut self.canvas, width, &indices, palette);
+            frame.draw(&mut self.canvas, width, &self.indices, palette);
             let pixels = current.then(|| self.canvas.clone());
             if frame.control.disposal == 2 {
                 let ([left, top], [w, h]) = (frame.origin, frame.size);
@@ -250,26 +255,30 @@ impl Gif {
         unreachable!("the requested GIF frame returns from its decoding iteration")
     }
 
-    fn indices(&self, frame: &Frame) -> Result<Vec<u8>, String> {
+    fn decode_indices(&mut self, frame_index: usize) -> Result<(), String> {
+        let frame = &self.frames[frame_index];
         let [width, height] = frame.size;
         let mut input = Cursor {
             bytes: &self.bytes[frame.image_data.clone()],
             offset: 0,
         };
-        let mut compressed = Vec::with_capacity(input.bytes.len());
+        self.compressed.clear();
+        self.compressed.reserve(input.bytes.len());
         loop {
             let length = input.byte()?;
             if length == 0 {
                 break;
             }
-            compressed.extend_from_slice(input.take(usize::from(length))?);
+            self.compressed
+                .extend_from_slice(input.take(usize::from(length))?);
         }
         let count = width * height;
-        let mut indices = vec![0; count + 1];
+        self.indices.resize(count + 1, 0);
         let mut decoder = Lzw::new(BitOrder::Lsb, frame.code_size);
         let (mut read, mut written) = (0, 0);
         loop {
-            let result = decoder.decode_bytes(&compressed[read..], &mut indices[written..]);
+            let result =
+                decoder.decode_bytes(&self.compressed[read..], &mut self.indices[written..]);
             read += result.consumed_in;
             written += result.consumed_out;
             match result.status {
@@ -280,8 +289,8 @@ impl Gif {
                 _ => return Err("GIF frame has incomplete or excess decoded pixels".into()),
             }
         }
-        indices.truncate(count);
-        Ok(indices)
+        self.indices.truncate(count);
+        Ok(())
     }
 }
 

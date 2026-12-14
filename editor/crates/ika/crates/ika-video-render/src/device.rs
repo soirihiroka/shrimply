@@ -201,6 +201,7 @@ pub struct Device {
     pub queue: wgpu::Queue,
     pub dummy_storage: wgpu::Buffer,
     pipelines: Mutex<HashMap<&'static str, Arc<CompiledPipeline>>>,
+    pub(crate) readback_staging: Mutex<Option<(wgpu::Buffer, u64)>>,
     #[cfg(feature = "renderer")]
     pub(crate) warmed: AtomicBool,
     #[cfg(feature = "renderer")]
@@ -262,6 +263,7 @@ impl Device {
             queue,
             dummy_storage,
             pipelines: Mutex::new(HashMap::new()),
+            readback_staging: Mutex::new(None),
             #[cfg(feature = "renderer")]
             warmed: AtomicBool::new(false),
             #[cfg(feature = "renderer")]

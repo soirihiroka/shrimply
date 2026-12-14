@@ -26,6 +26,7 @@ const localeFont: Partial<Record<LocaleCode, string>> = {
   ko: "Noto+Sans+KR:wght@400..800",
   ar: "Noto+Sans+Arabic:wght@400..800",
   hi: "Noto+Sans+Devanagari:wght@400..800",
+  he: "Noto+Sans+Hebrew:wght@400..800",
 };
 
 function webfontStylesheet(locale: LocaleCode) {

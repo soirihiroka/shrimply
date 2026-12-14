@@ -586,6 +586,7 @@ struct Cursor {
     last_error: Option<String>,
     prores_rejected: bool,
     approximate_at: Option<f64>,
+    refining: bool,
 }
 
 struct DecodedSample {
@@ -788,6 +789,7 @@ impl BrowserDecoder {
             cancel(&worker, &slot.worker_key, false);
             slot.target = None;
             slot.approximate_at = None;
+            slot.refining = false;
         }
         let advancing = playback && slot.playback_time.is_some_and(|time| time < micros);
         slot.playback_time = playback.then_some(micros);
@@ -816,6 +818,7 @@ impl BrowserDecoder {
                             .as_ref()
                             .is_some_and(|frame| frame.covers(micros));
                     slot.approximate_at = None;
+                    slot.refining = false;
                     slot.last_error = reply
                         .and_then(|reply| {
                             let mut decoded = DecodedSample::receive(
@@ -932,6 +935,7 @@ impl BrowserDecoder {
                 // restarting at the keyframe on every move.
                 if self.preview
                     && mode == Mode::Scrub
+                    && !slot.refining
                     && matches!(slot.target, Some((_, Mode::Scrub)))
                 {
                     return Ok(slot.current.as_ref().map(|frame| frame.frame.clone()));
@@ -954,6 +958,7 @@ impl BrowserDecoder {
         {
             let accurate = mode != Mode::Scrub || slot.approximate_at == Some(request_time);
             slot.approximate_at = None;
+            slot.refining = mode == Mode::Scrub && accurate;
             let sample = message("sample", slot.source)?;
             let mode_name = match mode {
                 Mode::Scrub => "scrub",
@@ -1088,8 +1093,8 @@ impl DecodedSample {
                 && (!can_import || cacheable)
             {
                 // Scrub history cannot retain decoder output surfaces.
-                let view = if preview
-                    && cacheable
+                let _ = preview;
+                let view = if cacheable
                     && let Some(view) = cache.recycle(
                         [frame.width(), frame.height()],
                         wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::RENDER_ATTACHMENT,

@@ -16,7 +16,8 @@ pub use colors::Colors;
 pub use resolved::ResolvedTheme;
 mod math;
 pub use math::{
-    OVERSHOOT_MAX_DISTANCE, OVERSHOOT_VISIBLE_DISTANCE, overshoot_distance, rubber_band,
+    EDGE_BOUNCE_PEAK, OVERSHOOT_MAX_DISTANCE, OVERSHOOT_VISIBLE_DISTANCE, edge_bounce,
+    overshoot_distance, rubber_band, rubber_band_inverse,
 };
 mod presets;
 mod scale;
@@ -450,6 +451,7 @@ pub struct RowGroupStyle {
     pub inner: f32,
     pub gap: f32,
     pub separator: Option<Color>,
+    pub separator_inset: f32,
     pub border: Option<Color>,
     pub card_shadow: bool,
 }
@@ -462,6 +464,7 @@ impl RowGroupStyle {
             inner: 0.,
             gap: 0.,
             separator: Some(palette.border),
+            separator_inset: 0.,
             border: None,
             card_shadow: false,
         }

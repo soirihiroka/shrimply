@@ -652,7 +652,7 @@ pub trait DrawCommand: Sized {
                     && commands.iter().any(Self::reads_backdrop)
             }
             Command::Replay(commands) => commands.iter().any(Self::reads_backdrop),
-            Command::Canvas(list) => list.items().iter().any(DrawCommand::reads_backdrop),
+            Command::Canvas(list) => list.reads_backdrop(),
             Command::Draw { .. }
             | Command::Mesh { .. }
             | Command::Stroke { .. }

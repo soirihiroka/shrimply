@@ -47,6 +47,65 @@ impl RowFilter {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollInput {
+    /// Active finger drag on a trackpad or touchscreen.
+    Gesture,
+    /// Post-release trackpad inertia.
+    Momentum,
+    /// Mouse wheel or non-phased scroll wheel.
+    Wheel,
+}
+
+#[derive(Clone, Copy)]
+struct EdgeBounce {
+    velocity: f32,
+    limit: f32,
+    coefficient: f32,
+    started_at: Instant,
+}
+
+impl EdgeBounce {
+    fn sample(self, elapsed: std::time::Duration) -> f32 {
+        nori_theme::edge_bounce(self.velocity, self.limit, self.coefficient, elapsed)
+    }
+}
+
+#[derive(Default)]
+struct ScrollVelocity {
+    last: Option<Instant>,
+    rate: f32,
+}
+
+impl ScrollVelocity {
+    fn record(&mut self, now: Instant, delta: f32) {
+        let dt = self
+            .last
+            .map(|prev| now.saturating_duration_since(prev).as_secs_f32())
+            .filter(|&dt| dt > 0.0 && dt < 0.1);
+        let instant = match dt {
+            Some(dt) => delta / dt.max(1.0 / 240.0),
+            None => delta * 60.0,
+        };
+        self.rate = if dt.is_some() {
+            self.rate * 0.4 + instant * 0.6
+        } else {
+            instant
+        };
+        self.last = Some(now);
+    }
+
+    fn clear(&mut self) {
+        self.last = None;
+        self.rate = 0.0;
+    }
+
+    fn impact(&self, overflow: f32) -> f32 {
+        let speed = self.rate.abs().max((overflow.abs() * 60.0).min(1200.0));
+        speed.copysign(-overflow)
+    }
+}
+
 #[derive(Default)]
 pub struct VirtualList {
     pub offset: f32,
@@ -56,10 +115,11 @@ pub struct VirtualList {
     pull: f32,
     behavior: ScrollBehavior,
     rebound: Transition,
+    bounce: Option<EdgeBounce>,
+    velocity: ScrollVelocity,
     refresh_rest: f32,
     refresh_dismissing: bool,
-    release: Option<Instant>,
-    wheel_pull: bool,
+    momentum_absorbed: bool,
 }
 
 #[derive(Default)]
@@ -251,8 +311,12 @@ impl VirtualList {
         self.offset
     }
 
+    pub fn is_refresh_dismissing(&self) -> bool {
+        self.refresh_dismissing
+    }
+
     pub fn pull_progress(&self) -> f32 {
-        if self.wheel_pull || self.refresh_dismissing {
+        if self.bounce.is_some() || self.refresh_dismissing {
             return 0.;
         }
         (self.overscroll() / self.behavior.refresh_threshold.max(1.0)).clamp(0.0, 1.0)
@@ -280,6 +344,7 @@ impl VirtualList {
             return;
         }
         let current = self.overscroll();
+        self.bounce = None;
         self.refresh_dismissing = self.refresh_rest > 0.0 && rest == 0.0;
         self.refresh_rest = rest;
         if self.pull == 0.0 {
@@ -299,29 +364,35 @@ impl VirtualList {
     }
 
     pub fn overscroll(&self) -> f32 {
-        if self.pull == 0.0 {
-            self.rebound.value() as f32
-        } else if self.behavior.displace_content {
-            nori_theme::rubber_band(
-                self.pull,
-                self.rubber_band_limit(),
-                self.behavior.pull_multiplier,
-            )
+        if self.pull != 0.0 {
+            if self.behavior.displace_content {
+                nori_theme::rubber_band(
+                    self.pull,
+                    self.rubber_band_limit(),
+                    self.behavior.pull_multiplier,
+                )
+            } else {
+                -self.pull * self.behavior.pull_multiplier
+            }
+        } else if let Some(bounce) = self.bounce {
+            bounce.sample(Instant::now().saturating_duration_since(bounce.started_at))
         } else {
-            -self.pull * self.behavior.pull_multiplier
+            self.rebound.value() as f32
         }
     }
 
     pub fn advance_overscroll(&mut self) -> bool {
         let now = Instant::now();
-        if let Some(release) = self.release {
-            if now < release {
-                return true;
-            }
-            self.end_gesture(true);
-        }
         if self.pull != 0.0 {
             return false;
+        }
+        if let Some(bounce) = self.bounce {
+            let elapsed = now.saturating_duration_since(bounce.started_at);
+            if elapsed >= nori_theme::EDGE_BOUNCE_PEAK && bounce.sample(elapsed).abs() <= 0.05 {
+                self.bounce = None;
+                return false;
+            }
+            return true;
         }
         let delta = (self.rebound.value() as f32 - self.refresh_rest).abs();
         if !self.rebound.pending() && delta <= 0.05 {
@@ -347,55 +418,76 @@ impl VirtualList {
         &mut self,
         delta: f32,
         behavior: ScrollBehavior,
-        gesture: bool,
+        input: ScrollInput,
         programmatic: bool,
     ) {
         self.set_scroll_behavior(behavior);
         if !programmatic && delta == 0.0 {
             return;
         }
-        if programmatic || self.limit <= 0. {
+        if programmatic {
             self.scroll(delta, false);
-        } else if gesture {
-            self.scroll(delta, behavior.overshoot_limit.is_some());
-        } else {
-            self.wheel(delta);
+            return;
+        }
+        match input {
+            ScrollInput::Gesture => {
+                if self.limit <= 0. {
+                    self.scroll(delta, false);
+                } else {
+                    self.scroll(delta, behavior.overshoot_limit.is_some());
+                }
+            }
+            ScrollInput::Momentum => self.scroll_unheld(delta, true),
+            ScrollInput::Wheel => self.scroll_unheld(delta, false),
         }
     }
 
-    /// Release wheel/momentum edge bounce promptly after the last scroll sample.
-    fn wheel(&mut self, delta: f32) {
-        if !delta.is_finite() || delta == 0.0 || !self.limit.is_finite() {
+    /// Apply post-release momentum or mouse wheel deltas with a single ballistic edge bounce.
+    fn scroll_unheld(&mut self, delta: f32, momentum: bool) {
+        if !delta.is_finite() || delta == 0.0 || !self.limit.is_finite() || self.limit <= 0.0 {
             return;
         }
-        let rebounding =
-            self.pull == 0.0 && (self.rebound.value() as f32 - self.refresh_rest).abs() > 0.05;
+        if momentum && self.momentum_absorbed {
+            return;
+        }
+        let rebounding = self.pull == 0.0
+            && (self.bounce.is_some()
+                || (self.rebound.value() as f32 - self.refresh_rest).abs() > 0.05);
         let same_edge =
             (self.offset <= 0.0 && delta < 0.0) || (self.offset >= self.limit && delta > 0.0);
-        if rebounding && same_edge {
+        if !momentum && rebounding && same_edge {
             return;
         }
-        let edge = self.behavior.overshoot_limit.is_some() && self.limit > 0.;
+        let now = Instant::now();
+        self.velocity.record(now, delta);
         let clamped = (self.offset + delta).clamp(0.0, self.limit);
-        let in_bounds = clamped - self.offset;
-        let overflow = delta - in_bounds;
-        if self.wheel_pull
-            && self.pull != 0.0
-            && overflow != 0.0
-            && overflow.signum() == self.pull.signum()
-            && overflow.abs() < 1.5
-        {
-            return;
+        let overflow = (self.offset + delta) - clamped;
+        if clamped != self.offset {
+            self.overlay.slider.reveal();
+            self.offset = clamped;
+            self.bounce = None;
+            if self.refresh_rest == 0.0 {
+                self.rebound = Transition::new(0.0);
+                self.refresh_dismissing = false;
+            }
         }
-        let damped = if self.behavior.displace_content {
-            in_bounds + overflow * 0.35
-        } else {
-            delta
-        };
-        self.scroll(damped, edge);
-        if self.pull != 0. {
-            self.wheel_pull = true;
-            self.release = Some(Instant::now() + std::time::Duration::from_millis(32));
+        if overflow != 0.0 {
+            if momentum {
+                self.momentum_absorbed = true;
+            }
+            if (!rebounding || momentum)
+                && self.behavior.overshoot_limit.is_some()
+                && self.refresh_rest == 0.0
+                && self.pull == 0.0
+            {
+                let scale = if momentum { 1.0 } else { 0.5 };
+                self.bounce = Some(EdgeBounce {
+                    velocity: self.velocity.impact(overflow) * scale,
+                    limit: self.rubber_band_limit(),
+                    coefficient: self.behavior.pull_multiplier,
+                    started_at: now,
+                });
+            }
         }
     }
 
@@ -407,10 +499,27 @@ impl VirtualList {
         }
         if delta != 0.0 {
             self.overlay.slider.reveal();
+            self.velocity.record(Instant::now(), delta);
         }
         let old = self.offset;
-        self.release = None;
-        self.wheel_pull = false;
+        if gesture {
+            self.momentum_absorbed = false;
+            if self.pull == 0.0 {
+                let current = self.overscroll();
+                if (current - self.refresh_rest).abs() > 0.05 {
+                    self.pull = if self.behavior.displace_content {
+                        nori_theme::rubber_band_inverse(
+                            current,
+                            self.rubber_band_limit(),
+                            self.behavior.pull_multiplier,
+                        )
+                    } else {
+                        -current / self.behavior.pull_multiplier.max(0.01)
+                    };
+                }
+            }
+        }
+        self.bounce = None;
         self.refresh_dismissing = false;
         let remaining = self.offset.clamp(0.0, self.limit) + delta + self.pull;
         self.offset = remaining.clamp(0.0, self.limit);
@@ -418,19 +527,16 @@ impl VirtualList {
             self.rebound = Transition::new(f64::from(self.refresh_rest));
         }
         self.pull = if gesture {
-            if self.behavior.displace_content {
-                let limit =
-                    self.rubber_band_limit() * 4.0 / self.behavior.pull_multiplier.max(0.01);
-                (remaining - self.offset).clamp(-limit, limit)
+            let limit = if self.behavior.displace_content {
+                self.rubber_band_limit() * 4.0 / self.behavior.pull_multiplier.max(0.01)
             } else {
-                let limit = self
-                    .behavior
+                self.behavior
                     .overshoot_limit
                     .unwrap_or(self.behavior.refresh_threshold)
                     .max(1.0)
-                    / self.behavior.pull_multiplier.max(0.01);
-                (remaining - self.offset).clamp(-limit, limit)
-            }
+                    / self.behavior.pull_multiplier.max(0.01)
+            };
+            (remaining - self.offset).clamp(-limit, limit)
         } else {
             0.0
         };
@@ -438,7 +544,6 @@ impl VirtualList {
     }
 
     pub fn end_gesture(&mut self, cancelled: bool) -> bool {
-        self.release = None;
         if self.pull == 0.0 {
             return false;
         }
@@ -446,14 +551,26 @@ impl VirtualList {
         let refresh = !cancelled && self.pull < 0.0 && self.pull_progress() >= 1.0;
         self.rebound = Transition::new(f64::from(pulled));
         self.pull = 0.0;
+        self.momentum_absorbed = true;
+        self.velocity.clear();
         refresh
+    }
+
+    pub fn end_momentum(&mut self) {
+        self.momentum_absorbed = false;
+        self.velocity.clear();
     }
 
     /// Compute the visible rows, including the partially visible first and last rows.
     /// Callers can append more records at any time without resetting the scroll position.
     pub fn visible(&mut self, rows: usize, row_height: f32, viewport: f32) -> Range<usize> {
         self.set_extent(rows as f32 * row_height, viewport);
-        Self::visible_range(rows, row_height, viewport, self.offset)
+        Self::visible_range(
+            rows,
+            row_height,
+            viewport,
+            self.displaced_offset(self.behavior),
+        )
     }
 
     fn visible_range(rows: usize, row_height: f32, viewport: f32, offset: f32) -> Range<usize> {
@@ -480,7 +597,7 @@ impl VirtualList {
             count,
             row_height,
             gap,
-            self.offset - leading_space,
+            self.displaced_offset(self.behavior) - leading_space,
         )
     }
 

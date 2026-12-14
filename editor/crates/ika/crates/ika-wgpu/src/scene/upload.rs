@@ -80,25 +80,44 @@ impl Upload {
 }
 
 fn changed_span(previous: &[u8], next: &[u8]) -> (usize, usize) {
-    let common = previous
+    const BLOCK: usize = 64;
+    if previous == next {
+        return (0, 0);
+    }
+    let coarse = previous
+        .as_chunks::<BLOCK>()
+        .0
+        .iter()
+        .zip(next.as_chunks::<BLOCK>().0)
+        .take_while(|(a, b)| a == b)
+        .count()
+        * BLOCK;
+    let fine = previous[coarse..]
         .as_chunks::<ALIGNMENT>()
         .0
         .iter()
-        .zip(next.as_chunks::<ALIGNMENT>().0)
+        .zip(next[coarse..].as_chunks::<ALIGNMENT>().0)
         .take_while(|(a, b)| a == b)
         .count()
         * ALIGNMENT;
+    let common = coarse + fine;
     if previous.len() == next.len() {
-        if common == next.len() || previous[common..] == next[common..] {
-            return (0, 0);
-        }
-        let trailing = previous[common..]
+        let prev_tail = &previous[common..];
+        let next_tail = &next[common..];
+        let coarse_end = prev_tail
+            .rchunks_exact(BLOCK)
+            .zip(next_tail.rchunks_exact(BLOCK))
+            .take_while(|(a, b)| a == b)
+            .count()
+            * BLOCK;
+        let rem_len = next_tail.len() - coarse_end;
+        let fine_end = prev_tail[..rem_len]
             .rchunks_exact(ALIGNMENT)
-            .zip(next[common..].rchunks_exact(ALIGNMENT))
+            .zip(next_tail[..rem_len].rchunks_exact(ALIGNMENT))
             .take_while(|(a, b)| a == b)
             .count()
             * ALIGNMENT;
-        (common, next.len() - trailing)
+        (common, next.len() - (coarse_end + fine_end))
     } else {
         (common, next.len())
     }

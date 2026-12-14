@@ -512,6 +512,9 @@ fn draw_sidebar(
     };
     let stride = height + gap;
     let extent = (count as f32 * stride - gap).max(0.);
+    let behavior = theme.scroll_behavior();
+    search_scroll.set_scroll_behavior(behavior);
+    ui.controls.animating |= search_scroll.advance_overscroll();
     let cells = search_scroll.cells(nav, count, stride, gap, 0.);
     if ui.is_interactive() {
         header_focus(&mut dialog.focus_order, ui);
@@ -530,7 +533,7 @@ fn draw_sidebar(
     }
     let list = Rect::from_xywh(
         nav.left(),
-        nav.top() - search_scroll.offset,
+        nav.top() - search_scroll.displaced_offset(behavior),
         nav.width(),
         extent,
     );
@@ -1005,9 +1008,13 @@ fn draw_page(
         group_heights.push((group_height, title, gap));
         height += group_height;
     }
+    let behavior = theme.scroll_behavior();
+    scroll.set_scroll_behavior(behavior);
     scroll.set_extent(height, viewport.height());
+    ui.controls.animating |= scroll.advance_overscroll();
+    let scroll_offset = scroll.displaced_offset(behavior);
     let list = Rect::from_min_size(
-        viewport.min + vec2(0.0, page_padding - scroll.offset),
+        viewport.min + vec2(0.0, page_padding - scroll_offset),
         vec2(viewport.width(), height - page_padding - bottom_padding),
     );
     view.clip(ui, |ui, _| {
@@ -1108,7 +1115,7 @@ fn draw_page(
             }
         }
     });
-    if theme.sheet_style().undershoot && scroll.offset > 0. {
+    if theme.sheet_style().undershoot && scroll_offset > 0. {
         ui.draw(
             nori_ui::scroll_effect::Undershoot(theme.colors.shade),
             content,

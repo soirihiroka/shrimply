@@ -114,7 +114,15 @@ impl Renderer {
     }
 
     pub(super) fn end_frame(&mut self) {
-        self.slots.truncate(self.draw_slot);
+        // Drop cached BindGroups on unused slots so evicted TextureViews are released
+        // promptly, while keeping up to 4 storage upload buffers warm across frames.
+        for slot in self.slots.iter_mut().skip(self.draw_slot) {
+            slot.cached = None;
+        }
+        let keep = self.draw_slot.max(4);
+        if self.slots.len() > keep {
+            self.slots.truncate(keep);
+        }
     }
 
     fn hash_source(&mut self, source: &str) -> [u8; 32] {
@@ -131,8 +139,7 @@ impl Renderer {
 
     pub(super) fn prepare(
         &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
+        (device, queue): (&wgpu::Device, &wgpu::Queue),
         scene_layout: &wgpu::BindGroupLayout,
         format: wgpu::TextureFormat,
         stages: [Option<MeshShader<'_>>; 2],

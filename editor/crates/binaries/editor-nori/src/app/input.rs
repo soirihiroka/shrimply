@@ -481,8 +481,10 @@ impl App {
         }
         self.ui.cancel_controls();
         self.end_pull(true);
+        self.end_momentum();
         self.cancel_touch_scroll();
         self.ui.trackpad = None;
+        self.ui.trackpad_momentum = false;
         self.ui.canvas_contacts.clear();
         self.ui.touch_pointer = None;
         self.text_release();
@@ -1398,18 +1400,18 @@ impl App {
                 .contains(point)
     }
 
-    fn pan(&mut self, origin: Vec2, delta: Vec2, gesture: bool) {
+    fn pan(&mut self, origin: Vec2, delta: Vec2, input: nori_ui::ScrollInput) {
         let behavior = self.appearance().style.scroll_behavior();
         if self.projects_at(origin)
             && let Screen::Launcher(launcher) = &mut self.screen
         {
             launcher.projects.set_scroll_behavior(behavior);
-            if gesture {
+            if input == nori_ui::ScrollInput::Gesture {
                 launcher.projects.scroll(-delta.y, !launcher.refreshing());
             } else {
                 launcher
                     .projects
-                    .scroll_view(-delta.y, behavior, false, false);
+                    .scroll_view(-delta.y, behavior, input, false);
             }
         } else {
             self.scroll_at(origin, delta, TimelineScrollInput::Surface);
@@ -1435,25 +1437,47 @@ impl App {
             }
             #[cfg(target_os = "macos")]
             {
-                self.ui.trackpad_momentum = nori_winit::macos_scroll_is_momentum();
-                if self.ui.trackpad_momentum {
-                    if self.ui.trackpad.take().is_some() {
-                        self.end_pull(self.ui.dialog.is_some());
+                match nori_winit::macos_scroll_phase() {
+                    nori_winit::MacScrollPhase::Momentum => {
+                        self.ui.trackpad_momentum = true;
+                        if self.ui.trackpad.take().is_some() {
+                            self.end_pull(self.ui.dialog.is_some());
+                        }
                     }
-                } else if phase == TouchPhase::Started {
-                    self.ui.trackpad = self
-                        .ui
-                        .pointer
-                        .position
-                        .map(nori_ui::scale::ScrollGesture::new);
+                    nori_winit::MacScrollPhase::Touch => {
+                        if std::mem::take(&mut self.ui.trackpad_momentum) {
+                            self.end_momentum();
+                        }
+                        if !matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled)
+                            && (phase == TouchPhase::Started || self.ui.trackpad.is_none())
+                        {
+                            self.ui.trackpad = self
+                                .ui
+                                .pointer
+                                .position
+                                .map(nori_ui::scale::ScrollGesture::new);
+                        }
+                    }
+                    nori_winit::MacScrollPhase::Wheel => {
+                        if std::mem::take(&mut self.ui.trackpad_momentum) {
+                            self.end_momentum();
+                        }
+                        if self.ui.trackpad.take().is_some() {
+                            self.end_pull(true);
+                        }
+                    }
                 }
             }
             #[cfg(not(target_os = "macos"))]
             if phase == TouchPhase::Started {
+                let was_momentum = self.ui.trackpad_momentum;
                 self.ui.trackpad_momentum = self
                     .ui
                     .last_trackpad_end
                     .is_some_and(|ended| ended.elapsed() <= Duration::from_millis(40));
+                if was_momentum && !self.ui.trackpad_momentum {
+                    self.end_momentum();
+                }
                 self.ui.trackpad = (!self.ui.trackpad_momentum)
                     .then(|| {
                         self.ui
@@ -1472,11 +1496,14 @@ impl App {
                     .or(self.ui.pointer.position)
                 && (pan.x != 0. || pan.y != 0.)
             {
-                self.pan(
-                    origin,
-                    pan,
-                    self.ui.trackpad.is_some() && !self.ui.trackpad_momentum,
-                );
+                let input = if self.ui.trackpad.is_some() && !self.ui.trackpad_momentum {
+                    nori_ui::ScrollInput::Gesture
+                } else if self.ui.trackpad_momentum {
+                    nori_ui::ScrollInput::Momentum
+                } else {
+                    nori_ui::ScrollInput::Wheel
+                };
+                self.pan(origin, pan, input);
             }
             if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
                 let was_momentum = std::mem::take(&mut self.ui.trackpad_momentum);
@@ -1486,14 +1513,18 @@ impl App {
                         (!was_momentum && phase == TouchPhase::Ended).then(Instant::now);
                 }
                 self.ui.trackpad = None;
-                self.end_pull(
-                    was_momentum || phase == TouchPhase::Cancelled || self.ui.dialog.is_some(),
-                );
+                if was_momentum {
+                    self.end_momentum();
+                } else {
+                    self.end_pull(phase == TouchPhase::Cancelled || self.ui.dialog.is_some());
+                }
             }
         } else {
             self.finish_trackpad(false);
             self.ui.trackpad = None;
-            self.ui.trackpad_momentum = false;
+            if std::mem::take(&mut self.ui.trackpad_momentum) {
+                self.end_momentum();
+            }
             self.scroll(delta);
         }
     }
@@ -1735,12 +1766,19 @@ impl App {
         {
             launcher.sources.end_gesture(true);
             if launcher.projects.end_gesture(cancelled) {
+                launcher.start_pull_refresh();
                 self.refresh_catalog();
             }
             return;
         }
         for (_, list) in self.scroll_lists() {
             list.end_gesture(true);
+        }
+    }
+
+    fn end_momentum(&mut self) {
+        for (_, list) in self.scroll_lists() {
+            list.end_momentum();
         }
     }
 
@@ -2505,12 +2543,18 @@ impl App {
 
     fn scroll_panel(&mut self, position: Vec2, delta: f32, reveal: bool) -> bool {
         let behavior = self.appearance().style.scroll_behavior();
-        let gesture = self.ui.touch_scroll.owner().is_some() || self.ui.trackpad.is_some();
+        let input = if self.ui.touch_scroll.owner().is_some() || self.ui.trackpad.is_some() {
+            nori_ui::ScrollInput::Gesture
+        } else if self.ui.trackpad_momentum {
+            nori_ui::ScrollInput::Momentum
+        } else {
+            nori_ui::ScrollInput::Wheel
+        };
         let programmatic = reveal || self.ui.gesture.auto_scroll().is_some();
         let Some(list) = self.scroll_target(Some(position)) else {
             return false;
         };
-        list.scroll_view(delta, behavior, gesture, programmatic);
+        list.scroll_view(delta, behavior, input, programmatic);
         true
     }
 

@@ -221,7 +221,7 @@ impl Renderer {
             );
             self.export_staging = Some((staging, total));
         }
-        let staging = &self.export_staging.as_ref().unwrap().0;
+        let staging = self.export_staging.as_ref().unwrap().0.clone();
         let _ = self.flush_frame_encoder();
         let mut encoder =
             self.device
@@ -236,11 +236,11 @@ impl Renderer {
                 (&a_uv, [(uv_pitch >> 2) * ch, 1, 1]),
             ],
         );
-        encoder.copy_buffer_to_buffer(y_buf.raw(), 0, staging, 0, y_copy);
-        encoder.copy_buffer_to_buffer(uv_buf.raw(), 0, staging, y_copy, uv_copy);
+        encoder.copy_buffer_to_buffer(y_buf.raw(), 0, &staging, 0, y_copy);
+        encoder.copy_buffer_to_buffer(uv_buf.raw(), 0, &staging, y_copy, uv_copy);
         let submission = self.device.queue.submit(Some(encoder.finish()));
         self.reset_uniform_cursor();
-        wgpu_util::map_buffer_sync(&self.device.device, staging, submission)?;
+        wgpu_util::map_buffer_sync(&self.device.device, &staging, submission)?;
         let result = (|| -> Result<(), String> {
             let mapped = staging
                 .slice(..total)
@@ -249,8 +249,13 @@ impl Renderer {
             let y_slice = &mapped[..y_len];
             let uv_slice = &mapped[y_copy as usize..y_copy as usize + uv_len];
             if is_hw {
-                let mut y_bytes = y_slice.to_vec();
-                let mut uv_bytes = uv_slice.to_vec();
+                // Reuse one persistent scratch buffer instead of 2x per-frame mmap+memcpy.
+                let needed = y_len + uv_len;
+                self.export_hw_scratch.clear();
+                self.export_hw_scratch.reserve(needed);
+                self.export_hw_scratch.extend_from_slice(y_slice);
+                self.export_hw_scratch.extend_from_slice(uv_slice);
+                let (y_bytes, uv_bytes) = self.export_hw_scratch.split_at_mut(y_len);
                 let mut packed = ffmpeg::frame::Video::empty();
                 unsafe {
                     let raw = packed.as_mut_ptr();
@@ -295,8 +300,8 @@ fn plane_bytes<'a>(
     {
         return Err("Decoded video plane is smaller than its frame dimensions".into());
     }
-    if stride == row_bytes && dst_pitch == row_bytes {
-        return Ok(Cow::Borrowed(&data[..row_bytes * rows]));
+    if stride == dst_pitch && data.len() >= dst_pitch * rows {
+        return Ok(Cow::Borrowed(&data[..dst_pitch * rows]));
     }
     let mut out = vec![0u8; dst_pitch * rows];
     for y in 0..rows {

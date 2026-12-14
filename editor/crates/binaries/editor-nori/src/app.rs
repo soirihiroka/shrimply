@@ -1663,11 +1663,12 @@ impl App {
             || self.ui.controls.animating
             || self.ui.retry_present
             || back_animating;
-        if let Screen::Launcher(launcher) = &mut self.screen
-            && launcher.poll_search()
-        {
-            self.cancel_pressed_project();
-            redraw = true;
+        if let Screen::Launcher(launcher) = &mut self.screen {
+            redraw |= launcher.poll_refresh_hold();
+            if launcher.poll_search() {
+                self.cancel_pressed_project();
+                redraw = true;
+            }
         }
         #[cfg(not(target_arch = "wasm32"))]
         {

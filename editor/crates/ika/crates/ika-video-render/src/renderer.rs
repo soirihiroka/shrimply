@@ -42,7 +42,7 @@ include!(concat!(env!("OUT_DIR"), "/kernels.rs"));
 
 const INITIAL_UNIFORM_ARENA_BYTES: u64 = 64 * 1024;
 pub(crate) const MAX_CACHED_BIND_BUFFERS: usize = 8;
-const BIND_GROUP_CACHE_LIMIT: usize = 64;
+const BIND_GROUP_CACHE_LIMIT: usize = 256;
 const UNPACK_POOL_SLOTS: usize = 3;
 const UNPACK_POOL_MAX_KEYS: usize = 6;
 const UNPACK_BG_CACHE_LIMIT: usize = 32;
@@ -428,6 +428,7 @@ pub struct Renderer {
     pub(crate) background: Option<Arc<Stage<wgpu::ComputePipeline>>>,
     pub(crate) linear_sampler: wgpu::Sampler,
     pub(crate) export_staging: Option<(wgpu::Buffer, u64)>,
+    pub(crate) export_hw_scratch: Vec<u8>,
     pub(crate) sw_scaler: Option<(
         ffmpeg_next::format::Pixel,
         u32,
@@ -470,6 +471,7 @@ impl Renderer {
             background: None,
             linear_sampler,
             export_staging: None,
+            export_hw_scratch: Vec::new(),
             sw_scaler: None,
             batch: Mutex::new(None),
             uniforms: Mutex::new(uniforms),
@@ -504,7 +506,7 @@ impl Renderer {
         if self.device.warmed.load(Ordering::Acquire) {
             return Ok(());
         }
-        for name in ["clear_canvas", "composite_layer", "nv12_to_rgba"] {
+        for name in ["clear_canvas", "composite_layer", "composite_layer_rgba", "nv12_to_rgba"] {
             if let Some(kernel) = KERNELS.iter().find(|k| k.name == name) {
                 let _ = self.device.pipeline(kernel.name, kernel.wgsl);
             }
@@ -700,7 +702,8 @@ impl Renderer {
                     &[Some(wgpu_util::color_attachment(
                         &slot.mip_views[0],
                         None,
-                        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        // SAFETY: Fullscreen triangle with `blend: None` overwrites every texel.
+                        wgpu::LoadOp::DontCare(unsafe { wgpu::LoadOpDontCare::enabled() }),
                         wgpu::StoreOp::Store,
                     ))],
                     None,
@@ -716,7 +719,8 @@ impl Renderer {
                     &[Some(wgpu_util::color_attachment(
                         &slot.mip_views[level + 1],
                         None,
-                        wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        // SAFETY: Fullscreen triangle with `blend: None` overwrites every texel.
+                        wgpu::LoadOp::DontCare(unsafe { wgpu::LoadOpDontCare::enabled() }),
                         wgpu::StoreOp::Store,
                     ))],
                     None,
@@ -1137,20 +1141,43 @@ impl Renderer {
                 }
                 bounds
             };
-            let mut args = self.arguments("composite_layer")?;
-            if params.kind == LayerKind::Nv12 {
-                args.set_buffer("y_plane", buffer)?
-                    .set_buffer("uv_plane", buffer)?
-                    .set_opt_buffer("rgba", None)?;
+            let use_fast_rgba = params.motion_sample_count == 0
+                && params.kind != LayerKind::Nv12
+                && matches!(
+                    params.address_mode,
+                    TextureAddressMode::Transparent | TextureAddressMode::ClampToEdge
+                )
+                && matches!(
+                    params.sample_method,
+                    shrimply_render_core::VideoSampleMethod::Nearest
+                        | shrimply_render_core::VideoSampleMethod::Bilinear
+                        | shrimply_render_core::VideoSampleMethod::Bicubic
+                        | shrimply_render_core::VideoSampleMethod::Mitchell
+                );
+            let mut args = if use_fast_rgba {
+                let mut args = self.arguments("composite_layer_rgba")?;
+                args.set_buffer("rgba", buffer)?
+                    .set_buffer("output", &output)?;
+                set_layer_params(&mut args, params)?;
+                args
             } else {
-                args.set_opt_buffer("y_plane", None)?
-                    .set_opt_buffer("uv_plane", None)?
-                    .set_buffer("rgba", buffer)?;
-            }
-            args.set_opt_buffer("transforms", transforms_buf.as_ref())?
-                .set_buffer("output", &output)?;
-            set_layer_params(&mut args, params)?;
-            args.set_val("transform_count", transform_count)?
+                let mut args = self.arguments("composite_layer")?;
+                if params.kind == LayerKind::Nv12 {
+                    args.set_buffer("y_plane", buffer)?
+                        .set_buffer("uv_plane", buffer)?
+                        .set_opt_buffer("rgba", None)?;
+                } else {
+                    args.set_opt_buffer("y_plane", None)?
+                        .set_opt_buffer("uv_plane", None)?
+                        .set_buffer("rgba", buffer)?;
+                }
+                args.set_opt_buffer("transforms", transforms_buf.as_ref())?
+                    .set_buffer("output", &output)?;
+                set_layer_params(&mut args, params)?;
+                args.set_val("transform_count", transform_count)?;
+                args
+            };
+            args
                 .set_val("width", dst_w)?
                 .set_val("height", dst_h)?
                 .set_val("output_stride", width)?

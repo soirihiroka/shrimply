@@ -3,18 +3,22 @@ import scene_geometry;
 #include "surface_parameters.slang"
 
 float lens_bend(float inset, float half_extent, bool capsule) {
-    // A fourth-power bevel gives the lens a flat center and a steep rim.
-    // Apply Snell's law to the slope as the ray enters glass (IOR 1.5).
-    let x = 1.0 - clamp(inset / max(0.6 * half_extent, 1e-5), 0.0, 1.0);
-    let x2 = x * x;
-    let height = sqrt(sqrt(max(1.0 - x2 * x2, 1e-6)));
-    // The slider thumb is cylindrical along its axis with spherical end caps.
-    // Distance from the capsule medial axis gives the incident sine.
-    // A spherical segment with height r/2 and base radius r has sphere
-    // radius 5r/4. A full hemisphere would fold the image back at the rim.
-    let radial = 0.8 * saturate(1.0 - inset / max(half_extent, 1e-5));
-    let incoming = capsule ? float2(sqrt(max(0.0, 1.0 - radial * radial)), radial)
-                           : normalize(float2(height * height * height, x2 * x));
+    float2 incoming;
+    if (capsule) {
+        // The slider thumb is cylindrical along its axis with spherical end caps.
+        // Distance from the capsule medial axis gives the incident sine.
+        // A spherical segment with height r/2 and base radius r has sphere
+        // radius 5r/4. A full hemisphere would fold the image back at the rim.
+        let radial = 0.8 * saturate(1.0 - inset / max(half_extent, 1e-5));
+        incoming = float2(sqrt(max(0.0, 1.0 - radial * radial)), radial);
+    } else {
+        // A fourth-power bevel gives the lens a flat center and a steep rim.
+        // Apply Snell's law to the slope as the ray enters glass (IOR 1.5).
+        let x = 1.0 - clamp(inset / max(0.6 * half_extent, 1e-5), 0.0, 1.0);
+        let x2 = x * x;
+        let height = sqrt(sqrt(max(1.0 - x2 * x2, 1e-6)));
+        incoming = normalize(float2(height * height * height, x2 * x));
+    }
     let refracted_sine = incoming.y / 1.5;
     let refracted = float2(sqrt(1.0 - refracted_sine * refracted_sine), refracted_sine);
     let tangent = (incoming.y * refracted.x - incoming.x * refracted.y) / dot(incoming, refracted);
@@ -33,17 +37,23 @@ float4 material(SurfaceInput input) {
     // Pixel differences of distance quantize a small lens into 2x2 blocks.
     // Differentiate the affine coordinates instead and project the exact
     // normal from the nearest point on the capsule's medial segment.
-    let axis = max(0.5 * size - half_extent, float2(0.0));
-    let p = input.local - 0.5 * (input.bounds.xy + input.bounds.zw);
-    let delta = p - clamp(p, -axis, axis);
-    let unit = delta / max(length(delta), 1e-5);
-    let gradient = float2(dot(unit, ddx(input.local)), dot(unit, ddy(input.local)));
-    let derivative = capsule ? gradient : float2(ddx(edge), ddy(edge));
+    float2 delta = float2(0.0);
+    float2 derivative;
+    if (capsule) {
+        let axis = max(0.5 * size - half_extent, float2(0.0));
+        let p = input.local - 0.5 * (input.bounds.xy + input.bounds.zw);
+        delta = p - clamp(p, -axis, axis);
+        let unit = delta / max(length(delta), 1e-5);
+        derivative = float2(dot(unit, ddx(input.local)), dot(unit, ddy(input.local)));
+    } else {
+        derivative = float2(ddx(edge), ddy(edge));
+    }
     let magnitude = max(length(derivative), 1e-5);
     let normal = derivative / magnitude;
     let pixels_inside = -edge / magnitude;
-    let bend = lens_bend(-edge, half_extent, capsule);
-    let refracted = input.pixel - normal * (refraction * bend);
+    let refracted = refraction > 0.0
+        ? input.pixel - normal * (refraction * lens_bend(-edge, half_extent, capsule))
+        : input.pixel;
     let sample_color = frosted_backdrop(refracted);
     let background = param(2u).y > 0.5
         ? float4(sample_color.rgb / max(sample_color.a, 1e-5), 1.0) : sample_color;

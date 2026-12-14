@@ -488,7 +488,10 @@ struct FfmpegSession {
     previous_decoded_frame: Weak<VideoFrame>,
     last_decoded_frame: Weak<VideoFrame>,
     lookahead: Option<DecodedVisual>,
-    pending_packet: Option<ffmpeg::Packet>,
+    pending_packet: bool,
+    scratch_packet: ffmpeg::Packet,
+    preroll_cutoff_ts: Option<i64>,
+    skipping_nonref: bool,
     input_eof: bool,
     eof_sent: bool,
     decoder_eof: bool,
@@ -689,7 +692,10 @@ impl FfmpegSession {
             previous_decoded_frame: Weak::new(),
             last_decoded_frame: Weak::new(),
             lookahead: None,
-            pending_packet: None,
+            pending_packet: false,
+            scratch_packet: ffmpeg::Packet::empty(),
+            preroll_cutoff_ts: None,
+            skipping_nonref: false,
             input_eof: false,
             eof_sent: false,
             decoder_eof: false,
@@ -903,7 +909,8 @@ impl FfmpegSession {
         self.previous_decoded_frame = Weak::new();
         self.last_decoded_frame = Weak::new();
         self.lookahead = None;
-        self.pending_packet = None;
+        self.pending_packet = false;
+        self.clear_preroll();
         self.input_eof = false;
         self.eof_sent = false;
         self.decoder_eof = false;
@@ -1102,19 +1109,34 @@ impl FfmpegSession {
             }
         }
 
+        // Skip non-reference B-frames far ahead of `position` during long-GOP preroll;
+        // reference pictures remain bit-identical and normal decode resumes before the reorder window.
+        let margin = self
+            .frame_duration
+            .scaled(panko_core::fraction_from_integer(16))
+            .max(Time::from_fraction(1, 2));
+        if position > margin {
+            let cutoff = position.saturating_sub(margin);
+            self.preroll_cutoff_ts = Some(source_time_to_stream_timestamp(
+                cutoff,
+                self.stream_time_base,
+                self.stream_start_time,
+            ));
+        }
         let _fill = shrimply_profiling::measure("Video decode / Exact fill");
-        loop {
-            let frame = match self.next_frame(controls)? {
-                NextFrame::Frame(frame) => frame,
-                NextFrame::EndOfStream => {
-                    return self.eof_frame(
+        let outcome = loop {
+            let frame = match self.next_frame(controls) {
+                Ok(NextFrame::Frame(frame)) => frame,
+                Ok(NextFrame::EndOfStream) => {
+                    break self.eof_frame(
                         position,
                         candidate,
                         "exact request reached end-of-stream",
                         true,
                     );
                 }
-                NextFrame::Superseded => return Ok(DecodeOutcome::Superseded(candidate)),
+                Ok(NextFrame::Superseded) => break Ok(DecodeOutcome::Superseded(candidate)),
+                Err(error) => break Err(error),
             };
             if frame.0 <= position {
                 if playback_started
@@ -1128,7 +1150,7 @@ impl FfmpegSession {
                     shrimply_profiling::increment(
                         "Video decode / Playback partial fills published",
                     );
-                    return Ok(DecodeOutcome::Progress(frame));
+                    break Ok(DecodeOutcome::Progress(frame));
                 }
                 candidate = Some(frame.clone());
                 if let Some(request) = self.active_request.as_mut() {
@@ -1142,8 +1164,10 @@ impl FfmpegSession {
             }
             self.lookahead = Some(frame);
             self.finish_exact(position);
-            return Ok(DecodeOutcome::Frame(candidate));
-        }
+            break Ok(DecodeOutcome::Frame(candidate));
+        };
+        self.clear_preroll();
+        outcome
     }
 
     fn catch_up_restart_timestamp(&self, position: Time) -> Option<i64> {
@@ -1223,6 +1247,14 @@ impl FfmpegSession {
         Ok(())
     }
 
+    fn clear_preroll(&mut self) {
+        self.preroll_cutoff_ts = None;
+        if self.skipping_nonref {
+            self.decoder.set_skip_frame(sys::AVDiscard::AVDISCARD_DEFAULT);
+            self.skipping_nonref = false;
+        }
+    }
+
     fn can_decode_forward(
         &self,
         position: Time,
@@ -1235,8 +1267,25 @@ impl FfmpegSession {
         if position.saturating_add(backward_tolerance) < last_decoded_position {
             return false;
         }
-        maximum_forward_gap
-            .is_none_or(|maximum| position.saturating_sub(last_decoded_position) <= maximum)
+        if let Some(maximum) = maximum_forward_gap
+            && position.saturating_sub(last_decoded_position) > maximum
+        {
+            // If the demuxer index shows no closer keyframe ahead of our current position,
+            // seeking would jump backward and re-decode the same GOP.
+            let target_ts = source_time_to_stream_timestamp(
+                position,
+                self.stream_time_base,
+                self.stream_start_time,
+            );
+            let last_ts = source_time_to_stream_timestamp(
+                last_decoded_position,
+                self.stream_time_base,
+                self.stream_start_time,
+            );
+            return indexed_keyframe_timestamp(&self.stream(), target_ts)
+                .is_some_and(|keyframe_ts| keyframe_ts <= last_ts);
+        }
+        true
     }
 
     pub fn next_frame(&mut self, controls: DecodeControls<'_>) -> Result<NextFrame, String> {
@@ -1275,20 +1324,34 @@ impl FfmpegSession {
                 ReceiveState::NeedInput => {}
             }
 
-            if self.pending_packet.is_none() && !self.input_eof {
+            if !self.pending_packet && !self.input_eof {
                 if self.cancel_if_superseded(controls) {
                     return Ok(NextFrame::Superseded);
                 }
                 self.pending_packet = self.read_video_packet()?;
-                self.input_eof = self.pending_packet.is_none();
+                self.input_eof = !self.pending_packet;
             }
 
-            if self.pending_packet.is_some() {
-                let packet = self.pending_packet.as_ref().expect("pending packet");
+            if self.pending_packet {
+                if let Some(cutoff_ts) = self.preroll_cutoff_ts {
+                    let want_skip = self
+                        .scratch_packet
+                        .pts()
+                        .or_else(|| self.scratch_packet.dts())
+                        .is_some_and(|ts| ts < cutoff_ts);
+                    if want_skip != self.skipping_nonref {
+                        self.decoder.set_skip_frame(if want_skip {
+                            sys::AVDiscard::AVDISCARD_NONREF
+                        } else {
+                            sys::AVDiscard::AVDISCARD_DEFAULT
+                        });
+                        self.skipping_nonref = want_skip;
+                    }
+                }
                 shrimply_profiling::increment("Video decode / Video packets offered");
-                match self.decoder.submit(Some(packet)) {
+                match self.decoder.submit(Some(&self.scratch_packet)) {
                     Ok(()) => {
-                        self.pending_packet = None;
+                        self.pending_packet = false;
                         shrimply_profiling::increment("Video decode / Video packets accepted");
                         if self.cancel_if_superseded(controls) {
                             return Ok(NextFrame::Superseded);
@@ -1396,22 +1459,26 @@ impl FfmpegSession {
         }
     }
 
-    fn read_video_packet(&mut self) -> Result<Option<ffmpeg::Packet>, String> {
+    fn read_video_packet(&mut self) -> Result<bool, String> {
         loop {
-            let mut packet = ffmpeg::Packet::empty();
-            match packet.read(&mut self.input) {
+            unsafe {
+                sys::av_packet_unref(ffmpeg::packet::Mut::as_mut_ptr(&mut self.scratch_packet));
+            }
+            match self.scratch_packet.read(&mut self.input) {
                 Ok(()) => {}
-                Err(ffmpeg::Error::Eof) => return Ok(None),
+                Err(ffmpeg::Error::Eof) => return Ok(false),
                 Err(error) => return Err(format!("read video packet: {error}")),
             }
-            let stream_index = packet.stream();
+            let stream_index = self.scratch_packet.stream();
             shrimply_profiling::increment("Video decode / Demux packets read");
             if stream_index == self.stream_index {
-                if packet.duration() > 0 {
-                    self.frame_duration =
-                        ticks_to_time_saturating(packet.duration(), self.stream_time_base);
+                if self.scratch_packet.duration() > 0 {
+                    self.frame_duration = ticks_to_time_saturating(
+                        self.scratch_packet.duration(),
+                        self.stream_time_base,
+                    );
                 }
-                return Ok(Some(packet));
+                return Ok(true);
             }
         }
     }
@@ -1542,7 +1609,7 @@ fn startup_pressure(error: &str) -> bool {
     error.to_ascii_lowercase().contains("out of memory")
 }
 
-fn indexed_keyframe_in_range(stream: &ffmpeg::Stream<'_>, earliest: i64, target: i64) -> bool {
+fn indexed_keyframe_timestamp(stream: &ffmpeg::Stream<'_>, target: i64) -> Option<i64> {
     // Copy the timestamp while the selected stream and its index are borrowed.
     unsafe {
         sys::avformat_index_get_entry_from_timestamp(
@@ -1551,8 +1618,13 @@ fn indexed_keyframe_in_range(stream: &ffmpeg::Stream<'_>, earliest: i64, target:
             sys::AVSEEK_FLAG_BACKWARD,
         )
         .as_ref()
-        .is_some_and(|entry| entry.timestamp >= earliest && entry.timestamp <= target)
+        .map(|entry| entry.timestamp)
     }
+}
+
+fn indexed_keyframe_in_range(stream: &ffmpeg::Stream<'_>, earliest: i64, target: i64) -> bool {
+    indexed_keyframe_timestamp(stream, target)
+        .is_some_and(|timestamp| timestamp >= earliest && timestamp <= target)
 }
 
 fn cached_frame(
