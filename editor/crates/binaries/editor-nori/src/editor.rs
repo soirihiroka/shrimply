@@ -25,8 +25,8 @@ use shrimply_inspector_core::{
 use shrimply_preview_render_core::scopes;
 use std::{cell::RefCell, rc::Rc};
 
-use shrimply_components_nori::{Rect, canvas::ika_rect};
 use crate::cross_ui::editor::EditorSession;
+use shrimply_components_nori::{Rect, canvas::ika_rect};
 use shrimply_editor_state::{
     player_state,
     preferences::{self, EditorLayout},

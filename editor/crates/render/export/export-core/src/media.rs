@@ -1,3 +1,4 @@
+use crate::captions::{self as captions, CaptionFormat, ExportMode};
 use crate::{
     audio,
     job::{Job, ProgressCallback},
@@ -9,7 +10,6 @@ use crate::{
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
-use crate::captions::{self as captions, CaptionFormat, ExportMode};
 use shrimply_project_document::Project;
 use std::{
     path::PathBuf,

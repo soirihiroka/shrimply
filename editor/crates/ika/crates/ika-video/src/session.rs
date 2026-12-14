@@ -1265,7 +1265,8 @@ impl FfmpegSession {
     fn clear_preroll(&mut self) {
         self.preroll_cutoff_ts = None;
         if self.skipping_nonref {
-            self.decoder.set_skip_frame(sys::AVDiscard::AVDISCARD_DEFAULT);
+            self.decoder
+                .set_skip_frame(sys::AVDiscard::AVDISCARD_DEFAULT);
             self.skipping_nonref = false;
         }
     }

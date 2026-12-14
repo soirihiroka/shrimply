@@ -1,16 +1,16 @@
 //! Color selection is a draft. The host chooses how to confirm and persist it.
+pub use crate::math::ColorSelection;
 use crate::{
     Color, Rect, Vec2,
     canvas::{Stroke, TimelinePainter, ika_rect, vec2},
 };
-use ColorSelection::{Alpha, Hue, Plane};
-use ika::draw::{Corners, Path, Point};
-use nori_ui::{Frame, Icon, Label, Role, Theme};
-pub use crate::math::ColorSelection;
 use crate::{
     color::{Hsva, PALETTE, color_hex, color_label, picker::*},
     math::{color_selection, color_selection_key},
 };
+use ColorSelection::{Alpha, Hue, Plane};
+use ika::draw::{Corners, Path, Point};
+use nori_ui::{Frame, Icon, Label, Role, Theme};
 use std::hash::Hash;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -50,10 +50,7 @@ impl ColorPicker {
     }
     pub fn recent(mut self, colors: Vec<Color<u8>>) -> Self {
         self.recent.clear();
-        for mut color in colors
-            .into_iter()
-            .take(crate::color::RECENT_LIMIT)
-        {
+        for mut color in colors.into_iter().take(crate::color::RECENT_LIMIT) {
             if !self.alpha {
                 color.a = u8::MAX;
             }

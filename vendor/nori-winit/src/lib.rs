@@ -11,11 +11,11 @@ mod window;
 mod x11;
 
 pub use resize::ResizeBorder;
-#[cfg(target_os = "macos")]
-pub use window::{MacScrollPhase, macos_scroll_phase};
 pub use window::{
     Command, DragSource, Outcome, PointerLock, TitleAction, Titlebar, WindowBuilder, WindowHost,
 };
+#[cfg(target_os = "macos")]
+pub use window::{MacScrollPhase, macos_scroll_phase};
 
 #[cfg(target_os = "linux")]
 mod wayland;

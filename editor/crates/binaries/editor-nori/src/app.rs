@@ -11,11 +11,11 @@ mod graph;
 pub(crate) mod property;
 mod windows;
 #[cfg(not(target_arch = "wasm32"))]
+use crate::cross_ui::editor::{LoadEvent, ProjectLoader, VersionChoice};
+#[cfg(not(target_arch = "wasm32"))]
 use crate::inspect;
 #[cfg(not(target_arch = "wasm32"))]
 use nori_winit::accessibility as access;
-#[cfg(not(target_arch = "wasm32"))]
-use crate::cross_ui::editor::{LoadEvent, ProjectLoader, VersionChoice};
 #[cfg(target_arch = "wasm32")]
 mod browser;
 mod caption;
@@ -39,6 +39,10 @@ pub(crate) use launcher_screen::{LauncherScreen, ProjectRow, SourceRow};
 pub(crate) mod settings;
 mod text_input;
 
+use crate::cross_ui::{
+    editor::{EditorSession, project_menu},
+    launcher,
+};
 use crate::{
     editor::{Editor, Layout, Player, code::CodeId, expression::ResultText},
     gpu::Gpu,
@@ -54,10 +58,6 @@ use panko::{Color, Vec2};
 use shrimply_components_nori::{
     Rect,
     theme::{Style, ThemeColors},
-};
-use crate::cross_ui::{
-    editor::{EditorSession, project_menu},
-    launcher,
 };
 use shrimply_editor_state::{
     player_state,
@@ -1558,7 +1558,10 @@ impl App {
             let location_pending = {
                 #[cfg(not(target_arch = "wasm32"))]
                 {
-                    dialog.location.as_ref().is_some_and(|l| l.pending.is_some())
+                    dialog
+                        .location
+                        .as_ref()
+                        .is_some_and(|l| l.pending.is_some())
                 }
                 #[cfg(target_arch = "wasm32")]
                 {
@@ -2001,7 +2004,9 @@ impl ApplicationHandler<Event> for App {
             let scale = self.window().scale_factor() as f32;
             let appearance = self.appearance();
             let theme = appearance.theme();
-            let document = self.settings.snapshot_page(&self.preferences, preferences::PreferencePage::Appearance);
+            let document = self
+                .settings
+                .snapshot_page(&self.preferences, preferences::PreferencePage::Appearance);
             let text = self.text_options();
             self.settings_text = Some(self.reactive.resource_with(
                 move || wake.request_redraw(),

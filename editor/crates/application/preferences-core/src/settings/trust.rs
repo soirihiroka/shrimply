@@ -6,8 +6,9 @@ use shrimply_trust_core::{Entry, Kind};
 use crate::{
     PreferencePage,
     remote::{
-        ControlKind, SettingsAction, SettingsCommand, SettingsDocument, SettingsGroup, TrustCommand,
-        SettingsListRow, SettingsNotice, SettingsPage, SettingsRow, SourcePicker, TrustKind,
+        ControlKind, SettingsAction, SettingsCommand, SettingsDocument, SettingsGroup,
+        SettingsListRow, SettingsNotice, SettingsPage, SettingsRow, SourcePicker, TrustCommand,
+        TrustKind,
     },
 };
 

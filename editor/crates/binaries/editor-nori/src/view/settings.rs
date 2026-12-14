@@ -530,12 +530,7 @@ fn draw_sidebar(
             );
         }
     }
-    let list = Rect::from_xywh(
-        nav.left(),
-        nav.top() - search_offset,
-        nav.width(),
-        extent,
-    );
+    let list = Rect::from_xywh(nav.left(), nav.top() - search_offset, nav.width(), extent);
     ui.with_clip(nav, |ui| {
         if searching {
             if results.is_empty() {

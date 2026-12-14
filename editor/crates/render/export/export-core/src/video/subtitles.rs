@@ -77,9 +77,7 @@ pub(super) fn stage(
                 sample.extend_from_slice(text.as_bytes());
                 ffmpeg::Packet::copy(&sample)
             } else {
-                ffmpeg::Packet::copy(
-                    crate::captions::escape_cue_text(&text).as_bytes(),
-                )
+                ffmpeg::Packet::copy(crate::captions::escape_cue_text(&text).as_bytes())
             };
             packet.set_pts(Some(start));
             packet.set_dts(Some(start));

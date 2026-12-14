@@ -37,11 +37,14 @@ impl<I: Iterator<Item = lyon_path::Event<Point, Point>>> Iterator for BudgetFlat
         if *self.count > self.limit {
             *self.exceeded = true;
             // Close any open subpath cleanly so Lyon's debug validator never panics.
-            return self.subpath.take().map(|(first, last)| lyon_path::PathEvent::End {
-                last,
-                first,
-                close: false,
-            });
+            return self
+                .subpath
+                .take()
+                .map(|(first, last)| lyon_path::PathEvent::End {
+                    last,
+                    first,
+                    close: false,
+                });
         }
         Some(match event {
             lyon_path::Event::Begin { at } => {
@@ -227,9 +230,7 @@ pub fn stroke_edges(
             tessellator.tessellate_path(
                 path,
                 &stroke.with_tolerance(tolerance),
-                &mut BuffersBuilder::new(mesh, |vertex: StrokeVertex| {
-                    vertex.position().to_array()
-                }),
+                &mut BuffersBuilder::new(mesh, |vertex: StrokeVertex| vertex.position().to_array()),
             )
         });
         result.map_err(|error| format!("path tessellation: {error:?}"))?;
@@ -254,8 +255,7 @@ pub fn stroke_edges(
                 let mut p2 = mesh.vertices[triangle[2] as usize];
                 let cross = (f64::from(p1[0]) - f64::from(p0[0]))
                     * (f64::from(p2[1]) - f64::from(p0[1]))
-                    - (f64::from(p1[1]) - f64::from(p0[1]))
-                        * (f64::from(p2[0]) - f64::from(p0[0]));
+                    - (f64::from(p1[1]) - f64::from(p0[1])) * (f64::from(p2[0]) - f64::from(p0[0]));
                 if cross == 0. {
                     continue;
                 }

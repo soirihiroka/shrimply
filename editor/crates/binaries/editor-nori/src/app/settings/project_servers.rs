@@ -4,9 +4,9 @@ use shrimply_editor_state::preferences::{
     self, SharedPreferences,
     remote::{
         ControlKind, DiscoveredServerInfo, DiscoveryState, FormField, FormSpec, FormSubmit,
-        FormTarget, ServerCommand, ServerKind, SettingsAction, SettingsCommand, SettingsDocument, SettingsGroup,
-        SettingsListRow, SettingsRow, SignInState, server_connection, server_info_row,
-        server_url_row,
+        FormTarget, ServerCommand, ServerKind, SettingsAction, SettingsCommand, SettingsDocument,
+        SettingsGroup, SettingsListRow, SettingsRow, SignInState, server_connection,
+        server_info_row, server_url_row,
     },
 };
 use shrimply_i18n::{text, text_args};
@@ -368,9 +368,7 @@ impl Settings {
                 });
                 Ok(())
             }
-            ServerCommand::ProjectRemove(url) => {
-                service::update_server(store, Some(&url), None)
-            }
+            ServerCommand::ProjectRemove(url) => service::update_server(store, Some(&url), None),
             ServerCommand::ProjectSignIn {
                 previous,
                 address,

@@ -20,9 +20,9 @@ use crate::{
     PreviewDownsampleMethod, PreviewUpsampleMethod, SharedPreferences, VISUAL_DURATION_SCALE,
     remote::{
         ActionTarget, ControlKind, FormField, FormSpec, FormSubmit, FormTarget, SearchResult,
-        ServerCommand, ServerConfigPanel, ServerKind, SettingsAction, SettingsCommand, SettingsDocument,
-        SettingsGroup, SettingsListRow, SettingsPage, SettingsRow, preference_pages,
-        server_connection, server_info_row, server_url_row,
+        ServerCommand, ServerConfigPanel, ServerKind, SettingsAction, SettingsCommand,
+        SettingsDocument, SettingsGroup, SettingsListRow, SettingsPage, SettingsRow,
+        preference_pages, server_connection, server_info_row, server_url_row,
     },
 };
 

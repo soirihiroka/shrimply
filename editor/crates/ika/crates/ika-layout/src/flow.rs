@@ -325,10 +325,7 @@ impl Flow {
                     cache.cached_items = 0;
                     break;
                 };
-                if cache
-                    .entries
-                    .get(&oldest)
-                    .is_some_and(|e| e.stamp == stamp)
+                if cache.entries.get(&oldest).is_some_and(|e| e.stamp == stamp)
                     && let Some(evicted) = cache.entries.remove(&oldest)
                 {
                     cache.cached_items =

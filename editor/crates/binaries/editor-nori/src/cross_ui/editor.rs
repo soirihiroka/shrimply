@@ -1047,6 +1047,9 @@ mod native {
             .file_stem()
             .map(|name| name.to_string_lossy())
             .unwrap_or_else(|| "project".into());
-        format!("{stem}_{}-fix.shrimp", crate::cross_ui::launcher::local_timestamp())
+        format!(
+            "{stem}_{}-fix.shrimp",
+            crate::cross_ui::launcher::local_timestamp()
+        )
     }
 }

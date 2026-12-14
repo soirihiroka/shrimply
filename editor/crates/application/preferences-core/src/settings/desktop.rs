@@ -7,7 +7,8 @@ use shrimply_i18n::text;
 use crate::{
     self as preferences, SharedPreferences,
     remote::{
-        DesktopCommand, SettingsAction, SettingsCommand, SettingsDocument, SettingsGroup, SettingsRow, SourcePicker,
+        DesktopCommand, SettingsAction, SettingsCommand, SettingsDocument, SettingsGroup,
+        SettingsRow, SourcePicker,
     },
 };
 
@@ -189,9 +190,15 @@ impl Settings {
             );
             let ready = !self.blender.pending();
             let (label, command) = if binary.is_some() {
-                ("Clear", SettingsCommand::Desktop(DesktopCommand::BlenderClear))
+                (
+                    "Clear",
+                    SettingsCommand::Desktop(DesktopCommand::BlenderClear),
+                )
             } else {
-                ("Choose…", SettingsCommand::Desktop(DesktopCommand::BlenderPick))
+                (
+                    "Choose…",
+                    SettingsCommand::Desktop(DesktopCommand::BlenderPick),
+                )
             };
             let mut rows = vec![SettingsRow::actions(
                 text("Blender Binary"),

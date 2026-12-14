@@ -148,10 +148,7 @@ impl HardwareDevice {
             // Only share thread-safe device handles globally; VAAPI's VADisplay is not
             // thread-safe across concurrent decoder lanes, and D3D11VA can experience
             // device-loss/reset.
-            let shareable = matches!(
-                kind,
-                AV_HWDEVICE_TYPE_CUDA | AV_HWDEVICE_TYPE_VIDEOTOOLBOX
-            );
+            let shareable = matches!(kind, AV_HWDEVICE_TYPE_CUDA | AV_HWDEVICE_TYPE_VIDEOTOOLBOX);
             if shareable
                 && let Some(device) = cache.lock().expect("hw device cache").get(&kind).cloned()
             {
@@ -258,8 +255,7 @@ impl DecoderOptions<'_> {
             let codec = ffmpeg::decoder::find(parameters.id())
                 .ok_or_else(|| format!("No software video decoder for {:?}", parameters.id()))?;
             let capabilities = codec.capabilities();
-            let threads = std::thread::available_parallelism()
-                .map_or(4, |n| n.get().clamp(2, 4));
+            let threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(2, 4));
             let (kind, count) = if capabilities.contains(Capabilities::FRAME_THREADS) {
                 (threading::Type::Frame, threads)
             } else if capabilities.contains(Capabilities::SLICE_THREADS) {

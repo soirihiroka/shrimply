@@ -1,6 +1,6 @@
 use super::*;
-use crate::editor::{Player, inspect::Inspection, layout::GAP};
 use crate::cross_ui::editor::EditorSession;
+use crate::editor::{Player, inspect::Inspection, layout::GAP};
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_editor_state::preferences;
 use shrimply_inspector_core::preview::{WaveformClip, media_kind};

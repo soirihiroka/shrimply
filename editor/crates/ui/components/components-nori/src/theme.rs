@@ -1,7 +1,7 @@
 //! Shrimply preference overrides and legacy custom canvas colors.
+use nori_theme::ambient as shared;
 pub use nori_theme::{ResolvedTheme as Theme, Style};
 use panko::{Color, parse_css_color};
-use nori_theme::ambient as shared;
 use std::sync::LazyLock;
 
 pub fn activate(style: Style, dark: bool) -> Theme {

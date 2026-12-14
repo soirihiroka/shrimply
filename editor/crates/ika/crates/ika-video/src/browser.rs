@@ -804,9 +804,7 @@ impl BrowserDecoder {
                 Ok(Some(reply)) => {
                     slot.queued = None;
                     let requested_mode = slot.target.map(|(_, mode)| mode);
-                    let approximate = reply
-                        .as_ref()
-                        .is_ok_and(|value| flag(value, "approximate"));
+                    let approximate = reply.as_ref().is_ok_and(|value| flag(value, "approximate"));
                     let cache_frame = !approximate
                         && (requested_mode == Some(Mode::Scrub)
                             || !self.preview && requested_mode == Some(Mode::Export));
@@ -1133,8 +1131,7 @@ impl DecodedSample {
                 let recycled = cache.and_then(|(cache, _preview)| {
                     cache.recycle(
                         size,
-                        wgpu::TextureUsages::STORAGE_BINDING
-                            | wgpu::TextureUsages::TEXTURE_BINDING,
+                        wgpu::TextureUsages::STORAGE_BINDING | wgpu::TextureUsages::TEXTURE_BINDING,
                     )
                 });
                 Some((

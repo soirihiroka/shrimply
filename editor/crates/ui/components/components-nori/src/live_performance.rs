@@ -1,5 +1,5 @@
-use nori_ui::{Label, canvas::TextEnvironment, label::WrappedLabel};
 use crate::performance::{self, PerformanceRows};
+use nori_ui::{Label, canvas::TextEnvironment, label::WrappedLabel};
 use web_time::Instant;
 
 /// Mounted only while the inspector is visible. Scrolling reuses the shaped rows.

@@ -4,10 +4,10 @@ use nori::{
     split::{Axis, Split},
 };
 use nori_ui::ToolRail;
+use shrimply_components_nori::audio_meter;
 use shrimply_components_nori::layout::{
     self, INSPECTOR_MIN_WIDTH, MIN_PREVIEW_WIDTH, PANEL_ANIMATION_DURATION_MS,
 };
-use shrimply_components_nori::audio_meter;
 use std::time::Duration;
 
 const TIMELINE_MIN: f32 = shrimply_timeline_nori::tools::MIN_HEIGHT;

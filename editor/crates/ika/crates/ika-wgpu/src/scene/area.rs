@@ -486,7 +486,10 @@ impl QuadEmitter {
         let rows = self.rows;
         let mut v_base = frame.vertices.len() as u32;
         for s in strips {
-            let uv = [(base_edge + s.rel_base as usize) as f32, s.edge_count as f32];
+            let uv = [
+                (base_edge + s.rel_base as usize) as f32,
+                s.edge_count as f32,
+            ];
             let y0 = s.row as f32 * rows;
             self.push_quad(
                 frame,
@@ -538,7 +541,10 @@ impl QuadEmitter {
             if x0 >= x1 {
                 continue;
             }
-            let uv = [(base_edge + s.rel_base as usize) as f32, s.edge_count as f32];
+            let uv = [
+                (base_edge + s.rel_base as usize) as f32,
+                s.edge_count as f32,
+            ];
             self.push_quad(frame, &mut v_base, [x0, x1, y0, y1], uv);
         }
         Ok(())
@@ -577,7 +583,10 @@ impl QuadEmitter {
             if y0 >= y1 {
                 continue;
             }
-            let uv = [(base_edge + s.rel_base as usize) as f32, s.edge_count as f32];
+            let uv = [
+                (base_edge + s.rel_base as usize) as f32,
+                s.edge_count as f32,
+            ];
             self.push_quad(frame, &mut v_base, [sx0, sx1, y0, y1], uv);
         }
         Ok(())
@@ -1031,8 +1040,7 @@ impl FrameData {
                 matrix: matrix_bits,
             };
             if scratch.cache.get_local(&local_key).is_none() {
-                let (packed_edges, strips) =
-                    build_local_area(fill, m, local_min, local_h, scratch);
+                let (packed_edges, strips) = build_local_area(fill, m, local_min, local_h, scratch);
                 scratch.cache.insert_local(
                     local_key,
                     Arc::clone(&fill.edges),

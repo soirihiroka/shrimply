@@ -1,8 +1,8 @@
 mod preview;
 use super::*;
 use crate::app::property;
-use nori_ui::{Expander, Switch};
 use crate::framegraph::view::{FrameGraph, plot_bounds};
+use nori_ui::{Expander, Switch};
 use shrimply_inspector_core::{
     CategoryIcon, HeaderCommand, InspectorControl, InspectorDocument, InspectorItem,
     control::{self as inspector_control, TimelineToggle},

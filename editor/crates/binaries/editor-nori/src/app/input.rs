@@ -1892,9 +1892,9 @@ impl App {
         if let Some(dialog) = &mut self.ui.dialog
             && matches!(dialog.settings_return, Some(settings::Page::Shortcuts(_)))
             && let Some(apply) = dialog.choices.first_mut()
-            && let super::Command::SettingsApply(
-                preferences::remote::SettingsCommand::Shortcut(preferences::remote::ShortcutCommand::Set { chord: target, .. }),
-            ) = &mut apply.action
+            && let super::Command::SettingsApply(preferences::remote::SettingsCommand::Shortcut(
+                preferences::remote::ShortcutCommand::Set { chord: target, .. },
+            )) = &mut apply.action
             && !matches!(
                 key,
                 Key::Named(NamedKey::Tab | NamedKey::Escape | NamedKey::Enter)

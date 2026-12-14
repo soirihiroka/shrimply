@@ -436,7 +436,11 @@ impl Decoder {
                 return Ok(Some(cached));
             }
             let same_scrub_refining = mode == Mode::Export
-                && slot.requested == Some(Target { time, mode: Mode::Scrub })
+                && slot.requested
+                    == Some(Target {
+                        time,
+                        mode: Mode::Scrub,
+                    })
                 && slot.pending.as_ref().is_some_and(|pending| pending.refine);
             if same_scrub_refining {
                 slot.requested = Some(target);
@@ -592,11 +596,10 @@ fn decode(shared: Arc<Shared>, backend: DecoderBackend) {
                 continue;
             }
             slot.approximate = approximate && result.is_ok();
-            let playback_next = (!slot.approximate
-                && request.target.mode == Mode::Playback
-                && result.is_ok())
-            .then_some(next_time)
-            .flatten();
+            let playback_next =
+                (!slot.approximate && request.target.mode == Mode::Playback && result.is_ok())
+                    .then_some(next_time)
+                    .flatten();
             slot.result = Some(result);
             if slot.approximate && slot.pending.is_none() {
                 // Immediately refine the best-effort keyframe to the time-accurate frame
@@ -782,8 +785,7 @@ fn decode_sample(session: &mut Session, request: &Request) -> Result<(Sample, bo
         DecodeOutcome::Progress(frame) => (frame, true),
         _ => return Err("video decode was superseded or produced no frame".into()),
     };
-    let approximate =
-        progress || (mode == DecodeMode::BestEffort && frame.0 < request.target.time);
+    let approximate = progress || (mode == DecodeMode::BestEffort && frame.0 < request.target.time);
     if [frame.1.native().width(), frame.1.native().height()] != request.source.metadata.coded_size {
         return Err("video changed coded dimensions during playback".into());
     }

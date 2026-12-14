@@ -698,10 +698,10 @@ impl App {
             preferences::settings::category_search(SHORTCUTS.snapshot(&self.preferences), &query)
         } else {
             let store = self.preferences.clone();
-            let Ok(document) = self.settings.apply(
-                &store,
-                SettingsCommand::CategorySearch(query.clone()),
-            ) else {
+            let Ok(document) = self
+                .settings
+                .apply(&store, SettingsCommand::CategorySearch(query.clone()))
+            else {
                 return;
             };
             document
@@ -920,14 +920,12 @@ impl App {
         if let Some(login) = &document.copilot_login
             && let Some(url) = &login.browser
         {
-            let reply = SettingsCommand::Desktop(
-                preferences::remote::DesktopCommand::Copilot(
-                    preferences::remote::CopilotCommand::BrowserOpened {
-                        login: login.login,
-                        success: commands::open_external(url).is_ok(),
-                    },
-                ),
-            );
+            let reply = SettingsCommand::Desktop(preferences::remote::DesktopCommand::Copilot(
+                preferences::remote::CopilotCommand::BrowserOpened {
+                    login: login.login,
+                    success: commands::open_external(url).is_ok(),
+                },
+            ));
             let res = self.apply_settings_command(reply, None);
             self.report_err(res);
             return true;
@@ -994,8 +992,7 @@ impl App {
                 self.pop_modal();
                 return Ok(true);
             }
-            self.settings
-                .apply(&store, SettingsCommand::Close)?;
+            self.settings.apply(&store, SettingsCommand::Close)?;
             self.settings.page = None;
             self.settings.offset = 0.0;
         }

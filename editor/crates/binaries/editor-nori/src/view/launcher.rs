@@ -1,11 +1,11 @@
 use super::*;
 use crate::app::{LauncherScreen, ProjectRow, SourceRow, TextField};
+use crate::cross_ui::launcher;
 use nori::virtual_list::VirtualList;
 use nori_ui::{
     Label, ListItem, Style, Theme as _,
     layout::{Item, row},
 };
-use crate::cross_ui::launcher;
 use std::sync::LazyLock;
 
 mod layout;

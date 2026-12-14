@@ -125,12 +125,29 @@ pub enum DesktopCommand {
 
 #[derive(Clone, Debug)]
 pub enum SettingsCommand {
-    SetBool { id: Id, value: bool },
-    SetChoice { id: Id, value: i64 },
-    SetNumber { id: Id, value: String },
-    SetText { id: Id, value: String },
-    SetColor { id: Id, color: Color<u8> },
-    FontSelectNative { family: FontFamily },
+    SetBool {
+        id: Id,
+        value: bool,
+    },
+    SetChoice {
+        id: Id,
+        value: i64,
+    },
+    SetNumber {
+        id: Id,
+        value: String,
+    },
+    SetText {
+        id: Id,
+        value: String,
+    },
+    SetColor {
+        id: Id,
+        color: Color<u8>,
+    },
+    FontSelectNative {
+        family: FontFamily,
+    },
     GoogleAiApiKey(Option<String>),
     HttpCacheClear,
     CategorySearch(String),

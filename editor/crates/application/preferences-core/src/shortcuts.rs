@@ -437,12 +437,16 @@ impl ShortcutSettings {
                                 command_key: key.clone(),
                                 clear: SettingsAction::command(
                                     text("Clear Shortcut"),
-                                    SettingsCommand::Shortcut(crate::remote::ShortcutCommand::Clear(key.clone())),
+                                    SettingsCommand::Shortcut(
+                                        crate::remote::ShortcutCommand::Clear(key.clone()),
+                                    ),
                                 )
                                 .enabled(!bindings.is_empty()),
                                 reset: SettingsAction::command(
                                     text("Restore Default"),
-                                    SettingsCommand::Shortcut(crate::remote::ShortcutCommand::Reset(key)),
+                                    SettingsCommand::Shortcut(
+                                        crate::remote::ShortcutCommand::Reset(key),
+                                    ),
                                 )
                                 .enabled(keymap.0.contains_key(cmd.id())),
                             }),

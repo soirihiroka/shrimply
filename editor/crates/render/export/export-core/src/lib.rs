@@ -1,7 +1,7 @@
-pub mod captions;
 #[cfg(target_os = "android")]
 pub mod android;
 pub mod audio;
+pub mod captions;
 pub mod job;
 pub mod media;
 pub mod output;

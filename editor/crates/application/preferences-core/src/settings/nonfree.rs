@@ -12,8 +12,8 @@ use shrimply_i18n::text;
 
 use super::desktop::AsyncTask;
 use crate::remote::{
-    CodecCommand, ControlKind, DesktopCommand, SettingsAction, SettingsCommand, SettingsDocument, SettingsGroup, SettingsNotice,
-    SettingsRow,
+    CodecCommand, ControlKind, DesktopCommand, SettingsAction, SettingsCommand, SettingsDocument,
+    SettingsGroup, SettingsNotice, SettingsRow,
 };
 
 const MAX_METADATA_BYTES: u64 = 64 * 1024;
@@ -77,7 +77,9 @@ impl Settings {
                         body: offer.agreement.clone(),
                         close_label: text("Cancel").into_owned(),
                         document_layout: true,
-                        command: Some(SettingsCommand::Desktop(DesktopCommand::Codec(CodecCommand::Cancel))),
+                        command: Some(SettingsCommand::Desktop(DesktopCommand::Codec(
+                            CodecCommand::Cancel,
+                        ))),
                         choices: vec![SettingsAction::command(
                             text("Agree and Download"),
                             SettingsCommand::Desktop(DesktopCommand::Codec(CodecCommand::Accept)),
@@ -121,7 +123,9 @@ impl Settings {
                     } else {
                         (
                             format!("Blackmagic ({})", text("Install")),
-                            SettingsCommand::Desktop(DesktopCommand::Codec(CodecCommand::Install(ext.clone()))),
+                            SettingsCommand::Desktop(DesktopCommand::Codec(CodecCommand::Install(
+                                ext.clone(),
+                            ))),
                         )
                     };
                     let selected = usize::from(installed && codec.enabled());
@@ -137,10 +141,12 @@ impl Settings {
                             choices: vec![
                                 SettingsAction::command(
                                     "libcodec",
-                                    SettingsCommand::Desktop(DesktopCommand::Codec(CodecCommand::Enable {
-                                        codec: ext,
-                                        value: false,
-                                    })),
+                                    SettingsCommand::Desktop(DesktopCommand::Codec(
+                                        CodecCommand::Enable {
+                                            codec: ext,
+                                            value: false,
+                                        },
+                                    )),
                                 ),
                                 SettingsAction::command(vendor_label, vendor_cmd),
                             ],
@@ -153,10 +159,12 @@ impl Settings {
                         codec.title(),
                         ControlKind::Toggle {
                             selected: active,
-                            command: SettingsCommand::Desktop(DesktopCommand::Codec(CodecCommand::Enable {
-                                codec: ext,
-                                value: !active,
-                            })),
+                            command: SettingsCommand::Desktop(DesktopCommand::Codec(
+                                CodecCommand::Enable {
+                                    codec: ext,
+                                    value: !active,
+                                },
+                            )),
                         },
                     )
                     .enabled(enabled)
@@ -167,7 +175,9 @@ impl Settings {
                         vec![
                             SettingsAction::command(
                                 text("Install"),
-                                SettingsCommand::Desktop(DesktopCommand::Codec(CodecCommand::Install(ext))),
+                                SettingsCommand::Desktop(DesktopCommand::Codec(
+                                    CodecCommand::Install(ext),
+                                )),
                             )
                             .enabled(enabled),
                         ],

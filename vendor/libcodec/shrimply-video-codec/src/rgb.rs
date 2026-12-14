@@ -120,7 +120,11 @@ impl RgbFrameConverter {
     }
 }
 
-fn scale_into(context: *mut sys::SwsContext, source: &Video, rgb: &mut Video) -> Result<(), String> {
+fn scale_into(
+    context: *mut sys::SwsContext,
+    source: &Video,
+    rgb: &mut Video,
+) -> Result<(), String> {
     rgb.set_color_range(Range::JPEG);
     let result = unsafe {
         (*rgb.as_mut_ptr()).flags = (*source.as_ptr()).flags
@@ -196,8 +200,9 @@ fn pack_rgba_into(
     }
     if rotation == 180 {
         for y in 0..height {
-            let row =
-                unsafe { std::slice::from_raw_parts(first_row.offset(y as isize * stride), row_bytes) };
+            let row = unsafe {
+                std::slice::from_raw_parts(first_row.offset(y as isize * stride), row_bytes)
+            };
             let dst_row = (height - 1 - y) * row_bytes;
             for x in 0..width {
                 let target = dst_row + (width - 1 - x) * 4;

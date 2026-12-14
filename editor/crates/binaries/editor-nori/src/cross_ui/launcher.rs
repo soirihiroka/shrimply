@@ -8,9 +8,9 @@ pub use shrimply_project_service::catalog::{ProjectCatalog, ProjectEntry, Projec
 pub use shrimply_project_service::catalog::{list as load_projects, load_remote, local_catalog};
 use std::borrow::Cow;
 
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 mod crash_dump;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(not(any(target_arch = "wasm32", target_os = "android")))]
 pub use crash_dump::{EDITOR_STOPPED_HEADING, EditorExit, EditorProcess, SHOW_DUMP_LABEL};
 
 const LOCAL_SOURCE: &str = "local";
@@ -157,7 +157,10 @@ mod native {
     use panko_core::Fraction;
     use shrimply_project_document::project;
     use shrimply_project_types::CanvasSize;
-    use std::path::{Path, PathBuf};
+    #[cfg(not(target_os = "android"))]
+    use std::path::Path;
+    use std::path::PathBuf;
+    #[cfg(not(target_os = "android"))]
     use std::process::Command;
 
     const PROJECT_DIALOG_ENV: &str = "SHRIMPLY_LAUNCH_PROJECT_DIALOG";
@@ -178,11 +181,13 @@ mod native {
             .filter(|action| matches!(action, Action::NewProject | Action::OpenProject))
     }
 
+    #[cfg(not(target_os = "android"))]
     fn editor_executable() -> Result<PathBuf, String> {
         shrimply_editing_api::bridge::Bridge::executable()
             .map_err(|error| format!("locate Shrimply: {error}"))
     }
 
+    #[cfg(not(target_os = "android"))]
     pub fn launch_project_dialog(action: Action) -> Result<(), String> {
         assert!(matches!(action, Action::NewProject | Action::OpenProject));
         let executable = editor_executable()?;
@@ -242,6 +247,7 @@ mod native {
         )
     }
 
+    #[cfg(not(target_os = "android"))]
     pub fn project_path_argument() -> Result<Option<PathBuf>, String> {
         let mut args = std::env::args_os().skip(1);
         let Some(argument) = args.next() else {
@@ -255,6 +261,7 @@ mod native {
         Ok(Some(path))
     }
 
+    #[cfg(not(target_os = "android"))]
     fn check_project_file(path: &Path) -> Result<(), String> {
         let is_fcpxmld = path.is_dir()
             && path
@@ -269,6 +276,7 @@ mod native {
         Err(format!("Project does not exist: {}", path.display()))
     }
 
+    #[cfg(not(target_os = "android"))]
     pub fn launch_editor(path: &Path) -> Result<EditorProcess, String> {
         check_project_file(path)?;
         let editor = editor_executable()?;

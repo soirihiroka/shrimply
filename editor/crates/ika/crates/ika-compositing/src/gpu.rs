@@ -10,7 +10,6 @@ use composite::*;
 
 const BIND_CACHE_CAP: usize = 16;
 
-
 fn shader(device: &wgpu::Device) -> wgpu::ShaderModule {
     wgsl_module(device, "Ika texture compositing", WGSL)
 }

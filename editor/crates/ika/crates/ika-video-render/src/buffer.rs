@@ -96,7 +96,10 @@ impl Buffer {
             );
             *staging_guard = Some((buffer, size));
         }
-        let staging = &staging_guard.as_ref().expect("allocated readback staging").0;
+        let staging = &staging_guard
+            .as_ref()
+            .expect("allocated readback staging")
+            .0;
         let mut encoder =
             self.0
                 .device

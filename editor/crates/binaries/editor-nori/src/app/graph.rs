@@ -2,15 +2,15 @@
 use super::clipboard::{CopyText, Request};
 use super::*;
 use crate::editor::expression::Expression;
-use nori::input::TouchChange;
-use nori_ui::layout::RevealedList;
-use panko_core::Time;
-use panko_interpolation::Interpolation;
 use crate::framegraph::{
     FRAME_GRAPH_CONTEXT_ACTIONS, FrameGraphAction as Event, FrameGraphCore as Core,
     FrameGraphInputResult as Input, FrameGraphKey as Key, FrameGraphModifiers,
     FrameGraphPointerButton as Button, FrameGraphScrollInput, view::position,
 };
+use nori::input::TouchChange;
+use nori_ui::layout::RevealedList;
+use panko_core::Time;
+use panko_interpolation::Interpolation;
 use shrimply_inspector_core::InspectorDocument;
 use shrimply_inspector_core::{
     ControlKind, InspectorGraphEdit, document::graph, keyframe_model, same_graph_control,

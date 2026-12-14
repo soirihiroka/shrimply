@@ -133,9 +133,7 @@ mod prep {
         ) -> Option<Result<Arc<Recording>, String>> {
             let scene_id = Arc::as_ptr(scene) as usize;
             let mut state = self.shared.state.lock().expect("Ebi scene prep poisoned");
-            while !state.stopped
-                && state.prefetch_in_flight == Some((scene_id, time))
-            {
+            while !state.stopped && state.prefetch_in_flight == Some((scene_id, time)) {
                 state = self
                     .shared
                     .prefetch_done
@@ -200,10 +198,7 @@ mod prep {
             || animation.list_views.elements().any(element_has_video)
     }
 
-    fn prepare_scene_job(
-        renderer: &mut Renderer,
-        job: &PrepJob,
-    ) -> Result<PreparedScene, String> {
+    fn prepare_scene_job(renderer: &mut Renderer, job: &PrepJob) -> Result<PreparedScene, String> {
         let animation = job
             .prepared
             .animation_for_viewport(job.key.canvas.width, job.key.canvas.height)
@@ -240,9 +235,7 @@ mod prep {
             }
             let work = {
                 let mut state = shared.state.lock().expect("Ebi scene prep poisoned");
-                while state.pending.is_none()
-                    && state.prefetch_pending.is_none()
-                    && !state.stopped
+                while state.pending.is_none() && state.prefetch_pending.is_none() && !state.stopped
                 {
                     state = shared.wake.wait(state).expect("Ebi scene prep poisoned");
                 }

@@ -1,7 +1,7 @@
 use super::desktop::AsyncTask;
 use crate::remote::{
-    ControlKind, CopilotCommand, CopilotLogin, CopilotNotice, DesktopCommand, SettingsAction, SettingsCommand, SettingsGroup,
-    SettingsRow,
+    ControlKind, CopilotCommand, CopilotLogin, CopilotNotice, DesktopCommand, SettingsAction,
+    SettingsCommand, SettingsGroup, SettingsRow,
 };
 use shrimply_components_nori::{
     copilot::{
@@ -242,7 +242,9 @@ impl Settings {
                         ),
                         vec![SettingsAction::command(
                             text("Install"),
-                            SettingsCommand::Desktop(DesktopCommand::Copilot(CopilotCommand::Install)),
+                            SettingsCommand::Desktop(DesktopCommand::Copilot(
+                                CopilotCommand::Install,
+                            )),
                         )],
                     ),
                     None => SettingsRow::text(
@@ -254,8 +256,12 @@ impl Settings {
                 self.error = None;
                 let account = client.account();
                 let command = match account {
-                    Account::LoggedOut | Account::Restoring => SettingsCommand::Desktop(DesktopCommand::Copilot(CopilotCommand::Login)),
-                    Account::LoggingIn => SettingsCommand::Desktop(DesktopCommand::Copilot(CopilotCommand::Cancel(client.generation()))),
+                    Account::LoggedOut | Account::Restoring => {
+                        SettingsCommand::Desktop(DesktopCommand::Copilot(CopilotCommand::Login))
+                    }
+                    Account::LoggingIn => SettingsCommand::Desktop(DesktopCommand::Copilot(
+                        CopilotCommand::Cancel(client.generation()),
+                    )),
                     Account::LoggedIn | Account::LoggingOut => {
                         SettingsCommand::Desktop(DesktopCommand::Copilot(CopilotCommand::Logout))
                     }
@@ -276,7 +282,9 @@ impl Settings {
                     text("Inline Suggestions"),
                     ControlKind::Toggle {
                         selected: enabled,
-                        command: SettingsCommand::Desktop(DesktopCommand::Copilot(CopilotCommand::SetInline(!enabled))),
+                        command: SettingsCommand::Desktop(DesktopCommand::Copilot(
+                            CopilotCommand::SetInline(!enabled),
+                        )),
                     },
                 ));
             }

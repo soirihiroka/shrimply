@@ -1,6 +1,7 @@
 use super::*;
 use shrimply_editor_state::preferences::remote::{
-    DiscoveryState, FormSpec, FormSubmit, FormTarget, ServerCommand, SettingsCommand, SettingsDocument,
+    DiscoveryState, FormSpec, FormSubmit, FormTarget, ServerCommand, SettingsCommand,
+    SettingsDocument,
 };
 
 pub(crate) struct Form {
@@ -66,7 +67,10 @@ impl App {
         let discovery = if let Some(kind) = spec.discover_servers {
             let store = self.preferences.clone();
             self.settings
-                .apply(&store, SettingsCommand::Server(ServerCommand::Discover(kind)))?
+                .apply(
+                    &store,
+                    SettingsCommand::Server(ServerCommand::Discover(kind)),
+                )?
                 .server_discovery
         } else {
             None
@@ -108,9 +112,7 @@ impl App {
                 .map_or_else(String::new, |field| field.text().to_owned())
         };
         let command = match &form.spec.submit {
-            FormSubmit::ComputeServerAdd => {
-                SettingsCommand::Server(ServerCommand::Add(field(0)))
-            }
+            FormSubmit::ComputeServerAdd => SettingsCommand::Server(ServerCommand::Add(field(0))),
             FormSubmit::ComputeServerEdit(previous) => {
                 SettingsCommand::Server(ServerCommand::Edit {
                     previous: previous.clone(),

@@ -3,10 +3,10 @@ mod transport;
 pub(crate) use transport::PlaybackControls;
 
 use super::*;
+use crate::cross_ui::editor::{EditorTitle, project_menu};
 use crate::editor::{Editor, layout::BUTTON};
 use nori_signals::ReadSignal;
 use nori_ui::{Layer, Mount, View};
-use crate::cross_ui::editor::{EditorTitle, project_menu};
 use shrimply_editor_state::preferences::SharedPreferences;
 use shrimply_preview_render_core::playback::toolbar;
 use shrimply_timeline_nori::{TimelineTools, ToolState, tools};

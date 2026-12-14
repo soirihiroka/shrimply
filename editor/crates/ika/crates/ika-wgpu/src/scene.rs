@@ -3,7 +3,11 @@ use crate::{RgbaReadback, gpu};
 use bytemuck::{Pod, Zeroable};
 use panko::{Affine2, Vec2};
 use shrimply_resource_pipeline::cache::Cache;
-use std::{collections::{HashMap, HashSet}, ops::Range, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+    sync::Arc,
+};
 use wgpu::{AddressMode, BufferBindingType, BufferUsages, LoadOp, ShaderStages, StoreOp};
 
 const FLAT_SAMPLES: u32 = 1;
@@ -879,11 +883,8 @@ impl GpuRenderer {
                 commands: [child],
                 opacity,
                 region: child_region,
-                effect: LayerEffect::Pixel(ika_compositing::PixelEffect::ChannelMixer {
-                    red,
-                    green,
-                    blue,
-                }),
+                effect:
+                    LayerEffect::Pixel(ika_compositing::PixelEffect::ChannelMixer { red, green, blue }),
             } = &command
                 && matches!(self.format, RGBA | wgpu::TextureFormat::Bgra8Unorm)
                 && [red, green, blue]
@@ -991,7 +992,14 @@ impl GpuRenderer {
                             sampling,
                             premultiplied,
                         }) => (
-                            self.image(revision, size, pixels, false, sampling, &mut frame.used_images)?,
+                            self.image(
+                                revision,
+                                size,
+                                pixels,
+                                false,
+                                sampling,
+                                &mut frame.used_images,
+                            )?,
                             image_flags(sampling, premultiplied),
                             None,
                         ),

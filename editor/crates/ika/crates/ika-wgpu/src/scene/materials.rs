@@ -1138,31 +1138,32 @@ impl<'a> FlatFrame<'a> {
         let mut group: Vec<(usize, &Prepared, &BlurPlan)> = Vec::new();
         let mut group_size: Option<[u32; 2]> = None;
 
-        let flush_group = |this: &Self,
-                           encoder: &mut wgpu::CommandEncoder,
-                           group: &mut Vec<(usize, &Prepared, &BlurPlan)>,
-                           group_size: &mut Option<[u32; 2]>,
-                           touched_sizes: &mut Vec<[u32; 2]>,
-                           filtered: &mut [Option<Arc<scratch::Target>>]| {
-            let Some(size) = group_size.take() else {
-                return;
+        let flush_group =
+            |this: &Self,
+             encoder: &mut wgpu::CommandEncoder,
+             group: &mut Vec<(usize, &Prepared, &BlurPlan)>,
+             group_size: &mut Option<[u32; 2]>,
+             touched_sizes: &mut Vec<[u32; 2]>,
+             filtered: &mut [Option<Arc<scratch::Target>>]| {
+                let Some(size) = group_size.take() else {
+                    return;
+                };
+                let first_touch = !touched_sizes.contains(&size);
+                if first_touch {
+                    touched_sizes.push(size);
+                }
+                let result = this.blur_backdrop_group(
+                    encoder,
+                    level,
+                    &backdrop.view,
+                    size,
+                    group,
+                    first_touch,
+                );
+                for (idx, _, _) in group.drain(..) {
+                    filtered[idx] = Some(result.clone());
+                }
             };
-            let first_touch = !touched_sizes.contains(&size);
-            if first_touch {
-                touched_sizes.push(size);
-            }
-            let result = this.blur_backdrop_group(
-                encoder,
-                level,
-                &backdrop.view,
-                size,
-                group,
-                first_touch,
-            );
-            for (idx, _, _) in group.drain(..) {
-                filtered[idx] = Some(result.clone());
-            }
-        };
 
         for (idx, draw) in batch.iter().enumerate() {
             match &draw.kind {

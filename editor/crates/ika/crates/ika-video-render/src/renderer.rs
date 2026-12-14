@@ -506,7 +506,12 @@ impl Renderer {
         if self.device.warmed.load(Ordering::Acquire) {
             return Ok(());
         }
-        for name in ["clear_canvas", "composite_layer", "composite_layer_rgba", "nv12_to_rgba"] {
+        for name in [
+            "clear_canvas",
+            "composite_layer",
+            "composite_layer_rgba",
+            "nv12_to_rgba",
+        ] {
             if let Some(kernel) = KERNELS.iter().find(|k| k.name == name) {
                 let _ = self.device.pipeline(kernel.name, kernel.wgsl);
             }
@@ -1177,8 +1182,7 @@ impl Renderer {
                 args.set_val("transform_count", transform_count)?;
                 args
             };
-            args
-                .set_val("width", dst_w)?
+            args.set_val("width", dst_w)?
                 .set_val("height", dst_h)?
                 .set_val("output_stride", width)?
                 .set_val("dst_x", dst_x)?

@@ -311,12 +311,7 @@ impl StillCache {
             || self.entries.len() >= STILL_CACHE_MAX_ENTRIES)
             && !self.entries.is_empty()
         {
-            if let Some((idx, _)) = self
-                .entries
-                .iter()
-                .enumerate()
-                .min_by_key(|(_, e)| e.stamp)
-            {
+            if let Some((idx, _)) = self.entries.iter().enumerate().min_by_key(|(_, e)| e.stamp) {
                 let removed = self.entries.swap_remove(idx);
                 self.bytes = self.bytes.saturating_sub(removed.bytes);
             }
@@ -742,7 +737,11 @@ impl DecodeLane {
     }
 }
 
-fn decode_still(source: &Source, snapshot: &AssetSnapshot, shared: &Shared) -> Result<Frame, String> {
+fn decode_still(
+    source: &Source,
+    snapshot: &AssetSnapshot,
+    shared: &Shared,
+) -> Result<Frame, String> {
     let key = StillKey::new(source, snapshot);
     if let Some(frame) = shared
         .stills

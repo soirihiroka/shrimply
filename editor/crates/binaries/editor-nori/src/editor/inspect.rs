@@ -435,8 +435,7 @@ mod revision {
         ) -> Result<Self, String> {
             let state = player_state::new(project.duration(), project.fps);
             let project = Rc::new(RefCell::new(project));
-            let audio =
-                crate::cross_ui::editor::connect_audio(&project, &state, Arc::default())?;
+            let audio = crate::cross_ui::editor::connect_audio(&project, &state, Arc::default())?;
             let media = PreviewMedia::new(
                 project.clone(),
                 state.clone(),

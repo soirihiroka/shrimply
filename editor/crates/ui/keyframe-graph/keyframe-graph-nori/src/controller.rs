@@ -3,6 +3,7 @@ pub use input::FrameGraphInputResult;
 
 use std::ops::{Deref, DerefMut};
 
+use crate::discrete;
 pub use nori::slider::ScrollInput as FrameGraphScrollInput;
 use nori::{
     scrollbar::{Axis, Scrollbar},
@@ -15,7 +16,6 @@ use shrimply_components_nori::{
     Edge,
     canvas::{Rect, TimelinePainter, vec2},
 };
-use crate::discrete;
 use uuid::Uuid;
 
 use crate::{

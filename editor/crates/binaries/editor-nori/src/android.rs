@@ -1,9 +1,10 @@
 #![cfg(target_os = "android")]
+#![recursion_limit = "256"]
 
 mod app;
 mod cross_ui;
-mod framegraph;
 mod editor;
+mod framegraph;
 mod gpu;
 mod inspect;
 mod view;
@@ -67,23 +68,21 @@ fn run_android_benchmark(spec: &str) {
                     .map_err(|e| format!("bad frames {frames_str}: {e}"))?,
             )
         };
-        let _ = ffmpeg_next::init().map_err(|e| format!("ffmpeg init: {e}"))?;
-        let project =
-            shrimply_editing_runtime::attached::load_saved_snapshot(std::path::Path::new(project_str))?;
+        ffmpeg_next::init().map_err(|e| format!("ffmpeg init: {e}"))?;
+        let project = shrimply_editing_runtime::attached::load_saved_snapshot(
+            std::path::Path::new(project_str),
+        )?;
         let frames = shrimply_preview_render_core::benchmark::frame_count(&project, requested)?;
         log(&format!("LOADED project frames={frames}"));
-        let report = shrimply_preview_render_core::benchmark::run(
-            project,
-            frames,
-            |project, observer| {
+        let report =
+            shrimply_preview_render_core::benchmark::run(project, frames, |project, observer| {
                 shrimply_preview_render_vulkan::worker::spawn_worker(
                     project,
                     Default::default(),
                     Some(observer),
                     None,
                 )
-            },
-        )?;
+            })?;
         Ok(serde_json::json!({"success": true, "passes": report.passes}))
     })();
     match outcome {

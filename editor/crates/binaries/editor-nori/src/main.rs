@@ -18,14 +18,14 @@ mod cross_ui;
     target_os = "macos",
     target_arch = "wasm32"
 ))]
-mod framegraph;
+mod editor;
 #[cfg(any(
     target_os = "linux",
     windows,
     target_os = "macos",
     target_arch = "wasm32"
 ))]
-mod editor;
+mod framegraph;
 #[cfg(any(
     target_os = "linux",
     windows,
