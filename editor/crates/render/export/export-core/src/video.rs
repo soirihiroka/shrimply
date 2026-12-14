@@ -803,13 +803,7 @@ pub(crate) fn readback_rgba(
     }
     let mut frame = ffmpeg::frame::Video::new(Pixel::RGBA, w, h);
     let stride = frame.stride(0);
-    copy_rows(
-        &bytes,
-        row_bytes,
-        frame.data_mut(0),
-        stride,
-        row_bytes,
-    );
+    copy_rows(&bytes, row_bytes, frame.data_mut(0), stride, row_bytes);
     Ok(frame)
 }
 

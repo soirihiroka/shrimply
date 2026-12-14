@@ -322,15 +322,15 @@ pub(crate) fn pbr_settings(
     let is_pbr = m.shading_model == s3d::ShadingModel::Pbr;
     let mut settings = obj::PbrSettings::default();
     settings.path_tracing = if is_pbr {
-            map_enum!(m.path_tracing, s3d::PathTracingMode => obj::PathTracingMode {
-                Off, Samples1, Samples2, Preview, Samples8, Quality, Samples32, Samples64, Samples128
-            })
-        } else {
-            obj::PathTracingMode::Off
-        };
+        map_enum!(m.path_tracing, s3d::PathTracingMode => obj::PathTracingMode {
+            Off, Samples1, Samples2, Preview, Samples8, Quality, Samples32, Samples64, Samples128
+        })
+    } else {
+        obj::PathTracingMode::Off
+    };
     settings.light_sampling_quality = map_enum!(m.light_sampling_quality, s3d::LightSamplingQuality => obj::LightSamplingQuality {
-            Rays1, Rays2, Standard, High, Ultra, Rays32, Rays64
-        });
+        Rays1, Rays2, Standard, High, Ultra, Rays32, Rays64
+    });
     settings.render_quality = render_quality;
     settings.denoising = if is_pbr { m.denoising as u32 } else { 0 };
     settings.subsurface = unit(m.subsurface);

@@ -8,7 +8,7 @@ use cached::{Cached, stores::LruCache};
 use ika::{
     draw::{self, Corners, FillRule, Path, StrokeOptions},
     gpu::canvas::Canvas,
-    portable_text::PreparedParagraph,
+    portable_text::{PreparedParagraph, TextPaint},
 };
 use ika_fonts::{
     portable,
@@ -252,7 +252,12 @@ type TextKey = (
     TextFlow,
     Arc<str>,
 );
-type TextCacheState = (Option<ika_fonts::FontEpoch>, TextCache, String, Option<Arc<str>>);
+type TextCacheState = (
+    Option<ika_fonts::FontEpoch>,
+    TextCache,
+    String,
+    Option<Arc<str>>,
+);
 type TextCache = LruCache<TextKey, Rc<CachedText>>;
 thread_local! {
     static TEXT: RefCell<TextCacheState> = RefCell::new((
@@ -895,7 +900,7 @@ impl<'a> TimelinePainter<'a> {
             &layout.runs,
             self.canvas,
             color,
-            lcd,
+            lcd.map_or(TextPaint::All, |(order, bg)| TextPaint::Subpixel(order, bg)),
             4 * 1024 * 1024,
         )
         .expect("prepare Nori UI text");

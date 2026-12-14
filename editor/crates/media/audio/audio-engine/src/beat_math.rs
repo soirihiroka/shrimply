@@ -285,7 +285,8 @@ fn median_in_place(values: &mut [f32]) -> f32 {
     if values.is_empty() {
         return 0.0;
     }
-    let len = values.len(); let mid = len / 2;
+    let len = values.len();
+    let mid = len / 2;
     let (left, &mut mid_val, _) = values.select_nth_unstable_by(mid, f32::total_cmp);
     if len.is_multiple_of(2) {
         let prev = left

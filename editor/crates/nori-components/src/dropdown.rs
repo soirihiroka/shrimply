@@ -841,12 +841,12 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
 
 /// Page-wide column metrics computed once per dropdown frame.
 type RowMeta<'b> = (
-        Option<&'b Rc<MenuItem>>,
-        Option<(&'b str, f32)>,
-        bool,
-        f32,
-        f32,
-    );
+    Option<&'b Rc<MenuItem>>,
+    Option<(&'b str, f32)>,
+    bool,
+    f32,
+    f32,
+);
 
 struct MenuMetrics<'a> {
     style: &'a DropdownStyle,
@@ -894,11 +894,7 @@ impl<'a> MenuMetrics<'a> {
         }
     }
 
-    fn row_meta<'b>(
-        &self,
-        state: &'b DropdownState,
-        index: usize,
-    ) -> RowMeta<'b> {
+    fn row_meta<'b>(&self, state: &'b DropdownState, index: usize) -> RowMeta<'b> {
         let metadata = state.items.get(&index);
         let submenu = metadata.is_some_and(|item| item.submenu);
         let shortcut = metadata

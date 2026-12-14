@@ -67,8 +67,7 @@ pub(crate) fn attach(
         "Rotation",
         &mask.rotation_degrees,
         num(def.minimum, def.maximum, 1.0, 1, "°"),
-        NumberMapping::Linear,
-        true,
+        (NumberMapping::Linear, true),
         false,
     );
     for (include, field, label, tl) in [

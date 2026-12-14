@@ -347,11 +347,6 @@ macro_rules! ffmpeg_enum {
 }
 
 ffmpeg_enum!(ProResProfile { Proxy => "proxy", Lt => "lt", Standard => "standard", Hq => "hq", Rgba => "4444", RgbaXq => "4444xq" });
-impl Default for ProResProfile {
-    fn default() -> Self {
-        Self::Hq
-    }
-}
 impl ProResProfile {
     pub(super) fn has_alpha(self) -> bool {
         matches!(self, Self::Rgba | Self::RgbaXq)

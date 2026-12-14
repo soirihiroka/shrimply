@@ -1,8 +1,8 @@
 use ika::draw::{self, Path};
-use ika::portable_text::{PreparedParagraph, bitmap_bounds, glyph_bitmap};
+use ika::portable_text::{PreparedParagraph, RasterPaint, TextPaint};
 use ika_fonts::{
     FontEpoch,
-    portable::{self, Alignment, BitmapData, PositionedGlyph, epoch, shaping},
+    portable::{self, Alignment, PositionedGlyph, epoch, shaping},
     typography::FontStyle,
 };
 use panko::{Affine2, Vec2};
@@ -49,7 +49,7 @@ pub struct TextLayout {
     paragraph: portable::Paragraph,
     runs: RefCell<Option<PreparedParagraph>>,
     transform: Affine2,
-    pub(crate) has_color: bool,
+    pub(crate) color_path: Option<Path>,
     pub size: panko::Vec2,
 }
 
@@ -104,6 +104,7 @@ pub fn layout(
                 .sum::<usize>()
             + key.text.len()
             + path_bytes(&layout.path)
+            + layout.color_path.as_ref().map_or(0, path_bytes)
             + paths_bytes(&layout.subpaths)
             + paths_bytes(&layout.word_subpaths)
             + paths_bytes(&layout.mask_units);
@@ -156,6 +157,7 @@ impl TextLayout {
         &self,
         canvas: &ika::gpu::canvas::Canvas,
         color: panko::Color,
+        paint: TextPaint,
     ) -> Result<(), String> {
         canvas.save();
         canvas.transform(self.transform);
@@ -164,7 +166,7 @@ impl TextLayout {
             &self.runs,
             canvas,
             color,
-            None,
+            paint,
             MAX_LAYOUT_CACHE_BYTES,
         );
         canvas.restore();
@@ -223,7 +225,7 @@ fn build(key: &Key) -> Result<TextLayout, String> {
 
     let mut clusters = Vec::<(usize, draw::PathBuilder)>::new();
     let mut bounds = draw::rect_size([paragraph.full_width(), paragraph.height()]);
-    let mut has_color = false;
+    let mut color_path = Path::builder();
     for run in portable::glyph_runs(&paragraph, None) {
         portable::visit_clusters(&run, |range, glyph| {
             if clusters
@@ -245,20 +247,20 @@ fn build(key: &Key) -> Result<TextLayout, String> {
                     Affine2::from_translation(Vec2::from_array(g.position)),
                 )),
                 PositionedGlyph::Raster(g) => {
-                    if let Some((bitmap, units)) = g.bitmap()
-                        && !matches!(bitmap.data, BitmapData::Mask(_))
-                    {
-                        let rect = bitmap_bounds(&g, &bitmap, units);
-                        let image = glyph_bitmap(bitmap, panko::Color::WHITE)?;
-                        append(bitmap_silhouette(&image, rect));
-                        has_color = true;
-                    } else if let Some(layers) = g.colr_layers([1.; 4]) {
-                        for layer in layers? {
-                            append(draw::outline(&layer.outline));
+                    let mut append_color = |path: Path| {
+                        color_path.extend_from_paths(&[path.as_slice()]);
+                        append(path);
+                    };
+                    match RasterPaint::resolve(&g)? {
+                        RasterPaint::Bitmap(image, rect) => {
+                            append_color(bitmap_silhouette(&image, rect))
                         }
-                        has_color = true;
-                    } else {
-                        append(draw::outline(&g.fallback_outline()?));
+                        RasterPaint::Layers(layers) => {
+                            for layer in layers {
+                                append_color(draw::outline(&layer.outline));
+                            }
+                        }
+                        RasterPaint::Outline(path) => append(draw::outline(&path)),
                     }
                 }
             }
@@ -271,7 +273,7 @@ fn build(key: &Key) -> Result<TextLayout, String> {
             Vec2::new(bounds.width(), bounds.height()),
         ),
         TextDirection::Vertical => (
-            Affine2::from_cols_array(&[0.,1.,-1.,0.,bounds.max.y,-bounds.min.x]),
+            Affine2::from_cols_array(&[0., 1., -1., 0., bounds.max.y, -bounds.min.x]),
             Vec2::new(bounds.height(), bounds.width()),
         ),
     };
@@ -294,6 +296,7 @@ fn build(key: &Key) -> Result<TextLayout, String> {
     }
     word_subpaths.push(word.build());
     word_subpaths.retain(|path| !path.as_slice().is_empty());
+    let color_path = color_path.build();
     Ok(TextLayout {
         revision: NEXT_LAYOUT.fetch_add(1, Ordering::Relaxed),
         path: path.build(),
@@ -304,7 +307,8 @@ fn build(key: &Key) -> Result<TextLayout, String> {
         transform,
         paragraph,
         runs: RefCell::default(),
-        has_color,
+        color_path: (!color_path.as_slice().is_empty())
+            .then(|| draw::transform_path(color_path, transform)),
     })
 }
 

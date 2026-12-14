@@ -2367,6 +2367,7 @@ dependencies = [
  "ika-video",
  "ika-wgpu",
  "panko",
+ "quick-xml 0.42.0",
  "shrimply-resource-pipeline",
  "svgtypes",
  "usvg",

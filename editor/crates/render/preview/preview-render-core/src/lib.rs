@@ -632,7 +632,9 @@ mod native {
             self.blender_images
                 .retain(|id, _| self.blender.contains_key(id));
             retain_items(&mut self.gaussians, project, |i, s| s.matches(i));
-            retain_items(&mut self.objs, project, |i, _| matches!(i.content, VideoItemContent::Obj(_)));
+            retain_items(&mut self.objs, project, |i, _| {
+                matches!(i.content, VideoItemContent::Obj(_))
+            });
 
             self.requested_accuracy = accuracy;
             let audio = self

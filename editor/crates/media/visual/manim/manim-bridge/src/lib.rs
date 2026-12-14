@@ -257,6 +257,10 @@ fn python_command(module: &str) -> Result<(Command, bool), String> {
     let is_installed = installed.is_some();
     let project = installed.unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("python"));
     let mut command = Command::new(&executable);
+    command.env(
+        "SHRIMPLY_EXECUTABLE",
+        std::env::current_exe().map_err(|e| e.to_string())?,
+    );
     command
         .args([
             "run",
@@ -272,8 +276,6 @@ fn python_command(module: &str) -> Result<(Command, bool), String> {
     if flatpak {
         command.args([
             "--no-python-downloads",
-            "--no-build-package",
-            "manimpango",
             "--no-build-package",
             "skia-pathops",
         ]);

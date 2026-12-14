@@ -5,6 +5,7 @@ use std::{ffi::OsString, fmt::Display, path::Path};
 mod agent;
 mod catalog;
 mod lsp;
+mod manim_text;
 mod render;
 mod search;
 
@@ -23,6 +24,15 @@ pub fn run_if_requested() -> Option<u8> {
     let ebi = executable == "ebi";
     if !ebi {
         let name = arguments.peek()?.to_str().unwrap_or_default();
+        if name == "--manim-text" {
+            return Some(match manim_text::render() {
+                Ok(()) => 0,
+                Err(error) => {
+                    eprintln!("{error}");
+                    1
+                }
+            });
+        }
         if !(name.starts_with('-')
             || matches!(name, "cli" | "schema")
             || shrimply_editing_api::commands::COMMANDS

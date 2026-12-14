@@ -404,8 +404,7 @@ impl SectionBuilder {
         label: &str,
         tl: &TimelineValue<f32>,
         spec: NumberSpec,
-        mapping: crate::NumberMapping,
-        constrained: bool,
+        (mapping, constrained): (crate::NumberMapping, bool),
         integer: bool,
     ) -> &mut Self {
         let mut c = layered_scalar(
@@ -456,8 +455,7 @@ impl SectionBuilder {
             label,
             tl,
             spec,
-            crate::NumberMapping::Linear,
-            false,
+            (crate::NumberMapping::Linear, false),
             false,
         )
     }
@@ -474,8 +472,7 @@ impl SectionBuilder {
             label,
             tl,
             spec,
-            crate::NumberMapping::Linear,
-            false,
+            (crate::NumberMapping::Linear, false),
             true,
         )
     }
@@ -680,8 +677,7 @@ impl SectionBuilder {
                             label,
                             value,
                             number_spec(*range),
-                            crate::NumberMapping::Linear,
-                            false,
+                            (crate::NumberMapping::Linear, false),
                             *integer,
                         );
                     }

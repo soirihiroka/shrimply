@@ -229,7 +229,10 @@ fn build_schema(
         ("audio_format", json!(AudioFormat::default().extension())),
         ("subtitle_format", json!(CaptionFormat::Srt.extension())),
         ("video_codec", json!(backend.format().value)),
-        ("prores_profile", json!(ProResProfile::default())),
+        (
+            "prores_profile",
+            json!(FormatOptions::default().prores_profile),
+        ),
         (
             "rate_control",
             json!(if media {
@@ -302,8 +305,8 @@ fn build_schema(
     f.set("container", container);
     f.set("video_codec", fmt.value);
 
-    let prores: ProResProfile =
-        serde_json::from_value(f.values["prores_profile"].clone()).unwrap_or_default();
+    let prores: ProResProfile = serde_json::from_value(f.values["prores_profile"].clone())
+        .unwrap_or(FormatOptions::default().prores_profile);
     let rcs = super::rate_controls(selected);
     let ctrl = rcs
         .iter()
@@ -695,13 +698,16 @@ pub(crate) fn normalize(
         } else {
             "audio_bitrate_kbps"
         };
-        let bitrate = values[key].as_u64().ok_or("Invalid audio bitrate")?;
+        let bitrate = values[key]
+            .as_u64()
+            .ok_or("Invalid audio bitrate")?
+            .to_string();
         if !field
             .choices
             .as_ref()
             .expect("choices")
             .iter()
-            .any(|c| c.value == bitrate.to_string())
+            .any(|c| c.value == bitrate)
         {
             return Err("The selected audio bitrate is unavailable".into());
         }

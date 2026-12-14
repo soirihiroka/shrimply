@@ -1201,8 +1201,7 @@ fn audio_generator_item(generator: &AudioGenerator, runtime: InspectorRuntime) -
             "Frequency",
             &generator.frequency_hz,
             crate::present::range(1.0, 20_000.0, "Hz"),
-            crate::NumberMapping::Linear,
-            true,
+            (crate::NumberMapping::Linear, true),
             false,
         );
     }
@@ -1231,8 +1230,7 @@ fn audio_generator_item(generator: &AudioGenerator, runtime: InspectorRuntime) -
             "Seed",
             &generator.seed,
             crate::present::int_range(0.0, 16_777_215.0, ""),
-            crate::NumberMapping::Linear,
-            true,
+            (crate::NumberMapping::Linear, true),
             true,
         );
     }

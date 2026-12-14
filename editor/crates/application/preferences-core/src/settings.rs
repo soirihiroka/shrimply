@@ -225,9 +225,13 @@ impl Preferences {
 
     pub fn has_pending_changes(&self) -> bool {
         #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
-        { self.desktop.pending() }
+        {
+            self.desktop.pending()
+        }
         #[cfg(target_arch = "wasm32")]
-        { !self.requests.is_empty() }
+        {
+            !self.requests.is_empty()
+        }
         #[cfg(target_os = "android")]
         false
     }

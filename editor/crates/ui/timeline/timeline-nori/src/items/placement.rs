@@ -135,10 +135,8 @@ pub fn choose_track_base(
     obscures: impl Fn(usize, Time, Time) -> bool,
 ) -> usize {
     let span = track_footprint_span(footprint);
-    let fits = |base| {
-        base + span <= track_count
-            && !footprint_collides_at(footprint, base, |t, s, e| collides(t, s, e))
-    };
+    let fits =
+        |base| base + span <= track_count && !footprint_collides_at(footprint, base, &collides);
     if let Some(base) = preferred_base
         && fits(base)
     {
@@ -147,12 +145,9 @@ pub fn choose_track_base(
     track_count
         .checked_sub(span)
         .and_then(|last| {
-            (0..=last).filter(|&b| fits(b)).min_by_key(|&b| {
-                (
-                    footprint_collides_at(footprint, b, |t, s, e| obscures(t, s, e)),
-                    b,
-                )
-            })
+            (0..=last)
+                .filter(|&b| fits(b))
+                .min_by_key(|&b| (footprint_collides_at(footprint, b, &obscures), b))
         })
         .unwrap_or(track_count)
 }
@@ -381,8 +376,9 @@ pub fn add_collision_tracks(project: &Project, group: &mut DraggedGroup) {
             .unwrap_or(source_base);
         group.new_tracks.retain(|&(k, _)| k != kind);
         let count = track_count(project, kind);
-        if span > 0 && span <= count {
-            if let Some(existing_base) =
+        if span > 0
+            && span <= count
+            && let Some(existing_base) =
                 (target_base.saturating_add(1)..=count - span).find(|&base| {
                     set_track_offset(group, kind, base as isize - source_base as isize);
                     dragged_group_placements(project, group).is_some_and(|ps| {
@@ -392,10 +388,9 @@ pub fn add_collision_tracks(project: &Project, group: &mut DraggedGroup) {
                             && !group_collides_with_project(project, group, &kind_ps)
                     })
                 })
-            {
-                set_track_offset(group, kind, existing_base as isize - source_base as isize);
-                continue;
-            }
+        {
+            set_track_offset(group, kind, existing_base as isize - source_base as isize);
+            continue;
         }
         let new_track_base = match kind {
             TrackKind::Audio => count,

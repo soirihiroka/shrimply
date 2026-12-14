@@ -35,9 +35,11 @@ pub struct ManimParametersReset {
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn scene_cache() -> &'static Mutex<AsyncAssetCache<PathBuf, Result<Vec<String>, String>>> {
-    static CACHE: OnceLock<Mutex<AsyncAssetCache<PathBuf, Result<Vec<String>, String>>>> =
-        OnceLock::new();
+type SceneCache = Mutex<AsyncAssetCache<PathBuf, Result<Vec<String>, String>>>;
+
+#[cfg(not(target_arch = "wasm32"))]
+fn scene_cache() -> &'static SceneCache {
+    static CACHE: OnceLock<SceneCache> = OnceLock::new();
     CACHE.get_or_init(Default::default)
 }
 

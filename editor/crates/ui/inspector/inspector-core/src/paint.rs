@@ -10,8 +10,7 @@ use shrimply_property_model::{
 };
 
 use crate::present::{
-    PX_INT, UNIT, action_button, json, layered_bool, layered_color, layered_scalar,
-    num,
+    PX_INT, UNIT, action_button, json, layered_bool, layered_color, layered_scalar, num,
 };
 use crate::{
     BasicInspectorAction, ControlKind, InspectorControl, InspectorControlAction,

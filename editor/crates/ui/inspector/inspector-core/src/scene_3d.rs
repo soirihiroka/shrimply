@@ -79,8 +79,7 @@ pub(crate) fn populate_camera_controls(
                 label,
                 tl,
                 spec,
-                NumberMapping::Linear,
-                cam.constrained,
+                (NumberMapping::Linear, cam.constrained),
                 false,
             );
         };
@@ -91,8 +90,7 @@ pub(crate) fn populate_camera_controls(
                     "Focal length",
                     cam.vertical_fov_degrees,
                     num(1.0, shrimply_3dgs_core::focal_length_mm(1.0), 0.1, 2, "mm"),
-                    NumberMapping::FocalLengthMillimeters,
-                    cam.constrained,
+                    (NumberMapping::FocalLengthMillimeters, cam.constrained),
                     false,
                 );
                 lin(
@@ -173,22 +171,26 @@ fn builder(base: &str, runtime: InspectorRuntime) -> SectionBuilder {
 
 fn add_floats(b: &mut SectionBuilder, items: &[(&str, &str, &TimelineValue<f32>, NumberSpec)]) {
     for &(field, label, tl, spec) in items {
-        b.f32_mapped(field, label, tl, spec, NumberMapping::Linear, true, false);
+        b.f32_mapped(field, label, tl, spec, (NumberMapping::Linear, true), false);
     }
 }
 
-fn add_ints(
-    b: &mut SectionBuilder,
-    items: &[(&str, &str, &TimelineValue<f32>, (f64, f64), &'static str)],
-) {
+type IntegerField<'a> = (
+    &'a str,
+    &'a str,
+    &'a TimelineValue<f32>,
+    (f64, f64),
+    &'static str,
+);
+
+fn add_ints(b: &mut SectionBuilder, items: &[IntegerField<'_>]) {
     for &(field, label, tl, (min, max), unit) in items {
         b.f32_mapped(
             field,
             label,
             tl,
             int_range(min, max, unit),
-            NumberMapping::Linear,
-            true,
+            (NumberMapping::Linear, true),
             true,
         );
     }

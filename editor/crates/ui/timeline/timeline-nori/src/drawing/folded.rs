@@ -1,4 +1,3 @@
-use crate::timeline_search::TimeSlice;
 use super::decoration::*;
 use super::items::*;
 use super::previews::{ProjectedClip, draw_status_box};
@@ -8,6 +7,7 @@ use crate::folded_sequence::{FoldedTiming, visit_expanded_projected};
 use crate::items::TimelineItem;
 use crate::project::{AudioTrack, ItemAddress, VisualTrack};
 use crate::timeline_operation::SequenceTimeline;
+use crate::timeline_search::TimeSlice;
 
 const UNPLAYED_OVERLAY_ALPHA: f32 = 0.48;
 
@@ -205,7 +205,11 @@ fn draw_expanded_tracks<T: FoldedTiming, S>(
                 let mut item = projected.item;
                 let id = item.id();
                 let address = std::cell::OnceCell::new();
-                let make_addr = || address.get_or_init(|| T::make_item_address(track.sequence_path.clone(), track.track_id, id));
+                let make_addr = || {
+                    address.get_or_init(|| {
+                        T::make_item_address(track.sequence_path.clone(), track.track_id, id)
+                    })
+                };
                 if let Some(drag) = folded_drag {
                     let addr = make_addr();
                     if drag.kind == folded_sequence::FoldedDragKind::Move

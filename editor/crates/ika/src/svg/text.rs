@@ -495,24 +495,7 @@ impl PlacedOutline {
             None => [pt[0] + pos.x, pt[1] + pos.y],
         };
         out.push_str("<path d=\"");
-        for seg in self.segments.iter() {
-            match *seg {
-                TextSegment::Move(p) => {
-                    let [x, y] = at(p);
-                    write!(out, "M{x},{y} ")
-                }
-                TextSegment::Line(p) => {
-                    let [x, y] = at(p);
-                    write!(out, "L{x},{y} ")
-                }
-                TextSegment::Curve(a, b, c) => {
-                    let ([ax, ay], [bx, by], [cx, cy]) = (at(a), at(b), at(c));
-                    write!(out, "C{ax},{ay} {bx},{by} {cx},{cy} ")
-                }
-                TextSegment::Close => write!(out, "Z "),
-            }
-            .expect("write SVG path commands");
-        }
+        crate::fonts::write_svg_path(out, &self.segments, at);
         out.push_str("\"/>");
     }
 }

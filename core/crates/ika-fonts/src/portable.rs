@@ -141,12 +141,6 @@ pub struct ColorLayer {
     pub color: [f32; 4],
 }
 
-/// A styled outline batch or a glyph that needs its font's paint or bitmap tables.
-pub enum GlyphDrawing<'a> {
-    Outline(&'a [TextSegment]),
-    Raster(RasterGlyph<'a>),
-}
-
 pub struct RasterGlyph<'a> {
     pub font: &'a FontData,
     pub id: u32,
@@ -404,47 +398,6 @@ impl OutlinePen for TransformPen {
 }
 
 /// Visit styled glyphs in top-left layout coordinates and in painting order.
-pub fn visit_runs<B: Brush>(
-    layout: &Layout<B>,
-    visible_y: Option<[f32; 2]>,
-    max_bytes: usize,
-    mut visit: impl FnMut(&B, GlyphDrawing<'_>) -> Result<(), String>,
-) -> Result<(), String> {
-    let mut pen = Pen::default();
-    let mut remaining = max_bytes;
-    for glyphs in glyph_runs(layout, visible_y) {
-        let brush = &glyphs.style().brush;
-        walk_glyphs(&glyphs, false, |glyph| match glyph {
-            PositionedGlyph::Outline(glyph) => {
-                glyph.append(&mut pen, glyph.position)?;
-                pen.check_budget(remaining)
-            }
-            PositionedGlyph::Raster(glyph) => {
-                flush_outline(&mut visit, brush, &mut pen, &mut remaining)?;
-                visit(brush, GlyphDrawing::Raster(glyph))
-            }
-        })?;
-        flush_outline(&mut visit, brush, &mut pen, &mut remaining)?;
-    }
-    Ok(())
-}
-
-fn flush_outline<B>(
-    visit: &mut impl FnMut(&B, GlyphDrawing<'_>) -> Result<(), String>,
-    brush: &B,
-    pen: &mut Pen,
-    remaining: &mut usize,
-) -> Result<(), String> {
-    if !pen.outline.is_empty() {
-        *remaining = remaining
-            .checked_sub(pen.outline.len() * size_of::<TextSegment>())
-            .ok_or("text exceeds its glyph outline byte budget")?;
-        visit(brush, GlyphDrawing::Outline(&pen.outline))?;
-        pen.outline.clear();
-    }
-    Ok(())
-}
-
 pub fn glyph_runs<B: Brush>(
     layout: &Layout<B>,
     visible_y: Option<[f32; 2]>,
@@ -473,6 +426,12 @@ pub struct GlyphKey {
     skew: u32,
     embolden: bool,
     coords: Arc<[NormalizedCoord]>,
+}
+
+impl GlyphKey {
+    pub fn retained_bytes(&self) -> usize {
+        size_of_val(self) + size_of_val(self.coords.as_ref())
+    }
 }
 
 pub enum PositionedGlyph<'a> {
@@ -566,68 +525,20 @@ pub fn visit_glyphs<B: Brush>(
 }
 
 /// Visit every positioned glyph in visual order together with its source UTF-8 cluster range.
-pub fn visit_clusters<B: Brush>(
-    glyphs: &GlyphRun<'_, B>,
+pub fn visit_clusters(
+    glyphs: &GlyphRun<'_, ()>,
     mut visit: impl FnMut(std::ops::Range<usize>, PositionedGlyph<'_>) -> Result<(), String>,
 ) -> Result<(), String> {
-    let run = glyphs.run();
-    let font = run.font();
-    let synthesis = run.synthesis();
-    let face = parse_face(font)?;
-    let outlines = face.outline_glyphs();
-    let size = Size::new(run.font_size());
-    let colors = face.color_glyphs();
-    let bitmaps = face.bitmap_strikes();
-    let coords: Arc<[NormalizedCoord]> = run
-        .normalized_coords()
-        .iter()
-        .map(|c| NormalizedCoord::from_bits(c.to_bits()))
-        .collect();
-    let mut key = GlyphKey {
-        font: font.data.id(),
-        face: font.index,
-        id: 0,
-        size: run.font_size().to_bits(),
-        skew: synthesis
-            .skew()
-            .map_or(0., |angle| angle.to_radians().tan())
-            .to_bits(),
-        embolden: synthesis.embolden(),
-        coords: coords.clone(),
-    };
-    let mut offset = glyphs.offset();
-    let baseline = glyphs.baseline();
-    for cluster in run.visual_clusters() {
-        let range = cluster.text_range();
-        for glyph in cluster.glyphs() {
-            let id = glyph.id.into();
-            let outline = outlines.get(id);
-            let position = [offset + glyph.x, baseline + glyph.y];
-            offset += glyph.advance;
-            let positioned = if outline.is_none()
-                || colors.get(id).is_some()
-                || bitmaps.glyph_for_size(size, id).is_some()
-            {
-                PositionedGlyph::Raster(RasterGlyph {
-                    font,
-                    id: glyph.id,
-                    position,
-                    size: run.font_size(),
-                    coords: coords.clone(),
-                })
-            } else {
-                key.id = glyph.id;
-                PositionedGlyph::Outline(OutlineGlyph {
-                    key: key.clone(),
-                    position,
-                    glyph: outline.expect("outline checked above"),
-                    collection: outlines.clone(),
-                })
-            };
-            visit(range.clone(), positioned)?;
-        }
-    }
-    Ok(())
+    let mut ranges = glyphs
+        .run()
+        .visual_clusters()
+        .flat_map(|cluster| std::iter::repeat_n(cluster.text_range(), cluster.glyphs().count()));
+    visit_glyphs(glyphs, |glyph| {
+        visit(
+            ranges.next().ok_or("missing text cluster for glyph")?,
+            glyph,
+        )
+    })
 }
 
 pub(crate) fn parse_face(font: &FontData) -> Result<FontRef<'_>, String> {

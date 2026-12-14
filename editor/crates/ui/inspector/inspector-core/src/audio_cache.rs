@@ -77,8 +77,7 @@ const VISUAL_FORMATS: &[(&str, &str)] = &[
 
 fn cache_section(
     cache_kind: ControlKind,
-    format_path: String,
-    bake_path: String,
+    (format_path, bake_path): (String, String),
     value: &str,
     options: &[(&str, &str)],
     status: CacheStatus,
@@ -118,8 +117,7 @@ pub(crate) fn audio_cache_presentation(value: &AudioCacheModifier, id: Uuid) -> 
     };
     cache_section(
         ControlKind::AudioCache,
-        String::new(),
-        String::new(),
+        (String::new(), String::new()),
         key,
         AUDIO_FORMATS,
         cache_status_for(
@@ -146,8 +144,7 @@ pub(crate) fn visual_cache_presentation(
     let key = crate::present::enum_text(value.quality);
     cache_section(
         ControlKind::VisualCache,
-        format!("{base}/quality"),
-        format!("{base}/bake"),
+        (format!("{base}/quality"), format!("{base}/bake")),
         &key,
         VISUAL_FORMATS,
         cache_status_for(address, id),

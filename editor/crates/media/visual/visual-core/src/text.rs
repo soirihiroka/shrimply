@@ -7,7 +7,8 @@ use crate::generated::{
 use crate::vector_effects as effects;
 use crate::vector_modifiers::Eval;
 use ika::draw::{self, Corners, FillRule, Path, Rect, ResolvedShakyPath};
-use ika::gpu::canvas::Canvas;
+use ika::gpu::{canvas::Canvas, scene::LayerEffect};
+use ika::portable_text::TextPaint;
 use shrimply_project_document::project::{
     CanvasSize, Color, TextItem, TransitionSide, VideoItem, VisualTransitionKind,
 };
@@ -80,7 +81,7 @@ pub struct RasterKey {
 impl GeneratedVisual for PreparedText {
     fn supports_local_raster(&self) -> bool {
         let text = &self.draw;
-        if text.layout.has_color {
+        if text.layout.color_path.is_some() {
             return false;
         }
         text.shadow_color.a == 0
@@ -439,7 +440,7 @@ impl TextRendering<'_> {
                     self.text.outline_color.into(),
                     self.text.outline_width,
                 );
-                return layout.draw(self.canvas, self.text.fill_color.into());
+                return layout.draw(self.canvas, self.text.fill_color.into(), TextPaint::All);
             }
             let path = draw::shake(&layout.path, shaky, work)?;
             self.paint(&path, 1.);
@@ -550,19 +551,27 @@ impl TextRendering<'_> {
     fn fill(&self, path: &Path, opacity: f32) {
         let canvas = self.canvas;
         let color = self.text.fill_color.alpha_multiply(opacity);
-        if self.text.layout.has_color {
-            canvas.mask(
-                || {
-                    self.text
-                        .layout
-                        .draw(canvas, color.into())
-                        .expect("paint color glyphs")
-                },
-                || canvas.fill(path, Color::WHITE, FillRule::NonZero),
-            );
-        } else {
+        let Some(silhouette) = &self.text.layout.color_path else {
             canvas.fill(path, color.into(), FillRule::NonZero);
-        }
+            return;
+        };
+        // Preserve animated outlines for the rest of the line, even as they
+        // move outside the original glyph bounds.
+        canvas.save_layer(1.);
+        canvas.fill(path, color.into(), FillRule::NonZero);
+        canvas.save_layer_with(1., LayerEffect::DestinationOut);
+        canvas.fill(silhouette, Color::WHITE, FillRule::NonZero);
+        canvas.restore();
+        canvas.mask(
+            || {
+                self.text
+                    .layout
+                    .draw(canvas, color.into(), TextPaint::ColorGlyphs)
+                    .expect("paint color glyphs")
+            },
+            || canvas.fill(path, Color::WHITE, FillRule::NonZero),
+        );
+        canvas.restore();
     }
 
     fn morph(

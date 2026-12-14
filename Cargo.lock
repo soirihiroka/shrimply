@@ -8203,7 +8203,6 @@ dependencies = [
  "clap 4.6.10",
  "ebi-cli",
  "ebi-lsp",
- "ika",
  "ika-fonts",
  "panko",
  "panko-core",

@@ -40,7 +40,7 @@ pub struct PreparedParagraph {
 fn charge(remaining: &mut usize, bytes: usize) -> Result<(), String> {
     *remaining = remaining
         .checked_sub(bytes)
-        .ok_or("text exceeds its glyph outline byte budget")?;
+        .ok_or("text exceeds its glyph byte budget")?;
     Ok(())
 }
 
@@ -58,41 +58,97 @@ fn push_glyph(
     Ok((fill, bytes))
 }
 
+pub enum RasterPaint {
+    Bitmap(Bitmap, Rect),
+    Layers(Vec<portable::ColorLayer>),
+    Outline(Vec<TextSegment>),
+}
+
+impl RasterPaint {
+    pub fn resolve(g: &portable::RasterGlyph<'_>) -> Result<Self, String> {
+        if let Some((bm, units)) = g.bitmap()
+            && !matches!(bm.data, BitmapData::Mask(_))
+        {
+            let rect = bitmap_bounds(g, &bm, units);
+            Ok(Self::Bitmap(glyph_bitmap(bm, Color::WHITE)?, rect))
+        } else if let Some(layers) = g.colr_layers([1.; 4]) {
+            layers.map(Self::Layers)
+        } else {
+            g.fallback_outline().map(Self::Outline)
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub enum TextPaint {
+    All,
+    Subpixel(SubpixelOrder, Color),
+    ColorGlyphs,
+}
+
 impl PreparedParagraph {
     pub fn draw(
         paragraph: &portable::Paragraph,
         cache: &RefCell<Option<Self>>,
         canvas: &Canvas,
         color: Color,
-        lcd: Option<(SubpixelOrder, Color)>,
+        paint: TextPaint,
         mut max_bytes: usize,
     ) -> Result<(), String> {
-        let scale = canvas.pixel_scale();
-        // Coverage masks resolve four texels per device pixel. Round the
-        // scale in mask pixels so small spring overshoots reuse the same mesh.
-        let required_scale = (scale.max_element().max(1.) * 4.).round() / 4.;
+        let required_scale = canvas.pixel_scale().max_element();
+        if required_scale <= 0. {
+            return Ok(());
+        }
         let mut prepared = cache.borrow_mut();
         if prepared.as_ref().is_none_or(|p| p.scale != required_scale) {
-            *prepared = Some(Self::new(portable::glyph_runs(paragraph, None), required_scale, &mut max_bytes)?);
+            *prepared = Some(Self::new(
+                portable::glyph_runs(paragraph, None),
+                required_scale,
+                &mut max_bytes,
+            )?);
         }
-        prepared.as_ref().expect("prepared UI text").paint(canvas, color, lcd);
+        prepared
+            .as_ref()
+            .expect("prepared UI text")
+            .paint(canvas, color, paint);
         Ok(())
     }
 
-    pub fn draw_styled(canvas: &Canvas, layout: &portable::Layout<Color>, visible_y: Option<[f32; 2]>, mut remaining: usize) -> Result<(), String> {
-        let scale = canvas.pixel_scale().max_element().max(1.);
+    pub fn draw_styled(
+        canvas: &Canvas,
+        layout: &portable::Layout<Color>,
+        visible_y: Option<[f32; 2]>,
+        mut remaining: usize,
+    ) -> Result<(), String> {
+        let scale = canvas.pixel_scale().max_element();
+        if scale <= 0. {
+            return Ok(());
+        }
         for run in portable::glyph_runs(layout, visible_y) {
             let color = run.style().brush;
-            Self::new(std::iter::once(run), scale, &mut remaining)?.paint(canvas, color, None);
+            Self::new(std::iter::once(run), scale, &mut remaining)?.paint(
+                canvas,
+                color,
+                TextPaint::All,
+            );
         }
         Ok(())
     }
 
-    fn paint(&self, canvas: &Canvas, color: Color, lcd: Option<(SubpixelOrder, Color)>) {
+    fn paint(&self, canvas: &Canvas, color: Color, paint: TextPaint) {
+        // A cached 4x4 mask assumes a square footprint. Let MSAA handle anisotropic transforms.
+        let scale = canvas.pixel_scale();
+        let tint = |(bounds, tile): &(Rect, VectorTile), ink| {
+            (scale.x - scale.y).abs() <= self.scale * f32::EPSILON
+                && canvas.tint_tile(*bounds, tile, ink)
+        };
         for run in &self.runs {
             match run {
                 TextRun::Outline { fill, coverage } => {
-                    if let Some((order, background)) = lcd {
+                    if matches!(paint, TextPaint::ColorGlyphs) {
+                        continue;
+                    }
+                    if let TextPaint::Subpixel(order, background) = paint {
                         let axis = match order {
                             SubpixelOrder::Rgb => Vec2::X,
                             SubpixelOrder::Bgr => -Vec2::X,
@@ -100,10 +156,7 @@ impl PreparedParagraph {
                             SubpixelOrder::VerticalBgr => -Vec2::Y,
                         };
                         canvas.fill_subpixel(fill, color, background, axis);
-                    } else if !coverage
-                        .as_ref()
-                        .is_some_and(|(bounds, tile)| canvas.tint_tile(*bounds, tile, color))
-                    {
+                    } else if !coverage.as_ref().is_some_and(|tile| tint(tile, color)) {
                         // Joining glyphs overlap. Apply translucent ink once,
                         // even for runs too large to fit a cached coverage tile.
                         if color.a == 1. {
@@ -121,14 +174,13 @@ impl PreparedParagraph {
                     color: layer_color,
                 } => {
                     let ink = layer_color.with_alpha(layer_color.a * color.a);
-                    if !coverage
-                        .as_ref()
-                        .is_some_and(|(bounds, tile)| canvas.tint_tile(*bounds, tile, ink))
-                    {
+                    if !coverage.as_ref().is_some_and(|tile| tint(tile, ink)) {
                         canvas.fill_prepared(fill, ink);
                     }
                 }
-                TextRun::Bitmap(bitmap, bounds) => canvas.image_sampled(*bounds, bitmap, color.a, ImageSampling::Bicubic),
+                TextRun::Bitmap(bitmap, bounds) => {
+                    canvas.image_sampled(*bounds, bitmap, color.a, ImageSampling::Bicubic)
+                }
             }
         }
     }
@@ -169,41 +221,37 @@ impl PreparedParagraph {
                                 pos,
                                 remaining,
                             )?;
-                            let bytes = saved.0.retained_bytes();
+                            let bytes = saved.0.retained_bytes() + key.0.retained_bytes();
                             cache.insert(key, Arc::new(saved), bytes);
                             Ok(())
                         }
                     }
                     PositionedGlyph::Raster(g) => {
-                        if let Some((bm, units)) = g.bitmap()
-                            && !matches!(bm.data, BitmapData::Mask(_))
-                        {
-                            flush(&mut runs, &mut batch);
-                            let rect = bitmap_bounds(&g, &bm, units);
-                            runs.push(TextRun::Bitmap(glyph_bitmap(bm, Color::WHITE)?, rect));
-                        } else if let Some(layers) = g.colr_layers([1., 1., 1., 1.]) {
-                            flush(&mut runs, &mut batch);
-                            for layer in layers? {
-                                charge(remaining, size_of_val(layer.outline.as_slice()))?;
-                                let fill = PreparedFill::for_coverage(
-                                    &draw::outline(&layer.outline),
-                                    FillRule::NonZero,
-                                    scale,
-                                )?;
-                                runs.push(TextRun::ColorLayer {
-                                    coverage: fill.coverage_tile(scale),
-                                    fill,
-                                    color: Color::from(layer.color),
-                                });
+                        match RasterPaint::resolve(&g)? {
+                            RasterPaint::Bitmap(image, rect) => {
+                                charge(remaining, image.pixels().len())?;
+                                flush(&mut runs, &mut batch);
+                                runs.push(TextRun::Bitmap(image, rect));
                             }
-                        } else {
-                            push_glyph(
-                                &mut batch,
-                                &g.fallback_outline()?,
-                                scale,
-                                Vec2::ZERO,
-                                remaining,
-                            )?;
+                            RasterPaint::Layers(layers) => {
+                                flush(&mut runs, &mut batch);
+                                for layer in layers {
+                                    charge(remaining, size_of_val(layer.outline.as_slice()))?;
+                                    let fill = PreparedFill::for_coverage(
+                                        &draw::outline(&layer.outline),
+                                        FillRule::NonZero,
+                                        scale,
+                                    )?;
+                                    runs.push(TextRun::ColorLayer {
+                                        coverage: fill.coverage_tile(scale),
+                                        fill,
+                                        color: Color::from(layer.color),
+                                    });
+                                }
+                            }
+                            RasterPaint::Outline(path) => {
+                                push_glyph(&mut batch, &path, scale, Vec2::ZERO, remaining)?;
+                            }
                         }
                         Ok(())
                     }
@@ -242,7 +290,7 @@ pub fn glyph_bitmap(glyph: BitmapGlyph<'_>, color: Color) -> Result<Bitmap, Stri
     }
 }
 
-pub fn bitmap_bounds(g: &portable::RasterGlyph<'_>, bm: &BitmapGlyph<'_>, units: f32) -> Rect {
+fn bitmap_bounds(g: &portable::RasterGlyph<'_>, bm: &BitmapGlyph<'_>, units: f32) -> Rect {
     let ratio = Vec2::new(g.size / bm.ppem_x, g.size / bm.ppem_y);
     let size = Vec2::new(bm.width as f32, bm.height as f32) * ratio;
     let mut origin = Vec2::from_array(g.position)

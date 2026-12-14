@@ -349,7 +349,7 @@ pub fn draw_audio_clip(
     if !skip_waveform && detailed {
         draw_recording_progress(draw.painter, item.id, clip_x, y, clip_width);
     }
-    let icon = folder_icon.or_else(|| match &item.source {
+    let icon = folder_icon.or(match &item.source {
         AudioSource::Tts(_) => Some(Icon("font-x-generic-symbolic")),
         AudioSource::Generator(_) => Some(Icon("sound-symbolic")),
         _ => None,
@@ -597,11 +597,10 @@ pub fn draw_waveform_columns(draw: &TimelineDraw<'_>, y: f64, color: Color) {
     let segments = touched
         .clone()
         .zip(&batch.columns[touched.clone()])
-        .filter_map(|(col, &h)| {
-            (h > 0.0).then(|| {
-                let x = (draw.timeline_x + col as f64 + 0.5) as f32;
-                [vec2(x, baseline - h), vec2(x, baseline)]
-            })
+        .filter(|&(_, &h)| h > 0.0)
+        .map(|(col, &h)| {
+            let x = (draw.timeline_x + col as f64 + 0.5) as f32;
+            [vec2(x, baseline - h), vec2(x, baseline)]
         });
     draw.painter
         .stroke_segments(segments, Stroke::new(1.0, color));

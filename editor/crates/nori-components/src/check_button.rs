@@ -46,7 +46,8 @@ impl<A: Copy + Eq + Hash, T: Theme> Component<A, T> for CheckButton<'_, A> {
             Role::CheckBox
         };
         frame.interactive_control(
-            (self.action, self.label, role), bounds,
+            (self.action, self.label, role),
+            bounds,
             self.checked,
             self.disabled,
             6.0,

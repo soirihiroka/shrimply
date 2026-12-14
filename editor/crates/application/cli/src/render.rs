@@ -63,11 +63,12 @@ pub fn export_ebi(job: ebi_cli::VideoExport<'_>) -> Result<String, String> {
         .ok_or("No usable hardware H.264 encoder")?;
     let source = std::path::absolute(job.source).map_err(err_str)?;
     let anim = &job.prepared.animation;
+    let fps = anim.rate;
     let canvas_size = CanvasSize {
         width: anim.width,
         height: anim.height,
     };
-    let end = panko_core::time_from_frame(job.frames, anim.rate)
+    let end = panko_core::time_from_frame(job.frames, fps)
         .ok_or("Ebi export timeline exceeds the exact time range")?;
     let mut item = VideoItem::background_item(canvas_size, Time::ZERO, end);
     item.file = Asset::new(source);
@@ -76,7 +77,7 @@ pub fn export_ebi(job: ebi_cli::VideoExport<'_>) -> Result<String, String> {
         EbiItem::default().with_prepared_export(std::sync::Arc::new(job.prepared)),
     ));
     let project = Project {
-        fps: anim.rate,
+        fps,
         canvas_size,
         video_tracks: vec![VisualTrack {
             items: vec![item],

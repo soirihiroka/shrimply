@@ -73,7 +73,7 @@ fn content_card(t: &TextItem, d: &TextItem, rt: InspectorRuntime) -> InspectorIt
             .value(
                 serde_json::to_string(&t.font_families).expect("text font families must serialize"),
             )
-            .immediate_commit("edit-text-font"),
+            .immediate_commit(FONT_EDIT_COMMIT),
     )
     .step(
         "h_align",

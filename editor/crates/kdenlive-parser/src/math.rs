@@ -227,8 +227,11 @@ pub fn rect_animation(
 }
 
 fn parse_rect(value: &str, frame_size: Vec2) -> Result<RectValue, String> {
-    let parts: Vec<_> = value.split(|c: char| c.is_whitespace() || matches!(c, '/' | ':' | 'x'))
-        .filter(|s| !s.is_empty()).take(5).collect();
+    let parts: Vec<_> = value
+        .split(|c: char| c.is_whitespace() || matches!(c, '/' | ':' | 'x'))
+        .filter(|s| !s.is_empty())
+        .take(5)
+        .collect();
     let len = parts.len();
     if len < 4 {
         return Err("animated rectangle has fewer than four values".to_owned());

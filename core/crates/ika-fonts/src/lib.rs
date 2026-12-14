@@ -240,6 +240,32 @@ pub enum TextSegment {
     Close,
 }
 
+pub fn write_svg_path(
+    out: &mut String,
+    segments: &[TextSegment],
+    at: impl Fn([f64; 2]) -> [f64; 2],
+) {
+    use std::fmt::Write;
+    for seg in segments {
+        match *seg {
+            TextSegment::Move(p) => {
+                let [x, y] = at(p);
+                write!(out, "M{x},{y} ")
+            }
+            TextSegment::Line(p) => {
+                let [x, y] = at(p);
+                write!(out, "L{x},{y} ")
+            }
+            TextSegment::Curve(a, b, c) => {
+                let ([ax, ay], [bx, by], [cx, cy]) = (at(a), at(b), at(c));
+                write!(out, "C{ax},{ay} {bx},{by} {cx},{cy} ")
+            }
+            TextSegment::Close => write!(out, "Z "),
+        }
+        .expect("write SVG path commands");
+    }
+}
+
 /// Font source metadata used by the editor's existing local/Google font picker.
 #[derive(Clone, Debug, Serialize, Deserialize, Eq, Hash, PartialEq)]
 #[serde(rename_all = "snake_case")]

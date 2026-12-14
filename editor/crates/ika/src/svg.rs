@@ -18,7 +18,6 @@ use std::{
 };
 
 mod filter;
-#[cfg(feature = "svg-native-text")]
 mod text;
 
 pub(super) const DEFAULT_VIEWPORT: Vec2 = Vec2::new(300., 150.);
@@ -598,20 +597,14 @@ fn tree(bytes: &[u8], depth: usize) -> Result<(usvg::Tree, Option<Viewport>, Vec
     }
     let source = std::str::from_utf8(bytes).map_err(|e| format!("SVG text: {e}"))?;
     let xml = usvg::roxmltree::Document::parse(source).map_err(|e| format!("SVG: {e}"))?;
-    let has_text = xml
-        .descendants()
-        .any(|n| n.has_tag_name((NAMESPACE, "text")));
-    #[cfg(feature = "svg-native-text")]
     let outlined;
-    let document = if has_text {
-        #[cfg(feature = "svg-native-text")]
-        {
-            outlined = text::outline(source, &xml)?;
-            usvg::roxmltree::Document::parse(&outlined)
-                .map_err(|e| format!("SVG text outlines: {e}"))?
-        }
-        #[cfg(not(feature = "svg-native-text"))]
-        return Err("SVG text requires Ika's native typography".into());
+    let document = if xml
+        .descendants()
+        .any(|n| n.has_tag_name((NAMESPACE, "text")))
+    {
+        outlined = text::outline(source, &xml)?;
+        usvg::roxmltree::Document::parse(&outlined)
+            .map_err(|e| format!("SVG text outlines: {e}"))?
     } else {
         xml
     };

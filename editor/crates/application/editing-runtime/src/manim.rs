@@ -18,8 +18,7 @@ fn manim_item<'a>(
 struct ManimSnapshot {
     source: Asset,
     source_revision: u64,
-    scene: String,
-    input_parameters: std::collections::HashMap<String, ManimParameterValue>,
+    settings: ManimItem,
     parameters: Option<Vec<ManimParameter>>,
     error: Option<String>,
 }
@@ -34,8 +33,7 @@ fn snapshot_manim(
     Ok(ManimSnapshot {
         source: item.file.clone(),
         source_revision: rev,
-        scene: manim.scene.clone(),
-        input_parameters: manim.parameters.clone(),
+        settings: manim.clone(),
         parameters: shrimply_editor_state::manim_status::parameters(
             item.id,
             rev,
@@ -67,8 +65,8 @@ pub(super) async fn get_manim_clip(
         let project = live.borrow();
         let (item, manim) = manim_item(&project, address, "Manim inspection")?;
         if item.file.snapshot()?.revision() != snap.source_revision
-            || manim.scene != snap.scene
-            || manim.parameters != snap.input_parameters
+            || manim.scene != snap.settings.scene
+            || manim.parameters != snap.settings.parameters
         {
             return Err("Manim clip changed while it was being inspected; retry".into());
         }
@@ -79,7 +77,7 @@ pub(super) async fn get_manim_clip(
         address: request.address,
         source: snap.source.path().to_string_lossy().into_owned(),
         source_revision: snap.source_revision,
-        scene: snap.scene,
+        scene: snap.settings.scene,
         scenes,
         parameters_ready,
         parameters,
@@ -113,7 +111,7 @@ pub(super) async fn set_manim_clip(
         if !scenes.contains(scene) {
             return Err(format!("Manim scene {scene:?} was not found in the source"));
         }
-        if scene != &snap.scene && !request.parameters.is_empty() {
+        if scene != &snap.settings.scene && !request.parameters.is_empty() {
             return Err(
                 "set the Manim scene first, render it, then set its reflected parameters".into(),
             );

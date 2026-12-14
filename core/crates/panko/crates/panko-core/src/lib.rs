@@ -15,8 +15,7 @@ pub const FRACTION_ZERO: Fraction =
 const FRAME_RATE_DECIMAL_SCALE: f64 = 1_000.0;
 const TIME_NANOSECONDS_PER_SECOND: i64 = 1_000_000_000;
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
-#[derive(Hash)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Serialize, Deserialize, Hash)]
 pub struct Time {
     #[serde(
         deserialize_with = "deserialize_fraction",

@@ -36,7 +36,7 @@ impl KeyframeClipboardCache {
 }
 
 impl KeyframeClipboard {
-    pub fn len(&self) -> usize {
+    pub(crate) fn len(&self) -> usize {
         self.len
     }
 }
@@ -327,8 +327,9 @@ pub fn update_keyframes<T: TimelineValueType>(
 pub fn sort_json_keyframes(keyframes: &mut [serde_json::Value]) -> Result<(), String> {
     let mut keyed = Vec::with_capacity(keyframes.len());
     for (i, kf) in keyframes.iter().enumerate() {
-        let time: Time = serde_json::from_value(kf.get("time").cloned().ok_or("keyframe time is missing")?)
-            .map_err(|e| format!("invalid keyframe time: {e}"))?;
+        let time: Time =
+            serde_json::from_value(kf.get("time").cloned().ok_or("keyframe time is missing")?)
+                .map_err(|e| format!("invalid keyframe time: {e}"))?;
         keyed.push((time, i));
     }
     keyed.sort_by_key(|&(t, _)| t);
@@ -365,11 +366,21 @@ pub(crate) trait CurveKeyframe<T: TimelineValueType> {
 
 macro_rules! curve_keyframe_methods {
     ($ty:ty) => {
-        fn kf_id(&self) -> Uuid { self.id }
-        fn kf_time(&self) -> Time { self.time }
-        fn kf_value(&self) -> &$ty { &self.value }
-        fn kf_interpolation(&self) -> Interpolation { self.interpolation_to_next }
-        fn kf_interpolation_mut(&mut self) -> &mut Interpolation { &mut self.interpolation_to_next }
+        fn kf_id(&self) -> Uuid {
+            self.id
+        }
+        fn kf_time(&self) -> Time {
+            self.time
+        }
+        fn kf_value(&self) -> &$ty {
+            &self.value
+        }
+        fn kf_interpolation(&self) -> Interpolation {
+            self.interpolation_to_next
+        }
+        fn kf_interpolation_mut(&mut self) -> &mut Interpolation {
+            &mut self.interpolation_to_next
+        }
     };
 }
 
@@ -381,7 +392,9 @@ impl CurveKeyframe<String> for shrimply_property_model::timeline_value::Timeline
     curve_keyframe_methods!(String);
 }
 
-impl CurveKeyframe<shrimply_project_document::project::PaintDrawing> for shrimply_project_document::project::PaintDrawingKeyframe {
+impl CurveKeyframe<shrimply_project_document::project::PaintDrawing>
+    for shrimply_project_document::project::PaintDrawingKeyframe
+{
     curve_keyframe_methods!(shrimply_project_document::project::PaintDrawing);
 }
 

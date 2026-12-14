@@ -66,10 +66,7 @@ fn for_visible_tracks<'a, Track, Item: TimelineItem>(
     track_address: impl Fn(&Track) -> TrackAddress,
     track_items: impl Fn(&Track) -> &[Item],
     mut before_cull: impl FnMut(usize, usize),
-    mut on_track: impl FnMut(
-        &mut VisibleTrack<'_, Track>,
-        &mut dyn FnMut(&mut ItemVisitor<'_, Item>),
-    ),
+    mut on_track: impl FnMut(&mut VisibleTrack<'_, Track>, &mut dyn FnMut(&mut ItemVisitor<'_, Item>)),
 ) {
     let right = draw.timeline_x + draw.timeline_width;
     for (track_index, track) in tracks.iter().enumerate() {

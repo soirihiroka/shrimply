@@ -671,12 +671,15 @@ pub fn generate_wgpu_module_with_types(
 
     // Binding metadata
     if let Some(module) = shared_types {
-        writeln!(out, "    pub use super::{module}::{{BindingKind, BindingSpec, FieldSpec, KernelSpec}};").unwrap();
+        writeln!(
+            out,
+            "    pub use super::{module}::{{BindingKind, BindingSpec, FieldSpec, KernelSpec}};"
+        )
+        .unwrap();
     } else {
-    out.push_str(
+        out.push_str(
         "    #[repr(C)]\n    #[derive(Clone, Copy, Debug, Eq, PartialEq)]\n    pub enum BindingKind {\n        UniformBuffer,\n        StorageBuffer { read_only: bool },\n        Texture2d,\n        StorageTexture2d,\n        Sampler,\n        AccelerationStructure,\n    }\n    #[repr(C)]\n    #[derive(Clone, Copy, Debug, Eq, PartialEq)]\n    pub struct BindingSpec {\n        pub name: &'static str,\n        pub group: u32,\n        pub binding: u32,\n        pub kind: BindingKind,\n    }\n    #[repr(C)]\n    #[derive(Clone, Copy, Debug, Eq, PartialEq)]\n    pub struct FieldSpec {\n        pub name: &'static str,\n        pub offset: usize,\n        pub size: usize,\n        pub is_bool: bool,\n        pub is_unsigned: bool,\n    }\n    #[repr(C)]\n    #[derive(Clone, Copy, Debug, Eq, PartialEq)]\n    pub struct KernelSpec {\n        pub name: &'static str,\n        pub workgroup: [u32; 3],\n        pub uniform_binding: Option<u32>,\n        pub uniform_size: usize,\n        pub bindings: &'static [BindingSpec],\n        pub fields: &'static [FieldSpec],\n    }\n",
     );
-
     }
     type UniformFieldLayout = (String, usize, usize, bool, bool);
     let mut binding_rows = String::from("    pub const BINDINGS: &[BindingSpec] = &[\n");

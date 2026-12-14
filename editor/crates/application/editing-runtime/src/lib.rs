@@ -150,17 +150,6 @@ pub(crate) fn refresh_inspector(player: &SharedPlayerState) {
     );
 }
 
-pub(crate) fn refresh_video_inspector(player: &SharedPlayerState) {
-    player_state::refresh_project(
-        player,
-        ProjectChange {
-            video: true,
-            inspector: true,
-            ..Default::default()
-        },
-    );
-}
-
 struct Work {
     command: BridgeCommand,
     response: oneshot::Sender<Result<Value, String>>,

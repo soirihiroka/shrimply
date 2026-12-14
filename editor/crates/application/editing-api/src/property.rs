@@ -26,7 +26,9 @@ pub(crate) fn apply(
     project: &mut Project,
     operation: &EditOperation,
 ) -> Result<MutationResult, String> {
-    fn strip_expr(p: &str) -> &str { p.strip_suffix("/expression").unwrap_or(p) }
+    fn strip_expr(p: &str) -> &str {
+        p.strip_suffix("/expression").unwrap_or(p)
+    }
     let item_id = match operation {
         EditOperation::UpsertKeyframes(req) => {
             let frames =

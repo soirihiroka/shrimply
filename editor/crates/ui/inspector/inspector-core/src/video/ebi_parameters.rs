@@ -460,7 +460,9 @@ fn control(input: &source::ReflectedInput) -> Result<InspectorControl, String> {
                 |([min, max], step, _)| {
                     use source::math::domain::editor_magnitude;
                     let fb = fraction_spec(suffix);
-                    let mag = |v: Option<panko_core::Fraction>, def| v.map_or(Some(def), editor_magnitude);
+                    let mag = |v: Option<panko_core::Fraction>, def| {
+                        v.map_or(Some(def), editor_magnitude)
+                    };
                     let (minimum, maximum, drag_step, cur) = (
                         mag(min, fb.minimum)?,
                         mag(max, fb.maximum)?,

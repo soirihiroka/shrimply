@@ -692,11 +692,7 @@ impl TextEntry {
         let layout = self.layout(&text);
         let local = position - self.origin(entry, layout.size.y);
         let cursor = Cursor::from_point(&layout.paragraph, local.x, local.y);
-        (
-            self.source_offset(cursor.index()),
-            cursor.affinity(),
-            local,
-        )
+        (self.source_offset(cursor.index()), cursor.affinity(), local)
     }
 
     pub fn press(&mut self, entry: Rect, position: Vec2, clicks: u8, shift: bool) {

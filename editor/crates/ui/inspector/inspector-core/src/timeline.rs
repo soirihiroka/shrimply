@@ -22,8 +22,8 @@ macro_rules! dispatch_step {
         use shrimply_project_document::project::{
             BackgroundKind, Curve, GradientMode, GridLineStyle, NoiseColorMode, NoiseDistribution,
             PaintTaper, PerlinMode, RainbowBands, RainbowFill, ShapeKind, ShapeRoundingStrategy,
-            TextDirection, TextFontStyle, TextHorizontalAlign, VerticalAlign as TextVerticalAlign, VoronoiFill,
-            VoronoiMetric,
+            TextDirection, TextFontStyle, TextHorizontalAlign, VerticalAlign as TextVerticalAlign,
+            VoronoiFill, VoronoiMetric,
         };
         use shrimply_property_model::{LayerBlendMode, TextureAddressMode, VideoSampleMethod};
         use shrimply_visual_modifiers::{
@@ -710,10 +710,8 @@ impl InspectorController {
         path: &str,
         changes: &[AudioModifierKeyframeMove],
         label: &str,
-        err: &str,
         commit: InspectorCommit<'_>,
         parse: impl Fn(f64) -> Result<T, String>,
-        apply: impl FnOnce(&mut TimelineValue<T>, &[(Time, Time, T)]) -> bool,
     ) -> Result<Vec<Time>, String> {
         if changes.is_empty() {
             return Ok(Vec::new());
@@ -730,8 +728,10 @@ impl InspectorController {
             })
             .collect::<Result<Vec<_>, String>>()?;
         let (mut value, _) = self.snapshot_json_timeline::<T>(target, path, label)?;
-        if !apply(&mut value, &moves) {
-            return Err(err.into());
+        if !crate::keyframe_model::update_keyframes(&mut value, &moves) {
+            return Err(format!(
+                "{label} contains invalid values or stale source keys"
+            ));
         }
         self.set_live_keyframe_graph_value_with_commit(
             target,
@@ -749,24 +749,13 @@ impl InspectorController {
         changes: &[AudioModifierKeyframeMove],
         commit: InspectorCommit<'_>,
     ) -> Result<Vec<Time>, String> {
-        self.move_typed_keyframes(
-            target,
-            path,
-            changes,
-            "integer timeline",
-            "integer keyframe move contains stale source keys",
-            commit,
-            |val| {
-                if !val.is_finite()
-                    || val.fract() != 0.0
-                    || !(0.0..=f64::from(u32::MAX)).contains(&val)
-                {
-                    return Err(format!("invalid background integer: {val}"));
-                }
-                Ok(val as u32)
-            },
-            |v, moves| crate::keyframe_model::update_keyframes(v, moves),
-        )
+        self.move_typed_keyframes(target, path, changes, "integer timeline", commit, |val| {
+            if !val.is_finite() || val.fract() != 0.0 || !(0.0..=f64::from(u32::MAX)).contains(&val)
+            {
+                return Err(format!("invalid background integer: {val}"));
+            }
+            Ok(val as u32)
+        })
     }
 
     pub(crate) fn move_scalar_keyframes(
@@ -777,23 +766,13 @@ impl InspectorController {
         constraint: crate::NumberConstraint,
         commit: InspectorCommit<'_>,
     ) -> Result<Vec<Time>, String> {
-        self.move_typed_keyframes(
-            target,
-            path,
-            changes,
-            "scalar timeline",
-            "scalar keyframe move contains invalid values or stale source keys",
-            commit,
-            |val| Ok(val as f32),
-            |v, moves| {
-                let clamped: Vec<_> = moves
-                    .iter()
-                    .map(|&(old, time, stored)| (old, time, constraint.clamp_f32(stored)))
-                    .collect();
-                clamped.iter().all(|(_, _, stored)| stored.is_finite())
-                    && crate::keyframe_model::update_keyframes(v, &clamped)
-            },
-        )
+        self.move_typed_keyframes(target, path, changes, "scalar timeline", commit, |val| {
+            let stored = constraint.clamp_f32(val as f32);
+            stored
+                .is_finite()
+                .then_some(stored)
+                .ok_or_else(|| "invalid scalar keyframe value".into())
+        })
     }
 
     pub(crate) fn add_paint_drawing_keyframe(

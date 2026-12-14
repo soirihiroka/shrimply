@@ -30,7 +30,7 @@ use shrimply_project_protocol::{
 };
 use shrimply_project_service::{ProjectClient, live as mesh_live};
 use shrimply_project_types::{
-    LiveDeviceDescriptor, DeviceFeatureValue, LiveMediaKind, LiveTelemetryMap,
+    DeviceFeatureValue, LiveDeviceDescriptor, LiveMediaKind, LiveTelemetryMap,
 };
 use shrimply_property_model::timeline_value::TimelineValue;
 use shrimply_resource_pipeline::CancelToken;

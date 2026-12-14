@@ -92,7 +92,10 @@ struct MovePlacement {
 
 impl MovePreview {
     pub fn animating(&self) -> bool {
-        self.ghosts.values().flatten().any(|transition| transition.pending())
+        self.ghosts
+            .values()
+            .flatten()
+            .any(|transition| transition.pending())
     }
 
     pub(super) fn capture_projected(
