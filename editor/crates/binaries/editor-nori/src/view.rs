@@ -138,6 +138,10 @@ pub fn draw(
         .window_preferences
         .as_ref()
         .expect("active Nori preferences");
+    #[cfg(target_os = "android")]
+    let back_gesture = app.ui.back_gesture;
+    #[cfg(not(target_os = "android"))]
+    let back_gesture = None;
     app.ui.controls.window_active = window.active();
     app.ui.controls.cursor_blink = prefs.blink;
     app.ui.controls.begin();
@@ -319,7 +323,7 @@ pub fn draw(
         }
         #[cfg(not(target_arch = "wasm32"))]
         let ready = app.overlays.as_ref().expect("active renderer").is_ready()
-            && (app.ui.panel().is_none()
+            && (app.ui.dialog.as_ref().is_none_or(|d| d.panel.is_none())
                 || app.settings_text.as_ref().is_some_and(|r| r.is_ready()));
         #[cfg(target_arch = "wasm32")]
         let ready = true;
@@ -354,9 +358,8 @@ pub fn draw(
             for parent in &mut app.ui.modal_parents {
                 show_dialog(parent, &mut app.screen, &mut ui, Default::default(), None);
             }
-            let back_preview = app
-                .ui
-                .back_gesture(app.ui.dropdown.as_ref().is_none_or(|p| p.closed.is_some()));
+            let back_preview = back_gesture
+                .filter(|_| app.ui.dropdown.as_ref().is_none_or(|p| p.closed.is_some()));
             with_predictive_back(&canvas, content_bounds, back_preview, || {
                 show_dialog(
                     dialog,
@@ -517,7 +520,7 @@ pub fn draw(
                         menu.show(&mut ui, content_bounds, state);
                     }
                 } else {
-                    let back_preview = app.ui.back_gesture(popup.closed.is_none());
+                    let back_preview = back_gesture.filter(|_| popup.closed.is_none());
                     with_predictive_back(&canvas, content_bounds, back_preview, || {
                         menu.show(&mut ui, content_bounds, state)
                     });

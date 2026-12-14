@@ -177,7 +177,7 @@ impl App {
                 *fonts.remote.lock().expect("font lookup") = fonts.browser.lookup().cloned();
             }
             if matches!(self.ui.controls.captured(), Some(Action::Font(_))) {
-                self.ui.cancel_controls();
+                self.ui.controls.dispatch(nori_ui::ControlEvent::Cancel);
             }
         }
         if let Some(Ok(font)) = poll.activations.into_iter().next() {

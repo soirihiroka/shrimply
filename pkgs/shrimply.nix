@@ -6,10 +6,9 @@
   expat,
   ffmpeg,
   fontconfig,
-  freetype,
+  glib,
   gcc,
   gnumake,
-  harfbuzzFull,
   icu,
   lib,
   libglvnd,
@@ -65,8 +64,7 @@ rustPlatform.buildRustPackage {
     expat
     ffmpeg
     fontconfig
-    freetype
-    harfbuzzFull
+    glib
     icu
     libglvnd
     libjpeg

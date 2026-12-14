@@ -6,6 +6,7 @@ import hashlib
 import os
 import re
 from pathlib import Path
+import shutil
 import subprocess
 import tomllib
 from native_sources import ffmpeg_source, source
@@ -20,6 +21,8 @@ VORBIS_VERSION = "1.3.7"
 VORBIS_SHA256 = "b33cc4934322bcbf6efcbacf49e3ca01aadbea4114ec9589d1b1e9d20f72954b"
 VPX_VERSION = "1.15.2"
 VPX_SHA256 = "26fcd3db88045dee380e581862a6ef106f49b74b6396ee95c2993a260b4636aa"
+WRAPDB_REVISION = "cc81edad31940dce5d9595905529a5899a4319b4"
+WRAPDB_SHA256 = "a1f3dbf2c7385be2f612c50b7fa949d3e1fce27752d742d1739b2081437cb1db"
 X264_REVISION = "b35605ace3ddf7c1a5d67a2eb553f034aef41d55"
 X264_SHA256 = "cd71a7515b0e9a012e1ac9b1f8415bebcaf6fc97d4db32286642ac4c0fbe24f9"
 X265_VERSION = "4.3"
@@ -48,6 +51,56 @@ def cmake_build(args, root, name, directory, options):
     subprocess.run(["cmake", "-S", str(directory), "-B", str(build), "-G", "Ninja", *common, *options], env=environment, check=True)
     subprocess.run(["cmake", "--build", str(build), "--parallel", str(args.jobs)], env=environment, check=True)
     subprocess.run(["cmake", "--install", str(build)], env=environment, check=True)
+
+
+def build_glib(args, sources, root, compiler):
+    prefix, toolchain = root / "install", compiler.parent
+    arch, profile, ndk, jobs = ABIS[args.abi][0], args.profile, args.ndk.resolve(), args.jobs
+    identity = hashlib.sha256(Path(__file__).read_bytes() + (ndk / "source.properties").read_bytes()).hexdigest()
+    stamp = root / "glib.sha256"
+    if stamp.exists() and stamp.read_text() == identity and (prefix / "lib/libgio-2.0.a").is_file():
+        print(f"Android GLib libraries are current: {prefix}", flush=True)
+        return
+    wraps = source(sources, f"wrapdb-{WRAPDB_REVISION}", f"https://codeload.github.com/mesonbuild/wrapdb/tar.gz/{WRAPDB_REVISION}", WRAPDB_SHA256)
+    directory = root / "glib"
+    (directory / "subprojects").mkdir(parents=True, exist_ok=True)
+    (directory / "meson.build").write_text("""project('shrimply-glib', 'c', 'cpp')
+subproject('glib')
+""")
+    for wrap in (wraps / "subprojects").glob("*.wrap"):
+        shutil.copy2(wrap, directory / "subprojects" / wrap.name)
+    shutil.copytree(wraps / "subprojects/packagefiles", directory / "subprojects/packagefiles", dirs_exist_ok=True)
+    cross = root / "glib-cross.ini"
+    cross.write_text(f"""[binaries]
+c = '{compiler}'
+cpp = '{compiler}++'
+ar = '{toolchain}/llvm-ar'
+strip = '{toolchain}/llvm-strip'
+pkg-config = '/usr/bin/pkg-config'
+[host_machine]
+system = 'android'
+cpu_family = '{arch}'
+cpu = '{arch}'
+endian = 'little'
+[properties]
+needs_exe_wrapper = true
+pkg_config_libdir = ['{prefix}/lib/pkgconfig']
+[built-in options]
+c_args = ['-fPIC']
+cpp_args = ['-fPIC']
+c_link_args = ['-Wl,-z,max-page-size=16384']
+cpp_link_args = ['-Wl,-z,max-page-size=16384']
+""")
+    build = root / "glib-build"
+    options = [
+        "-Ddefault_library=static", "-Dauto_features=disabled", "-Db_staticpic=true",
+        "-Dglib:tests=false", "-Dglib:nls=disabled", "-Dglib:libmount=disabled",
+        "-Dglib:selinux=disabled", "-Dglib:sysprof=disabled",
+    ]
+    subprocess.run(["meson", "setup", str(build), str(directory), "--reconfigure", "--cross-file", str(cross), f"--prefix={prefix}", "--libdir=lib", "--wrap-mode=default", f"--buildtype={'debug' if profile == 'debug' else 'release'}", *options], check=True)
+    subprocess.run(["meson", "compile", "-C", str(build), "-j", str(jobs)], check=True)
+    subprocess.run(["meson", "install", "-C", str(build), "--no-rebuild"], check=True)
+    stamp.write_text(identity)
 
 
 def build_audio_encoders(args, sources, root, compiler):
@@ -200,6 +253,7 @@ def main():
         sources = cache / "sources"
         sources.mkdir(exist_ok=True)
         build_media(args, sources, root, compiler)
+        build_glib(args, sources, root, compiler)
         build_highs(args, sources, root)
 
 

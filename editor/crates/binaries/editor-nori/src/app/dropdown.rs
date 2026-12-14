@@ -258,12 +258,13 @@ impl App {
         let Some(popup) = self.ui.active_dropdown_mut() else {
             return false;
         };
-        self.ui.restore_dropdown_focus = popup.anchor.owner();
-        if popup.anchor.owner() == Some(Action::Paint(PaintAction::Size)) {
+        let owner = popup.anchor.owner();
+        if owner == Some(Action::Paint(PaintAction::Size)) {
             self.ui.dropdown = None;
         } else {
             popup.closed = Some(Instant::now());
         }
+        self.ui.restore_dropdown_focus = owner;
         self.ui.cancel_controls();
         true
     }

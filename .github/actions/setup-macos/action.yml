@@ -25,7 +25,7 @@ runs:
         brew install \
           dylibbundler \
           ffmpeg \
-          librsvg \
+          glib \
           libvorbis \
           libvpx \
           llvm@22 \
@@ -64,8 +64,8 @@ runs:
         native_hash="$({
           xcodebuild -version
           xcrun --sdk macosx --show-sdk-build-version
-          brew list --versions ffmpeg librsvg llvm@22 pkgconf libvorbis libogg libvpx \
-            cairo freetype glib $(brew deps --installed ffmpeg) | LC_ALL=C sort
+          brew list --versions ffmpeg glib llvm@22 pkgconf libvorbis libogg libvpx \
+            $(brew deps --installed ffmpeg) | LC_ALL=C sort
           printf '%s\n' "$MACOSX_DEPLOYMENT_TARGET" "$ffmpeg_revision"
         } | shasum -a 256 | cut -d ' ' -f 1)"
         echo "native=$native_hash" >> "$GITHUB_OUTPUT"

@@ -146,7 +146,7 @@ jobs:
           worker="$FLATPAK_BUILD_DIR/files/share/shrimply/editor/crates/media/visual/manim/manim-bridge/python"
           test ! -e "$worker/.venv"
           test ! -e "$FLATPAK_BUILD_DIR/files/share/shrimply/external/manim"
-          flatpak run --user --command=sh "$FLATPAK_APP_ID" -ec '
+          flatpak run --user --env="SHRIMPLY_EXECUTABLE=/app/bin/$FLATPAK_COMMAND" --command=sh "$FLATPAK_APP_ID" -ec '
             worker=/app/share/shrimply/editor/crates/media/visual/manim/manim-bridge/python
             cd "$worker"
             scratch=$(mktemp -d)

@@ -385,6 +385,18 @@ pub(crate) struct FocusTarget {
     pub tab_stop: bool,
 }
 
+pub(crate) fn push_focus(
+    order: &mut Vec<FocusTarget>,
+    action: Action,
+    range: Option<std::ops::Range<f32>>,
+) {
+    order.push(FocusTarget {
+        action,
+        range,
+        tab_stop: true,
+    });
+}
+
 fn invalidate_code(editor: &Editor, dialog: Option<&Dialog>) {
     if let Some(view) = dialog.and_then(|d| d.expression.as_ref()) {
         view.layer.invalidate();
@@ -525,14 +537,6 @@ impl Dialog {
     fn cancel(mut self) -> Self {
         self.cancel = true;
         self
-    }
-
-    pub(crate) fn push_focus(&mut self, action: Action, range: Option<std::ops::Range<f32>>) {
-        self.focus_order.push(FocusTarget {
-            action,
-            range,
-            tab_stop: true,
-        });
     }
 
     fn message(mut self, message: impl Into<String>) -> Self {
@@ -741,18 +745,6 @@ pub(crate) struct WindowState {
 }
 
 impl WindowState {
-    pub(crate) fn back_gesture(&self, active: bool) -> Option<(f32, u8)> {
-        #[cfg(target_os = "android")]
-        {
-            self.back_gesture.filter(|_| active)
-        }
-        #[cfg(not(target_os = "android"))]
-        {
-            let _ = active;
-            None
-        }
-    }
-
     pub(super) fn panel(&self) -> Option<&settings::Panel> {
         self.dialog.as_ref()?.panel.as_ref()
     }

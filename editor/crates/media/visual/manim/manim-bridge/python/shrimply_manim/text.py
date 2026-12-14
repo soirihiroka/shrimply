@@ -101,7 +101,7 @@ class MarkupUtils:
                        width=pango_width if pango_width >= 0 else None)
         result = subprocess.run(
             [os.environ.get("SHRIMPLY_EXECUTABLE", "shrimply"), "--manim-text"],
-            input=json.dumps(request), text=True, capture_output=True,
+            input=json.dumps(request), encoding="utf-8", capture_output=True,
         )
         if result.returncode:
             raise ValueError(result.stderr.strip() or "Could not outline Manim text")

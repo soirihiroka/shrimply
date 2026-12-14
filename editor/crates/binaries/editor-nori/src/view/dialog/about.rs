@@ -96,7 +96,7 @@ fn draw_page(dialog: &mut Dialog, page: About, ui: &mut Ui<'_>, panel: Rect) {
         nori_ui::Sheet::title(ui, sheet.header, &dialog.title, ui.colors().background);
     }
     for action in [Action::Choice(0), Action::Dismiss] {
-        dialog.push_focus(action, None);
+        crate::app::push_focus(&mut dialog.focus_order, action, None);
     }
     let viewport = sheet.content;
     let width = panel.width() - 24.;
@@ -179,7 +179,8 @@ fn draw_page(dialog: &mut Dialog, page: About, ui: &mut Ui<'_>, panel: Rect) {
             for (&i, range) in group.layout(rows, |_| row_height) {
                 height = range.end;
                 let offset = y - origin;
-                dialog.push_focus(
+                crate::app::push_focus(
+                    &mut dialog.focus_order,
                     Action::Choice(i),
                     Some(offset + range.start..offset + range.end),
                 );

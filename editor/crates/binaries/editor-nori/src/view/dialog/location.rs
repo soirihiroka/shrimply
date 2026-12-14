@@ -52,19 +52,23 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
         if browser.focus_key != Some(key) {
             browser.focus_key = Some(key);
             dialog.focus_order.clear();
-            dialog.push_focus(Action::Entry, None);
-            dialog.push_focus(Action::Choice(0), None);
+            crate::app::push_focus(&mut dialog.focus_order, Action::Entry, None);
+            crate::app::push_focus(&mut dialog.focus_order, Action::Choice(0), None);
             if parent {
-                dialog.push_focus(Action::Choice(2), None);
+                crate::app::push_focus(&mut dialog.focus_order, Action::Choice(2), None);
             }
             for i in 0..browser.entries.len() {
                 let y = i as f32 * height;
-                dialog.push_focus(Action::Choice(3 + i), Some(y..y + height));
+                crate::app::push_focus(
+                    &mut dialog.focus_order,
+                    Action::Choice(3 + i),
+                    Some(y..y + height),
+                );
             }
             if enabled {
-                dialog.push_focus(Action::Choice(1), None);
+                crate::app::push_focus(&mut dialog.focus_order, Action::Choice(1), None);
             }
-            dialog.push_focus(Action::Dismiss, None);
+            crate::app::push_focus(&mut dialog.focus_order, Action::Dismiss, None);
         }
         ui.with_vertical_scroll(viewport, |ui| {
             if browser.pending.is_some() {

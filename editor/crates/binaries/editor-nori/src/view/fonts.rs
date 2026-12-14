@@ -90,11 +90,20 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
             let font = &families[i];
             KeyFace(font.name.clone(), font.source, font.revision, dark)
         };
-        let _ =
+        let visible =
             fonts
                 .loader
                 .prepare_visible(area.width(), scroll, area.height(), families.len(), key);
         let elapsed = dialog.opened_at.elapsed();
+        let specimens = visible
+            .clone()
+            .map(|i| fonts.loader.specimen(&key(i)))
+            .collect::<Vec<_>>();
+        let specimen = |i: usize| {
+            i.checked_sub(visible.start)
+                .and_then(|offset| specimens.get(offset))
+                .and_then(Option::as_deref)
+        };
         let loading = fonts.loader.is_loading();
         let spinner_tick = if loading {
             (elapsed.as_millis() / 16) as u64
@@ -102,7 +111,7 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
             0
         };
         let selected_ref = &fonts.selected;
-        let loader = &mut fonts.loader;
+        let loader = &fonts.loader;
         let grid_width = area.width();
         fonts.rows.show_uniform(
             ui,
@@ -126,7 +135,7 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
                     }
                     if loader.failed(&k) {
                         failed_mask |= 1u64 << bit;
-                    } else if loader.specimen(&k).is_some() {
+                    } else if specimen(i).is_some() {
                         loaded_mask |= 1u64 << bit;
                     } else {
                         row_loading = true;
@@ -144,8 +153,7 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
             |ui, row, local_row| {
                 let first = row * columns;
                 let end = (first + columns).min(families.len());
-                for i in first..end {
-                    let font = &families[i];
+                for (i, font) in families.iter().enumerate().take(end).skip(first) {
                     let cell = font_grid::cell_bounds(grid_width, 0.0, i % columns);
                     let slot = Rect::from_min_size(
                         vec2(cell.left(), local_row.top()),
@@ -153,7 +161,7 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
                     );
                     let google = font.source == FontSource::Google;
                     let k = key(i);
-                    let glyphs = loader.specimen(&k);
+                    let glyphs = specimen(i);
                     let selected =
                         google == selected_ref.1 && font.name.eq_ignore_ascii_case(&selected_ref.0);
                     Button::new(&font.name, Action::Font(i))
@@ -170,13 +178,7 @@ pub(super) fn draw(dialog: &mut Dialog, ui: &mut Ui<'_>, body: Rect, pointer: Po
                                 );
                             } else {
                                 font_grid::draw_content(
-                                    painter,
-                                    slot,
-                                    &font.name,
-                                    glyphs.as_deref(),
-                                    google,
-                                    color,
-                                    elapsed,
+                                    painter, slot, &font.name, glyphs, google, color, elapsed,
                                 );
                             }
                         });

@@ -26,19 +26,25 @@ runs:
         sudo apt-get update
         sudo apt-get install --yes --no-install-recommends \
           autoconf automake build-essential clang cmake curl gettext \
-          libclang-dev libtool nasm ninja-build patch pkg-config ripgrep spirv-tools zip
+          libclang-dev libglib2.0-dev-bin libtool nasm ninja-build patch pkg-config ripgrep spirv-tools zip
 
     - name: Cache uv distributions
       uses: ./.github/actions/release-cache
       with:
         scope: android-uv
         paths: .ci/uv-cache
-        key: 0.12.12
+        key: 0.12.12-meson-1.11.2
 
     - uses: astral-sh/setup-uv@v7
       with:
         version: 0.12.12
         enable-cache: false
+
+    - name: Install Meson
+      shell: bash
+      run: |
+        uv tool install meson==1.11.2
+        echo "$(uv tool dir --bin)" >> "${GITHUB_PATH}"
 
     - name: Install Rust and Android SDK components
       shell: bash

@@ -85,7 +85,6 @@ MACOS_ICON_SOURCE := packaging/macos/Shrimply.icon
 MACOS_ICON_DIR := $(CARGO_TARGET_DIR)/macos-icon
 MACOS_APP := $(CARGO_TARGET_DIR)/debug/Shrimply.app
 MACOS_DEPLOYMENT_TARGET ?= 15.0
-RSVG_CONVERT ?= rsvg-convert
 LIP_SYNC_LICENSE_DIR := $(DATADIR)/licenses/shrimply
 ICON_LICENSES := $(wildcard editor/crates/ika-icons/catalogs/*-LICENSE)
 MANIM_WORKER_RESOURCE_DIR := $(PREFIX)/share/shrimply/editor/crates/media/visual/manim/manim-bridge/python
@@ -103,7 +102,8 @@ FEDORA_PACKAGES := \
 	ninja-build \
 	openssl-devel \
 	pkgconf-pkg-config \
-	gobject-introspection-devel \
+	glib2-devel \
+	fontconfig-devel \
 	patchelf \
 	nasm \
 	nv-codec-headers \
@@ -122,7 +122,6 @@ FEDORA_PACKAGES := \
 	alsa-lib-devel \
 	pipewire-devel \
 	libglvnd-devel \
-	freetype-devel \
 	spirv-tools
 
 ifeq ($(HOST_OS),Linux)

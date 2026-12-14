@@ -201,8 +201,9 @@ impl Settings {
                 })
                 .err();
         }
+        let pending = self.pending();
         document.project_server_sign_in = SignInState {
-            pending: self.pending(),
+            pending,
             error: self.error.clone(),
         };
         let Some(servers) = document.page_mut("preferences:servers") else {
@@ -240,7 +241,7 @@ impl Settings {
                             text("Delete Server"),
                             SettingsCommand::ProjectServerRemove { url: url.clone() },
                         )
-                        .enabled(!self.pending()),
+                        .enabled(!pending),
                     ],
                     ..Default::default()
                 }

@@ -104,6 +104,7 @@ pub(super) fn draw(
                 }),
     );
     let style = alert.style;
+    let dismiss = dismiss.to_owned();
     modal_timing(dialog, alert.modal()).show(ui, body, pointer, |ui, viewport| {
         dialog.modal_bounds = Some(ui.surface_bounds(viewport));
         dialog.scroll.set_extent(alert.size.y, viewport.height());
@@ -129,7 +130,8 @@ pub(super) fn draw(
                 ));
             }
             let mut focus = |action, bounds: Rect| {
-                dialog.push_focus(
+                crate::app::push_focus(
+                    &mut dialog.focus_order,
                     action,
                     Some(bounds.top() - panel.top()..bounds.bottom() - panel.top()),
                 );
@@ -141,7 +143,7 @@ pub(super) fn draw(
                     focus(Action::SubmitForm, bounds);
                 }
                 ui.draw(
-                    Button::new(submit.expect("form response"), Action::SubmitForm)
+                    Button::new(&form.spec.confirm_label, Action::SubmitForm)
                         .style(style.suggested)
                         .radius(style.response_radius)
                         .disabled(!form.can_submit()),
@@ -189,7 +191,7 @@ pub(super) fn draw(
                 focus(Action::Dismiss, close);
             }
             ui.draw(
-                Button::new(dismiss, Action::Dismiss)
+                Button::new(&dismiss, Action::Dismiss)
                     .disabled(pending)
                     .style(style.normal)
                     .radius(style.response_radius),

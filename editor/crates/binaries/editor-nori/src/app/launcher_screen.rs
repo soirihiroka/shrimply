@@ -206,7 +206,7 @@ impl App {
         let Screen::Launcher(launcher) = &mut self.screen else {
             return false;
         };
-        let Some(result) = take_task(&mut launcher.catalog_load) else {
+        let Some(result) = super::take_task(&mut launcher.catalog_load) else {
             return false;
         };
         if std::mem::take(&mut launcher.refresh_queued) {

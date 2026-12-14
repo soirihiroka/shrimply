@@ -73,14 +73,12 @@ fn page_size((width, height): (f32, f32)) -> Result<PageSize, String> {
     if !width.is_finite() || !height.is_finite() || width <= 0.0 || height <= 0.0 {
         return Err("PDF page has invalid dimensions".to_string());
     }
-    if width.ceil() > f32::from(u16::MAX)
-        || height.ceil() > f32::from(u16::MAX)
-        || width.ceil() * height.ceil() > (i32::MAX / 4) as f32
+    let (width, height) = (width.ceil() as u32, height.ceil() as u32);
+    if width > u32::from(u16::MAX)
+        || height > u32::from(u16::MAX)
+        || width * height > i32::MAX as u32 / 4
     {
         return Err("PDF page dimensions are too large".to_string());
     }
-    Ok(PageSize {
-        width: width.ceil() as u32,
-        height: height.ceil() as u32,
-    })
+    Ok(PageSize { width, height })
 }

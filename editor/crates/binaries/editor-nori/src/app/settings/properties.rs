@@ -402,10 +402,11 @@ impl Dialog {
             ]
             .into_iter()
             .map(|(label, id, op)| {
+                let primary = matches!(op, ProjectSetting::Review);
                 let mut choice =
                     Choice::new(shrimply_i18n::text(label), Command::ProjectSetting(op))
                         .selector(id);
-                if matches!(op, ProjectSetting::Review) {
+                if primary {
                     choice = choice.primary();
                 }
                 model::push_button(choices, choice, "", None)

@@ -14,10 +14,8 @@ def main():
     ports = Path(sys.argv[1]) / "ports"
     overlays = Path(sys.argv[2]).resolve()
     for name in ("ffmpeg", "ffmpeg-bin2c"):
-        shutil.copytree(ports / name, overlays / name, dirs_exist_ok=True)
-
-    for name in ("ffmpeg", "ffmpeg-bin2c"):
         overlay = overlays / name
+        shutil.copytree(ports / name, overlay, dirs_exist_ok=True)
         manifest = overlay / "vcpkg.json"
         metadata = json.loads(manifest.read_text())
         metadata["version"] = version

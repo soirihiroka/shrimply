@@ -498,7 +498,8 @@ fn draw_sidebar(
         header_focus(&mut dialog.focus_order, ui);
         for index in 0..count {
             let top = index as f32 * stride;
-            dialog.push_focus(
+            crate::app::push_focus(
+                &mut dialog.focus_order,
                 if searching {
                     Action::SettingsSearchResult(index)
                 } else {

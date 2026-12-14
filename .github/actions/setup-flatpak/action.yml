@@ -37,7 +37,7 @@ runs:
       shell: bash
       run: |
         bash packaging/flatpak/install-tools.sh ca-certificates clang curl flatpak-builder \
-          g++ git gnupg ostree libclang-dev librsvg2-common make pkg-config zstd
+          g++ git gnupg ostree libclang-dev make pkg-config zstd
 
         sudo install -d -o "${USER}" -g "$(id -gn)" "${RUSTUP_HOME}" "${CARGO_HOME}"
         sudo install -d /usr/local/libclang-deps
