@@ -13,7 +13,7 @@ from api import MESSAGE_PACK, gpu, handle_upload_job, resource, respond_error
 from api.media import decode_audio
 from api.stt.protocol import (
     MODEL_ID_VALIDATOR, ModelId, ProgressEvent, SAMPLE_RATE,
-    TRANSCRIPTION_REQUEST_VALIDATOR, WorkerEvent, WorkerState, decode_event,
+    TRANSCRIPTION_REQUEST_VALIDATOR, WorkerEvent, WorkerState, WORKER_EVENT_VALIDATOR,
 )
 
 logger = logging.getLogger("shrimply.stt")
@@ -69,7 +69,7 @@ def transcribe(
         job, resource.WorkerKey("stt", model_id), profile(model_id, message_pack=message_pack),
         "api.stt.worker", (model_id, gpu.device),
         name=f"stt:{model_id}", label="Speech-to-text", model_id=model_id,
-        payload_fn=lambda: payload, decode=decode_event,
+        payload_fn=lambda: payload, validator=WORKER_EVENT_VALIDATOR,
         make_progress=lambda msg, state: ProgressEvent(message=msg, model=model_id, state=cast(WorkerState, state)),
         send_event=send_event, job_logger=logger, prepare=prepare,
     )

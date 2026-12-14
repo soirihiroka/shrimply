@@ -8,7 +8,7 @@ from api import gpu, handle_upload_job, resource
 from api.media import scan_archive
 from api.sam2.protocol import (
     ANALYSIS_REQUEST_VALIDATOR, ARCHIVE_MAGIC, MAXIMUM_ARCHIVE_BYTES, MAXIMUM_FRAME_BYTES,
-    AnalysisRequest, ModelId, ProgressEvent, WorkerEvent, decode_event,
+    AnalysisRequest, ModelId, ProgressEvent, WorkerEvent, WORKER_EVENT_VALIDATOR,
 )
 
 logger = logging.getLogger("shrimply.sam2")
@@ -44,7 +44,7 @@ def analyze(
         job, resource.WorkerKey("sam2", model_id), profile(model_id),
         "api.sam2.worker", (model_id, gpu.device),
         name=f"sam2:{model_id}", label="SAM2", model_id=model_id,
-        payload_fn=path.encode, decode=decode_event, wait_ready=False,
+        payload_fn=path.encode, validator=WORKER_EVENT_VALIDATOR, wait_ready=False,
         make_progress=lambda msg, _s: ProgressEvent(message=msg, completed_frames=0, total_frames=1),
         send_event=send_event, job_logger=logger,
     )

@@ -3,7 +3,7 @@ from typing import Annotated, Literal, get_args
 from pydantic import BaseModel, Field, TypeAdapter, model_validator
 
 from api.media import AudioUpload
-from api.protocol import ErrorEvent, ProtocolModel, QueuedEvent, decode_event as _decode
+from api.protocol import ErrorEvent, ProtocolModel, QueuedEvent
 
 type ModelId = Literal[
     "nvidia/parakeet-tdt-0.6b-v3",
@@ -56,4 +56,3 @@ type WorkerEvent = Annotated[ProgressEvent | ResultEvent | ErrorEvent, Field(dis
 type StreamEvent = Annotated[QueuedEvent | ProgressEvent | ResultEvent | ErrorEvent, Field(discriminator="kind")]
 TRANSCRIPTION_REQUEST_VALIDATOR = TypeAdapter(TranscriptionRequest)
 WORKER_EVENT_VALIDATOR = TypeAdapter(WorkerEvent)
-decode_event = lambda payload: _decode(WORKER_EVENT_VALIDATOR, payload)

@@ -9,7 +9,7 @@ from api import gpu, handle_upload_job, resource, respond_error
 from api.media import scan_archive
 from api.tracking_3d.protocol import (
     ANALYSIS_REQUEST_VALIDATOR, ARCHIVE_MAGIC, MAXIMUM_ARCHIVE_BYTES, MAXIMUM_HEADER_BYTES,
-    MAXIMUM_JPEG_BYTES, AnalysisRequest, ModelId, ProgressEvent, WorkerEvent, decode_event,
+    MAXIMUM_JPEG_BYTES, AnalysisRequest, ModelId, ProgressEvent, WorkerEvent, WORKER_EVENT_VALIDATOR,
 )
 
 logger = logging.getLogger("shrimply.3dtracking")
@@ -37,7 +37,7 @@ def analyze(
         job, resource.WorkerKey("3dtracking", model_id), PROFILES[model_id],
         "api.tracking_3d.worker", (model_id, gpu.device),
         name=f"3dtracking:{model_id}", label="3D tracking", model_id=model_id,
-        payload_fn=path.encode, decode=decode_event, wait_ready=False,
+        payload_fn=path.encode, validator=WORKER_EVENT_VALIDATOR, wait_ready=False,
         make_progress=lambda msg, _s: ProgressEvent(message=msg, completed_frames=0, total_frames=1),
         send_event=send_event, job_logger=logger,
     )

@@ -2,7 +2,7 @@ from typing import Annotated, Literal, get_args
 
 from pydantic import Field, TypeAdapter, model_validator
 
-from api.protocol import ErrorEvent, FrameProgressEvent as ProgressEvent, ProtocolModel, QueuedEvent, decode_event as _decode
+from api.protocol import ErrorEvent, FrameProgressEvent as ProgressEvent, ProtocolModel, QueuedEvent
 
 type ModelId = Literal["colmap/colmap", "MIT-SPARK/VGGT-SLAM"]
 type ColmapQuality = Literal["low", "medium", "high", "extreme"]
@@ -62,4 +62,3 @@ type WorkerEvent = Annotated[ProgressEvent | CameraEvent | ResultEvent | ErrorEv
 type PublicEvent = QueuedEvent | WorkerEvent
 ANALYSIS_REQUEST_VALIDATOR = TypeAdapter(AnalysisRequest)
 WORKER_EVENT_VALIDATOR = TypeAdapter(WorkerEvent)
-decode_event = lambda payload: _decode(WORKER_EVENT_VALIDATOR, payload)

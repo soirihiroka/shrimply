@@ -8,7 +8,7 @@ from fastapi.responses import Response
 import torch
 
 from api import gpu, handle_msgpack_job, resource
-from api.protocol import decode_event, encode_event
+from api.protocol import encode_event
 from api.tts.protocol import (
     ModelId, ProgressEvent, SYNTHESIS_REQUEST_VALIDATOR, SynthesisRequest,
     WORKER_EVENT_VALIDATOR, WorkerEvent, WorkerState,
@@ -66,7 +66,7 @@ def synthesize(
         _profile(request.model, dtype, gpu.device.startswith("cuda:")),
         "api.tts.worker", (request.model, gpu.device, precision),
         name=f"tts:{request.model}", label="Text-to-speech", model_id=request.model,
-        payload_fn=lambda: payload, decode=lambda data: decode_event(WORKER_EVENT_VALIDATOR, data),
+        payload_fn=lambda: payload, validator=WORKER_EVENT_VALIDATOR,
         make_progress=lambda msg, state: ProgressEvent(message=msg, model=request.model, state=cast(WorkerState, state)),
         send_event=send_event, job_logger=logger,
     )

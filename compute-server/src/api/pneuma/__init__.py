@@ -15,7 +15,7 @@ from api.pneuma.protocol import (
     CONVERSION_REQUEST_VALIDATOR, ConversionRequest, ModelInfo, ModelMetadata,
     ProgressEvent, WORKER_EVENT_VALIDATOR, WorkerEvent, WorkerState,
 )
-from api.protocol import decode_event, encode_event
+from api.protocol import encode_event
 
 logger = logging.getLogger("shrimply.pneuma")
 server_logger = logging.getLogger("shrimply.server")
@@ -97,7 +97,7 @@ def convert(
         job, resource.WorkerKey("pneuma", request.model), _profile(request.model),
         "api.pneuma.worker", (gpu.device,),
         name=f"pneuma:{request.model}", label="Pneuma", model_id=request.model,
-        payload_fn=lambda: payload, decode=lambda data: decode_event(WORKER_EVENT_VALIDATOR, data),
+        payload_fn=lambda: payload, validator=WORKER_EVENT_VALIDATOR,
         make_progress=lambda msg, state: ProgressEvent(message=msg, model=request.model, state=cast(WorkerState, state)),
         send_event=send_event, job_logger=logger, on_progress=on_progress,
     )
