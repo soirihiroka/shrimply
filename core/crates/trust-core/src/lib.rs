@@ -12,9 +12,22 @@ use tokio::sync::Mutex;
 pub const EXPLANATION: &str = "Blender and Manim files can run code with your account's permissions, including code they import. Only trust sources you control or whose authors you trust. File trust includes future edits and replacements. Folder trust includes all current and future files and subfolders.";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
 pub enum Kind {
-    File,
-    Folder,
+    File = 0,
+    Folder = 1,
+}
+
+impl TryFrom<i64> for Kind {
+    type Error = String;
+
+    fn try_from(value: i64) -> Result<Self, Self::Error> {
+        match value {
+            0 => Ok(Self::File),
+            1 => Ok(Self::Folder),
+            other => Err(format!("invalid trusted source kind {other}")),
+        }
+    }
 }
 
 impl Kind {
@@ -91,14 +104,10 @@ pub fn entries() -> Result<Vec<Entry>, String> {
             (),
             |row| {
                 let path: Vec<u8> = row.get(0).map_err(|error| error.to_string())?;
-                let folder: i64 = row.get(1).map_err(|error| error.to_string())?;
+                let kind = Kind::try_from(row.get::<i64>(1).map_err(|error| error.to_string())?)?;
                 Ok(Entry {
                     path: bytes_to_path(path)?,
-                    kind: if folder != 0 {
-                        Kind::Folder
-                    } else {
-                        Kind::File
-                    },
+                    kind,
                 })
             },
         )
@@ -219,14 +228,13 @@ impl Review {
         }
         let store = STORE.as_ref().map_err(Clone::clone)?;
         let encoded: Vec<Vec<u8>> = paths.iter().map(|path| path_to_bytes(path)).collect();
-        let is_folder = i64::from(kind == Kind::Folder);
         db::run(async move {
             let mut conn = store.lock().await;
             db::write_tx(&mut conn, db::Error::from, async |tx| {
                 for bytes in encoded {
                     tx.execute(
                         "INSERT OR IGNORE INTO trusted_sources (path, folder) VALUES (?1, ?2)",
-                        params![bytes, is_folder],
+                        params![bytes, kind as i64],
                     )
                     .await?;
                 }
@@ -251,12 +259,12 @@ pub fn approve_source(path: &Path, kind: Kind) -> Result<(), String> {
 pub fn remove(entry: &Entry) -> Result<(), String> {
     let store = STORE.as_ref().map_err(Clone::clone)?;
     let bytes = path_to_bytes(&entry.path);
-    let is_folder = i64::from(entry.kind == Kind::Folder);
+    let kind = entry.kind as i64;
     db::run(async move {
         let conn = store.lock().await;
         conn.execute(
             "DELETE FROM trusted_sources WHERE path = ?1 AND folder = ?2",
-            params![bytes, is_folder],
+            params![bytes, kind],
         )
         .await
         .map_err(|error| format!("Could not remove trust: {error}"))?;
