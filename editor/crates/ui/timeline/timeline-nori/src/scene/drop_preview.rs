@@ -20,7 +20,7 @@ impl Scene {
         };
         if !self.external_drop_target(point) {
             if let Some(preview) = self
-                .drop_preview
+                .external.drop_preview
                 .as_mut()
                 .filter(|drop| drop.project_path == project_path && drop.paths == paths)
             {
@@ -33,7 +33,7 @@ impl Scene {
             return false;
         }
         if let Some(preview) = self
-            .drop_preview
+            .external.drop_preview
             .as_mut()
             .filter(|drop| drop.project_path == project_path && drop.paths == paths)
         {
@@ -42,13 +42,13 @@ impl Scene {
             let preview = self.begin_drop_preview(project_path, paths, point);
             self.clear_drop_preview();
             match preview {
-                Ok(preview) => self.drop_preview = preview,
+                Ok(preview) => self.external.drop_preview = preview,
                 Err(()) => return false,
             }
         }
         self.media_refresh.redraw.set(true);
         self.poll_drop_preview();
-        self.drop_preview
+        self.external.drop_preview
             .as_ref()
             .is_none_or(|p| !matches!(p.inspection, Some(ProjectFileInspection::Ready(Err(_)))))
     }
@@ -58,7 +58,7 @@ impl Scene {
         project_path: &std::path::Path,
         paths: &[String],
     ) -> Option<ProjectFileInspection> {
-        let preview = self.drop_preview.as_mut()?;
+        let preview = self.external.drop_preview.as_mut()?;
         (preview.project_path == project_path && preview.paths == paths)
             .then(|| preview.inspection.take())
             .flatten()
@@ -134,7 +134,7 @@ impl Scene {
     }
 
     pub(super) fn poll_drop_preview(&mut self) -> bool {
-        let Some(drop) = self.drop_preview.as_mut() else {
+        let Some(drop) = self.external.drop_preview.as_mut() else {
             return false;
         };
         let changed = drop

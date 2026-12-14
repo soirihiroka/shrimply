@@ -76,9 +76,7 @@ pub fn prepare(bytes: &[u8]) -> Result<Arc<Prepared>, String> {
     if let Some(prepared) = cache.lock().expect("shared media cache poisoned").get(&key)
         && match &prepared.content {
             Content::Bitmap(_) => true,
-            Content::Svg { font_epoch, .. } => {
-                *font_epoch == ika_fonts::native::system_font_epoch()
-            }
+            Content::Svg { font_epoch, .. } => *font_epoch == Some(ika_fonts::system_font_epoch()),
         }
     {
         return Ok(prepared);
@@ -88,7 +86,7 @@ pub fn prepare(bytes: &[u8]) -> Result<Arc<Prepared>, String> {
         let (size, retained) = (raster.size(), raster.byte_size());
         (Content::Bitmap(raster), size, retained)
     } else {
-        let font_epoch = ika_fonts::native::system_font_epoch();
+        let font_epoch = Some(ika_fonts::system_font_epoch());
         let svg = Svg::parse(bytes)
             .map_err(|error| format!("image source could not be prepared: {error}"))?;
         let size = svg.natural_size().map(|side| side.ceil() as u32);

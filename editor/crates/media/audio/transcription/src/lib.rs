@@ -31,8 +31,13 @@ pub fn prepare_transcription_chunks(
     for &(start, end) in ranges {
         let start_frame = start.as_sample_frame(SAMPLE_RATE);
         let frame_count = end.as_sample_frame(SAMPLE_RATE).saturating_sub(start_frame) as usize;
-        let mut samples =
-            mix_project_range(project, &mut sessions, start_frame, frame_count, SAMPLE_RATE);
+        let mut samples = mix_project_range(
+            project,
+            &mut sessions,
+            start_frame,
+            frame_count,
+            SAMPLE_RATE,
+        );
         let mono_len = samples.len() / 2;
         let mut has_signal = false;
         for i in 0..mono_len {

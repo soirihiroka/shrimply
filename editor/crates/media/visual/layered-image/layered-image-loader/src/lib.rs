@@ -51,10 +51,9 @@ pub fn load(source: impl Into<Asset>) -> Result<Arc<LayeredImage>, String> {
         .extension()
         .and_then(|e| e.to_str())
         .ok_or_else(|| format!("{} has no file extension", asset.display()))?;
-    let parsed = if extension.eq_ignore_ascii_case("psd") {
-        psd_parser::parse(&bytes).and_then(|doc| {
-            let groups = doc
-                .groups
+    macro_rules! map_groups {
+        ($groups:expr) => {
+            $groups
                 .into_iter()
                 .map(|g| LayerGroup {
                     id: g.id,
@@ -64,7 +63,12 @@ pub fn load(source: impl Into<Asset>) -> Result<Arc<LayeredImage>, String> {
                     visible: g.visible,
                     opacity: g.opacity,
                 })
-                .collect();
+                .collect()
+        };
+    }
+    let parsed = if extension.eq_ignore_ascii_case("psd") {
+        psd_parser::parse(&bytes).and_then(|doc| {
+            let groups = map_groups!(doc.groups);
             let layers = doc
                 .layers
                 .into_iter()
@@ -85,18 +89,7 @@ pub fn load(source: impl Into<Asset>) -> Result<Arc<LayeredImage>, String> {
         })
     } else if extension.eq_ignore_ascii_case("kra") {
         kra_parser::parse(&bytes).and_then(|doc| {
-            let groups = doc
-                .groups
-                .into_iter()
-                .map(|g| LayerGroup {
-                    id: g.id,
-                    path: String::new(),
-                    name: g.name,
-                    parent: g.parent,
-                    visible: g.visible,
-                    opacity: g.opacity,
-                })
-                .collect();
+            let groups = map_groups!(doc.groups);
             let layers = doc
                 .layers
                 .into_iter()
@@ -173,25 +166,20 @@ fn finalize(
         group_depths.push(depth);
     }
 
+    let entry_of = |path: &String, name: &String, depth, visible, group| LayerEntry {
+        path: path.clone(),
+        name: name.clone(),
+        depth,
+        visible,
+        group,
+    };
     let make_group = |i: usize| {
         let g = &groups[i];
-        LayerEntry {
-            path: g.path.clone(),
-            name: g.name.clone(),
-            depth: group_depths[i],
-            visible: g.visible,
-            group: true,
-        }
+        entry_of(&g.path, &g.name, group_depths[i], g.visible, true)
     };
     let make_layer = |i: usize| {
         let l = &layers[i];
-        LayerEntry {
-            path: l.path.clone(),
-            name: l.name.clone(),
-            depth: layer_depths[i],
-            visible: l.visible,
-            group: false,
-        }
+        entry_of(&l.path, &l.name, layer_depths[i], l.visible, false)
     };
     let entries = match nodes {
         Some(nodes) => nodes

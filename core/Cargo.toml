@@ -41,15 +41,11 @@ version = "0.2.1"
 
 [workspace.dependencies]
 async-channel = "2"
-autodiff = "0.7"
 cached = { version = "4", default-features = false, features = ["ahash"] }
-cairo = { package = "cairo-rs", version = "0.22" }
 ebi-core = { path = "../editor/crates/ebi/crates/ebi-core" }
 ffmpeg-next = "9"
 flate2 = "1"
 fraction = "0.17"
-gdk = { package = "gdk4", version = "0.11", features = ["v4_22"] }
-glib = "0.22"
 gltf = { version = "1", features = ["KHR_texture_transform"] }
 hashbrown = { version = "0.17", features = ["serde"] }
 icu_locale = "2"
@@ -63,8 +59,6 @@ notify = "9"
 num-traits = "0.2"
 objc2-foundation = "0.3"
 oklab = "1"
-pango = "0.22"
-pangocairo = "0.22"
 panko = { path = "crates/panko" }
 panko-core = { path = "crates/panko/crates/panko-core" }
 panko-geometry = { path = "crates/panko/crates/panko-geometry" }
@@ -75,7 +69,6 @@ pest = "2"
 pest_derive = "2"
 prost = "0.14"
 protoc-bin-vendored = "3"
-quick-xml = "0.42"
 rayon = "1"
 reqwest = { version = "0.13", default-features = false }
 rmp-serde = "1"

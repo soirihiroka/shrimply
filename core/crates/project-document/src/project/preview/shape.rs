@@ -43,37 +43,16 @@ struct ScalarControl {
     editable: bool,
 }
 
-#[repr(usize)]
-#[derive(Clone, Copy)]
-enum ScalarParam {
-    StarInner = 0,
-    ArrowShaft = 1,
-    ArrowHead = 2,
-    CrossArm = 3,
-    EllipseInner = 4,
-    Corner = 5,
-}
-
-impl ScalarParam {
-    fn field(self, shape: &ShapeItem) -> &crate::project::TimelineValue<f32> {
-        match self {
-            Self::StarInner => &shape.star_inner_radius_percent,
-            Self::ArrowShaft => &shape.arrow_shaft_width_percent,
-            Self::ArrowHead => &shape.arrow_head_length_percent,
-            Self::CrossArm => &shape.cross_arm_thickness_percent,
-            Self::EllipseInner => &shape.ellipse_inner_radius_percent,
-            Self::Corner => &shape.corner_radius,
-        }
-    }
-
-    fn field_mut(self, shape: &mut ShapeItem) -> &mut crate::project::TimelineValue<f32> {
-        match self {
-            Self::StarInner => &mut shape.star_inner_radius_percent,
-            Self::ArrowShaft => &mut shape.arrow_shaft_width_percent,
-            Self::ArrowHead => &mut shape.arrow_head_length_percent,
-            Self::CrossArm => &mut shape.cross_arm_thickness_percent,
-            Self::EllipseInner => &mut shape.ellipse_inner_radius_percent,
-            Self::Corner => &mut shape.corner_radius,
+impl ScalarControl {
+    fn resolve(
+        prop: &crate::project::TimelineValue<f32>,
+        min: f32,
+        max: f32,
+        builder: &impl PreviewBuilder,
+    ) -> Self {
+        Self {
+            value: builder.resolve(prop).clamp(min, max),
+            editable: editable(prop),
         }
     }
 }
@@ -82,8 +61,13 @@ impl ScalarParam {
 struct Controls {
     shape: ShapeKind,
     star_points: u32,
-    scalars: [ScalarControl; 6],
+    star_inner: ScalarControl,
+    arrow_shaft: ScalarControl,
+    arrow_head: ScalarControl,
+    cross_arm: ScalarControl,
+    ellipse_inner: ScalarControl,
     ellipse_completion_degrees: f32,
+    corner: ScalarControl,
     appearance: AppearanceControls,
 }
 
@@ -94,27 +78,43 @@ impl Controls {
         builder: &impl PreviewBuilder,
     ) -> Self {
         let max_corner = geometry.bounds.size().min_element().max(0.0) * 0.5;
-        let specs = [
-            (ScalarParam::StarInner, MINIMUM_PERCENT, MAXIMUM_PERCENT),
-            (ScalarParam::ArrowShaft, MINIMUM_PERCENT, MAXIMUM_PERCENT),
-            (ScalarParam::ArrowHead, MINIMUM_PERCENT, MAXIMUM_PERCENT),
-            (ScalarParam::CrossArm, MINIMUM_PERCENT, MAXIMUM_PERCENT),
-            (ScalarParam::EllipseInner, 0.0, MAXIMUM_PERCENT),
-            (ScalarParam::Corner, 0.0, max_corner),
-        ];
         Self {
             shape: builder.resolve(&shape.shape),
             star_points: builder.resolve(&shape.star_points).clamp(3, 32),
-            scalars: specs.map(|(param, min, max)| {
-                let prop = param.field(shape);
-                ScalarControl {
-                    value: builder.resolve(prop).clamp(min, max),
-                    editable: editable(prop),
-                }
-            }),
+            star_inner: ScalarControl::resolve(
+                &shape.star_inner_radius_percent,
+                MINIMUM_PERCENT,
+                MAXIMUM_PERCENT,
+                builder,
+            ),
+            arrow_shaft: ScalarControl::resolve(
+                &shape.arrow_shaft_width_percent,
+                MINIMUM_PERCENT,
+                MAXIMUM_PERCENT,
+                builder,
+            ),
+            arrow_head: ScalarControl::resolve(
+                &shape.arrow_head_length_percent,
+                MINIMUM_PERCENT,
+                MAXIMUM_PERCENT,
+                builder,
+            ),
+            cross_arm: ScalarControl::resolve(
+                &shape.cross_arm_thickness_percent,
+                MINIMUM_PERCENT,
+                MAXIMUM_PERCENT,
+                builder,
+            ),
+            ellipse_inner: ScalarControl::resolve(
+                &shape.ellipse_inner_radius_percent,
+                0.0,
+                MAXIMUM_PERCENT,
+                builder,
+            ),
             ellipse_completion_degrees: builder
                 .resolve(&shape.ellipse_completion_degrees)
                 .clamp(0.0, FULL_ELLIPSE_DEGREES),
+            corner: ScalarControl::resolve(&shape.corner_radius, 0.0, max_corner, builder),
             appearance: AppearanceControls::resolve(
                 &shape.outline_width,
                 &shape.shadow_distance,
@@ -125,15 +125,16 @@ impl Controls {
             ),
         }
     }
-
-    fn get(&self, param: ScalarParam) -> f32 {
-        self.scalars[param as usize].value
-    }
 }
 
 #[derive(Clone, Copy)]
 enum Control {
-    Scalar(ScalarParam),
+    StarInnerRadius,
+    ArrowShaftWidth,
+    ArrowHeadLength,
+    CrossArmThickness,
+    EllipseInnerRadius,
+    CornerRadius,
     Shadow,
 }
 
@@ -180,40 +181,35 @@ impl ShapeHandler {
     fn handle_pos(&self, control: Control) -> Option<Vec2> {
         let (origin, size, center) = (self.origin(), self.size(), self.center());
         match control {
-            Control::Scalar(ScalarParam::StarInner) => Some(
+            Control::StarInnerRadius => Some(
                 center
-                    + Vec2::X
-                        * size.min_element()
-                        * 0.5
-                        * self.controls.get(ScalarParam::StarInner)
-                        / 100.0,
+                    + Vec2::X * size.min_element() * 0.5 * self.controls.star_inner.value / 100.0,
             ),
-            Control::Scalar(ScalarParam::ArrowHead) => Some(Vec2::new(
-                origin.x + size.x * (1.0 - self.controls.get(ScalarParam::ArrowHead) / 100.0),
+            Control::ArrowHeadLength => Some(Vec2::new(
+                origin.x + size.x * (1.0 - self.controls.arrow_head.value / 100.0),
                 center.y,
             )),
-            Control::Scalar(ScalarParam::ArrowShaft) => Some(Vec2::new(
+            Control::ArrowShaftWidth => Some(Vec2::new(
                 origin.x + size.x * 0.35,
-                center.y - size.y * self.controls.get(ScalarParam::ArrowShaft) / 200.0,
+                center.y - size.y * self.controls.arrow_shaft.value / 200.0,
             )),
-            Control::Scalar(ScalarParam::CrossArm) => Some(Vec2::new(
-                center.x + size.x * self.controls.get(ScalarParam::CrossArm) / 200.0,
+            Control::CrossArmThickness => Some(Vec2::new(
+                center.x + size.x * self.controls.cross_arm.value / 200.0,
                 center.y,
             )),
-            Control::Scalar(ScalarParam::EllipseInner) => {
+            Control::EllipseInnerRadius => {
                 let ellipse = self.ellipse_geometry()?;
                 let angle = ellipse.start_radians + ellipse.sweep_radians * 0.5;
                 Some(
                     ellipse.center
                         + Vec2::from_angle(angle)
                             * ellipse.radius
-                            * (self.controls.get(ScalarParam::EllipseInner) / 100.0),
+                            * (self.controls.ellipse_inner.value / 100.0),
                 )
             }
-            Control::Scalar(ScalarParam::Corner) => Some(Vec2::new(
-                origin.x + self.controls.get(ScalarParam::Corner),
-                origin.y,
-            )),
+            Control::CornerRadius => {
+                Some(Vec2::new(origin.x + self.controls.corner.value, origin.y))
+            }
             Control::Shadow => Some(
                 center
                     + self
@@ -226,7 +222,12 @@ impl ShapeHandler {
 
     fn control_editable(&self, control: Control) -> bool {
         match control {
-            Control::Scalar(param) => self.controls.scalars[param as usize].editable,
+            Control::StarInnerRadius => self.controls.star_inner.editable,
+            Control::ArrowShaftWidth => self.controls.arrow_shaft.editable,
+            Control::ArrowHeadLength => self.controls.arrow_head.editable,
+            Control::CrossArmThickness => self.controls.cross_arm.editable,
+            Control::EllipseInnerRadius => self.controls.ellipse_inner.editable,
+            Control::CornerRadius => self.controls.corner.editable,
             Control::Shadow => self.controls.appearance.shadow_editable(),
         }
     }
@@ -234,17 +235,14 @@ impl ShapeHandler {
     fn hit(&self, point: Vec2, context: &dyn PreviewContext) -> Option<Control> {
         let candidates: &[Control] = if self.target.facet() == CONTENT_FACET {
             match self.controls.shape {
-                ShapeKind::Star => &[Control::Scalar(ScalarParam::StarInner)],
-                ShapeKind::Arrow => &[
-                    Control::Scalar(ScalarParam::ArrowHead),
-                    Control::Scalar(ScalarParam::ArrowShaft),
-                ],
-                ShapeKind::Cross => &[Control::Scalar(ScalarParam::CrossArm)],
-                ShapeKind::Ellipse => &[Control::Scalar(ScalarParam::EllipseInner)],
+                ShapeKind::Star => &[Control::StarInnerRadius],
+                ShapeKind::Arrow => &[Control::ArrowHeadLength, Control::ArrowShaftWidth],
+                ShapeKind::Cross => &[Control::CrossArmThickness],
+                ShapeKind::Ellipse => &[Control::EllipseInnerRadius],
                 _ => &[],
             }
         } else {
-            &[Control::Scalar(ScalarParam::Corner), Control::Shadow]
+            &[Control::CornerRadius, Control::Shadow]
         };
         candidates.iter().copied().find(|&control| {
             self.control_editable(control)
@@ -261,7 +259,7 @@ impl ShapeHandler {
         match self.controls.shape {
             ShapeKind::Star => {
                 let outer = size.min_element() * 0.5;
-                let inner = outer * self.controls.get(ScalarParam::StarInner) / 100.0;
+                let inner = outer * self.controls.star_inner.value / 100.0;
                 self.draw_local_circle(painter, center, outer, guide, context);
                 self.draw_local_circle(painter, center, inner, color, context);
                 for index in 0..self.controls.star_points {
@@ -275,19 +273,11 @@ impl ShapeHandler {
                         context,
                     );
                 }
-                self.draw_handle(
-                    painter,
-                    Control::Scalar(ScalarParam::StarInner),
-                    color,
-                    context,
-                );
+                self.draw_handle(painter, Control::StarInnerRadius, color, context);
             }
             ShapeKind::Arrow => {
-                let head_x = self
-                    .handle_pos(Control::Scalar(ScalarParam::ArrowHead))
-                    .unwrap()
-                    .x;
-                let half_shaft = size.y * self.controls.get(ScalarParam::ArrowShaft) / 200.0;
+                let head_x = self.handle_pos(Control::ArrowHeadLength).unwrap().x;
+                let half_shaft = size.y * self.controls.arrow_shaft.value / 200.0;
                 for y in [center.y - half_shaft, center.y + half_shaft] {
                     self.draw_local_line(
                         painter,
@@ -304,45 +294,32 @@ impl ShapeHandler {
                     color,
                     context,
                 );
-                self.draw_handle(
-                    painter,
-                    Control::Scalar(ScalarParam::ArrowHead),
-                    color,
-                    context,
-                );
-                self.draw_handle(
-                    painter,
-                    Control::Scalar(ScalarParam::ArrowShaft),
-                    ACCENT_YELLOW,
-                    context,
-                );
+                self.draw_handle(painter, Control::ArrowHeadLength, color, context);
+                self.draw_handle(painter, Control::ArrowShaftWidth, ACCENT_YELLOW, context);
             }
             ShapeKind::Cross => {
-                let half = size * self.controls.get(ScalarParam::CrossArm) / 200.0;
-                for x in [center.x - half.x, center.x + half.x] {
-                    self.draw_local_line(
-                        painter,
-                        Vec2::new(x, origin.y),
-                        Vec2::new(x, origin.y + size.y),
-                        guide,
-                        context,
-                    );
+                let half = size * self.controls.cross_arm.value / 200.0;
+                for (start, end) in [
+                    (
+                        Vec2::new(center.x - half.x, origin.y),
+                        Vec2::new(center.x - half.x, origin.y + size.y),
+                    ),
+                    (
+                        Vec2::new(center.x + half.x, origin.y),
+                        Vec2::new(center.x + half.x, origin.y + size.y),
+                    ),
+                    (
+                        Vec2::new(origin.x, center.y - half.y),
+                        Vec2::new(origin.x + size.x, center.y - half.y),
+                    ),
+                    (
+                        Vec2::new(origin.x, center.y + half.y),
+                        Vec2::new(origin.x + size.x, center.y + half.y),
+                    ),
+                ] {
+                    self.draw_local_line(painter, start, end, guide, context);
                 }
-                for y in [center.y - half.y, center.y + half.y] {
-                    self.draw_local_line(
-                        painter,
-                        Vec2::new(origin.x, y),
-                        Vec2::new(origin.x + size.x, y),
-                        guide,
-                        context,
-                    );
-                }
-                self.draw_handle(
-                    painter,
-                    Control::Scalar(ScalarParam::CrossArm),
-                    color,
-                    context,
-                );
+                self.draw_handle(painter, Control::CrossArmThickness, color, context);
             }
             ShapeKind::Ellipse => {
                 if let Some(ellipse) = self.ellipse_geometry() {
@@ -362,9 +339,7 @@ impl ShapeHandler {
                         ellipse.sweep_radians >= core::f32::consts::TAU - f32::EPSILON,
                         Paint::stroke(Stroke::new(guide, GUIDE_WIDTH)),
                     );
-                    if let Some(handle) =
-                        self.handle_pos(Control::Scalar(ScalarParam::EllipseInner))
-                    {
+                    if let Some(handle) = self.handle_pos(Control::EllipseInnerRadius) {
                         self.draw_local_line(painter, ellipse.center, handle, guide, context);
                         draw_keypoint(painter, self.local_to_screen(handle, context), color);
                     }
@@ -385,7 +360,7 @@ impl ShapeHandler {
             Color::new(0.86, 0.31, 1.0, 0.43),
             true,
         );
-        let corner_radius = self.controls.get(ScalarParam::Corner);
+        let corner_radius = self.controls.corner.value;
         if corner_radius > 0.0 {
             self.draw_local_circle(
                 painter,
@@ -395,12 +370,7 @@ impl ShapeHandler {
                 context,
             );
         }
-        self.draw_handle(
-            painter,
-            Control::Scalar(ScalarParam::Corner),
-            ACCENT_YELLOW,
-            context,
-        );
+        self.draw_handle(painter, Control::CornerRadius, ACCENT_YELLOW, context);
     }
 
     fn draw_handle(
@@ -502,42 +472,56 @@ impl DragPreview for ShapeHandler {
         };
         let time = edits.keyframe_time();
         let (origin, size, center) = (self.origin(), self.size(), self.center());
-        let ellipse = matches!(control, Control::Scalar(ScalarParam::EllipseInner))
+        let ellipse = matches!(control, Control::EllipseInnerRadius)
             .then(|| self.ellipse_geometry())
             .flatten();
         let shape = target_mut::<ShapeItem>(edits, self.target);
+        let update = |prop: &mut _, slot: &mut ScalarControl, value: f32| {
+            let changed = set_value(prop, time, value);
+            slot.value = value;
+            changed
+        };
         let changed = match control {
-            Control::Scalar(param) => {
-                let value = match param {
-                    ScalarParam::StarInner => {
-                        ((local - center).length() / (size.min_element() * 0.5).max(1.0) * 100.0)
-                            .clamp(MINIMUM_PERCENT, MAXIMUM_PERCENT)
-                    }
-                    ScalarParam::ArrowShaft => {
-                        ((local.y - center.y).abs() / (size.y * 0.5).max(1.0) * 100.0)
-                            .clamp(MINIMUM_PERCENT, MAXIMUM_PERCENT)
-                    }
-                    ScalarParam::ArrowHead => ((1.0 - (local.x - origin.x) / size.x.max(1.0))
-                        * 100.0)
-                        .clamp(MINIMUM_PERCENT, MAXIMUM_PERCENT),
-                    ScalarParam::CrossArm => ((local.x - center.x).abs() / (size.x * 0.5).max(1.0)
-                        * 100.0)
-                        .clamp(MINIMUM_PERCENT, MAXIMUM_PERCENT),
-                    ScalarParam::EllipseInner => {
-                        let Some(ellipse) = ellipse else {
-                            return false;
-                        };
-                        (((local - ellipse.center) / ellipse.radius.max(Vec2::ONE)).length()
-                            * 100.0)
-                            .clamp(0.0, MAXIMUM_PERCENT)
-                    }
-                    ScalarParam::Corner => {
-                        (local.x - origin.x).clamp(0.0, size.min_element() * 0.5)
-                    }
+            Control::StarInnerRadius => update(
+                &mut shape.star_inner_radius_percent,
+                &mut self.controls.star_inner,
+                ((local - center).length() / (size.min_element() * 0.5).max(1.0) * 100.0)
+                    .clamp(MINIMUM_PERCENT, MAXIMUM_PERCENT),
+            ),
+            Control::ArrowShaftWidth => update(
+                &mut shape.arrow_shaft_width_percent,
+                &mut self.controls.arrow_shaft,
+                ((local.y - center.y).abs() / (size.y * 0.5).max(1.0) * 100.0)
+                    .clamp(MINIMUM_PERCENT, MAXIMUM_PERCENT),
+            ),
+            Control::ArrowHeadLength => update(
+                &mut shape.arrow_head_length_percent,
+                &mut self.controls.arrow_head,
+                ((1.0 - (local.x - origin.x) / size.x.max(1.0)) * 100.0)
+                    .clamp(MINIMUM_PERCENT, MAXIMUM_PERCENT),
+            ),
+            Control::CrossArmThickness => update(
+                &mut shape.cross_arm_thickness_percent,
+                &mut self.controls.cross_arm,
+                ((local.x - center.x).abs() / (size.x * 0.5).max(1.0) * 100.0)
+                    .clamp(MINIMUM_PERCENT, MAXIMUM_PERCENT),
+            ),
+            Control::EllipseInnerRadius => {
+                let Some(ellipse) = ellipse else {
+                    return false;
                 };
-                self.controls.scalars[param as usize].value = value;
-                set_value(param.field_mut(shape), time, value)
+                let normalized = (local - ellipse.center) / ellipse.radius.max(Vec2::ONE);
+                update(
+                    &mut shape.ellipse_inner_radius_percent,
+                    &mut self.controls.ellipse_inner,
+                    (normalized.length() * 100.0).clamp(0.0, MAXIMUM_PERCENT),
+                )
             }
+            Control::CornerRadius => update(
+                &mut shape.corner_radius,
+                &mut self.controls.corner,
+                (local.x - origin.x).clamp(0.0, size.min_element() * 0.5),
+            ),
             Control::Shadow => self.controls.appearance.drag_shadow(
                 local - center,
                 self.geometry.transform.rotation_degrees,

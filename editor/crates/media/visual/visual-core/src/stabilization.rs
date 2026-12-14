@@ -588,13 +588,12 @@ fn database_key(key: &CacheKey) -> String {
     use std::fmt::Write;
     let b = &key.base;
     let mut out = format!(
-        "v{CACHE_VERSION}:{}#{}:{}:{}",
+        "v{CACHE_VERSION}:{}#{}:{}",
         b.source.path().display(),
         b.track_id,
         b.source.cache_key(),
-        b.method,
     );
-    for v in [b.crop_ratio]
+    for v in [u32::from(b.method), b.crop_ratio]
         .into_iter()
         .chain(b.derivative_weights)
         .chain(b.mesh)

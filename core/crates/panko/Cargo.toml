@@ -4,11 +4,9 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-gdk = ["dep:gdk"]
 gif = ["dep:rayon"]
 
 [dependencies]
-gdk = { workspace = true, optional = true }
 num-traits.workspace = true
 oklab.workspace = true
 rayon = { workspace = true, optional = true }

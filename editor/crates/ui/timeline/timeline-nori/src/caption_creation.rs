@@ -1,5 +1,4 @@
 use crate::{
-    geometry::timeline_x,
     items::{ItemKey, TrackKind, free_range_on_track, hit_item_at, insert_sorted, track_at_y},
     project::{CaptionItem, CommentItem, Project, Time},
     view::TimelineViewState,
@@ -15,7 +14,7 @@ pub fn insert(
     default_duration: Time,
 ) -> Option<ItemKey> {
     let (x, y) = (point.x, point.y);
-    if x < timeline_x(view) || hit_item_at(project, view, x, y).is_some() {
+    if x < view.timeline_x() || hit_item_at(project, view, x, y).is_some() {
         return None;
     }
     let (kind, track_index, _) = track_at_y(project, y + view.scroll_y)?;

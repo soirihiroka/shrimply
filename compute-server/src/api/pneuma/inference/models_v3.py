@@ -19,7 +19,7 @@ class HeadRMSNorm(nn.Module):
         self.eps, self.weight = eps, nn.Parameter(torch.ones(n_heads, head_channels))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return rms_norm(x, self.weight[None, :, None, :], self.eps)
+        return rms_norm(x, self.weight[None, :, None, :], self.eps, cast_after=True)
 
 
 class RotaryEmbedding(nn.Module):

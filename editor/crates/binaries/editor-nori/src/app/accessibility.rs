@@ -130,12 +130,14 @@ impl App {
             match action {
                 Action::Code(id) => {
                     if let Some(draft) = self.code_field(id) {
-                        update.text(
-                            &mut node,
-                            Key::Run(action),
-                            draft.editor.input_text(),
-                            draft.selection_chars(),
-                        );
+                        let text = draft.editor.input_text();
+                        let selection = [draft.editor.anchor_utf16(), draft.editor.caret_utf16()]
+                            .map(|offset| {
+                                text[..ebi_editor::byte_at_utf16(text, offset)]
+                                    .chars()
+                                    .count()
+                            });
+                        update.text(&mut node, Key::Run(action), text, selection);
                     }
                 }
                 action if action.is_named_text() || Some(action) == active_text => {
@@ -367,10 +369,20 @@ impl App {
                     {
                         if matches!(action, Action::Code(_)) {
                             self.edit_code(|draft| {
-                                draft.select_chars(
+                                let [anchor, focus] = [
                                     selection.anchor.character_index,
                                     selection.focus.character_index,
-                                );
+                                ]
+                                .map(|end| {
+                                    draft
+                                        .editor
+                                        .input_text()
+                                        .chars()
+                                        .take(end)
+                                        .map(char::len_utf16)
+                                        .sum()
+                                });
+                                draft.editor.select_utf16(anchor, focus);
                             });
                         } else if let Some(field) = self.input_field() {
                             field.select_chars(

@@ -120,7 +120,10 @@ impl App {
                         json!({"text": input.display_text(),"composing":input.composing(),"caret":input.caret_bounds().map(rect), "selection_bytes": [selection.start, selection.end]})
                     }).or_else(||self.focused_code().filter(|_|self.code_focused()).map(|draft| {
                         let editor = &draft.editor;
-                        json!({"text": editor.input_text(), "composing": editor.composition_utf16().is_some(), "caret": rect(draft.caret), "selection_bytes": draft.selection_bytes()})
+                        let text = editor.input_text();
+                        let selection = editor.selection_utf16();
+                        let selection_bytes = [selection.start, selection.end].map(|offset| ebi_editor::byte_at_utf16(text, offset));
+                        json!({"text": text, "composing": editor.composition_utf16().is_some(), "caret": rect(draft.caret), "selection_bytes": selection_bytes})
                     }));
                 let preview_focus = if let Screen::Editor(editor) = &self.screen {
                     shrimply_editor_state::preview_focus::snapshot(&editor.session.preview_focus)

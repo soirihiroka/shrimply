@@ -122,24 +122,7 @@ impl PreparedEdit {
             .zip(&self.operations)
             .enumerate()
             .map(|(index, (mutation, operation))| {
-                let mut presentations = crate::query::presentations_affected_by_items(
-                    &self.project,
-                    &mutation.changed_item_ids.iter().copied().collect(),
-                )?;
-                let mut changed_addresses: Vec<_> =
-                    presentations.iter().map(|c| c.address.clone()).collect();
-                changed_addresses.sort_by_key(crate::query::clip_sort_key);
-                changed_addresses.dedup();
-                presentations.extend(mutation.deleted_presentations.clone());
-                Ok(EditOperationResult {
-                    details: mutation.details.clone(),
-                    index,
-                    operation: (*operation).to_string(),
-                    changed_addresses,
-                    deleted_addresses: mutation.deleted_addresses.clone(),
-                    changed_tracks: mutation.changed_tracks.clone(),
-                    presentations,
-                })
+                mutation.to_operation_result(&self.project, index, operation)
             })
             .collect()
     }
@@ -327,13 +310,8 @@ fn insert_tts_item(
     path: PathBuf,
     collision: CollisionBehavior,
 ) -> Result<MutationResult, String> {
-    if track.is_some_and(|t| t.kind() != ItemKind::Audio) {
-        return Err("TTS insertion requires an audio track".into());
-    }
     if let Some(target) = track {
-        if project.track(target).is_none() {
-            return Err("TTS target track was not found".into());
-        }
+        crate::edit::validate_target_track(project, target, ItemKind::Audio, "TTS insertion")?;
         if project.track_scope(target).as_ref() != Some(&scope.logical) {
             return Err("TTS target track is outside the requested scope".into());
         }

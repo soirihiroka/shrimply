@@ -19,8 +19,6 @@ mod adw {
 mod blend;
 mod css;
 pub use css::{css_color_names, parse_css_color};
-#[cfg(feature = "gdk")]
-mod gdk;
 #[cfg(feature = "gif")]
 mod gif;
 mod transparent_fill;

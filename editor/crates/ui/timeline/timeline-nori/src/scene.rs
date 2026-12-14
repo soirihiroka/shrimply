@@ -50,7 +50,7 @@ pub(super) struct TouchButtonState {
 }
 
 #[derive(Default)]
-pub(super) struct ActiveDrags {
+pub(crate) struct ActiveDrags {
     pub dragged_group: Option<DraggedGroup>,
     pub folded_drag: Option<folded_sequence::FoldedDrag>,
     pub move_preview: drawing::MovePreview,
@@ -58,6 +58,18 @@ pub(super) struct ActiveDrags {
     pub transition_drag: Option<TransitionDrag>,
     pub clip_transition_drag: Option<ClipTransitionDrag>,
     pub cut_preview: Option<TimelineCut>,
+}
+
+impl ActiveDrags {
+    pub(crate) fn active_group(&self, drag_moved: bool) -> Option<&DraggedGroup> {
+        self.dragged_group.as_ref().filter(|_| drag_moved)
+    }
+
+    pub(crate) fn active_folded(&self, drag_moved: bool) -> Option<&folded_sequence::FoldedDrag> {
+        self.folded_drag
+            .as_ref()
+            .filter(|d| drag_moved || d.kind != folded_sequence::FoldedDragKind::Move)
+    }
 }
 
 #[derive(Default)]
@@ -127,6 +139,76 @@ pub(super) struct PendingRequests {
     pub seek: Option<Time>,
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Default)]
+pub(crate) struct ExternalContentState {
+    pub(super) drop_preview: Option<drop_preview::DropPreview>,
+    pub(crate) imports: crate::import_queue::ImportQueue,
+    pub(crate) downloads: std::collections::VecDeque<crate::external_content::PendingDownload>,
+    pub(crate) import_events:
+        std::collections::VecDeque<crate::external_content::ExternalImportEvent>,
+    pub(crate) owned_files:
+        HashMap<crate::import_queue::BatchId, Vec<crate::external_content::OwnedFile>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+struct BeatState {
+    map: BeatMap,
+    revision: u64,
+    updates: mpsc::Receiver<(uuid::Uuid, audio::beat::BeatUpdate)>,
+    cancel: Arc<AtomicBool>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl BeatState {
+    fn new() -> Self {
+        let (_, updates) = mpsc::channel();
+        Self {
+            map: BeatMap::new(),
+            revision: 0,
+            updates,
+            cancel: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    fn poll(&mut self) -> bool {
+        let mut changed = false;
+        while let Ok((key, update)) = self.updates.try_recv() {
+            audio::beat::apply_update(&mut self.map, key, update);
+            self.revision = self.revision.wrapping_add(1);
+            changed = true;
+        }
+        changed
+    }
+
+    fn reload(&mut self, snapshot: Project, wake: Option<Arc<dyn Fn() + Send + Sync>>) {
+        self.cancel.store(true, Ordering::Relaxed);
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.cancel = Arc::clone(&cancel);
+        let (sender, receiver) = mpsc::channel();
+        self.updates = receiver;
+        audio::beat::begin_loading(&snapshot);
+        audio::beat::retain_enabled(&mut self.map, &snapshot);
+        self.revision = self.revision.wrapping_add(1);
+        std::thread::spawn(move || {
+            audio::beat::load_project_beats_cancellable(
+                &snapshot,
+                || cancel.load(Ordering::Relaxed),
+                |key, update| {
+                    let _ = sender.send((key, update));
+                    if let Some(wake) = &wake {
+                        wake();
+                    }
+                },
+            );
+            drop(sender);
+            if let Some(wake) = &wake {
+                wake();
+            }
+        });
+    }
+}
+
 /// Owns timeline interaction, drawing, selection, media jobs and subscription lifetime.
 pub struct Scene {
     ruler_backdrop: RulerBackdrop,
@@ -153,7 +235,7 @@ pub struct Scene {
     #[cfg(not(target_arch = "wasm32"))]
     active_audio_recording: Option<crate::recording::AudioRecording>,
     pub(crate) active_caption_speech: Option<crate::caption_speech::Job>,
-    pub(crate) caption_speech_updates: std::collections::VecDeque<crate::caption_speech::Update>,
+    pub(crate) caption_speech_update: Option<crate::caption_speech::Update>,
     track_content_height: f64,
     last_playhead_position: Option<Time>,
     initial_center: Option<Time>,
@@ -169,9 +251,7 @@ pub struct Scene {
     #[cfg(not(target_arch = "wasm32"))]
     waveforms: waveforms::Waveforms,
     #[cfg(not(target_arch = "wasm32"))]
-    beats: BeatMap,
-    #[cfg(not(target_arch = "wasm32"))]
-    beats_revision: u64,
+    beats: BeatState,
     #[cfg(target_arch = "wasm32")]
     pub waveforms: WaveformMap,
     pub snap_repository: crate::snapping::SnapRepo,
@@ -187,26 +267,11 @@ pub struct Scene {
     preferences: SharedPreferences,
     #[cfg(not(target_arch = "wasm32"))]
     performance: crate::performance::State,
-    #[cfg(not(target_arch = "wasm32"))]
-    beat_updates: mpsc::Receiver<(uuid::Uuid, audio::beat::BeatUpdate)>,
-    #[cfg(not(target_arch = "wasm32"))]
-    beat_cancel: Arc<AtomicBool>,
     media_refresh: Rc<MediaRefresh>,
     viewport: Rect,
     context: context_menu::Context,
     #[cfg(not(target_arch = "wasm32"))]
-    drop_preview: Option<drop_preview::DropPreview>,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) external_imports: crate::import_queue::ImportQueue,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) external_downloads:
-        std::collections::VecDeque<crate::external_content::PendingDownload>,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) external_import_events:
-        std::collections::VecDeque<crate::external_content::ExternalImportEvent>,
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) external_owned_files:
-        HashMap<crate::import_queue::BatchId, Vec<crate::external_content::OwnedFile>>,
+    pub(crate) external: ExternalContentState,
     pub(crate) pending_errors: std::collections::VecDeque<String>,
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) wake: Option<Arc<dyn Fn() + Send + Sync>>,
@@ -320,8 +385,6 @@ impl Scene {
         #[cfg(not(target_arch = "wasm32"))]
         playback_performance: playback_performance::SharedCollector,
     ) -> Self {
-        #[cfg(not(target_arch = "wasm32"))]
-        let (_, beat_updates) = mpsc::channel();
         let media_refresh = Rc::new(MediaRefresh {
             redraw: Cell::new(true),
             #[cfg(not(target_arch = "wasm32"))]
@@ -398,16 +461,15 @@ impl Scene {
         #[cfg(not(target_arch = "wasm32"))]
         let performance =
             crate::performance::State::new(project.clone(), player.clone(), playback_performance);
+        let layout = snapshot.editor_layout;
         Self {
             ruler_backdrop: RulerBackdrop::default(),
             theme: None,
-            show_tools: snapshot.editor_layout.timeline_tools_visible,
-            show_track_controls: snapshot.editor_layout.timeline_track_controls_visible,
-            show_audio_monitor: snapshot.editor_layout.timeline_audio_monitor_visible,
-            tools_progress: f64::from(u8::from(snapshot.editor_layout.timeline_tools_visible)),
-            audio_monitor_progress: f64::from(u8::from(
-                snapshot.editor_layout.timeline_audio_monitor_visible,
-            )),
+            show_tools: layout.timeline_tools_visible,
+            show_track_controls: layout.timeline_track_controls_visible,
+            show_audio_monitor: layout.timeline_audio_monitor_visible,
+            tools_progress: f64::from(u8::from(layout.timeline_tools_visible)),
+            audio_monitor_progress: f64::from(u8::from(layout.timeline_audio_monitor_visible)),
             controls_animation: None,
             snap_enabled: tools.magnet,
             beat_grid_enabled: tools.beat_grid,
@@ -428,7 +490,7 @@ impl Scene {
             #[cfg(not(target_arch = "wasm32"))]
             active_audio_recording: None,
             active_caption_speech: None,
-            caption_speech_updates: Default::default(),
+            caption_speech_update: None,
             track_content_height: 0.0,
             last_playhead_position: None,
             initial_center,
@@ -444,9 +506,7 @@ impl Scene {
             #[cfg(not(target_arch = "wasm32"))]
             waveforms: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
-            beats: BeatMap::new(),
-            #[cfg(not(target_arch = "wasm32"))]
-            beats_revision: 0,
+            beats: BeatState::new(),
             #[cfg(target_arch = "wasm32")]
             waveforms: WaveformMap::new(),
             snap_repository: Default::default(),
@@ -462,23 +522,11 @@ impl Scene {
             preferences,
             #[cfg(not(target_arch = "wasm32"))]
             performance,
-            #[cfg(not(target_arch = "wasm32"))]
-            beat_updates,
-            #[cfg(not(target_arch = "wasm32"))]
-            beat_cancel: Arc::new(AtomicBool::new(false)),
             media_refresh,
             viewport: Rect::from_min_size(Vec2::ZERO, Vec2::ZERO),
             context: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
-            drop_preview: None,
-            #[cfg(not(target_arch = "wasm32"))]
-            external_imports: Default::default(),
-            #[cfg(not(target_arch = "wasm32"))]
-            external_downloads: Default::default(),
-            #[cfg(not(target_arch = "wasm32"))]
-            external_import_events: Default::default(),
-            #[cfg(not(target_arch = "wasm32"))]
-            external_owned_files: HashMap::new(),
+            external: Default::default(),
             pending_errors: Default::default(),
             wake: None,
             revision,
@@ -524,7 +572,7 @@ impl Scene {
 
     fn tracks_pending(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
-        if self.media_refresh.beats.get() || !self.external_downloads.is_empty() {
+        if self.media_refresh.beats.get() || !self.external.downloads.is_empty() {
             return true;
         }
         self.active_caption_speech.is_some()
@@ -534,8 +582,7 @@ impl Scene {
 
     fn redraw_pending(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
-        if self.active_audio_recording.is_some()
-            || shrimply_editor_state::live_state::is_recording()
+        if self.active_audio_recording.is_some() || shrimply_editor_state::live_state::is_recording()
         {
             return true;
         }
@@ -553,11 +600,8 @@ impl Scene {
                 dragged_group: self.drags.dragged_group.as_ref(),
                 resize_drag: self.drags.resize_drag.as_ref(),
                 #[cfg(not(target_arch = "wasm32"))]
-                beats: (self.beat_grid_enabled && self.snap_enabled).then_some((
-                    &self.beats,
-                    self.beats_revision,
-                    self.view,
-                )),
+                beats: (self.beat_grid_enabled && self.snap_enabled)
+                    .then_some((&self.beats.map, self.beats.revision, self.view)),
                 playhead,
                 distance: self
                     .snap_enabled
@@ -641,36 +685,6 @@ impl Scene {
         }
         self.waveforms.poll()
     }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    fn reload_beats(&mut self) {
-        self.beat_cancel.store(true, Ordering::Relaxed);
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.beat_cancel = Arc::clone(&cancel);
-        let (sender, receiver) = mpsc::channel();
-        self.beat_updates = receiver;
-        let snapshot = self.project.borrow().clone();
-        audio::beat::begin_loading(&snapshot);
-        audio::beat::retain_enabled(&mut self.beats, &snapshot);
-        self.beats_revision = self.beats_revision.wrapping_add(1);
-        let wake = self.wake.clone();
-        std::thread::spawn(move || {
-            audio::beat::load_project_beats_cancellable(
-                &snapshot,
-                || cancel.load(Ordering::Relaxed),
-                |key, update| {
-                    let _ = sender.send((key, update));
-                    if let Some(wake) = &wake {
-                        wake();
-                    }
-                },
-            );
-            drop(sender);
-            if let Some(wake) = &wake {
-                wake();
-            }
-        });
-    }
 }
 
 impl Drop for Scene {
@@ -680,7 +694,7 @@ impl Drop for Scene {
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.beat_cancel.store(true, Ordering::Relaxed);
+            self.beats.cancel.store(true, Ordering::Relaxed);
             if let Some(recording) = self.active_audio_recording.take() {
                 player_state::set_playing(&self.player, false);
                 if let Err(error) = recording.finish(&self.project, &self.player) {

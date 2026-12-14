@@ -19,7 +19,7 @@ image-codecs = ["image", "ika-image/codecs"]
 media = ["svg-native-text", "dep:panko-geometry", "dep:shrimply-resource-pipeline"]
 svg-paint = ["draw-svg", "scene", "dep:usvg", "dep:panko"]
 svg = ["svg-paint", "image", "ika-image/codecs", "dep:svgtypes"]
-svg-native-text = ["svg", "fonts", "ika-fonts/native", "dep:quick-xml", "dep:pango"]
+svg-native-text = ["svg", "fonts", "ika-fonts/system", "dep:quick-xml"]
 layout = ["dep:ika-layout"]
 loading = ["draw", "fonts", "ika-fonts/system", "scene", "dep:panko"]
 overlay = ["icon-draw", "fonts", "ika-fonts/system", "dep:lyon_path", "dep:panko-geometry"]
@@ -38,7 +38,6 @@ ika-wgpu = { path = "crates/ika-wgpu", optional = true }
 usvg = { workspace = true, optional = true }
 svgtypes = { version = "0.16", optional = true }
 quick-xml = { workspace = true, optional = true }
-pango = { workspace = true, optional = true }
 lyon_path = { version = "1", optional = true }
 ika-icons = { path = "../ika-icons", optional = true }
 ika-image = { path = "crates/ika-image", optional = true }

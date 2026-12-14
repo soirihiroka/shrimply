@@ -315,23 +315,27 @@ def _load_or_quantize(cls: Any, model_id: str, subfolder: str, cache_dir: str | 
 
 
 def _build_offloaded_pipeline(request: GenerationRequest, cache_dir: str | None, *, quantize: bool) -> Any:
-    from diffusers import MiniMaxH3Transformer3DModel, TorchAoConfig
+    from diffusers import MiniMaxH3Transformer3DModel
     from diffusers.hooks import apply_group_offloading
-    from torchao.quantization import Int8WeightOnlyConfig
-    from transformers import Qwen3VLForConditionalGeneration, TorchAoConfig as TfTorchAoConfig
+    from transformers import Qwen3VLForConditionalGeneration
 
     pipe, _ = _open_pipeline(request.model, request.workflow, cache_dir)
     t_name = _transformer_name(request.workflow)
-    qroot = env.minimax_h3_quantized_cache_root()
-    specs = (
-        (MiniMaxH3Transformer3DModel, t_name, TorchAoConfig(Int8WeightOnlyConfig(version=2), modules_to_not_convert=_TRANSFORMER_SKIP)),
-        (Qwen3VLForConditionalGeneration, "text_encoder", TfTorchAoConfig(Int8WeightOnlyConfig(version=2), modules_to_not_convert=_TEXT_ENCODER_SKIP)),
-    )
-    loaded: list[Any] = [
-        _load_or_quantize(cls, request.model, sub, cache_dir, qroot / sub, cfg) if quantize
-        else cls.from_pretrained(request.model, subfolder=sub, cache_dir=cache_dir, dtype=torch.bfloat16, low_cpu_mem_usage=True)
-        for cls, sub, cfg in specs
-    ]
+    if quantize:
+        from diffusers import TorchAoConfig
+        from torchao.quantization import Int8WeightOnlyConfig
+        from transformers import TorchAoConfig as TfTorchAoConfig
+
+        qroot = env.minimax_h3_quantized_cache_root()
+        loaded: list[Any] = [
+            _load_or_quantize(MiniMaxH3Transformer3DModel, request.model, t_name, cache_dir, qroot / t_name, TorchAoConfig(Int8WeightOnlyConfig(version=2), modules_to_not_convert=_TRANSFORMER_SKIP)),
+            _load_or_quantize(Qwen3VLForConditionalGeneration, request.model, "text_encoder", cache_dir, qroot / "text_encoder", TfTorchAoConfig(Int8WeightOnlyConfig(version=2), modules_to_not_convert=_TEXT_ENCODER_SKIP)),
+        ]
+    else:
+        loaded = [
+            cls.from_pretrained(request.model, subfolder=sub, cache_dir=cache_dir, dtype=torch.bfloat16, low_cpu_mem_usage=True)
+            for cls, sub in ((MiniMaxH3Transformer3DModel, t_name), (Qwen3VLForConditionalGeneration, "text_encoder"))
+        ]
     transformer, text_encoder = loaded
     if transformer is None or text_encoder is None:
         raise RuntimeError("Could not load MiniMax H3 transformer or text encoder")

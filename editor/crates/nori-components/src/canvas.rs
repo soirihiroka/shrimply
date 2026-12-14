@@ -925,6 +925,19 @@ impl<'a> TimelinePainter<'a> {
                         }
                     }
                 }
+                TextRun::ColorLayer {
+                    fill,
+                    coverage,
+                    color: layer_color,
+                } => {
+                    let ink = layer_color.with_alpha(layer_color.a * color.a);
+                    if !coverage
+                        .as_ref()
+                        .is_some_and(|(bounds, tile)| self.canvas.tint_tile(*bounds, tile, ink))
+                    {
+                        self.canvas.fill_prepared(fill, ink);
+                    }
+                }
                 TextRun::Bitmap(bitmap, bounds) => self.canvas.image(*bounds, bitmap, color.a),
             }
         }

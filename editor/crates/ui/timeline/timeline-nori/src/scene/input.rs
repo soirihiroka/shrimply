@@ -413,14 +413,11 @@ impl Scene {
             changed |= self.poll_drop_preview();
             changed |= self.sync_waveforms();
             if self.media_refresh.beats.replace(false) {
-                self.reload_beats();
+                self.beats
+                    .reload(self.project.borrow().clone(), self.wake.clone());
                 changed = true;
             }
-            while let Ok((key, update)) = self.beat_updates.try_recv() {
-                audio::beat::apply_update(&mut self.beats, key, update);
-                self.beats_revision = self.beats_revision.wrapping_add(1);
-                changed = true;
-            }
+            changed |= self.beats.poll();
         }
         changed |= self.poll_caption_speech();
         if changed {
@@ -480,7 +477,7 @@ impl Scene {
 
     pub(super) fn tracks_animating(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
-        if !self.external_imports.is_empty() {
+        if !self.external.imports.is_empty() {
             return true;
         }
         !self.scroll.pending.is_empty()

@@ -23,6 +23,11 @@ pub enum TextRun {
         fill: PreparedFill,
         coverage: Option<(Rect, VectorTile)>,
     },
+    ColorLayer {
+        fill: PreparedFill,
+        coverage: Option<(Rect, VectorTile)>,
+        color: Color,
+    },
     Bitmap(Bitmap, Rect),
 }
 
@@ -82,8 +87,13 @@ impl PreparedParagraph {
                             charge(&mut remaining, saved.1)?;
                             batch.push(&saved.0, pos)
                         } else {
-                            let saved =
-                                push_glyph(&mut batch, &g.outline()?, scale, pos, &mut remaining)?;
+                            let saved = push_glyph(
+                                &mut batch,
+                                &g.outline_hinted(scale)?,
+                                scale,
+                                pos,
+                                &mut remaining,
+                            )?;
                             let bytes = saved.0.retained_bytes();
                             cache.insert(key, Arc::new(saved), bytes);
                             Ok(())
@@ -107,6 +117,21 @@ impl PreparedParagraph {
                                 (origin + size).to_array().into(),
                             );
                             runs.push(TextRun::Bitmap(glyph_bitmap(bm, Color::WHITE)?, rect));
+                        } else if let Some(layers) = g.colr_layers([1., 1., 1., 1.]) {
+                            flush(&mut runs, &mut batch);
+                            for layer in layers? {
+                                charge(&mut remaining, size_of_val(layer.outline.as_slice()))?;
+                                let fill = PreparedFill::for_coverage(
+                                    &draw::outline(&layer.outline),
+                                    FillRule::NonZero,
+                                    scale,
+                                )?;
+                                runs.push(TextRun::ColorLayer {
+                                    coverage: fill.coverage_tile(scale),
+                                    fill,
+                                    color: Color::from_array(layer.color),
+                                });
+                            }
                         } else {
                             push_glyph(
                                 &mut batch,

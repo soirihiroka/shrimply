@@ -124,33 +124,26 @@ impl MediaClip {
     }
 
     pub fn video(&self, canvas_size: CanvasSize) -> VideoItem {
-        let duration = range_duration(&self.range);
-        let (content, dimensions) = match image_reference(&self.path, canvas_size, duration) {
-            Some((content, size)) => (content, size.ok()),
-            None => (
-                VisualSource::Media,
-                video_dimensions(&self.path, self.stream),
-            ),
-        };
-        let transform = dimensions
-            .filter(|size| size.x > 0 && size.y > 0)
-            .map(|size| Transform::natural_size(canvas_size, size.x, size.y))
-            .unwrap_or_else(|| Transform::fill(canvas_size));
+        let (content, dimensions) =
+            match image_reference(&self.path, canvas_size, range_duration(&self.range)) {
+                Some((content, size)) => (content, size.ok()),
+                None => (
+                    VisualSource::Media,
+                    video_dimensions(&self.path, self.stream),
+                ),
+            };
         let mut item = VideoItem::background_item(canvas_size, self.range.start, self.range.end);
         item.time_offset = self.source_offset;
         item.source_duration = self.source_duration();
-        item.transform = transform.clone();
-        item.default_transform = Some(transform);
-        let size = dimensions.unwrap_or_default();
-        item.source_width = size.x;
-        item.source_height = size.y;
-        if matches!(&content, VisualSource::LayeredImage(_)) {
-            item.sample_method =
-                TimelineValue::new_const(shrimply_property_model::VideoSampleMethod::Nearest);
-        }
-        item.content = content;
-        item.track_id = self.stream;
-        item.file = Asset::new(&self.path);
+        configure_video_item(
+            &mut item,
+            canvas_size,
+            dimensions,
+            false,
+            content,
+            self.stream,
+            Asset::new(&self.path),
+        );
         item
     }
 

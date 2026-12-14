@@ -146,7 +146,7 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter) {
             waveforms: &scene.waveforms,
             waveform_demand: &scene.waveform_demand,
             #[cfg(not(target_arch = "wasm32"))]
-            beats: &scene.beats,
+            beats: &scene.beats.map,
             #[cfg(not(target_arch = "wasm32"))]
             beat_grid_enabled: scene.beat_grid_enabled,
             selected_items: &selected_items,
@@ -155,23 +155,11 @@ pub(super) fn draw(scene: &mut Scene, painter: &TimelinePainter) {
             selected_gap,
             track_control_draw: &mut track_control_draw,
             ruler_backdrop: scene.ruler_backdrop,
-            dragged_group: scene
-                .drags
-                .dragged_group
-                .as_ref()
-                .filter(|_| scene.view.drag_moved),
-            folded_drag: scene.drags.folded_drag.as_ref().filter(|d| {
-                scene.view.drag_moved || d.kind != folded_sequence::FoldedDragKind::Move
-            }),
-            move_preview: &mut scene.drags.move_preview,
+            drags: &mut scene.drags,
             drag_pointer: scene.pointer.pos,
             snap_moves: scene.snap_enabled,
-            resize_drag: scene.drags.resize_drag.as_ref(),
-            transition_drag: scene.drags.transition_drag.as_ref(),
-            clip_transition_drag: scene.drags.clip_transition_drag.as_ref(),
             focused_transition,
             import_preview: scene.import_preview.as_ref(),
-            cut_preview: scene.drags.cut_preview.as_ref(),
             live_recording: live_recording.as_ref(),
             view: scene.view,
             virtual_tracks: &virtual_tracks,

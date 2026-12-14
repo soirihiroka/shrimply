@@ -39,6 +39,63 @@ pub(super) struct Context {
     recording_sources: Option<(TrackKind, Vec<Option<String>>)>,
 }
 
+fn action_entry(action: ContextMenuAction) -> ContextMenuEntry {
+    ContextMenuEntry::Action(ContextMenuItem::new(action))
+}
+
+fn enabled_entry(action: ContextMenuAction, enabled: bool) -> ContextMenuEntry {
+    ContextMenuEntry::Action(ContextMenuItem::enabled(action, enabled))
+}
+
+fn section(actions: &[ContextMenuAction]) -> ContextMenuSection {
+    actions.iter().copied().map(action_entry).collect()
+}
+
+fn add_track_section() -> ContextMenuSection {
+    use ContextMenuAction as A;
+    section(&[
+        A::AddCommentTrack,
+        A::AddCaptionTrack,
+        A::AddVideoTrack,
+        A::AddAudioTrack,
+    ])
+}
+
+fn property_transfer_section(replace: bool, modifiers: bool) -> ContextMenuSection {
+    vec![
+        enabled_entry(ContextMenuAction::ReplaceProperties, replace),
+        enabled_entry(ContextMenuAction::PasteModifiers, modifiers),
+    ]
+}
+
+fn kind_media_section(
+    kind: TrackKind,
+    beat_action: Option<ContextMenuAction>,
+    can_remove_silences: bool,
+) -> ContextMenuSection {
+    use ContextMenuAction as A;
+    match kind {
+        TrackKind::Comment => Vec::new(),
+        TrackKind::Caption => section(&[A::GenerateSpeech]),
+        TrackKind::Video => section(&[A::CopyFrame, A::SaveFrame]),
+        TrackKind::Audio => {
+            let mut items = Vec::with_capacity(4);
+            items.extend(beat_action);
+            items.extend([A::ExportAudio, A::Transcribe]);
+            if can_remove_silences {
+                items.push(A::RemoveSilences);
+            }
+            section(&items)
+        }
+    }
+}
+
+fn push_non_empty(sections: &mut Vec<ContextMenuSection>, items: ContextMenuSection) {
+    if !items.is_empty() {
+        sections.push(items);
+    }
+}
+
 impl Scene {
     pub(super) fn capture_context_selection(&mut self) {
         let project = self.project.borrow();
@@ -138,6 +195,7 @@ impl Scene {
         touch: bool,
         sources: impl FnOnce(TrackKind) -> Vec<(String, String)>,
     ) -> ContextMenu {
+        use ContextMenuAction as A;
         self.pointer_cancelled();
         self.view.selection = None;
         self.context = Context {
@@ -183,7 +241,7 @@ impl Scene {
                 .enumerate()
                 .map(|(i, src)| {
                     ContextMenuEntry::Action(ContextMenuItem {
-                        action: ContextMenuAction::SelectRecordingSource(i),
+                        action: A::SelectRecordingSource(i),
                         enabled: true,
                         checked: Some(src == selected),
                     })
@@ -200,12 +258,13 @@ impl Scene {
             return ContextMenu::default();
         };
         let project = self.project.borrow();
+        let sections = &mut self.context.menu.sections;
         match target {
             TimelineContextTarget::Header => {
                 self.context.at_top = true;
-                self.context.menu = crate::empty_track_context_menu();
-                self.context.menu.sections.push(
-                    ContextMenuAction::VISIBILITY
+                sections.push(add_track_section());
+                sections.push(
+                    A::VISIBILITY
                         .into_iter()
                         .map(|action| {
                             ContextMenuEntry::Action(ContextMenuItem {
@@ -227,15 +286,9 @@ impl Scene {
                         .is_some_and(|(s, e)| s < position && position < e)
                 };
                 self.context.split_time = Some(position);
-                self.context.menu.sections.push(vec![
-                    ContextMenuEntry::Action(ContextMenuItem::enabled(
-                        ContextMenuAction::SplitSelected,
-                        grouped.iter().any(spanning),
-                    )),
-                    ContextMenuEntry::Action(ContextMenuItem::enabled(
-                        ContextMenuAction::SplitAll,
-                        scope.items(&project).iter().any(spanning),
-                    )),
+                sections.push(vec![
+                    enabled_entry(A::SplitSelected, grouped.iter().any(spanning)),
+                    enabled_entry(A::SplitAll, scope.items(&project).iter().any(spanning)),
                 ]);
                 let mut tracks =
                     selection_state::selected_track_addresses(&self.selection, &project);
@@ -257,20 +310,14 @@ impl Scene {
                     && let Some(key) = selection_state::track_key(&project, address)
                 {
                     self.context.playhead_track = Some(address.clone());
-                    let mut actions = vec![ContextMenuEntry::Action(ContextMenuItem::new(
-                        ContextMenuAction::AddToTrack,
-                    ))];
+                    let mut actions = vec![action_entry(A::AddToTrack)];
                     if key.kind == TrackKind::Audio && self.recording_available.0 {
-                        actions.push(ContextMenuEntry::Action(ContextMenuItem::new(
-                            ContextMenuAction::RecordAudio,
-                        )));
+                        actions.push(action_entry(A::RecordAudio));
                     }
                     if key.kind == TrackKind::Video && self.recording_available.1 {
-                        actions.push(ContextMenuEntry::Action(ContextMenuItem::new(
-                            ContextMenuAction::RecordVideo,
-                        )));
+                        actions.push(action_entry(A::RecordVideo));
                     }
-                    self.context.menu.sections.push(actions);
+                    sections.push(actions);
                 }
             }
             TimelineContextTarget::Item { address, folded } => {
@@ -302,8 +349,8 @@ impl Scene {
                 }
                 let selected = selection_state::selected_item_addresses(&self.selection, &project);
                 let clipboard = self.property_clipboard.borrow();
-                let can_replace_properties = clipboard.can_replace_properties(&project, &selected);
-                let can_paste_modifiers = clipboard.can_append_modifiers(&project, &selected);
+                let replace = clipboard.can_replace_properties(&project, &selected);
+                let modifiers = clipboard.can_append_modifiers(&project, &selected);
                 let folder = crate::drop_area::folder_reference(&project, &address).is_some();
                 self.context.file = match project.item(&address) {
                     Some(ItemRef::Video(i)) if i.uses_file_asset() => {
@@ -315,38 +362,67 @@ impl Scene {
                     _ => None,
                 };
                 self.context.item = Some(address.clone());
-                self.context.menu = if folded {
-                    crate::folded_item_context_menu(FoldedItemMenuContext {
-                        groupable: selected.len() >= 2,
-                        ungroupable: selected
-                            .iter()
-                            .any(|i| items::item_address_group_id(&project, i).is_some()),
-                        folder,
-                        can_replace_properties,
-                        can_paste_modifiers,
-                    })
+                if folded {
+                    sections.push(section(&[A::MoveOutOfSequence]));
+                    sections.push(section(&[A::InspectProperties]));
+                    let mut grouping = Vec::new();
+                    if selected.len() >= 2 {
+                        grouping.push(A::Group);
+                    }
+                    if selected
+                        .iter()
+                        .any(|i| items::item_address_group_id(&project, i).is_some())
+                    {
+                        grouping.push(A::Ungroup);
+                    }
+                    push_non_empty(sections, section(&grouping));
+                    if folder {
+                        sections.push(section(&[A::AddFolderTrackTop, A::AddFolderTrackBottom]));
+                    }
+                    sections.push(property_transfer_section(replace, modifiers));
                 } else {
-                    crate::item_context_menu(ItemMenuContext {
-                        kind: address.kind(),
-                        can_replace_properties,
-                        can_paste_modifiers,
-                        has_file: self.context.file.is_some(),
-                        foldable: selected.len() >= 2
-                            && selected
-                                .iter()
-                                .all(|i| matches!(i.kind(), ItemKind::Video | ItemKind::Audio)),
-                        unlinkable_folder: folder
-                            && items::item_address_group_id(&project, &address).is_some(),
-                        folder,
-                        can_adjust_speed: selected
+                    let kind = address.kind();
+                    sections.push(section(&[A::InspectProperties, A::Copy, A::Cut]));
+                    if matches!(kind, ItemKind::Video | ItemKind::Audio) {
+                        sections.push(property_transfer_section(replace, modifiers));
+                    }
+                    if self.context.file.is_some() {
+                        sections.push(section(&[A::ShowInFolder]));
+                    }
+                    let mut seq = Vec::new();
+                    if selected.len() >= 2
+                        && selected
                             .iter()
-                            .any(|a| matches!(a.kind(), ItemKind::Audio | ItemKind::Video)),
-                        enable_beat_detection: selected
-                            .iter()
-                            .any(|a| project.audio_item(a).is_some_and(|i| !i.beat_detection)),
-                        can_remove_silences: address.kind() == ItemKind::Audio,
-                    })
-                };
+                            .all(|i| matches!(i.kind(), ItemKind::Video | ItemKind::Audio))
+                    {
+                        seq.push(A::FoldSequence);
+                    }
+                    if folder && items::item_address_group_id(&project, &address).is_some() {
+                        seq.push(A::UnlinkFolder);
+                    }
+                    if folder {
+                        seq.extend([A::AddFolderTrackTop, A::AddFolderTrackBottom]);
+                    }
+                    push_non_empty(sections, section(&seq));
+                    if selected
+                        .iter()
+                        .any(|a| matches!(a.kind(), ItemKind::Audio | ItemKind::Video))
+                    {
+                        sections.push(section(&[A::AdjustClipSpeed]));
+                    }
+                    let beat = if selected
+                        .iter()
+                        .any(|a| project.audio_item(a).is_some_and(|i| !i.beat_detection))
+                    {
+                        A::EnableBeatDetection
+                    } else {
+                        A::DisableBeatDetection
+                    };
+                    push_non_empty(
+                        sections,
+                        kind_media_section(kind, Some(beat), kind == ItemKind::Audio),
+                    );
+                }
             }
             TimelineContextTarget::Track { address, key } => {
                 if let Some(key) = key {
@@ -356,42 +432,41 @@ impl Scene {
                         selection_state::set_selected_tracks(&self.selection, vec![key], Some(key));
                     }
                     self.context.track = Some(address);
-                    self.context.menu = crate::track_context_menu(match key.kind {
-                        TrackKind::Comment => TrackMenuContext::Comment,
-                        TrackKind::Caption => TrackMenuContext::Caption,
-                        TrackKind::Video => TrackMenuContext::Video,
-                        TrackKind::Audio => TrackMenuContext::Audio {
-                            can_remove_silences: selection_state::selected_tracks(&self.selection)
-                                .iter()
-                                .any(|k| {
-                                    k.kind == TrackKind::Audio
-                                        && project
-                                            .audio_tracks
-                                            .get(k.track_index)
-                                            .is_some_and(|t| !t.items.is_empty())
-                                }),
-                            gain_db: project.audio_tracks[key.track_index].gain_db,
-                        },
-                    });
+                    sections.push(section(&[A::InspectProperties]));
+                    let can_remove = key.kind == TrackKind::Audio
+                        && selection_state::selected_tracks(&self.selection)
+                            .iter()
+                            .any(|k| {
+                                k.kind == TrackKind::Audio
+                                    && project
+                                        .audio_tracks
+                                        .get(k.track_index)
+                                        .is_some_and(|t| !t.items.is_empty())
+                            });
+                    push_non_empty(sections, kind_media_section(key.kind, None, can_remove));
+                    if key.kind == TrackKind::Audio {
+                        let db = project.audio_tracks[key.track_index].gain_db;
+                        sections.push(vec![ContextMenuEntry::Control(
+                            ContextMenuControl::AudioTrackGain { db },
+                        )]);
+                    }
+                    sections.push(add_track_section());
+                    sections.push(section(&[A::DeleteTrack]));
                 } else {
                     self.context.folded_track = Some(address);
-                    self.context.menu = crate::folded_track_context_menu();
+                    sections.push(section(&[A::InspectProperties]));
+                    sections.push(section(&[A::DeleteFoldedTrack]));
                 }
             }
             TimelineContextTarget::Gap => {
                 if f64::from(point.x) < self.view.timeline_x() {
                     selection_state::set_selected_items(&self.selection, Vec::new(), None);
                 }
-                self.context.menu = crate::empty_track_context_menu();
+                sections.push(add_track_section());
             }
         }
-        let paste = ContextMenuEntry::Action(ContextMenuItem::new(ContextMenuAction::Paste));
-        if self
-            .context
-            .menu
-            .actions()
-            .any(|i| i.action == ContextMenuAction::Cut)
-        {
+        let paste = action_entry(A::Paste);
+        if self.context.menu.actions().any(|i| i.action == A::Cut) {
             self.context.menu.sections[0].push(paste);
         } else {
             self.context.menu.sections.insert(0, vec![paste]);

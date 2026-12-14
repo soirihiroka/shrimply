@@ -338,6 +338,7 @@ mod desktop {
         target: Target,
         start: Time,
         collision: DragCollisionMode,
+        default_duration: Time,
         phase: Phase,
         sync_sources: bool,
     }
@@ -345,14 +346,10 @@ mod desktop {
     enum Phase {
         Pending {
             sources: Vec<PathBuf>,
-            canvas_size: CanvasSize,
-            default_duration: Time,
         },
         Remuxing {
             sources: Vec<PathBuf>,
             job: RemuxJob,
-            canvas_size: CanvasSize,
-            default_duration: Time,
         },
         Inspecting {
             inspections: Vec<Inspection>,
@@ -362,12 +359,7 @@ mod desktop {
         ProjectFile {
             project_path: PathBuf,
             paths: Vec<String>,
-            default_duration: Time,
             preparation: Option<ProjectFileInspection>,
-        },
-        Failed {
-            sources: Vec<PathBuf>,
-            error: String,
         },
     }
 
@@ -475,11 +467,7 @@ mod desktop {
                 .iter()
                 .any(|path| import::file_kind(path) == Some(import::FileKind::RemuxToMp4))
             {
-                Self::Pending {
-                    sources: paths,
-                    canvas_size,
-                    default_duration,
-                }
+                Self::Pending { sources: paths }
             } else {
                 Self::inspect(
                     PreparedFiles {
@@ -519,6 +507,7 @@ mod desktop {
         fn poll(
             &mut self,
             project: &Project,
+            default_duration: Time,
             wake: Option<&Arc<dyn Fn() + Send + Sync>>,
         ) -> Option<Result<(), String>> {
             match self {
@@ -526,21 +515,15 @@ mod desktop {
                 Self::ProjectFile {
                     project_path,
                     paths,
-                    default_duration,
                     preparation,
                 } => {
                     if *project_path != project::active_project_path() {
                         return Some(Err(
-                            "The project changed while the file drop was pending".into()
+                            "The project changed while the file drop was pending".into(),
                         ));
                     }
                     let inspection = preparation.get_or_insert_with(|| {
-                        ProjectFileInspection::start(
-                            project,
-                            paths,
-                            *default_duration,
-                            wake.cloned(),
-                        )
+                        ProjectFileInspection::start(project, paths, default_duration, wake.cloned())
                     });
                     inspection.poll();
                     return match inspection {
@@ -550,15 +533,9 @@ mod desktop {
                         }
                     };
                 }
-                Self::Failed { error, .. } => return Some(Err(error.clone())),
-                Self::Remuxing {
-                    job,
-                    canvas_size,
-                    default_duration,
-                    ..
-                } => match job.receiver.try_recv() {
+                Self::Remuxing { job, .. } => match job.receiver.try_recv() {
                     Ok(Ok(prepared)) => {
-                        *self = Self::inspect(prepared, *canvas_size, *default_duration);
+                        *self = Self::inspect(prepared, project.canvas_size, default_duration);
                     }
                     Ok(Err(error)) => return Some(Err(error)),
                     Err(mpsc::TryRecvError::Empty) => return None,
@@ -578,9 +555,9 @@ mod desktop {
                 match poll_inspection(&mut inspection.subscription)? {
                     Ok(info) => {
                         if info.source.path() != inspection.path {
-                            return Some(
-                                Err("Media inspection returned a different source".into()),
-                            );
+                            return Some(Err(
+                                "Media inspection returned a different source".into(),
+                            ));
                         }
                         inspection.info = Some(info);
                     }
@@ -629,7 +606,7 @@ mod desktop {
                     });
                     (Vec::new(), batch)
                 }
-                Self::Remuxing { sources, .. } | Self::Failed { sources, .. } => (
+                Self::Remuxing { sources, .. } => (
                     sources,
                     Err(status.expect_err("remux cannot complete before inspection")),
                 ),
@@ -662,11 +639,11 @@ mod desktop {
                 batch,
                 AssetOrigin::Imported,
                 destination,
+                default_duration,
                 false,
                 Phase::ProjectFile {
                     project_path,
                     paths,
-                    default_duration,
                     preparation,
                 },
             )
@@ -707,6 +684,7 @@ mod desktop {
                 batch,
                 origin,
                 destination,
+                default_duration,
                 sync,
                 Phase::new(paths, project.canvas_size, default_duration),
             ))
@@ -756,6 +734,7 @@ mod desktop {
                 batch,
                 AssetOrigin::Imported,
                 dest,
+                default_duration,
                 shared_project(),
                 Phase::new(paths, project.canvas_size, default_duration),
             ))
@@ -766,6 +745,7 @@ mod desktop {
             batch: BatchId,
             origin: AssetOrigin,
             destination: Destination,
+            default_duration: Time,
             sync_sources: bool,
             phase: Phase,
         ) -> ImportStart {
@@ -776,6 +756,7 @@ mod desktop {
                 target: destination.target,
                 start: destination.start,
                 collision: destination.collision,
+                default_duration,
                 phase,
                 sync_sources,
             });
@@ -792,12 +773,7 @@ mod desktop {
                 return Err("Remux request has already been answered".into());
             }
             let mut pending = self.pending.remove(index).expect("pending remux exists");
-            let Phase::Pending {
-                sources,
-                canvas_size,
-                default_duration,
-            } = pending.phase
-            else {
+            let Phase::Pending { sources } = pending.phase else {
                 unreachable!("validated pending remux");
             };
             if !accepted {
@@ -816,24 +792,17 @@ mod desktop {
             let cancellation = CancelToken::default();
             let worker_cancellation = cancellation.clone();
             let (sender, receiver) = mpsc::channel();
-            let spawned = std::thread::Builder::new()
+            std::thread::Builder::new()
                 .name("media-remux".into())
                 .spawn(move || {
                     let _ = sender.send(remux_paths(paths, sync_directory, worker_cancellation));
-                });
-            pending.phase = match spawned {
-                Ok(_) => Phase::Remuxing {
-                    sources,
-                    job: RemuxJob {
-                        receiver,
-                        cancellation,
-                    },
-                    canvas_size,
-                    default_duration,
-                },
-                Err(error) => Phase::Failed {
-                    sources,
-                    error: format!("Could not start media remux worker: {error}"),
+                })
+                .map_err(|error| format!("Could not start media remux worker: {error}"))?;
+            pending.phase = Phase::Remuxing {
+                sources,
+                job: RemuxJob {
+                    receiver,
+                    cancellation,
                 },
             };
             self.pending.insert(index, pending);
@@ -852,7 +821,7 @@ mod desktop {
                 return None;
             }
             let pending = self.pending.front_mut()?;
-            let status = pending.phase.poll(project, wake)?;
+            let status = pending.phase.poll(project, pending.default_duration, wake)?;
             let PendingBatch {
                 batch,
                 origin,
@@ -861,6 +830,7 @@ mod desktop {
                 collision,
                 phase,
                 sync_sources,
+                ..
             } = self.pending.pop_front().expect("completed import exists");
             let label = if matches!(phase, Phase::ProjectFile { .. }) {
                 "Insert project files"

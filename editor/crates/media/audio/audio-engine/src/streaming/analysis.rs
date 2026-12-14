@@ -726,9 +726,9 @@ fn cache_volume_chunk(
     };
     peaks.clear();
     peaks.extend(
-        spans
-            .into_iter()
-            .map(|(s, e)| panko_media::peak_amplitude(&mix_buf[sample_offset(s)..sample_offset(e)])),
+        spans.into_iter().map(|(s, e)| {
+            panko_media::peak_amplitude(&mix_buf[sample_offset(s)..sample_offset(e)])
+        }),
     );
     let mut state = state.lock().expect("volume peak cache poisoned");
     if state.revision == Some(revision)

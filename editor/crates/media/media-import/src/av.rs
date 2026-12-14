@@ -323,9 +323,9 @@ fn remux(input: &Path, output: &Path, cancellation: CancelToken) -> Result<(), S
         .map_err(|error| format!("could not write {} header: {error}", output.display()))?;
     let output_time_bases: Vec<_> = output_context.streams().map(|s| s.time_base()).collect();
 
+    let mut packet = ffmpeg::Packet::empty();
     loop {
         check_cancellation(&cancellation)?;
-        let mut packet = ffmpeg::Packet::empty();
         match packet.read(&mut input_context) {
             Ok(()) => {}
             Err(ffmpeg::Error::Eof) => break,

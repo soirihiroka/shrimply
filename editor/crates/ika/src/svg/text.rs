@@ -4,7 +4,8 @@ use crate::{
     draw::{self, PathMeasure},
     fonts::{
         Font, TextSegment,
-        native::shaping::{MAX_TEXT_BYTES, Options, layout, shape},
+        portable::shaping::{MAX_TEXT_BYTES, Options, glyph_outlines, shape},
+        typography::FontStyle,
     },
 };
 use panko::{DAffine2, DVec2};
@@ -377,7 +378,7 @@ impl<'a, 'input: 'a> Layout<'a, 'input> {
             self.cursor.x += shaped.advance;
             return Ok(());
         }
-        let shaped = layout(font, text, options)?;
+        let (glyphs, advance) = glyph_outlines(font, text, options)?;
         let mut total_offset = DVec2::ZERO;
         let offsets = chars.filter(|_| !plain).map(|cs| {
             let start = cs[0].0;
@@ -388,7 +389,7 @@ impl<'a, 'input: 'a> Layout<'a, 'input> {
                 })
                 .collect::<Vec<_>>()
         });
-        for glyph in shaped.glyph_outlines()? {
+        for glyph in glyphs {
             let (off, angle) = match &offsets {
                 Some(offs) => {
                     let idx = offs
@@ -401,7 +402,7 @@ impl<'a, 'input: 'a> Layout<'a, 'input> {
             let pos = self.cursor + DVec2::from_array(glyph.position) + off;
             self.add_outline(Arc::new(glyph.outline), pos, angle, glyph.advance);
         }
-        self.cursor += total_offset + DVec2::new(shaped.metrics.advance, 0.);
+        self.cursor += total_offset + DVec2::new(advance, 0.);
         Ok(())
     }
 
@@ -549,9 +550,9 @@ fn typography(node: Node<'_, '_>) -> Result<(Font, Options), String> {
         Some(v) => v.parse().map_err(|_| "Unsupported SVG font weight")?,
     };
     options.style = match property(node, "font-style") {
-        Some("italic") => pango::Style::Italic,
-        Some("oblique") => pango::Style::Oblique,
-        Some("normal") | None => pango::Style::Normal,
+        Some("italic") => FontStyle::Italic,
+        Some("oblique") => FontStyle::Oblique,
+        Some("normal") | None => FontStyle::Normal,
         Some(_) => return Err("Unsupported SVG font style".into()),
     };
     Ok((font, options))

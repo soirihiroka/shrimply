@@ -54,7 +54,7 @@ impl Scene {
         targets: &[TrackKey],
         position: Time,
     ) -> Result<crate::import_queue::ImportStart, String> {
-        self.external_imports.enqueue_tracks(
+        self.external.imports.enqueue_tracks(
             vec![path],
             &self.project.borrow(),
             targets,

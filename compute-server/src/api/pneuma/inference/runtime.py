@@ -15,7 +15,6 @@ from safetensors.torch import load_file, save_file
 import torch
 from torch import nn
 
-from api import gpu
 from api.pneuma.protocol import PitchMethod as PitchMethod
 
 logger = logging.getLogger("shrimply.pneuma")
@@ -64,10 +63,6 @@ def prepare_model(model: _M) -> _M:
 
 def autocast() -> AbstractContextManager[torch.autocast] | AbstractContextManager[None]:
     return torch.autocast(device_type="cuda", dtype=torch.float16) if use_half_precision() else nullcontext()
-
-
-def empty_cache() -> None:
-    gpu.clear_cuda_cache(get_device())
 
 
 def resolve_safetensors_asset(

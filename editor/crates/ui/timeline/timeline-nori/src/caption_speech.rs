@@ -320,7 +320,7 @@ impl Scene {
     }
 
     pub fn take_caption_speech_update(&mut self) -> Option<Update> {
-        self.caption_speech_updates.pop_front()
+        self.caption_speech_update.take()
     }
 
     pub(crate) fn poll_caption_speech(&mut self) -> bool {
@@ -367,8 +367,7 @@ impl Scene {
                 }
             }
         };
-        self.caption_speech_updates.clear();
-        self.caption_speech_updates.push_back(update);
+        self.caption_speech_update = Some(update);
         true
     }
 

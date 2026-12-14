@@ -481,13 +481,9 @@ where
                 .min_by_key(|(_, entry)| entry.last_access)
                 .map(|(index, entry)| (index, entry.last_access));
             let entry = match (owned, orphaned) {
-                (Some((owner, owned_at)), Some((_, orphaned_at))) if owned_at <= orphaned_at => {
-                    let owner = owner.clone();
-                    self.decoders
-                        .remove(&owner)
-                        .expect("idle decoder disappeared")
-                }
-                (Some((owner, _)), None) => {
+                (Some((owner, owned_at)), orphaned)
+                    if orphaned.is_none_or(|(_, orphaned_at)| owned_at <= orphaned_at) =>
+                {
                     let owner = owner.clone();
                     self.decoders
                         .remove(&owner)

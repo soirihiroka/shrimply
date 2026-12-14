@@ -359,9 +359,8 @@ impl Session {
                         pixel.swap(0, 2);
                     }
                 }
-                let row_bytes = width as usize * 4;
-                if row_bytes > 0 {
-                    let mut rows = pixels.chunks_exact_mut(row_bytes);
+                if !pixels.is_empty() {
+                    let mut rows = pixels.chunks_exact_mut(width as usize * 4);
                     while let (Some(top), Some(bottom)) = (rows.next(), rows.next_back()) {
                         top.swap_with_slice(bottom);
                     }

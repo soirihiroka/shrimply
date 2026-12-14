@@ -26,7 +26,7 @@ _DEFAULT_EXT = {"image": ".png", "video": ".mp4", "audio": ".wav"}
 def validate_inputs(request: GenerationRequest) -> None:
     if (model := _MODELS_BY_ID.get(request.model)) is None:
         raise ValueError(f"Unknown video-generation model {request.model}")
-    validate_request_inputs(model.inputs, request.inputs, strip_required_text=True, check_number_step=True, require_all_visible=True)
+    validate_request_inputs(model.inputs, request.inputs, strip_required_text=True, check_number_step=True)
     total = sum(len(raw_audio_bytes(item.data)) for v in request.inputs.values() if isinstance(v, MediaValue) for item in v.items)
     if total > MAXIMUM_REQUEST_MEDIA_BYTES:
         raise ValueError("Video-generation media exceeds the 512 MiB request limit")

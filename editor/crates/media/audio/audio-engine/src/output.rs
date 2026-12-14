@@ -263,12 +263,28 @@ impl PlaybackWindow {
         if frame < self.start_frame {
             return None;
         }
-        let idx = self.chunks.partition_point(|(start, _)| *start <= frame);
-        let (c_start, data) = self.chunks.get(idx.checked_sub(1)?)?;
-        let offset = usize::try_from(frame - *c_start)
-            .ok()?
-            .checked_mul(CHANNELS)?;
-        Some((*data.get(offset)?, *data.get(offset + 1)?))
+        let mut idx = self
+            .chunks
+            .partition_point(|(start, _)| *start <= frame)
+            .saturating_sub(1);
+        self.sample_at_cursor(frame, &mut idx)
+    }
+
+    fn sample_at_cursor(&self, frame: u64, chunk_idx: &mut usize) -> Option<(f32, f32)> {
+        if frame < self.start_frame {
+            return None;
+        }
+        while let Some((c_start, data)) = self.chunks.get(*chunk_idx) {
+            if frame < *c_start {
+                return None;
+            }
+            if frame < c_start.saturating_add((data.len() / CHANNELS) as u64) {
+                let off = (frame - *c_start) as usize * CHANNELS;
+                return Some((data[off], data[off + 1]));
+            }
+            *chunk_idx += 1;
+        }
+        None
     }
 
     fn end_frame(&self) -> u64 {
@@ -391,36 +407,15 @@ fn write_output<T: Sample + FromSample<f32>>(
     let mut peaks = [0.0; CHANNELS];
     let is_playback = matches!(transport.kind, TransportKind::Playback { .. });
     let mut chunk_idx = samples.map_or(0, |w| {
-        if cursor < w.start_frame {
-            0
-        } else {
-            w.chunks
-                .partition_point(|(start, _)| *start <= cursor)
-                .saturating_sub(1)
-        }
+        w.chunks
+            .partition_point(|(start, _)| *start <= cursor)
+            .saturating_sub(1)
     });
     for frame in output.chunks_mut(channels) {
         let (left, right) = if cursor >= transport.end_frame {
             (0.0, 0.0)
         } else {
-            let sample = samples.and_then(|w| {
-                if cursor < w.start_frame {
-                    return None;
-                }
-                while let Some((c_start, data)) = w.chunks.get(chunk_idx) {
-                    let c_end = c_start.saturating_add((data.len() / CHANNELS) as u64);
-                    if cursor < *c_start {
-                        return None;
-                    }
-                    if cursor < c_end {
-                        let off = (cursor - *c_start) as usize * CHANNELS;
-                        return Some((data[off], data[off + 1]));
-                    }
-                    chunk_idx += 1;
-                }
-                None
-            });
-            // Playback underruns occupy device time. Audition waits for the mix.
+            let sample = samples.and_then(|w| w.sample_at_cursor(cursor, &mut chunk_idx));
             if sample.is_some() || is_playback {
                 cursor += 1;
             }

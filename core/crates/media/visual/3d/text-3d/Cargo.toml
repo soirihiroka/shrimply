@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [features]
-mesh = ["dep:ika-fonts", "dep:cairo", "dep:glib", "dep:lyon_tessellation", "dep:pango", "dep:pangocairo", "dep:tracing"]
+mesh = ["dep:ika-fonts", "dep:lyon_tessellation"]
 
 [dependencies]
 hashbrown.workspace = true
@@ -15,10 +15,5 @@ shrimply-scene-3d = { workspace = true }
 uuid = { workspace = true, features = ["v4", "serde"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-ika-fonts = { workspace = true, features = ["native"], optional = true }
-cairo = { workspace = true, features = ["freetype"], optional = true }
-glib = { workspace = true, optional = true }
+ika-fonts = { workspace = true, features = ["system"], optional = true }
 lyon_tessellation = { workspace = true, optional = true }
-pango = { workspace = true, features = ["v1_56"], optional = true }
-pangocairo = { workspace = true, optional = true }
-tracing = { workspace = true, optional = true }

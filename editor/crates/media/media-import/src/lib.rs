@@ -70,6 +70,14 @@ pub struct InspectionKey {
 struct MediaInspector;
 
 #[cfg(not(target_arch = "wasm32"))]
+fn inspection_cache() -> std::sync::MutexGuard<'static, HashMap<InspectionKey, MediaInfo>> {
+    INSPECTION_CACHE
+        .get_or_init(Mutex::default)
+        .lock()
+        .expect("media inspection cache lock poisoned")
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 impl Processor<InspectionKey> for MediaInspector {
     type Progress = ();
     type Output = MediaInfo;
@@ -80,10 +88,7 @@ impl Processor<InspectionKey> for MediaInspector {
         _context: &JobContext<Self::Progress>,
     ) -> Result<Self::Output, String> {
         approve_inspection(&key.path)?;
-        if let Some(info) = INSPECTION_CACHE
-            .get_or_init(Mutex::default)
-            .lock()
-            .expect("media inspection cache lock poisoned")
+        if let Some(info) = inspection_cache()
             .get(&key)
             .filter(|info| {
                 file_kind(&key.path) != Some(FileKind::Visual(VisualMediaKind::Ebi))
@@ -101,11 +106,7 @@ impl Processor<InspectionKey> for MediaInspector {
             },
             Time::from_nanos_i128(key.default_visual_duration_nanos),
         )?;
-        INSPECTION_CACHE
-            .get_or_init(Mutex::default)
-            .lock()
-            .expect("media inspection cache lock poisoned")
-            .insert(key, info.clone());
+        inspection_cache().insert(key, info.clone());
         Ok(info)
     }
 }
@@ -473,7 +474,9 @@ fn ebi_report(
     default_duration: Time,
     bundle: bool,
 ) -> Result<ebi_lang::DurationReport, String> {
-    let mut engine = ebi_engine(canvas_size);
+    let mut engine = ebi_lang::Engine::default();
+    engine.viewport.width = canvas_size.width.max(1);
+    engine.viewport.height = canvas_size.height.max(1);
     // Duration-only evaluation can omit resources used purely for drawing.
     let evaluate = |engine: &mut ebi_lang::Engine| {
         if bundle {
@@ -493,13 +496,6 @@ fn ebi_report(
             evaluate(&mut engine)
         })
         .map_err(|error| error.to_string())
-}
-
-fn ebi_engine(canvas_size: CanvasSize) -> ebi_lang::Engine {
-    let mut engine = ebi_lang::Engine::default();
-    engine.viewport.width = canvas_size.width.max(1);
-    engine.viewport.height = canvas_size.height.max(1);
-    engine
 }
 
 fn ebi_info(
@@ -831,31 +827,60 @@ pub fn vtt_ranges(cues: &[VttCue]) -> Vec<(Time, Time)> {
     cues.iter().map(|cue| (cue.start, cue.end)).collect()
 }
 
-fn validate_media_tracks<T, I: timeline_search::TimeSlice>(
+pub(crate) fn configure_video_item(
+    item: &mut VideoItem,
+    canvas: CanvasSize,
+    source_size: Option<UVec2>,
+    identity: bool,
+    content: VideoItemContent,
+    track_id: u32,
+    file: Asset,
+) {
+    let source_size = source_size.filter(|s| s.x > 0 && s.y > 0);
+    let transform = if identity {
+        Transform::from_resolved(ResolvedTransform::IDENTITY)
+    } else {
+        source_size
+            .map(|s| Transform::natural_size(canvas, s.x, s.y))
+            .unwrap_or_else(|| Transform::fill(canvas))
+    };
+    let size = source_size.unwrap_or_default();
+    item.transform = transform.clone();
+    item.default_transform = Some(transform);
+    if matches!(&content, VideoItemContent::LayeredImage(_)) {
+        item.sample_method =
+            TimelineValue::new_const(shrimply_property_model::VideoSampleMethod::Nearest);
+    }
+    (item.source_width, item.source_height) = (size.x, size.y);
+    item.content = content;
+    item.track_id = track_id;
+    item.file = file;
+}
+
+fn check_media_tracks<T, I: timeline_search::TimeSlice>(
     tracks: &[T],
-    items_of: impl Fn(&T) -> &[I],
+    items: impl Fn(&T) -> &[I],
     track_indices: &[usize],
-    available_streams: usize,
+    streams: usize,
     source: &Asset,
     label: &str,
-    start: Time,
-    end: Time,
+    range: std::ops::Range<Time>,
 ) -> Result<(), String> {
-    if available_streams < track_indices.len() {
+    if streams < track_indices.len() {
         return Err(format!(
-            "{} has {available_streams} {label} stream(s), but {} {label} track(s) are selected",
+            "{} has {streams} {label} stream(s), but {} {label} track(s) are selected",
             source.display(),
             track_indices.len()
         ));
     }
-    for &track_index in track_indices {
-        let Some(track) = tracks.get(track_index) else {
-            return Err(format!("{label} track {} does not exist", track_index + 1));
-        };
-        if timeline_search::collides(items_of(track), start, end) {
+    for &i in track_indices {
+        let track = tracks
+            .get(i)
+            .ok_or_else(|| format!("{label} track {} does not exist", i + 1))?;
+        if timeline_search::collides(items(track), range.start, range.end) {
             return Err(format!(
                 "media import collides with {label} track {}",
-                track_index + 1
+                i + 1
             ));
         }
     }
@@ -869,67 +894,49 @@ fn apply_video_to_tracks(
     start: Time,
     end: Time,
 ) -> Result<ImportResult, String> {
-    validate_media_tracks(
+    check_media_tracks(
         &project.video_tracks,
-        |track| &track.items,
+        |t| &t.items,
         track_indices,
         info.video_streams,
         &info.source,
         "video",
-        start,
-        end,
+        start..end,
     )?;
-
-    let mut selection = Vec::with_capacity(track_indices.len());
     let group_id = (track_indices.len() > 1).then(|| next_group_id(project));
-    for (stream_index, &track_index) in track_indices.iter().enumerate() {
-        let source_size = info
-            .video_sizes
-            .get(stream_index)
-            .copied()
-            .filter(|size| size.x > 0 && size.y > 0);
-        let transform = if matches!(
-            info.visual_kind,
-            Some(VisualMediaKind::Obj | VisualMediaKind::Gaussian)
-        ) {
-            Transform::from_resolved(ResolvedTransform::IDENTITY)
-        } else {
-            source_size
-                .map(|size| Transform::natural_size(project.canvas_size, size.x, size.y))
-                .unwrap_or_else(|| Transform::fill(project.canvas_size))
-        };
-        let size = source_size.unwrap_or_default();
-        let mut item = VideoItem::background_item(project.canvas_size, start, end);
-        item.source_duration = info.duration;
-        item.transform = transform.clone();
-        item.default_transform = Some(transform);
-        item.modifiers = modifiers_for_import(info);
-        if matches!(info.visual_kind, Some(VisualMediaKind::LayeredImage)) {
-            item.sample_method =
-                TimelineValue::new_const(shrimply_property_model::VideoSampleMethod::Nearest);
-        }
-        item.source_width = size.x;
-        item.source_height = size.y;
-        item.content = video_content_for_import(info);
-        item.group_id = group_id;
-        item.track_id = stream_index as u32;
-        item.file = info.source.clone();
-        let Some(track) = project.video_tracks.get_mut(track_index) else {
-            continue;
-        };
-        let item_index = insert_sorted(&mut track.items, item);
-        selection.push(ItemKey {
-            kind: TrackKind::Video,
-            track_index,
-            item_index,
-        });
-    }
-
+    let identity = matches!(
+        info.visual_kind,
+        Some(VisualMediaKind::Obj | VisualMediaKind::Gaussian)
+    );
+    let selection = track_indices
+        .iter()
+        .enumerate()
+        .map(|(stream, &track_index)| {
+            let mut item = VideoItem::background_item(project.canvas_size, start, end);
+            item.source_duration = info.duration;
+            item.modifiers = modifiers_for_import(info);
+            item.group_id = group_id;
+            configure_video_item(
+                &mut item,
+                project.canvas_size,
+                info.video_sizes.get(stream).copied(),
+                identity,
+                video_content_for_import(info),
+                stream as u32,
+                info.source.clone(),
+            );
+            let item_index = insert_sorted(&mut project.video_tracks[track_index].items, item);
+            ItemKey {
+                kind: TrackKind::Video,
+                track_index,
+                item_index,
+            }
+        })
+        .collect();
     Ok(ImportResult {
         selection,
         video: true,
-        audio: false,
-        captions: false,
+        ..Default::default()
     })
 }
 
@@ -940,42 +947,38 @@ fn apply_audio_to_tracks(
     start: Time,
     end: Time,
 ) -> Result<ImportResult, String> {
-    validate_media_tracks(
+    check_media_tracks(
         &project.audio_tracks,
-        |track| &track.items,
+        |t| &t.items,
         track_indices,
         info.audio_streams,
         &info.source,
         "audio",
-        start,
-        end,
+        start..end,
     )?;
-
-    let mut selection = Vec::with_capacity(track_indices.len());
     let group_id = (track_indices.len() > 1).then(|| next_group_id(project));
-    for (stream_index, &track_index) in track_indices.iter().enumerate() {
-        let item = AudioItem::builder(start, end)
-            .source_duration(info.duration)
-            .group_id(group_id)
-            .track_id(stream_index as u32)
-            .file(info.source.clone())
-            .build();
-        let Some(track) = project.audio_tracks.get_mut(track_index) else {
-            continue;
-        };
-        let item_index = insert_sorted(&mut track.items, item);
-        selection.push(ItemKey {
-            kind: TrackKind::Audio,
-            track_index,
-            item_index,
-        });
-    }
-
+    let selection = track_indices
+        .iter()
+        .enumerate()
+        .map(|(stream, &track_index)| {
+            let item = AudioItem::builder(start, end)
+                .source_duration(info.duration)
+                .group_id(group_id)
+                .track_id(stream as u32)
+                .file(info.source.clone())
+                .build();
+            let item_index = insert_sorted(&mut project.audio_tracks[track_index].items, item);
+            ItemKey {
+                kind: TrackKind::Audio,
+                track_index,
+                item_index,
+            }
+        })
+        .collect();
     Ok(ImportResult {
         selection,
-        video: false,
         audio: true,
-        captions: false,
+        ..Default::default()
     })
 }
 

@@ -71,7 +71,7 @@ impl Scene {
         self.media_refresh.redraw.set(true);
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.drop_preview = None;
+            self.external.drop_preview = None;
         }
         self.import_preview = None;
     }

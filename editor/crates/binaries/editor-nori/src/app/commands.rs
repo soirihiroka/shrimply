@@ -1,4 +1,7 @@
-use super::*;
+use super::{
+    clipboard::{CopyText, Request},
+    *,
+};
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_export_core::job::{Outcome, Update};
 use shrimply_inspector_core::InspectorTarget;
@@ -63,8 +66,6 @@ impl About {
         dialog
     }
 }
-
-use super::clipboard::{CopyText, Request};
 
 impl Dialog {
     pub(super) fn export_progress() -> Self {
@@ -540,12 +541,7 @@ impl App {
         event_loop: &ActiveEventLoop,
     ) -> Result<(), String> {
         #[cfg(not(target_arch = "wasm32"))]
-        if self
-            .ui
-            .dialog
-            .as_ref()
-            .is_some_and(|d| d.location.is_some())
-        {
+        if self.ui.dialog.as_ref().is_some_and(Dialog::has_location) {
             return self.location_action(index);
         }
         let action = Action::Choice(index);
@@ -1653,7 +1649,6 @@ fn show_media_folder(path: &Path) -> Result<(), String> {
     command.spawn().map(drop).map_err(|e| e.to_string())
 }
 #[cfg(target_arch = "wasm32")]
-
 pub(super) fn open_external(target: impl AsRef<std::ffi::OsStr>) -> Result<(), String> {
     let url = url::Url::parse(&target.as_ref().to_string_lossy()).map_err(|e| e.to_string())?;
     if !matches!(url.scheme(), "https" | "http") {

@@ -32,7 +32,7 @@ class RMSNorm(nn.Module):
         self.eps, self.gamma = eps, nn.Parameter(torch.ones(channels))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
-        return rms_norm(x.transpose(1, -1), self.gamma, self.eps).transpose(1, -1)
+        return rms_norm(x.transpose(1, -1), self.gamma, self.eps, cast_after=True).transpose(1, -1)
 
 
 class WaveNetResidualBlock(nn.Module):

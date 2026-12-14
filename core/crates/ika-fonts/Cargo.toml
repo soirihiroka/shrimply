@@ -14,3 +14,6 @@ shrimply-resource-pipeline.workspace = true
 parley = { workspace = true, optional = true, features = ["complex-scripts"] }
 skrifa = { version = "0.50", optional = true }
 flate2 = { workspace = true, optional = true }
+
+[dev-dependencies]
+tempfile.workspace = true

@@ -16,10 +16,6 @@ pub fn max_scroll_y(track_content_height: f64, height: f64) -> f64 {
     (track_content_height - visible_track_height(height)).max(0.0)
 }
 
-pub fn timeline_x(view: TimelineViewState) -> f64 {
-    view.timeline_x()
-}
-
 pub fn timeline_width(width: f64, view: TimelineViewState) -> f64 {
     (width - view.timeline_x() - TIMELINE_PADDING_RIGHT).max(0.0)
 }
@@ -84,13 +80,6 @@ impl TrackViewport {
         });
         (horizontal, vertical)
     }
-}
-
-pub fn ruler_scale(view: TimelineViewState) -> ruler::TimelineScale {
-    ruler::TimelineScale::new(
-        Time::from_seconds_f64(view.scroll_seconds),
-        Fraction::from(view.seconds_per_pixel),
-    )
 }
 
 pub fn x_to_time(x: f64, view: TimelineViewState) -> f64 {

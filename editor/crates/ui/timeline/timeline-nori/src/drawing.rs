@@ -34,17 +34,11 @@ pub struct TimelineInput<'a, 'b> {
     pub selected_gap: Option<TrackGap>,
     pub ruler_backdrop: crate::scene::RulerBackdrop,
     pub track_control_draw: &'a mut TrackControlDraw<'b>,
-    pub dragged_group: Option<&'a DraggedGroup>,
-    pub folded_drag: Option<&'a folded_sequence::FoldedDrag>,
-    pub(crate) move_preview: &'a mut MovePreview,
+    pub(crate) drags: &'a mut crate::scene::ActiveDrags,
     pub drag_pointer: Option<Vec2>,
     pub snap_moves: bool,
-    pub resize_drag: Option<&'a ResizeDrag>,
-    pub transition_drag: Option<&'a TransitionDrag>,
-    pub clip_transition_drag: Option<&'a ClipTransitionDrag>,
     pub focused_transition: Option<(crate::project::ItemAddress, TransitionSide)>,
     pub import_preview: Option<&'a TimelineImportPreview>,
-    pub cut_preview: Option<&'a TimelineCut>,
     pub live_recording: Option<&'a LiveRecordingDraw>,
     pub view: TimelineViewState,
     pub virtual_tracks: &'a [(TrackKind, usize)],
@@ -83,21 +77,15 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
     let timeline_empty = project.caption_tracks.iter().all(|t| t.items.is_empty())
         && project.video_tracks.iter().all(|t| t.items.is_empty())
         && project.audio_tracks.iter().all(|t| t.items.is_empty());
-    let ruler = ruler::Ruler::new(ruler::RulerDraw {
-        scale: ruler_scale(view),
+    let ruler = ruler::Ruler::new(
+        view,
+        project,
         timeline_x,
-        timeline_width: input.timeline_width,
+        input.timeline_width,
         content_height,
-        frame_step_seconds: project.frame_step(),
-        frame_rate: project.fps,
-        hide_zero_label: timeline_empty,
-        style: ruler::RulerStyle {
-            height: RULER_HEIGHT,
-            frame_tick_min_width: FRAME_TICK_MIN_WIDTH,
-            grid_color: theme.sidebar_shade,
-            label_color: theme.view_fg.alpha_multiply(RULER_LABEL_ALPHA),
-        },
-    });
+        timeline_empty,
+        &theme,
+    );
     ruler.draw_grid(painter);
     track_controls::draw_track_label_pane(
         painter,
@@ -133,6 +121,9 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
             animation_seconds: input.animation_seconds,
             border_color: theme.sidebar_border,
         };
+        let drags = input.drags;
+        let dragged_group = drags.active_group(view.drag_moved);
+        let folded_drag = drags.active_folded(view.drag_moved);
         draw_tracks(
             &draw,
             TrackDrawInput {
@@ -141,13 +132,13 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
                 theme,
                 selected_items: input.selected_items,
                 selected_nested_items: input.selected_nested_items,
-                move_preview: input.move_preview,
-                folded_drag: input.folded_drag,
+                move_preview: &drags.move_preview,
+                folded_drag,
                 selected_tracks: input.selected_tracks,
-                dragged_group: input.dragged_group,
-                resize_drag: input.resize_drag,
-                transition_drag: input.transition_drag,
-                clip_transition_drag: input.clip_transition_drag,
+                dragged_group,
+                resize_drag: drags.resize_drag.as_ref(),
+                transition_drag: drags.transition_drag.as_ref(),
+                clip_transition_drag: drags.clip_transition_drag.as_ref(),
                 focused_transition: input.focused_transition.as_ref(),
                 live_recording: input.live_recording,
                 visible_times: crate::math::visible_item_times(view, input.timeline_width),
@@ -200,41 +191,39 @@ pub(crate) fn draw_timeline(input: TimelineInput<'_, '_>) -> bool {
                 theme.sidebar_shade,
             );
         }
-        if input.dragged_group.is_some()
-            || input
-                .folded_drag
-                .is_some_and(|d| d.kind == folded_sequence::FoldedDragKind::Move)
-        {
-            input.move_preview.update_pointer(input.drag_pointer);
+        let dragged_group = drags.dragged_group.as_ref().filter(|_| view.drag_moved);
+        let folded_move = drags
+            .folded_drag
+            .as_ref()
+            .filter(|d| view.drag_moved && d.kind == folded_sequence::FoldedDragKind::Move);
+        if dragged_group.is_some() || folded_move.is_some() {
+            drags.move_preview.update_pointer(input.drag_pointer);
         }
-        if let Some(group) = input.dragged_group {
+        if let Some(group) = dragged_group {
             draw_dragged_group(
                 &draw,
                 project,
                 layout,
                 group,
                 input.virtual_tracks,
-                input.move_preview,
+                &mut drags.move_preview,
                 input.snap_moves,
             );
         }
-        if let Some(drag) = input
-            .folded_drag
-            .filter(|d| d.kind == folded_sequence::FoldedDragKind::Move)
-        {
+        if let Some(drag) = folded_move {
             draw_dragged_folded_items(
                 &draw,
                 project,
                 layout,
                 drag,
-                input.move_preview,
+                &mut drags.move_preview,
                 input.snap_moves,
             );
         }
-        if let Some(resize) = input.resize_drag {
+        if let Some(resize) = drags.resize_drag.as_ref() {
             draw_resize_drag(&draw, project, layout, input.virtual_tracks, resize);
         }
-        if let Some(cut) = input.cut_preview {
+        if let Some(cut) = drags.cut_preview.as_ref() {
             draw_cut_preview(
                 &track_painter,
                 layout,

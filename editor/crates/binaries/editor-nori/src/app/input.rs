@@ -1671,7 +1671,7 @@ impl App {
                     return;
                 }
                 Key::Named(NamedKey::Tab) => self.finish_number_edit(0),
-                Key::Character(ref k) if self.primary() && k.eq_ignore_ascii_case("f") => {
+                Key::Character(ref k) if primary && k.eq_ignore_ascii_case("f") => {
                     self.finish_number_edit(0)
                 }
                 _ => {
@@ -1793,7 +1793,7 @@ impl App {
             }
         }
         if key == Key::Named(NamedKey::Enter)
-            && !self.primary()
+            && !primary
             && self.accepts_text()
             && !self.code_focused()
             && self.text_field().is_some_and(TextField::is_multiline)
@@ -1870,7 +1870,7 @@ impl App {
             return;
         }
         if self.ui.dialog.is_none() && matches!(self.screen, Screen::Launcher(_)) {
-            if let Some(chord) = shortcut(&key, self.ui.modifiers, self.primary())
+            if let Some(chord) = shortcut(&key, self.ui.modifiers, primary)
                 && let Some(command) = shortcuts::resolve_in_focus(
                     &self.preferences,
                     Focus::Editor,
@@ -1885,9 +1885,7 @@ impl App {
                 self.refresh_catalog();
                 return;
             }
-            if self.primary()
-                && matches!(&key, Key::Character(value) if value.eq_ignore_ascii_case("f"))
-            {
+            if primary && matches!(&key, Key::Character(value) if value.eq_ignore_ascii_case("f")) {
                 self.ui.controls.focus(Some(Action::Search));
                 return;
             }
@@ -1923,7 +1921,7 @@ impl App {
         }
         if self.ui.dialog.is_none()
             && key == Key::Named(NamedKey::Tab)
-            && self.primary()
+            && primary
             && self
                 .layout()
                 .is_some_and(|layout| layout.inspector.is_some())

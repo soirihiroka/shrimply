@@ -26,9 +26,10 @@ def sinusoidal_freqs(dim: int, base: float = 10_000.0) -> Tensor:
     return 1.0 / (base ** (torch.arange(0, dim, 2, dtype=torch.float32) / dim))
 
 
-def rms_norm(x: Tensor, weight: Tensor, eps: float = 1e-6) -> Tensor:
+def rms_norm(x: Tensor, weight: Tensor, eps: float = 1e-6, *, cast_after: bool = False) -> Tensor:
     xf = x.float()
-    return (xf * torch.rsqrt(xf.square().mean(dim=-1, keepdim=True) + eps)).to(x.dtype) * weight
+    normed = xf * torch.rsqrt(xf.square().mean(dim=-1, keepdim=True) + eps)
+    return (normed * weight).to(x.dtype) if cast_after else normed.to(x.dtype) * weight
 
 
 def wavenet_residual(

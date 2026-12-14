@@ -15,10 +15,10 @@ from typing import Any, Literal, Protocol, TypeVar
 from uuid import UUID
 
 import env
-from pydantic import BaseModel
+from pydantic import BaseModel, TypeAdapter
 
 from api import gpu
-from api.protocol import ErrorEvent, QueuedEvent, encode_event
+from api.protocol import ErrorEvent, QueuedEvent, decode_event, encode_event
 
 type Service = Literal["3dtracking", "ocr", "pneuma", "sam2", "stt", "tts", "video_generation"]
 type WorkerState = Literal["reserved", "loading", "ready", "running", "decoding", "streaming", "stopped"]
@@ -949,7 +949,7 @@ def run_managed_job(
 def run_worker_job(
     job: ManagedJob, key: WorkerKey, profile: ResourceProfile, module_name: str, worker_args: tuple[object, ...],
     *, name: str, label: str, model_id: str, payload_fn: Callable[[], bytes | bytearray],
-    decode: Callable[[bytes], Any], make_progress: Callable[[str, str], BaseModel],
+    validator: TypeAdapter[Any], make_progress: Callable[[str, str], BaseModel],
     send_event: Callable[[Any], None], job_logger: logging.Logger,
     wait_ready: bool = True, prepare: Callable[[], None] | None = None,
     on_progress: Callable[[WorkerLease, Any, bool], bool] | None = None,
@@ -978,7 +978,7 @@ def run_worker_job(
             sent = True
         exit_err = (lambda: RuntimeError(f"{label} worker stopped unexpectedly")) if wait_ready else (lambda: EOFError(f"{label} worker exited without a result"))
         while True:
-            event = worker.receive(job, decode, exit_error=exit_err)
+            event = worker.receive(job, lambda b: decode_event(validator, b), exit_error=exit_err)
             kind = getattr(event, "kind", None)
             if kind == "result":
                 lease.complete()
@@ -1018,7 +1018,7 @@ def run_worker_job(
 def run_worker_loop(
     connection: Connection, device_name: str, *, worker_logger: logging.Logger, label: str,
     init: Callable[[Callable[[BaseModel], None]], _StateT],
-    handle: Callable[[bytes, _StateT, Callable[[BaseModel], None]], None],
+    handle: Callable[[bytes, _StateT, Callable[[BaseModel], None]], BaseModel | None],
     error_code: str, exit_on_error: bool = False, sanitize_errors: bool = False,
     init_oom_message: str | None = None,
 ) -> None:
@@ -1047,13 +1047,19 @@ def run_worker_loop(
                 payload = connection.recv_bytes()
             except EOFError:
                 break
+            result: BaseModel | None = None
             try:
-                handle(payload, state, send)
+                result = handle(payload, state, send)
             except Exception as exc:
+                gpu.clear_cuda_cache(device_name, collect=True)
                 report_error(f"{label} failed", error_code, exc)
                 if exit_on_error:
                     return
+                continue
             finally:
                 del payload
-                gpu.clear_cuda_cache(device_name, collect=True)
+            gpu.clear_cuda_cache(device_name, collect=True)
+            if result is not None:
+                send(result)
+                del result
         worker_logger.info("%s worker pid=%d shutting down", label, os.getpid())

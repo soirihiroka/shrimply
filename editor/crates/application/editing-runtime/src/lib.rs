@@ -19,9 +19,9 @@ use shrimply_editing_api::imports;
 use shrimply_editing_api::preview::revision as content_revision;
 use shrimply_editing_api::protocol::{
     ActiveScopeSnapshot, AnalyzeTransparentFillRequest, AnalyzeTransparentFillResponse,
-    BridgeCommand, CaptionCueInput, CollisionBehavior, EditOperationResult, EditRequest,
-    EditResponse, GenerateTtsRequest, GetManimClipRequest, InsertCaptionsRequest,
-    ListSttModelsResponse, ListTtsModelsResponse, LiveSnapshot, ManimClipResponse,
+    BridgeCommand, CaptionCueInput, CollisionBehavior, EditRequest, EditResponse,
+    GenerateTtsRequest, GetManimClipRequest, InsertCaptionsRequest, ListSttModelsResponse,
+    ListTtsModelsResponse, LiveSnapshot, ManimClipResponse,
     ManimParameterValue as ProtocolManimParameterValue, MediaRewrites, PlayerSnapshot,
     ReloadManimSourceRequest, ReloadManimSourceResponse, ScopeRef, SessionState, SessionUpdates,
     SessionVersion, SetManimClipRequest, TranscribeAudioRequest, TtsInputValue, ViewFrameResponse,
@@ -964,21 +964,8 @@ pub(crate) fn single_op_edit_response(
     operation: &str,
     mutation: shrimply_editing_api::edit::MutationResult,
 ) -> Result<Value, String> {
-    let item_ids: HashSet<Uuid> = mutation.changed_item_ids.into_iter().collect();
-    let mut presentations =
-        shrimply_editing_api::query::presentations_affected_by_items(project, &item_ids)?;
-    let changed_addresses = presentations.iter().map(|c| c.address.clone()).collect();
-    presentations.extend(mutation.deleted_presentations);
     to_json(&EditResponse {
-        operations: vec![EditOperationResult {
-            details: None,
-            index: 0,
-            operation: operation.to_owned(),
-            changed_addresses,
-            deleted_addresses: mutation.deleted_addresses,
-            changed_tracks: mutation.changed_tracks,
-            presentations,
-        }],
+        operations: vec![mutation.to_operation_result(project, 0, operation)?],
         duration: shrimply_editing_api::query::frame_time_from_time(
             project.duration(),
             project.fps,

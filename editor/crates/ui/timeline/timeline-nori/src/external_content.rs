@@ -222,8 +222,8 @@ fn store_clipboard_bytes(bytes: &[u8], extension: &str) -> Result<PathBuf, Strin
 
 impl crate::scene::Scene {
     fn fail_external_batch(&mut self, batch: BatchId, error: Option<String>) {
-        self.external_owned_files.remove(&batch);
-        self.external_import_events.push_back(ExternalImportEvent {
+        self.external.owned_files.remove(&batch);
+        self.external.import_events.push_back(ExternalImportEvent {
             batch,
             retained_paths: None,
         });
@@ -276,29 +276,29 @@ impl crate::scene::Scene {
         if !files.is_empty() && files.len() == paths.len() {
             destination = destination.staged_sources();
         }
-        let started = self.external_imports.enqueue_destination(
+        let started = self.external.imports.enqueue_destination(
             paths,
             &self.project.borrow(),
             destination,
             self.default_visual_duration,
         )?;
         if !files.is_empty() {
-            self.external_owned_files.insert(started.batch, files);
+            self.external.owned_files.insert(started.batch, files);
         }
         Ok(started)
     }
 
     pub fn confirm_import_remux(&mut self, batch: BatchId, accepted: bool) -> Result<(), String> {
-        self.external_imports.confirm_remux(batch, accepted)
+        self.external.imports.confirm_remux(batch, accepted)
     }
 
     pub(crate) fn download_at(&mut self, url: String, placement: Placement) -> BatchId {
-        let batch = self.external_imports.reserve_batch();
+        let batch = self.external.imports.reserve_batch();
         let (sender, receiver) = mpsc::channel();
         std::thread::spawn(move || {
             let _ = sender.send(download_image(&url));
         });
-        self.external_downloads.push_back(PendingDownload {
+        self.external.downloads.push_back(PendingDownload {
             receiver,
             placement,
             batch,
@@ -309,7 +309,7 @@ impl crate::scene::Scene {
     /// Finish accepted file drops even while the timeline surface is detached.
     pub fn poll_external_content(&mut self) -> bool {
         let mut changed = false;
-        if let Some(download) = self.external_downloads.front() {
+        if let Some(download) = self.external.downloads.front() {
             match download.receiver.try_recv() {
                 Ok(result) => {
                     let pending = self
@@ -318,11 +318,11 @@ impl crate::scene::Scene {
                         .expect("external download exists");
                     let enqueued = result.and_then(|(file, url)| {
                         let path = file.path().to_path_buf();
-                        self.external_owned_files.insert(pending.batch, vec![file]);
+                        self.external.owned_files.insert(pending.batch, vec![file]);
                         let project = self.project.borrow();
                         let destination =
                             crate::import_queue::destination(&project, pending.placement)?;
-                        self.external_imports.enqueue_batch(
+                        self.external.imports.enqueue_batch(
                             pending.batch,
                             vec![path],
                             &project,
@@ -363,13 +363,13 @@ impl crate::scene::Scene {
                 completion.result,
             ) {
                 Ok(()) => {
-                    self.external_imports.finish_owned_sources(
-                        self.external_owned_files
+                    self.external.imports.finish_owned_sources(
+                        self.external.owned_files
                             .remove(&completion.batch)
                             .unwrap_or_default(),
                         &completion.paths,
                     );
-                    self.external_import_events.push_back(ExternalImportEvent {
+                    self.external.import_events.push_back(ExternalImportEvent {
                         batch: completion.batch,
                         retained_paths: Some(completion.paths),
                     });
@@ -384,11 +384,11 @@ impl crate::scene::Scene {
     pub fn drain_external_import_events(
         &mut self,
     ) -> impl Iterator<Item = ExternalImportEvent> + '_ {
-        self.external_import_events.drain(..)
+        self.external.import_events.drain(..)
     }
 
     pub fn take_source_deletion(&mut self) -> Option<SourceDeletion> {
-        self.external_imports.take_source_deletion()
+        self.external.imports.take_source_deletion()
     }
 
     pub fn drop_bin_files(&mut self, payload: String, point: Vec2) -> Result<(), String> {
@@ -400,7 +400,7 @@ impl crate::scene::Scene {
             let (project_path, paths) =
                 files.ok_or("Invalid drag payload or files belong to a different project")?;
             let destination = self.external_files_destination(Some(point))?;
-            self.external_imports.enqueue_project_files(
+            self.external.imports.enqueue_project_files(
                 project_path,
                 paths,
                 destination,

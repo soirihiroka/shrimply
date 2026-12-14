@@ -49,31 +49,35 @@ impl Text {
     }
 }
 
-macro_rules! inspector_field {
-    ($self:expr, $action:expr, $($mut:ident)? ; $get:ident, $text:ident) => {
-        match $action {
-            Action::InspectorText(i) => Some(& $($mut)? $self.inspector_state.fields.$get(&i)?.field),
+impl Editor {
+    pub(crate) fn inspector_field(&self, action: Action) -> Option<&TextField> {
+        match action {
+            Action::InspectorText(i) => Some(&self.inspector_state.fields.get(&i)?.field),
             Action::ExpressionText(i, part) => Some(
-                $self
-                    .inspector_state
+                self.inspector_state
                     .graphs
                     .expressions
                     .active
-                    .$get(&i)?
-                    .$text(part),
+                    .get(&i)?
+                    .text(part),
             ),
             _ => None,
         }
-    };
-}
-
-impl Editor {
-    pub(crate) fn inspector_field(&self, action: Action) -> Option<&TextField> {
-        inspector_field!(self, action, ; get, text)
     }
 
     pub(super) fn inspector_field_mut(&mut self, action: Action) -> Option<&mut TextField> {
-        inspector_field!(self, action, mut ; get_mut, text_mut)
+        match action {
+            Action::InspectorText(i) => Some(&mut self.inspector_state.fields.get_mut(&i)?.field),
+            Action::ExpressionText(i, part) => Some(
+                self.inspector_state
+                    .graphs
+                    .expressions
+                    .active
+                    .get_mut(&i)?
+                    .text_mut(part),
+            ),
+            _ => None,
+        }
     }
 
     pub(super) fn update_text(&mut self, index: usize) -> Result<(), String> {

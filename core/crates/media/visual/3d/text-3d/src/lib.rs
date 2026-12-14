@@ -9,7 +9,7 @@ use shrimply_scene_3d::{PbrMaterial, Transform3d};
 #[cfg(all(feature = "mesh", not(target_arch = "wasm32")))]
 mod mesh;
 #[cfg(all(feature = "mesh", not(target_arch = "wasm32")))]
-pub use ika_fonts::native::register_application_font;
+pub use ika_fonts::register_application_font;
 #[cfg(all(feature = "mesh", not(target_arch = "wasm32")))]
 pub use mesh::{Geometry, Text3dError, generate_mesh};
 

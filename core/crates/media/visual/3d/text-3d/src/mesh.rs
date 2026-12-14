@@ -1,12 +1,14 @@
 use super::*;
-use ika_fonts::native as fonts;
+use ika_fonts::{
+    portable::{Alignment, shaping},
+    typography::FontStyle,
+};
 use lyon_tessellation::{
     FillOptions, FillRule, FillTessellator, VertexBuffers,
     geometry_builder::{BuffersBuilder, Positions},
     math::{Point, point},
     path::Path as LyonPath,
 };
-use pango::Alignment;
 use panko::Vec2;
 use shrimply_scene_3d::{
     ObjMesh,
@@ -98,7 +100,7 @@ pub fn generate_mesh(geometry: &Geometry<'_>) -> Result<ObjMesh, Text3dError> {
 }
 
 fn outline(geometry: &Geometry<'_>) -> Result<LyonPath, Text3dError> {
-    let native = fonts::shaping::layout(
+    let shaped = shaping::shape(
         &geometry
             .font_families
             .iter()
@@ -106,12 +108,12 @@ fn outline(geometry: &Geometry<'_>) -> Result<LyonPath, Text3dError> {
             .collect::<Vec<_>>()
             .into(),
         geometry.text,
-        &fonts::shaping::Options {
+        &shaping::Options {
             weight: geometry.font_weight.round().clamp(1., 1000.) as i32,
             style: match geometry.font_style {
-                TextFontStyle::Normal => pango::Style::Normal,
-                TextFontStyle::Italic => pango::Style::Italic,
-                TextFontStyle::Oblique => pango::Style::Oblique,
+                TextFontStyle::Normal => FontStyle::Normal,
+                TextFontStyle::Italic => FontStyle::Italic,
+                TextFontStyle::Oblique => FontStyle::Oblique,
             },
             variations: geometry
                 .font_variations
@@ -128,7 +130,8 @@ fn outline(geometry: &Geometry<'_>) -> Result<LyonPath, Text3dError> {
             vertical: geometry.direction == TextDirection::Vertical,
             alignment: match geometry.direction {
                 TextDirection::Horizontal => match geometry.h_align {
-                    TextHorizontalAlign::Left | TextHorizontalAlign::Fill => Alignment::Left,
+                    TextHorizontalAlign::Left => Alignment::Left,
+                    TextHorizontalAlign::Fill => Alignment::Justify,
                     TextHorizontalAlign::Center => Alignment::Center,
                     TextHorizontalAlign::Right => Alignment::Right,
                 },
@@ -138,13 +141,10 @@ fn outline(geometry: &Geometry<'_>) -> Result<LyonPath, Text3dError> {
                     VerticalAlign::Bottom => Alignment::Right,
                 },
             },
-            justify: geometry.direction == TextDirection::Horizontal
-                && geometry.h_align == TextHorizontalAlign::Fill,
-            ..fonts::shaping::Options::new(LAYOUT_EM_SIZE)
+            ..shaping::Options::new(LAYOUT_EM_SIZE)
         },
     )
     .map_err(Text3dError)?;
-    let shaped = native.shaped().map_err(Text3dError)?;
     let min = Vec2::new(
         (shaped.bounds[0] - shaped.origin[0]) as f32,
         (shaped.bounds[1] - shaped.origin[1]) as f32,

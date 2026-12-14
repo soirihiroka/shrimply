@@ -323,14 +323,17 @@ impl ObjRenderSession {
         let mut tex_coords_0 = Vec::with_capacity(total_vertices);
         let mut tex_coords_1 = Vec::with_capacity(total_vertices);
         let mut colors = Vec::with_capacity(total_vertices);
-        let mut push_range = |mesh: &shrimply_scene_3d::ObjMesh, range: std::ops::Range<usize>| {
-            positions.extend_from_slice(&mesh.positions[range.clone()]);
-            normals.extend_from_slice(&mesh.normals[range.clone()]);
-            tangents.extend_from_slice(&mesh.tangents[range.clone()]);
-            tex_coords_0.extend_from_slice(&mesh.tex_coords_0[range.clone()]);
-            tex_coords_1.extend_from_slice(&mesh.tex_coords_1[range.clone()]);
-            colors.extend_from_slice(&mesh.colors[range]);
-        };
+        macro_rules! push_range {
+            ($mesh:expr, $range:expr) => {{
+                let r = $range;
+                positions.extend_from_slice(&$mesh.positions[r.clone()]);
+                normals.extend_from_slice(&$mesh.normals[r.clone()]);
+                tangents.extend_from_slice(&$mesh.tangents[r.clone()]);
+                tex_coords_0.extend_from_slice(&$mesh.tex_coords_0[r.clone()]);
+                tex_coords_1.extend_from_slice(&$mesh.tex_coords_1[r.clone()]);
+                colors.extend_from_slice(&$mesh.colors[r]);
+            }};
+        }
         let mut geometries = Vec::with_capacity(unique_geometry.len().max(1));
 
         let atlas_width = unique_geometry
@@ -392,14 +395,14 @@ impl ObjRenderSession {
                 let vertex_offset = u32::try_from(positions.len())
                     .map_err(|_| Render3dError::message("3D vertex offset overflow"))?;
                 let primitive_count = if uniform_opaque.is_some() {
-                    push_range(mesh, 0..count);
+                    push_range!(mesh, 0..count);
                     u32::try_from(mesh.materials.len())
                         .map_err(|_| Render3dError::message("3D primitive count overflow"))?
                 } else {
                     let mut prims = 0_u32;
                     for (tri, material) in mesh.materials.iter().enumerate() {
                         if is_opaque(material, force_any_hit) == opaque {
-                            push_range(mesh, tri * 3..tri * 3 + 3);
+                            push_range!(mesh, tri * 3..tri * 3 + 3);
                             prims = prims.checked_add(1).ok_or_else(|| {
                                 Render3dError::message("3D primitive count overflow")
                             })?;

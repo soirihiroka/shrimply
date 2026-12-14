@@ -112,19 +112,18 @@ impl AlphaEncoder {
     pub(super) fn compress_scratch(&mut self) -> Result<Vec<u8>, String> {
         self.compressor.reset();
         let mut out = Vec::with_capacity((self.scratch.len() / 4).max(64));
-        while self
-            .compressor
-            .compress_vec(
-                &self.scratch[self.compressor.total_in() as usize..],
-                &mut out,
-                FlushCompress::Finish,
-            )
-            .map_err(|e| e.to_string())?
-            != Status::StreamEnd
-        {
+        loop {
+            let consumed = self.compressor.total_in() as usize;
+            if self
+                .compressor
+                .compress_vec(&self.scratch[consumed..], &mut out, FlushCompress::Finish)
+                .map_err(|e| e.to_string())?
+                == Status::StreamEnd
+            {
+                return Ok(out);
+            }
             out.reserve(out.capacity().max(64));
         }
-        Ok(out)
     }
 }
 

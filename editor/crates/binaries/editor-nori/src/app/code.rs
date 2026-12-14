@@ -7,62 +7,35 @@ use winit::{
     keyboard::{Key, NamedKey},
 };
 
-impl CodeField {
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn selection_bytes(&self) -> [usize; 2] {
-        let text = self.editor.input_text();
-        let selection = self.editor.selection_utf16();
-        [selection.start, selection.end].map(|offset| ebi_editor::byte_at_utf16(text, offset))
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn selection_chars(&self) -> [usize; 2] {
-        let text = self.editor.input_text();
-        [self.editor.anchor_utf16(), self.editor.caret_utf16()].map(|offset| {
-            text[..ebi_editor::byte_at_utf16(text, offset)]
-                .chars()
-                .count()
-        })
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn select_chars(&mut self, anchor: usize, focus: usize) {
-        let [anchor, focus] = [anchor, focus].map(|end| {
-            self.editor
-                .input_text()
-                .chars()
-                .take(end)
-                .map(char::len_utf16)
-                .sum()
-        });
-        self.editor.select_utf16(anchor, focus);
-    }
-}
-
-macro_rules! code_field {
-    ($self:expr, $id:expr, $($mut:ident)? ; $current:ident, $get:ident) => {
-        match $id {
-            CodeId::Script => Some(& $($mut)? $self.code.$current()?.view),
+impl Editor {
+    fn field(&self, id: CodeId) -> Option<&CodeField> {
+        match id {
+            CodeId::Script => Some(&self.code.current()?.view),
             CodeId::Expression(i) => Some(
-                & $($mut)? $self
+                &self
                     .inspector_state
                     .graphs
                     .expressions
                     .active
-                    .$get(&i)?
+                    .get(&i)?
                     .field,
             ),
         }
-    };
-}
-
-impl Editor {
-    fn field(&self, id: CodeId) -> Option<&CodeField> {
-        code_field!(self, id, ; current, get)
     }
 
     pub(super) fn field_mut(&mut self, id: CodeId) -> Option<&mut CodeField> {
-        code_field!(self, id, mut ; current_mut, get_mut)
+        match id {
+            CodeId::Script => Some(&mut self.code.current_mut()?.view),
+            CodeId::Expression(i) => Some(
+                &mut self
+                    .inspector_state
+                    .graphs
+                    .expressions
+                    .active
+                    .get_mut(&i)?
+                    .field,
+            ),
+        }
     }
 
     fn code_edited(&mut self, id: CodeId) {

@@ -49,6 +49,32 @@ impl MutationResult {
             changed_tracks,
         }
     }
+
+    pub fn to_operation_result(
+        &self,
+        project: &Project,
+        index: usize,
+        operation: &str,
+    ) -> Result<crate::protocol::EditOperationResult, String> {
+        let mut presentations = crate::query::presentations_affected_by_items(
+            project,
+            &self.changed_item_ids.iter().copied().collect(),
+        )?;
+        let mut changed_addresses: Vec<_> =
+            presentations.iter().map(|c| c.address.clone()).collect();
+        changed_addresses.sort_by_key(crate::query::clip_sort_key);
+        changed_addresses.dedup();
+        presentations.extend(self.deleted_presentations.clone());
+        Ok(crate::protocol::EditOperationResult {
+            details: self.details.clone(),
+            index,
+            operation: operation.to_owned(),
+            changed_addresses,
+            deleted_addresses: self.deleted_addresses.clone(),
+            changed_tracks: self.changed_tracks.clone(),
+            presentations,
+        })
+    }
 }
 
 pub(crate) fn snap_to_sequence_path(
@@ -303,10 +329,10 @@ pub fn apply_non_import(
             )?;
             let result =
                 edit::move_item(project, address, Some(&destination), local, req.collision)?;
-            Ok(changed_after_insert(
+            Ok(changed_after_optional_track(
                 project,
                 &result,
-                &destination,
+                Some(&destination),
                 deleted,
             ))
         }
@@ -343,10 +369,10 @@ pub fn apply_non_import(
                 req.collision,
             )?;
             let result = edit::trim_item(project, address, start, end, req.collision)?;
-            Ok(changed_after_insert(
+            Ok(changed_after_optional_track(
                 project,
                 &result,
-                &address.track(),
+                Some(&address.track()),
                 deleted,
             ))
         }
@@ -723,7 +749,7 @@ fn insert_text(
     ))
 }
 
-fn validate_target_track(
+pub(crate) fn validate_target_track(
     project: &Project,
     track: &ModelTrackAddress,
     expected: ItemKind,
@@ -1134,15 +1160,6 @@ pub(crate) fn changed(item_id: Uuid) -> MutationResult {
         changed_item_ids: vec![item_id],
         ..Default::default()
     }
-}
-
-fn changed_after_insert(
-    project: &Project,
-    result: &ItemAddress,
-    requested_track: &ModelTrackAddress,
-    deleted: Vec<ClipSummary>,
-) -> MutationResult {
-    changed_after_optional_track(project, result, Some(requested_track), deleted)
 }
 
 fn changed_after_optional_track(

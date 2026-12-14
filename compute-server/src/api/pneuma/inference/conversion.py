@@ -18,8 +18,7 @@ from api.pneuma.inference.models_v2 import SpeakerConditionedSynthesizer
 from api.pneuma.inference.models_v3 import PneumaModel, build_synthesizer
 from api.pneuma.inference.runtime import (
     ModelVersion, PitchMethod, chunk_config, convert_legacy_inference_checkpoint,
-    empty_cache, get_device, hubert_output_layer, load_inference_checkpoint,
-    to_half_or_float, use_half_precision,
+    get_device, hubert_output_layer, load_inference_checkpoint, to_half_or_float, use_half_precision,
 )
 
 logger = logging.getLogger("shrimply.pneuma")
@@ -111,7 +110,7 @@ def _synthesize_segment(
         )
         segment = np.asarray(out[0, 0].cpu().float().numpy(), dtype=np.float32)
     del feats, p_len_t, padding_mask
-    empty_cache()
+    gpu.clear_cuda_cache(device)
     return segment
 
 
@@ -212,7 +211,7 @@ def convert_voice_iter(
         if audio_opt.size and (peak := float(np.abs(audio_opt).max())) > 0.99:
             audio_opt = np.asarray(audio_opt / peak * 0.99, dtype=np.float32)
         del coarse_pitch, continuous_f0
-        empty_cache()
+        gpu.clear_cuda_cache(device)
         yield "success", "Conversion completed.", (model.target_sr, audio_opt)
     except Exception as err:
         yield "error", _format_error("converting audio", err), None

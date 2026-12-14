@@ -300,7 +300,8 @@ pub(crate) fn transcode_bytes_to_opus(
     let input_path = output_path.with_file_name(format!("input.{extension}"));
     fs::write(&input_path, bytes).map_err(|e| format!("Could not save temporary audio: {e}"))?;
     let result = (|| {
-        let (samples, sample_rate) = decode_stereo(&input_path, Some(output_rate.unwrap_or(OPUS_RATE)))?;
+        let (samples, sample_rate) =
+            decode_stereo(&input_path, Some(output_rate.unwrap_or(OPUS_RATE)))?;
         encode_audio(
             output_path,
             &samples,
@@ -490,7 +491,10 @@ fn fill_packed<T: ffmpeg::frame::audio::Sample + Copy>(
 {
     let total = frame.samples();
     let dst = &mut frame.plane_mut::<(T, T)>(0)[..total];
-    for (out, ch) in dst.iter_mut().zip(samples[..valid * CHANNELS].as_chunks::<CHANNELS>().0) {
+    for (out, ch) in dst
+        .iter_mut()
+        .zip(samples[..valid * CHANNELS].as_chunks::<CHANNELS>().0)
+    {
         *out = (
             convert(ch[0].clamp(-1.0, 1.0)),
             convert(ch[1].clamp(-1.0, 1.0)),

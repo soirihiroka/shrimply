@@ -13,7 +13,7 @@ from api.gpu import generate_token_ids
 
 _FALLBACK_RE = re.compile(r'([^\s":.,]+?)"?\s*:\s*([\d.]+)')
 _MELANCHOLIC_WORDS = frozenset(("低落", "melancholy", "melancholic", "depression", "depressed", "gloomy"))
-type _Score = Annotated[float, Field(default=0.0, ge=0.0, le=1.2)]
+type _Score = Annotated[float, Field(ge=0.0, le=1.2)]
 
 
 class EmotionScores(BaseModel):

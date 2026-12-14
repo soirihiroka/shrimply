@@ -9,7 +9,6 @@ from api.media import AudioUpload, raw_audio_bytes
 
 type InputPurpose = Literal["text", "duration", "speed_factor"]
 type MediaKind = Literal["image", "video", "audio"]
-type Audio = AudioUpload
 
 _T = TypeVar("_T")
 
@@ -290,22 +289,16 @@ def validate_input_value(
 
 def validate_request_inputs(
     definitions_list: Sequence[AnyInputDefinition], inputs: Mapping[str, Any],
-    *, strip_required_text: bool = False, check_number_step: bool = False, require_all_visible: bool = False,
-) -> dict[str, AnyInputDefinition]:
+    *, strip_required_text: bool = False, check_number_step: bool = False,
+) -> None:
     defs = {item.key: item for item in definitions_list}
     active = {k for k, d in defs.items() if is_input_visible(d, inputs)}
     if unknown := inputs.keys() - active:
         raise ValueError(f"Unknown or inactive inputs: {sorted(unknown)}")
-    if require_all_visible:
-        if missing := active - inputs.keys():
-            raise ValueError(f"Missing inputs: {sorted(missing)}")
-    else:
-        for k in active:
-            if isinstance(defn := defs[k], (TextInput, AudioInput)) and defn.required and k not in inputs:
-                raise ValueError(f"Missing required input {k}")
+    if missing := active - inputs.keys():
+        raise ValueError(f"Missing inputs: {sorted(missing)}")
     for k, val in inputs.items():
         validate_input_value(defs[k], val, strip_required_text=strip_required_text, check_number_step=check_number_step)
-    return defs
 
 
 def vis(input_key: str, *values: str | bool) -> VisibleWhen:

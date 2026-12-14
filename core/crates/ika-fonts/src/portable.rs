@@ -562,6 +562,71 @@ pub fn visit_glyphs<B: Brush>(
     walk_glyphs(glyphs, false, visit)
 }
 
+/// Visit every positioned glyph in visual order together with its source UTF-8 cluster range.
+pub fn visit_clusters<B: Brush>(
+    glyphs: &GlyphRun<'_, B>,
+    mut visit: impl FnMut(std::ops::Range<usize>, PositionedGlyph<'_>) -> Result<(), String>,
+) -> Result<(), String> {
+    let run = glyphs.run();
+    let font = run.font();
+    let synthesis = run.synthesis();
+    let face = parse_face(font)?;
+    let outlines = face.outline_glyphs();
+    let size = Size::new(run.font_size());
+    let colors = face.color_glyphs();
+    let bitmaps = face.bitmap_strikes();
+    let coords: Arc<[NormalizedCoord]> = run
+        .normalized_coords()
+        .iter()
+        .map(|c| NormalizedCoord::from_bits(c.to_bits()))
+        .collect();
+    let mut key = GlyphKey {
+        font: font.data.id(),
+        face: font.index,
+        id: 0,
+        size: run.font_size().to_bits(),
+        skew: synthesis
+            .skew()
+            .map_or(0., |angle| angle.to_radians().tan())
+            .to_bits(),
+        embolden: synthesis.embolden(),
+        coords: coords.clone(),
+    };
+    let mut offset = glyphs.offset();
+    let baseline = glyphs.baseline();
+    for cluster in run.visual_clusters() {
+        let range = cluster.text_range();
+        for glyph in cluster.glyphs() {
+            let id = glyph.id.into();
+            let outline = outlines.get(id);
+            let position = [offset + glyph.x, baseline + glyph.y];
+            offset += glyph.advance;
+            let positioned = if outline.is_none()
+                || colors.get(id).is_some()
+                || bitmaps.glyph_for_size(size, id).is_some()
+            {
+                PositionedGlyph::Raster(RasterGlyph {
+                    font,
+                    id: glyph.id,
+                    position,
+                    size: run.font_size(),
+                    coords: coords.clone(),
+                })
+            } else {
+                key.id = glyph.id;
+                PositionedGlyph::Outline(OutlineGlyph {
+                    key: key.clone(),
+                    position,
+                    glyph: outline.expect("outline checked above"),
+                    collection: outlines.clone(),
+                })
+            };
+            visit(range.clone(), positioned)?;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn parse_face(font: &FontData) -> Result<FontRef<'_>, String> {
     FontRef::from_index(font.data.as_ref(), font.index).map_err(|e| format!("text font: {e}"))
 }

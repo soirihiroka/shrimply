@@ -215,7 +215,7 @@ def parse_request(request: SynthesisRequest) -> ModelRequest:
     inp = request.inputs
     if (model := _MODELS_BY_ID.get(request.model)) is None:
         raise ValueError(f"Unknown text-to-speech model {request.model}")
-    validate_request_inputs(model.inputs, inp, require_all_visible=True)
+    validate_request_inputs(model.inputs, inp)
     if request.model in ("IndexTeam/IndexTTS-2", "IndexTeam/IndexTTS-2.5"):
         mid = INDEX_MODEL_VALIDATOR.validate_python(request.model)
         tmode = get_select(inp, "timing_mode")
