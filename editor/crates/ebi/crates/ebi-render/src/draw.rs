@@ -519,10 +519,10 @@ impl Command {
     fn pixel_bounds(&self) -> Rect {
         match self {
             Self::Mesh(_, bounds, _) => *bounds,
-            Self::Draw(draw)
-                if draw.geometry.outline.is_some()
-                    || matches!(draw.payload, Payload::Stroke(..)) =>
-            {
+            Self::Draw(draw) if let Some(outline) = &draw.geometry.outline => {
+                transformed_rect(draw.geometry.transform, outline.bounds()).inflate(1., 1.)
+            }
+            Self::Draw(draw) if matches!(draw.payload, Payload::Stroke(..)) => {
                 transformed_rect(draw.geometry.transform, draw.geometry.bounds)
             }
             Self::Draw(draw) => bounds_of(draw.geometry.mesh.vertices.iter().map(|&p| {
@@ -692,17 +692,26 @@ impl Context {
     }
 }
 
+enum BoxKind<'a> {
+    Fill(&'a Paint),
+    Surface(Surface),
+}
+
 enum PathKind<'a> {
-    Fill(&'a Paint, Option<Fraction>),
+    Fill(&'a Paint),
     Stroke(&'a Paint, StrokeOptions),
     Surface(Surface),
 }
 
+#[derive(Clone, Copy)]
+enum PathSource<'a> {
+    Prepared(&'a geometry::PreparedPath),
+    Transient(&'a Path),
+}
+
 pub(crate) struct MarkerMesh {
-    radius: Fraction,
-    tolerance: f32,
-    mesh: Mesh,
-    work: usize,
+    quad: [u32; 4],
+    mesh: Arc<Mesh>,
 }
 
 pub(crate) struct Drawing<'a> {
@@ -781,31 +790,175 @@ impl<'a> Drawing<'a> {
         Ok(())
     }
 
+    fn quad_mesh(&mut self, quad: Rect) -> Arc<Mesh> {
+        let key = [
+            quad.min.x.to_bits(),
+            quad.min.y.to_bits(),
+            quad.max.x.to_bits(),
+            quad.max.y.to_bits(),
+        ];
+        if let Some(cached) = &self.renderer.marker_mesh
+            && cached.quad == key
+        {
+            return Arc::clone(&cached.mesh);
+        }
+        let mesh = Arc::new(Mesh {
+            vertices: corners(quad).to_vec(),
+            indices: vec![0, 1, 2, 2, 3, 0],
+        });
+        self.renderer.marker_mesh = Some(MarkerMesh {
+            quad: key,
+            mesh: Arc::clone(&mesh),
+        });
+        mesh
+    }
+
+    fn finish_draw(&mut self, context: &Context, draw: Primitive) -> Result<(), String> {
+        let work = match &draw.payload {
+            Payload::Surface(s) => Some((s.work(), s.material().backdrop.is_some())),
+            _ => None,
+        };
+        let command = Command::Draw(Box::new(draw));
+        if let Some((work, backdrop)) = work
+            && let Some(bounds) = command.pixel_bounds().intersection(&context.viewport)
+        {
+            let resolve = if backdrop {
+                raster_area(context.viewport)
+            } else {
+                0
+            };
+            self.charge(
+                raster_area(bounds)
+                    .saturating_mul(work)
+                    .saturating_add(resolve),
+            )?;
+        }
+        self.commands.push(command);
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn paint_box(
+        &mut self,
+        context: &Context,
+        bounds: Rect,
+        corners: Corners,
+        opacity: f32,
+        hit: Option<Arc<crate::Hit>>,
+        kind: BoxKind<'_>,
+        aa: bool,
+    ) -> Result<(), String> {
+        if bounds.is_empty() {
+            return Ok(());
+        }
+        let (brush, payload) = match kind {
+            BoxKind::Fill(paint) => (brush_for_paint(paint, bounds)?, Payload::Plain),
+            BoxKind::Surface(surface) => {
+                (Brush::solid(panko::Color::BLACK), Payload::Surface(surface))
+            }
+        };
+        if opacity <= 0. || brush_transparent(&brush) {
+            return Ok(());
+        }
+        let mut draw = self.primitive(context, bounds, brush, opacity, hit);
+        draw.payload = payload;
+        let radius = corners.fitted_radius(bounds);
+        let quad = if aa || radius > 0. {
+            let inverse = context.transform.inverse();
+            let local_pixel = inverse.matrix2.x_axis.abs() + inverse.matrix2.y_axis.abs();
+            let clip_corners = if radius > 0. {
+                corners.with_radius(radius)
+            } else {
+                Corners::Round(f32::EPSILON)
+            };
+            Arc::make_mut(&mut draw.geometry.clips).push(Clip {
+                exclude: false,
+                inverse,
+                bounds,
+                corners: clip_corners,
+            });
+            bounds.inflate(local_pixel.x, local_pixel.y)
+        } else {
+            bounds
+        };
+        self.charge(6)?;
+        draw.geometry.mesh = self.quad_mesh(quad);
+        self.finish_draw(context, draw)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn try_paint_box_border(
+        &mut self,
+        context: &Context,
+        bounds: Rect,
+        corners: Corners,
+        width: f32,
+        style: StrokeStyle,
+        paint: &Paint,
+        opacity: f32,
+        hit: Option<Arc<crate::Hit>>,
+    ) -> Result<bool, String> {
+        if !width.is_finite() || width <= 0. {
+            return Ok(true);
+        }
+        let radius = corners.fitted_radius(bounds);
+        let half = width * 0.5;
+        let outer_corners = match (corners, radius > 0., style.join) {
+            (Corners::Round(_), true, _) => Corners::Round(radius + half),
+            (_, false, LineJoin::Round) => Corners::Round(half),
+            (_, false, LineJoin::Miter) => Corners::Round(f32::EPSILON),
+            _ => return Ok(false),
+        };
+        let brush = brush_for_paint(paint, bounds)?;
+        if opacity <= 0. || brush_transparent(&brush) {
+            return Ok(true);
+        }
+        let outer = bounds.inflate(half, half);
+        if outer.is_empty() {
+            return Ok(true);
+        }
+        let inner = bounds.inflate(-half, -half);
+        let inverse = context.transform.inverse();
+        let local_pixel = inverse.matrix2.x_axis.abs() + inverse.matrix2.y_axis.abs();
+        let mut draw = self.primitive(context, bounds, brush, opacity, hit);
+        draw.stroke_hit = true;
+        let clips = Arc::make_mut(&mut draw.geometry.clips);
+        clips.push(Clip {
+            exclude: false,
+            inverse,
+            bounds: outer,
+            corners: outer_corners,
+        });
+        if !inner.is_empty() {
+            clips.push(Clip {
+                exclude: true,
+                inverse,
+                bounds: inner,
+                corners: Corners::Round((radius - half).max(f32::EPSILON)),
+            });
+        }
+        self.charge(6)?;
+        draw.geometry.mesh = self.quad_mesh(outer.inflate(local_pixel.x, local_pixel.y));
+        self.finish_draw(context, draw)?;
+        Ok(true)
+    }
+
     fn paint_path(
         &mut self,
         context: &Context,
         bounds: Rect,
-        path: &Path,
+        source: PathSource<'_>,
         opacity: f32,
         hit: Option<Arc<crate::Hit>>,
         kind: PathKind<'_>,
     ) -> Result<(), String> {
-        let (brush, stroke, marker_radius, payload) = match kind {
-            PathKind::Fill(paint, marker) => (
-                brush_for_paint(paint, bounds)?,
-                None,
-                marker,
-                Payload::Plain,
-            ),
-            PathKind::Stroke(paint, opts) => (
-                brush_for_paint(paint, bounds)?,
-                Some(opts),
-                None,
-                Payload::Plain,
-            ),
+        let (brush, stroke, payload) = match kind {
+            PathKind::Fill(paint) => (brush_for_paint(paint, bounds)?, None, Payload::Plain),
+            PathKind::Stroke(paint, opts) => {
+                (brush_for_paint(paint, bounds)?, Some(opts), Payload::Plain)
+            }
             PathKind::Surface(surface) => (
                 Brush::solid(panko::Color::BLACK),
-                None,
                 None,
                 Payload::Surface(surface),
             ),
@@ -815,74 +968,29 @@ impl<'a> Drawing<'a> {
         if draw.geometry.opacity <= 0. || brush_transparent(&draw.geometry.brush) {
             return Ok(());
         }
-        draw.stroke_hit = stroke.is_some();
-        if stroke.is_none()
-            && context.depth.is_none()
-            && marker_radius.is_none()
-            && matches!(draw.payload, Payload::Plain)
-        {
-            let fill =
-                ika::gpu::canvas::PreparedFill::new(path, FillRule::NonZero, context.scale())?;
-            if fill.work() != 0 {
-                self.charge(fill.work())?;
-                draw.geometry.outline = Some(Box::new(fill));
-                self.commands.push(Command::Draw(Box::new(draw)));
-            }
+        let scale = context.scale();
+        if scale <= 0. {
             return Ok(());
         }
-        let tolerance = context.tolerance();
-        let cached = self
-            .renderer
-            .marker_mesh
-            .as_ref()
-            .filter(|c| {
-                marker_radius == Some(c.radius) && c.tolerance.to_bits() == tolerance.to_bits()
-            })
-            .map(|c| (c.work, c.mesh.clone()));
-        let mesh = if let Some((work, mesh)) = cached {
-            self.charge(work)
-                .map_err(|_| "path rendering exceeds render work budget")?;
-            mesh
-        } else {
-            let before = self.work;
-            let mesh =
-                draw::tessellate_path(path, stroke, FillRule::NonZero, tolerance, &mut self.work)?;
-            if let Some(radius) = marker_radius
-                && draw::mesh_bytes(&mesh) <= 64 * 1024
-            {
-                self.renderer.marker_mesh = Some(MarkerMesh {
-                    radius,
-                    tolerance,
-                    mesh: mesh.clone(),
-                    work: before - self.work,
-                });
+        draw.stroke_hit = stroke.is_some();
+        let fill = match (source, stroke) {
+            (PathSource::Prepared(prepared), None) => prepared.prepared_fill(scale)?,
+            (PathSource::Prepared(prepared), Some(opts)) => {
+                prepared.prepared_stroke(opts, scale)?
             }
-            mesh
+            (PathSource::Transient(path), None) => {
+                ika::gpu::canvas::PreparedFill::new(path, FillRule::NonZero, scale)?
+            }
+            (PathSource::Transient(path), Some(opts)) => {
+                ika::gpu::canvas::PreparedFill::stroke(path, opts, scale)?
+            }
         };
-        draw.geometry.mesh = mesh.into();
-        if !draw.geometry.mesh.indices.is_empty() {
-            let work = match &draw.payload {
-                Payload::Surface(s) => Some((s.work(), s.material().backdrop.is_some())),
-                _ => None,
-            };
-            let command = Command::Draw(Box::new(draw));
-            if let Some((work, backdrop)) = work
-                && let Some(bounds) = command.pixel_bounds().intersection(&context.viewport)
-            {
-                let resolve = if backdrop {
-                    raster_area(context.viewport)
-                } else {
-                    0
-                };
-                self.charge(
-                    raster_area(bounds)
-                        .saturating_mul(work)
-                        .saturating_add(resolve),
-                )?;
-            }
-            self.commands.push(command);
+        if fill.work() == 0 {
+            return Ok(());
         }
-        Ok(())
+        self.charge(fill.work())?;
+        draw.geometry.outline = Some(Box::new(fill));
+        self.finish_draw(context, draw)
     }
 
     pub(crate) fn background(
@@ -892,13 +1000,14 @@ impl<'a> Drawing<'a> {
         color: &Color,
     ) -> Result<(), String> {
         let paint = Paint::Solid(color.clone());
-        self.paint_path(
+        self.paint_box(
             context,
             bounds,
-            &geometry::rounded_rect(bounds, 0.),
+            Corners::SQUARE,
             1.,
             None,
-            PathKind::Fill(&paint, None),
+            BoxKind::Fill(&paint),
+            false,
         )
     }
 
@@ -1133,14 +1242,37 @@ impl<'a> Drawing<'a> {
             let [a, b] = [a, b].map(|p| Point::from_array(p.values.map(|v| v as f32)));
             let bounds = bounds_of([a, b]);
             let width = to_f64(*width)? as f32;
-            if let Some(mesh) = ika::draw::segment_stroke(a, b, width) {
+            let delta = b - a;
+            let length = delta.length();
+            if length > 0. && width > 0. && length.is_finite() && width.is_finite() {
                 if opacity > 0. && context.visible(bounds.inflate(width * 0.5, width * 0.5)) {
-                    self.emit_fill(context, element, bounds, opacity, |drawing, draw| {
-                        drawing.charge(mesh.indices.len().saturating_add(2))?;
-                        draw.geometry.mesh = mesh.into();
-                        draw.stroke_hit = true;
-                        Ok(true)
-                    })?;
+                    let u = delta / length;
+                    let v = u.perp();
+                    let seg_xform = Affine2::from_cols_array(&[u.x, u.y, v.x, v.y, a.x, a.y]);
+                    let clip_inverse = (context.transform * seg_xform).inverse();
+                    if clip_inverse.is_finite() {
+                        let half = width * 0.5;
+                        let seg_rect = rect([0., -half, length, half]);
+                        let local_pixel =
+                            clip_inverse.matrix2.x_axis.abs() + clip_inverse.matrix2.y_axis.abs();
+                        let vertices = corners(seg_rect.inflate(local_pixel.x, local_pixel.y))
+                            .map(|p| seg_xform.transform_point2(Point::from_array(p)).to_array());
+                        self.emit_fill(context, element, bounds, opacity, |drawing, draw| {
+                            drawing.charge(6)?;
+                            Arc::make_mut(&mut draw.geometry.clips).push(Clip {
+                                exclude: false,
+                                inverse: clip_inverse,
+                                bounds: seg_rect,
+                                corners: Corners::Round(f32::EPSILON),
+                            });
+                            draw.geometry.mesh = Arc::new(Mesh {
+                                vertices: vertices.to_vec(),
+                                indices: vec![0, 1, 2, 2, 3, 0],
+                            });
+                            draw.stroke_hit = true;
+                            Ok(true)
+                        })?;
+                    }
                 }
                 return Ok(true);
             }
@@ -1162,11 +1294,31 @@ impl<'a> Drawing<'a> {
         let bounds = prepared.bounds;
         let hit = context.hit(element, bounds);
         let progress = to_f64(reveal.progress)? as f32;
+        let sdf_box = if progress >= 1. {
+            match element.geometry.as_ref() {
+                Geometry::Box { .. } => Some((
+                    rect(ebi_core::scrolling::viewport(element)?.map(|v| v as f32)),
+                    geometry::box_corners(element)?,
+                )),
+                Geometry::Circle { radius } => {
+                    let r = to_f64(*radius)? as f32;
+                    if r <= 0. {
+                        return Ok(());
+                    }
+                    Some((rect([-r, -r, r, r]), Corners::Round(r)))
+                }
+                _ => None,
+            }
+        } else {
+            None
+        };
         let contours = (progress < 1.)
             .then(|| geometry::Contours::new(&prepared.path, context.tolerance(), &mut self.work))
             .transpose()?;
         let partial = contours.as_ref().and_then(|c| c.partial(progress));
-        let path = partial.as_ref().unwrap_or(&prepared.path);
+        let source = partial
+            .as_ref()
+            .map_or(PathSource::Prepared(&prepared), PathSource::Transient);
         let (background, foreground) = match element.layout.material.as_deref() {
             Some(material) => match Surface::new(material, element, context.transform)? {
                 Some(surface) if surface.material().backdrop.is_some() => (Some(surface), None),
@@ -1175,10 +1327,25 @@ impl<'a> Drawing<'a> {
             None => (None, None),
         };
         let paint = |drawing: &mut Self, kind| {
-            drawing.paint_path(context, bounds, path, opacity, Some(hit.clone()), kind)
+            drawing.paint_path(context, bounds, source, opacity, Some(hit.clone()), kind)
+        };
+        let paint_surface = |drawing: &mut Self, surface| {
+            if let Some((box_bounds, box_corners)) = sdf_box {
+                drawing.paint_box(
+                    context,
+                    box_bounds,
+                    box_corners,
+                    opacity,
+                    Some(hit.clone()),
+                    BoxKind::Surface(surface),
+                    true,
+                )
+            } else {
+                paint(drawing, PathKind::Surface(surface))
+            }
         };
         if let Some(surface) = background {
-            paint(self, PathKind::Surface(surface))?;
+            paint_surface(self, surface)?;
         }
         match element.geometry.stroke_width() {
             Some(width) => {
@@ -1186,11 +1353,19 @@ impl<'a> Drawing<'a> {
                 paint(self, PathKind::Stroke(&element.fill, stroke))?;
             }
             None if progress >= 1. => {
-                let marker = match element.geometry.as_ref() {
-                    Geometry::Circle { radius } if element.layout.projected_anchor => Some(*radius),
-                    _ => None,
-                };
-                paint(self, PathKind::Fill(&element.fill, marker))?;
+                if let Some((box_bounds, box_corners)) = sdf_box {
+                    self.paint_box(
+                        context,
+                        box_bounds,
+                        box_corners,
+                        opacity,
+                        Some(hit.clone()),
+                        BoxKind::Fill(&element.fill),
+                        true,
+                    )?;
+                } else {
+                    paint(self, PathKind::Fill(&element.fill))?;
+                }
             }
             _ => {
                 let clipped = context.clipped(bounds);
@@ -1204,28 +1379,37 @@ impl<'a> Drawing<'a> {
                 };
                 if layer_opacity > 0. {
                     let draw = |drawing: &mut Self, alpha| {
-                        let (fill_path, fill_alpha, trace_path, trace_alpha) = match reveal.kind {
-                            RevealKind::Create => (path, 1., None, 1.),
+                        let (fill_source, fill_alpha, trace_path, trace_alpha) = match reveal.kind {
+                            RevealKind::Create => (source, 1., None, 1.),
                             RevealKind::Write => {
                                 let fill_alpha = (progress * 2. - 1.).clamp(0., 1.);
                                 (
-                                    &prepared.path,
+                                    PathSource::Prepared(&prepared),
                                     fill_alpha,
                                     contours.as_ref().and_then(|c| c.partial(progress * 2.)),
                                     1. - fill_alpha,
                                 )
                             }
                         };
-                        let trace = trace_path.as_ref().unwrap_or(fill_path);
-                        for (p, a, kind) in [
-                            (fill_path, alpha * fill_alpha, PathKind::Fill(&fill, None)),
+                        let trace_source = trace_path
+                            .as_ref()
+                            .map_or(fill_source, PathSource::Transient);
+                        for (src, a, kind) in [
+                            (fill_source, alpha * fill_alpha, PathKind::Fill(&fill)),
                             (
-                                trace,
+                                trace_source,
                                 alpha * trace_alpha,
                                 PathKind::Stroke(&fill, draw::stroke_options(1.)),
                             ),
                         ] {
-                            drawing.paint_path(&clipped, bounds, p, a, Some(hit.clone()), kind)?;
+                            drawing.paint_path(
+                                &clipped,
+                                bounds,
+                                src,
+                                a,
+                                Some(hit.clone()),
+                                kind,
+                            )?;
                         }
                         Ok(())
                     };
@@ -1244,14 +1428,28 @@ impl<'a> Drawing<'a> {
             .and_then(|r| Surface::ripple(r).transpose())
             .transpose()?;
         for surface in [foreground, ripple].into_iter().flatten() {
-            paint(self, PathKind::Surface(surface))?;
+            paint_surface(self, surface)?;
         }
         if let Some(stroke) = &element.stroke {
-            let opts = stroke_opts(
-                geometry::f32_frac(stroke.width)?,
-                element.layout.stroke_style,
-            );
-            paint(self, PathKind::Stroke(&stroke.paint, opts))?;
+            let width = geometry::f32_frac(stroke.width)?;
+            let drawn = if let Some((box_bounds, box_corners)) = sdf_box {
+                self.try_paint_box_border(
+                    context,
+                    box_bounds,
+                    box_corners,
+                    width,
+                    element.layout.stroke_style,
+                    &stroke.paint,
+                    opacity,
+                    Some(hit.clone()),
+                )?
+            } else {
+                false
+            };
+            if !drawn {
+                let opts = stroke_opts(width, element.layout.stroke_style);
+                paint(self, PathKind::Stroke(&stroke.paint, opts))?;
+            }
         }
         Ok(())
     }
@@ -1271,18 +1469,28 @@ impl<'a> Drawing<'a> {
         }
         let outline = Paint::from(Color::parse("black")?);
         let thumb = Paint::from(Color::parse("light1")?);
+        let thumb_corners = Corners::Round(math::scroll::THICKNESS as f32 / 2.);
         for bar in bars {
             let bounds = rect(bar.thumb.map(|v| v as f32));
-            let path = geometry::rounded_rect(bounds, math::scroll::THICKNESS as f32 / 2.);
-            for (kind, opacity) in [
-                (
-                    PathKind::Stroke(&outline, draw::stroke_options(math::scroll::OUTLINE as f32)),
-                    math::scroll::OUTLINE_ALPHA,
-                ),
-                (PathKind::Fill(&thumb, None), math::scroll::THUMB_ALPHA),
-            ] {
-                self.paint_path(context, bounds, &path, opacity, Some(hit.clone()), kind)?;
-            }
+            self.try_paint_box_border(
+                context,
+                bounds,
+                thumb_corners,
+                math::scroll::OUTLINE as f32,
+                StrokeStyle::default(),
+                &outline,
+                math::scroll::OUTLINE_ALPHA,
+                Some(hit.clone()),
+            )?;
+            self.paint_box(
+                context,
+                bounds,
+                thumb_corners,
+                math::scroll::THUMB_ALPHA,
+                Some(hit.clone()),
+                BoxKind::Fill(&thumb),
+                true,
+            )?;
         }
         Ok(())
     }
@@ -1384,17 +1592,17 @@ impl<'a> Drawing<'a> {
         };
         self.layer(&context, opacity, |drawing| {
             draw(drawing, 1., hit.clone())?;
-            drawing.paint_path(
+            drawing.try_paint_box_border(
                 &context,
                 bounds,
-                &geometry::rounded_rect(bounds, radius),
+                Corners::Round(radius),
+                to_f64(stroke.width)? as f32,
+                StrokeStyle::default(),
+                &stroke.paint,
                 1.,
                 Some(hit),
-                PathKind::Stroke(
-                    &stroke.paint,
-                    draw::stroke_options(to_f64(stroke.width)? as f32),
-                ),
-            )
+            )?;
+            Ok(())
         })
     }
 
@@ -1485,10 +1693,7 @@ impl<'a> Drawing<'a> {
             opacity,
             Some(hit),
         );
-        draw.geometry.mesh = Arc::new(Mesh {
-            vertices: corners(quad).to_vec(),
-            indices: vec![0, 1, 2, 2, 3, 0],
-        });
+        draw.geometry.mesh = self.quad_mesh(quad);
         draw.geometry.depth = None;
         draw.geometry.normal = None;
         draw.geometry.transform = transform;

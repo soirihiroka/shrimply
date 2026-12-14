@@ -123,6 +123,7 @@ impl App {
                 id: *id,
                 value: field(0),
             },
+            FormSubmit::GoogleAiApiKey => SettingsCommand::GoogleAiApiKeySet { key: field(0) },
         };
         match self.settings.apply(&store, command) {
             Err(err) => form.feedback = err,

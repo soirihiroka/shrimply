@@ -86,6 +86,10 @@ fn advertised_models(
     Ok(models)
 }
 
+fn matches_tts_id(candidate: &str, query: &str) -> bool {
+    candidate == query || shrimply_compute_client::raw_model_id(candidate) == query
+}
+
 pub(crate) fn selected_model<'a>(
     models: &'a [TtsModel],
     settings: &TtsSettings,
@@ -94,8 +98,8 @@ pub(crate) fn selected_model<'a>(
     settings
         .model
         .as_ref()
-        .and_then(|id| models.iter().find(|m| m.id == *id))
-        .or_else(|| models.iter().find(|m| m.id == remembered))
+        .and_then(|id| models.iter().find(|m| matches_tts_id(&m.id, id)))
+        .or_else(|| models.iter().find(|m| matches_tts_id(&m.id, remembered)))
         .or_else(|| models.first())
 }
 

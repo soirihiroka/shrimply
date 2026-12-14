@@ -132,13 +132,35 @@ impl PreparedFill {
         ))
     }
 
+    pub fn stroke(path: &Path, options: StrokeOptions, scale: f32) -> Result<Self, String> {
+        if !scale.is_finite() || scale <= 0. {
+            return Err("Ika fill scale must be finite and positive".into());
+        }
+        Ok(Self::from_edges(
+            draw::stroke_edges(path, options, scale, MAX_PATH_WORK)?,
+            FillRule::NonZero,
+        ))
+    }
+
     fn from_edges(edges: Vec<[f32; 4]>, rule: FillRule) -> Self {
+        let bounds =
+            if edges.is_empty() {
+                draw::rect([0.; 4])
+            } else {
+                Rect::from_points(edges.iter().flat_map(|&[ax, ay, bx, by]| {
+                    [draw::Point::new(ax, ay), draw::Point::new(bx, by)]
+                }))
+            };
         Self {
-            bounds: Rect::from_points(edges.iter().map(|&[x, y, ..]| draw::Point::new(x, y))),
+            bounds,
             edges: Arc::new(edges),
             even_odd: rule == FillRule::EvenOdd,
             subpixel: None,
         }
+    }
+
+    pub fn bounds(&self) -> Rect {
+        self.bounds
     }
 
     pub fn work(&self) -> usize {
@@ -968,9 +990,15 @@ impl Canvas {
 
     pub fn stroke_brush(&self, path: &Path, brush: Brush, stroke: StrokeOptions) {
         if stroke.line_width > 0. {
-            self.draw(path, FillRule::NonZero, Some(stroke), brush, |g| {
-                Item::Draw(g, DrawKind::Solid)
-            });
+            let scale = self.pixel_scale().max_element();
+            if scale > 0. {
+                match PreparedFill::stroke(path, stroke, scale) {
+                    Ok(fill) => self.paint_outline(fill, brush),
+                    Err(error) => {
+                        self.recording.borrow_mut().error.get_or_insert(error);
+                    }
+                }
+            }
         }
     }
 

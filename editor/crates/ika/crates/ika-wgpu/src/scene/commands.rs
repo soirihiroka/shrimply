@@ -235,11 +235,26 @@ impl Geometry {
     pub fn mesh_contains(&self, point: Vec2, local: Vec2, tolerance: f32) -> bool {
         if let Some(fill) = &self.outline {
             let mut winding = 0i32;
+            let tol_sq = tolerance * tolerance;
             for &[ax, ay, bx, by] in fill.edges.iter() {
                 if (ay > local.y) != (by > local.y)
                     && ax + (local.y - ay) * (bx - ax) / (by - ay) > local.x
                 {
                     winding += if by > ay { 1 } else { -1 };
+                }
+                if tolerance > 0. {
+                    let a = self.transform.transform_point2(Vec2::new(ax, ay));
+                    let b = self.transform.transform_point2(Vec2::new(bx, by));
+                    let edge = b - a;
+                    let len_sq = edge.length_squared();
+                    let t = if len_sq > 0. {
+                        ((point - a).dot(edge) / len_sq).clamp(0., 1.)
+                    } else {
+                        0.
+                    };
+                    if point.distance_squared(a + t * edge) <= tol_sq {
+                        return true;
+                    }
                 }
             }
             return if fill.even_odd {

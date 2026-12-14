@@ -51,14 +51,36 @@ impl InspectorController {
         &self,
         target: &InspectorTarget,
         control: &mut InspectorControl,
-        server_url: &str,
+        servers: &[String],
     ) -> Result<(), String> {
+        if matches!(
+            control.action,
+            Some(crate::InspectorControlAction::SetSam2Server { .. })
+        ) {
+            let mut values = vec![String::new()];
+            let mut labels = vec!["Automatic".to_owned()];
+            for server in servers {
+                values.push(server.clone());
+                labels.push(shrimply_compute_client::server_display_name(server).to_owned());
+            }
+            if !control.value.is_empty() && !values.contains(&control.value) {
+                let display = shrimply_compute_client::server_display_name(&control.value).to_owned();
+                values.push(control.value.clone());
+                labels.push(shrimply_i18n::text_args(
+                    "%{label} (Unavailable)",
+                    &[("label", display)],
+                ));
+            }
+            control.values = values;
+            control.labels = labels;
+            return Ok(());
+        }
         match control.kind {
             #[cfg(not(target_arch = "wasm32"))]
             ControlKind::Analysis => {
                 let action = control.action.ok_or("analysis control has no action")?;
                 let status = self
-                    .control_analysis_presentation(target, action, server_url)?
+                    .control_analysis_presentation(target, action, servers)?
                     .ok_or("analysis action has no presentation")?;
                 if status.active() {
                     self.observe_analysis_transition(target, action, &status);
@@ -97,7 +119,7 @@ impl InspectorController {
         &self,
         target: &InspectorTarget,
         control: &InspectorControl,
-        server_url: &str,
+        servers: &[String],
     ) -> Result<(), String> {
         if !control.sensitive || !control.action_sensitive {
             return Err("inspector action is unavailable".into());
@@ -120,7 +142,7 @@ impl InspectorController {
             return result;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some(status) = self.control_analysis_presentation(target, action, server_url)?
+        if let Some(status) = self.control_analysis_presentation(target, action, servers)?
             && !status.sensitive
         {
             return Err("analysis action is unavailable".into());
@@ -128,11 +150,11 @@ impl InspectorController {
         match action {
             #[cfg(not(target_arch = "wasm32"))]
             crate::InspectorControlAction::ToggleSam2Analysis { modifier_id, .. } => {
-                self.toggle_sam2_analysis(target, modifier_id, server_url.into())
+                self.toggle_sam2_analysis(target, modifier_id, servers)
             }
             #[cfg(not(target_arch = "wasm32"))]
             crate::InspectorControlAction::ToggleCameraAnalysis => {
-                self.toggle_camera_analysis(target, server_url.into())
+                self.toggle_camera_analysis(target, servers)
             }
             _ => self.trigger_video_control_action(target, action),
         }

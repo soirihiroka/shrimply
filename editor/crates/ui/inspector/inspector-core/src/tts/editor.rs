@@ -1,5 +1,9 @@
 use std::collections::HashMap;
 
+use shrimply_compute_client::{
+    parse_compute_model, qualified_compute_model, qualified_label, raw_model_id,
+    server_display_name,
+};
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_project_document::project;
 use shrimply_project_document::project::{AudioSource, ItemAddress};
@@ -13,7 +17,7 @@ use crate::{
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct EditorPresentation {
-    pub(super) server_url: String,
+    pub(super) servers: Vec<String>,
     pub(super) running: bool,
     pub(super) cancelling: bool,
     pub(super) status: String,
@@ -63,7 +67,7 @@ impl InspectorController {
     pub(crate) fn tts_editor(
         &self,
         target: &InspectorTarget,
-        server_url: &str,
+        servers: &[String],
         remembered: &str,
     ) -> Result<EditorPresentation, String> {
         let (settings, generated) = self.tts_settings(target)?;
@@ -74,7 +78,7 @@ impl InspectorController {
         let mut configured = settings.clone();
         let mut presentation = runtime.configuration(
             &mut configured,
-            server_url,
+            servers,
             remembered,
             ConfigurationKind::Regular,
         );
@@ -98,7 +102,7 @@ impl InspectorController {
     pub(crate) fn select_tts_model(
         &self,
         target: &InspectorTarget,
-        server_url: &str,
+        servers: &[String],
         id: &str,
     ) -> Result<(), String> {
         if self.tts_running(target) {
@@ -107,7 +111,7 @@ impl InspectorController {
         let (mut settings, _) = self.tts_settings(target)?;
         self.tts_runtime.borrow_mut().select_configuration_model(
             &mut settings,
-            server_url,
+            servers,
             id,
             ConfigurationKind::Regular,
         )?;
@@ -209,7 +213,12 @@ impl InspectorController {
         model: &TtsModel,
     ) -> Result<TtsSettings, String> {
         let (settings, _) = self.tts_settings(target)?;
-        if settings.model.as_deref().is_some_and(|id| id != model.id) {
+        let raw = raw_model_id(&model.id);
+        if settings
+            .model
+            .as_deref()
+            .is_some_and(|id| id != model.id && id != raw)
+        {
             return Err("Text-to-speech model changed; edit the current inspector".into());
         }
         Ok(super::synchronized_settings(&settings, model))
@@ -226,41 +235,77 @@ impl Runtime {
     pub fn poll_catalog(&mut self) -> bool {
         self.catalog.poll()
     }
-    pub fn retry_models(&mut self, server_url: &str) {
-        self.catalog.retry_failed(server_url);
+
+    pub fn retry_models(&mut self, servers: &[String]) {
+        for server in servers {
+            self.catalog.retry_failed(server);
+        }
+    }
+
+    fn collect_models(
+        &mut self,
+        servers: &[String],
+        kind: ConfigurationKind,
+    ) -> (Vec<TtsModel>, bool, Vec<(String, String)>) {
+        let mut models = Vec::new();
+        let mut loading = false;
+        let mut errors = Vec::new();
+        for server in servers {
+            match self.catalog.request(server, None, super::available_models) {
+                None => loading = true,
+                Some(Err(error)) => errors.push((server_display_name(server).to_owned(), error)),
+                Some(Ok(list)) => {
+                    let host = server_display_name(server);
+                    for mut model in list {
+                        if kind == ConfigurationKind::Caption
+                            && !shrimply_tts::is_caption_model(&model)
+                        {
+                            continue;
+                        }
+                        model.id = qualified_compute_model(server, &model.id);
+                        model.label = qualified_label(&model.label, host);
+                        models.push(model);
+                    }
+                }
+            }
+        }
+        (models, loading, errors)
     }
 
     pub fn configuration(
         &mut self,
         settings: &mut TtsSettings,
-        server_url: &str,
+        servers: &[String],
         remembered: &str,
         kind: ConfigurationKind,
     ) -> EditorPresentation {
-        let state = self
-            .catalog
-            .request(server_url, None, super::available_models);
-        let can_retry = matches!(&state, Some(Err(_)));
-        let loading = state.is_none();
-        let (mut models, mut catalog_status) = match state {
-            None => (Vec::new(), "Loading text-to-speech models…".into()),
-            Some(Err(error)) => (Vec::new(), error),
-            Some(Ok(models)) => (models, String::new()),
-        };
-        if kind == ConfigurationKind::Caption {
-            models.retain(shrimply_tts::is_caption_model);
-        }
-        if !loading && !can_retry && models.is_empty() {
-            catalog_status = match kind {
+        let (models, loading, errors) = self.collect_models(servers, kind);
+        let can_retry = !errors.is_empty();
+        let mut catalog_status = if servers.is_empty() {
+            "Configure an Inference Server in Preferences".into()
+        } else if models.is_empty() && loading {
+            "Loading text-to-speech models…".into()
+        } else if models.is_empty() && !errors.is_empty() {
+            errors
+                .iter()
+                .map(|(host, error)| format!("{host}: {error}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+        } else if models.is_empty() {
+            match kind {
                 ConfigurationKind::Regular => "No text-to-speech models available",
                 ConfigurationKind::Caption => {
-                    "The server does not provide a text-to-speech model with caption timing"
+                    "No configured server provides a text-to-speech model with caption timing"
                 }
             }
-            .into();
-        }
+            .into()
+        } else {
+            String::new()
+        };
         let model = match (&settings.model, kind) {
-            (Some(id), ConfigurationKind::Regular) => models.iter().find(|m| m.id == *id),
+            (Some(id), ConfigurationKind::Regular) => models
+                .iter()
+                .find(|m| m.id == *id || raw_model_id(&m.id) == id),
             _ => super::selected_model(&models, settings, remembered),
         }
         .cloned();
@@ -270,7 +315,7 @@ impl Runtime {
             catalog_status = "Saved model is unavailable. Choose a text-to-speech model.".into();
         }
         EditorPresentation {
-            server_url: server_url.to_owned(),
+            servers: servers.to_vec(),
             running: false,
             cancelling: false,
             status: String::new(),
@@ -282,7 +327,7 @@ impl Runtime {
             settings: settings.clone(),
             kind,
             generated: false,
-            loading,
+            loading: models.is_empty() && loading,
             catalog_status,
             can_retry,
         }
@@ -291,22 +336,26 @@ impl Runtime {
     pub fn select_configuration_model(
         &mut self,
         settings: &mut TtsSettings,
-        server_url: &str,
+        servers: &[String],
         id: &str,
         kind: ConfigurationKind,
     ) -> Result<(), String> {
-        let models = self
-            .catalog
-            .request(server_url, None, super::available_models)
-            .ok_or("Text-to-speech models are still loading")??;
+        let (models, loading, _) = self.collect_models(servers, kind);
+        if models.is_empty() && loading {
+            return Err("Text-to-speech models are still loading".into());
+        }
         let model = models
             .iter()
             .find(|m| {
-                m.id == id
+                (m.id == id || raw_model_id(&m.id) == id)
                     && (kind == ConfigurationKind::Regular || shrimply_tts::is_caption_model(m))
             })
             .ok_or("Selected text-to-speech model is unavailable")?;
         *settings = super::synchronized_settings(settings, model);
         Ok(())
+    }
+
+    pub fn model_server(model: &TtsModel) -> Option<String> {
+        parse_compute_model(&model.id).map(|(server, _)| server.to_owned())
     }
 }

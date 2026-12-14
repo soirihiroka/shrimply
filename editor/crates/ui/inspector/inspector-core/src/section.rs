@@ -277,6 +277,9 @@ pub enum InspectorControlAction {
     SetSam2Model {
         modifier_id: uuid::Uuid,
     },
+    SetSam2Server {
+        modifier_id: uuid::Uuid,
+    },
     SetSam2PointPosition {
         modifier_id: uuid::Uuid,
         point_id: uuid::Uuid,

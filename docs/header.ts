@@ -1,3 +1,68 @@
+const localeStorageKey = "shrimply-docs-locale";
+
+function normalizeLocale(tag: string) {
+  const parts = tag.replaceAll("_", "-").toLowerCase().split(/[-@]/);
+  const language = parts[0];
+  if (language === "zh") {
+    return parts.some((part) => part === "hant" || part === "tw" || part === "hk" || part === "mo")
+      ? "zh-TW" : "zh-CN";
+  }
+  return language;
+}
+
+function readStoredLocale() {
+  try {
+    return localStorage.getItem(localeStorageKey);
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredLocale(locale: string) {
+  try {
+    localStorage.setItem(localeStorageKey, locale);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function maybeRedirectLocale() {
+  if ((location.protocol !== "http:" && location.protocol !== "https:") || document.documentElement.dataset.locale) return;
+  const saved = readStoredLocale();
+  if (saved === "en") return;
+  const links = new Map<string, HTMLAnchorElement>();
+  for (const link of document.querySelectorAll<HTMLAnchorElement>(".language-menu a[hreflang]")) {
+    links.set(link.getAttribute("hreflang")!, link);
+  }
+  let target = saved && links.has(saved) ? saved : undefined;
+  if (!target && !saved) {
+    // Only auto-redirect from browser preferences when storage can persist a switch back to English.
+    try {
+      localStorage.setItem(localeStorageKey, "");
+      localStorage.removeItem(localeStorageKey);
+    } catch {
+      return;
+    }
+    for (const candidate of navigator.languages ?? [navigator.language]) {
+      const normalized = normalizeLocale(candidate);
+      if (links.has(normalized)) {
+        target = normalized;
+        break;
+      }
+    }
+  }
+  if (!target || target === "en") return;
+  const link = links.get(target);
+  if (!link) return;
+  const destination = new URL(link.href);
+  if (location.search && !destination.search) destination.search = location.search;
+  if (location.hash && !destination.hash) destination.hash = location.hash;
+  if (destination.href !== location.href) location.replace(destination.href);
+}
+
+maybeRedirectLocale();
+
 const header = document.querySelector<HTMLElement>(".site-header")!;
 const layout = header.parentElement!;
 const menu = header.querySelector<HTMLButtonElement>("#nav-toggle");
@@ -52,7 +117,10 @@ document.addEventListener("pointerdown", dismissOutside);
 document.addEventListener("click", (event) => {
   if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
   const link = (event.target as Element | null)?.closest<HTMLAnchorElement>(".language-menu a");
-  if (!link || (!location.search && !location.hash)) return;
+  if (!link) return;
+  const chosen = link.getAttribute("hreflang");
+  if (chosen) writeStoredLocale(chosen);
+  if (!location.search && !location.hash) return;
   const destination = new URL(link.href);
   if (location.search && !destination.search) destination.search = location.search;
   if (location.hash && !destination.hash) destination.hash = location.hash;

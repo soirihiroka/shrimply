@@ -1,6 +1,6 @@
 use ebi_core::{math::to_f64, *};
-use ika::draw::{Corners, Path, Point, box_path};
-pub(crate) use ika::draw::{Mesh, Rect, rect, rect_size, rounded_rect};
+use ika::draw::{Corners, LineCap, LineJoin, Path, Point, StrokeOptions, box_path};
+pub(crate) use ika::draw::{Mesh, Rect, rect, rect_size};
 
 pub(crate) fn f32_frac(v: Fraction) -> Result<f32, String> {
     to_f64(v).map(|x| x as f32)
@@ -8,6 +8,7 @@ pub(crate) fn f32_frac(v: Fraction) -> Result<f32, String> {
 use lyon_path::{PathEvent, iterator::PathIterator, math::point};
 use std::{
     any::Any,
+    cell::RefCell,
     rc::{Rc, Weak as PathWeak},
     sync::{Arc, Weak},
 };
@@ -176,10 +177,29 @@ fn points(vertices: impl IntoIterator<Item = [f64; 2]>, close: bool) -> Path {
     path.build()
 }
 
+const MAX_CACHED_OUTLINE_BYTES: usize = 4 * 1024 * 1024;
+
+fn fill_scale_bucket(scale: f32) -> (i32, f32) {
+    let bucket = ((scale * 1.05).log2() * 4.0).ceil() as i32;
+    (bucket, (bucket as f32 * 0.25).exp2().max(scale))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct StrokeKey {
+    bucket: i32,
+    width: u32,
+    start_cap: LineCap,
+    end_cap: LineCap,
+    join: LineJoin,
+    miter_limit: u32,
+}
+
 pub(crate) struct PreparedPath {
     pub(crate) path: Path,
     pub(crate) bounds: Rect,
     points: usize,
+    fill: RefCell<Option<(i32, ika::gpu::canvas::PreparedFill)>>,
+    stroke: RefCell<Option<(StrokeKey, ika::gpu::canvas::PreparedFill)>>,
 }
 
 impl PreparedPath {
@@ -227,11 +247,81 @@ impl PreparedPath {
             path,
             bounds,
             points,
+            fill: RefCell::new(None),
+            stroke: RefCell::new(None),
         })
     }
 
+    pub(crate) fn prepared_fill(
+        &self,
+        scale: f32,
+    ) -> Result<ika::gpu::canvas::PreparedFill, String> {
+        if !scale.is_finite() || scale <= 0. {
+            return ika::gpu::canvas::PreparedFill::new(
+                &self.path,
+                ika::draw::FillRule::NonZero,
+                scale,
+            );
+        }
+        let (bucket, bucket_scale) = fill_scale_bucket(scale);
+        if let Some((cached, fill)) = self.fill.borrow().as_ref()
+            && *cached == bucket
+        {
+            return Ok(fill.clone());
+        }
+        let fill = ika::gpu::canvas::PreparedFill::new(
+            &self.path,
+            ika::draw::FillRule::NonZero,
+            bucket_scale,
+        )?;
+        if fill.retained_bytes() <= MAX_CACHED_OUTLINE_BYTES {
+            *self.fill.borrow_mut() = Some((bucket, fill.clone()));
+        }
+        Ok(fill)
+    }
+
+    pub(crate) fn prepared_stroke(
+        &self,
+        stroke: StrokeOptions,
+        scale: f32,
+    ) -> Result<ika::gpu::canvas::PreparedFill, String> {
+        if !scale.is_finite() || scale <= 0. {
+            return ika::gpu::canvas::PreparedFill::stroke(&self.path, stroke, scale);
+        }
+        let (bucket, bucket_scale) = fill_scale_bucket(scale);
+        let key = StrokeKey {
+            bucket,
+            width: stroke.line_width.to_bits(),
+            start_cap: stroke.start_cap,
+            end_cap: stroke.end_cap,
+            join: stroke.line_join,
+            miter_limit: stroke.miter_limit.to_bits(),
+        };
+        if let Some((cached, fill)) = self.stroke.borrow().as_ref()
+            && *cached == key
+        {
+            return Ok(fill.clone());
+        }
+        let fill = ika::gpu::canvas::PreparedFill::stroke(&self.path, stroke, bucket_scale)?;
+        if fill.retained_bytes() <= MAX_CACHED_OUTLINE_BYTES {
+            *self.stroke.borrow_mut() = Some((key, fill.clone()));
+        }
+        Ok(fill)
+    }
+
     fn approximate_bytes_used(&self) -> usize {
-        std::mem::size_of::<Self>() + self.points * std::mem::size_of::<Point>()
+        std::mem::size_of::<Self>()
+            + self.points * std::mem::size_of::<Point>()
+            + self
+                .fill
+                .borrow()
+                .as_ref()
+                .map_or(0, |(_, fill)| fill.retained_bytes())
+            + self
+                .stroke
+                .borrow()
+                .as_ref()
+                .map_or(0, |(_, fill)| fill.retained_bytes())
     }
 }
 

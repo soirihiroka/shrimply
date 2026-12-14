@@ -14,8 +14,8 @@ use crate::{
 #[derive(Clone, Debug, PartialEq)]
 pub enum Binding {
     Status,
-    Model(String),
-    Retry(String),
+    Model(Vec<String>),
+    Retry(Vec<String>),
     Generate(String, Arc<TtsModel>),
     Cancel,
     Input {
@@ -110,7 +110,7 @@ impl EditorPresentation {
             .sensitive(self.model.is_some() && !self.cancelling)
             .action_style(ActionButtonStyle::Primary);
         let sensitive = !self.running;
-        let server = self.server_url;
+        let servers = self.servers;
         let has_models = !self.models.is_empty();
         let mut controls = vec![
             selector(
@@ -120,12 +120,12 @@ impl EditorPresentation {
                 self.models,
             )
             .sensitive(!self.running && has_models)
-            .bound(Binding::Model(server.clone())),
+            .bound(Binding::Model(servers.clone())),
         ];
         if self.can_retry {
             controls.push(
                 Control::new(Kind::Action, "/source/retry", super::RETRY_LABEL)
-                    .bound(Binding::Retry(server.clone())),
+                    .bound(Binding::Retry(servers.clone())),
             );
         }
         let model = self.model.map(Arc::new);
@@ -274,10 +274,11 @@ impl EditorPresentation {
         }
         controls.push(status);
         if let Some(model) = model {
+            let gen_server = super::Runtime::model_server(&model).unwrap_or_default();
             controls.push(generate.bound(if self.running {
                 Binding::Cancel
             } else {
-                Binding::Generate(server, model)
+                Binding::Generate(gen_server, model)
             }));
         }
         controls
@@ -302,8 +303,8 @@ impl InspectorController {
         }
         let binding = control.speech.as_deref().ok_or("Missing speech control")?;
         match (binding, change) {
-            (Binding::Retry(server), Change::Activate) => {
-                self.tts_runtime.borrow_mut().catalog.retry_failed(server)
+            (Binding::Retry(servers), Change::Activate) => {
+                self.tts_runtime.borrow_mut().retry_models(servers)
             }
             (Binding::Cancel, Change::Activate) => self.cancel_tts_generation(target)?,
             (Binding::Generate(server, model), Change::Activate) => {
@@ -314,8 +315,8 @@ impl InspectorController {
                 self.toggle_tts_generation(target, server, model)?;
                 preferences::set_last_tts_model(self.preferences(), &model.id);
             }
-            (Binding::Model(server), Change::Value(value)) => {
-                self.select_tts_model(target, server, value)?;
+            (Binding::Model(servers), Change::Value(value)) => {
+                self.select_tts_model(target, servers, value)?;
                 preferences::set_last_tts_model(self.preferences(), value);
             }
             (Binding::Input { model, key, part }, change) => {

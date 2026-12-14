@@ -1,5 +1,6 @@
 //! Shared multi-server + Google AI video and audio generation owner.
 mod controls;
+mod google_ai;
 mod output;
 
 use crate::{
@@ -429,7 +430,7 @@ impl InspectorController {
                                 .join(format!("{}.mp4", uuid::Uuid::new_v4()));
                             GenerationTask::spawn_local(move |token, progress| async move {
                                 let metadata =
-                                    shrimply_video_generation::google_ai::generate_video(
+                                    google_ai::generate_video(
                                         &api_key,
                                         &google_model,
                                         &task_settings,
@@ -447,7 +448,7 @@ impl InspectorController {
                             let stem = uuid::Uuid::new_v4().to_string();
                             GenerationTask::spawn_local(move |token, progress| async move {
                                 let (path, metadata) =
-                                    shrimply_video_generation::google_ai::generate_audio(
+                                    google_ai::generate_audio(
                                         &api_key,
                                         &google_model,
                                         &task_settings,

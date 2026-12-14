@@ -556,7 +556,12 @@ impl InspectorController {
         #[cfg(not(target_arch = "wasm32"))]
         self.retain_analysis_transitions();
         let prefs = self.preferences.as_ref().map(preferences::snapshot);
-        let server_url = prefs.as_ref().map_or("", |p| p.compute_server_url.as_str());
+        let servers = prefs
+            .as_ref()
+            .map_or(&[][..], |p| p.compute_server_urls.as_slice());
+        let google_ai_key = prefs
+            .as_ref()
+            .and_then(preferences::PreferencesSnapshot::effective_google_ai_api_key);
         let remembered_tts_model = prefs.as_ref().map_or("", |p| p.last_tts_model.as_str());
         let target = self.target();
         if !matches!(
@@ -640,24 +645,31 @@ impl InspectorController {
                     Some(audio) if matches!(audio.source, AudioSource::Tts(_))
                 );
                 let tts = is_tts.then(|| {
-                    match self.tts_editor(&target, server_url, remembered_tts_model) {
+                    match self.tts_editor(&target, servers, remembered_tts_model) {
                         Ok(p) => p.into_controls(),
                         Err(e) => vec![InspectorControl::speech_status(&e, false)],
                     }
                 });
+                #[cfg(not(target_arch = "wasm32"))]
+                let audio_gen = self
+                    .video_generation_card(&target, servers, google_ai_key.clone())
+                    .expect("audio generation presentation");
+                #[cfg(target_arch = "wasm32")]
+                let audio_gen = None;
                 let project = self.project.borrow();
                 let audio = project.audio_item(address).expect("audio must be valid");
                 let runtime = crate::model::target_runtime(&project, &self.player_state, &target);
                 (
                     crate::audio_modifiers::audio_title(audio).into(),
-                    audio_categories(address, audio, runtime, tts),
+                    audio_categories(address, audio, runtime, tts, audio_gen),
                 )
             }
             InspectorTarget::Item(address @ ItemAddress::Video { .. }) => {
                 let (title, cats, inspection) = self.build_video_categories(
                     &target,
                     address,
-                    server_url,
+                    servers,
+                    google_ai_key,
                     prefs.as_ref().map(|p| &p.default_text_font_family),
                 );
                 ebi = inspection;
@@ -681,11 +693,11 @@ impl InspectorController {
                         control.project_settings =
                             Some(Box::new(self.project_settings_presentation()));
                     }
-                    self.populate_background_control(&target, control, server_url)
+                    self.populate_background_control(&target, control, servers)
                         .expect("background control must match its selected item");
                     #[cfg(not(target_arch = "wasm32"))]
                     if control.kind == ControlKind::VoiceModel {
-                        self.populate_voice_model_control(server_url, control);
+                        self.populate_voice_model_control(servers, control);
                     }
                     if control.kind == ControlKind::ModifierMenu
                         && self.can_paste_modifiers(&target)
@@ -709,14 +721,15 @@ impl InspectorController {
         &self,
         target: &InspectorTarget,
         address: &ItemAddress,
-        server_url: &str,
+        servers: &[String],
+        google_ai_key: Option<String>,
         default_text_font: Option<&shrimply_property_model::FontFamily>,
     ) -> (
         String,
         Vec<InspectorCategory>,
         Option<crate::video::ebi_inspection::Inspection>,
     ) {
-        let camera_models = crate::camera_source::cached_tracking_models(server_url);
+        let camera_models = crate::camera_source::aggregated_cached_tracking_models(servers);
         #[cfg(not(target_arch = "wasm32"))]
         let (mut manim_cards, blender_meta) = {
             let project = self.project.borrow();
@@ -752,7 +765,7 @@ impl InspectorController {
         }
         #[cfg(not(target_arch = "wasm32"))]
         let video_gen_card = self
-            .video_generation_card(target, server_url)
+            .video_generation_card(target, servers, google_ai_key)
             .expect("video generation presentation");
         let project = self.project.borrow();
         let item = project
@@ -795,11 +808,14 @@ impl InspectorController {
                 .iter()
                 .any(|c| c.path == crate::camera_source::MODEL_PATH)
         }) {
-            self.camera_models.borrow_mut().request(
-                server_url,
-                camera_models,
-                crate::camera_source::tracking_models,
-            );
+            let mut catalog = self.camera_models.borrow_mut();
+            for server in servers {
+                catalog.request(
+                    server,
+                    crate::camera_source::cached_tracking_models(server),
+                    crate::camera_source::tracking_models,
+                );
+            }
         }
         items.extend(visual_cards.into_iter().map(InspectorItem::boxed));
         items.extend(crate::visual_modifiers::visual_modifier_items(
@@ -1040,6 +1056,7 @@ fn audio_categories(
     audio: &AudioItem,
     runtime: InspectorRuntime,
     tts: Option<Vec<InspectorControl>>,
+    audio_gen: Option<InspectorItem>,
 ) -> Vec<InspectorCategory> {
     let mut output = InspectorSection::default();
     output.add(crate::present::toggle(
@@ -1084,6 +1101,9 @@ fn audio_categories(
                 })
                 .boxed(),
         );
+    }
+    if let Some(card) = audio_gen {
+        items.push(card.boxed());
     }
     items.push(if let AudioSource::Generator(generator) = &audio.source {
         audio_generator_item(generator, runtime).boxed()

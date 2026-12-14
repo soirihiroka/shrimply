@@ -303,6 +303,12 @@ enum PathAction {
     SaveFrame(Rc<frame::Snapshot>),
     #[cfg(not(target_arch = "wasm32"))]
     MediaSync(Rc<shrimply_inspector_core::MediaFileSync>),
+    #[cfg(not(target_arch = "wasm32"))]
+    GenerationMedia {
+        target: shrimply_inspector_core::InspectorTarget,
+        model: u64,
+        input: usize,
+    },
     SpeechAudio(Rc<Property>),
     CaptionAudio(usize),
     #[cfg(not(target_arch = "wasm32"))]

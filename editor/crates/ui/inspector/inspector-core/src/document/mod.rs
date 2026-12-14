@@ -153,8 +153,8 @@ impl crate::InspectorController {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn populate_voice_model_control(&self, server_url: &str, control: &mut InspectorControl) {
-        self.voice_models.borrow_mut().populate(server_url, control);
+    pub fn populate_voice_model_control(&self, servers: &[String], control: &mut InspectorControl) {
+        self.voice_models.borrow_mut().populate(servers, control);
     }
 
     pub fn property_clipboard(&self) -> shrimply_property_transfer::SharedClipboard {
@@ -272,6 +272,13 @@ impl crate::InspectorController {
                     target,
                     modifier_id,
                     crate::present::parse_enum(value, "SAM2 model")?,
+                );
+            }
+            Some(crate::InspectorControlAction::SetSam2Server { modifier_id }) => {
+                return self.set_sam2_server(
+                    target,
+                    modifier_id,
+                    (!value.trim().is_empty()).then(|| value.to_owned()),
                 );
             }
             Some(crate::InspectorControlAction::SetSam2PointLabel {

@@ -1066,7 +1066,7 @@ impl App {
                 editor.inspector.activate_control(
                     &editor.document.target,
                     control,
-                    &preferences::snapshot(&editor.session.preferences).compute_server_url,
+                    &preferences::snapshot(&editor.session.preferences).compute_server_urls,
                 )?;
                 #[cfg(target_arch = "wasm32")]
                 if action == shrimply_inspector_core::InspectorControlAction::CreateEbiBinFile {
@@ -1328,6 +1328,14 @@ impl App {
                 self.load_event(event, event_loop);
             }
             PathAction::MediaSync(sync) => sync.select_location(&path)?,
+            PathAction::GenerationMedia {
+                target,
+                model,
+                input,
+            } => self
+                .active_editor()?
+                .inspector
+                .add_video_generation_media(&target, model, input, &path)?,
             PathAction::CaptionAudio(i) => {
                 self.edit_caption(caption::Edit::Audio(i, Some(path)))?
             }

@@ -84,7 +84,6 @@ pub(crate) fn audio_modifier_catalog() -> Vec<ModifierChoice> {
 
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) async fn voice_change_model_catalog(server_url: String) -> Result<Vec<String>, String> {
-    shrimply_audio_engine::pneuma::set_server_url(&server_url);
     if let Some(models) = cached_voice_change_model_catalog(&server_url) {
         return Ok(models);
     }

@@ -224,7 +224,7 @@ button { border: 0; cursor: pointer; }
   width: 1rem;
   height: 1rem;
 }
-.icon svg { display: block; width: 100%; height: 100%; }
+.icon svg { display: block; width: 100%; height: 100%; overflow: visible; }
 .icon path:not([fill="none"]) { fill: currentColor; }
 .icon path[stroke]:not([stroke="none"]) { stroke: currentColor; }
 .site-nav summary .icon { rotate: 90deg; }
@@ -325,6 +325,7 @@ button { border: 0; cursor: pointer; }
   place-items: center;
   width: 2rem;
   height: 2rem;
+  padding: 0;
   color: var(--text);
 }
 .edit-link .icon, .language-toggle .icon { width: 1.12rem; height: 1.12rem; }

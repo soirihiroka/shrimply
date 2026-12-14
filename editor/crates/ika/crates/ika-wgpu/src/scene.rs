@@ -910,6 +910,10 @@ impl GpuRenderer {
                         let indices = frame.area_fill(geometry, outline, region)?;
                         let coverage = if geometry.depth.is_none() {
                             Coverage::Opaque
+                        } else if geometry.opacity >= 1.
+                            && geometry.brush.stops.iter().any(|stop| stop[3] >= 1.)
+                        {
+                            Coverage::Mixed
                         } else {
                             Coverage::Translucent
                         };
@@ -1264,7 +1268,11 @@ impl GpuRenderer {
                     material,
                     values,
                 } => {
-                    let indices = frame.push(geometry, None, region, 1, None)?;
+                    let indices = if let Some(outline) = &geometry.outline {
+                        frame.area_fill(geometry, outline, region)?
+                    } else {
+                        frame.push(geometry, None, region, 1, None)?
+                    };
                     let prepared = self.materials.prepare(
                         &self.device,
                         self.format,
@@ -1273,10 +1281,12 @@ impl GpuRenderer {
                         geometry,
                         region,
                     )?;
-                    draws.push(Draw {
-                        indices,
-                        kind: DrawKind::Material(Box::new(prepared)),
-                    });
+                    if !indices.is_empty() {
+                        draws.push(Draw {
+                            indices,
+                            kind: DrawKind::Material(Box::new(prepared)),
+                        });
+                    }
                 }
                 Command::Layer {
                     depth,

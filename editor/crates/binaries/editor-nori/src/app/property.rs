@@ -598,10 +598,31 @@ impl App {
             | ControlKind::AudioCache
             | ControlKind::VisualCache
             | ControlKind::Analysis => {
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some(
+                    shrimply_inspector_core::InspectorControlAction::SelectVideoGenerationMedia {
+                        model,
+                        input,
+                    },
+                ) = control.action
+                {
+                    let target = property.target.clone();
+                    self.choose_file(
+                        PathAction::GenerationMedia {
+                            target,
+                            model,
+                            input,
+                        },
+                        nori_sys::FileDialog::new().set_title(shrimply_i18n::text("Choose media")),
+                        nori_sys::Selection::Open,
+                        None,
+                    );
+                    return Ok(());
+                }
                 editor.inspector.activate_control(
                     &property.target,
                     control,
-                    &preferences::snapshot(&editor.session.preferences).compute_server_url,
+                    &preferences::snapshot(&editor.session.preferences).compute_server_urls,
                 )?;
             }
             kind if kind.is_modifier_menu() => {

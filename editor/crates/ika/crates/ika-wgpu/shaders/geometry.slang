@@ -4,39 +4,6 @@ import color;
 import ika_types;
 #include "scene_vertex.slang"
 
-[[vk::binding(3, 0)]] StructuredBuffer<float4> edges;
-
-// Integral of clamp(x, 0, 1) dy over the part of a directed edge in
-// the unit pixel's vertical span. Split at the two vertical sides so
-// even a sliver crossing a corner contributes its exact trapezoid area.
-float edge_area(float2 a, float2 b) {
-    let y = saturate(float2(a.y, b.y));
-    let height = y.y - y.x;
-    if (height == 0.0) return 0.0;
-    let slope = (b.x - a.x) / (b.y - a.y);
-    let x = float2(a.x, b.x) + (y - float2(a.y, b.y)) * slope;
-    let lo = min(x.x, x.y);
-    let hi = max(x.x, x.y);
-    if (hi <= 0.0) return 0.0;
-    if (lo >= 1.0) return height;
-    if (lo >= 0.0 && hi <= 1.0) return height * (lo + hi) * 0.5;
-    let left = saturate(lo);
-    let right = saturate(hi);
-    return height * ((right - left) * (left + right) * 0.5 + max(hi - 1.0, 0.0)) / (hi - lo);
-}
-
-float pixel_area(float2 position, float2 range, bool even_odd) {
-    let origin = floor(position);
-    let base = uint(round(range.x));
-    let end = base + uint(round(range.y));
-    float winding = edges[base][uint(origin.y) % 4u];
-    for (uint i = base + 1u; i <= end; ++i) {
-        let edge = edges[i];
-        winding += edge_area(edge.xy - origin, edge.zw - origin);
-    }
-    return even_odd ? 1.0 - abs(2.0 * frac(winding * 0.5) - 1.0) : saturate(abs(winding));
-}
-
 float3 pixel_area_subpixel(float2 position, float2 range, float2 shift, bool vertical, bool even_odd) {
     let origin = floor(position);
     let base = uint(round(range.x));

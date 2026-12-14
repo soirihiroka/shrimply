@@ -284,11 +284,11 @@ impl InspectorController {
         &self,
         target: &InspectorTarget,
         action: InspectorControlAction,
-        server_url: &str,
+        servers: &[String],
     ) -> Result<Option<crate::AnalysisControlPresentation>, String> {
         match action {
             InspectorControlAction::ToggleCameraAnalysis => {
-                self.camera_analysis_control(target, server_url).map(Some)
+                self.camera_analysis_control(target, servers).map(Some)
             }
             InspectorControlAction::ToggleTransparentFillAnalysis { modifier_id } => self
                 .transparent_fill_analysis_control(target, modifier_id)
@@ -396,6 +396,7 @@ impl InspectorController {
             }
             A::SetSam2PointLabel { .. }
             | A::SetSam2Model { .. }
+            | A::SetSam2Server { .. }
             | A::SetSam2PointPosition { .. } => {
                 return Err("SAM2 value must be edited through its control".into());
             }

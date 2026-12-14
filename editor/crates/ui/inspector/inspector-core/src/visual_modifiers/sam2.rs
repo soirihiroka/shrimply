@@ -45,6 +45,16 @@ pub(super) fn presentation(
         )
         .action(InspectorControlAction::SetSam2Model { modifier_id }),
     )
+    .add(
+        choice(
+            b.path("server"),
+            "Server",
+            value.server.as_deref().unwrap_or(""),
+            &[("", "Automatic")],
+            EDIT_COMMIT,
+        )
+        .action(InspectorControlAction::SetSam2Server { modifier_id }),
+    )
     .f32(
         "threshold",
         "Threshold",
@@ -209,6 +219,19 @@ impl InspectorController {
         })
     }
 
+    pub fn set_sam2_server(
+        &self,
+        target: &InspectorTarget,
+        modifier_id: uuid::Uuid,
+        server: Option<String>,
+    ) -> Result<(), String> {
+        self.edit_sam2(target, modifier_id, false, |sam2| {
+            let changed = sam2.server != server;
+            sam2.server = server;
+            Ok(changed)
+        })
+    }
+
     pub fn set_sam2_point_position(
         &self,
         target: &InspectorTarget,
@@ -315,7 +338,7 @@ impl InspectorController {
         &self,
         target: &InspectorTarget,
         modifier_id: uuid::Uuid,
-        server_url: String,
+        servers: &[String],
     ) -> Result<(), String> {
         let analysis_target = sam2_analysis::AnalysisTarget {
             address: crate::timeline::video_item_address(target)?.clone(),
@@ -340,6 +363,13 @@ impl InspectorController {
         if sam2.points.is_empty() && sam2.box_prompt.is_none() {
             return Err("SAM2 analysis requires a point or box prompt".into());
         }
+        let server_url = sam2
+            .server
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .or_else(|| servers.first().cloned())
+            .ok_or("Configure an Inference Server in Preferences")?;
         let next_gen = generation.wrapping_add(1).max(1);
         sam2.analysis_generation = next_gen;
         shrimply_project_document::project::commit_edit(&project, EDIT_COMMIT);

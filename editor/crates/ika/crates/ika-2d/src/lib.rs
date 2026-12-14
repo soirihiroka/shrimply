@@ -119,6 +119,105 @@ pub fn fill_edges(path: &Path, scale: f32, limit: usize) -> Result<Vec<[f32; 4]>
     Ok(edges)
 }
 
+pub fn stroke_edges(
+    path: &Path,
+    stroke: StrokeOptions,
+    scale: f32,
+    limit: usize,
+) -> Result<Vec<[f32; 4]>, String> {
+    if !scale.is_finite() || scale <= 0. {
+        return Err("outline scale must be finite and positive".into());
+    }
+    if !stroke.line_width.is_finite() {
+        return Err("stroke width must be finite".into());
+    }
+    if stroke.line_width <= 0. {
+        return Ok(Vec::new());
+    }
+    let tolerance = (FILL_TOLERANCE_PX / scale).max(0.001);
+    if path.iter().flattened(tolerance).take(limit + 1).count() > limit {
+        return Err("outline exceeds path rendering budget".into());
+    }
+    let mut mesh: Mesh = VertexBuffers::new();
+    STROKE_TESSELLATOR
+        .with_borrow_mut(|tessellator| {
+            tessellator.tessellate_path(
+                path,
+                &stroke.with_tolerance(tolerance),
+                &mut BuffersBuilder::new(&mut mesh, |vertex: StrokeVertex| {
+                    vertex.position().to_array()
+                }),
+            )
+        })
+        .map_err(|error| format!("path tessellation: {error:?}"))?;
+    if mesh
+        .vertices
+        .iter()
+        .any(|&[x, y]| !x.is_finite() || !y.is_finite())
+    {
+        return Err("outline exceeds path rendering budget".into());
+    }
+    let canonical = |[x, y]: [f32; 2]| {
+        [
+            if x == 0. { 0 } else { x.to_bits() },
+            if y == 0. { 0 } else { y.to_bits() },
+        ]
+    };
+    let mut half_edges: Vec<(([u32; 2], [u32; 2]), i32)> = Vec::with_capacity(mesh.indices.len());
+    for triangle in mesh.indices.as_chunks::<3>().0 {
+        let mut p0 = mesh.vertices[triangle[0] as usize];
+        let mut p1 = mesh.vertices[triangle[1] as usize];
+        let mut p2 = mesh.vertices[triangle[2] as usize];
+        let cross = (f64::from(p1[0]) - f64::from(p0[0])) * (f64::from(p2[1]) - f64::from(p0[1]))
+            - (f64::from(p1[1]) - f64::from(p0[1])) * (f64::from(p2[0]) - f64::from(p0[0]));
+        if cross == 0. {
+            continue;
+        }
+        if cross < 0. {
+            std::mem::swap(&mut p1, &mut p2);
+        }
+        for (a, b) in [(p0, p1), (p1, p2), (p2, p0)] {
+            let ka = canonical(a);
+            let kb = canonical(b);
+            if ka < kb {
+                half_edges.push(((ka, kb), 1));
+            } else if kb < ka {
+                half_edges.push(((kb, ka), -1));
+            }
+        }
+    }
+    half_edges.sort_unstable_by_key(|&(key, _)| key);
+    let mut edges = Vec::new();
+    let mut i = 0;
+    while i < half_edges.len() {
+        let key = half_edges[i].0;
+        let mut count = half_edges[i].1;
+        i += 1;
+        while i < half_edges.len() && half_edges[i].0 == key {
+            count += half_edges[i].1;
+            i += 1;
+        }
+        if count == 0 {
+            continue;
+        }
+        let (a, b) = if count > 0 { key } else { (key.1, key.0) };
+        let edge = [
+            f32::from_bits(a[0]),
+            f32::from_bits(a[1]),
+            f32::from_bits(b[0]),
+            f32::from_bits(b[1]),
+        ];
+        let repeat = count.unsigned_abs() as usize;
+        if edges.len().saturating_add(repeat) > limit {
+            return Err("outline exceeds path rendering budget".into());
+        }
+        for _ in 0..repeat {
+            edges.push(edge);
+        }
+    }
+    Ok(edges)
+}
+
 pub type Mesh = VertexBuffers<[f32; 2], u32>;
 
 pub fn mesh_bytes(mesh: &Mesh) -> usize {

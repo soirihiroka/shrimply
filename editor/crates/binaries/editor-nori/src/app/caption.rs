@@ -16,7 +16,7 @@ use shrimply_timeline_nori::caption_speech::{Handle, Options, Plan, Update};
 
 pub(super) struct Page {
     plan: Plan,
-    server: String,
+    servers: Vec<String>,
     remembered: String,
     settings: shrimply_tts::TtsSettings,
     runtime: tts::Runtime,
@@ -55,7 +55,7 @@ impl Page {
     ) -> Panel {
         let presentation =
             self.runtime
-                .configuration(&mut self.settings, &self.server, &self.remembered, Caption);
+                .configuration(&mut self.settings, &self.servers, &self.remembered, Caption);
         if let Some(model) = &presentation.model
             && model.id != self.remembered
         {
@@ -232,11 +232,11 @@ impl Page {
             .get(i)
             .ok_or("Speech input is no longer available")?;
         match (control.speech.as_deref(), change) {
-            (Some(Binding::Model(server)), Change::Value(id)) => self
+            (Some(Binding::Model(servers)), Change::Value(id)) => self
                 .runtime
-                .select_configuration_model(&mut self.settings, server, id, Caption),
-            (Some(Binding::Retry(server)), Change::Activate) => {
-                self.runtime.retry_models(server);
+                .select_configuration_model(&mut self.settings, servers, id, Caption),
+            (Some(Binding::Retry(servers)), Change::Activate) => {
+                self.runtime.retry_models(servers);
                 Ok(())
             }
             (Some(Binding::Input { model, key, part }), change) => {
@@ -264,20 +264,20 @@ impl App {
         let editor = self.active_editor()?;
         let store = &editor.session.preferences;
         let preferences = preferences::snapshot(store);
-        let server = preferences.compute_server_url;
-        if server.trim().is_empty() {
+        let servers = preferences.compute_server_urls;
+        if servers.is_empty() {
             self.ui.dialog = Some(
-                Dialog::new(text("Compute server is not configured"), vec![])
+                Dialog::new(text("Inference server is not configured"), vec![])
                     .warning()
                     .message(text(
-                        "Set the Server URL in Preferences before generating speech.",
+                        "Add an Inference Server in Preferences before generating speech.",
                     )),
             );
             return Ok(());
         }
         let mut page = Box::new(Page {
             plan: editor.timeline.caption_speech_plan()?,
-            server,
+            servers,
             remembered: preferences.last_tts_model,
             settings: Default::default(),
             runtime: Default::default(),

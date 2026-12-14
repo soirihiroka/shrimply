@@ -26,8 +26,19 @@ const attr = (text: string) => escape(text, true);
 const template = (strings: TemplateStringsArray, ...nodes: unknown[]) => ssr([...strings], ...nodes);
 
 async function icon(path: string) {
-  const svg = await Bun.file(new URL(path, import.meta.url)).text();
-  return ssr(`<span class="icon" aria-hidden="true">${svg.replace(/^<\?xml[^>]*>\s*/, "")}</span>`);
+  let svg = (await Bun.file(new URL(path, import.meta.url)).text())
+    .replace(/^<\?xml[^>]*>\s*/, "")
+    .replace(/<metadata[\s\S]*?<\/metadata>\s*/g, "")
+    .replace(/<defs\b[^>]*>\s*<\/defs>\s*/g, "")
+    .replace(/\s+id="[^"]*"/g, "");
+  if (!/\bviewBox=/.test(svg)) {
+    const width = svg.match(/\bwidth="([\d.]+)/)?.[1];
+    const height = svg.match(/\bheight="([\d.]+)/)?.[1];
+    if (width && height) {
+      svg = svg.replace("<svg ", `<svg viewBox="0 0 ${width} ${height}" `);
+    }
+  }
+  return ssr(`<span class="icon" aria-hidden="true">${svg}</span>`);
 }
 
 const adwaita = "../external/adwaita-icon-theme/Adwaita/symbolic/";

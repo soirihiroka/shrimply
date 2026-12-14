@@ -10,13 +10,10 @@ shrimply-asset = { workspace = true }
 panko-core = { workspace = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-base64.workspace = true
-reqwest = { workspace = true, features = ["stream"] }
+reqwest.workspace = true
 rmp-serde.workspace = true
 serde_bytes.workspace = true
-serde_json.workspace = true
 shrimply-compute-client = { workspace = true }
-shrimply-media-info = { workspace = true }
 tempfile.workspace = true
 tokio.workspace = true
 tracing.workspace = true
