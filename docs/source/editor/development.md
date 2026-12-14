@@ -72,4 +72,4 @@ Optional environment variables override saved appearance at launch:
 
 ## Licensing
 
-Shrimply is licensed under the GNU General Public License, version 3 or later. For nonfree GPU SDKs and optional camera RAW codec workers, see [Nonfree Codecs and Licenses](integrations/nonfree-codecs.md).
+Shrimply is licensed under the GNU General Public License, version 3 or later. For nonfree GPU SDK, camera RAW, and FDK AAC terms, see [Licenses](../licenses.md#nonfree-sdk-and-codec-terms); for camera RAW worker setup, see [Nonfree Codecs](integrations/nonfree-codecs.md).

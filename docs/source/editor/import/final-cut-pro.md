@@ -1,16 +1,30 @@
 # Final Cut Pro
 
-Open a Final Cut Pro XML export (`.fcpxml`) or bundle (`.fcpxmld`) to convert its first project timeline into a `.shrimp` project. If the file chooser opens `.fcpxmld` as a folder, select `Info.fcpxml` inside it.
+Open a Final Cut Pro XML export (`.fcpxml`) or bundle (`.fcpxmld`). If the file
+chooser opens `.fcpxmld` as a folder, select `Info.fcpxml` inside it. In Final
+Cut Pro, activate the timeline and choose **File → Export XML**. For legacy
+Final Cut Pro 7 XML (`.xml`, `xmeml` root), see
+[Adobe Premiere Pro](premiere.md). See
+[Import](../import.md#media-handling-on-import) for MKV and WebM handling.
 
-In Final Cut Pro, activate the timeline and choose **File → Export XML** (export one project at a time if you need separate Shrimply projects). Keep referenced media available; relative URLs resolve from the XML folder, and offline local files stay linked for relinking. Shrimply prefers original media references and falls back to proxies when needed.
+Only the **Supported** and **Approximate** rows below are converted; everything
+else is omitted.
 
-## What transfers
-
-- Project frame size and frame rate, when available.
-- Primary storyline, connected clips, secondary storylines, and gaps (starting at zero from the export's timecode origin).
-- File-backed video, still images, and audio, including trims, split audio edits, and basic clip volume.
-- Compound/synchronized clips and selected multicam angles (flattened to editable clips).
-- Basic fit, fill, scale, position, rotation, and opacity on media clips.
-- Caption/title text (default styling) and markers (as comments).
-
-Transitions become cuts. Retime curves, audio effects/routing, color corrections, generator effects, Motion templates, and container-level visual adjustments on flattened clips are omitted.
+| Final Cut Pro feature | Status | What you get |
+| --- | --- | --- |
+| Project selection | Approximate | Only the first project timeline in the export is imported. Export one project at a time for separate Shrimply projects. |
+| Project name, frame size, and frame rate | Supported | Taken from the sequence format (or predefined format name). Uses Shrimply defaults when absent. |
+| Storylines, connected clips, and gaps | Supported | Primary storyline, secondary storylines, connected lanes, and gaps starting at zero from `tcStart`. Sub-frame edits snap to the frame grid; edits shorter than one frame are skipped. |
+| Video, still image, and audio clips | Supported | File-backed clips keep trims, split audio edits, stream selection, enabled state, and video/audio grouping. Audio tracks separate by lane and role. |
+| Media references and proxies | Supported | Resolves `file:` URLs and paths relative to the XML folder. Prefers original media and falls back to proxies when needed. Offline local files keep their paths for relinking. |
+| Compound and synchronized clips | Approximate | Flattened to editable clips on the timeline. Container-level visual adjustments are omitted. |
+| Multicam clips | Approximate | Flattened to explicitly selected angles. Clips without an explicit angle selection are skipped. |
+| Auditions | Approximate | Only the active clip is imported. |
+| Spatial conform and transform | Approximate | Static fit, fill, none, scale, position, anchor, and rotation on media clips. Keyframed animation is reduced to static values; adjustments on containers or titles are omitted. |
+| Opacity and blend modes | Approximate | Static opacity on media clips is kept; all blend modes become Normal. |
+| Clip volume and audio channels | Approximate | Static dB volume (including container gain) and active channel/role enablement come across. Animated volume is reduced to static values. |
+| Captions and titles | Approximate | Timing and editable text come across using Shrimply's default styling (captions grouped by role; titles as text clips). Titles without text are skipped. |
+| Markers and chapter markers | Approximate | Become comments with their text and duration (at least one frame). |
+| Transitions | Not imported | Become straight cuts. |
+| Retiming (`timeMap`, `conform-rate`) | Not imported | Omitted. |
+| Effects, masks, color corrections, generators, and Motion templates | Not imported | Omitted. |

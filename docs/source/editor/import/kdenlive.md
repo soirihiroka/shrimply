@@ -2,8 +2,7 @@
 
 Opening a `.kdenlive` file converts the active timeline into a new Shrimply
 project. This is a one-way conversion. The import uses original media paths
-and ignores proxies. See [Editing](../index.md#supported-formats) for how Shrimply
-handles MKV and WebM sources in imported projects.
+and ignores proxies. See [Import](../import.md#media-handling-on-import) for MKV and WebM handling.
 
 Only the **Supported** and **Approximate** rows below are converted; everything
 else is omitted.
@@ -71,12 +70,10 @@ the track, or the sequence are skipped.
 
 ## Effect masks
 
-Rectangle and ellipse Alpha Shapes masks are **Approximate**. They can cover
-Crop, Gaussian Blur, Chroma Key, Saturation, Hue Shift, and Lift / Gamma /
-Gain. A group of those effects shares one Shrimply mask.
-
-Other mask shapes, other mask modes, nested groups, and groups that contain
-any other effect are left out.
+| Kdenlive mask | Status | What you get |
+| --- | --- | --- |
+| Rectangle and ellipse Alpha Shapes | Approximate | Covers Crop, Gaussian Blur, Chroma Key, Saturation, Hue Shift, and Lift / Gamma / Gain. A group of those effects shares one Shrimply mask. |
+| Other mask shapes, modes, nested groups, or groups with other effects | Not imported | Left out. |
 
 ## Audio effects
 
