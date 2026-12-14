@@ -294,8 +294,6 @@ libloading = "0.9"
 rmp-serde = "1"
 rust-ini = "0.21"
 rustfft = "6"
-branches = { version = "0.4", features = ["std"], default-features = false }
-turso = { version = "0.8", default-features = false }
 serde = "1"
 serde_bytes = "0.11"
 serde_json = "1"

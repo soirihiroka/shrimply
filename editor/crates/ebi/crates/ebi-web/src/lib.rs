@@ -175,6 +175,10 @@ pub struct Player {
 }
 
 #[wasm_bindgen]
+fn loaded_scene<'a>(scene: &'a Option<Scene>, message: &str) -> Result<&'a Scene, JsError> {
+    scene.as_ref().ok_or_else(|| JsError::new(message))
+}
+
 impl Player {
     /// Pass false to skip default fonts.
     pub async fn create(
@@ -221,7 +225,7 @@ impl Player {
 
     /// Prepare first-use material pipelines and initial video samples.
     pub async fn prepare_playback(&mut self, milliseconds: Option<f64>) -> Result<(), JsError> {
-        let scene = self.scene("Load an Ebi module before preparing playback")?;
+        let scene = loaded_scene(&self.scene, "Load an Ebi module before preparing playback")?;
         if self
             .graphics
             .gpu
@@ -363,12 +367,8 @@ async fn wait_for_video_progress() -> Result<(), JsError> {
 }
 
 impl Player {
-    fn scene(&self, message: &str) -> Result<&Scene, JsError> {
-        self.scene.as_ref().ok_or_else(|| JsError::new(message))
-    }
-
     fn animation(&self) -> Result<&Animation, JsError> {
-        Ok(self.scene("Load an Ebi module before drawing")?.animation())
+        Ok(loaded_scene(&self.scene, "Load an Ebi module before drawing")?.animation())
     }
 
     async fn draw_with_bakes(&mut self, time: Fraction, mode: VideoMode) -> Result<bool, JsError> {
@@ -413,7 +413,7 @@ impl Player {
         mode: VideoMode,
     ) -> Result<Option<Arc<Recording>>, JsError> {
         self.graphics.playback.ready()?;
-        let scene = self.scene("Load an Ebi module before drawing")?;
+        let scene = loaded_scene(&self.scene, "Load an Ebi module before drawing")?;
         let options = Options {
             width: self.surface.config.width,
             height: self.surface.config.height,

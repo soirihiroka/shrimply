@@ -1,6 +1,8 @@
 use std::{collections::BTreeMap, fmt, str::FromStr};
 
-use crate::{SharedPreferences, read_string_or_default, write_string};
+#[cfg(target_arch = "wasm32")]
+use crate::write_string;
+use crate::{SharedPreferences, read_string_or_default};
 use shrimply_i18n::{text, text_args};
 
 const SETTINGS_KEY: &str = "keyboard_shortcuts";
