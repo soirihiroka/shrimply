@@ -172,7 +172,8 @@ impl LiveChannel {
                 }
             }
             channel.touch();
-            Some((*rx.borrow_and_update(), (channel, rx, false)))
+            let control = *rx.borrow_and_update();
+            Some((control, (channel, rx, false)))
         })
     }
 

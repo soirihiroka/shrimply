@@ -207,7 +207,7 @@ impl CodeEditor {
         let diagnostic = hover.diagnostic.map_or(JsValue::NULL, |mark| {
             js_sys::Array::of2(
                 &JsValue::from_str(&mark.message),
-                &JsValue::from_str(severity_name(mark.severity)),
+                &JsValue::from_str(mark.severity.as_str()),
             )
             .into()
         });
