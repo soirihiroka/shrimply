@@ -161,6 +161,8 @@ aiAutocomplete = "Autocomplete"
 rawTitle = "Working with RAW"
 rawBody = "Edit RED R3D, Blackmagic RAW, and Apple ProRes clips directly on the timeline without proxies."
 rawLink = "RAW codecs"
+moreTitle = "And more"
+moreBody = "Modifiers, keyframes, captions, 3D scenes, screen recording, and a full CLI. Explore everything in the documentation."
 
 [messages.es]
 docsTitle = "Documentación de Shrimply"
@@ -234,12 +236,14 @@ aiBody = "Usa tanta o tan poca IA en tu flujo de trabajo como quieras: modelos d
 aiCamera = "Reconstrucción de cámara"
 aiTts = "TTS"
 aiVoice = "Cambiador de voz"
-aiVideo = "Difusión de video"
+aiVideo = "Difusión de vídeo"
 aiAudio = "Generador de audio"
 aiAutocomplete = "Autocompletado"
 rawTitle = "Trabajar con RAW"
 rawBody = "Edita clips RED R3D, Blackmagic RAW y Apple ProRes directamente en la línea de tiempo sin proxies."
 rawLink = "Códecs RAW"
+moreTitle = "Y más"
+moreBody = "Modificadores, fotogramas clave, subtítulos, escenas 3D, grabación de pantalla y una CLI completa. Explora todo en la documentación."
 
 [messages.fr]
 docsTitle = "Documentation de Shrimply"
@@ -319,6 +323,8 @@ aiAutocomplete = "Autocomplétion"
 rawTitle = "Travailler en RAW"
 rawBody = "Montez vos clips RED R3D, Blackmagic RAW et Apple ProRes directement sur la timeline sans proxy."
 rawLink = "Codecs RAW"
+moreTitle = "Et plus encore"
+moreBody = "Modificateurs, images clés, sous-titres, scènes 3D, capture d'écran et CLI complète. Découvrez tout dans la documentation."
 
 [messages.de]
 docsTitle = "Shrimply-Dokumentation"
@@ -398,6 +404,8 @@ aiAutocomplete = "Autovervollständigung"
 rawTitle = "Arbeiten mit RAW"
 rawBody = "Bearbeite RED-R3D-, Blackmagic-RAW- und Apple-ProRes-Clips direkt auf der Zeitleiste ohne Proxys."
 rawLink = "RAW-Codecs"
+moreTitle = "Und mehr"
+moreBody = "Modifikatoren, Keyframes, Untertitel, 3D-Szenen, Bildschirmaufnahme und eine vollständige CLI. Entdecke alles in der Dokumentation."
 
 [messages.ja]
 docsTitle = "Shrimply ドキュメント"
@@ -477,6 +485,8 @@ aiAutocomplete = "コード補完"
 rawTitle = "RAWをそのまま編集"
 rawBody = "RED R3D、Blackmagic RAW、Apple ProResクリップをプロキシなしでタイムライン上で直接編集できます。"
 rawLink = "RAWコーデック"
+moreTitle = "さらに多くの機能"
+moreBody = "モディファイア、キーフレーム、字幕、3Dシーン、画面録画、充実したCLIまで。詳しくはドキュメントをご覧ください。"
 
 [messages."zh-CN"]
 docsTitle = "Shrimply 文档"
@@ -556,6 +566,8 @@ aiAutocomplete = "自动补全"
 rawTitle = "直接处理 RAW"
 rawBody = "无需代理，直接在时间线上剪辑 RED R3D、Blackmagic RAW 和 Apple ProRes 素材。"
 rawLink = "RAW 编解码器"
+moreTitle = "更多功能"
+moreBody = "修改器、关键帧、字幕、3D 场景、录屏以及完整的 CLI。前往文档探索全部功能。"
 
 [messages."zh-TW"]
 docsTitle = "Shrimply 文件"
@@ -635,6 +647,8 @@ aiAutocomplete = "自動補全"
 rawTitle = "直接處理 RAW"
 rawBody = "無需代理檔，直接在時間軸上剪輯 RED R3D、Blackmagic RAW 與 Apple ProRes 素材。"
 rawLink = "RAW 編解碼器"
+moreTitle = "更多功能"
+moreBody = "修改器、關鍵影格、字幕、3D 場景、螢幕錄製與完整的 CLI。前往文件探索所有功能。"
 
 [messages.ko]
 docsTitle = "Shrimply 문서"
@@ -714,6 +728,8 @@ aiAutocomplete = "자동 완성"
 rawTitle = "RAW 작업"
 rawBody = "프록시 없이 타임라인에서 RED R3D, Blackmagic RAW, Apple ProRes 클립을 직접 편집하세요."
 rawLink = "RAW 코덱"
+moreTitle = "그 외 더 많은 기능"
+moreBody = "모디파이어, 키프레임, 자막, 3D 장면, 화면 녹화, 완전한 CLI까지. 문서에서 모든 기능을 살펴보세요."
 
 [messages.pt]
 docsTitle = "Documentação do Shrimply"
@@ -793,6 +809,8 @@ aiAutocomplete = "Autocompletar"
 rawTitle = "Trabalhando com RAW"
 rawBody = "Edite clipes RED R3D, Blackmagic RAW e Apple ProRes diretamente na linha do tempo sem proxies."
 rawLink = "Codecs RAW"
+moreTitle = "E muito mais"
+moreBody = "Modificadores, keyframes, legendas, cenas 3D, gravação de tela e uma CLI completa. Explore tudo na documentação."
 
 [messages.ru]
 docsTitle = "Документация Shrimply"
@@ -872,6 +890,8 @@ aiAutocomplete = "Автодополнение"
 rawTitle = "Работа с RAW"
 rawBody = "Редактируйте клипы RED R3D, Blackmagic RAW и Apple ProRes напрямую на таймлайне без прокси."
 rawLink = "RAW-кодеки"
+moreTitle = "И многое другое"
+moreBody = "Модификаторы, ключевые кадры, субтитры, 3D-сцены, запись экрана и полноценный CLI. Подробнее в документации."
 
 [messages.tr]
 docsTitle = "Shrimply Belgeleri"
@@ -951,6 +971,8 @@ aiAutocomplete = "Otomatik tamamlama"
 rawTitle = "RAW ile çalışma"
 rawBody = "RED R3D, Blackmagic RAW ve Apple ProRes kliplerini proxy olmadan doğrudan zaman çizelgesinde düzenleyin."
 rawLink = "RAW çözücüler"
+moreTitle = "Ve daha fazlası"
+moreBody = "Değiştiriciler, anahtar kareler, altyazılar, 3D sahneler, ekran kaydı ve eksiksiz bir CLI. Tüm ayrıntıları belgelerde keşfedin."
 
 [messages.it]
 docsTitle = "Documentazione di Shrimply"
@@ -1030,6 +1052,8 @@ aiAutocomplete = "Completamento automatico"
 rawTitle = "Lavorare in RAW"
 rawBody = "Modifica clip RED R3D, Blackmagic RAW e Apple ProRes direttamente in timeline senza proxy."
 rawLink = "Codec RAW"
+moreTitle = "E molto altro"
+moreBody = "Modificatori, fotogrammi chiave, sottotitoli, scene 3D, registrazione schermo e una CLI completa. Scopri tutto nella documentazione."
 
 [messages.id]
 docsTitle = "Dokumentasi Shrimply"
@@ -1109,6 +1133,8 @@ aiAutocomplete = "Pelengkapan otomatis"
 rawTitle = "Bekerja dengan RAW"
 rawBody = "Edit klip RED R3D, Blackmagic RAW, dan Apple ProRes langsung di lini masa tanpa proxy."
 rawLink = "Kodek RAW"
+moreTitle = "Dan banyak lagi"
+moreBody = "Modifier, keyframe, takarir, adegan 3D, perekaman layar, dan CLI lengkap. Jelajahi semuanya di dokumentasi."
 
 [messages.pl]
 docsTitle = "Dokumentacja Shrimply"
@@ -1188,6 +1214,8 @@ aiAutocomplete = "Autouzupełnianie"
 rawTitle = "Praca z RAW"
 rawBody = "Montuj klipy RED R3D, Blackmagic RAW i Apple ProRes bezpośrednio na osi czasu bez plików proxy."
 rawLink = "Kodeki RAW"
+moreTitle = "I wiele więcej"
+moreBody = "Modyfikatory, klatki kluczowe, napisy, sceny 3D, nagrywanie ekranu i pełne CLI. Poznaj wszystko w dokumentacji."
 
 [messages.ar]
 docsTitle = "توثيق Shrimply"
@@ -1267,6 +1295,8 @@ aiAutocomplete = "الإكمال التلقائي"
 rawTitle = "العمل مع صيغ RAW"
 rawBody = "حرّر مقاطع RED R3D وBlackmagic RAW وApple ProRes مباشرة على الخط الزمني دون ملفات وسيطة."
 rawLink = "برامج ترميز RAW"
+moreTitle = "والمزيد"
+moreBody = "المعدّلات والإطارات المفتاحية والترجمات والمشاهد ثلاثية الأبعاد وتسجيل الشاشة وواجهة أوامر كاملة. استكشف كل شيء في التوثيق."
 
 [messages.vi]
 docsTitle = "Tài liệu Shrimply"
@@ -1346,6 +1376,8 @@ aiAutocomplete = "Tự động hoàn thành"
 rawTitle = "Làm việc với RAW"
 rawBody = "Chỉnh sửa trực tiếp các clip RED R3D, Blackmagic RAW và Apple ProRes trên dòng thời gian mà không cần proxy."
 rawLink = "Codec RAW"
+moreTitle = "Và nhiều hơn nữa"
+moreBody = "Bộ chỉnh sửa, khung hình chính, phụ đề, cảnh 3D, quay màn hình và CLI đầy đủ. Khám phá mọi thứ trong tài liệu."
 
 [messages.hi]
 docsTitle = "Shrimply दस्तावेज़"
@@ -1425,3 +1457,5 @@ aiAutocomplete = "ऑटोकम्प्लीट"
 rawTitle = "RAW के साथ काम करें"
 rawBody = "प्रॉक्सी के बिना सीधे टाइमलाइन पर RED R3D, Blackmagic RAW और Apple ProRes क्लिप संपादित करें।"
 rawLink = "RAW कोडेक्स"
+moreTitle = "और भी बहुत कुछ"
+moreBody = "मॉडिफ़ायर, कीफ़्रेम, कैप्शन, 3D दृश्य, स्क्रीन रिकॉर्डिंग और संपूर्ण CLI। दस्तावेज़ीकरण में सब कुछ जानें।"
