@@ -10,6 +10,7 @@ use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
 
 const ENTRY: &str = "main.ebi";
+const ASYNC_PREPARE_BUDGET: usize = 128;
 
 #[wasm_bindgen]
 pub fn load_editor_font() -> js_sys::Promise {
@@ -136,7 +137,7 @@ impl Evaluator {
         let (mut requested, mut video_requested, mut fonts_requested) =
             (BTreeSet::new(), BTreeSet::new(), BTreeSet::new());
         let mut budget = self.engine.limits.data.max_bytes;
-        for _ in 0..128 {
+        for _ in 0..ASYNC_PREPARE_BUDGET {
             let (result, bake) = TextureBake::capture(|| {
                 self.sources.take_missing();
                 self.sources.take_missing_video();
@@ -155,14 +156,11 @@ impl Evaluator {
                 return result.map_err(|d| self.diagnostic(path, d));
             }
             for video in videos {
-                if video_requested.len() >= fonts::RESOURCE_CACHE_ENTRIES
-                    || !video_requested.insert(video.clone())
-                {
-                    return Err(JsError::new(
-                        "Ebi resources exceed the browser video source budget",
-                    )
-                    .into());
-                }
+                track_resource(
+                    &mut video_requested,
+                    &video,
+                    "Ebi resources exceed the browser video source budget",
+                )?;
                 self.sources.probe_video(video).await?;
             }
             if let Some(bake) = bake {
@@ -173,13 +171,11 @@ impl Evaluator {
                 gpu.bake(bake).await?;
             }
             for url in missing {
-                if requested.len() >= fonts::RESOURCE_CACHE_ENTRIES
-                    || !requested.insert(url.clone())
-                {
-                    return Err(
-                        JsError::new("Ebi resources exceed the browser download budget").into(),
-                    );
-                }
+                track_resource(
+                    &mut requested,
+                    &url,
+                    "Ebi resources exceed the browser download budget",
+                )?;
                 budget = budget.saturating_sub(self.sources.fetch(url, budget).await?);
             }
         }
@@ -202,4 +198,11 @@ impl Evaluator {
         }
         error
     }
+}
+
+fn track_resource(seen: &mut BTreeSet<String>, key: &str, message: &str) -> Result<(), JsError> {
+    if seen.len() >= fonts::RESOURCE_CACHE_ENTRIES || !seen.insert(key.to_owned()) {
+        return Err(JsError::new(message));
+    }
+    Ok(())
 }

@@ -16,8 +16,33 @@ mod playback;
 
 use evaluation::Evaluation;
 
+const VIDEO_WAIT_ATTEMPTS: usize = 1800;
+const TEXTURE_BAKE_BUDGET: usize = 128;
+
 pub(crate) fn js_err(error: impl Display) -> JsError {
     JsError::new(&error.to_string())
+}
+
+pub(crate) fn js_pair(a: &str, b: &str) -> js_sys::Array {
+    js_sys::Array::of2(&JsValue::from_str(a), &JsValue::from_str(b))
+}
+
+macro_rules! wait_video {
+    ($ready:expr, $timeout:expr) => {{
+        let mut ready = false;
+        for _ in 0..VIDEO_WAIT_ATTEMPTS {
+            if $ready {
+                ready = true;
+                break;
+            }
+            wait_for_video_progress().await?;
+        }
+        if ready {
+            Ok(())
+        } else {
+            Err(JsError::new($timeout))
+        }
+    }};
 }
 
 #[wasm_bindgen]
@@ -60,10 +85,7 @@ fn highlight_runs(source: &str, highlights: &[Highlight]) -> js_sys::Array {
     let tokens = js_sys::Array::new();
     let push = |kind: &str, text: &str| {
         if !text.is_empty() {
-            tokens.push(&js_sys::Array::of2(
-                &JsValue::from_str(kind),
-                &JsValue::from_str(text),
-            ));
+            tokens.push(&js_pair(kind, text));
         }
     };
     let mut offset = 0;
@@ -183,30 +205,18 @@ impl Player {
         canvas: web_sys::HtmlCanvasElement,
         load_default_fonts: Option<bool>,
     ) -> Result<Player, JsError> {
-        let (instance, adapter) = request_adapter().await?;
+        let (adapter, surface, graphics) = Graphics::connect(Some((canvas, true))).await?;
         if load_default_fonts.unwrap_or(true) {
             fonts::load_defaults().await?;
         }
-        let (width, height) = (canvas.width(), canvas.height());
-        let surface = WebGpuSurface::create(&instance, &adapter, canvas)?;
-        let (device, queue) = request_device(&adapter).await?;
-        WebGpuSurface::validate(&device, width, height)?;
-        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-        surface.configure(&device)?;
         let mut renderer = Renderer::default();
         renderer.set_video_webgpu(
-            device.clone(),
-            queue.clone(),
+            graphics.device.clone(),
+            graphics.queue.clone(),
             adapter.get_info().device_type != wgpu::DeviceType::Cpu,
         );
-        let graphics = Graphics::new(instance, device, queue, surface.config.format);
-        if let Some(error) = validation.pop().await {
-            return Err(JsError::new(&format!(
-                "Configure Ebi WebGPU renderer: {error}"
-            )));
-        }
         Ok(Self {
-            surface,
+            surface: surface.expect("player surface"),
             graphics,
             renderer,
             scene: None,
@@ -258,23 +268,21 @@ impl Player {
             return self.graphics.playback.ready();
         };
         let time = playback_time(scene.animation(), milliseconds)?;
-        for _ in 0..1800 {
-            self.graphics.playback.ready()?;
-            if self.renderer.prepare_video_start(scene, time) {
-                return Ok(());
-            }
-            wait_for_video_progress().await?;
-        }
-        Err(JsError::new("timed out preparing Ebi video"))
+        wait_video!(
+            {
+                self.graphics.playback.ready()?;
+                self.renderer.prepare_video_start(scene, time)
+            },
+            "timed out preparing Ebi video"
+        )
     }
 
     /// Paint the visible text runs of a read-only inspector onto this canvas.
     pub fn draw_inspector(&mut self, json: &str) -> Result<Vec<u32>, JsError> {
         use ebi_render::inspector::TextRun;
 
-        let runs: Vec<(String, [f32; 2], f32, [u8; 4])> =
-            serde_json::from_str(json).map_err(js_err)?;
-        let runs: Vec<_> = runs
+        let runs: Vec<_> = serde_json::from_str::<Vec<(String, [f32; 2], f32, [u8; 4])>>(json)
+            .map_err(js_err)?
             .into_iter()
             .map(|(text, position, size, color)| TextRun {
                 text,
@@ -319,14 +327,12 @@ impl Player {
         if !wait_for_frame {
             return self.draw_with_bakes(time, mode).await;
         }
-        for _ in 0..1800 {
-            if self.draw_with_bakes(time, mode).await? {
-                self.graphics.playback.wait_for_pending(0).await?;
-                return Ok(true);
-            }
-            wait_for_video_progress().await?;
-        }
-        Err(JsError::new("timed out presenting an Ebi frame"))
+        wait_video!(
+            self.draw_with_bakes(time, mode).await?,
+            "timed out presenting an Ebi frame"
+        )?;
+        self.graphics.playback.wait_for_pending(0).await?;
+        Ok(true)
     }
 
     #[wasm_bindgen(getter)]
@@ -389,7 +395,7 @@ impl Player {
     }
 
     async fn draw_with_bakes(&mut self, time: Fraction, mode: VideoMode) -> Result<bool, JsError> {
-        for _ in 0..128 {
+        for _ in 0..TEXTURE_BAKE_BUDGET {
             let (result, bake) = TextureBake::capture(|| self.record_frame(time, mode));
             if let Some(bake) = bake.filter(|_| result.is_err()) {
                 self.graphics.bake(bake).await?;
@@ -477,31 +483,6 @@ fn playback_time(animation: &Animation, milliseconds: f64) -> Result<Fraction, J
         .map_err(js_err)
 }
 
-async fn request_adapter() -> Result<(wgpu::Instance, wgpu::Adapter), JsError> {
-    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
-    descriptor.backends = wgpu::Backends::BROWSER_WEBGPU;
-    let instance = wgpu::Instance::new(descriptor);
-    let adapter = instance
-        .request_adapter(&Default::default())
-        .await
-        .map_err(|_| {
-            JsError::new(
-                "This browser could not access a WebGPU adapter. Check hardware acceleration or use a browser with working WebGPU support.",
-            )
-        })?;
-    Ok((instance, adapter))
-}
-
-async fn request_device(adapter: &wgpu::Adapter) -> Result<(wgpu::Device, wgpu::Queue), JsError> {
-    adapter
-        .request_device(&wgpu::DeviceDescriptor {
-            label: Some("Ebi web device"),
-            ..Default::default()
-        })
-        .await
-        .map_err(|e| JsError::new(&format!("Create Ebi WebGPU device: {e}")))
-}
-
 pub(crate) struct Graphics {
     device: wgpu::Device,
     queue: wgpu::Queue,
@@ -518,31 +499,65 @@ impl Drop for Graphics {
 }
 
 impl Graphics {
-    fn new(
-        instance: wgpu::Instance,
-        device: wgpu::Device,
-        queue: wgpu::Queue,
-        format: wgpu::TextureFormat,
-    ) -> Self {
-        Self {
+    pub(crate) async fn connect(
+        canvas: Option<(web_sys::HtmlCanvasElement, bool)>,
+    ) -> Result<(wgpu::Adapter, Option<WebGpuSurface>, Self), JsError> {
+        let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+        descriptor.backends = wgpu::Backends::BROWSER_WEBGPU;
+        let instance = wgpu::Instance::new(descriptor);
+        let adapter = instance
+            .request_adapter(&Default::default())
+            .await
+            .map_err(|_| {
+                JsError::new(
+                    "This browser could not access a WebGPU adapter. Check hardware acceleration or use a browser with working WebGPU support.",
+                )
+            })?;
+        let (surface, raw_size) = match canvas {
+            Some((canvas, configure)) => {
+                let size = configure.then(|| (canvas.width(), canvas.height()));
+                (
+                    Some(WebGpuSurface::create(&instance, &adapter, canvas)?),
+                    size,
+                )
+            }
+            None => (None, None),
+        };
+        let (device, queue) = adapter
+            .request_device(&wgpu::DeviceDescriptor {
+                label: Some("Ebi web device"),
+                ..Default::default()
+            })
+            .await
+            .map_err(|e| JsError::new(&format!("Create Ebi WebGPU device: {e}")))?;
+        if let Some((w, h)) = raw_size {
+            WebGpuSurface::validate(&device, w, h)?;
+        }
+        let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
+        if let (Some(surface), Some(_)) = (&surface, raw_size) {
+            surface.configure(&device)?;
+        }
+        let format = surface
+            .as_ref()
+            .map_or(wgpu::TextureFormat::Rgba8Unorm, |s| s.config.format);
+        let graphics = Self {
             playback: playback::Playback::new(&device),
             gpu: GpuRenderer::new(device.clone(), queue.clone(), format),
             device,
             queue,
             texture_gpu: None,
             instance,
+        };
+        if let Some(error) = validation.pop().await {
+            return Err(JsError::new(&format!(
+                "Configure Ebi WebGPU renderer: {error}"
+            )));
         }
+        Ok((adapter, surface, graphics))
     }
 
     async fn headless() -> Result<Self, JsError> {
-        let (instance, adapter) = request_adapter().await?;
-        let (device, queue) = request_device(&adapter).await?;
-        Ok(Self::new(
-            instance,
-            device,
-            queue,
-            wgpu::TextureFormat::Rgba8Unorm,
-        ))
+        Ok(Self::connect(None).await?.2)
     }
 
     async fn bake(&mut self, bake: TextureBake) -> Result<(), JsError> {

@@ -1,9 +1,34 @@
-use crate::js_err;
+use crate::{js_err, js_pair};
 use ebi_editor::{Command, EditorBuffer, KeyInput, Pointer, PointerMove};
+use js_sys::Array;
+use serde::{Deserialize, Serialize};
 use wasm_bindgen::prelude::*;
 
 #[wasm_bindgen]
 pub struct CodeEditor(EditorBuffer);
+
+macro_rules! pointer_methods {
+    (mut: $($m:ident),*; ref: $($r:ident),*;) => {
+        #[wasm_bindgen]
+        impl CodeEditor {
+            $(
+                pub fn $m(&mut self, json: &str) -> Result<bool, JsError> {
+                    Ok(self.0.$m(ptr(json)?))
+                }
+            )*
+            $(
+                pub fn $r(&self, json: &str) -> Result<bool, JsError> {
+                    Ok(self.0.$r(ptr(json)?))
+                }
+            )*
+        }
+    };
+}
+
+pointer_methods! {
+    mut: pointer_down, pointer_up, pointer_long_press;
+    ref: pointer_is_tap;
+}
 
 #[wasm_bindgen]
 impl CodeEditor {
@@ -17,7 +42,7 @@ impl CodeEditor {
         self.0.source().to_owned()
     }
 
-    pub fn highlights(&mut self) -> js_sys::Array {
+    pub fn highlights(&mut self) -> Array {
         let display = self.0.display();
         super::highlight_runs(&display.text, &display.highlights)
     }
@@ -31,7 +56,7 @@ impl CodeEditor {
     }
 
     pub fn gutter_lines(&mut self) -> Result<String, JsError> {
-        serde_json::to_string(self.0.gutter_lines()).map_err(js_err)
+        to_json(self.0.gutter_lines())
     }
 
     pub fn toggle_fold_at_line(&mut self, number: usize) -> bool {
@@ -59,12 +84,12 @@ impl CodeEditor {
         format!("#{r:02x}{g:02x}{b:02x}")
     }
 
-    pub fn diagnostics(&mut self) -> js_sys::Array {
+    pub fn diagnostics(&mut self) -> Array {
         self.0
             .presentation()
             .2
             .map(|mark| {
-                js_sys::Array::of3(
+                Array::of3(
                     &JsValue::from_f64(mark.range.start as f64),
                     &JsValue::from_f64(mark.range.end as f64),
                     &JsValue::from_str(mark.severity.as_str()),
@@ -74,7 +99,7 @@ impl CodeEditor {
     }
 
     pub fn caret_highlights(&mut self) -> Result<String, JsError> {
-        serde_json::to_string(&self.0.caret_highlights()).map_err(js_err)
+        to_json(&self.0.caret_highlights())
     }
 
     #[wasm_bindgen(getter)]
@@ -101,30 +126,28 @@ impl CodeEditor {
     pub fn scrollbars(&self, json: &str) -> Result<String, JsError> {
         use ebi_core::{Overflow, math::scroll};
 
-        let ([width, height], range, offset): ([f64; 2], [f64; 2], [f64; 2]) =
-            serde_json::from_str(json).map_err(js_err)?;
+        let ([width, height], range, offset): ([f64; 2], [f64; 2], [f64; 2]) = from_json(json)?;
         let pt = scroll::CSS_PIXEL_PT;
-        let bars = scroll::bars(
+        let tracks: Vec<_> = scroll::bars(
             [0., 0., width * pt, height * pt],
             range.map(|px| px * pt),
             offset.map(|px| px * pt),
             [Overflow::Auto; 2],
-        );
-        let tracks: Vec<_> = bars
-            .into_iter()
-            .map(|bar| {
-                let a = bar.axis;
-                let track = bar.track[a];
-                (
-                    a,
-                    track / pt,
-                    (bar.track[a + 2] - track) / pt,
-                    (bar.thumb[a] - track) / pt,
-                    (bar.thumb[a + 2] - bar.thumb[a]) / pt,
-                )
-            })
-            .collect();
-        serde_json::to_string(&tracks).map_err(js_err)
+        )
+        .into_iter()
+        .map(|bar| {
+            let a = bar.axis;
+            let track = bar.track[a];
+            (
+                a,
+                track / pt,
+                (bar.track[a + 2] - track) / pt,
+                (bar.thumb[a] - track) / pt,
+                (bar.thumb[a + 2] - bar.thumb[a]) / pt,
+            )
+        })
+        .collect();
+        to_json(&tracks)
     }
 
     pub fn focus(&mut self, focused: bool) {
@@ -139,10 +162,6 @@ impl CodeEditor {
         self.0.move_utf16(offset, extend);
     }
 
-    pub fn pointer_down(&mut self, json: &str) -> Result<bool, JsError> {
-        Ok(self.0.pointer_down(ptr(json)?))
-    }
-
     pub fn pointer_move(&mut self, json: &str) -> Result<bool, JsError> {
         Ok(matches!(
             self.0.pointer_move(ptr(json)?),
@@ -150,21 +169,9 @@ impl CodeEditor {
         ))
     }
 
-    pub fn pointer_up(&mut self, json: &str) -> Result<bool, JsError> {
-        Ok(self.0.pointer_up(ptr(json)?))
-    }
-
-    pub fn pointer_is_tap(&self, json: &str) -> Result<bool, JsError> {
-        Ok(self.0.pointer_is_tap(ptr(json)?))
-    }
-
     pub fn pointer_cancel(&mut self, json: &str) -> Result<(), JsError> {
         self.0.pointer_cancel(ptr(json)?);
         Ok(())
-    }
-
-    pub fn pointer_long_press(&mut self, json: &str) -> Result<bool, JsError> {
-        Ok(self.0.pointer_long_press(ptr(json)?))
     }
 
     pub fn clipboard(&mut self, event: web_sys::ClipboardEvent) {
@@ -198,20 +205,13 @@ impl CodeEditor {
         let Some(hover) = self.0.hover_display_utf16(offset) else {
             return JsValue::NULL;
         };
-        let signature = hover
-            .signature
-            .as_deref()
-            .map_or_else(js_sys::Array::new, |text| {
-                super::highlight_runs(text, &ebi_lang::parser::signature_highlights(text))
-            });
-        let diagnostic = hover.diagnostic.map_or(JsValue::NULL, |mark| {
-            js_sys::Array::of2(
-                &JsValue::from_str(&mark.message),
-                &JsValue::from_str(mark.severity.as_str()),
-            )
-            .into()
+        let signature = hover.signature.as_deref().map_or_else(Array::new, |text| {
+            super::highlight_runs(text, &ebi_lang::parser::signature_highlights(text))
         });
-        js_sys::Array::of4(
+        let diagnostic = hover.diagnostic.map_or(JsValue::NULL, |mark| {
+            js_pair(&mark.message, mark.severity.as_str()).into()
+        });
+        Array::of4(
             &signature,
             &JsValue::from_str(hover.documentation),
             &diagnostic,
@@ -221,8 +221,7 @@ impl CodeEditor {
     }
 
     pub fn set_preview_error(&mut self, json: &str) -> Result<(), JsError> {
-        self.0
-            .set_preview_error(serde_json::from_str(json).map_err(js_err)?);
+        self.0.set_preview_error(from_json(json)?);
         Ok(())
     }
 
@@ -260,13 +259,12 @@ impl CodeEditor {
     }
 
     pub fn shortcut(&mut self, json: &str) -> Result<bool, JsError> {
-        let input: KeyInput = serde_json::from_str(json).map_err(js_err)?;
+        let input: KeyInput = from_json(json)?;
         Ok(self.0.shortcut(&input))
     }
 
     pub fn find_action(&mut self, json: &str) -> Result<String, JsError> {
-        let action = serde_json::from_str(json).map_err(js_err)?;
-        serde_json::to_string(&self.0.find_action(action)).map_err(js_err)
+        to_json(&self.0.find_action(from_json(json)?))
     }
 
     pub fn find_panel(&self, width: f64) -> Result<String, JsError> {
@@ -285,10 +283,9 @@ impl CodeEditor {
                 })
             })
             .collect();
-        serde_json::to_string(&serde_json::json!({
+        to_json(&serde_json::json!({
             "height": EditorBuffer::FIND_PANEL_HEIGHT, "controls": controls, "state": state,
         }))
-        .map_err(js_err)
     }
 
     pub fn find_marks(&self, start: usize, end: usize) -> Vec<u32> {
@@ -298,15 +295,12 @@ impl CodeEditor {
             .collect()
     }
 
-    pub fn completions(&self) -> js_sys::Array {
-        let result = js_sys::Array::new();
+    pub fn completions(&self) -> Array {
+        let result = Array::new();
         if let Some((items, selected)) = self.0.completion() {
             result.push(&JsValue::from_f64(selected as f64));
             for item in items {
-                result.push(&js_sys::Array::of2(
-                    &JsValue::from_str(&item.name),
-                    &JsValue::from_str(item.kind.label()),
-                ));
+                result.push(&js_pair(&item.name, item.kind.label()));
             }
         }
         result
@@ -319,4 +313,12 @@ impl CodeEditor {
 
 fn ptr(json: &str) -> Result<Pointer, JsError> {
     Pointer::from_json(json).map_err(js_err)
+}
+
+fn to_json(value: &(impl Serialize + ?Sized)) -> Result<String, JsError> {
+    serde_json::to_string(value).map_err(js_err)
+}
+
+fn from_json<'a, T: Deserialize<'a>>(json: &'a str) -> Result<T, JsError> {
+    serde_json::from_str(json).map_err(js_err)
 }

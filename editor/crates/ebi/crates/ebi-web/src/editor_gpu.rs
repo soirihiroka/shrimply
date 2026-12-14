@@ -1,5 +1,5 @@
 //! Present browser editor primitives and cached browser glyphs through Ika.
-use crate::{Graphics, WebGpuSurface, js_err, request_adapter, request_device};
+use crate::{Graphics, WebGpuSurface, js_err};
 use ebi_core::cache::Cache;
 use ebi_render::wgpu;
 use ika::{
@@ -9,6 +9,9 @@ use ika::{
 use panko::{Affine2, Color, Vec2};
 use std::{cell::RefCell, rc::Rc, sync::Arc};
 use wasm_bindgen::prelude::*;
+
+const GLYPH_CACHE_BYTES: usize = 16 * 1024 * 1024;
+const GLYPH_CACHE_ENTRIES: usize = 4096;
 
 type Glyphs = Cache<String, Bitmap>;
 
@@ -23,16 +26,16 @@ pub struct EditorGpu {
 #[wasm_bindgen]
 impl EditorGpu {
     pub async fn create(probe: web_sys::HtmlCanvasElement) -> Result<EditorGpu, JsError> {
-        let (instance, adapter) = request_adapter().await?;
-        let format = WebGpuSurface::create(&instance, &adapter, probe)?
-            .config
-            .format;
-        let (device, queue) = request_device(&adapter).await?;
+        let (adapter, surface, graphics) = Graphics::connect(Some((probe, false))).await?;
+        let format = surface.expect("probe surface").config.format;
         Ok(Self {
             adapter,
             format,
-            graphics: Rc::new(RefCell::new(Graphics::new(instance, device, queue, format))),
-            glyphs: Rc::new(RefCell::new(Cache::new(16 * 1024 * 1024, 4096))),
+            graphics: Rc::new(RefCell::new(graphics)),
+            glyphs: Rc::new(RefCell::new(Cache::new(
+                GLYPH_CACHE_BYTES,
+                GLYPH_CACHE_ENTRIES,
+            ))),
         })
     }
 
@@ -104,13 +107,8 @@ impl EditorCanvas {
         let [x, y, mx, my, ex, ey] = *points else {
             return;
         };
-        let mut path = draw::Path::builder();
-        path.begin([x, y].into());
-        path.line_to([mx, my].into());
-        path.line_to([ex, ey].into());
-        path.end(false);
         self.canvas().stroke(
-            &path.build(),
+            &draw::polyline(&[Vec2::new(x, y), Vec2::new(mx, my), Vec2::new(ex, ey)], false),
             color(rgba),
             StrokeOptions::default().with_line_width(1.25),
         );
