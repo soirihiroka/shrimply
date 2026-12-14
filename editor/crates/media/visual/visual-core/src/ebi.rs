@@ -344,7 +344,7 @@ impl Source {
             self.refresh_project_inner(item, canvas, rate, strict, files)?;
         if let Some(prepared) = prepared_export {
             return self
-                .record_frame(&prepared, position.seconds, canvas, VideoMode::Export)
+                .record_frame(&prepared, position.seconds, None, canvas, VideoMode::Export)
                 .map(Status::Ready);
         }
         let mut latest_state = None;

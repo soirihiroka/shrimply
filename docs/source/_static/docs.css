@@ -581,6 +581,7 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
 }
 .bento-card {
   --bento-accent: var(--link);
+  isolation: isolate;
   display: grid;
   grid-template-rows: subgrid;
   grid-row: span 3;
@@ -595,7 +596,7 @@ body:has(> .landing) { display: flex; flex-direction: column; min-height: 100dvh
 .bento-collab { grid-column: span 7; --bento-accent: light-dark(#26a269, #57e389); }
 .bento-integrations { grid-column: span 6; --bento-accent: light-dark(#1a5fb4, #62a0ea); }
 .bento-import { grid-column: span 6; --bento-accent: light-dark(#613583, #dc8add); }
-.bento-ai, .bento-raw, .bento-import { position: relative; isolation: isolate; overflow: hidden; }
+.bento-ai, .bento-raw, .bento-import { position: relative; overflow: hidden; }
 .bento-ai { grid-column: span 8; --bento-accent: light-dark(#1c71d8, #78e0dc); }
 .bento-more { grid-column: span 4; --bento-accent: light-dark(#c64600, #ffa348); }
 .bento-more .bento-pillars { grid-template-columns: minmax(0, 1fr); }
