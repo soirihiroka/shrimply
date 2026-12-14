@@ -56,6 +56,10 @@ impl Settings {
         self.task.pending()
     }
 
+    pub(super) fn ready(&self) -> bool {
+        self.task.is_ready()
+    }
+
     pub(super) fn has_overlay(&self) -> bool {
         self.task.pending() || self.offer.is_some()
     }

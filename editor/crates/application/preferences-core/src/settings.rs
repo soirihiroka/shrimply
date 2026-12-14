@@ -221,15 +221,23 @@ impl Preferences {
 
     pub fn has_pending_changes(&self) -> bool {
         #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
-        {
-            self.desktop.pending()
+        if self.desktop.pending() {
+            return true;
         }
-        #[cfg(target_arch = "wasm32")]
+        !self.requests.is_empty()
+    }
+
+    pub fn poll_changes(&mut self, active_page: Option<PreferencePage>) -> bool {
+        let servers = self.poll_servers()
+            && (active_page == Some(PreferencePage::Servers) || self.inference_config.is_some());
+        #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
+        if self
+            .desktop
+            .poll_changes(active_page == Some(PreferencePage::Integrations))
         {
-            !self.requests.is_empty()
+            return true;
         }
-        #[cfg(target_os = "android")]
-        false
+        servers
     }
 
     fn request_server(&mut self, url: String, device: Option<String>) {
@@ -547,7 +555,10 @@ impl Preferences {
             self.trust.decorate(&mut document);
         }
         #[cfg(not(any(target_os = "android", target_arch = "wasm32")))]
-        if need_page(PreferencePage::Integrations) || self.desktop.has_overlay() {
+        if need_page(PreferencePage::Integrations)
+            || self.desktop.has_overlay()
+            || self.desktop.has_ready_tasks()
+        {
             self.desktop.decorate(store, &mut document);
         }
         register_search(&mut document, &self.search_query);

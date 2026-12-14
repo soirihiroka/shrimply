@@ -141,15 +141,39 @@ pub(super) struct Settings {
     error: Option<String>,
     account: Account,
     notice: bool,
+    device_code: bool,
 }
 
 impl Settings {
-    pub(super) fn pending(&self) -> bool {
+    pub(super) fn pending(&self, login_active: bool) -> bool {
         self.installing.pending()
+            || login_active
             || with_client(|c| {
-                self.account != c.account()
-                    || c.browser_url().is_some()
-                    || self.notice != c.message().is_some()
+                matches!(
+                    c.account(),
+                    Account::Restoring | Account::LoggingIn | Account::LoggingOut
+                )
+            })
+    }
+
+    pub(super) fn installing_ready(&self) -> bool {
+        self.installing.is_ready()
+    }
+
+    pub(super) fn poll_install(&mut self) {
+        if let Some(result) = self.installing.poll() {
+            self.error = result.err();
+        }
+    }
+
+    pub(super) fn ready(&self, integrations_visible: bool, login: Option<u64>) -> bool {
+        (integrations_visible || login.is_some())
+            && with_client(|c| {
+                login.is_some_and(|id| !owns_login(c, id) || c.browser_url().is_some())
+                    || (integrations_visible
+                        && (self.account != c.account()
+                            || self.notice != c.message().is_some()
+                            || self.device_code != c.device_code().is_some()))
             })
     }
 
@@ -198,12 +222,10 @@ impl Settings {
     }
 
     pub(super) fn settings_group(&mut self) -> SettingsGroup {
-        if let Some(result) = self.installing.poll() {
-            self.error = result.err();
-        }
         with_client(|client| {
             self.account = client.account();
             self.notice = client.message().is_some();
+            self.device_code = client.device_code().is_some();
             let row = if self.installing.pending() {
                 SettingsRow::loading("Installing Copilot language server…")
             } else if self.account == Account::LoggedOut

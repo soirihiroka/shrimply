@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
-use std::sync::mpsc::{self, Receiver};
+
+use async_channel::{Receiver, TryRecvError};
 
 use shrimply_i18n::text;
 
@@ -34,6 +35,12 @@ impl<T> AsyncTask<T> {
         self.0.is_some()
     }
 
+    pub(super) fn is_ready(&self) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|(rx, _)| !rx.is_empty() || rx.is_closed())
+    }
+
     pub(super) fn cancel(&mut self) {
         if let Some((_, Some(abort))) = self.0.take() {
             abort.abort();
@@ -45,9 +52,9 @@ impl<T> AsyncTask<T> {
         T: Send + 'static,
     {
         self.cancel();
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = async_channel::bounded(1);
         shrimply_rpc::spawn_blocking(move || {
-            let _ = tx.send(work());
+            let _ = tx.try_send(work());
         });
         self.0 = Some((rx, None));
     }
@@ -60,9 +67,9 @@ impl<T> AsyncTask<T> {
         T: Send + 'static,
     {
         self.cancel();
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = async_channel::bounded(1);
         let abort = shrimply_rpc::spawn(async move {
-            let _ = tx.send(work.await);
+            let _ = tx.try_send(work.await);
         })
         .ok()
         .map(|handle| handle.abort_handle());
@@ -72,8 +79,8 @@ impl<T> AsyncTask<T> {
     pub(super) fn poll(&mut self) -> Option<Result<T, String>> {
         let res = match self.0.as_ref()?.0.try_recv() {
             Ok(result) => result,
-            Err(mpsc::TryRecvError::Empty) => return None,
-            Err(mpsc::TryRecvError::Disconnected) => Err("Settings task stopped".into()),
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Closed) => Err("Settings task stopped".into()),
         };
         self.0 = None;
         Some(res)
@@ -116,12 +123,27 @@ impl Settings {
         if self.nonfree.pending() {
             return true;
         }
-        self.blender.pending() || self.cli.pending() || self.copilot.pending()
+        self.blender.pending()
+            || self.cli.pending()
+            || self.copilot.pending(self.copilot_login.is_some())
+    }
+
+    pub(super) fn has_ready_tasks(&self) -> bool {
+        #[cfg(any(target_os = "linux", target_os = "macos", windows))]
+        if self.nonfree.ready() {
+            return true;
+        }
+        self.blender.is_ready() || self.cli.is_ready() || self.copilot.installing_ready()
+    }
+
+    pub(super) fn poll_changes(&self, integrations_visible: bool) -> bool {
+        self.has_ready_tasks() || self.copilot.ready(integrations_visible, self.copilot_login)
     }
 
     pub(super) fn decorate(&mut self, store: &SharedPreferences, document: &mut SettingsDocument) {
         #[cfg(any(target_os = "linux", target_os = "macos", windows))]
         self.nonfree.decorate(document);
+        self.copilot.poll_install();
         if let Some(result) = self.blender.poll() {
             match result {
                 Ok(path) => preferences::apply_blender_binary(store, Some(path)),
@@ -130,9 +152,6 @@ impl Settings {
         }
         if let Some(result) = self.cli.poll() {
             self.cli_status = Some(result);
-        }
-        if self.cli_status.is_none() && !self.cli.pending() {
-            self.check_cli(false);
         }
         if self.blender_picker {
             document.source_picker = Some(SourcePicker {
@@ -154,6 +173,9 @@ impl Settings {
         let Some(page) = document.page_mut("preferences:integrations") else {
             return;
         };
+        if self.cli_status.is_none() && !self.cli.pending() {
+            self.check_cli(false);
+        }
         let binary = preferences::snapshot(store).blender_binary;
         let blender_label = text("Blender");
         if let Some(group) = page

@@ -140,6 +140,10 @@ impl Settings {
         self.sign_in.is_pending()
     }
 
+    pub(super) fn sign_in_ready(&self) -> bool {
+        self.sign_in.is_ready()
+    }
+
     pub(super) fn form_result_ready(&self, signing_in: bool, discovering: bool) -> bool {
         (signing_in && self.sign_in.is_done_or_ready())
             || (discovering && self.discovery.is_done_or_ready())

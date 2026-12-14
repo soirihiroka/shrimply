@@ -150,7 +150,10 @@ impl InspectorController {
                         },
                         VideoGenerationValue::Number { value },
                     ) => C::new(K::Fraction, path, label)
-                        .value(value.to_string())
+                        .components(vec![
+                            panko_core::fraction_numerator(*value).to_string(),
+                            panko_core::fraction_denominator(*value).to_string(),
+                        ])
                         .number(crate::present::fraction_spec(*minimum, *maximum, *step)),
                     (
                         InputDefinition::Media {

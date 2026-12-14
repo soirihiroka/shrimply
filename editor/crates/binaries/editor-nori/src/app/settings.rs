@@ -219,21 +219,6 @@ impl Settings {
         preferences::refresh(store)
     }
 
-    fn poll_servers(&mut self) -> bool {
-        let changed = self.bridge.poll_servers();
-        #[cfg(target_arch = "wasm32")]
-        return changed;
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            changed
-                || self.servers.versions_ready()
-                || self
-                    .project_config
-                    .as_ref()
-                    .is_some_and(project_servers::Config::storage_ready)
-        }
-    }
-
     pub(super) fn has_pending_changes(&self) -> bool {
         let pending = self.bridge.has_pending_changes();
         #[cfg(target_arch = "wasm32")]
@@ -241,6 +226,22 @@ impl Settings {
         #[cfg(not(target_arch = "wasm32"))]
         {
             pending || self.servers.pending()
+        }
+    }
+
+    pub(super) fn poll_changes(&mut self, page: PreferencePage) -> bool {
+        let changed = self.bridge.poll_changes(Some(page));
+        #[cfg(target_arch = "wasm32")]
+        return changed;
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            changed
+                || self.servers.sign_in_ready()
+                || self
+                    .project_config
+                    .as_ref()
+                    .is_some_and(project_servers::Config::storage_ready)
+                || (page == PreferencePage::Servers && self.servers.versions_ready())
         }
     }
 
@@ -876,7 +877,7 @@ impl App {
         } else if let Some(previous) = self.ui.dialog.as_mut().filter(|d| d.panel.is_some()) {
             if same(previous) {
                 dialog.settings_section = previous.settings_section.take();
-                dialog.scroll.offset = previous.scroll.offset;
+                dialog.scroll = std::mem::take(&mut previous.scroll);
             }
             dialog.inherit_navigation(previous);
         }
@@ -903,18 +904,15 @@ impl App {
         if previous.number_edit.is_some() || self.settings_search_active() {
             return false;
         }
-        let pending = self.settings.has_pending_changes();
+        let ready = self.settings.poll_changes(page);
         #[cfg(target_arch = "wasm32")]
-        let pending = pending
+        let ready = ready
             || page == PreferencePage::Cache && {
                 let bytes = self.video_cache_bytes() as u64;
                 std::mem::replace(&mut self.settings.bridge.extra_cache_bytes, bytes) != bytes
             };
         let store_changed = self.settings.poll_store(&store);
-        if !(pending
-            || store_changed
-            || page == PreferencePage::Servers && self.settings.poll_servers())
-        {
+        if !(ready || store_changed) {
             return false;
         }
         let document = self.settings.snapshot(&store);
