@@ -23,6 +23,7 @@ windows = { workspace = true, features = ["Win32_System_SystemInformation", "Win
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 shrimply-asset.workspace = true
 shrimply-blender-core = { workspace = true }
+shrimply-path-core.workspace = true
 shrimply-recent-projects = { workspace = true }
 shrimply-rpc = { workspace = true, features = ["db"] }
 tokio.workspace = true
@@ -31,7 +32,6 @@ shrimply-trust-core.workspace = true
 [target.'cfg(not(any(target_os = "android", target_arch = "wasm32")))'.dependencies]
 shrimply-components-core = { workspace = true, features = ["copilot"] }
 shrimply-npm.workspace = true
-shrimply-path-core.workspace = true
 
 [target.'cfg(any(target_os = "linux", target_os = "macos", windows))'.dependencies]
 reqwest = { workspace = true, features = ["default"] }

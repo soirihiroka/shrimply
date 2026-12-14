@@ -98,7 +98,7 @@ impl Compositor {
             morphs: FrameCache::default(),
             renderer: Renderer::new()?,
             sources: sources::Sources::default(),
-            layered_sources: FrameCache::default(),
+            layered_sources: layered_image::SourceCache::default(),
             sam2_proxy: None,
             sam2_target: None,
             ebi_gpu: None,
@@ -360,7 +360,6 @@ impl Compositor {
     fn begin_frame(&mut self) {
         self.sources.begin_frame();
         self.morphs.begin_frame();
-        self.layered_sources.begin_frame();
         #[cfg(not(target_os = "android"))]
         self.manim.begin_frame();
     }
@@ -368,7 +367,6 @@ impl Compositor {
     fn retain_used_sources(&mut self) {
         self.morphs.retain_used();
         self.sources.retain_used();
-        self.layered_sources.retain_used();
         #[cfg(not(target_os = "android"))]
         self.manim.retain_used();
     }

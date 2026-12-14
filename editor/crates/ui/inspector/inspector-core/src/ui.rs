@@ -559,9 +559,18 @@ impl InspectorController {
         let servers = prefs
             .as_ref()
             .map_or(&[][..], |p| p.compute_server_urls.as_slice());
+        #[cfg(not(target_arch = "wasm32"))]
         let google_ai_key = prefs
             .as_ref()
             .and_then(preferences::PreferencesSnapshot::effective_google_ai_api_key);
+        #[cfg(target_arch = "wasm32")]
+        let google_ai_key: Option<String> = None;
+        let recent_items = prefs
+            .as_ref()
+            .map_or(&[][..], |p| p.recent_compute_items.as_slice());
+        let recent_servers = prefs
+            .as_ref()
+            .map_or(&[][..], |p| p.recent_compute_servers.as_slice());
         let remembered_tts_model = prefs.as_ref().map_or("", |p| p.last_tts_model.as_str());
         let target = self.target();
         if !matches!(
@@ -644,16 +653,27 @@ impl InspectorController {
                     self.project.borrow().audio_item(address),
                     Some(audio) if matches!(audio.source, AudioSource::Tts(_))
                 );
-                let tts =
-                    is_tts.then(
-                        || match self.tts_editor(&target, servers, remembered_tts_model) {
-                            Ok(p) => p.into_controls(),
-                            Err(e) => vec![InspectorControl::speech_status(&e, false)],
-                        },
-                    );
+                let tts = is_tts.then(|| {
+                    match self.tts_editor(
+                        &target,
+                        servers,
+                        remembered_tts_model,
+                        recent_items,
+                        recent_servers,
+                    ) {
+                        Ok(p) => p.into_controls(),
+                        Err(e) => vec![InspectorControl::speech_status(&e, false)],
+                    }
+                });
                 #[cfg(not(target_arch = "wasm32"))]
                 let audio_gen = self
-                    .video_generation_card(&target, servers, google_ai_key.clone())
+                    .video_generation_card(
+                        &target,
+                        servers,
+                        google_ai_key.clone(),
+                        recent_items,
+                        recent_servers,
+                    )
                     .expect("audio generation presentation");
                 #[cfg(target_arch = "wasm32")]
                 let audio_gen = None;
@@ -671,6 +691,8 @@ impl InspectorController {
                     address,
                     servers,
                     google_ai_key,
+                    recent_items,
+                    recent_servers,
                     prefs.as_ref().map(|p| &p.default_text_font_family),
                 );
                 ebi = inspection;
@@ -698,7 +720,12 @@ impl InspectorController {
                         .expect("background control must match its selected item");
                     #[cfg(not(target_arch = "wasm32"))]
                     if control.kind == ControlKind::VoiceModel {
-                        self.populate_voice_model_control(servers, control);
+                        self.populate_voice_model_control(
+                            servers,
+                            recent_items,
+                            recent_servers,
+                            control,
+                        );
                     }
                     if control.kind == ControlKind::ModifierMenu
                         && self.can_paste_modifiers(&target)
@@ -718,19 +745,28 @@ impl InspectorController {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn build_video_categories(
         &self,
         target: &InspectorTarget,
         address: &ItemAddress,
         servers: &[String],
         google_ai_key: Option<String>,
+        recent_items: &[String],
+        recent_servers: &[String],
         default_text_font: Option<&shrimply_property_model::FontFamily>,
     ) -> (
         String,
         Vec<InspectorCategory>,
         Option<crate::video::ebi_inspection::Inspection>,
     ) {
-        let camera_models = crate::camera_source::aggregated_cached_tracking_models(servers);
+        #[cfg(target_arch = "wasm32")]
+        let _ = google_ai_key;
+        let camera_models = crate::camera_source::aggregated_cached_tracking_models(
+            servers,
+            recent_items,
+            recent_servers,
+        );
         #[cfg(not(target_arch = "wasm32"))]
         let (mut manim_cards, blender_meta) = {
             let project = self.project.borrow();
@@ -766,7 +802,7 @@ impl InspectorController {
         }
         #[cfg(not(target_arch = "wasm32"))]
         let video_gen_card = self
-            .video_generation_card(target, servers, google_ai_key)
+            .video_generation_card(target, servers, google_ai_key, recent_items, recent_servers)
             .expect("video generation presentation");
         let project = self.project.borrow();
         let item = project

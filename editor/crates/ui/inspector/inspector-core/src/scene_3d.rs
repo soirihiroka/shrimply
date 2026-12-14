@@ -46,7 +46,7 @@ pub(crate) fn populate_camera_controls(
     b: &mut SectionBuilder,
     project: &Project,
     address: &ItemAddress,
-    camera_models: Option<&Result<Vec<String>, String>>,
+    camera_models: Option<&crate::camera_source::TrackingModels>,
     cam: &CameraControls<'_>,
     after_projection: impl FnOnce(&mut SectionBuilder, bool),
     before_exposure: impl FnOnce(&mut SectionBuilder),
@@ -155,7 +155,7 @@ pub fn cards(
     address: &ItemAddress,
     scene: &ObjScene,
     runtime: InspectorRuntime,
-    camera_models: Option<&Result<Vec<String>, String>>,
+    camera_models: Option<&crate::camera_source::TrackingModels>,
 ) -> [InspectorItem; 3] {
     [
         camera_card(project, address, &scene.camera, runtime, camera_models),
@@ -176,7 +176,7 @@ pub fn camera_card(
     address: &ItemAddress,
     camera: &Camera3d,
     rt: InspectorRuntime,
-    camera_models: Option<&Result<Vec<String>, String>>,
+    camera_models: Option<&crate::camera_source::TrackingModels>,
 ) -> InspectorItem {
     let mut b = builder("/content/camera", rt);
     populate_camera_controls(

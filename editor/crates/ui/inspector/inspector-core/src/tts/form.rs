@@ -39,18 +39,6 @@ pub enum Part {
     Remove(usize),
 }
 
-fn selector(
-    path: &str,
-    label: &str,
-    value: &str,
-    choices: impl IntoIterator<Item = (String, String)>,
-) -> Control {
-    let (values, labels) = choices.into_iter().unzip();
-    Control::new(Kind::Selector, path, label)
-        .value(value)
-        .choices(values, labels)
-}
-
 impl Control {
     pub fn speech_input_edit(&self, part: &Part, change: Change<'_>) -> Result<Edit, String> {
         Ok(match (part, change) {
@@ -115,22 +103,14 @@ impl EditorPresentation {
         let option_icons = self
             .models
             .iter()
-            .map(|(_, _, installed)| {
-                if *installed {
-                    String::new()
-                } else {
-                    shrimply_compute_client::CLOUD_DOWNLOAD_ICON.to_owned()
-                }
-            })
+            .map(|(_, _, installed)| shrimply_compute_client::install_option_icon(*installed))
             .collect();
         let mut controls = vec![
-            selector(
+            crate::selector::selector(
                 "/source/model",
                 super::MODEL_LABEL,
                 self.model.as_ref().map_or("", |m| &m.id),
-                self.models
-                    .into_iter()
-                    .map(|(id, label, _)| (id, label)),
+                self.models.into_iter().map(|(id, label, _)| (id, label)),
             )
             .option_icons(option_icons)
             .sensitive(!self.running && has_models)
@@ -198,7 +178,7 @@ impl EditorPresentation {
                             _ => default.as_str(),
                         };
                         push(
-                            selector(
+                            crate::selector::selector(
                                 &path,
                                 label,
                                 val,
@@ -327,13 +307,17 @@ impl InspectorController {
                 }
                 self.finish_live_edit();
                 self.toggle_tts_generation(target, server, model)?;
-                preferences::set_last_tts_model(self.preferences(), &model.id);
-                preferences::record_compute_usage(self.preferences(), &model.id);
+                if let Some(store) = &self.preferences {
+                    preferences::set_last_tts_model(store, &model.id);
+                }
+                self.record_compute_usage(&model.id);
             }
             (Binding::Model(servers), Change::Value(value)) => {
                 self.select_tts_model(target, servers, value)?;
-                preferences::set_last_tts_model(self.preferences(), value);
-                preferences::record_compute_usage(self.preferences(), value);
+                if let Some(store) = &self.preferences {
+                    preferences::set_last_tts_model(store, value);
+                }
+                self.record_compute_usage(value);
             }
             (Binding::Input { model, key, part }, change) => {
                 let edit = control.speech_input_edit(part, change)?;

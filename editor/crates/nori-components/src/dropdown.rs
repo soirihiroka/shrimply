@@ -1012,7 +1012,15 @@ impl<'a> MenuMetrics<'a> {
         }
         let size = style.indicator_size;
         if let Some(badge) = item.trailing_icon {
-            let badge_x = (content.right() - meta.end - size).max(content.left());
+            let reserved_end = if matches!(style.indicator, DropdownIndicator::AfterLabel)
+                && !meta.submenu
+                && meta.shortcut.is_none()
+            {
+                0.
+            } else {
+                meta.end
+            };
+            let badge_x = (content.right() - reserved_end - size).max(content.left());
             icon(
                 painter,
                 badge,
@@ -1030,7 +1038,7 @@ impl<'a> MenuMetrics<'a> {
                 DropdownIndicator::Trailing => content.right() - size,
                 DropdownIndicator::AfterLabel => {
                     (label.left() + label_width.ceil() + style.indicator_gap)
-                        .min(content.right() - size)
+                        .min(content.right() - badge_space - size)
                 }
             };
             ("object-select-symbolic", x)

@@ -1,6 +1,8 @@
 use crate::{InspectorControl, model_catalog::ModelCatalog};
 #[cfg(not(target_arch = "wasm32"))]
-use shrimply_compute_client::{qualified_compute_model, qualified_label, server_display_name};
+use shrimply_compute_client::{
+    qualified_compute_model, qualified_label, server_display_name, sort_model_options,
+};
 
 #[derive(Default)]
 pub struct VoiceModels {
@@ -13,9 +15,14 @@ impl VoiceModels {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn populate(&mut self, servers: &[String], control: &mut InspectorControl) {
-        let mut values = vec![shrimply_audio_modifiers::PNEUMA_NO_MODEL.to_owned()];
-        let mut labels = vec!["None".to_owned()];
+    pub fn populate(
+        &mut self,
+        servers: &[String],
+        recent_items: &[String],
+        recent_servers: &[String],
+        control: &mut InspectorControl,
+    ) {
+        let mut entries: Vec<(String, String)> = Vec::new();
         let mut loading = false;
         let mut errors = Vec::new();
         for server in servers {
@@ -31,8 +38,10 @@ impl VoiceModels {
                         if model == shrimply_audio_modifiers::PNEUMA_NO_MODEL {
                             continue;
                         }
-                        values.push(qualified_compute_model(server, &model));
-                        labels.push(qualified_label(&model, host));
+                        entries.push((
+                            qualified_compute_model(server, &model),
+                            qualified_label(&model, host),
+                        ));
                     }
                 }
                 None => loading = true,
@@ -40,6 +49,15 @@ impl VoiceModels {
                     errors.push(format!("{}: {error}", server_display_name(server)))
                 }
             }
+        }
+        sort_model_options(&mut entries, recent_items, recent_servers, |(id, _)| {
+            (id.as_str(), true)
+        });
+        let mut values = vec![shrimply_audio_modifiers::PNEUMA_NO_MODEL.to_owned()];
+        let mut labels = vec!["None".to_owned()];
+        for (value, label) in entries {
+            values.push(value);
+            labels.push(label);
         }
         if values.len() == 1 {
             if servers.is_empty() {

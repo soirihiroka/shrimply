@@ -745,6 +745,15 @@ pub async fn transcribe(
 
 pub const COMPUTE_PROVIDER_PREFIX: &str = "compute|";
 pub const GOOGLE_AI_PROVIDER_PREFIX: &str = "google_ai|";
+pub const CLOUD_DOWNLOAD_ICON: &str = "cloud-symbolic";
+
+impl ServerStatus {
+    pub fn is_capability_installed(&self, prefix: &str, id: &str) -> bool {
+        self.installed_capabilities
+            .as_ref()
+            .is_none_or(|caps| caps.iter().any(|cap| cap.strip_prefix(prefix) == Some(id)))
+    }
+}
 
 pub fn server_display_name(server_url: &str) -> &str {
     let trimmed = server_url.trim().trim_end_matches('/');
@@ -784,7 +793,17 @@ pub fn raw_model_id(value: &str) -> &str {
     }
 }
 
-pub const CLOUD_DOWNLOAD_ICON: &str = "cloud-symbolic";
+pub fn matches_model_id(candidate: &str, query: &str) -> bool {
+    candidate == query || raw_model_id(candidate) == query
+}
+
+pub fn install_option_icon(installed: bool) -> String {
+    if installed {
+        String::new()
+    } else {
+        CLOUD_DOWNLOAD_ICON.to_owned()
+    }
+}
 
 pub fn provider_key(qualified_id: &str) -> &str {
     if let Some((server, _)) = parse_compute_model(qualified_id) {
@@ -796,12 +815,6 @@ pub fn provider_key(qualified_id: &str) -> &str {
     }
 }
 
-pub struct ModelSortKey<'a> {
-    pub qualified_id: &'a str,
-    pub server_key: &'a str,
-    pub installed: bool,
-}
-
 /// Orders model options by:
 /// 1. Most recently used item
 /// 2. Most recently used server/provider
@@ -811,18 +824,19 @@ pub fn sort_model_options<T>(
     items: &mut [T],
     recent_items: &[String],
     recent_servers: &[String],
-    key: impl Fn(&T) -> ModelSortKey<'_>,
+    key: impl Fn(&T) -> (&str, bool),
 ) {
     items.sort_by_key(|item| {
-        let k = key(item);
+        let (qualified_id, installed) = key(item);
+        let server_key = provider_key(qualified_id);
         let item_rank = recent_items
             .iter()
-            .position(|r| r == k.qualified_id)
+            .position(|r| r == qualified_id)
             .unwrap_or(usize::MAX);
         let server_rank = recent_servers
             .iter()
-            .position(|s| s == k.server_key)
+            .position(|s| s == server_key)
             .unwrap_or(usize::MAX);
-        (item_rank, server_rank, !k.installed)
+        (item_rank, server_rank, !installed)
     });
 }

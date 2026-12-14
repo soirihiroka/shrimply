@@ -12,6 +12,8 @@ use std::sync::{Arc, Weak};
 
 const IMAGE_CACHE_BYTES: usize = 256 * 1024 * 1024;
 const IMAGE_CACHE_ENTRIES: usize = 64;
+const BACKGROUND_CACHE_BYTES: usize = 64 * 1024 * 1024;
+const BACKGROUND_CACHE_ENTRIES: usize = 8;
 
 /// Frame-scoped cache that retains only entries touched during the current frame.
 pub(crate) struct FrameCache<K, V> {
@@ -64,7 +66,7 @@ impl<K: Eq + Hash + Clone, V> FrameCache<K, V> {
 }
 
 /// Byte- and entry-bounded LRU cache for uploaded GPU source assets.
-struct LruCache<K, V> {
+pub(crate) struct LruCache<K, V> {
     entries: HashMap<K, (V, usize, u64)>,
     total_bytes: usize,
     max_bytes: usize,
@@ -73,7 +75,7 @@ struct LruCache<K, V> {
 }
 
 impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
-    fn new(max_bytes: usize, max_entries: usize) -> Self {
+    pub(crate) fn new(max_bytes: usize, max_entries: usize) -> Self {
         Self {
             entries: HashMap::new(),
             total_bytes: 0,
@@ -83,18 +85,30 @@ impl<K: Eq + Hash + Clone, V> LruCache<K, V> {
         }
     }
 
-    fn contains_key(&self, key: &K) -> bool {
+    pub(crate) fn contains_key(&self, key: &K) -> bool {
         self.entries.contains_key(key)
     }
 
-    fn get(&mut self, key: &K) -> Option<&V> {
+    pub(crate) fn get(&mut self, key: &K) -> Option<&V> {
         let entry = self.entries.get_mut(key)?;
         self.clock = self.clock.wrapping_add(1);
         entry.2 = self.clock;
         Some(&entry.0)
     }
 
-    fn insert(&mut self, key: K, value: V, bytes: usize) {
+    pub(crate) fn clear(&mut self) {
+        self.entries.clear();
+        self.total_bytes = 0;
+    }
+
+    pub(crate) fn get_mut(&mut self, key: &K) -> Option<&mut V> {
+        let entry = self.entries.get_mut(key)?;
+        self.clock = self.clock.wrapping_add(1);
+        entry.2 = self.clock;
+        Some(&mut entry.0)
+    }
+
+    pub(crate) fn insert(&mut self, key: K, value: V, bytes: usize) {
         if let Some((_, old_bytes, _)) = self.entries.remove(&key) {
             self.total_bytes = self.total_bytes.saturating_sub(old_bytes);
         }
@@ -128,10 +142,12 @@ struct SampledImage {
     raster: u64,
     inverse: [u32; 9],
     target: [u32; 2],
+    sample_method: u32,
 }
 
 pub(super) struct Sources {
     images: LruCache<u64, Buffer>,
+    backgrounds: LruCache<Vec<u8>, Buffer>,
     sampled_images: RetainedLayers<SampledImage, Buffer>,
     previous_samples: HashSet<SampledImage>,
     frame_samples: HashSet<SampledImage>,
@@ -144,6 +160,7 @@ impl Default for Sources {
     fn default() -> Self {
         Self {
             images: LruCache::new(IMAGE_CACHE_BYTES, IMAGE_CACHE_ENTRIES),
+            backgrounds: LruCache::new(BACKGROUND_CACHE_BYTES, BACKGROUND_CACHE_ENTRIES),
             sampled_images: RetainedLayers::default(),
             previous_samples: HashSet::new(),
             frame_samples: HashSet::new(),
@@ -235,6 +252,23 @@ impl Sources {
             .clone())
     }
 
+    pub(super) fn background(
+        &mut self,
+        renderer: &mut Renderer,
+        uniforms: &shrimply_render_core::background_shader::BackgroundUniforms,
+        submissions: &mut Vec<Submission>,
+    ) -> Result<Buffer, String> {
+        let key = uniforms.as_bytes().to_vec();
+        if let Some(cached) = self.backgrounds.get(&key) {
+            return Ok(cached.clone());
+        }
+        let (buffer, sub) = renderer.background(uniforms)?;
+        submissions.push(sub);
+        let bytes = buffer.len();
+        self.backgrounds.insert(key, buffer.clone(), bytes);
+        Ok(buffer)
+    }
+
     pub(super) fn image(&mut self, renderer: &Renderer, image: &Raster) -> Result<Buffer, String> {
         let id = image.identity();
         if let Some(cached) = self.images.get(&id) {
@@ -268,7 +302,6 @@ impl Sources {
             if layer.has_effects()
                 || parameters.opacity <= 0.
                 || source_size != image.size()
-                || parameters.sample_method != VideoSampleMethod::Bilinear
                 || aligned_rgba_region(parameters, target).is_some()
             {
                 continue;
@@ -277,6 +310,7 @@ impl Sources {
                 raster: image.identity(),
                 inverse: parameters.inverse.to_cols_array().map(f32::to_bits),
                 target,
+                sample_method: parameters.sample_method as u32,
             };
             self.frame_samples.insert(key);
             let cached = self.sampled_images.get(Some(&key));

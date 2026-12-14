@@ -31,18 +31,6 @@ pub(crate) fn advertised_capabilities(
         .ok_or_else(|| missing_error.to_string())
 }
 
-pub(crate) async fn server_capabilities(
-    server_url: &str,
-    prefix: &str,
-    missing_error: &str,
-) -> Result<Vec<String>, String> {
-    advertised_capabilities(
-        shrimply_compute_client::server_status(server_url).await?,
-        prefix,
-        missing_error,
-    )
-}
-
 /// URL-scoped asynchronous catalogs survive inspector document rebuilds.
 pub struct ModelCatalog<T = String> {
     states: HashMap<String, Option<Models<T>>>,

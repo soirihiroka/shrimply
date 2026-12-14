@@ -1,8 +1,8 @@
 use std::collections::HashMap;
 
 use shrimply_compute_client::{
-    ModelSortKey, parse_compute_model, provider_key, qualified_compute_model, qualified_label,
-    raw_model_id, server_display_name, sort_model_options,
+    matches_model_id, parse_compute_model, qualified_compute_model, qualified_label,
+    server_display_name, sort_model_options,
 };
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_project_document::project;
@@ -217,11 +217,10 @@ impl InspectorController {
         model: &TtsModel,
     ) -> Result<TtsSettings, String> {
         let (settings, _) = self.tts_settings(target)?;
-        let raw = raw_model_id(&model.id);
         if settings
             .model
             .as_deref()
-            .is_some_and(|id| id != model.id && id != raw)
+            .is_some_and(|id| !matches_model_id(&model.id, id))
         {
             return Err("Text-to-speech model changed; edit the current inspector".into());
         }
@@ -275,10 +274,8 @@ impl Runtime {
                 }
             }
         }
-        sort_model_options(&mut entries, recent_items, recent_servers, |e| ModelSortKey {
-            qualified_id: &e.model.id,
-            server_key: provider_key(&e.model.id),
-            installed: e.installed,
+        sort_model_options(&mut entries, recent_items, recent_servers, |e| {
+            (&e.model.id, e.installed)
         });
         (entries, loading, errors)
     }
@@ -318,9 +315,9 @@ impl Runtime {
             String::new()
         };
         let model = match (&settings.model, kind) {
-            (Some(id), ConfigurationKind::Regular) => models
-                .iter()
-                .find(|m| m.id == *id || raw_model_id(&m.id) == id),
+            (Some(id), ConfigurationKind::Regular) => {
+                models.iter().find(|m| matches_model_id(&m.id, id))
+            }
             _ => super::selected_model(&models, settings, remembered),
         }
         .cloned();
@@ -362,10 +359,7 @@ impl Runtime {
         let model = entries
             .iter()
             .map(|e| &e.model)
-            .find(|m| {
-                (m.id == id || raw_model_id(&m.id) == id)
-                    && (kind == ConfigurationKind::Regular || shrimply_tts::is_caption_model(m))
-            })
+            .find(|m| matches_model_id(&m.id, id))
             .ok_or("Selected text-to-speech model is unavailable")?;
         *settings = super::synchronized_settings(settings, model);
         Ok(())

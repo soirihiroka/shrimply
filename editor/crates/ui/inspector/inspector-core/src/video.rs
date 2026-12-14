@@ -335,6 +335,22 @@ impl InspectorController {
                 return Err("Open the Media Bin to use this action".into());
             }
             #[cfg(not(target_arch = "wasm32"))]
+            A::GenerateVideo { .. }
+            | A::CancelVideoGeneration
+            | A::RetryVideoGenerationModels
+            | A::SelectVideoGenerationMedia { .. }
+            | A::RemoveVideoGenerationMedia { .. }
+            | A::MoveVideoGenerationMedia { .. } => unreachable!("handled above"),
+            #[cfg(target_arch = "wasm32")]
+            A::GenerateVideo { .. }
+            | A::CancelVideoGeneration
+            | A::RetryVideoGenerationModels
+            | A::SelectVideoGenerationMedia { .. }
+            | A::RemoveVideoGenerationMedia { .. }
+            | A::MoveVideoGenerationMedia { .. } => {
+                return Err("Generation is unavailable on web".into());
+            }
+            #[cfg(not(target_arch = "wasm32"))]
             A::RebuildVideoStabilization => {
                 let project = self.project.borrow();
                 let item = project
@@ -415,7 +431,7 @@ pub(crate) fn visual_cards(
     address: &shrimply_project_document::project::ItemAddress,
     item: &VideoItem,
     runtime: InspectorRuntime,
-    camera_models: Option<&Result<Vec<String>, String>>,
+    camera_models: Option<&crate::camera_source::TrackingModels>,
     default_text_font: Option<&shrimply_property_model::FontFamily>,
 ) -> Vec<InspectorItem> {
     let mut items = Vec::new();

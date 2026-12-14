@@ -44,8 +44,8 @@ pub(super) fn presentation(
             EDIT_COMMIT,
         )
         .action(InspectorControlAction::SetSam2Model { modifier_id }),
-    )
-    .add(
+    );
+    b.add(
         choice(
             b.path("server"),
             "Server",
@@ -225,6 +225,10 @@ impl InspectorController {
         modifier_id: uuid::Uuid,
         server: Option<String>,
     ) -> Result<(), String> {
+        if let Some(url) = server.as_deref() {
+            let qualified = shrimply_compute_client::qualified_compute_model(url, "sam2");
+            self.record_compute_usage(&qualified);
+        }
         self.edit_sam2(target, modifier_id, false, |sam2| {
             let changed = sam2.server != server;
             sam2.server = server;
@@ -363,13 +367,28 @@ impl InspectorController {
         if sam2.points.is_empty() && sam2.box_prompt.is_none() {
             return Err("SAM2 analysis requires a point or box prompt".into());
         }
+        let recent_servers = self
+            .preferences
+            .as_ref()
+            .map(|store| shrimply_editor_state::preferences::snapshot(store).recent_compute_servers)
+            .unwrap_or_default();
         let server_url = sam2
             .server
             .as_deref()
             .filter(|s| !s.is_empty())
             .map(str::to_owned)
-            .or_else(|| servers.first().cloned())
+            .or_else(|| {
+                recent_servers
+                    .iter()
+                    .find(|s| servers.contains(s))
+                    .cloned()
+                    .or_else(|| servers.first().cloned())
+            })
             .ok_or("Configure an Inference Server in Preferences")?;
+        self.record_compute_usage(&shrimply_compute_client::qualified_compute_model(
+            &server_url,
+            "sam2",
+        ));
         let next_gen = generation.wrapping_add(1).max(1);
         sam2.analysis_generation = next_gen;
         shrimply_project_document::project::commit_edit(&project, EDIT_COMMIT);

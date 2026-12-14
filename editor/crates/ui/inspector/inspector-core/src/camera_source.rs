@@ -28,7 +28,13 @@ const ANALYSIS_STATUS_PATH: &str = "/content/camera/source/tracking/analysis/sta
 #[cfg(not(target_arch = "wasm32"))]
 const ANALYZE_PATH: &str = "/content/camera/source/tracking/analysis/action";
 
-pub type TrackingModels = Result<Vec<String>, String>;
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TrackingModelEntry {
+    pub id: String,
+    pub installed: bool,
+}
+
+pub type TrackingModels = Result<Vec<TrackingModelEntry>, String>;
 static MODEL_CATALOGS: OnceLock<Mutex<HashMap<String, TrackingModels>>> = OnceLock::new();
 
 pub struct CameraSourcePresentation {
@@ -98,41 +104,52 @@ pub fn presentation(
     let selected_model = available
         .and_then(|list| {
             list.iter()
-                .find(|m| *m == &source.settings.model)
-                .or_else(|| {
-                    list.iter()
-                        .find(|m| shrimply_compute_client::raw_model_id(m) == source.settings.model)
-                })
-                .cloned()
+                .find(|m| shrimply_compute_client::matches_model_id(&m.id, &source.settings.model))
+                .map(|m| m.id.clone())
         })
         .unwrap_or_else(|| source.settings.model.clone());
-    let mut model_values = available
-        .cloned()
-        .unwrap_or_else(|| vec![selected_model.clone()]);
-    if !model_values.contains(&selected_model) {
-        model_values.push(selected_model.clone());
-    }
-    let model_choices = model_values.into_iter().map(|model| {
-        let raw = shrimply_compute_client::raw_model_id(&model);
-        let base_label = match raw {
-            COLMAP_TRACKING_MODEL => "COLMAP".into(),
-            VGGT_SLAM_TRACKING_MODEL => "VGGT-SLAM".into(),
-            _ => raw.to_owned(),
-        };
-        let label = match shrimply_compute_client::parse_compute_model(&model) {
-            Some((server, _)) => shrimply_compute_client::qualified_label(
-                &base_label,
-                shrimply_compute_client::server_display_name(server),
-            ),
-            None => base_label,
-        };
-        let label = if available.is_some_and(|a| !a.contains(&model)) {
-            shrimply_i18n::text_args("%{label} (Unavailable)", &[("label", label)])
-        } else {
-            label
-        };
-        (model, label)
+    let mut model_values = available.cloned().unwrap_or_else(|| {
+        vec![TrackingModelEntry {
+            id: selected_model.clone(),
+            installed: true,
+        }]
     });
+    if !model_values.iter().any(|m| m.id == selected_model) {
+        model_values.push(TrackingModelEntry {
+            id: selected_model.clone(),
+            installed: true,
+        });
+    }
+    let mut option_icons = Vec::with_capacity(model_values.len());
+    let model_choices: Vec<(String, String)> = model_values
+        .into_iter()
+        .map(|entry| {
+            let model = entry.id;
+            let raw = shrimply_compute_client::raw_model_id(&model);
+            let base_label = match raw {
+                COLMAP_TRACKING_MODEL => "COLMAP".into(),
+                VGGT_SLAM_TRACKING_MODEL => "VGGT-SLAM".into(),
+                _ => raw.to_owned(),
+            };
+            let label = match shrimply_compute_client::parse_compute_model(&model) {
+                Some((server, _)) => shrimply_compute_client::qualified_label(
+                    &base_label,
+                    shrimply_compute_client::server_display_name(server),
+                ),
+                None => base_label,
+            };
+            let is_unavailable = available.is_some_and(|a| !a.iter().any(|e| e.id == model));
+            let label = if is_unavailable {
+                shrimply_i18n::text_args("%{label} (Unavailable)", &[("label", label)])
+            } else {
+                label
+            };
+            option_icons.push(shrimply_compute_client::install_option_icon(
+                entry.installed,
+            ));
+            (model, label)
+        })
+        .collect();
     section.add(
         crate::selector::selector(
             MODEL_PATH,
@@ -140,6 +157,7 @@ pub fn presentation(
             &selected_model,
             model_choices,
         )
+        .option_icons(option_icons)
         .sensitive(!running && available.is_some_and(|m| !m.is_empty()))
         .immediate_commit("edit-3d-tracking-model"),
     );
@@ -183,8 +201,8 @@ pub fn presentation(
             .expect("tracked camera must have analysis status");
         let is_available = available.is_some_and(|m| {
             m.iter().any(|c| {
-                c == &selected_model
-                    || shrimply_compute_client::raw_model_id(c) == source.settings.model
+                c.id == selected_model
+                    || shrimply_compute_client::matches_model_id(&c.id, &source.settings.model)
             })
         });
         let status_text = match models {
@@ -231,7 +249,11 @@ pub fn cached_tracking_models(server_url: &str) -> Option<TrackingModels> {
         .cloned()
 }
 
-pub fn aggregated_cached_tracking_models(servers: &[String]) -> Option<TrackingModels> {
+pub fn aggregated_cached_tracking_models(
+    servers: &[String],
+    recent_items: &[String],
+    recent_servers: &[String],
+) -> Option<TrackingModels> {
     if servers.is_empty() {
         return Some(Err("Configure an Inference Server in Preferences".into()));
     }
@@ -243,15 +265,22 @@ pub fn aggregated_cached_tracking_models(servers: &[String]) -> Option<TrackingM
             None => any_loading = true,
             Some(Err(error)) => last_error = Some(error),
             Some(Ok(list)) => {
-                for model in list {
-                    models.push(shrimply_compute_client::qualified_compute_model(
-                        server, &model,
-                    ));
+                for entry in list {
+                    models.push(TrackingModelEntry {
+                        id: shrimply_compute_client::qualified_compute_model(server, &entry.id),
+                        installed: entry.installed,
+                    });
                 }
             }
         }
     }
     if !models.is_empty() {
+        shrimply_compute_client::sort_model_options(
+            &mut models,
+            recent_items,
+            recent_servers,
+            |e| (&e.id, e.installed),
+        );
         Some(Ok(models))
     } else if any_loading {
         None
@@ -267,12 +296,25 @@ pub async fn tracking_models(server_url: String) -> TrackingModels {
     if let Some(models) = cached_tracking_models(&server_url) {
         return models;
     }
-    let models = crate::model_catalog::server_capabilities(
-        &server_url,
-        "3dtracking:",
-        "server does not advertise 3D tracking",
-    )
-    .await;
+    let models = match shrimply_compute_client::server_status(&server_url).await {
+        Ok(status) => {
+            let entries: Vec<TrackingModelEntry> = status
+                .capabilities
+                .iter()
+                .filter_map(|cap| cap.strip_prefix("3dtracking:"))
+                .map(|id| TrackingModelEntry {
+                    id: id.to_owned(),
+                    installed: status.is_capability_installed("3dtracking:", id),
+                })
+                .collect();
+            if entries.is_empty() {
+                Err("server does not advertise 3D tracking".to_string())
+            } else {
+                Ok(entries)
+            }
+        }
+        Err(error) => Err(error),
+    };
     MODEL_CATALOGS
         .get_or_init(Mutex::default)
         .lock()
@@ -369,7 +411,10 @@ impl InspectorController {
                 return Err("camera tracking settings are no longer available".into());
             };
             match path {
-                MODEL_PATH => tracked.settings.model = text.into(),
+                MODEL_PATH => {
+                    tracked.settings.model = text.into();
+                    self.record_compute_usage(text);
+                }
                 QUALITY_PATH => {
                     tracked.settings.quality = crate::present::parse_enum(text, "camera setting")?
                 }
@@ -397,12 +442,12 @@ impl InspectorController {
     ) -> Result<AnalysisControlPresentation, String> {
         let project = self.project.borrow();
         let (address, source, item_id) = tracking_target(&project, target)?;
-        let can_analyze = aggregated_cached_tracking_models(servers)
+        let can_analyze = aggregated_cached_tracking_models(servers, &[], &[])
             .and_then(Result::ok)
             .is_some_and(|m| {
                 m.iter().any(|c| {
-                    c == &source.settings.model
-                        || shrimply_compute_client::raw_model_id(c) == source.settings.model
+                    c.id == source.settings.model
+                        || shrimply_compute_client::raw_model_id(&c.id) == source.settings.model
                 })
             });
         Ok(analysis_presentation(
@@ -427,22 +472,44 @@ impl InspectorController {
         ) {
             camera_reconstruction::cancel(item_id, &source);
         } else {
+            let prefs = self
+                .preferences
+                .as_ref()
+                .map(shrimply_editor_state::preferences::snapshot);
+            let recent_items = prefs
+                .as_ref()
+                .map_or(&[][..], |p| p.recent_compute_items.as_slice());
+            let recent_servers = prefs
+                .as_ref()
+                .map_or(&[][..], |p| p.recent_compute_servers.as_slice());
             let server_url = if let Some((server, _)) =
                 shrimply_compute_client::parse_compute_model(&source.settings.model)
             {
                 server.to_owned()
             } else {
-                aggregated_cached_tracking_models(servers)
+                aggregated_cached_tracking_models(servers, recent_items, recent_servers)
                     .and_then(Result::ok)
                     .and_then(|models| {
                         models.into_iter().find_map(|c| {
-                            let (server, raw) = shrimply_compute_client::parse_compute_model(&c)?;
+                            let (server, raw) =
+                                shrimply_compute_client::parse_compute_model(&c.id)?;
                             (raw == source.settings.model).then(|| server.to_owned())
                         })
                     })
-                    .or_else(|| servers.first().cloned())
+                    .or_else(|| {
+                        recent_servers
+                            .iter()
+                            .find(|s| servers.contains(s))
+                            .cloned()
+                            .or_else(|| servers.first().cloned())
+                    })
                     .ok_or("Configure an Inference Server in Preferences")?
             };
+            let used_id = shrimply_compute_client::qualified_compute_model(
+                &server_url,
+                shrimply_compute_client::raw_model_id(&source.settings.model),
+            );
+            self.record_compute_usage(&used_id);
             let analyze = self
                 .analysis_backend
                 .camera

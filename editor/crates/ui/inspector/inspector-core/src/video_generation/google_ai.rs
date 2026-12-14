@@ -182,21 +182,25 @@ fn probe_generation_result(path: &Path) -> Result<GenerationResult, String> {
     })
 }
 
-async fn post_json(
+async fn send_json(
+    method: reqwest::Method,
     url: &str,
     api_key: &str,
-    body: &Value,
+    body: Option<&Value>,
     cancellation: &CancellationToken,
 ) -> Result<Value, String> {
-    let payload = serde_json::to_vec(body).map_err(|e| e.to_string())?;
+    let mut req = http_client()
+        .request(method, url)
+        .header("x-goog-api-key", api_key);
+    if let Some(body) = body {
+        let payload = serde_json::to_vec(body).map_err(|e| e.to_string())?;
+        req = req
+            .header(reqwest::header::CONTENT_TYPE, "application/json")
+            .body(payload);
+    }
     let response = cancellation
         .until_cancelled(async {
-            http_client()
-                .post(url)
-                .header("x-goog-api-key", api_key)
-                .header(reqwest::header::CONTENT_TYPE, "application/json")
-                .body(payload)
-                .send()
+            req.send()
                 .await
                 .map_err(|e| format!("Google AI request failed: {}", e.without_url()))
         })
@@ -216,6 +220,44 @@ async fn post_json(
     serde_json::from_slice(&bytes).map_err(|e| format!("Invalid Google AI JSON response: {e}"))
 }
 
+async fn create_temp_output(
+    directory: &Path,
+    prefix: &str,
+    suffix: &str,
+) -> Result<(tokio::fs::File, tempfile::TempPath), String> {
+    tokio::fs::create_dir_all(directory)
+        .await
+        .map_err(|error| format!("Could not create {}: {error}", directory.display()))?;
+    let temp = tempfile::Builder::new()
+        .prefix(prefix)
+        .suffix(suffix)
+        .tempfile_in(directory)
+        .map_err(|error| format!("Could not create output file: {error}"))?;
+    let (std_file, temp_path) = temp.into_parts();
+    Ok((tokio::fs::File::from_std(std_file), temp_path))
+}
+
+async fn finish_and_probe(
+    mut file: tokio::fs::File,
+    temp_path: tempfile::TempPath,
+    destination: &Path,
+    validate: impl FnOnce(&GenerationResult) -> Result<(), String>,
+) -> Result<GenerationResult, String> {
+    file.flush()
+        .await
+        .map_err(|e| format!("Could not flush generated media: {e}"))?;
+    drop(file);
+    let probe_path = temp_path.to_path_buf();
+    let metadata = tokio::task::spawn_blocking(move || probe_generation_result(&probe_path))
+        .await
+        .map_err(|e| e.to_string())??;
+    validate(&metadata)?;
+    temp_path
+        .persist(destination)
+        .map_err(|e| format!("Could not finalize generated media: {}", e.error))?;
+    Ok(metadata)
+}
+
 pub(super) async fn generate_video(
     api_key: &str,
     model_id: &str,
@@ -232,10 +274,15 @@ pub(super) async fn generate_video(
     let mut instance = json!({ "prompt": prompt });
     let instance_obj = instance.as_object_mut().expect("instance object");
     if workflow == "i2v" {
-        if let Some(first) = media_input(settings, "first_frame").first() {
+        let first = media_input(settings, "first_frame").first();
+        let last = media_input(settings, "last_frame").first();
+        if last.is_some() && first.is_none() {
+            return Err("First frame is required when using a last frame".into());
+        }
+        if let Some(first) = first {
             instance_obj.insert("image".into(), encode_image_asset(first)?);
         }
-        if let Some(last) = media_input(settings, "last_frame").first() {
+        if let Some(last) = last {
             instance_obj.insert("lastFrame".into(), encode_image_asset(last)?);
         }
     } else if workflow == "ref2v" {
@@ -265,13 +312,11 @@ pub(super) async fn generate_video(
         "4k" => "4k",
         _ => "720p",
     };
-    let generate_audio = select_input(settings, "generate_audio") != "false";
     let mut parameters = json!({
         "sampleCount": 1,
         "aspectRatio": aspect_ratio,
         "resolution": resolution,
         "durationSeconds": duration_seconds,
-        "generateAudio": generate_audio,
     });
     let negative_prompt = text_input(settings, "negative_prompt").trim();
     if !negative_prompt.is_empty() {
@@ -286,13 +331,14 @@ pub(super) async fn generate_video(
         return Err("Video generation cancelled".into());
     }
     let endpoint = format!("{API_BASE}/models/{model_id}:predictLongRunning");
-    let operation = post_json(
+    let operation = send_json(
+        reqwest::Method::POST,
         &endpoint,
         api_key,
-        &json!({
+        Some(&json!({
             "instances": [instance],
             "parameters": parameters,
-        }),
+        })),
         cancellation,
     )
     .await?;
@@ -317,30 +363,7 @@ pub(super) async fn generate_video(
             })
             .await?;
 
-        let response = cancellation
-            .until_cancelled(async {
-                http_client()
-                    .get(&poll_url)
-                    .header("x-goog-api-key", api_key)
-                    .send()
-                    .await
-                    .map_err(|e| format!("Google AI status check failed: {}", e.without_url()))
-            })
-            .await?;
-        let status = response.status();
-        let bytes = cancellation
-            .until_cancelled(async {
-                response
-                    .bytes()
-                    .await
-                    .map_err(|e| format!("Could not read Google AI status: {}", e.without_url()))
-            })
-            .await?;
-        if !status.is_success() {
-            return Err(api_error(status, &bytes));
-        }
-        let state: Value = serde_json::from_slice(&bytes)
-            .map_err(|e| format!("Invalid Google AI operation JSON: {e}"))?;
+        let state = send_json(reqwest::Method::GET, &poll_url, api_key, None, cancellation).await?;
         if let Some(error) = state.get("error") {
             let message = error
                 .get("message")
@@ -374,16 +397,8 @@ pub(super) async fn generate_video(
         .ok_or("Google AI returned no generated video sample")?;
 
     let directory = destination.parent().unwrap_or_else(|| Path::new("."));
-    tokio::fs::create_dir_all(directory)
-        .await
-        .map_err(|error| format!("Could not create {}: {error}", directory.display()))?;
-    let temp = tempfile::Builder::new()
-        .prefix(".shrimply-google-ai-video-")
-        .suffix(".mp4")
-        .tempfile_in(directory)
-        .map_err(|error| format!("Could not create output file: {error}"))?;
-    let (std_file, temp_path) = temp.into_parts();
-    let mut file = tokio::fs::File::from_std(std_file);
+    let (mut file, temp_path) =
+        create_temp_output(directory, ".shrimply-google-ai-video-", ".mp4").await?;
 
     if let Some(uri) = sample_video.get("uri").and_then(Value::as_str) {
         if !on_progress("Downloading video from Google AI…") {
@@ -402,7 +417,15 @@ pub(super) async fn generate_video(
             .await?;
         let status = download.status();
         if !status.is_success() {
-            let body = download.bytes().await.unwrap_or_default();
+            let body = cancellation
+                .until_cancelled(async {
+                    download
+                        .bytes()
+                        .await
+                        .map_err(|e| format!("Could not read error body: {}", e.without_url()))
+                })
+                .await
+                .unwrap_or_default();
             return Err(api_error(status, &body));
         }
         while let Some(chunk) = cancellation
@@ -431,26 +454,17 @@ pub(super) async fn generate_video(
         return Err("Google AI returned neither a video URI nor inline video bytes".into());
     }
 
-    file.flush()
-        .await
-        .map_err(|e| format!("Could not flush generated video: {e}"))?;
-    drop(file);
-    temp_path
-        .persist(destination)
-        .map_err(|e| format!("Could not finalize generated video: {}", e.error))?;
-
-    let probe_path = destination.to_path_buf();
-    let metadata = tokio::task::spawn_blocking(move || probe_generation_result(&probe_path))
-        .await
-        .map_err(|e| e.to_string())??;
-    if metadata.video_streams == 0 || metadata.width == 0 || metadata.height == 0 {
-        return Err("Google AI produced a file with no valid video stream".into());
-    }
-    Ok(metadata)
+    finish_and_probe(file, temp_path, destination, |metadata| {
+        if metadata.video_streams == 0 || metadata.width == 0 || metadata.height == 0 {
+            return Err("Google AI produced a file with no valid video stream".into());
+        }
+        Ok(())
+    })
+    .await
 }
 
 fn extract_interaction_audio(value: &Value) -> Option<(&str, &str)> {
-    let from_obj = |obj: &Value| {
+    fn from_obj(obj: &Value) -> Option<(&str, &str)> {
         let data = obj.get("data").and_then(Value::as_str)?;
         let mime = obj
             .get("mime_type")
@@ -458,7 +472,7 @@ fn extract_interaction_audio(value: &Value) -> Option<(&str, &str)> {
             .and_then(Value::as_str)
             .unwrap_or("audio/mpeg");
         Some((data, mime))
-    };
+    }
     if let Some(audio) = value
         .get("output_audio")
         .or_else(|| value.get("outputAudio"))
@@ -519,17 +533,29 @@ pub(super) async fn generate_audio(
         return Err("Audio generation cancelled".into());
     }
     let endpoint = format!("{API_BASE}/interactions");
-    let response = post_json(
+    let response = send_json(
+        reqwest::Method::POST,
         &endpoint,
         api_key,
-        &json!({
+        Some(&json!({
             "model": model_id,
             "input": prompt,
             "store": false,
-        }),
+        })),
         cancellation,
     )
     .await?;
+
+    if let Some(error) = response.get("error") {
+        let message = error
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("Google AI audio generation failed");
+        return Err(format!("Google AI error: {message}"));
+    }
+    if response.get("status").and_then(Value::as_str) == Some("failed") {
+        return Err("Google AI audio generation failed".into());
+    }
 
     let (b64, mime) = extract_interaction_audio(&response)
         .ok_or("Google AI response did not contain generated audio")?;
@@ -541,33 +567,17 @@ pub(super) async fn generate_audio(
 
     let ext = audio_extension_for_mime(mime);
     let destination = directory.join(format!("{stem}.{ext}"));
-    tokio::fs::create_dir_all(directory)
-        .await
-        .map_err(|error| format!("Could not create {}: {error}", directory.display()))?;
-    let temp = tempfile::Builder::new()
-        .prefix(".shrimply-google-ai-audio-")
-        .suffix(&format!(".{ext}"))
-        .tempfile_in(directory)
-        .map_err(|error| format!("Could not create output file: {error}"))?;
-    let (std_file, temp_path) = temp.into_parts();
-    let mut file = tokio::fs::File::from_std(std_file);
+    let (mut file, temp_path) =
+        create_temp_output(directory, ".shrimply-google-ai-audio-", &format!(".{ext}")).await?;
     file.write_all(&bytes)
         .await
         .map_err(|e| format!("Could not save generated audio: {e}"))?;
-    file.flush()
-        .await
-        .map_err(|e| format!("Could not flush generated audio: {e}"))?;
-    drop(file);
-    temp_path
-        .persist(&destination)
-        .map_err(|e| format!("Could not finalize generated audio: {}", e.error))?;
-
-    let probe_path = destination.clone();
-    let metadata = tokio::task::spawn_blocking(move || probe_generation_result(&probe_path))
-        .await
-        .map_err(|e| e.to_string())??;
-    if metadata.audio_streams == 0 {
-        return Err("Google AI produced a file with no valid audio stream".into());
-    }
+    let metadata = finish_and_probe(file, temp_path, &destination, |metadata| {
+        if metadata.audio_streams == 0 {
+            return Err("Google AI produced a file with no valid audio stream".into());
+        }
+        Ok(())
+    })
+    .await?;
     Ok((destination, metadata))
 }

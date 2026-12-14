@@ -11,7 +11,7 @@ pub fn cards(
     address: &ItemAddress,
     scene: &GaussianScene,
     runtime: InspectorRuntime,
-    camera_models: Option<&Result<Vec<String>, String>>,
+    camera_models: Option<&crate::camera_source::TrackingModels>,
 ) -> [InspectorItem; 2] {
     let builder = |base| {
         SectionBuilder::new(base, runtime)

@@ -165,6 +165,24 @@ impl Frame {
             decode_progress: false,
         })
     }
+    fn estimated_bytes(&self) -> usize {
+        match self {
+            Self::Image(frame) => {
+                let [w, h] = frame.image.size();
+                (w as usize).saturating_mul(h as usize).saturating_mul(4)
+            }
+            Self::LayeredImage(frame) => frame
+                .document
+                .layers
+                .iter()
+                .map(|layer| match &layer.content {
+                    shrimply_layered_image_loader::LayerContent::Rgba(bytes) => bytes.len(),
+                    shrimply_layered_image_loader::LayerContent::Svg(_) => 64 * 1024,
+                })
+                .sum(),
+            Self::Svg(_) => 64 * 1024,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -223,9 +241,101 @@ struct Slots {
     source_waker: Option<shrimply_visual_core::generated::SourceWake>,
 }
 
+#[cfg(target_os = "android")]
+const STILL_CACHE_MAX_BYTES: usize = 64 * 1024 * 1024;
+#[cfg(not(target_os = "android"))]
+const STILL_CACHE_MAX_BYTES: usize = 256 * 1024 * 1024;
+const STILL_CACHE_MAX_ENTRIES: usize = 64;
+
+#[derive(Clone, PartialEq)]
+struct StillKey {
+    source_key: String,
+    kind: Kind,
+    width: u32,
+    height: u32,
+    svg_color_overrides: Vec<shrimply_project_document::project::SvgColorOverride>,
+    vectorize: Option<shrimply_visual_modifiers::vectorize::VectorizeModifier>,
+}
+
+impl StillKey {
+    fn new(source: &Source, snapshot: &AssetSnapshot) -> Self {
+        Self {
+            source_key: snapshot_source_key(snapshot),
+            kind: source.kind,
+            width: source.width,
+            height: source.height,
+            svg_color_overrides: source.svg_color_overrides.clone(),
+            vectorize: source.vectorize.clone(),
+        }
+    }
+}
+
+struct StillEntry {
+    key: StillKey,
+    frame: Frame,
+    bytes: usize,
+    stamp: u64,
+}
+
+#[derive(Default)]
+struct StillCache {
+    entries: Vec<StillEntry>,
+    bytes: usize,
+    clock: u64,
+}
+
+impl StillCache {
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.bytes = 0;
+    }
+
+    fn get(&mut self, key: &StillKey) -> Option<Frame> {
+        self.clock = self.clock.wrapping_add(1);
+        let stamp = self.clock;
+        let entry = self.entries.iter_mut().find(|e| &e.key == key)?;
+        entry.stamp = stamp;
+        Some(entry.frame.clone())
+    }
+
+    fn insert(&mut self, key: StillKey, frame: Frame) {
+        let bytes = frame.estimated_bytes().max(1);
+        if bytes > STILL_CACHE_MAX_BYTES {
+            return;
+        }
+        if let Some(idx) = self.entries.iter().position(|e| e.key == key) {
+            let prev = self.entries.swap_remove(idx);
+            self.bytes = self.bytes.saturating_sub(prev.bytes);
+        }
+        while (self.bytes + bytes > STILL_CACHE_MAX_BYTES
+            || self.entries.len() >= STILL_CACHE_MAX_ENTRIES)
+            && !self.entries.is_empty()
+        {
+            if let Some((idx, _)) = self
+                .entries
+                .iter()
+                .enumerate()
+                .min_by_key(|(_, e)| e.stamp)
+            {
+                let removed = self.entries.swap_remove(idx);
+                self.bytes = self.bytes.saturating_sub(removed.bytes);
+            }
+        }
+        self.clock = self.clock.wrapping_add(1);
+        self.bytes += bytes;
+        self.entries.push(StillEntry {
+            key,
+            frame,
+            bytes,
+            stamp: self.clock,
+        });
+    }
+}
+
 #[derive(Default)]
 struct Shared {
     slots: Mutex<Slots>,
+    stills: Mutex<StillCache>,
     wake: Condvar,
     epoch: Arc<AtomicU64>,
     generation: Arc<AtomicU64>,
@@ -302,6 +412,11 @@ impl Media {
         self.playback_time = None;
         self.error = None;
         self.revision += 1;
+        self.shared
+            .stills
+            .lock()
+            .expect("preview still cache poisoned")
+            .clear();
         let mut s = self.shared.lock();
         s.pending = None;
         s.completed = None;
@@ -627,7 +742,16 @@ impl DecodeLane {
     }
 }
 
-fn decode_still(source: &Source, snapshot: &AssetSnapshot) -> Result<Frame, String> {
+fn decode_still(source: &Source, snapshot: &AssetSnapshot, shared: &Shared) -> Result<Frame, String> {
+    let key = StillKey::new(source, snapshot);
+    if let Some(frame) = shared
+        .stills
+        .lock()
+        .expect("preview still cache poisoned")
+        .get(&key)
+    {
+        return Ok(frame);
+    }
     let frame = match source.kind {
         Kind::Image => {
             let prepared = ika::media::prepare(&snapshot.read_bounded(MAX_SOURCE_BYTES)?)?;
@@ -680,6 +804,11 @@ fn decode_still(source: &Source, snapshot: &AssetSnapshot) -> Result<Frame, Stri
         Kind::Video | Kind::Animation => unreachable!("temporal media decoded via stateful cache"),
     };
     snapshot.ensure_current()?;
+    shared
+        .stills
+        .lock()
+        .expect("preview still cache poisoned")
+        .insert(key, frame.clone());
     Ok(frame)
 }
 
@@ -753,7 +882,7 @@ fn decode_batch(
                         .file
                         .snapshot()
                         .map(|snap| {
-                            let res = decode_still(&req.source, &snap)
+                            let res = decode_still(&req.source, &snap, shared)
                                 .map_err(|e| format_render_error(&req.source, e));
                             (snap, res)
                         })
@@ -992,7 +1121,7 @@ fn load(
             entry.snapshot.ensure_current()?;
             Ok(Frame::static_raster(img, Some(pos)))
         })(),
-        _ => decode_still(source, &entry.snapshot),
+        _ => decode_still(source, &entry.snapshot, shared),
     };
     if decode.is_current(shared) || (source.is_still() && result.is_ok()) {
         if result.is_err() {

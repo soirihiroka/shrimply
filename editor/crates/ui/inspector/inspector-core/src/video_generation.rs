@@ -9,9 +9,9 @@ use crate::{
 };
 use output::Generated;
 use shrimply_compute_client::{
-    CLOUD_DOWNLOAD_ICON, ModelSortKey, parse_compute_model, parse_google_ai_model, provider_key,
-    qualified_compute_model, qualified_google_ai_model, qualified_label, raw_model_id,
-    server_display_name, sort_model_options,
+    install_option_icon, matches_model_id, parse_compute_model, parse_google_ai_model,
+    qualified_compute_model, qualified_google_ai_model, qualified_label, server_display_name,
+    sort_model_options,
 };
 use shrimply_project_document::project::ItemAddress;
 use shrimply_video_generation::{
@@ -110,17 +110,13 @@ async fn server_models(server: String) -> Result<Vec<CatalogEntry>, String> {
     if advertised.is_empty() {
         return Ok(Vec::new());
     }
-    let installed_caps = status.installed_capabilities;
     let entries = shrimply_video_generation::models(&server)
         .await?
         .into_iter()
         .filter(|m| advertised.contains(&m.id))
         .map(|model| {
-            let installed = installed_caps.as_ref().is_none_or(|caps| {
-                let video_cap = format!("video-generation:{}", model.id);
-                let audio_cap = format!("audio-generation:{}", model.id);
-                caps.iter().any(|c| c == &video_cap || c == &audio_cap)
-            });
+            let installed = status.is_capability_installed("video-generation:", &model.id)
+                || status.is_capability_installed("audio-generation:", &model.id);
             CatalogEntry { model, installed }
         })
         .collect();
@@ -132,12 +128,7 @@ fn find_model<'a>(
     saved: Option<&str>,
 ) -> Option<&'a VideoGenerationModel> {
     saved
-        .and_then(|id| {
-            entries
-                .iter()
-                .find(|e| e.model.id == id)
-                .or_else(|| entries.iter().find(|e| raw_model_id(&e.model.id) == id))
-        })
+        .and_then(|id| entries.iter().find(|e| matches_model_id(&e.model.id, id)))
         .or_else(|| entries.first())
         .map(|e| &e.model)
 }
@@ -191,13 +182,12 @@ impl Runtime {
                 });
             }
         }
-        sort_model_options(&mut entries, &self.recent_items, &self.recent_servers, |e| {
-            ModelSortKey {
-                qualified_id: &e.model.id,
-                server_key: provider_key(&e.model.id),
-                installed: e.installed,
-            }
-        });
+        sort_model_options(
+            &mut entries,
+            &self.recent_items,
+            &self.recent_servers,
+            |e| (&e.model.id, e.installed),
+        );
         AggregatedModels {
             entries,
             loading,
@@ -207,12 +197,6 @@ impl Runtime {
 }
 
 impl InspectorController {
-    fn record_generation_usage(&self, qualified_id: &str) {
-        if let Some(store) = &self.preferences {
-            shrimply_editor_state::preferences::record_compute_usage(store, qualified_id);
-        }
-    }
-
     fn generation_settings(
         &self,
         target: &InspectorTarget,
@@ -256,7 +240,14 @@ impl InspectorController {
         &self,
         target: &InspectorTarget,
         expected: Option<u64>,
-    ) -> Result<(GenerationKind, VideoGenerationModel, VideoGenerationSettings), String> {
+    ) -> Result<
+        (
+            GenerationKind,
+            VideoGenerationModel,
+            VideoGenerationSettings,
+        ),
+        String,
+    > {
         let (kind, mut settings, _) = self.generation_settings(target)?;
         let mut runtime = self.video_generation_runtime.borrow_mut();
         if runtime.jobs.get(target).is_some_and(GenerationJob::running) {
@@ -350,7 +341,7 @@ impl InspectorController {
                 let selected_id = selected.model.id.clone();
                 shrimply_video_generation::sync_settings(&mut settings, &selected.model);
                 drop(runtime);
-                self.record_generation_usage(&selected_id);
+                self.record_compute_usage(&selected_id);
                 return self.set_generation_settings(target, kind, settings, false);
             }
             let (model_id, index) = path
@@ -395,9 +386,8 @@ impl InspectorController {
                     step,
                     ..
                 } => {
-                    let v: panko_core::Fraction = value
-                        .parse()
-                        .map_err(|_| "Invalid generation number")?;
+                    let v: panko_core::Fraction =
+                        value.parse().map_err(|_| "Invalid generation number")?;
                     if !panko_core::fraction_is_finite(v) {
                         return Err("Generation number must be finite".into());
                     }
@@ -449,7 +439,6 @@ impl InspectorController {
                 let (kind, model, settings) = self.generation_model(target, Some(model))?;
                 self.finish_live_edit();
                 self.set_generation_settings(target, kind, settings.clone(), false)?;
-                self.record_generation_usage(&model.id);
                 let mut runtime = self.video_generation_runtime.borrow_mut();
                 let inputs = model
                     .inputs
@@ -471,9 +460,10 @@ impl InspectorController {
                     let google_model = google_model.to_owned();
                     match kind {
                         GenerationKind::Video => {
-                            let destination = shrimply_project_document::project::project_directory()
-                                .join("media/video-generation")
-                                .join(format!("{}.mp4", uuid::Uuid::new_v4()));
+                            let destination =
+                                shrimply_project_document::project::project_directory()
+                                    .join("media/video-generation")
+                                    .join(format!("{}.mp4", uuid::Uuid::new_v4()));
                             GenerationTask::spawn_local(move |token, progress| async move {
                                 let metadata = google_ai::generate_video(
                                     &api_key,
@@ -515,7 +505,8 @@ impl InspectorController {
                     let destination = shrimply_project_document::project::project_directory()
                         .join(subdir)
                         .join(format!("{}.{ext}", uuid::Uuid::new_v4()));
-                    GenerationTask::spawn(&server, move |token, progress| async move {
+                    let spawn_server = server.clone();
+                    GenerationTask::spawn(&spawn_server, move |token, progress| async move {
                         let req =
                             shrimply_video_generation::generation_request(&model, &task_settings)?;
                         let metadata = shrimply_video_generation::generate(
@@ -531,10 +522,15 @@ impl InspectorController {
                 } else {
                     return Err("Unknown generation model provider".into());
                 };
+                let model_id = settings.model.clone();
                 runtime.jobs.insert(
                     target.clone(),
                     GenerationJob::new(task, JobMeta { settings, inputs }),
                 );
+                drop(runtime);
+                if let Some(id) = model_id {
+                    self.record_compute_usage(&id);
+                }
             }
             A::SelectVideoGenerationMedia { .. } => {
                 return Err("Generation media requires a native file picker".into());

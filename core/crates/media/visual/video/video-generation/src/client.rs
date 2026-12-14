@@ -50,8 +50,10 @@ pub fn generation_request(
     settings: &VideoGenerationSettings,
 ) -> Result<GenerationRequest, String> {
     let raw_model_id = shrimply_compute_client::raw_model_id(&model.id);
-    if settings.model.as_deref() != Some(&model.id)
-        && settings.model.as_deref() != Some(raw_model_id)
+    if !settings
+        .model
+        .as_deref()
+        .is_some_and(|saved| shrimply_compute_client::matches_model_id(&model.id, saved))
     {
         return Err("Generation settings do not match the selected model".to_string());
     }
@@ -274,9 +276,10 @@ pub async fn generate(
                     return Err("Server returned invalid output metadata".to_string());
                 }
                 expected_bytes = Some(bytes);
+                let suffix = if request.output.video { ".mp4" } else { ".wav" };
                 let temp = tempfile::Builder::new()
                     .prefix(".shrimply-video-generation-")
-                    .suffix(".mp4")
+                    .suffix(suffix)
                     .tempfile_in(directory)
                     .map_err(|error| format!("Could not create output file: {error}"))?;
                 let (std_file, temp_path) = temp.into_parts();

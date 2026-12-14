@@ -61,8 +61,10 @@ enum SpeechEvent {
 pub fn speech_request(model: &TtsModel, settings: &TtsSettings) -> Result<SpeechRequest, String> {
     tracing::info!(model = %model.id, "Preparing text-to-speech request");
     let raw_model_id = shrimply_compute_client::raw_model_id(&model.id);
-    if settings.model.as_deref() != Some(model.id.as_str())
-        && settings.model.as_deref() != Some(raw_model_id)
+    if !settings
+        .model
+        .as_deref()
+        .is_some_and(|saved| shrimply_compute_client::matches_model_id(&model.id, saved))
     {
         return Err("Text-to-speech settings do not match the selected model".into());
     }

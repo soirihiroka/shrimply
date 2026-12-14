@@ -4,14 +4,21 @@ from typing import Any
 from huggingface_hub.constants import HF_HUB_CACHE
 import torch
 
-from api import env, gpu, resource
-from api.ocr import DETECTOR as OCR_DETECTOR, MODEL as OCR_MODEL, RECOGNIZER as OCR_RECOGNIZER
+from api import gpu, resource
+from api.ocr import (
+    DETECTOR as OCR_DETECTOR,
+    DETECTOR_REVISION as OCR_DETECTOR_REVISION,
+    MODEL as OCR_MODEL,
+    RECOGNIZER as OCR_RECOGNIZER,
+    RECOGNIZER_REVISION as OCR_RECOGNIZER_REVISION,
+)
 from api.pneuma import models as pneuma_models
 from api.sam2.protocol import MODEL_IDS as SAM2_MODEL_IDS
 from api.stt.protocol import MODEL_IDS as STT_MODEL_IDS
 from api.tracking_3d.protocol import MODEL_IDS as TRACKING_3D_MODEL_IDS
 from api.tts.protocol import MODEL_IDS as TTS_MODEL_IDS
 from api.video_generation.protocol import MODEL_IDS as VIDEO_GENERATION_MODEL_IDS
+import env
 
 _INDEX_TTS_SHARED_REPOS = (
     "facebook/w2v-bert-2.0",
@@ -19,20 +26,36 @@ _INDEX_TTS_SHARED_REPOS = (
     "nvidia/bigvgan_v2_22khz_80band_256x",
 )
 _VGGT_SALAD_CKPT = Path.home() / ".cache" / "huggingface" / "dino_salad.ckpt"
+_QWEN_ASR_ALIGNER_REPO = "Qwen/Qwen3-ForcedAligner-0.6B"
+_WEIGHT_SUFFIXES = (".safetensors", ".bin", ".pt", ".pth", ".onnx")
 
 
-def _hf_repo_cached(repo_id: str, cache_dir: str | Path | None = None, required_file: str | None = None) -> bool:
+def _snapshot_has_weights(snapshot: Path) -> bool:
+    return any(
+        entry.suffix in _WEIGHT_SUFFIXES
+        for entry in snapshot.rglob("*")
+        if entry.is_file() or entry.is_symlink()
+    )
+
+
+def _hf_repo_cached(
+    repo_id: str,
+    cache_dir: str | Path | None = None,
+    required_file: str | None = None,
+    revision: str | None = None,
+) -> bool:
     root = Path(cache_dir) if cache_dir else Path(HF_HUB_CACHE)
     snapshots = root / f"models--{repo_id.replace('/', '--')}" / "snapshots"
     if not snapshots.is_dir():
         return False
-    for snapshot in snapshots.iterdir():
+    candidates = [snapshots / revision] if revision else list(snapshots.iterdir())
+    for snapshot in candidates:
         if not snapshot.is_dir():
             continue
         if required_file is not None:
-            if (snapshot / required_file).exists():
+            if (snapshot / required_file).exists() and _snapshot_has_weights(snapshot):
                 return True
-        elif any(snapshot.iterdir()):
+        elif _snapshot_has_weights(snapshot):
             return True
     return False
 
@@ -54,6 +77,12 @@ def _tts_installed(model_id: str) -> bool:
     return _hf_repo_cached(model_id)
 
 
+def _stt_installed(model_id: str) -> bool:
+    if model_id == "Qwen/Qwen3-ASR-0.6B-hf":
+        return _hf_repo_cached(model_id) and _hf_repo_cached(_QWEN_ASR_ALIGNER_REPO)
+    return _hf_repo_cached(model_id)
+
+
 def _tracking_3d_installed(model_id: str) -> bool:
     if model_id == "colmap":
         return True
@@ -63,7 +92,7 @@ def _tracking_3d_installed(model_id: str) -> bool:
 
 
 def _ocr_installed() -> bool:
-    return _hf_repo_cached(OCR_DETECTOR) and _hf_repo_cached(OCR_RECOGNIZER)
+    return _hf_repo_cached(OCR_DETECTOR, revision=OCR_DETECTOR_REVISION) and _hf_repo_cached(OCR_RECOGNIZER, revision=OCR_RECOGNIZER_REVISION)
 
 
 def server_status(version: str, git_hash: str) -> dict[str, Any]:
@@ -78,7 +107,7 @@ def server_status(version: str, git_hash: str) -> dict[str, Any]:
     cuda = gpu.device.startswith("cuda:")
     pneuma = pneuma_models()
     installed_capabilities = [
-        *(f"stt:{m}" for m in STT_MODEL_IDS if _hf_repo_cached(m)),
+        *(f"stt:{m}" for m in STT_MODEL_IDS if _stt_installed(m)),
         *(f"tts:{m}" for m in TTS_MODEL_IDS if _tts_installed(m)),
         *(f"sam2:{m}" for m in SAM2_MODEL_IDS if _hf_repo_cached(m)),
         *([f"ocr:{OCR_MODEL}"] if _ocr_installed() else []),

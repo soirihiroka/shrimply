@@ -87,13 +87,6 @@ fn veo_inputs(supports_references: bool) -> Vec<InputDefinition> {
             "8",
             None,
         ),
-        sel(
-            "generate_audio",
-            "Audio",
-            &[("true", "Enabled"), ("false", "Disabled")],
-            "true",
-            None,
-        ),
         InputDefinition::Media {
             key: "first_frame".into(),
             label: "First frame".into(),

@@ -88,13 +88,7 @@ impl InspectorController {
             let option_icons = catalog
                 .entries
                 .iter()
-                .map(|e| {
-                    if e.installed {
-                        String::new()
-                    } else {
-                        CLOUD_DOWNLOAD_ICON.to_owned()
-                    }
-                })
+                .map(|e| install_option_icon(e.installed))
                 .collect();
             controls.push(
                 crate::selector::selector(

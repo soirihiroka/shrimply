@@ -386,9 +386,9 @@ fn render_layer(
             buffer
         }
         Source::Background(uniforms) => {
-            let (buffer, sub) = compositor.renderer.background(uniforms)?;
-            submissions.push(sub);
-            buffer
+            compositor
+                .sources
+                .background(&mut compositor.renderer, uniforms, submissions)?
         }
         Source::Group(children) => {
             let children = render_layers(

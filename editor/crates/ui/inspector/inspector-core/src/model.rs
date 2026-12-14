@@ -148,7 +148,8 @@ pub struct InspectorController {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) sam2_analysis_transitions: Rc<RefCell<crate::visual_modifiers::ActiveSam2Analyses>>,
     #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) camera_models: Rc<RefCell<crate::model_catalog::ModelCatalog>>,
+    pub(crate) camera_models:
+        Rc<RefCell<crate::model_catalog::ModelCatalog<crate::camera_source::TrackingModelEntry>>>,
     pub(crate) voice_models: Rc<RefCell<crate::voice_models::VoiceModels>>,
     pub(crate) tts_runtime: Rc<RefCell<crate::tts::editor::Runtime>>,
     #[cfg(not(target_arch = "wasm32"))]

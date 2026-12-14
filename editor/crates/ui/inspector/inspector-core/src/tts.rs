@@ -83,7 +83,10 @@ fn advertised_models(
     status: shrimply_compute_client::ServerStatus,
     models: Vec<TtsModel>,
 ) -> Result<Vec<TtsCatalogEntry>, String> {
-    let installed_caps = status.installed_capabilities.clone();
+    let installed: Vec<bool> = models
+        .iter()
+        .map(|m| status.is_capability_installed("tts:", &m.id))
+        .collect();
     let advertised = crate::model_catalog::advertised_capabilities(
         status,
         "tts:",
@@ -91,19 +94,10 @@ fn advertised_models(
     )?;
     Ok(models
         .into_iter()
-        .filter(|m| advertised.contains(&m.id))
-        .map(|model| {
-            let installed = installed_caps.as_ref().is_none_or(|caps| {
-                let cap = format!("tts:{}", model.id);
-                caps.iter().any(|c| c == &cap)
-            });
-            TtsCatalogEntry { model, installed }
-        })
+        .zip(installed)
+        .filter(|(m, _)| advertised.contains(&m.id))
+        .map(|(model, installed)| TtsCatalogEntry { model, installed })
         .collect())
-}
-
-fn matches_tts_id(candidate: &str, query: &str) -> bool {
-    candidate == query || shrimply_compute_client::raw_model_id(candidate) == query
 }
 
 pub(crate) fn selected_model<'a>(
@@ -114,8 +108,16 @@ pub(crate) fn selected_model<'a>(
     settings
         .model
         .as_ref()
-        .and_then(|id| models.iter().find(|m| matches_tts_id(&m.id, id)))
-        .or_else(|| models.iter().find(|m| matches_tts_id(&m.id, remembered)))
+        .and_then(|id| {
+            models
+                .iter()
+                .find(|m| shrimply_compute_client::matches_model_id(&m.id, id))
+        })
+        .or_else(|| {
+            models
+                .iter()
+                .find(|m| shrimply_compute_client::matches_model_id(&m.id, remembered))
+        })
         .or_else(|| models.first())
 }
 

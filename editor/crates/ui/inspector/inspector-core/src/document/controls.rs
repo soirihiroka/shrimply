@@ -57,9 +57,23 @@ impl InspectorController {
             control.action,
             Some(crate::InspectorControlAction::SetSam2Server { .. })
         ) {
+            let recent_servers = self
+                .preferences
+                .as_ref()
+                .map(|store| {
+                    shrimply_editor_state::preferences::snapshot(store).recent_compute_servers
+                })
+                .unwrap_or_default();
+            let mut ordered: Vec<&String> = servers.iter().collect();
+            ordered.sort_by_key(|server| {
+                recent_servers
+                    .iter()
+                    .position(|r| r == *server)
+                    .unwrap_or(usize::MAX)
+            });
             let mut values = vec![String::new()];
             let mut labels = vec!["Automatic".to_owned()];
-            for server in servers {
+            for server in ordered {
                 values.push(server.clone());
                 labels.push(shrimply_compute_client::server_display_name(server).to_owned());
             }

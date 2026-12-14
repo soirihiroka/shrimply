@@ -622,7 +622,7 @@ fn filtering_to_an_empty_menu_preserves_the_search_entry_and_its_modal_scope() {
                         label: "Gain",
                         disabled: false,
                         selected: false,
-                            trailing_icon: None,
+                        trailing_icon: None,
                     };
                     Dropdown::indexed(count, None, Rect::from_xywh(50., 12., 120., 34.), &item)
                         .searchable("Search modifiers", 0, 1)
@@ -712,7 +712,7 @@ fn touch_dropdown_keeps_the_selection_visible_in_a_modal_sheet() {
                         label: "Language",
                         selected: index == 999,
                         disabled: false,
-                            trailing_icon: None,
+                        trailing_icon: None,
                     };
                     Dropdown::indexed(1000, Some(999), bounds, &option)
                         .show_on::<_, ()>(ui, bounds, &mut state, |_, _, _, _| {
@@ -1670,7 +1670,7 @@ fn command_menu_navigation_and_accessibility_use_the_same_items() {
                         label: choices[index],
                         selected: false,
                         disabled: index == 1,
-                            trailing_icon: None,
+                        trailing_icon: None,
                     };
                     let label = |index| (!item(index).disabled).then_some(item(index).label);
                     state.highlight(0);

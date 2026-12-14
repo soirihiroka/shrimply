@@ -153,8 +153,22 @@ impl crate::InspectorController {
     }
 
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn populate_voice_model_control(&self, servers: &[String], control: &mut InspectorControl) {
-        self.voice_models.borrow_mut().populate(servers, control);
+    pub fn populate_voice_model_control(
+        &self,
+        servers: &[String],
+        recent_items: &[String],
+        recent_servers: &[String],
+        control: &mut InspectorControl,
+    ) {
+        self.voice_models
+            .borrow_mut()
+            .populate(servers, recent_items, recent_servers, control);
+    }
+
+    pub(crate) fn record_compute_usage(&self, qualified_id: &str) {
+        if let Some(store) = &self.preferences {
+            shrimply_editor_state::preferences::record_compute_usage(store, qualified_id);
+        }
     }
 
     pub fn property_clipboard(&self) -> shrimply_property_transfer::SharedClipboard {
@@ -654,6 +668,11 @@ impl crate::InspectorController {
             InspectorTarget::Item(ItemAddress::Audio { .. })
                 if control.path.starts_with("/modifiers/") =>
             {
+                if control.kind == ControlKind::VoiceModel
+                    && value != shrimply_audio_modifiers::PNEUMA_NO_MODEL
+                {
+                    self.record_compute_usage(value);
+                }
                 let kind = if control.kind == ControlKind::Number {
                     EditKind::Live
                 } else {

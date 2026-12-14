@@ -4,10 +4,6 @@ use shrimply_audio_engine::recording::GeneratedOpus;
 
 use super::*;
 
-fn matches_model_id(candidate: &str, query: &str) -> bool {
-    candidate == query || shrimply_compute_client::raw_model_id(candidate) == query
-}
-
 fn select_model<'a, T>(
     models: &'a [T],
     id: impl Fn(&T) -> &str,
@@ -16,12 +12,20 @@ fn select_model<'a, T>(
     kind: &str,
 ) -> Result<&'a T, String> {
     let model = requested
-        .and_then(|req| models.iter().find(|m| matches_model_id(id(m), req)))
-        .or_else(|| models.iter().find(|m| matches_model_id(id(m), preferred)))
+        .and_then(|req| {
+            models
+                .iter()
+                .find(|m| shrimply_compute_client::matches_model_id(id(m), req))
+        })
+        .or_else(|| {
+            models
+                .iter()
+                .find(|m| shrimply_compute_client::matches_model_id(id(m), preferred))
+        })
         .or_else(|| models.first())
         .ok_or_else(|| format!("no configured compute server provided {kind} models"))?;
     if let Some(req) = requested
-        && !matches_model_id(id(model), req)
+        && !shrimply_compute_client::matches_model_id(id(model), req)
     {
         return Err(format!("{kind} model {req:?} is not available"));
     }

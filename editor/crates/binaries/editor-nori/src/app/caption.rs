@@ -53,10 +53,13 @@ impl Page {
         store: &preferences::SharedPreferences,
         choices: &mut Vec<Choice>,
     ) -> Panel {
+        let snap = preferences::snapshot(store);
         let presentation = self.runtime.configuration(
             &mut self.settings,
             &self.servers,
             &self.remembered,
+            &snap.recent_compute_items,
+            &snap.recent_compute_servers,
             Caption,
         );
         if let Some(model) = &presentation.model
@@ -315,10 +318,22 @@ impl App {
             _ => None,
         };
         match edit {
-            Edit::Value(i, value) => page.edit(i, Change::Value(&value))?,
+            Edit::Value(i, value) => {
+                let is_model = matches!(
+                    page.controls.get(i).and_then(|c| c.speech.as_deref()),
+                    Some(Binding::Model(_))
+                );
+                page.edit(i, Change::Value(&value))?;
+                if is_model {
+                    preferences::set_last_tts_model(&editor.session.preferences, &value);
+                    preferences::record_compute_usage(&editor.session.preferences, &value);
+                }
+            }
             Edit::Audio(i, file) => page.edit(i, Change::Audio(file))?,
             Edit::Activate(i) => match page.controls.get(i).and_then(|c| c.speech.as_deref()) {
                 Some(Binding::Generate(server, model)) => {
+                    preferences::set_last_tts_model(&editor.session.preferences, &model.id);
+                    preferences::record_compute_usage(&editor.session.preferences, &model.id);
                     let handle = editor.timeline.start_caption_speech(
                         page.plan.clone(),
                         Options {

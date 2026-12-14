@@ -1213,17 +1213,32 @@ fn write_string(conn: &Connection, key: &str, value: &str) -> Result<(), String>
     db::run(write_string_async(conn, key, value))
 }
 
-fn push_mru(list: &mut Vec<String>, entry: &str, max_len: usize) -> bool {
+fn record_mru_key(
+    state: &mut PreferencesStore,
+    key: &str,
+    entry: &str,
+    max_len: usize,
+    list: fn(&mut PreferencesSnapshot) -> &mut Vec<String>,
+) -> bool {
     let trimmed = entry.trim();
     if trimmed.is_empty() {
         return false;
     }
-    if list.first().map(String::as_str) == Some(trimmed) {
+    let items = list(&mut state.snapshot);
+    if items.first().map(String::as_str) == Some(trimmed) {
         return false;
     }
-    list.retain(|item| item != trimmed);
-    list.insert(0, trimmed.to_owned());
-    list.truncate(max_len);
+    items.retain(|item| item != trimmed);
+    items.insert(0, trimmed.to_owned());
+    items.truncate(max_len);
+    let encoded = items.join("\n");
+    if let Some(conn) = &state.conn
+        && let Err(error) = write_string(conn, key, &encoded)
+    {
+        tracing::warn!(key, %error, "Could not write MRU preference");
+    } else {
+        record_raw_row(state, key, encoded);
+    }
     true
 }
 
@@ -1235,34 +1250,21 @@ pub fn record_compute_usage(store: &SharedPreferences, qualified_id: &str) {
     let server = shrimply_compute_client::provider_key(item);
     let mut state = store.borrow_mut();
     let synced = sync_from_db(&mut state);
-    let mut changed = false;
-    if push_mru(&mut state.snapshot.recent_compute_items, item, MAX_RECENT_COMPUTE_ITEMS) {
-        let encoded = state.snapshot.recent_compute_items.join("\n");
-        if let Some(conn) = &state.conn
-            && let Err(error) = write_string(conn, KEY_RECENT_COMPUTE_ITEMS, &encoded)
-        {
-            tracing::warn!(%error, "Could not write recent compute items");
-        } else {
-            record_raw_row(&mut state, KEY_RECENT_COMPUTE_ITEMS, encoded);
-        }
-        changed = true;
-    }
-    if !server.is_empty()
-        && push_mru(
-            &mut state.snapshot.recent_compute_servers,
+    let mut changed = record_mru_key(
+        &mut state,
+        KEY_RECENT_COMPUTE_ITEMS,
+        item,
+        MAX_RECENT_COMPUTE_ITEMS,
+        |s| &mut s.recent_compute_items,
+    );
+    if !server.is_empty() {
+        changed |= record_mru_key(
+            &mut state,
+            KEY_RECENT_COMPUTE_SERVERS,
             server,
             MAX_RECENT_COMPUTE_SERVERS,
-        )
-    {
-        let encoded = state.snapshot.recent_compute_servers.join("\n");
-        if let Some(conn) = &state.conn
-            && let Err(error) = write_string(conn, KEY_RECENT_COMPUTE_SERVERS, &encoded)
-        {
-            tracing::warn!(%error, "Could not write recent compute servers");
-        } else {
-            record_raw_row(&mut state, KEY_RECENT_COMPUTE_SERVERS, encoded);
-        }
-        changed = true;
+            |s| &mut s.recent_compute_servers,
+        );
     }
     if changed || synced {
         notify_listeners(state);

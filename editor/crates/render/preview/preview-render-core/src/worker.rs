@@ -425,12 +425,14 @@ pub fn run_gpu_worker<C, F>(
     if channels.editable {
         compositor.schedule_analysis(&project, &mut channels);
     }
-    loop {
-        let can_submit = request.is_some_and(|current| {
-            !(current.accuracy.realtime_playback() && !pending.is_empty())
-                && pending.len() < PREVIEW_DISPLAY_SURFACES
-                && !pending.iter().any(|p| p.request.id == current.id)
-        });
+    let mut retry_wait = false;
+    'worker: loop {
+        let can_submit = !retry_wait
+            && request.is_some_and(|current| {
+                !(current.accuracy.realtime_playback() && !pending.is_empty())
+                    && pending.len() < PREVIEW_DISPLAY_SURFACES
+                    && !pending.iter().any(|p| p.request.id == current.id)
+            });
         let next = if pending
             .front()
             .is_some_and(|s| matches!(s.output, PreviewSubmission::Clear(_)))
@@ -439,12 +441,12 @@ pub fn run_gpu_worker<C, F>(
             match channels.command_rx.try_recv() {
                 Ok(cmd) => Some(cmd),
                 Err(mpsc::TryRecvError::Empty) => None,
-                Err(mpsc::TryRecvError::Disconnected) => return,
+                Err(mpsc::TryRecvError::Disconnected) => break,
             }
         } else if let Some(front) = pending.front() {
             match channels.command_rx.try_recv() {
                 Ok(cmd) => Some(cmd),
-                Err(mpsc::TryRecvError::Disconnected) => return,
+                Err(mpsc::TryRecvError::Disconnected) => break,
                 Err(mpsc::TryRecvError::Empty) => {
                     if let PreviewSubmission::Frame(frame) = &front.output {
                         let _ = frame.wait_timeout(GPU_POLL_INTERVAL);
@@ -455,19 +457,23 @@ pub fn run_gpu_worker<C, F>(
         } else if request.is_some() {
             match channels.command_rx.recv_timeout(GPU_POLL_INTERVAL) {
                 Ok(cmd) => Some(cmd),
-                Err(mpsc::RecvTimeoutError::Timeout) => None,
-                Err(mpsc::RecvTimeoutError::Disconnected) => return,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    retry_wait = false;
+                    None
+                }
+                Err(mpsc::RecvTimeoutError::Disconnected) => break 'worker,
             }
         } else {
             match channels.command_rx.recv() {
                 Ok(cmd) => Some(cmd),
-                Err(_) => return,
+                Err(_) => break 'worker,
             }
         };
         let mut needs_analysis = false;
         for command in next.into_iter().chain(channels.command_rx.try_iter()) {
+            retry_wait = false;
             match command {
-                WorkerCommand::Video(VideoCommand::Stop) => return,
+                WorkerCommand::Video(VideoCommand::Stop) => break 'worker,
                 WorkerCommand::SourcesChanged => {
                     if request.is_none() && compositor.needs_update() {
                         request = last_request;
@@ -646,7 +652,7 @@ pub fn run_gpu_worker<C, F>(
         }
         for update in compositor.take_manim_updates() {
             if channels.editable && !channels.event_tx.send(VideoEvent::Manim(update)) {
-                return;
+                break 'worker;
             }
         }
         match rendered {
@@ -679,7 +685,9 @@ pub fn run_gpu_worker<C, F>(
                 });
             }
             Ok(None) => {
-                if !compositor.needs_update() {
+                if compositor.needs_update() {
+                    retry_wait = true;
+                } else {
                     request = None;
                 }
             }
@@ -692,6 +700,11 @@ pub fn run_gpu_worker<C, F>(
             }
         }
     }
+    // Release GPU submissions and pipelines before disconnecting `event_tx` so
+    // callers waiting on worker shutdown never exit while GPU drop is running.
+    drop(pending);
+    drop(compositor);
+    drop(channels);
 }
 
 #[cfg(test)]
