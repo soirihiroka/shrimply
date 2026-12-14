@@ -356,7 +356,25 @@ pub fn referenced_names(expr: &Expr, names: &mut std::collections::BTreeSet<Stri
         }
     });
 }
+pub(crate) fn span_key(span: Span) -> (usize, usize) {
+    (span.start, span.end)
+}
+
 impl Statement {
+    pub(crate) fn try_visit_child_blocks<'a, E>(
+        &'a self,
+        mut visitor: impl FnMut(&'a [Statement]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let mut err = None;
+        self.visit_child_blocks(|body| {
+            if err.is_none()
+                && let Err(e) = visitor(body)
+            {
+                err = Some(e);
+            }
+        });
+        err.map_or(Ok(()), Err)
+    }
     pub(crate) fn visit_child_blocks<'a>(&'a self, mut visitor: impl FnMut(&'a [Statement])) {
         match &self.kind {
             StatementKind::Function { body, .. }

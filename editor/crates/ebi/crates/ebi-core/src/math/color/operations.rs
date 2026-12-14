@@ -322,8 +322,5 @@ pub(super) fn gamut(a: &Args<'_>) -> Result<Gamut, String> {
 }
 
 pub(super) fn value(v: f32, unit: Unit) -> Result<Value, String> {
-    Ok(Value::num(
-        math::functions::approximate(f64::from(v))?,
-        unit,
-    ))
+    Value::approx(f64::from(v), unit)
 }

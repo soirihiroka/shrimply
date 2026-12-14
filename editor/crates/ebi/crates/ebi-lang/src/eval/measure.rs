@@ -91,11 +91,11 @@ impl Runtime<'_, '_> {
             .checked_mul(std::mem::size_of::<Value>() * 2)
             .ok_or_else(|| self.error("S303", "temporal child list byte count overflow", span))?;
         if count > self.limits.data.max_values || bytes > self.limits.data.max_bytes {
-            return Err(self.error(
+            return self.fail(
                 "S303",
                 "temporal child list exceeds the host value/byte budget",
                 span,
-            ));
+            );
         }
         self.charge_work(count as u64, span)
     }

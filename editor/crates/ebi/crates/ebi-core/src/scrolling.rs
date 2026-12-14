@@ -70,10 +70,7 @@ impl Content for Element {
 
     fn intrinsic_scroll_bounds(&self) -> Result<[f64; 4], String> {
         let mut local = self.clone();
-        local.position = Vec2::zero(Unit::Length);
-        local.rotation = 0.into();
-        local.scale = 1.into();
-        local.horizontal = Default::default();
+        local.reset_transform();
         let b = verify::bounds(&local)?;
         Ok([
             b.min.values[0],
@@ -100,13 +97,7 @@ pub fn visible_row(
             "Code line {line} is outside its 1..={count} source lines"
         ));
     }
-    let mut ranges: Vec<_> = document
-        .scopes
-        .iter()
-        .filter(|s| folded.contains(&s.id))
-        .map(|s| Ok((s.start_line, s.hidden_end_line(&document.text)?)))
-        .collect::<Result<_, String>>()?;
-    ranges.sort_unstable();
+    let ranges = document.folded_line_ranges(folded)?;
     for &(first, last) in &ranges {
         if first < line && line <= last {
             line = first;

@@ -60,7 +60,6 @@ enum Op {
     HorizontalToGraph,
     VerticalLines,
     Origin,
-    Transform,
     Labels,
     AxisLabels,
     XLabel,
@@ -108,14 +107,7 @@ graph_ops! {
     "Axes.bar"                         => Bars,              "Draw vertical bars at their data x coordinates.";
     "Axes.get_vector"                  => Vector,            "Draw an arrow from the origin to a data point.";
     "Axes.vector_field"                => Field,             "Draw arrows for a sampled two-dimensional vector field.";
-    "Axes.coords_to_point"             => Transform,         "Convert data coordinates to local Ebi lengths.";
-    "Axes.point_to_coords"             => Transform,         "Convert local Ebi lengths to data coordinates.";
-    "Axes.c2p"                         => Transform,         "Convert data coordinates to local Ebi lengths.";
-    "Axes.p2c"                         => Transform,         "Convert local Ebi lengths to data coordinates.";
-    "Axes.n2p"                         => Transform,         "Convert [real, imaginary] to local Ebi lengths.";
-    "Axes.p2n"                         => Transform,         "Convert local Ebi lengths to [real, imaginary].";
-    "Axes.polar_to_point"              => Transform,         "Convert [radius, theta] to local Ebi lengths.";
-    "Axes.point_to_polar"              => Transform,         "Convert local Ebi lengths to [radius, theta].";
+
     "Axes.get_graph_label"             => Labels,            "Place a text label by a point of f(x).";
     "Axes.get_axis_labels"             => AxisLabels,        "Draw labels next to the axes.";
     "Axes.get_x_axis_label"            => XLabel,            "Draw a label next to the x-axis.";
@@ -222,6 +214,9 @@ pub(crate) fn methods() -> &'static [Builtin] {
             .filter(|(n, _, _)| n.contains('.'))
             .map(operation)
             .chain(spatial::methods())
+            .chain(math::projection::native::Op::AXIS_METHODS.iter().map(|&(name, op)| {
+                op_builtin(name, op.declaration().1, op.signature(), evaluate)
+            }))
             .collect()
     })
 }
@@ -229,7 +224,7 @@ pub(crate) fn methods() -> &'static [Builtin] {
 pub(super) fn expensive(name: &str) -> Option<&'static str> {
     let op = op(name)?;
     match op {
-        Op::Transform | Op::Origin => None,
+        Op::Origin => None,
         _ if op.callback().is_some() => Some("graph function sampling"),
         _ => Some("plot geometry or text shaping"),
     }
@@ -273,15 +268,7 @@ fn visual(
     }
 }
 
-fn projection_builtin(name: &'static str, doc: &'static str) -> Option<Builtin> {
-    let sig = math::projection::native::Op::from_method(name)?.signature();
-    Some(op_builtin(name, doc, sig, evaluate))
-}
-
 fn operation(&(name, doc, op): &(&'static str, &'static str, Op)) -> Builtin {
-    if let Some(builtin) = projection_builtin(name, doc) {
-        return builtin;
-    }
     let (num, len) = (Type::number(), Type::length());
     let pair = |ty| Type::vec(ty, 2);
     let points = || Type::list(pair(num.clone()));
@@ -346,7 +333,7 @@ fn operation(&(name, doc, op): &(&'static str, &'static str, Op)) -> Builtin {
         Op::VerticalToGraph | Op::HorizontalToGraph => {
             ps.extend(params!["x": num.clone(), ?"stroke_width": len.clone()]);
         }
-        Op::Origin | Op::GraphPoint | Op::GraphCoords | Op::Tangent | Op::Angle | Op::Transform => {
+        Op::Origin | Op::GraphPoint | Op::GraphCoords | Op::Tangent | Op::Angle => {
         }
         _ => {
             let ranged = matches!(op, Op::Parametric | Op::Polar);

@@ -15,7 +15,7 @@ use shrimply_project_protocol::{
     PublishRequest, SyncResponse, blob_digest, valid_digest,
 };
 use shrimply_rpc::{decode, project as rpc};
-use turso::{Builder, Connection, Database, IntoParams, Row};
+use turso::{Builder, Connection, Database, IntoParams, IoBackend, Row};
 use uuid::Uuid;
 
 use crate::{
@@ -79,8 +79,7 @@ async fn open_database(path: &Path) -> Result<Database, Failure> {
     #[cfg(target_os = "linux")]
     if path != ":memory:" {
         match Builder::new_local(path)
-            .experimental_without_rowid(true)
-            .with_io("io_uring")
+            .with_io(IoBackend::IoUring)
             .build()
             .await
         {
@@ -90,18 +89,24 @@ async fn open_database(path: &Path) -> Result<Database, Failure> {
             }
         }
     }
-    Ok(Builder::new_local(path)
-        .experimental_without_rowid(true)
-        .build()
-        .await?)
+    Ok(Builder::new_local(path).build().await?)
 }
 
-#[cfg(test)]
-pub(super) async fn open_memory() -> Result<Database, Failure> {
-    Ok(Builder::new_local(":memory:")
-        .experimental_without_rowid(true)
-        .build()
-        .await?)
+pub(super) async fn write_tx<T>(
+    conn: &mut Connection,
+    f: impl AsyncFnOnce(&Connection) -> Result<T, Failure>,
+) -> Result<T, Failure> {
+    let tx = conn.transaction().await?;
+    match f(&tx).await {
+        Ok(value) => {
+            tx.commit().await?;
+            Ok(value)
+        }
+        Err(error) => {
+            let _ = tx.rollback().await;
+            Err(error)
+        }
+    }
 }
 
 pub(super) async fn query_optional(
@@ -301,7 +306,7 @@ impl Store {
                      key TEXT NOT NULL,
                      bins BLOB NOT NULL,
                      PRIMARY KEY (project, key)
-                 ) WITHOUT ROWID;
+                 );
                  CREATE TABLE IF NOT EXISTS operation_receipts (
                      project TEXT NOT NULL REFERENCES projects(id),
                      operation TEXT NOT NULL,
@@ -315,12 +320,12 @@ impl Store {
                      original_filename TEXT,
                      display_name TEXT NOT NULL,
                      metadata BLOB
-                 ) WITHOUT ROWID;
+                 );
                  CREATE TABLE IF NOT EXISTS project_media (
                      project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
                      digest TEXT NOT NULL REFERENCES blobs(digest),
                      PRIMARY KEY (project, digest)
-                 ) WITHOUT ROWID;
+                 );
                  CREATE INDEX IF NOT EXISTS media_by_digest ON project_media(digest);
                  CREATE TABLE IF NOT EXISTS project_http_assets (
                      project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
@@ -329,7 +334,7 @@ impl Store {
                      lease TEXT,
                      expires_at INTEGER,
                      PRIMARY KEY (project, url)
-                 ) WITHOUT ROWID;",
+                 );",
             )
             .await?;
         if !has_project_column(&connection, "opened_at").await? {
@@ -338,40 +343,45 @@ impl Store {
                 .await?;
         }
         if !has_project_column(&connection, "name").await? {
-            let tx = connection.transaction().await?;
-            tx.execute(
-                "ALTER TABLE projects ADD COLUMN name TEXT NOT NULL DEFAULT ''",
-                (),
-            )
-            .await?;
-            let names = {
-                #[derive(Deserialize)]
-                struct Name {
-                    name: String,
-                }
-                let mut rows = tx.query("SELECT id, document FROM projects", ()).await?;
-                let mut names = Vec::new();
-                while let Some(row) = rows.next().await? {
-                    let doc: Vec<u8> = row.get(1)?;
-                    let name = if let Some(payload) = doc.strip_prefix(LEGACY_HEADER) {
-                        rmp_serde::from_slice::<Name>(payload).ok()
-                    } else if doc.starts_with(b"{") {
-                        serde_json::from_slice::<Name>(&doc).ok()
-                    } else {
-                        decode::<Name>(&doc).ok()
-                    };
-                    names.push((row.get::<String>(0)?, name.map_or(String::new(), |n| n.name)));
-                }
-                names
-            };
-            for (id, name) in names {
+            write_tx(&mut connection, async |tx| {
                 tx.execute(
-                    "UPDATE projects SET name = ?1 WHERE id = ?2",
-                    (name.as_str(), id.as_str()),
+                    "ALTER TABLE projects ADD COLUMN name TEXT NOT NULL DEFAULT ''",
+                    (),
                 )
                 .await?;
-            }
-            tx.commit().await?;
+                let names = {
+                    #[derive(Deserialize)]
+                    struct Name {
+                        name: String,
+                    }
+                    let mut rows = tx.query("SELECT id, document FROM projects", ()).await?;
+                    let mut names = Vec::new();
+                    while let Some(row) = rows.next().await? {
+                        let doc: Vec<u8> = row.get(1)?;
+                        let name = if let Some(payload) = doc.strip_prefix(LEGACY_HEADER) {
+                            rmp_serde::from_slice::<Name>(payload).ok()
+                        } else if doc.starts_with(b"{") {
+                            serde_json::from_slice::<Name>(&doc).ok()
+                        } else {
+                            decode::<Name>(&doc).ok()
+                        };
+                        names.push((
+                            row.get::<String>(0)?,
+                            name.map_or(String::new(), |n| n.name),
+                        ));
+                    }
+                    names
+                };
+                for (id, name) in names {
+                    tx.execute(
+                        "UPDATE projects SET name = ?1 WHERE id = ?2",
+                        (name.as_str(), id.as_str()),
+                    )
+                    .await?;
+                }
+                Ok(())
+            })
+            .await?;
         }
         history::migrate(&mut connection).await?;
         Ok((
@@ -444,20 +454,25 @@ impl Store {
             return Err(Failure::BadRequest("new projects need a document".into()));
         };
         let key = id.to_string();
-        let tx = self.connection.transaction().await?;
-        let created = tx
-            .execute(
-                "INSERT INTO projects (id, revision, name, opened_at) VALUES (?1, 0, ?2, unixepoch()) ON CONFLICT(id) DO NOTHING",
-                (key.as_str(), project_name(&document)),
-            )
-            .await?;
-        if created == 0 {
-            tx.rollback().await?;
+        let name = project_name(&document);
+        let created = write_tx(&mut self.connection, async |tx| {
+            let created = tx
+                .execute(
+                    "INSERT INTO projects (id, revision, name, opened_at) VALUES (?1, 0, ?2, unixepoch()) ON CONFLICT(id) DO NOTHING",
+                    (key.as_str(), name),
+                )
+                .await?;
+            if created == 0 {
+                return Ok(false);
+            }
+            objects.write(tx, &key).await?;
+            history::record(tx, &key, 0, root, "Create project").await?;
+            Ok(true)
+        })
+        .await?;
+        if !created {
             return Err(Failure::Conflict(self.session(id).await?.revision));
         }
-        objects.write(&tx, &key).await?;
-        history::record(&tx, &key, 0, root, "Create project").await?;
-        tx.commit().await?;
         let session = Session::new(0, document, root);
         let version = session.version();
         self.sessions.insert(id, session);
@@ -492,46 +507,40 @@ impl Store {
         Ok(())
     }
 
-    pub(super) async fn delete(&mut self, id: Uuid) -> Result<(), Failure> {
+    pub(super) async fn delete(&mut self, id: Uuid) -> Result<Vec<String>, Failure> {
         let key = id.to_string();
-        let tx = self.connection.transaction().await?;
-        let unreferenced = {
-            let mut rows = tx
-                .query(
-                    "SELECT digest FROM project_media AS current WHERE project = ?1 AND NOT EXISTS (
-                        SELECT 1 FROM project_media WHERE digest = current.digest AND project <> ?1
-                    )",
-                    [key.as_str()],
-                )
-                .await?;
-            let mut digests = Vec::new();
-            while let Some(row) = rows.next().await? {
-                digests.push(row.get::<String>(0)?);
-            }
-            digests
-        };
-        tx.execute(
-            "DELETE FROM operation_receipts WHERE project = ?1",
-            [key.as_str()],
-        )
-        .await?;
-        tx.execute("DELETE FROM projects WHERE id = ?1", [key.as_str()])
+        let unreferenced = write_tx(&mut self.connection, async |tx| {
+            let unreferenced = {
+                let mut rows = tx
+                    .query(
+                        "SELECT digest FROM project_media AS current WHERE project = ?1 AND NOT EXISTS (
+                            SELECT 1 FROM project_media WHERE digest = current.digest AND project <> ?1
+                        )",
+                        [key.as_str()],
+                    )
+                    .await?;
+                let mut digests = Vec::new();
+                while let Some(row) = rows.next().await? {
+                    digests.push(row.get::<String>(0)?);
+                }
+                digests
+            };
+            tx.execute(
+                "DELETE FROM operation_receipts WHERE project = ?1",
+                [key.as_str()],
+            )
             .await?;
-        for digest in &unreferenced {
-            tx.execute("DELETE FROM blobs WHERE digest = ?1", [digest.as_str()])
+            tx.execute("DELETE FROM projects WHERE id = ?1", [key.as_str()])
                 .await?;
-        }
-        tx.commit().await?;
-        self.sessions.remove(&id);
-        for digest in unreferenced {
-            if let Err(error) = self.blobs.remove_blob(&digest) {
-                eprintln!("Could not remove unreferenced media {digest}: {error:?}");
+            for digest in &unreferenced {
+                tx.execute("DELETE FROM blobs WHERE digest = ?1", [digest.as_str()])
+                    .await?;
             }
-        }
-        if let Err(error) = self.blobs.remove_uploads(id) {
-            eprintln!("Could not remove uploads for deleted project {id}: {error:?}");
-        }
-        Ok(())
+            Ok(unreferenced)
+        })
+        .await?;
+        self.sessions.remove(&id);
+        Ok(unreferenced)
     }
 
     pub(super) async fn waveform(&self, project: Uuid, key: &str) -> Result<Vec<u8>, Failure> {
@@ -601,20 +610,23 @@ impl Store {
         let display_name = filename
             .and_then(|n| Path::new(n).file_stem()?.to_str())
             .unwrap_or(digest);
-        let tx = self.connection.transaction().await?;
-        tx.execute(
-            "INSERT INTO blobs (digest, length, original_filename, display_name) VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(digest) DO NOTHING",
-            (digest, history::sql_revision(length)?, filename, display_name),
-        )
-        .await?;
-        tx.execute(
-            "INSERT INTO project_media VALUES (?1, ?2) ON CONFLICT(project, digest) DO NOTHING",
-            (project.to_string(), digest),
-        )
-        .await?;
-        tx.commit().await?;
-        Ok(())
+        let length = history::sql_revision(length)?;
+        let project = project.to_string();
+        write_tx(&mut self.connection, async |tx| {
+            tx.execute(
+                "INSERT INTO blobs (digest, length, original_filename, display_name) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(digest) DO NOTHING",
+                (digest, length, filename, display_name),
+            )
+            .await?;
+            tx.execute(
+                "INSERT INTO project_media VALUES (?1, ?2) ON CONFLICT(project, digest) DO NOTHING",
+                (project.as_str(), digest),
+            )
+            .await?;
+            Ok(())
+        })
+        .await
     }
 
     pub(super) async fn blob_metadata(&self, digest: &str) -> Result<Option<Vec<u8>>, Failure> {
@@ -735,7 +747,10 @@ impl Store {
         })
     }
 
-    pub(super) async fn http_assets(&mut self, project: Uuid) -> Result<Vec<rpc::HttpAsset>, Failure> {
+    pub(super) async fn http_assets(
+        &mut self,
+        project: Uuid,
+    ) -> Result<Vec<rpc::HttpAsset>, Failure> {
         self.exists(project).await?;
         let mut rows = self
             .connection
@@ -798,7 +813,11 @@ impl Store {
         Ok(response)
     }
 
-    async fn operation(&self, id: Uuid, operation: Uuid) -> Result<Option<(u64, Vec<u8>)>, Failure> {
+    async fn operation(
+        &self,
+        id: Uuid,
+        operation: Uuid,
+    ) -> Result<Option<(u64, Vec<u8>)>, Failure> {
         let Some(row) = query_optional(
             &self.connection,
             "SELECT revision, request FROM operation_receipts WHERE project = ?1 AND operation = ?2",
@@ -808,10 +827,7 @@ impl Store {
         else {
             return Ok(None);
         };
-        Ok(Some((
-            from_disk_revision(row.get::<i64>(0)?)?,
-            row.get::<Vec<u8>>(1)?,
-        )))
+        Ok(Some((row.get(0)?, row.get(1)?)))
     }
 
     pub(super) async fn receipt(&self, id: Uuid, operation: Uuid) -> Result<Option<u64>, Failure> {
@@ -866,7 +882,6 @@ impl Store {
         let key = id.to_string();
         let previous_revision = i64::try_from(current_revision)
             .map_err(|_| Failure::Storage("project revision exhausted".into()))?;
-        let tx = self.connection.transaction().await?;
         let revision = if root == session_root {
             previous_revision
         } else {
@@ -874,39 +889,43 @@ impl Store {
                 .checked_add(1)
                 .ok_or_else(|| Failure::Storage("project revision exhausted".into()))?
         };
-        let changed = tx
-            .execute(
-                "UPDATE projects SET revision = ?1, name = ?2 WHERE id = ?3 AND revision = ?4",
+        let name = project_name(&document);
+        let operation_id = request.operation_id.to_string();
+        let operation_digest = request.operation_digest.as_bytes();
+        let label = request.label.as_str();
+        let committed = write_tx(&mut self.connection, async |tx| {
+            let changed = tx
+                .execute(
+                    "UPDATE projects SET revision = ?1, name = ?2 WHERE id = ?3 AND revision = ?4",
+                    (revision, name, key.as_str(), previous_revision),
+                )
+                .await?;
+            if changed != 1 {
+                return Ok(false);
+            }
+            if revision != previous_revision {
+                if let Some(objects) = objects {
+                    objects.write(tx, &key).await?;
+                }
+                history::record(tx, &key, revision, root, label).await?;
+            }
+            tx.execute(
+                "INSERT INTO operation_receipts VALUES (?1, ?2, ?3, ?4)",
                 (
-                    revision,
-                    project_name(&document),
                     key.as_str(),
-                    previous_revision,
+                    operation_id.as_str(),
+                    operation_digest,
+                    revision,
                 ),
             )
             .await?;
-        if changed != 1 {
-            tx.rollback().await?;
+            Ok(true)
+        })
+        .await?;
+        if !committed {
             self.sessions.remove(&id);
             return Err(Failure::Conflict(self.session(id).await?.revision));
         }
-        if revision != previous_revision {
-            if let Some(objects) = objects {
-                objects.write(&tx, &key).await?;
-            }
-            history::record(&tx, &key, revision, root, &request.label).await?;
-        }
-        tx.execute(
-            "INSERT INTO operation_receipts VALUES (?1, ?2, ?3, ?4)",
-            (
-                key.as_str(),
-                request.operation_id.to_string(),
-                request.operation_digest.as_bytes(),
-                revision,
-            ),
-        )
-        .await?;
-        tx.commit().await?;
         let revision = from_disk_revision(revision)?;
         if revision != current_revision {
             let session = self.sessions.get_mut(&id).expect("session was opened");
@@ -938,8 +957,10 @@ impl Store {
             .ok_or(Failure::Missing)?
             .get(0)?;
             let (project, root) = history::load(&self.connection, &key, revision).await?;
-            self.sessions
-                .insert(id, Session::new(from_disk_revision(revision)?, project, root));
+            self.sessions.insert(
+                id,
+                Session::new(from_disk_revision(revision)?, project, root),
+            );
         }
         Ok(self.sessions.get_mut(&id).expect("session was loaded"))
     }

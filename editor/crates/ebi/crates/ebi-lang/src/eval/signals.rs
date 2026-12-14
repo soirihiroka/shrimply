@@ -224,11 +224,11 @@ impl Runtime<'_, '_> {
                 .ty()
                 .as_ref();
             if !ty.accepts(actual) {
-                return Err(self.error(
+                return self.fail(
                     "S140",
                     format!("expected signal of {ty}, found {actual}"),
                     expr.span,
-                ));
+                );
             }
             return Ok(Value::Signal(ebi_core::SignalRef {
                 id,
@@ -240,7 +240,7 @@ impl Runtime<'_, '_> {
             return self.typed_value(&value, &Type::signal(ty.clone()), expr.span);
         }
         if self.expression_mutates(expr) {
-            return Err(self.error("S140", "sig arguments and returns require pure expressions; evaluate effects into a let binding first", expr.span));
+            return self.fail("S140", "sig arguments and returns require pure expressions; evaluate effects into a let binding first", expr.span);
         }
         let scope = capture_scope(expr, env);
         let id = self.insert_signal("returned signal", expr, scope, ty.clone(), None, expr.span)?;

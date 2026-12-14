@@ -38,17 +38,6 @@ pub struct StrokeStyle {
 }
 
 impl StrokeStyle {
-    pub const CAPS: [(&'static str, LineCap); 3] = [
-        ("butt", LineCap::Butt),
-        ("round", LineCap::Round),
-        ("square", LineCap::Square),
-    ];
-    pub const JOINS: [(&'static str, LineJoin); 3] = [
-        ("round", LineJoin::Round),
-        ("bevel", LineJoin::Bevel),
-        ("miter", LineJoin::Miter),
-    ];
-
     pub fn from_values(cap: Option<&Value>, join: Option<&Value>) -> Result<Self, String> {
         Ok(Self {
             cap: cap.map_or(Ok(LineCap::default()), |v| LineCap::parse(v.string()?))?,

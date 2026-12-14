@@ -109,7 +109,7 @@ impl Runtime<'_, '_> {
         ordinal: usize,
     ) -> Result<Value, Diagnostic> {
         if ordinal >= self.limits.max_iterations {
-            return Err(self.error("S303",format!("List callback exceeded the {}-visit iteration limit at item index {index}; reduce the input or increase the host limit",self.limits.max_iterations),span));
+            return self.fail("S303",format!("List callback exceeded the {}-visit iteration limit at item index {index}; reduce the input or increase the host limit",self.limits.max_iterations),span);
         }
         self.invoke_sample(key, values, span, "list", index)
             .map_err(|mut error| {
@@ -130,7 +130,7 @@ impl Runtime<'_, '_> {
             return self.slice_collection(args, span);
         }
         let Some(Value::List(items)) = args.get("items") else {
-            return Err(self.error("S305", "List method requires List<T>", span));
+            return self.fail("S305", "List method requires List<T>", span);
         };
         let result_type =
             self.checked_result_type(span, "List call is missing its checked result schema")?;
@@ -180,7 +180,7 @@ impl Runtime<'_, '_> {
             let mut lo = index("lo", 0)?;
             let mut hi = index("hi", items.len())?;
             if lo > hi || hi > items.len() {
-                return Err(self.error(
+                return self.fail(
                     "S305",
                     format!(
                         "{} requires 0 <= lo <= hi <= len; got lo={lo}, hi={hi}, len={}",
@@ -188,7 +188,7 @@ impl Runtime<'_, '_> {
                         items.len()
                     ),
                     span,
-                ));
+                );
             }
             let needle = Key::new(args.get("value").expect("checked search value"))
                 .map_err(|reason| self.error("S305", reason, span))?;
@@ -206,27 +206,20 @@ impl Runtime<'_, '_> {
             return Ok(Value::scalar(lo as u64));
         }
         if definition.operation == Reduce && items.is_empty() {
-            return Err(self.error("S305","List.reduce cannot reduce an empty list; use items.fold(initial, callback) to supply an empty-list result",span));
+            return self.fail("S305","List.reduce cannot reduce an empty list; use items.fold(initial, callback) to supply an empty-list result",span);
         }
         let mut output = ebi_core::Values::new();
         let mut bytes = self.limits.data.max_bytes;
         let mut values = self.limits.data.max_values;
         let mut shared = ebi_core::value_budget::Budget::default();
         let (max_values, max_depth) = (self.limits.data.max_values, self.limits.data.max_depth);
-        let mut append = |value: Value| -> Result<(), String> {
+        let source = self.module.clone();
+        let mut append = |value: Value| -> Result<(), Diagnostic> {
             if output.len() >= max_values {
-                return Err(format!(
-                    "{} output exceeds the list item limit {max_values}",
-                    builtin.name
-                ));
+                return Err(Diagnostic::new("S303", format!("{} output exceeds the list item limit {max_values}", builtin.name), &source, span));
             }
-            ebi_core::value_budget::charge_with_budget(
-                &value,
-                &mut bytes,
-                &mut values,
-                max_depth,
-                &mut shared,
-            )?;
+            ebi_core::value_budget::charge_with_budget(&value, &mut bytes, &mut values, max_depth, &mut shared)
+                .map_err(|e| Diagnostic::new("S303", e, &source, span))?;
             output.push_back(value);
             Ok(())
         };
@@ -236,7 +229,7 @@ impl Runtime<'_, '_> {
             }
             for item in items.iter().rev() {
                 self.charge_work(1, span)?;
-                append(item.clone()).map_err(self.err("S303", span))?;
+                append(item.clone())?;
             }
             return Ok(Value::List(List::from_values(
                 list_type.expect("reversed list schema"),
@@ -288,12 +281,12 @@ impl Runtime<'_, '_> {
                 Map => {
                     let value = called.expect("callback result");
                     all_unchanged &= value == *item;
-                    append(value).map_err(self.err("S303", span))?;
+                    append(value)?;
                 }
                 FlatMap => {
                     let value = called.expect("callback result");
                     for v in value.list().map_err(self.err("S305", span))? {
-                        append(v.clone()).map_err(self.err("S303", span))?;
+                        append(v.clone())?;
                     }
                 }
                 Filter => {
@@ -303,14 +296,14 @@ impl Runtime<'_, '_> {
                         .map_err(self.err("S305", span))?;
                     all_unchanged &= keep;
                     if keep {
-                        append(item.clone()).map_err(self.err("S303", span))?;
+                        append(item.clone())?;
                     }
                 }
                 Reduce | Fold | Scan => {
                     accumulator = called;
                     if definition.operation == Scan {
                         append(accumulator.as_ref().expect("callback accumulator").clone())
-                            .map_err(self.err("S303", span))?;
+                            ?;
                     }
                 }
                 Any | All | Find | Position => {
@@ -332,12 +325,12 @@ impl Runtime<'_, '_> {
                     ("index", Value::scalar(position as u64)),
                     ("value", item.clone()),
                 ]))
-                .map_err(self.err("S303", span))?,
+                ?,
                 Zip => append(Value::record([
                     ("left", item.clone()),
                     ("right", other.expect("zip input")[position].clone()),
                 ]))
-                .map_err(self.err("S303", span))?,
+                ?,
                 Sort | Unique => {
                     let key = Key::new(called.as_ref().unwrap_or(item)).map_err(|r| {
                         self.error("S305", format!("{} key: {r}", builtin.name), span)
@@ -350,7 +343,7 @@ impl Runtime<'_, '_> {
                     if definition.operation == Sort {
                         sortable.push((key, item.clone()));
                     } else if seen.insert(key) {
-                        append(item.clone()).map_err(self.err("S303", span))?;
+                        append(item.clone())?;
                     } else {
                         all_unchanged = false;
                     }
@@ -368,7 +361,7 @@ impl Runtime<'_, '_> {
             Sort => {
                 sortable.sort_by(|(a, _), (b, _)| if reversed { b.cmp(a) } else { a.cmp(b) });
                 for (_, item) in sortable {
-                    append(item).map_err(self.err("S303", span))?;
+                    append(item)?;
                 }
             }
             _ => {}

@@ -48,21 +48,6 @@ fn matching<'a>(source: &Texture, a: &Args<'a>, name: &str) -> Result<&'a Arc<Te
     Ok(other)
 }
 
-fn choice(
-    a: &Args<'_>,
-    name: &str,
-    def: &str,
-    allowed: &[&'static str],
-    msg: &str,
-) -> Result<&'static str, String> {
-    let val = a.str_or(name, def)?;
-    allowed
-        .iter()
-        .copied()
-        .find(|&c| c == val)
-        .ok_or_else(|| msg.into())
-}
-
 fn emit(
     out: [u32; 2],
     work: usize,
@@ -169,7 +154,7 @@ pub(super) fn evaluate(
         Op::Resize => {
             let out = pair(a.req("size")?)?;
             texture_bytes(out[0], out[1])?;
-            let filter = image::filter(&a, "lanczos3")?;
+            let filter = image::ResizeFilter::parse(a.str_or("filter", "lanczos3")?)?.into_filter();
             if out == orig {
                 return noop(source, source, c);
             }
@@ -200,20 +185,14 @@ pub(super) fn evaluate(
             })
         }
         Op::Flip => {
-            let axes = choice(
-                &a,
-                "axes",
-                "x",
-                &image::FLIP_AXES,
-                "texture flip axes must be x, y or xy",
-            )?;
+            let axes = image::FlipAxes::parse(a.str_or("axes", "x")?)?.name();
             emit(orig, count, 0, c, || Ok(image::flip(source, axes)))
         }
         Op::Rotate => {
             let (angle, expand, filter) = (
                 a.f64_or("angle", 90.0)?,
                 a.bool_or("expand", true)?,
-                image::filter(&a, "triangle")?,
+                image::ResizeFilter::parse(a.str_or("filter", "triangle")?)?.into_filter(),
             );
             if !matches!(filter, FilterType::Nearest | FilterType::Triangle) {
                 return Err("texture rotation supports nearest or triangle filtering".into());
@@ -340,13 +319,7 @@ pub(super) fn evaluate(
                     _ => return Err("texture alpha requires Number or Texture".into()),
                 }
             };
-            let ch = choice(
-                &a,
-                "channel",
-                "alpha",
-                &image::MASK_CHANNELS,
-                "texture mask channel must be alpha or luma",
-            )?;
+            let ch = image::MaskChannel::parse(a.str_or("channel", "alpha")?)?.name();
             emit(orig, checked_product(count, 4)?, 0, c, || {
                 Ok(image::alpha(
                     source,

@@ -47,17 +47,7 @@ pub(crate) fn identities(
                     _ => unreachable!(),
                 };
                 collect(source, value, label, &mut identities, false)?;
-                let mut err = None;
-                statement.visit_child_blocks(|body| {
-                    if err.is_none()
-                        && let Err(e) = reject_block(source, body)
-                    {
-                        err = Some(e);
-                    }
-                });
-                if let Some(e) = err {
-                    return Err(e);
-                }
+                statement.try_visit_child_blocks(|body| reject_block(source, body))?;
             }
             StatementKind::Function { .. } | StatementKind::Return(Some(_)) => {
                 reject_block(source, std::slice::from_ref(statement))?;

@@ -24,7 +24,7 @@ pub(super) fn parameters(plural: bool) -> Vec<Parameter> {
 fn contains(outer: &Bytes<usize>, inner: &Bytes<usize>) -> bool {
     outer.start <= inner.start && inner.end <= outer.end
 }
-fn argument(args: &imbl::OrdMap<String, Value>, name: &str) -> Result<Option<usize>, String> {
+fn argument(args: &crate::prelude::ArgMap, name: &str) -> Result<Option<usize>, String> {
     args.get(name).map(|value| integer(value, name)).transpose()
 }
 fn syntax_ready(document: &Document) -> Result<(), String> {
@@ -55,7 +55,7 @@ fn qualified(scope: &Scope, scopes: &BTreeMap<&str, &Scope>) -> String {
 }
 
 pub(super) fn query(
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     context: &mut Context<'_>,
     plural: bool,
 ) -> Result<Value, String> {
@@ -345,7 +345,7 @@ pub(super) fn fold_target<'a>(
 
 pub(super) fn action(
     name: &str,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     mut context: Context<'_>,
 ) -> Result<Value, String> {
     let queried;

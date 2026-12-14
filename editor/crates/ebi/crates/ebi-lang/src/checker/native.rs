@@ -60,11 +60,11 @@ impl Checker<'_> {
             args
         };
         if self.interface.is_some() && !crate::expression::allows_builtin(builtin) {
-            return Err(self.error(
+            return self.fail(
                 "S141",
                 format!("'{name}' is unavailable in expressions"),
                 expr.span,
-            ));
+            );
         }
         if matches!(
             builtin.execute,
@@ -73,11 +73,11 @@ impl Checker<'_> {
             return self.check_schema_io(expr, builtin, types, args, expected);
         }
         if !types.is_empty() {
-            return Err(self.error(
+            return self.fail(
                 "S123",
                 format!("'{name}' does not accept explicit type arguments"),
                 expr.span,
-            ));
+            );
         }
         if matches!(builtin.execute, prelude::Execution::CellAnimation) {
             return self.check_cell_animation(expr, builtin, args);
@@ -117,14 +117,14 @@ impl Checker<'_> {
             if let Some(target) = target {
                 let ty = self.expression(value, None)?;
                 let Type::Function(signature) = &ty else {
-                    return Err(self.error(
+                    return self.fail(
                         "S106",
                         "shader requires a declared function",
                         value.span,
-                    ));
+                    );
                 };
                 if !target.accepts(signature) {
-                    return Err(self.error("S106", format!("expected a shader taking {} and returning {}, found {ty}; bind other parameters by name", target.context(), target.result()), value.span));
+                    return self.fail("S106", format!("expected a shader taking {} and returning {}, found {ty}; bind other parameters by name", target.context(), target.result()), value.span);
                 }
                 actuals.push(mesh_stage.map_or(ty, |stage| stage.ty()));
                 continue;
@@ -193,36 +193,36 @@ impl Checker<'_> {
         let ordered = self.builtin_arguments(args, builtin, expr.span)?;
         let target = ordered[0].expect("animation target");
         let ExprKind::Name(binding) = &target.kind else {
-            return Err(self.error("S140", "animate target must be a mutable binding name, such as animate(phase, to=360deg, duration=2s)", target.span));
+            return self.fail("S140", "animate target must be a mutable binding name, such as animate(phase, to=360deg, duration=2s)", target.span);
         };
         if self
             .lookup_binding(binding)
             .is_none_or(|b| b.kind != BindingKind::Mut)
         {
-            return Err(self.error("S140", format!("animate target '{binding}' must be declared with mut; animate the input of a sig instead"), target.span));
+            return self.fail("S140", format!("animate target '{binding}' must be declared with mut; animate the input of a sig instead"), target.span);
         }
         let ty = self.expression(target, None)?;
         let (to, curve) = (ordered[1], ordered[4]);
         if to.is_some() == curve.is_some() {
-            return Err(self.error(
+            return self.fail(
                 "S140",
                 "animate requires exactly one of to=... or curve=...",
                 expr.span,
-            ));
+            );
         }
         if to.is_some() && ordered[2].is_none() {
-            return Err(self.error(
+            return self.fail(
                 "S140",
                 "animate(to=...) requires duration=...; keyframed curves can infer their duration",
                 expr.span,
-            ));
+            );
         }
         if curve.is_some() && ordered[3].is_some() {
-            return Err(self.error(
+            return self.fail(
                 "S140",
                 "animate(curve=...) uses the keyframe handles; remove ease=",
                 expr.span,
-            ));
+            );
         }
         if let Some(value) = to {
             self.check_and_expect(value, &ty, Some(CastContext::Argument))?;
@@ -274,19 +274,19 @@ impl Checker<'_> {
             })?,
             (Query, None) => match expected.cloned().unwrap_or_else(|| Type::list(Type::Dict)) {
                 Type::List(row, _) => *row,
-                _ => return Err(self.error("S125", "query produces List<Row>", expr.span)),
+                _ => return self.fail("S125", "query produces List<Row>", expr.span),
             },
             _ => unreachable!(),
         };
         if matches!(builtin.execute, Read) && schema == Type::Font {
-            return Err(self.error(
+            return self.fail(
                 "S125",
                 r#"use Font("file.ttf") or Font(["Family", "sans-serif"])"#,
                 expr.span,
-            ));
+            );
         }
         if !(schema.readable() && schema != Type::Font) {
-            return Err(self.error("S125", format!("{schema} is not a data schema"), expr.span));
+            return self.fail("S125", format!("{schema} is not a data schema"), expr.span);
         }
         let ordered = self.builtin_arguments(args, builtin, expr.span)?;
         let out = match builtin.execute {
@@ -303,7 +303,7 @@ impl Checker<'_> {
                     None,
                 )?;
                 if !matches!(ty, Type::Data | Type::Dict) {
-                    return Err(self.error("S106", "decode<T> requires Data or Dict", expr.span));
+                    return self.fail("S106", "decode<T> requires Data or Dict", expr.span);
                 }
                 schema
             }
@@ -312,7 +312,7 @@ impl Checker<'_> {
                 self.sql_template(sql_arg)?;
                 let sql_ty = self.expression(sql_arg, Some(&builtin.parameters[0].ty))?;
                 if Type::String.accepts(&sql_ty) {
-                    return Err(self.error("S125", "query accepts structured Template or Sql, not an already rendered String. Pass the literal directly, use let statement:Template=\"...\", or construct Sql(\"...\"); string concatenation is not a safe SQL template", sql_arg.span));
+                    return self.fail("S125", "query accepts structured Template or Sql, not an already rendered String. Pass the literal directly, use let statement:Template=\"...\", or construct Sql(\"...\"); string concatenation is not a safe SQL template", sql_arg.span);
                 }
                 self.expect(&builtin.parameters[0].ty, &sql_ty, sql_arg.span)?;
                 let empty_tables = ordered.get(1).is_some_and(
@@ -332,19 +332,19 @@ impl Checker<'_> {
                     Type::Record(tables) => tables,
                     Type::Unit => &empty,
                     Type::Dict if empty_tables => &empty,
-                    _ => return Err(self.error(
+                    _ => return self.fail(
                         "S106",
                         "query inputs must be named lists, for example tables={samples=samples}",
                         expr.span,
-                    )),
+                    ),
                 };
                 for (col, table) in tables {
                     let Type::List(row, _) = table else {
-                        return Err(self.error(
+                        return self.fail(
                             "S106",
                             format!("SQL input '{col}' must be a List<T>, found {table}"),
                             expr.span,
-                        ));
+                        );
                     };
                     ebi_data::sqlite::validate_row_type(row).map_err(|m| {
                         self.error("S125", format!("SQL input '{col}': {m}"), expr.span)

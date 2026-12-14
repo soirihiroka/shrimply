@@ -58,7 +58,7 @@ impl Runtime<'_, '_> {
 
     pub(super) fn read_video_resource(
         &mut self,
-        args: &imbl::OrdMap<String, Value>,
+        args: &crate::prelude::ArgMap,
         span: Span,
     ) -> Result<Value, Diagnostic> {
         let result = (|| {

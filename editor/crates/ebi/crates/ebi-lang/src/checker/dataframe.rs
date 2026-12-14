@@ -57,7 +57,7 @@ impl Checker<'_> {
         span: Span,
     ) -> Result<Type, Diagnostic> {
         if !groups.is_empty() {
-            return Err(self.error("S122", frame::GROUPED_ROWS_ERROR, index.span));
+            return self.fail("S122", frame::GROUPED_ROWS_ERROR, index.span);
         }
         let schema = match row {
             Type::Record(schema) => schema,
@@ -68,18 +68,18 @@ impl Checker<'_> {
                 schema
             }
             Type::BoundedVariable(_, bound) if !matches!(bound.as_ref(), TypeBound::Type(_)) => {
-                return Err(self.error(
+                return self.fail(
                     "S122",
                     "DataFrame column access requires a record constraint",
                     span,
-                ));
+                );
             }
             _ => {
-                return Err(self.error(
+                return self.fail(
                     "S122",
                     "DataFrame column access requires a known record schema or a record constraint",
                     span,
-                ));
+                );
             }
         };
         let result = match idx {

@@ -61,7 +61,7 @@ pub(super) fn builtins(common: &[Parameter]) -> Vec<Builtin> {
         .collect()
 }
 
-fn rows(a: Args<'_>) -> Result<Vec<[f64; 2]>, String> {
+pub(super) fn rows(a: Args<'_>) -> Result<Vec<[f64; 2]>, String> {
     a.req("data")?
         .list()?
         .iter()
@@ -76,7 +76,7 @@ fn rows(a: Args<'_>) -> Result<Vec<[f64; 2]>, String> {
         .collect()
 }
 
-fn map_points(
+pub(super) fn map_points(
     points: &[[f64; 2]],
     xs: LinearScale,
     ys: LinearScale,

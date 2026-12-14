@@ -213,9 +213,7 @@ pub fn allows_builtin(builtin: &prelude::Builtin) -> bool {
     ) || ebi_core::math::cast::Cast::function(name).is_some()
         || ebi_core::math::string::Op::from_name(name).is_some()
         || ebi_core::math::functions::function(name).is_some()
-        || ebi_core::math::linear::LIST_FUNCTIONS
-            .iter()
-            .any(|(function, _, _)| *function == name)
+        || ebi_core::math::linear::list_function(name).is_some()
         || ebi_core::math::color::Op::from_name(name).is_some()
         || matches!(
             name,

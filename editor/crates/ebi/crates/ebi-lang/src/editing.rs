@@ -116,7 +116,7 @@ pub fn source_diagnostics(source: &str, recovery: &Recovery) -> Vec<crate::LintD
     diagnostics
 }
 
-fn highlight_at(highlights: &[Highlight], offset: usize, inclusive: bool) -> Option<&Highlight> {
+pub fn highlight_at(highlights: &[Highlight], offset: usize, inclusive: bool) -> Option<&Highlight> {
     let span = highlights.get(
         highlights
             .partition_point(|s| s.start <= offset)
@@ -130,11 +130,11 @@ fn highlight_at(highlights: &[Highlight], offset: usize, inclusive: bool) -> Opt
     .then_some(span)
 }
 
-fn is_ident_char(c: char) -> bool {
+pub fn is_ident_char(c: char) -> bool {
     c == '_' || c.is_ascii_alphanumeric()
 }
 
-fn identifier_range(source: &str, offset: usize) -> Option<Range<usize>> {
+pub fn identifier_range(source: &str, offset: usize) -> Option<Range<usize>> {
     let before = source.get(..offset)?;
     let start = before.trim_end_matches(is_ident_char).len();
     let end = offset
@@ -434,21 +434,15 @@ fn native_parameter_hover(
     builtin: &prelude::Builtin,
     parameter: &prelude::Parameter,
 ) -> (String, &'static str) {
-    let documentation = builtin
+    let doc = builtin
         .documentation
         .lines()
         .find_map(|line| {
-            let (name, help) = line
-                .trim()
-                .strip_prefix("@param ")?
-                .split_once(char::is_whitespace)?;
+            let (name, help) = line.trim().strip_prefix("@param ")?.split_once(char::is_whitespace)?;
             (name == parameter.name).then(|| help.trim())
         })
         .unwrap_or_else(|| builtin_summary(builtin));
-    (
-        parameter_hint(parameter.name, &parameter.ty, !parameter.required),
-        documentation,
-    )
+    (parameter_hint(parameter.name, &parameter.ty, !parameter.required), doc)
 }
 
 fn local_parameter_hover(

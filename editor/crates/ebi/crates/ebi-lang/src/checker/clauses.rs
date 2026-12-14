@@ -75,12 +75,12 @@ impl Checker<'_> {
                             .zip(&signature.parameters)
                             .all(|(a, b)| a.name == b.name && a.kind == b.kind))
                     {
-                        return Err(self.error("S126", format!("clauses of '{name}' must use the same parameter names, binding kinds, generic declarations and default positions"), statement.span));
+                        return self.fail("S126", format!("clauses of '{name}' must use the same parameter names, binding kinds, generic declarations and default positions"), statement.span);
                     }
                     if matches!(previous.result.as_ref(), Type::Signal(_))
                         != matches!(signature.result.as_ref(), Type::Signal(_))
                     {
-                        return Err(self.error("S126", format!("clauses of '{name}' must agree whether the return value is a signal; write sig ReturnType on every clause or none"), statement.span));
+                        return self.fail("S126", format!("clauses of '{name}' must agree whether the return value is a signal; write sig ReturnType on every clause or none"), statement.span);
                     }
                     if previous
                         .parameters
@@ -88,7 +88,7 @@ impl Checker<'_> {
                         .zip(&signature.parameters)
                         .all(|(a, b)| a.ty.overlaps(&b.ty))
                     {
-                        return Err(self.error("S126", format!("ambiguous clauses for '{name}': {} overlaps {}; make at least one parameter domain disjoint (for example Int < 1 and Int >= 1)", Type::Function(previous.clone()), Type::Function(signature.clone())), statement.span));
+                        return self.fail("S126", format!("ambiguous clauses for '{name}': {} overlaps {}; make at least one parameter domain disjoint (for example Int < 1 and Int >= 1)", Type::Function(previous.clone()), Type::Function(signature.clone())), statement.span);
                     }
                 }
                 let existing = self.mutate_env(name, statement.span)?;
@@ -160,7 +160,7 @@ impl Checker<'_> {
                     .take_while(|(_, _, other)| other != cost)
                     .any(|(_, other, _)| other != conversions)
                 {
-                    return Err(self.error("S127", "ambiguous implicit conversion across function clauses; use float(...) or str(...) on the argument you want to convert", span));
+                    return self.fail("S127", "ambiguous implicit conversion across function clauses; use float(...) or str(...) on the argument you want to convert", span);
                 }
                 for (index, (value, convert)) in ordered.iter().zip(conversions).enumerate() {
                     if let (Some(value), Some(_)) = (value, convert) {
@@ -176,7 +176,7 @@ impl Checker<'_> {
         }
         let matching = ranked_candidates(signatures.iter(), &actual);
         let Some(first) = matching.first() else {
-            return Err(self.error(
+            return self.fail(
                 "S127",
                 format!(
                     "no function clause accepts these argument types: {}; accepted clauses: {}",
@@ -188,7 +188,7 @@ impl Checker<'_> {
                     Type::Overloaded(signatures.to_vec())
                 ),
                 span,
-            ));
+            );
         };
         let mut combined = (*first).clone();
         for (index, parameter) in combined.parameters.iter_mut().enumerate() {

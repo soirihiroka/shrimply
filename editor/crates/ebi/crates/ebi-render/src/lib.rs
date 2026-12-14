@@ -183,10 +183,6 @@ impl Recording {
         gpu::read_frame(self, encode_png, false)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    pub fn rasterize_opaque(&self) -> Result<Frame, String> {
-        gpu::read_frame(self, false, true)
-    }
 }
 
 /// Independent bounds for calculated states and GPU command recordings.
@@ -281,21 +277,6 @@ impl Renderer {
             drawing.commands,
             has_video,
         ))
-    }
-
-    pub fn record_overlay(
-        &mut self,
-        elements: &[Element],
-        options: &Options,
-    ) -> Result<Recording, String> {
-        options.validate_pixels()?;
-        let context = draw::Context::new(options)?;
-        self.record_with(options, false, |drawing| {
-            for element in elements {
-                drawing.element(&context, element, Reveal::default())?;
-            }
-            Ok(())
-        })
     }
 
     pub fn with_cache_limits(limits: CacheLimits) -> Self {

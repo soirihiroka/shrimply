@@ -628,10 +628,21 @@ pub struct Property {
     pub control: shrimply_inspector_core::InspectorControl,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum PinchTarget {
+    Graph(usize),
+    Timeline,
+    Preview,
+}
+
 #[derive(Default)]
 pub(crate) enum Gesture {
     #[default]
     None,
+    Pinch {
+        target: PinchTarget,
+        anchor: Vec2,
+    },
     Seek(crate::editor::inspect::SeekDrag),
     StepRepeat(Action, Instant),
     Scrub {
@@ -2064,7 +2075,7 @@ impl App {
                 self.mouse(event_loop, button, state == ElementState::Pressed, true);
             }
             WindowEvent::MouseWheel { delta, phase, .. } => self.scroll_gesture(delta, phase),
-            WindowEvent::PinchGesture { delta, .. } => self.magnify(delta),
+            WindowEvent::PinchGesture { delta, phase, .. } => self.magnify(delta, phase),
             WindowEvent::Touch(touch) => self.touch(touch, event_loop),
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 self.key(

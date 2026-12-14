@@ -223,7 +223,7 @@ impl Runtime<'_, '_> {
         span: Span,
     ) -> Result<(), Diagnostic> {
         if self.cp.reactive.nodes.len() >= self.limits.data.max_values {
-            return Err(self.error("S303", message, span));
+            return self.fail("S303", message, span);
         }
         Ok(())
     }
@@ -296,7 +296,7 @@ impl Runtime<'_, '_> {
                         .chain(std::iter::once(signal.name.as_str()))
                         .collect::<Vec<_>>()
                         .join(" -> ");
-                    return Err(self.error("S141", format!("reactive dependency cycle: {chain}; remove the signal's dependency on itself, including through helper calls"), span));
+                    return self.fail("S141", format!("reactive dependency cycle: {chain}; remove the signal's dependency on itself, including through helper calls"), span);
                 }
                 let propagate = |frames: &mut [Frame], deps: imbl::OrdSet<Id>, temporal: bool| {
                     if let Some(parent) = frames.last_mut() {
@@ -314,11 +314,11 @@ impl Runtime<'_, '_> {
                     return Ok(value.clone());
                 }
                 if self.signal_frames.len() >= self.limits.max_call_depth {
-                    return Err(self.error(
+                    return self.fail(
                         "S303",
                         "signal dependency depth exceeds the bounded call-depth limit",
                         span,
-                    ));
+                    );
                 }
                 self.signal_frames.push(Frame {
                     id,
@@ -415,19 +415,19 @@ impl Runtime<'_, '_> {
             self.error("S120", format!("unknown assignment target '{name}'"), span)
         })?;
         let Binding::Reactive(id) = binding else {
-            return Err(self.error(
+            return self.fail(
                 "S140",
                 format!("'{name}' is immutable; declare it with mut to allow assignment"),
                 span,
-            ));
+            );
         };
         self.refresh_cell(id, span)?;
         let Some(Node::Cell(cell)) = self.cp.reactive.nodes.get(&id) else {
-            return Err(self.error(
+            return self.fail(
                 "S140",
                 format!("'{name}' is a read-only signal; assign to its mut inputs instead"),
                 span,
-            ));
+            );
         };
         let list = matches!(cell.value, Value::List(_));
         let ty = cell.ty.clone();

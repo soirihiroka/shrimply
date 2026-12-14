@@ -33,6 +33,7 @@ pub enum Event {
         delta: f64,
         pointer: Vec2,
     },
+    FinishZoom,
     Cancel,
 }
 
@@ -182,10 +183,11 @@ impl Scene {
             Event::Scroll(scroll) => pointer::on_scroll(self, scroll),
             Event::Magnify { delta, pointer } => {
                 let factor = crate::math::pinch_zoom_factor(delta);
-                self.apply_gesture_zoom(|view, min| {
+                self.apply_gesture_zoom_live(|view, min| {
                     crate::math::zoom_at_x(view, f64::from(pointer.x), factor, min);
                 });
             }
+            Event::FinishZoom => self.save_zoom(),
             Event::Cancel => {
                 self.touch.input.cancel();
                 self.cancel_touch_drag();
@@ -300,7 +302,7 @@ impl Scene {
         }
     }
 
-    fn apply_gesture_zoom(&mut self, update: impl FnOnce(&mut TimelineViewState, f64)) {
+    fn apply_gesture_zoom_live(&mut self, update: impl FnOnce(&mut TimelineViewState, f64)) {
         self.cancel_scrollbars();
         let minimum = min_seconds_per_pixel(frame_step_seconds(&self.project.borrow()));
         update(&mut self.view, minimum);
@@ -308,6 +310,10 @@ impl Scene {
         if viewport.timeline_width > 0.0 {
             viewport.clamp(&mut self.view, minimum);
         }
+    }
+
+    fn apply_gesture_zoom(&mut self, update: impl FnOnce(&mut TimelineViewState, f64)) {
+        self.apply_gesture_zoom_live(update);
         self.save_zoom();
     }
 

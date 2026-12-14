@@ -422,6 +422,12 @@ impl<A: Copy + Eq + Hash> Controls<A> {
 
     /// Only the switch itself competes with vertical scrolling for a
     /// horizontal drag. The rest of its row remains a regular tap target.
+    pub fn motion(&mut self, position: Vec2) {
+        if let Some(switch) = &mut self.switch {
+            switch.update(position.x);
+        }
+    }
+
     pub fn switch_at(&self, point: Vec2) -> Option<Rect> {
         Dispatcher::target_at(self.hit_targets.iter(), point)
             .filter(|t| {
@@ -1009,12 +1015,11 @@ impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
         });
         let now = Instant::now();
         if state.pressed
-            && let Some(point) = self.pointer.position
             && let Some(fraction) = self
                 .controls
                 .switch
-                .as_mut()
-                .and_then(|drag| drag.update(point.x))
+                .as_ref()
+                .and_then(crate::math::SwitchDrag::fraction)
         {
             *position = Transition::new(fraction.into());
         } else {

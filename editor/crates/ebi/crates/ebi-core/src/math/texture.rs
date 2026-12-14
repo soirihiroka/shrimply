@@ -79,11 +79,11 @@ impl Op {
                 ("size", p.clone(), true),
                 (
                     "filter",
-                    Type::string_choices(image::FILTERS.map(|(n, _)| n)),
+                    image::ResizeFilter::ty(),
                     false,
                 ),
             ],
-            Self::Flip => vec![("axes", Type::string_choices(image::FLIP_AXES), false)],
+            Self::Flip => vec![("axes", image::FlipAxes::ty(), false)],
             Self::Rotate => vec![
                 ("angle", Type::angle(), false),
                 ("expand", Type::Bool, false),
@@ -137,11 +137,11 @@ impl Op {
             ],
             Self::Mask => vec![
                 ("mask", Type::Texture, true),
-                ("channel", Type::string_choices(image::MASK_CHANNELS), false),
+                ("channel", image::MaskChannel::ty(), false),
             ],
             Self::WithAlpha => vec![
                 ("alpha", Type::union_of([Type::Texture, n.clone()]), true),
-                ("channel", Type::string_choices(image::MASK_CHANNELS), false),
+                ("channel", image::MaskChannel::ty(), false),
             ],
             Self::Cutout => vec![("threshold", n.clone(), false)],
             Self::Draw => vec![("content", Type::Element, true)],

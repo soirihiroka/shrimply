@@ -68,11 +68,11 @@ impl Checker<'_> {
                 if check_shadowing {
                     self.fresh(name, default_span)?;
                 } else {
-                    if prelude::protected(name) { return Err(self.error("S101", format!("'{name}' is protected and cannot be a function parameter"), default_span)); }
+                    if prelude::protected(name) { return self.fail("S101", format!("'{name}' is protected and cannot be a function parameter"), default_span); }
                 }
-                if !seen.insert(name) { return Err(self.error("S103", format!("duplicate parameter '{name}'"), default_span)); }
+                if !seen.insert(name) { return self.fail("S103", format!("duplicate parameter '{name}'"), default_span); }
                 let ty = self.resolve_in(ty, variables, depth, default_span)?;
-                if ty.contains_signal() { return Err(self.error("S106", "write sig before the parameter name, for example fn f(sig value:Number), rather than using sig in its value type", name_span)); }
+                if ty.contains_signal() { return self.fail("S106", "write sig before the parameter name, for example fn f(sig value:Number), rather than using sig in its value type", name_span); }
                 Ok(ebi_core::FunctionParameter {
                     name: name.to_owned(),
                     ty,
@@ -108,7 +108,7 @@ impl Checker<'_> {
         }
         let needed = capabilities.union(required);
         if !capabilities.allows(required) {
-            return Err(self.error("S133", format!("function type requires capabilities <{needed}>; write fn<{needed}>(...) with explicit permissions for its mutable/signal interface"), span));
+            return self.fail("S133", format!("function type requires capabilities <{needed}>; write fn<{needed}>(...) with explicit permissions for its mutable/signal interface"), span);
         }
         Ok(Type::Function(Signature {
             capabilities,

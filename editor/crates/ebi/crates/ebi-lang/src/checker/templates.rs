@@ -25,7 +25,7 @@ impl Checker<'_> {
             };
             let ty = self.expression(value, None)?;
             if ty.contains_function() {
-                return Err(self.error("S111", "function values cannot be stored in template holes; call the function to produce a value", value.span));
+                return self.fail("S111", "function values cannot be stored in template holes; call the function to produce a value", value.span);
             }
             if let Some(format) = format {
                 self.check_and_expect(format, &Type::String, None)?;
@@ -57,11 +57,11 @@ impl Checker<'_> {
                 continue;
             };
             if format.is_some() || conversion.is_some() {
-                return Err(self.error("S125", "SQL holes bind values directly: use {value} without formatting or !conversions; format a String first if needed", value.span));
+                return self.fail("S125", "SQL holes bind values directly: use {value} without formatting or !conversions; format a String first if needed", value.span);
             }
             let ty = self.expression(value, None)?;
             if !(ty == Type::SqlIdent || ebi_core::sql::parameter_type(&ty)) {
-                return Err(self.error("S125", format!("SQL holes require scalar values or SqlIdent(name), found {ty}; project structured data to a scalar first"), value.span));
+                return self.fail("S125", format!("SQL holes require scalar values or SqlIdent(name), found {ty}; project structured data to a scalar first"), value.span);
             }
         }
         Ok(())

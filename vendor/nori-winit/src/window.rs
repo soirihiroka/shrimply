@@ -65,6 +65,8 @@ pub struct WindowBuilder {
     title: String,
     size: LogicalSize<f32>,
     minimum: Option<LogicalSize<f32>>,
+    position: Option<LogicalPosition<i32>>,
+    close_only: bool,
     resize_border: Option<ResizeBorder>,
     transparent: bool,
     application_id: Option<(String, String)>,
@@ -80,6 +82,8 @@ impl WindowBuilder {
             title: title.into(),
             size: LogicalSize::new(800.0, 600.0),
             minimum: None,
+            position: None,
+            close_only: false,
             resize_border: None,
             transparent: false,
             application_id: None,
@@ -95,6 +99,16 @@ impl WindowBuilder {
 
     pub fn minimum_size(mut self, [width, height]: [u32; 2]) -> Self {
         self.minimum = Some(LogicalSize::new(width as f32, height as f32));
+        self
+    }
+
+    pub fn position(mut self, [x, y]: [i32; 2]) -> Self {
+        self.position = Some(LogicalPosition::new(x, y));
+        self
+    }
+
+    pub fn close_only(mut self, close_only: bool) -> Self {
+        self.close_only = close_only;
         self
     }
 
@@ -151,6 +165,12 @@ impl WindowBuilder {
         if let Some(minimum) = self.minimum {
             attributes = attributes.with_min_inner_size(minimum);
         }
+        if let Some(position) = self.position {
+            attributes = attributes.with_position(position);
+        }
+        if self.close_only {
+            attributes = attributes.with_enabled_buttons(winit::window::WindowButtons::CLOSE);
+        }
         #[cfg(target_os = "linux")]
         if let Some((name, instance)) = self.application_id {
             use winit::platform::wayland::WindowAttributesExtWayland;
@@ -181,7 +201,7 @@ impl WindowBuilder {
         }
         let native = Arc::new(event_loop.create_window(attributes)?);
         #[cfg(target_os = "macos")]
-        configure_macos_window(&native, self.resize_border.is_some());
+        configure_macos_window(&native, self.resize_border.is_some(), self.close_only);
         #[cfg(target_os = "linux")]
         let compositor = if self.resize_border.is_some() && self.transparent {
             crate::x11::Compositor::detect(&native)
@@ -656,9 +676,11 @@ impl WindowHost {
 }
 
 #[cfg(target_os = "macos")]
-fn configure_macos_window(window: &Window, custom_titlebar: bool) {
+fn configure_macos_window(window: &Window, custom_titlebar: bool, close_only: bool) {
     use objc2::MainThreadMarker;
-    use objc2_app_kit::{NSToolbar, NSView, NSViewLayerContentsPlacement, NSWindowToolbarStyle};
+    use objc2_app_kit::{
+        NSToolbar, NSView, NSViewLayerContentsPlacement, NSWindowButton, NSWindowToolbarStyle,
+    };
     use winit::raw_window_handle::{HasWindowHandle, RawWindowHandle};
 
     let Some(mtm) = MainThreadMarker::new() else {
@@ -682,6 +704,16 @@ fn configure_macos_window(window: &Window, custom_titlebar: bool) {
     let toolbar = NSToolbar::init(mtm.alloc());
     ns_window.setToolbar(Some(&toolbar));
     ns_window.setToolbarStyle(NSWindowToolbarStyle::Unified);
+    if close_only {
+        for kind in [
+            NSWindowButton::MiniaturizeButton,
+            NSWindowButton::ZoomButton,
+        ] {
+            if let Some(button) = ns_window.standardWindowButton(kind) {
+                button.setHidden(true);
+            }
+        }
+    }
 }
 
 #[cfg(target_os = "macos")]

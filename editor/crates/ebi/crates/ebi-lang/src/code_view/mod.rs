@@ -87,7 +87,7 @@ fn check_code_args(builtin: &Builtin, actuals: &[Type]) -> Result<Type, String> 
 
 pub(super) fn apply_style_options(
     options: &mut Options,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     mut created: Option<&mut Vec<Value>>,
 ) -> Result<(), String> {
     let a = Args::new(args);
@@ -260,7 +260,7 @@ fn sample_document(
 
 fn execute(
     name: &str,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     mut context: Context<'_>,
 ) -> Result<Value, String> {
     let builtin = crate::prelude::builtin(name).expect("registered code operation");
@@ -303,7 +303,7 @@ fn execute(
 
 pub(crate) fn execute_effect(
     name: &str,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     mut context: Context<'_>,
 ) -> Result<Value, String> {
     if matches!(name, "Code.patch" | "Code.select") {

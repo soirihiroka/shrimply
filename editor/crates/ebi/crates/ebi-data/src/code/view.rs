@@ -122,32 +122,19 @@ fn element(
     fill: Color,
     opacity: Fraction,
 ) -> Element {
-    Element {
-        id,
-        geometry,
-        position: Vec2::length(position[0], position[1]),
-        rotation: 0.into(),
-        scale: 1.into(),
-        opacity,
-        fill: fill.into(),
-        stroke: None,
-        reveal: Reveal::default(),
-        horizontal: HorizontalTransform::default(),
-        layout: Layout {
-            text: ebi_core::text::Layout {
-                white_space: Some(ebi_core::text::WhiteSpace::Pre),
-                resolved: Some(ebi_core::text::Recipe {
-                    white_space: ebi_core::text::WhiteSpace::Pre,
-                    overflow_wrap: ebi_core::text::OverflowWrap::Normal,
-                    width: None,
-                }),
-                ..Default::default()
-            },
-            x_align: Align::Start,
-            y_align: Align::Start,
-            ..Default::default()
-        },
-    }
+    let mut el = Element::new(id, geometry);
+    el.position = Vec2::length(position[0], position[1]);
+    el.opacity = opacity;
+    el.fill = fill.into();
+    el.layout.text.white_space = Some(ebi_core::text::WhiteSpace::Pre);
+    el.layout.text.resolved = Some(ebi_core::text::Recipe {
+        white_space: ebi_core::text::WhiteSpace::Pre,
+        overflow_wrap: ebi_core::text::OverflowWrap::Normal,
+        width: None,
+    });
+    el.layout.x_align = Align::Start;
+    el.layout.y_align = Align::Start;
+    el
 }
 fn positioned_element(
     id: String,
@@ -385,12 +372,8 @@ fn prepare_with_cursors(
     let gutter = gutter::Gutter::new(options, line_offsets.len(), space)?;
     let glyph = make_glyph(revision);
     let mut collapses = BTreeMap::new();
-    for scope in document.scopes.iter().filter(|s| folded.contains(&s.id)) {
-        let end = scope.hidden_end_line(text)?;
-        collapses
-            .entry(scope.start_line)
-            .and_modify(|last: &mut usize| *last = (*last).max(end))
-            .or_insert(end);
+    for (start, end) in document.folded_line_ranges(folded)? {
+        collapses.entry(start).and_modify(|last: &mut usize| *last = (*last).max(end)).or_insert(end);
     }
     struct RunMeta {
         start: usize,

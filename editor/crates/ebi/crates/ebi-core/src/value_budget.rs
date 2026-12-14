@@ -104,10 +104,7 @@ impl Budget {
         }
         let mut remaining = *bytes;
         let err = "captured type environment exceeds the retained-data budget";
-        for (name, ty) in types.iter() {
-            crate::type_budget::charge(ty, &mut remaining)?;
-            sub_budget(&mut remaining, name.len() + size_of::<String>(), err)?;
-        }
+        crate::type_budget::charge_map(types, &mut remaining, err)?;
         sub_budget(
             &mut remaining,
             SharedSet::<BTreeMap<String, crate::Type>>::ENTRY_BYTES
@@ -323,16 +320,7 @@ impl Cursor<'_> {
         for span in &options.spans {
             self.code_range(&span.range)?;
         }
-        self.take(
-            size_of_val(options)
-                + size_of_val(options.spans.as_slice())
-                + options
-                    .theme
-                    .styles
-                    .iter()
-                    .map(|(k, s)| k.len() + size_of_val(s))
-                    .sum::<usize>(),
-        )
+        self.take(options.metadata_bytes())
     }
     fn element(&mut self, value: &Element, depth: usize) -> Result<(), String> {
         self.check_depth(depth, "generated element nesting limit exceeded")?;

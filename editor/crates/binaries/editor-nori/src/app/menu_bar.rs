@@ -91,13 +91,19 @@ fn shortcut_for(keymap: &shortcuts::Keymap, command: Shortcut) -> Option<MenuSho
     })
 }
 
-fn prefs_hash(prefs: &preferences::PreferencesSnapshot) -> u64 {
+fn prefs_hash(store: &SharedPreferences) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    prefs.language.hash(&mut h);
-    for (k, v) in &prefs.shortcuts {
-        k.hash(&mut h);
-        v.hash(&mut h);
+    shrimply_i18n::text("File").hash(&mut h);
+    let keymap = shortcuts::keymap(store);
+    for &cmd in Shortcut::ALL {
+        for chord in keymap.bindings(cmd, settings::PLATFORM) {
+            chord.key.hash(&mut h);
+            chord.modifiers.primary.hash(&mut h);
+            chord.modifiers.secondary.hash(&mut h);
+            chord.modifiers.alt.hash(&mut h);
+            chord.modifiers.shift.hash(&mut h);
+        }
     }
     h.finish()
 }
@@ -198,28 +204,28 @@ impl App {
                     "Comment Track",
                     MenuCommand::Project(Project::NewCommentTrack),
                     editing,
-                    false,
+                    None,
                     None,
                 ),
                 action(
                     "Caption Track",
                     MenuCommand::Project(Project::NewCaptionTrack),
                     editing,
-                    false,
+                    None,
                     None,
                 ),
                 action(
                     "Video Track",
                     MenuCommand::Project(Project::NewVideoTrack),
                     editing,
-                    false,
+                    None,
                     None,
                 ),
                 action(
                     "Audio Track",
                     MenuCommand::Project(Project::NewAudioTrack),
                     editing,
-                    false,
+                    None,
                     None,
                 ),
             ],

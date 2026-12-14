@@ -244,7 +244,8 @@ impl Decoder {
             }
             ty if let Some(unit) = ty.numeric_unit() => {
                 let n = match value {
-                    Json::Number(v) => Number::parse(&expand_exponent(&v.to_string())?),
+                    Json::Number(v) => ebi_core::math::cast::parse_number(&v.to_string())
+                        .map(|value| Number { value, unit: Unit::Number }),
                     Json::String(v) => Number::parse(v),
                     _ => return Err(bad()),
                 }
@@ -327,19 +328,10 @@ impl Decoder {
             Type::Fraction => {
                 let text = match value {
                     Json::String(v) => v.clone(),
-                    Json::Number(v) => expand_exponent(&v.to_string())?,
+                    Json::Number(v) => v.to_string(),
                     _ => return Err(bad()),
                 };
-                let fraction = if let Some((a, b)) = text.split_once('/') {
-                    ebi_core::math::arithmetic(
-                        "/",
-                        ebi_core::math::decimal(a)?,
-                        ebi_core::math::decimal(b)?,
-                    )?
-                } else {
-                    ebi_core::math::decimal(&text)?
-                };
-                Ok(Value::Fraction(fraction))
+                Ok(Value::Fraction(ebi_core::math::cast::parse_number(&text)?))
             }
             Type::Option(_) if value.is_null() => Ok(Value::None),
             Type::Option(inner) => Ok(Value::some(self.convert(value, inner, path, depth + 1)?)),
@@ -493,29 +485,3 @@ pub fn to_json(value: &Value) -> Result<Json, String> {
     })
 }
 
-pub(crate) fn expand_exponent(text: &str) -> Result<String, String> {
-    let Some((mantissa, exp)) = text.split_once(['e', 'E']) else {
-        return Ok(text.into());
-    };
-    let exponent: i32 = exp.parse().map_err(|_| "invalid number exponent")?;
-    if exponent.unsigned_abs() > 308 {
-        return Err("numeric exponent exceeds supported range".into());
-    }
-    let negative = mantissa.starts_with('-');
-    let mantissa = mantissa.trim_start_matches('-');
-    let dot = mantissa.find('.').unwrap_or(mantissa.len()) as i32;
-    let mut digits = mantissa.replace('.', "");
-    let position = dot + exponent;
-    if position <= 0 {
-        digits = format!("0.{}{}", "0".repeat((-position) as usize), digits);
-    } else if position as usize >= digits.len() {
-        digits.push_str(&"0".repeat(position as usize - digits.len()));
-    } else {
-        digits.insert(position as usize, '.');
-    }
-    Ok(if negative {
-        format!("-{digits}")
-    } else {
-        digits
-    })
-}

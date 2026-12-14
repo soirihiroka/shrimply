@@ -3,6 +3,24 @@ use crate::{Color, Element, Fraction, Number, Unit, Value, Vec2, math};
 use imbl::OrdMap;
 use std::sync::Arc;
 
+macro_rules! arg_accessors {
+    ($( $req:ident / $opt:ident $( / $or:ident )? -> $ty:ty : $conv:expr; )+) => {
+        $(
+            pub fn $req(&self, name: &str) -> Result<$ty, String> {
+                ($conv)(self.req(name)?)
+            }
+            pub fn $opt(&self, name: &str) -> Result<Option<$ty>, String> {
+                self.opt(name).map($conv).transpose()
+            }
+            $(
+                pub fn $or(&self, name: &str, default: $ty) -> Result<$ty, String> {
+                    Ok(self.$opt(name)?.unwrap_or(default))
+                }
+            )?
+        )+
+    };
+}
+
 #[derive(Clone, Copy)]
 pub struct Args<'a> {
     pub map: &'a OrdMap<String, Value>,
@@ -55,36 +73,14 @@ impl<'a> Args<'a> {
         })
     }
 
-    pub fn str(&self, name: &str) -> Result<&'a str, String> {
-        self.req(name)?.string()
-    }
-
-    pub fn opt_str(&self, name: &str) -> Result<Option<&'a str>, String> {
-        self.opt(name).map(Value::string).transpose()
-    }
-
-    pub fn str_or(&self, name: &str, default: &'a str) -> Result<&'a str, String> {
-        Ok(self.opt_str(name)?.unwrap_or(default))
-    }
-
-    pub fn bool(&self, name: &str) -> Result<bool, String> {
-        self.req(name)?.boolean()
-    }
-
-    pub fn opt_bool(&self, name: &str) -> Result<Option<bool>, String> {
-        self.opt(name).map(Value::boolean).transpose()
-    }
-
-    pub fn bool_or(&self, name: &str, default: bool) -> Result<bool, String> {
-        Ok(self.opt_bool(name)?.unwrap_or(default))
-    }
-
-    pub fn number(&self, name: &str) -> Result<Number, String> {
-        self.req(name)?.number()
-    }
-
-    pub fn opt_number(&self, name: &str) -> Result<Option<Number>, String> {
-        self.opt(name).map(Value::number).transpose()
+    arg_accessors! {
+        str / opt_str / str_or -> &'a str : Value::string;
+        bool / opt_bool / bool_or -> bool : Value::boolean;
+        number / opt_number -> Number : Value::number;
+        f64 / opt_f64 / f64_or -> f64 : |v: &Value| math::to_f64(v.number()?.value);
+        usize / opt_usize / usize_or -> usize : |v: &Value| v.number()?.usize();
+        vec2 / opt_vec2 -> Vec2 : Value::vec2;
+        list / opt_list -> &'a crate::Values : Value::list;
     }
 
     fn check_unit(&self, name: &str, v: &Value, unit: Unit) -> Result<Fraction, String> {
@@ -97,20 +93,6 @@ impl<'a> Args<'a> {
 
     pub fn fraction(&self, name: &str, unit: Unit) -> Result<Fraction, String> {
         self.check_unit(name, self.req(name)?, unit)
-    }
-
-    pub fn f64(&self, name: &str) -> Result<f64, String> {
-        math::to_f64(self.number(name)?.value)
-    }
-
-    pub fn opt_f64(&self, name: &str) -> Result<Option<f64>, String> {
-        self.opt(name)
-            .map(|v| math::to_f64(v.number()?.value))
-            .transpose()
-    }
-
-    pub fn f64_or(&self, name: &str, default: f64) -> Result<f64, String> {
-        Ok(self.opt_f64(name)?.unwrap_or(default))
     }
 
     pub fn f64_unit_or(&self, name: &str, unit: Unit, default: f64) -> Result<f64, String> {
@@ -149,17 +131,7 @@ impl<'a> Args<'a> {
         Ok(value)
     }
 
-    pub fn usize(&self, name: &str) -> Result<usize, String> {
-        self.number(name)?.usize()
-    }
 
-    pub fn opt_usize(&self, name: &str) -> Result<Option<usize>, String> {
-        self.opt(name).map(|v| v.number()?.usize()).transpose()
-    }
-
-    pub fn usize_or(&self, name: &str, default: usize) -> Result<usize, String> {
-        Ok(self.opt_usize(name)?.unwrap_or(default))
-    }
 
     pub fn usize_in(
         &self,
@@ -194,28 +166,14 @@ impl<'a> Args<'a> {
     }
 
     pub fn pair_f64(&self, name: &str, unit: Option<Unit>) -> Result<[f64; 2], String> {
-        let list = self.list(name)?;
-        if list.len() != 2 {
-            return Err(self.err(name, "requires a List of 2 numbers"));
-        }
-        let mut out = [0.0; 2];
-        for (slot, item) in out.iter_mut().zip(list.iter()) {
-            let n = item.number()?;
-            if unit.is_some_and(|u| n.unit != u) {
-                return Err(self.err(name, "has incompatible units"));
-            }
-            *slot = math::to_f64(n.value)?;
+        let (out, actual) = self.req(name)?.fixed_vector::<2>()?;
+        if unit.is_some_and(|u| actual != u) {
+            return Err(self.err(name, "has incompatible units"));
         }
         Ok(out)
     }
 
-    pub fn vec2(&self, name: &str) -> Result<Vec2, String> {
-        self.req(name)?.vec2()
-    }
 
-    pub fn opt_vec2(&self, name: &str) -> Result<Option<Vec2>, String> {
-        self.opt(name).map(Value::vec2).transpose()
-    }
 
     pub fn element(&self, name: &str) -> Result<&'a Arc<Element>, String> {
         self.req(name)?.element()
@@ -233,13 +191,7 @@ impl<'a> Args<'a> {
         self.req(name)?.fields()
     }
 
-    pub fn list(&self, name: &str) -> Result<&'a crate::Values, String> {
-        self.req(name)?.list()
-    }
 
-    pub fn opt_list(&self, name: &str) -> Result<Option<&'a crate::Values>, String> {
-        self.opt(name).map(Value::list).transpose()
-    }
 
     pub fn arc_str(&self, name: &str) -> Result<Arc<str>, String> {
         match self.req(name)? {

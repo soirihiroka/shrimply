@@ -47,70 +47,22 @@ pub fn list_cross(a: &List, b: &List) -> Result<List, String> {
     ))
 }
 
-#[derive(Clone, Copy)]
-pub enum ListFunction {
-    Dot,
-    Norm,
-    Normalize,
-    PerlinNoise,
-    SimplexNoise,
-    Cross,
-    Concat,
-    Transpose,
-    Inverse,
+define_native_ops! {
+    #[derive(Clone, Copy)]
+    pub enum ListFunction {
+        Dot => ("dot", "Calculate the dot product of compatible vectors."),
+        Norm => ("norm", "Calculate the Euclidean length of a numeric vector."),
+        Normalize => ("normalize", "Scale a numeric vector to unit length, leaving a zero vector at zero."),
+        PerlinNoise => ("perlin_noise", "Return the value and two analytic derivatives of improved 2D Perlin noise."),
+        SimplexNoise => ("simplex_noise", "Return the value and two analytic derivatives of 2D simplex noise."),
+        Cross => ("cross", "Calculate the cross product of two three-dimensional vectors."),
+        Concat => ("concat", "Concatenate compatible numeric arrays."),
+        Transpose => ("transpose", "Swap the axes of a matrix."),
+        Inverse => ("inverse", "Invert a square numeric matrix."),
+    }
 }
-pub const LIST_FUNCTIONS: &[(&str, ListFunction, &str)] = &[
-    (
-        "dot",
-        ListFunction::Dot,
-        "Calculate the dot product of compatible vectors.",
-    ),
-    (
-        "norm",
-        ListFunction::Norm,
-        "Calculate the Euclidean length of a numeric vector.",
-    ),
-    (
-        "normalize",
-        ListFunction::Normalize,
-        "Scale a numeric vector to unit length, leaving a zero vector at zero.",
-    ),
-    (
-        "perlin_noise",
-        ListFunction::PerlinNoise,
-        "Return the value and two analytic derivatives of improved 2D Perlin noise.",
-    ),
-    (
-        "simplex_noise",
-        ListFunction::SimplexNoise,
-        "Return the value and two analytic derivatives of 2D simplex noise.",
-    ),
-    (
-        "cross",
-        ListFunction::Cross,
-        "Calculate the cross product of two three-dimensional vectors.",
-    ),
-    (
-        "concat",
-        ListFunction::Concat,
-        "Concatenate compatible numeric arrays.",
-    ),
-    (
-        "transpose",
-        ListFunction::Transpose,
-        "Swap the axes of a matrix.",
-    ),
-    (
-        "inverse",
-        ListFunction::Inverse,
-        "Invert a square numeric matrix.",
-    ),
-];
 pub fn list_function(name: &str) -> Option<ListFunction> {
-    LIST_FUNCTIONS
-        .iter()
-        .find(|(registered, _, _)| *registered == name)
-        .map(|(_, function, _)| *function)
+    ListFunction::from_name(name)
 }
 impl ListFunction {
     pub fn arity(self) -> usize {

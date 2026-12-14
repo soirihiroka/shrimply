@@ -22,12 +22,6 @@ const ANG: Type = Type::Numeric(Unit::Angle);
 pub fn points_type(dimensions: usize, unit: Unit) -> Type {
     Type::list(Type::vec(Type::num(unit), dimensions))
 }
-fn approx(value: f64, unit: Unit) -> Result<Value, String> {
-    Ok(Value::num(
-        crate::math::functions::approximate(value)?,
-        unit,
-    ))
-}
 pub(super) fn point_cost(count: usize) -> NativeCost {
     NativeCost {
         work: count,
@@ -51,13 +45,11 @@ pub fn read_points<const N: usize>(value: &Value, unit: Unit) -> Result<Vec<[f64
 }
 
 pub fn read_vector<const N: usize>(value: &Value, unit: Unit) -> Result<[f64; N], String> {
-    let (values, actual) = value.vector()?;
+    let (values, actual) = value.fixed_vector::<N>()?;
     if actual != unit || values.iter().any(|v| !v.is_finite()) {
         return Err(format!("plot expects finite coordinates of type {unit:?}"));
     }
-    values
-        .try_into()
-        .map_err(|_| format!("plot expects {N} coordinates"))
+    Ok(values)
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -152,22 +144,11 @@ fn child(
     position: [f64; 2],
     fill: Paint,
 ) -> Element {
-    Element {
-        id: format!("{}/{key}", root.id),
-        geometry,
-        position: point(position),
-        rotation: Fraction::from(0),
-        scale: Fraction::from(1),
-        opacity: Fraction::from(1),
-        fill,
-        stroke: None,
-        reveal: Reveal::default(),
-        horizontal: HorizontalTransform::default(),
-        layout: Layout {
-            projected_anchor: true,
-            ..Layout::default()
-        },
-    }
+    let mut el = Element::new(format!("{}/{key}", root.id), geometry);
+    el.position = point(position);
+    el.fill = fill;
+    el.layout.projected_anchor = true;
+    el
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -222,11 +203,11 @@ impl Camera {
     pub fn value(self) -> Result<Value, String> {
         let [azimuth, elevation, roll] = self.angles;
         Ok(Value::record([
-            ("azimuth", approx(azimuth, Unit::Angle)?),
-            ("elevation", approx(elevation, Unit::Angle)?),
-            ("roll", approx(roll, Unit::Angle)?),
-            ("zoom", approx(self.zoom, Unit::Number)?),
-            ("focal_distance", approx(self.focal_distance, Unit::Length)?),
+            ("azimuth", Value::approx(azimuth, Unit::Angle)?),
+            ("elevation", Value::approx(elevation, Unit::Angle)?),
+            ("roll", Value::approx(roll, Unit::Angle)?),
+            ("zoom", Value::approx(self.zoom, Unit::Number)?),
+            ("focal_distance", Value::approx(self.focal_distance, Unit::Length)?),
             ("perspective", Value::Bool(self.perspective)),
             ("target", output_vector(self.target, Unit::Length)?),
         ]))
@@ -1231,7 +1212,7 @@ impl Plot {
         use crate::scene::Property::*;
         match (root.layout.plot.as_deref(), property) {
             (Some(Self::Scene(s)), PlotCamera) => s.camera.value(),
-            (Some(Self::Scene(s)), PlotDepth) => approx(s.depth, Unit::Number),
+            (Some(Self::Scene(s)), PlotDepth) => Value::approx(s.depth, Unit::Number),
             (Some(Self::Scene(s)), PlotSeries) => Ok(Value::List(
                 s.series
                     .iter()
@@ -1333,7 +1314,7 @@ pub(super) fn output_vector(
 ) -> Result<Value, String> {
     values
         .into_iter()
-        .map(|v| approx(v, unit))
+        .map(|v| Value::approx(v, unit))
         .collect::<Result<crate::List, String>>()
         .map(Value::List)
 }

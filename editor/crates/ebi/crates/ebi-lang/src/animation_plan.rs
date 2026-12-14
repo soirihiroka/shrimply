@@ -108,7 +108,7 @@ pub(crate) fn element_plan(element: Arc<ebi_core::Element>) -> Arc<plan::Animati
     Arc::new(plan::Animation::new(Node::Element(element)))
 }
 fn children(
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
 ) -> Result<imbl::Vector<Arc<plan::Animation>>, String> {
     let Some(value) = args.get("children") else {
         return Ok(Default::default());
@@ -130,7 +130,7 @@ fn children(
 }
 pub(crate) fn wrapper(
     name: &str,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     _context: Context<'_>,
 ) -> Result<Value, String> {
     let operation =
@@ -142,7 +142,7 @@ pub(crate) fn wrapper(
 
 fn construct(
     name: &str,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     _context: Context<'_>,
 ) -> Result<Value, String> {
     let a = Args::new(args);

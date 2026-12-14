@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 
 pub(super) fn execute(
     name: &str,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     mut context: Context<'_>,
 ) -> Result<Value, String> {
     let Some(Value::Element(view)) = args.get("view") else {
@@ -95,11 +95,11 @@ pub(super) fn execute(
         return Err("edit cannot target signal-controlled text; assign its mutable input".into());
     }
     if name == "Code.style"
-        && let Some((argument, _)) = ebi_core::code::view::INPUTS
-            .iter()
-            .find(|(argument, prop)| {
-                args.contains_key(*argument) && context.is_reactive(&view.id, *prop)
+        && let Some(argument) = args.keys().find(|arg| {
+            Property::from_name(arg).is_some_and(|p| {
+                p.code_input_type().is_some() && context.is_reactive(&view.id, p)
             })
+        })
     {
         return Err(format!(
             "Code.style cannot also write signal-controlled {argument}; change the corresponding mutable signal input"

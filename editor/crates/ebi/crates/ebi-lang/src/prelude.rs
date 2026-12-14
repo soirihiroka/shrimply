@@ -39,11 +39,9 @@ pub(crate) fn accepting_methods<'a>(
         .into_iter()
         .filter(move |method| method.parameters[0].ty.accepts(receiver))
 }
-pub(crate) type Evaluator = for<'a> fn(
-    &str,
-    &imbl::OrdMap<String, ebi_core::Value>,
-    native::Context<'a>,
-) -> Result<ebi_core::Value, String>;
+pub(crate) type ArgMap = imbl::OrdMap<String, ebi_core::Value>;
+pub(crate) type Evaluator =
+    for<'a> fn(&str, &ArgMap, native::Context<'a>) -> Result<ebi_core::Value, String>;
 pub(crate) type TypeRule = fn(&Builtin, &[Type]) -> Result<Type, String>;
 #[derive(Clone, Copy, Debug)]
 pub(crate) enum Execution {
@@ -332,7 +330,8 @@ fn build_builtins() -> Vec<Builtin> {
         exec "Font"("source": Type::union_of([String, Type::list(String)])) -> Font, Execution::Font, "Load a font file or an ordered list of Google/system font families.";
         pure "Fraction"(?"numerator": num.clone(), ?"denominator": num.clone()) -> Fraction, native::fraction, "Construct an exact rational number from an integer numerator and a nonzero integer denominator.";
     }
-    for &(name, function, documentation) in ebi_core::math::linear::LIST_FUNCTIONS {
+    for function in ebi_core::math::linear::ListFunction::ALL {
+        let (name, documentation) = function.declaration();
         let argument = function.argument_type();
         let parameters = ["a", "b"]
             .into_iter()
@@ -358,8 +357,8 @@ fn build_builtins() -> Vec<Builtin> {
         .ty = length.clone();
     path_params.extend(params![
         ?"closed": Bool,
-        ?"cap": Type::string_choices(StrokeStyle::CAPS.map(|(n, _)| n)),
-        ?"join": Type::string_choices(StrokeStyle::JOINS.map(|(n, _)| n)),
+        ?"cap": LineCap::ty(),
+        ?"join": LineJoin::ty(),
     ]);
     let frame_type = Type::RefinedNumeric(ebi_core::math::domain::NumericDomain::all(
         Dimension::Number,
@@ -411,40 +410,7 @@ fn build_builtins() -> Vec<Builtin> {
             ));
         }
     }
-    for (name, documentation) in [
-        (
-            "above",
-            "Build a layout predicate requiring one element to lie above another with the optional gap.",
-        ),
-        (
-            "below",
-            "Build a layout predicate requiring one element to lie below another with the optional gap.",
-        ),
-        (
-            "left_of",
-            "Build a layout predicate requiring one element to lie left of another with the optional gap.",
-        ),
-        (
-            "right_of",
-            "Build a layout predicate requiring one element to lie right of another with the optional gap.",
-        ),
-        (
-            "overlaps",
-            "Build a layout predicate requiring two elements' bounds to intersect.",
-        ),
-        (
-            "disjoint",
-            "Build a layout predicate requiring two elements to remain separated.",
-        ),
-        (
-            "contains",
-            "Build a layout predicate requiring the first element to enclose the second with the optional inset.",
-        ),
-        (
-            "touches",
-            "Build a layout predicate requiring two bounds to touch within the specified tolerance.",
-        ),
-    ] {
+    for &(name, _, documentation) in native::RELATIONS {
         out.push(Builtin::pure(
             name,
             documentation,

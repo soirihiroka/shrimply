@@ -48,7 +48,7 @@ impl Runtime<'_, '_> {
                     self.snapshot.hashes.remove(&metadata);
                     continue;
                 }
-                Err(error) => return Err(self.error("S201", error, span)),
+                Err(error) => return self.fail("S201", error, span),
             };
             let version = self.snapshot.fingerprint(&metadata);
             self.record_resource(metadata, version);

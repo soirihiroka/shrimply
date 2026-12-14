@@ -118,7 +118,7 @@ pub(crate) fn configuration_builtin(
 
 pub(crate) fn configuration(
     name: &str,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     mut context: Context<'_>,
 ) -> Result<Value, String> {
     let native = ebi_core::code::values::Native::from_name(name)
@@ -143,7 +143,7 @@ pub(crate) fn configuration(
 
 pub(crate) fn fraction(
     _name: &str,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     _context: Context<'_>,
 ) -> Result<Value, String> {
     let numerator = number(args, "numerator", Fraction::from(0))?;
@@ -160,7 +160,7 @@ pub(crate) fn fraction(
 
 pub(crate) fn list_math(
     name: &str,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     mut context: Context<'_>,
 ) -> Result<Value, String> {
     let function = math::linear::list_function(name).expect("registered numeric List function");
@@ -201,7 +201,7 @@ pub(crate) fn list_math(
 
 pub(crate) fn range(
     _name: &str,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     context: Context<'_>,
 ) -> Result<Value, String> {
     let a = Args::new(args);
@@ -226,7 +226,7 @@ pub(crate) fn range(
 
 pub(crate) fn get(
     _name: &str,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     _context: Context<'_>,
 ) -> Result<Value, String> {
     let a = Args::new(args);
@@ -235,7 +235,7 @@ pub(crate) fn get(
 
 pub(crate) fn data(
     _name: &str,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     _context: Context<'_>,
 ) -> Result<Value, String> {
     Ok(Value::Data(ebi_data::to_shared_json(
@@ -245,7 +245,7 @@ pub(crate) fn data(
 
 pub(crate) fn keys(
     _name: &str,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     _context: Context<'_>,
 ) -> Result<Value, String> {
     let keys: Vec<String> = match Args::new(args).req("value")? {
@@ -266,7 +266,7 @@ pub(crate) fn keys(
 
 pub(crate) fn some(
     _name: &str,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     _context: Context<'_>,
 ) -> Result<Value, String> {
     Ok(Value::some(Args::new(args).req("value")?.clone()))
@@ -274,7 +274,7 @@ pub(crate) fn some(
 
 pub(crate) fn unwrap(
     _name: &str,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     _context: Context<'_>,
 ) -> Result<Value, String> {
     let a = Args::new(args);
@@ -287,7 +287,7 @@ pub(crate) fn unwrap(
 
 pub(crate) fn str(
     _name: &str,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     _context: Context<'_>,
 ) -> Result<Value, String> {
     let a = Args::new(args);
@@ -301,7 +301,7 @@ pub(crate) fn str(
 
 pub(crate) fn cast(
     name: &str,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     mut context: Context<'_>,
 ) -> Result<Value, String> {
     let (cast, fallible) = math::cast::Cast::function(name).expect("registered cast");
@@ -315,7 +315,7 @@ pub(crate) fn cast(
 
 pub(crate) fn bg(
     _name: &str,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     context: Context<'_>,
 ) -> Result<Value, String> {
     context.animation.background = Args::new(args).color("color")?;
@@ -324,7 +324,7 @@ pub(crate) fn bg(
 
 pub(crate) fn always(
     _name: &str,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     _context: Context<'_>,
 ) -> Result<Value, String> {
     let Value::Predicate(mut predicate) = Args::new(args).req("condition")?.clone() else {
@@ -336,7 +336,7 @@ pub(crate) fn always(
 
 pub(crate) fn math_function(
     name: &str,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     _context: Context<'_>,
 ) -> Result<Value, String> {
     let function = math::functions::function(name).expect("registered math function");
@@ -358,9 +358,20 @@ pub(crate) fn math_function(
     )
 }
 
+pub(crate) const RELATIONS: &[(&str, Relation, &str)] = &[
+    ("above", Relation::Above, "Build a layout predicate requiring one element to lie above another with the optional gap."),
+    ("below", Relation::Below, "Build a layout predicate requiring one element to lie below another with the optional gap."),
+    ("left_of", Relation::LeftOf, "Build a layout predicate requiring one element to lie left of another with the optional gap."),
+    ("right_of", Relation::RightOf, "Build a layout predicate requiring one element to lie right of another with the optional gap."),
+    ("overlaps", Relation::Overlaps, "Build a layout predicate requiring two elements' bounds to intersect."),
+    ("disjoint", Relation::Disjoint, "Build a layout predicate requiring two elements to remain separated."),
+    ("contains", Relation::Contains, "Build a layout predicate requiring the first element to enclose the second with the optional inset."),
+    ("touches", Relation::Touches, "Build a layout predicate requiring two bounds to touch within the specified tolerance."),
+];
+
 pub(crate) fn relationship(
     name: &str,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     _context: Context<'_>,
 ) -> Result<Value, String> {
     let a = Args::new(args);
@@ -369,17 +380,10 @@ pub(crate) fn relationship(
     let right = (!inside)
         .then(|| a.element("b").map(|e| e.as_ref().clone()))
         .transpose()?;
-    let relation = match name {
-        "above" => Relation::Above,
-        "below" => Relation::Below,
-        "left_of" => Relation::LeftOf,
-        "right_of" => Relation::RightOf,
-        "overlaps" => Relation::Overlaps,
-        "disjoint" => Relation::Disjoint,
-        "contains" => Relation::Contains,
-        "touches" => Relation::Touches,
-        _ => Relation::InsideCanvas,
-    };
+    let relation = RELATIONS
+        .iter()
+        .find_map(|&(n, r, _)| (n == name).then_some(r))
+        .unwrap_or(Relation::InsideCanvas);
     let gap = number(args, "gap", 0.into())?;
     if gap < 0.into() {
         return Err("relationship gap must be nonnegative".into());
@@ -395,7 +399,7 @@ pub(crate) fn relationship(
 
 pub(crate) fn element(
     name: &str,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     context: Context<'_>,
 ) -> Result<Value, String> {
     make_element(name, args, context.module, context.identity, context.span)
@@ -403,7 +407,7 @@ pub(crate) fn element(
 
 pub(crate) fn make_element(
     name: &str,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     module: &str,
     identity: &[String],
     span: Span,
@@ -488,7 +492,7 @@ pub(crate) fn default_element_id(
 /// All native elements share one layout/style initializer; media supplies its real geometry.
 pub(crate) fn make_element_with_geometry(
     name: &str,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     geometry: Geometry,
     module: &str,
     identity: &[String],
@@ -634,7 +638,7 @@ pub(crate) fn make_element_with_geometry(
 }
 
 pub(crate) fn overlay(
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     module: &str,
     identity: &[String],
     span: Span,
@@ -655,7 +659,7 @@ pub(crate) fn overlay(
 }
 
 pub(crate) fn projected_element(
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     context: &Context<'_>,
     projection: math::projection::Plot,
     size: [f64; 2],
@@ -682,7 +686,7 @@ pub(crate) fn projected_element(
 /// Native composites share the same Box representation as authored containers.
 /// Generated chart coordinates are normalized once into an intrinsic, non-flow box.
 pub(crate) fn composition(
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     module: &str,
     identity: &[String],
     span: Span,
@@ -743,7 +747,7 @@ pub(crate) fn composition(
 }
 
 pub(crate) fn number(
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     name: &str,
     default: Fraction,
 ) -> Result<Fraction, String> {
@@ -758,7 +762,7 @@ pub(crate) fn number(
 }
 
 fn positive(
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     name: &str,
     default: Fraction,
 ) -> Result<Fraction, String> {
@@ -774,7 +778,7 @@ pub(crate) const TIMECODE_FIELDS: [&str; 4] = ["hours", "minutes", "seconds", "f
 
 pub(crate) fn timecode(
     name: &str,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     _context: Context<'_>,
 ) -> Result<Value, String> {
     use math::temporal;
@@ -803,7 +807,7 @@ pub(crate) fn timecode(
 
 pub(crate) fn lerp(
     _name: &str,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     mut context: Context<'_>,
 ) -> Result<Value, String> {
     use math::operations::{binary, binary_work};

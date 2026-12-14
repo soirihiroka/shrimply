@@ -296,15 +296,9 @@ impl Native {
             Self::CodeRule | Self::CodeSpan => Ok(Value::Record(args.clone())),
             Self::CodeRange => Ok(range_value(range(&Value::Record(args.clone()))?)),
             Self::CodeLines => {
-                let start = integer(
-                    args.get("start").ok_or("CodeLines missing 'start'")?,
-                    "CodeLines start",
-                )?;
-                let end = args
-                    .get("end")
-                    .map(|v| integer(v, "CodeLines end"))
-                    .transpose()?
-                    .unwrap_or(start);
+                let a = Args::named(args, "CodeLines");
+                let start = integer(a.req("start")?, "CodeLines start")?;
+                let end = a.get("end").map(|v| integer(v, "CodeLines end")).transpose()?.unwrap_or(start);
                 let r = Range {
                     start_line: start,
                     start_column: 1,

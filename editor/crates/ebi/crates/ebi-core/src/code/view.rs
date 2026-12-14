@@ -417,6 +417,16 @@ pub struct Options {
     pub spans: Vec<Override>,
 }
 impl Options {
+    pub fn metadata_bytes(&self) -> usize {
+        std::mem::size_of_val(self)
+            + std::mem::size_of_val(self.spans.as_slice())
+            + self
+                .theme
+                .styles
+                .iter()
+                .map(|(k, s)| k.len() + std::mem::size_of_val(s))
+                .sum::<usize>()
+    }
     pub fn new(font: Font, font_size: Fraction) -> Self {
         Self {
             font,
@@ -645,19 +655,6 @@ impl State {
         }))
     }
 }
-
-pub const INPUTS: &[(&str, Property)] = &[
-    ("code", Property::Code),
-    ("lang", Property::CodeLanguage),
-    ("theme", Property::CodeTheme),
-    ("spans", Property::CodeSpans),
-    ("font", Property::Font),
-    ("font_size", Property::FontSize),
-    ("line_height", Property::CodeLineHeight),
-    ("tab_size", Property::CodeTabSize),
-    ("line_numbers", Property::CodeLineNumbers),
-    ("scope_indicators", Property::CodeScopeIndicators),
-];
 
 pub fn property(geometry: &Geometry, property: Property) -> Result<Value, String> {
     let Geometry::Code {

@@ -82,7 +82,7 @@ pub(crate) fn methods_for(receiver: &Type) -> impl Iterator<Item = &'static Buil
 
 fn execute(
     name: &str,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     _context: Context<'_>,
 ) -> Result<Value, String> {
     effect(name, args.clone(), Default::default())
@@ -139,7 +139,7 @@ pub(crate) fn wrapper_operation(name: &str) -> Option<&'static str> {
 
 pub(crate) fn execute_effect(
     name: &str,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     mut context: Context<'_>,
 ) -> Result<Value, String> {
     let elements = Args::new(args).elements("element")?;
@@ -178,7 +178,7 @@ fn enter_exit(property: Property, target: Value, enter: bool) -> (Property, Valu
 
 fn motion(
     definition: &Definition,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     element: &Element,
     animation: &Animation,
     cursor: Fraction,

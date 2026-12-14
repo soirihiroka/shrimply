@@ -64,7 +64,8 @@ impl App {
             self.ui.dialog = self.ui.modal_parents.pop();
         }
         // A normal toplevel keeps the editor usable during color sampling.
-        let mut child = self.child_window(event_loop, &dialog.title, [960, 480], [320, 350])?;
+        let mut child =
+            self.child_window(event_loop, &dialog.title, [960, 480], [320, 350], true)?;
         child.dialog = Some(dialog);
         self.show_child(child, None);
         Ok(())
@@ -81,7 +82,7 @@ impl App {
             return Err("Revision previews require a second window".into());
         }
         let title = shrimply_cross_ui_core::history::revision_title(id);
-        let child = self.child_window(event_loop, &title, [800, 600], [320, 200])?;
+        let child = self.child_window(event_loop, &title, [800, 600], [320, 200], false)?;
         let proxy = self.proxy.clone();
         let task = self.reactive.task(
             move || {
@@ -107,8 +108,20 @@ impl App {
         title: &str,
         size: [u32; 2],
         minimum: [u32; 2],
+        close_only: bool,
     ) -> Result<Box<WindowState>, String> {
-        let window = window::builder(title).size(size).minimum_size(minimum);
+        let mut window = window::builder(title)
+            .size(size)
+            .minimum_size(minimum)
+            .close_only(close_only);
+        if let (Ok(pos), size_px) = (self.window().outer_position(), self.window().outer_size()) {
+            let scale = self.window().scale_factor();
+            let pos = pos.to_logical::<f64>(scale);
+            let parent = size_px.to_logical::<f64>(scale);
+            let x = (pos.x + (parent.width - f64::from(size[0])) * 0.5).round() as i32;
+            let y = (pos.y + (parent.height - f64::from(size[1])) * 0.5).round() as i32;
+            window = window.position([x.max(0), y.max(0)]);
+        }
         #[cfg(windows)]
         let window = window.owned_by(self.window_host());
         let window = window.build(event_loop).map_err(|e| e.to_string())?;

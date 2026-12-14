@@ -126,6 +126,79 @@ pub fn expanded(ty: &Type) -> String {
     expand(ty, 0)
 }
 
+/// Source annotations have stricter syntax than display labels (no ellipses or unit hints).
+pub fn annotation(checked: &CheckedModule, ty: &Type) -> Option<String> {
+    if let Some((name, _)) = checked.schemas.iter().find(|(_, schema)| *schema == ty) {
+        return Some(name.clone());
+    }
+    if let Some(name) = native_name(ty) {
+        return Some(name.into());
+    }
+    let inner = |ty: &Type| annotation(checked, ty);
+    if let Some((prefix, target, suffix)) = wrapper(ty) {
+        if matches!(ty, Type::DataFrame { groups, .. } if !groups.is_empty())
+            || matches!(ty, Type::Curve(_))
+        {
+            return None;
+        }
+        return Some(if matches!(ty, Type::Signal(_)) {
+            format!("sig ({})", inner(target)?)
+        } else {
+            format!("{prefix}{}{suffix}", inner(target)?)
+        });
+    }
+    match ty {
+        Type::Unknown | Type::Overloaded(_) | Type::Code(_) => None,
+        Type::Function(sig) if sig.generics.is_empty() && sig.default_count == 0 => {
+            let params = sig
+                .parameters
+                .iter()
+                .map(|p| {
+                    Some(format!(
+                        "{}{}: {}",
+                        super::binding_prefix(p.kind),
+                        p.name,
+                        inner(&p.ty)?
+                    ))
+                })
+                .collect::<Option<Vec<_>>>()?;
+            Some(format!("fn({}): {}", params.join(", "), inner(&sig.result)?))
+        }
+        Type::Function(_) => None,
+        Type::Numeric(_) | Type::RefinedNumeric(_) => {
+            prelude::types().iter().find_map(|(name, def)| {
+                matches!(&def.definition, prelude::TypeDefinition::Plain(s) if s == ty)
+                    .then(|| (*name).into())
+            })
+        }
+        Type::Union(types) => Some(types.iter().map(inner).collect::<Option<Vec<_>>>()?.join(" | ")),
+        Type::Record(fields) => Some(format!(
+            "{{ {} }}",
+            fields
+                .iter()
+                .map(|(name, ty)| {
+                    let mut chars = name.chars();
+                    let valid = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                        && chars.all(super::is_ident_char);
+                    valid.then(|| inner(ty).map(|t| format!("{name}: {t}"))).flatten()
+                })
+                .collect::<Option<Vec<_>>>()?
+                .join(", ")
+        )),
+        Type::Predicate => Some("Predicate".into()),
+        _ => Some(ty.to_string()),
+    }
+}
+
+pub fn tooltip(checked: &CheckedModule, ty: &Type) -> String {
+    let (label, full) = (compact(checked, ty), expanded(ty));
+    if label == full {
+        format!("```ebi\n{full}\n```")
+    } else {
+        format!("**{label}**\n\n```ebi\n{full}\n```")
+    }
+}
+
 fn expand(ty: &Type, depth: usize) -> String {
     if let Some((prefix, inner, suffix)) = wrapper(ty) {
         let mut label = format!("{prefix}{}{suffix}", expand(inner, depth));

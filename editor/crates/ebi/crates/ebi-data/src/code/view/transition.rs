@@ -292,11 +292,8 @@ pub(crate) fn text_edit_fragments(
     edit: &ebi_core::text::EditFrame,
 ) -> Result<Vector<Element>, String> {
     let mut source = element.clone();
-    source.position = ebi_core::Vec2::zero(Unit::Length);
-    source.rotation = 0.into();
-    source.scale = 1.into();
+    source.reset_transform();
     source.opacity = 1.into();
-    source.horizontal = Default::default();
     source.reveal = Default::default();
     source.layout.text.cursors = Default::default();
     source.layout.text.cursor_elements = Default::default();

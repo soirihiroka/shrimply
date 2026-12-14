@@ -164,21 +164,9 @@ pub fn unary_type(op: &str, ty: &Type) -> Result<Type, String> {
 fn map_list(
     list: crate::List,
     inner: Box<Type>,
-    mut apply: impl FnMut(usize, &Value) -> Result<Value, String>,
+    apply: impl FnMut(usize, &Value) -> Result<Value, String>,
 ) -> Result<Value, String> {
-    let mut values = list.values.clone();
-    for (i, orig) in list.values.iter().enumerate() {
-        let v = apply(i, orig)?;
-        if v != *orig {
-            values.set(i, v);
-        }
-    }
-    let inner = if inner.as_ref() == list.element_type.as_ref() {
-        list.element_type.clone()
-    } else {
-        inner.into()
-    };
-    Ok(Value::List(crate::List::from_values(inner, values)))
+    list.try_map_values(*inner, apply).map(Value::List)
 }
 
 pub fn unary(op: &str, value: Value) -> Result<Value, String> {

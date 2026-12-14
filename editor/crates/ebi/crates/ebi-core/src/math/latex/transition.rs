@@ -1,6 +1,6 @@
 //! Keep unchanged formula fragments together while their layout changes.
 use crate::{
-    Element, Fraction, Geometry, Number, Paint, TextSegment, Unit, cache::SharedCache, math,
+    Element, Fraction, Geometry, Number, Paint, TextSegment, Unit, cache::WeakPairCache, math,
     verify::Bounds,
 };
 use imbl::Vector;
@@ -82,41 +82,26 @@ fn pairs(old: &[&str], new: &[&str]) -> Vec<Option<usize>> {
     }
 }
 
-struct Correspondence {
-    from: Weak<Geometry>,
-    to: Weak<Geometry>,
-    pairs: Vec<Option<usize>>,
-}
-
 fn correspondence(
     from: &Arc<Geometry>,
     to: &Arc<Geometry>,
     old: &Vector<Element>,
     new: &Vector<Element>,
-) -> Arc<Correspondence> {
-    static CACHE: SharedCache<(usize, usize), Correspondence> =
-        SharedCache::new(2 * 1024 * 1024, 128);
-    let key = (Arc::as_ptr(from) as usize, Arc::as_ptr(to) as usize);
-    let (before, after) = (Arc::downgrade(from), Arc::downgrade(to));
-    if let Some(plan) = CACHE.get(&key)
-        && Weak::ptr_eq(&plan.from, &before)
-        && Weak::ptr_eq(&plan.to, &after)
-    {
-        return plan;
-    }
-    let (old, new): (Vec<_>, Vec<_>) = (
-        old.iter().map(identity).collect(),
-        new.iter().map(identity).collect(),
-    );
-    let plan = Arc::new(Correspondence {
-        from: before,
-        to: after,
-        pairs: pairs(&old, &new),
-    });
-    let bytes =
-        std::mem::size_of::<Correspondence>() + std::mem::size_of_val(plan.pairs.as_slice());
-    CACHE.lock().insert(key, plan.clone(), bytes);
-    plan
+) -> Arc<(Weak<Geometry>, Weak<Geometry>, Vec<Option<usize>>)> {
+    static CACHE: WeakPairCache<Geometry, Geometry, Vec<Option<usize>>> =
+        WeakPairCache::new(2 * 1024 * 1024, 128);
+    CACHE
+        .get_or_try_insert(from, to, || {
+            let (old, new): (Vec<_>, Vec<_>) = (
+                old.iter().map(identity).collect(),
+                new.iter().map(identity).collect(),
+            );
+            let matched = pairs(&old, &new);
+            let bytes = std::mem::size_of::<Vec<Option<usize>>>()
+                + std::mem::size_of_val(matched.as_slice());
+            Ok::<_, std::convert::Infallible>((matched, bytes))
+        })
+        .unwrap()
 }
 
 fn mix(a: [f64; 2], b: [f64; 2], t: f64) -> [f64; 2] {
@@ -249,7 +234,7 @@ pub(crate) fn sample(
         .ok_or("invalid Tex transition destination")?;
     let plan = correspondence(&from.geometry, &to.geometry, old, new);
     let mut used = vec![false; old.len()];
-    for &i in plan.pairs.iter().flatten() {
+    for &i in plan.2.iter().flatten() {
         used[i] = true;
     }
     let mut children = Vector::new();
@@ -258,11 +243,11 @@ pub(crate) fn sample(
     let outgoing = || old.iter().zip(&used).filter_map(|(s, u)| (!u).then_some(s));
     let incoming = new
         .iter()
-        .zip(&plan.pairs)
+        .zip(&plan.2)
         .filter_map(|(s, p)| p.is_none().then_some(s));
     let (from_center, to_center) = (center(outgoing()), center(incoming));
     let visibility = math::to_f64(change)?.abs();
-    for (next, prev) in new.iter().zip(&plan.pairs) {
+    for (next, prev) in new.iter().zip(&plan.2) {
         let mut shape = next.clone();
         if let Some(prev) = prev {
             let before = &old[*prev];

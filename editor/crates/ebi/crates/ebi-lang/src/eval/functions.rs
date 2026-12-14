@@ -292,7 +292,7 @@ impl Runtime<'_, '_> {
             span,
         )?;
         if exhausted {
-            return Err(self.error("S303", "function clause validation exceeded the operation budget; narrow the input schema to avoid repeated data scans", span));
+            return self.fail("S303", "function clause validation exceeded the operation budget; narrow the input schema to avoid repeated data scans", span);
         }
         Ok(result.is_ok())
     }
@@ -386,17 +386,17 @@ impl Runtime<'_, '_> {
                     } else {
                         "matches multiple clauses after implicit conversion; use float(...) or str(...) to select the intended clause"
                     };
-                    return Err(self.error(
+                    return self.fail(
                         "S140",
                         format!("function '{}' {message}", first.name),
                         span,
-                    ));
+                    );
                 }
                 return Ok(selected);
             }
         }
         if let Some(message) = conversion_error {
-            return Err(self.error("S305", format!("{}: {message}", first.name), span));
+            return self.fail("S305", format!("{}: {message}", first.name), span);
         }
         Err(self.error("S140",format!("function '{}' has no clause matching the supplied values; checked alternatives: {}",first.name,group.clauses.iter().filter_map(|function|self.function_signature(function)).map(|signature|signature.parameters.iter().map(|parameter|format!("{}: {}",parameter.name,parameter.ty)).collect::<Vec<_>>().join(", ")).collect::<Vec<_>>().join(" | ")),span))
     }

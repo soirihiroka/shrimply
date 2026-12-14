@@ -670,12 +670,13 @@ pub fn default_aggregations(
 impl Series {
     fn derived(
         frame: Frame,
+        base: Option<&Self>,
         inputs: &[&Value],
         extra_bytes: usize,
         build: impl FnOnce(&Frame) -> Result<(Expression, Type), String>,
     ) -> Result<Self, String> {
-        let (depth, nodes) = expression_size(inputs)?;
-        let expression_bytes = expression_bytes(inputs)?.saturating_add(extra_bytes);
+        let (depth, nodes) = expression_size(base, inputs)?;
+        let expression_bytes = expression_bytes(base, inputs)?.saturating_add(extra_bytes);
         let (expression, ty) = build(&frame)?;
         Ok(Self {
             frame,
@@ -691,77 +692,47 @@ impl Series {
             (Value::Series(series), _) | (_, Value::Series(series)) => series.frame.clone(),
             _ => return Err("a Series expression needs at least one column".into()),
         };
-        Self::derived(frame, &[&left, &right], op.len(), |frame| {
+        Self::derived(frame, None, &[&left, &right], op.len(), |frame| {
             let (left, a) = frame.expression(&left)?;
             let (right, b) = frame.expression(&right)?;
             let ty = binary_type(op, &a, &b)?;
-            let op = if op == "+" && Type::String.accepts(nonnullable(&a)) {
-                "concat"
-            } else {
-                op
-            };
-            Ok((
-                Expression::Binary {
-                    op: op.into(),
-                    left: Arc::new(left),
-                    right: Arc::new(right),
-                },
-                ty,
-            ))
+            let op = if op == "+" && Type::String.accepts(nonnullable(&a)) { "concat" } else { op };
+            Ok((Expression::Binary { op: op.into(), left: Arc::new(left), right: Arc::new(right) }, ty))
         })
     }
     pub fn unary(&self, op: &str) -> Result<Self, String> {
         let ty = unary_type(op, &self.ty)?;
-        let this = Value::Series(Arc::new(self.clone()));
-        Self::derived(self.frame.clone(), &[&this], 0, |_| {
-            Ok((
-                Expression::Unary {
-                    op: op.into(),
-                    value: self.expression.clone(),
-                },
-                ty,
-            ))
+        Self::derived(self.frame.clone(), Some(self), &[], 0, |_| {
+            Ok((Expression::Unary { op: op.into(), value: self.expression.clone() }, ty))
         })
     }
     pub fn isna(&self) -> Result<Self, String> {
-        let this = Value::Series(Arc::new(self.clone()));
-        Self::derived(self.frame.clone(), &[&this], 0, |_| {
+        Self::derived(self.frame.clone(), Some(self), &[], 0, |_| {
             Ok((Expression::IsNull(self.expression.clone()), Type::Bool))
         })
     }
     pub fn fillna(&self, replacement: &Value) -> Result<Self, String> {
         let inner = nonnullable(&self.ty);
-        let this = Value::Series(Arc::new(self.clone()));
-        Self::derived(self.frame.clone(), &[&this, replacement], 0, |frame| {
+        Self::derived(self.frame.clone(), Some(self), &[replacement], 0, |frame| {
             let (replacement, ty) = frame.expression(replacement)?;
             if !inner.accepts(&ty) {
                 return Err(format!("fillna replacement must be {inner}, found {ty}"));
             }
-            Ok((
-                Expression::FillNull {
-                    value: self.expression.clone(),
-                    replacement: Arc::new(replacement),
-                },
-                inner.clone(),
-            ))
+            Ok((Expression::FillNull { value: self.expression.clone(), replacement: Arc::new(replacement) }, inner.clone()))
         })
     }
 }
 
 fn schema_bytes(schema: &BTreeMap<String, Type>) -> Result<usize, String> {
     let mut remaining = usize::MAX;
-    for (name, ty) in schema {
-        crate::type_budget::charge(ty, &mut remaining)?;
-        remaining = remaining
-            .checked_sub(name.len() + std::mem::size_of::<String>())
-            .ok_or("DataFrame schema byte size overflow")?;
-    }
+    crate::type_budget::charge_map(schema, &mut remaining, "DataFrame schema byte size overflow")?;
     Ok(usize::MAX - remaining)
 }
-fn expression_size(values: &[&Value]) -> Result<(usize, usize), String> {
+fn expression_size(base: Option<&Series>, values: &[&Value]) -> Result<(usize, usize), String> {
+    let init = base.map_or((0usize, 1usize), |s| (s.depth, s.nodes.saturating_add(1)));
     let (depth, nodes) = values
         .iter()
-        .try_fold((0usize, 1usize), |(depth, nodes), value| {
+        .try_fold(init, |(depth, nodes), value| {
             let (d, n) = match value {
                 Value::Series(series) => (series.depth, series.nodes),
                 _ => (1, 1),
@@ -812,8 +783,10 @@ pub fn unary_type(op: &str, ty: &Type) -> Result<Type, String> {
         Ok(result)
     }
 }
-fn expression_bytes(values: &[&Value]) -> Result<usize, String> {
-    let mut bytes = std::mem::size_of::<Expression>();
+fn expression_bytes(base: Option<&Series>, values: &[&Value]) -> Result<usize, String> {
+    let mut bytes = std::mem::size_of::<Expression>()
+        .checked_add(base.map_or(0, |s| s.expression_bytes))
+        .ok_or("Series expression byte size overflow")?;
     for value in values {
         let size = match value {
             Value::Series(series) => series.expression_bytes,

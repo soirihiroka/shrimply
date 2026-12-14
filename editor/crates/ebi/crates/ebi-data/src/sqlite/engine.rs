@@ -202,7 +202,7 @@ fn read_only(sql: &str, limits: Limits) -> Result<Cmd, String> {
     let mut previous: Option<&[u8]> = None;
     let mut depth = 0;
     for token in Lexer::new(sql.as_bytes()) {
-        let token = token.map_err(|error| error.to_string())?;
+        let token = token.map_err(err_str)?;
         match token.token_type {
             TK_NONE => continue,
             TK_CTIME_KW => return Err("SQL cannot read the current date or time".into()),
@@ -218,32 +218,13 @@ fn read_only(sql: &str, limits: Limits) -> Result<Cmd, String> {
                         name
                     };
                     let name = String::from_utf8_lossy(name).to_ascii_lowercase();
-                    if name.starts_with("pragma_")
-                        || matches!(
-                            name.as_str(),
-                            "random"
-                                | "randomblob"
-                                | "load_extension"
-                                | "date"
-                                | "time"
-                                | "datetime"
-                                | "julianday"
-                                | "unixepoch"
-                                | "strftime"
-                                | "timediff"
-                                | "uuid"
-                                | "uuid4"
-                                | "uuid4_str"
-                                | "uuid7"
-                                | "uuid7_str"
-                                | "gen_random_uuid"
-                                | "attach"
-                                | "detach"
-                                // These can allocate a requested size in one VM instruction.
-                                | "zeroblob"
-                                | "printf"
-                                | "format"
-                        )
+                    const FORBIDDEN: &[&str] = &[
+                        "random", "randomblob", "load_extension", "date", "time", "datetime",
+                        "julianday", "unixepoch", "strftime", "timediff", "uuid", "uuid4",
+                        "uuid4_str", "uuid7", "uuid7_str", "gen_random_uuid", "attach", "detach",
+                        "zeroblob", "printf", "format",
+                    ];
+                    if name.starts_with("pragma_") || FORBIDDEN.contains(&name.as_str())
                     {
                         return Err(format!(
                             "SQL function '{name}' is unavailable in read-only queries"
@@ -257,10 +238,10 @@ fn read_only(sql: &str, limits: Limits) -> Result<Cmd, String> {
         previous = Some(token.value);
     }
     let mut parser = Parser::new(sql.as_bytes());
-    let cmd = parser.next_cmd().map_err(|error| error.to_string())?;
+    let cmd = parser.next_cmd().map_err(err_str)?;
     if parser
         .next_cmd()
-        .map_err(|error| error.to_string())?
+        .map_err(err_str)?
         .is_some()
     {
         return Err("SQL queries do not accept multiple statements".into());
@@ -335,7 +316,7 @@ impl Database {
             OpenOptions::new(Arc::new(SqliteDialect)),
         )
         .and_then(|engine| engine.connect())
-        .map_err(|error| error.to_string())?;
+        .map_err(err_str)?;
         db.set_dqs_dml(false);
         db.set_temp_store(turso_core::TempStore::Memory);
         let run = |sql: &str| db.execute(sql).map_err(|error| format!("SQLite: {error}"));
@@ -390,7 +371,7 @@ impl Database {
                 quote(name),
                 vec!["?"; columns.len()].join(",")
             );
-            let mut statement = db.prepare(&insert).map_err(|error| error.to_string())?;
+            let mut statement = db.prepare(&insert).map_err(err_str)?;
             for (index, row) in items.iter().enumerate() {
                 consume(
                     &mut cells,
@@ -401,7 +382,7 @@ impl Database {
                 for (index, value) in (1..).zip(values) {
                     statement
                         .bind_at(NonZeroUsize::new(index).unwrap(), value)
-                        .map_err(|error| error.to_string())?;
+                        .map_err(err_str)?;
                 }
                 statement
                     .run_ignore_rows()
@@ -412,13 +393,13 @@ impl Database {
         run("COMMIT")?;
         let mut page_count = db
             .prepare("PRAGMA page_count")
-            .map_err(|error| error.to_string())?;
+            .map_err(err_str)?;
         let pages = page_count
             .run_one_step_blocking(|| Ok(()), || Ok(()))
-            .map_err(|error| error.to_string())?
+            .map_err(err_str)?
             .ok_or("SQLite did not report a page count")?
             .get::<i64>(0)
-            .map_err(|error| error.to_string())?;
+            .map_err(err_str)?;
         let bytes = usize::try_from(pages)
             .unwrap_or(usize::MAX)
             .saturating_mul(PAGE_BYTES);
@@ -465,7 +446,7 @@ impl Database {
             let template_parameters = matches!(parameters,Some(Value::Record(fields)) if fields.keys().any(|name|name.starts_with(ebi_core::sql::PARAMETER_PREFIX)));
             let query = read_only(sql, limits).and_then(|cmd| {
                 db.prepare_translated_cmd(cmd, sql)
-                    .map_err(|error| error.to_string())
+                    .map_err(err_str)
             });
             let mut statement = query.map_err(|error|if template_parameters{format!("SQL: {error}. Interpolation holes bind scalar values; use SqlIdent(name) for table/column names, and place value holes outside SQL quotes and comments")}else{format!("SQL: {error}")})?;
             check_columns(statement.num_columns(), limits, || {
@@ -507,7 +488,7 @@ impl Database {
                 let value = parameters.get(&name).ok_or_else(|| format!("missing SQL parameter :{name}; use {{value}} interpolation in a Template instead of a separate params argument"))?;
                 statement
                     .bind_at(index, value.clone())
-                    .map_err(|error| error.to_string())?;
+                    .map_err(err_str)?;
                 bound.insert(name);
             }
             if parameters.keys().any(|k| !bound.contains(k)) {
@@ -640,4 +621,8 @@ impl Databases {
             instructions,
         })
     }
+}
+
+fn err_str(e: impl std::fmt::Display) -> String {
+    e.to_string()
 }

@@ -86,10 +86,10 @@ impl Runtime<'_, '_> {
     pub(super) fn ensure_list_cell(&mut self, id: Id, span: Span) -> Result<(), Diagnostic> {
         if !self.animation.list_views.has_cell(id) {
             let Some(Stored::Cell(cell)) = self.cp.reactive.nodes.get(&id) else {
-                return Err(self.error("S140", "a timed list must be a mutable binding", span));
+                return self.fail("S140", "a timed list must be a mutable binding", span);
             };
             let Value::List(items) = &cell.value else {
-                return Err(self.error("S140", "a timed list requires List<T>", span));
+                return self.fail("S140", "a timed list requires List<T>", span);
             };
             self.animation
                 .set_list(id, items.clone())
@@ -113,7 +113,7 @@ impl Runtime<'_, '_> {
         };
         self.refresh_cell(id, expression.span)?;
         let Some(Stored::Cell(cell)) = self.cp.reactive.nodes.get(&id) else {
-            return Err(self.error("S140", "children must refer directly to a mut List<Element>; derived child topology is not supported", expression.span));
+            return self.fail("S140", "children must refer directly to a mut List<Element>; derived child topology is not supported", expression.span);
         };
         let Value::List(items) = &cell.value else {
             return Ok(false);
@@ -134,7 +134,7 @@ impl Runtime<'_, '_> {
         span: Span,
     ) -> Result<(), Diagnostic> {
         let Value::List(items) = value else {
-            return Err(self.error("S140", "a timed list assignment requires List<T>", span));
+            return self.fail("S140", "a timed list assignment requires List<T>", span);
         };
         self.ensure_list_cell(id, span)?;
         let (t, easing) = (self.cursor, Easing::default());

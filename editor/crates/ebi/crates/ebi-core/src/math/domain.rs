@@ -145,8 +145,8 @@ impl NumericDomain {
         let mut result = Self {
             unit: self.unit,
             integer: self.integer || other.integer,
-            lower: tighter_bound(self.lower, other.lower, true),
-            upper: tighter_bound(self.upper, other.upper, false),
+            lower: combine_bound(self.lower, other.lower, true, true),
+            upper: combine_bound(self.upper, other.upper, false, true),
             step: None,
         };
         // Canonical closed integer bounds also make empty integer intervals decidable.
@@ -213,8 +213,8 @@ impl NumericDomain {
         Some(Self {
             unit: self.unit,
             integer: self.integer,
-            lower: wider_bound(self.lower, other.lower, true),
-            upper: wider_bound(self.upper, other.upper, false),
+            lower: combine_bound(self.lower, other.lower, true, false),
+            upper: combine_bound(self.upper, other.upper, false, false),
             step: None,
         })
     }
@@ -245,28 +245,17 @@ impl NumericDomain {
 
 type Bound = Option<(Fraction, bool)>;
 
-fn tighter_bound(a: Bound, b: Bound, is_lower: bool) -> Bound {
+fn combine_bound(a: Bound, b: Bound, is_lower: bool, tighter: bool) -> Bound {
     match (a, b) {
-        (Some(a), Some(b)) => Some(if b.0 == a.0 {
-            (a.0, a.1 && b.1)
-        } else if (b.0 > a.0) == is_lower {
+        (Some(a), Some(b)) => Some(if a.0 == b.0 {
+            (a.0, if tighter { a.1 && b.1 } else { a.1 || b.1 })
+        } else if (b.0 > a.0) == (is_lower == tighter) {
             b
         } else {
             a
         }),
-        (a, b) => a.or(b),
+        (a, b) => tighter.then(|| a.or(b)).flatten(),
     }
-}
-
-fn wider_bound(a: Bound, b: Bound, is_lower: bool) -> Bound {
-    let (a, b) = (a?, b?);
-    Some(if a.0 == b.0 {
-        (a.0, a.1 || b.1)
-    } else if (a.0 < b.0) == is_lower {
-        a
-    } else {
-        b
-    })
 }
 
 fn snap_int_bound(bound: Bound, is_lower: bool) -> Option<Bound> {

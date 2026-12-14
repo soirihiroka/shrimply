@@ -217,7 +217,7 @@ fn mapping(value: &Value) -> Result<BTreeMap<String, String>, String> {
         _ => Err("column mappings require a named record or string-key dictionary".into()),
     }
 }
-fn frame(args: &imbl::OrdMap<String, Value>) -> Result<&Frame, String> {
+fn frame(args: &crate::prelude::ArgMap) -> Result<&Frame, String> {
     match args.get("frame") {
         Some(Value::DataFrame(frame)) => Ok(frame),
         Some(value) => Err(format!(
@@ -229,7 +229,7 @@ fn frame(args: &imbl::OrdMap<String, Value>) -> Result<&Frame, String> {
 }
 pub(crate) fn execute(
     name: &str,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     mut context: Context<'_>,
 ) -> Result<Value, String> {
     if name == "DataFrame" {
@@ -343,7 +343,7 @@ impl Materialization {
 }
 pub(crate) fn materialization(
     name: &str,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
 ) -> Result<Option<Materialization>, String> {
     if name == "len" {
         let frame = match args.get("items") {

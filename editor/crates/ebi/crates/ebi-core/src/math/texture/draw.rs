@@ -192,7 +192,7 @@ fn proof(element: &Arc<Element>) -> Result<Arc<Proof>, String> {
                 .bytes
                 .checked_add(MAX_BYTES - model_bytes)
                 .ok_or("Texture.draw model byte overflow")?;
-            let key = cache::stream_digest(
+            let key = crate::digest_json(
                 &crate::value_key::ValueKey(&Value::Element(element.clone())),
                 "Texture.draw content proof",
             )?;
@@ -220,7 +220,7 @@ pub(super) fn key(args: &Arguments) -> Result<Option<String>, String> {
     } else {
         String::new()
     };
-    cache::stream_digest(
+    crate::digest_json(
         &(Op::Draw, source.revision(), &proof.key, epoch),
         "Texture.draw cache proof",
     )

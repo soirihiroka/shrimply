@@ -11,7 +11,7 @@ impl Runtime<'_, '_> {
         span: Span,
     ) -> Result<Value, Diagnostic> {
         if !frame.groups.is_empty() {
-            return Err(self.error("S309", ebi_core::dataframe::GROUPED_ROWS_ERROR, span));
+            return self.fail("S309", ebi_core::dataframe::GROUPED_ROWS_ERROR, span);
         }
         let result = match index {
             Value::String(name) => frame.column(&name).map(|s| Value::Series(Arc::new(s))),

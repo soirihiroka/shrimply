@@ -230,13 +230,10 @@ impl Surface {
         Ok(Some(Self::BuiltIn(
             render::materials::Ripple {
                 tint: panko::Color::from(ripple.tint.srgba()?),
-                origin: [
-                    to_f64(ripple.origin[0])? as f32,
-                    to_f64(ripple.origin[1])? as f32,
-                ],
-                progress: to_f64(ripple.phase)? as f32,
+                origin: [geometry::f32_frac(ripple.origin[0])?, geometry::f32_frac(ripple.origin[1])?],
+                progress: geometry::f32_frac(ripple.phase)?,
                 elapsed_ms: (to_f64(ripple.elapsed)? * 1000.) as f32,
-                grain: to_f64(ripple.grain)? as f32,
+                grain: geometry::f32_frac(ripple.grain)?,
             }
             .material(),
         )))
@@ -262,6 +259,48 @@ impl Surface {
         match self {
             Self::BuiltIn(_) => 1,
             Self::Shader { work, .. } => (*work).max(1),
+        }
+    }
+}
+
+impl Image {
+    fn render_image(&self) -> render::Image<'_> {
+        match self {
+            Self::Bitmap(image) => render::Image::Bitmap {
+                revision: image.revision(),
+                size: [image.width(), image.height()],
+                pixels: image.pixels(),
+                sampling: render::ImageSampling::Nearest,
+                premultiplied: false,
+            },
+            #[cfg(target_arch = "wasm32")]
+            Self::WebVideo { frame, depth: false } if let Some(texture) = frame.external_texture() => {
+                render::Image::ExternalVideo(texture, render::ImageSampling::Linear)
+            }
+            #[cfg(target_arch = "wasm32")]
+            Self::WebVideo { frame, .. } => match frame.data() {
+                ika::video::BrowserVideo::External(video) => render::Image::WebVideo {
+                    frame: video,
+                    id: frame.id(),
+                    sampling: render::ImageSampling::Linear,
+                },
+                ika::video::BrowserVideo::Texture { view, premultiplied } => render::Image::Texture {
+                    view,
+                    sampling: render::ImageSampling::Linear,
+                    premultiplied: *premultiplied,
+                },
+            },
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::NativeVideo(video) => render::Image::Input(video.frame.id()),
+            Self::Shader(image) => render::Image::Shader {
+                identity: Arc::as_ptr(image) as usize,
+                shader: render::Shader {
+                    wgsl: &image.kernel.wgsl,
+                    inputs: &image.kernel.inputs,
+                    size: image.size,
+                    groups: math::texture::shader::workgroups(image.size),
+                },
+            },
         }
     }
 }
@@ -320,66 +359,26 @@ impl render::DrawCommand for Command {
                         width: *width,
                     },
                 },
-                Payload::Plain | Payload::Face(_) | Payload::Image(_) => render::Command::Draw {
+                Payload::Plain => render::Command::Draw {
                     geometry: &draw.geometry,
-                    projection: match &draw.payload {
-                        Payload::Face(f) => Some(render::Projection {
-                            positions: &f.positions,
-                            normals: &f.normals,
-                            zoom: f.zoom,
-                            weight_z: f.weight_z,
-                            clip_depth: f.clip_depth,
-                        }),
-                        _ => None,
-                    },
-                    image: match &draw.payload {
-                        Payload::Image(image) => Some(match image {
-                            Image::Bitmap(image) => render::Image::Bitmap {
-                                revision: image.revision(),
-                                size: [image.width(), image.height()],
-                                pixels: image.pixels(),
-                                sampling: render::ImageSampling::Nearest,
-                                premultiplied: false,
-                            },
-                            #[cfg(target_arch = "wasm32")]
-                            Image::WebVideo {
-                                frame,
-                                depth: false,
-                            } if let Some(texture) = frame.external_texture() => {
-                                render::Image::ExternalVideo(texture, render::ImageSampling::Linear)
-                            }
-                            #[cfg(target_arch = "wasm32")]
-                            Image::WebVideo { frame, .. } => match frame.data() {
-                                ika::video::BrowserVideo::External(video) => {
-                                    render::Image::WebVideo {
-                                        frame: video,
-                                        id: frame.id(),
-                                        sampling: render::ImageSampling::Linear,
-                                    }
-                                }
-                                ika::video::BrowserVideo::Texture {
-                                    view,
-                                    premultiplied,
-                                } => render::Image::Texture {
-                                    view,
-                                    sampling: render::ImageSampling::Linear,
-                                    premultiplied: *premultiplied,
-                                },
-                            },
-                            #[cfg(not(target_arch = "wasm32"))]
-                            Image::NativeVideo(video) => render::Image::Input(video.frame.id()),
-                            Image::Shader(image) => render::Image::Shader {
-                                identity: Arc::as_ptr(image) as usize,
-                                shader: render::Shader {
-                                    wgsl: &image.kernel.wgsl,
-                                    inputs: &image.kernel.inputs,
-                                    size: image.size,
-                                    groups: math::texture::shader::workgroups(image.size),
-                                },
-                            },
-                        }),
-                        _ => None,
-                    },
+                    projection: None,
+                    image: None,
+                },
+                Payload::Face(f) => render::Command::Draw {
+                    geometry: &draw.geometry,
+                    projection: Some(render::Projection {
+                        positions: &f.positions,
+                        normals: &f.normals,
+                        zoom: f.zoom,
+                        weight_z: f.weight_z,
+                        clip_depth: f.clip_depth,
+                    }),
+                    image: None,
+                },
+                Payload::Image(image) => render::Command::Draw {
+                    geometry: &draw.geometry,
+                    projection: None,
+                    image: Some(image.render_image()),
                 },
             },
             Self::Layer {
@@ -1166,47 +1165,29 @@ impl<'a> Drawing<'a> {
             },
             None => (None, None),
         };
+        let paint = |drawing: &mut Self, kind| {
+            drawing.paint_path(context, bounds, path, opacity, Some(hit.clone()), kind)
+        };
         if let Some(surface) = background {
-            self.paint_path(
-                context,
-                bounds,
-                path,
-                opacity,
-                Some(hit.clone()),
-                PathKind::Surface(surface),
-            )?;
+            paint(self, PathKind::Surface(surface))?;
         }
         match element.geometry.stroke_width() {
             Some(width) => {
-                let stroke = stroke_opts(to_f64(width)? as f32, element.layout.stroke_style);
-                self.paint_path(
-                    context,
-                    bounds,
-                    path,
-                    opacity,
-                    Some(hit.clone()),
-                    PathKind::Stroke(&element.fill, stroke),
-                )?;
+                let stroke = stroke_opts(geometry::f32_frac(width)?, element.layout.stroke_style);
+                paint(self, PathKind::Stroke(&element.fill, stroke))?;
             }
             None if progress >= 1. => {
                 let marker = match element.geometry.as_ref() {
                     Geometry::Circle { radius } if element.layout.projected_anchor => Some(*radius),
                     _ => None,
                 };
-                self.paint_path(
-                    context,
-                    bounds,
-                    path,
-                    opacity,
-                    Some(hit.clone()),
-                    PathKind::Fill(&element.fill, marker),
-                )?;
+                paint(self, PathKind::Fill(&element.fill, marker))?;
             }
             _ => {
                 let clipped = context.clipped(bounds);
                 let mut fill = element.fill.clone();
                 let layer_opacity = if let Paint::Solid(color) = &mut fill {
-                    let alpha = to_f64(color.0.a)? as f32;
+                    let alpha = geometry::f32_frac(color.0.a)?;
                     color.0.a = 1.into();
                     alpha * opacity
                 } else {
@@ -1226,23 +1207,14 @@ impl<'a> Drawing<'a> {
                                 )
                             }
                         };
-                        drawing.paint_path(
-                            &clipped,
-                            bounds,
-                            fill_path,
-                            alpha * fill_alpha,
-                            Some(hit.clone()),
-                            PathKind::Fill(&fill, None),
-                        )?;
                         let trace = trace_path.as_ref().unwrap_or(fill_path);
-                        drawing.paint_path(
-                            &clipped,
-                            bounds,
-                            trace,
-                            alpha * trace_alpha,
-                            Some(hit.clone()),
-                            PathKind::Stroke(&fill, draw::stroke_options(1.)),
-                        )
+                        for (p, a, kind) in [
+                            (fill_path, alpha * fill_alpha, PathKind::Fill(&fill, None)),
+                            (trace, alpha * trace_alpha, PathKind::Stroke(&fill, draw::stroke_options(1.))),
+                        ] {
+                            drawing.paint_path(&clipped, bounds, p, a, Some(hit.clone()), kind)?;
+                        }
+                        Ok(())
                     };
                     if context.depth.is_some() {
                         draw(self, layer_opacity)?;
@@ -1259,25 +1231,11 @@ impl<'a> Drawing<'a> {
             .and_then(|r| Surface::ripple(r).transpose())
             .transpose()?;
         for surface in [foreground, ripple].into_iter().flatten() {
-            self.paint_path(
-                context,
-                bounds,
-                path,
-                opacity,
-                Some(hit.clone()),
-                PathKind::Surface(surface),
-            )?;
+            paint(self, PathKind::Surface(surface))?;
         }
         if let Some(stroke) = &element.stroke {
-            let opts = stroke_opts(to_f64(stroke.width)? as f32, element.layout.stroke_style);
-            self.paint_path(
-                context,
-                bounds,
-                path,
-                opacity,
-                Some(hit),
-                PathKind::Stroke(&stroke.paint, opts),
-            )?;
+            let opts = stroke_opts(geometry::f32_frac(stroke.width)?, element.layout.stroke_style);
+            paint(self, PathKind::Stroke(&stroke.paint, opts))?;
         }
         Ok(())
     }

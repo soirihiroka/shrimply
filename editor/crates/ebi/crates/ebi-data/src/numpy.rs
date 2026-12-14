@@ -284,43 +284,26 @@ impl Parsed<'_> {
             }
         }
         let bits = u64::from_le_bytes(padded);
-        let as_data = *inner == Type::Data;
-        let value = match kind {
-            b'u' => {
-                if as_data {
-                    return Ok(Value::Data(serde_json::Value::from(bits).into()));
-                }
-                Fraction::from(bits)
-            }
+        let (value, json) = match kind {
+            b'u' => (Fraction::from(bits), serde_json::Value::from(bits)),
             b'i' => {
                 let shift = 64 - width * 8;
                 let signed = ((bits << shift) as i64) >> shift;
-                if as_data {
-                    return Ok(Value::Data(serde_json::Value::from(signed).into()));
-                }
-                Fraction::from(signed)
+                (Fraction::from(signed), serde_json::Value::from(signed))
             }
             b'f' => {
-                let float = if width == 4 {
-                    f32::from_bits(bits as u32) as f64
-                } else {
-                    f64::from_bits(bits)
-                };
-                if !float.is_finite() {
-                    return Err("NPY contains non-finite value".into());
+                let float = if width == 4 { f32::from_bits(bits as u32) as f64 } else { f64::from_bits(bits) };
+                let num = serde_json::Number::from_f64(float).ok_or("NPY contains non-finite value")?;
+                if *inner == Type::Data {
+                    return Ok(Value::Data(serde_json::Value::Number(num).into()));
                 }
-                if as_data {
-                    return Ok(Value::Data(
-                        serde_json::Number::from_f64(float)
-                            .map(serde_json::Value::Number)
-                            .ok_or("NPY contains non-finite value")?
-                            .into(),
-                    ));
-                }
-                ebi_core::math::from_f64(float)?
+                (ebi_core::math::from_f64(float)?, serde_json::Value::Number(num))
             }
             _ => return Err("unsupported NPY kind".into()),
         };
+        if *inner == Type::Data {
+            return Ok(Value::Data(json.into()));
+        }
         let decoded = if *inner == Type::Fraction {
             Value::Fraction(value)
         } else {

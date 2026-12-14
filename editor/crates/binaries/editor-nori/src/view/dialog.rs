@@ -205,19 +205,28 @@ pub(super) fn draw(
 pub(super) fn draw_picker(dialog: &mut Dialog, ui: &mut Ui<'_>, panel: Rect) {
     use ika::fonts::typography::HeadingLevel;
     use nori_ui::{Label, button::Radius};
-    let header = Rect::from_min_size(panel.min, vec2(panel.width(), 48.));
+    let header_style = ui.theme.header_style();
+    let header = Rect::from_min_size(panel.min, vec2(panel.width(), header_style.height));
     ui.window_handle(header);
     let session = dialog.picker.as_mut().unwrap();
     let field = dialog.input.as_mut().unwrap();
     let side = if panel.width() <= 430. { 12. } else { 24. };
     let left = panel.left() + side;
     let right = panel.right() - side;
+    let traffic = matches!(
+        header_style.caption,
+        nori_ui::theme::CaptionStyle::TrafficLights
+    );
+    let leading_close = cfg!(target_os = "macos") || traffic;
     #[cfg(any(target_os = "linux", target_arch = "wasm32"))]
     {
-        let start = Rect::from_center_size(
-            vec2(panel.left() + 26., header.center().y),
-            Vec2::splat(34.),
-        );
+        // Avoid overlapping the leading close traffic light when TrafficLights is active.
+        let sample_x = if leading_close {
+            panel.right() - 26.
+        } else {
+            panel.left() + 26.
+        };
+        let start = Rect::from_center_size(vec2(sample_x, header.center().y), Vec2::splat(34.));
         if session.sampling() {
             ui.draw(nori_ui::Spinner::default(), start);
         } else {
@@ -240,16 +249,38 @@ pub(super) fn draw_picker(dialog: &mut Dialog, ui: &mut Ui<'_>, panel: Rect) {
             ),
         ),
     );
-    ui.draw(
-        Button::new("Cancel", Action::Dismiss)
-            .radius(Radius::Full)
-            .style(ButtonStyle::SURFACE)
-            .child(Icon::new("window-close-symbolic")),
-        Rect::from_center_size(
-            vec2(panel.right() - 24., header.center().y),
-            Vec2::splat(24.),
-        ),
-    );
+    #[cfg(not(target_os = "macos"))]
+    if leading_close {
+        let close = Rect::from_center_size(
+            vec2(
+                panel.left() + header_style.inset + header_style.button_size.x * 0.5,
+                header.center().y,
+            ),
+            header_style.button_size,
+        );
+        let hovered = ui.pointer.position.is_some_and(|p| close.contains(p));
+        nori_ui::window_header::traffic_button(
+            ui,
+            "Cancel",
+            Action::Dismiss,
+            nori_ui::Caption::Close,
+            close,
+            hovered,
+            false,
+        );
+    } else {
+        ui.draw(
+            Button::new("Cancel", Action::Dismiss)
+                .radius(Radius::Full)
+                .style(ButtonStyle::SURFACE)
+                .child(Icon::new("window-close-symbolic")),
+            Rect::from_center_size(
+                vec2(panel.right() - 24., header.center().y),
+                Vec2::splat(24.),
+            ),
+        );
+    }
+    let _ = leading_close;
     let layout = session.picker.layout(right - left);
     let height = layout.height;
     // In the side-by-side layout, actions fit below the palette. In a

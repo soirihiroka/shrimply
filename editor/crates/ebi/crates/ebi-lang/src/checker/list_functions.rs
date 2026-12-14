@@ -27,7 +27,7 @@ impl Checker<'_> {
                 if def.callback.is_none_or(|cb| cb.name != param.name) {
                     self.expect(expected, &ty, value.span)?;
                 } else {
-                    if ty.signatures().is_empty() { return Err(self.error("S106", format!("{} requires a function, such as items.map(fn(value:Number):Number {{ return value * 2 }}); found {ty}", param.name), value.span)); }
+                    if ty.signatures().is_empty() { return self.fail("S106", format!("{} requires a function, such as items.map(fn(value:Number):Number {{ return value * 2 }}); found {ty}", param.name), value.span); }
                 }
                 ty
             } else {
@@ -41,7 +41,7 @@ impl Checker<'_> {
                 })
             });
             if bounds[2] == Some(Some(0)) {
-                return Err(self.error("S106", "slice step must be nonzero", expr.span));
+                return self.fail("S106", "slice step must be nonzero", expr.span);
             }
             return match &actuals[0] {
                 ty @ Type::Array(_) => Ok(ty.clone()),
@@ -67,16 +67,16 @@ impl Checker<'_> {
                     Ok(Type::List(inner.clone(), out))
                 }
                 ty => {
-                    return Err(self.error(
+                    return self.fail(
                         "S106",
                         format!("slicing requires List or Array, found {ty}"),
                         expr.span,
-                    ));
+                    );
                 }
             };
         }
         let Type::List(inner, input_length) = &actuals[0] else {
-            return Err(self.error("S106", "List method receiver must be List<T>", expr.span));
+            return self.fail("S106", "List method receiver must be List<T>", expr.span);
         };
         let (input_length, inner) = (*input_length, inner.as_ref().clone());
         let arg = |name| param_index(builtin, name).map(|i| &actuals[i]);
@@ -97,7 +97,7 @@ impl Checker<'_> {
                 .qualified_name()
                 .is_some_and(|n| crate::analysis::constructor_name(&n, &self.checked.schemas))
             {
-                return Err(self.error("S106", "List callbacks must be declared fn helpers; wrap the type constructor in a function", cb_expr.span));
+                return self.fail("S106", "List callbacks must be declared fn helpers; wrap the type constructor in a function", cb_expr.span);
             }
             let arguments = if cb.arity == 1 {
                 vec![inner.clone()]
@@ -135,7 +135,7 @@ impl Checker<'_> {
                         sig.parameters.iter().zip(&arguments).enumerate()
                     {
                         if param.kind == BindingKind::Sig {
-                            return Err(self.error("S106", "List callbacks receive snapshot values; use a let or mut parameter instead of sig", cb_expr.span));
+                            return self.fail("S106", "List callbacks receive snapshot values; use a let or mut parameter instead of sig", cb_expr.span);
                         }
                         let wanted = self.substitute(&param.ty, &bindings, cb_expr.span)?;
                         let converted = (!wanted.accepts(actual))
@@ -186,7 +186,7 @@ impl Checker<'_> {
                                      params: Vec<Type>|
              -> Result<(), Diagnostic> {
                 if substitutions.as_ref().is_some_and(|prev| prev != &bindings) {
-                    return Err(self.error("S106", "callback clauses infer conflicting generic substitutions; use one compatible generic schema across clauses", cb_expr.span));
+                    return self.fail("S106", "callback clauses infer conflicting generic substitutions; use one compatible generic schema across clauses", cb_expr.span);
                 }
                 substitutions = Some(bindings);
                 if accumulating {
@@ -232,7 +232,7 @@ impl Checker<'_> {
                 }
             }
             if results.is_empty() {
-                return Err(self.error("S106", format!("{} callback does not accept the list's {} arguments: {}", builtin.name, join_types(&arguments), if reasons.is_empty() {
+                return self.fail("S106", format!("{} callback does not accept the list's {} arguments: {}", builtin.name, join_types(&arguments), if reasons.is_empty() {
                     format!(
                         "expected a declared callback accepting {} positional arguments; found {}",
                         arguments.len(),
@@ -240,7 +240,7 @@ impl Checker<'_> {
                     )
                 } else {
                     reasons.join("; ")
-                }), cb_expr.span));
+                }), cb_expr.span);
             }
             if input_length != ListLength::Exact(0) {
                 let mut covered = arguments.clone();
@@ -248,14 +248,14 @@ impl Checker<'_> {
                     let contract =
                         self.union_types(accumulator_types.iter().cloned(), "S106", cb_expr.span)?;
                     if !accepts_argument(&contract, &reachable) {
-                        return Err(self.error("S106", format!("{} accumulator contract is not closed: reachable values {reachable} must all be accepted by {contract}", builtin.name), cb_expr.span));
+                        return self.fail("S106", format!("{} accumulator contract is not closed: reachable values {reachable} must all be accepted by {contract}", builtin.name), cb_expr.span);
                     }
                     covered[0] = reachable;
                 }
                 if !callback_coverage(&domains, &covered, self.type_budget)
                     .map_err(self.err("S106", cb_expr.span))?
                 {
-                    return Err(self.error("S106", format!("{} callback clauses do not cover every combination of argument types {}; add clauses accepting the missing cases or use one helper with a complete input contract", builtin.name, join_types(&covered)), cb_expr.span));
+                    return self.fail("S106", format!("{} callback clauses do not cover every combination of argument types {}; add clauses accepting the missing cases or use one helper with a complete input contract", builtin.name, join_types(&covered)), cb_expr.span);
                 }
             }
             let stored = self.copy_substitutions(&substitutions.unwrap_or_default(), expr.span)?;
@@ -331,11 +331,11 @@ impl Checker<'_> {
                         (Vec::new(), None::<ListLength>),
                         |(mut elems, each), alt| {
                             let Type::List(inner, len) = alt else {
-                                return Err(self.error(
+                                return self.fail(
                                     "S106",
                                     format!("flat_map callback must return List<U>, found {alt}"),
                                     expr.span,
-                                ));
+                                );
                             };
                             elems.push(*inner);
                             Ok((
@@ -380,13 +380,13 @@ impl Checker<'_> {
             Sort | Unique => {
                 let key = callback.as_ref().unwrap_or(&inner);
                 if !ordered(key) {
-                    return Err(self.error("S106", format!("{} needs ordered numeric or String keys, found {key}; use key= a declared projection function for records", builtin.name), expr.span));
+                    return self.fail("S106", format!("{} needs ordered numeric or String keys, found {key}; use key= a declared projection function for records", builtin.name), expr.span);
                 }
                 list(inner)
             }
             BisectLeft | BisectRight => {
                 if !ordered(&inner) {
-                    return Err(self.error("S106", format!("{} requires an ascending list of ordered numeric or String values; found {inner}", builtin.name), expr.span));
+                    return self.fail("S106", format!("{} requires an ascending list of ordered numeric or String values; found {inner}", builtin.name), expr.span);
                 }
                 Type::number()
             }

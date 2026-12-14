@@ -57,7 +57,7 @@ pub(crate) fn resource(path: &str, asset: Arc<media::Asset>) -> Result<Value, St
 
 fn image(
     name: &str,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     context: native::Context<'_>,
 ) -> Result<Value, String> {
     let a = Args::new(args);
@@ -80,7 +80,7 @@ fn image(
 
 fn icon(
     name: &str,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     context: native::Context<'_>,
 ) -> Result<Value, String> {
     let a = Args::named(args, "Icon");
@@ -94,7 +94,7 @@ fn icon(
 
 fn sized_element(
     name: &str,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     context: native::Context<'_>,
     asset: Arc<media::Asset>,
     fit: media::Fit,

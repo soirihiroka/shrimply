@@ -236,7 +236,7 @@ impl Cast {
     }
 }
 
-fn parse_number(text: &str) -> Result<Fraction, String> {
+pub fn parse_number(text: &str) -> Result<Fraction, String> {
     let text = text.strip_prefix('+').unwrap_or(text);
     if text.ends_with(['s', 'm']) {
         let n = crate::Number::parse(text)?;
@@ -248,13 +248,16 @@ fn parse_number(text: &str) -> Result<Fraction, String> {
     }
     if let Some((mantissa, exp)) = text.split_once(['e', 'E']) {
         let exp: i32 = exp.parse().map_err(|_| "invalid decimal exponent")?;
+        if exp.unsigned_abs() > 308 {
+            return Err("numeric exponent exceeds supported range".into());
+        }
         let scale = power(Fraction::from(10), Fraction::from(exp))?;
         return decimal(mantissa)?
             .checked_mul(&scale)
             .ok_or_else(|| "decimal overflow".into());
     }
-    if text.contains('/') {
-        text.parse().map_err(|_| "invalid fraction".into())
+    if let Some((a, b)) = text.split_once('/') {
+        crate::math::arithmetic("/", decimal(a)?, decimal(b)?)
     } else {
         decimal(text)
     }

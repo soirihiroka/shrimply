@@ -5,6 +5,7 @@ edition = "2024"
 
 [dependencies]
 base64.workspace = true
+branches.workspace = true
 bytes.workspace = true
 futures-util.workspace = true
 http.workspace = true
@@ -12,8 +13,6 @@ http-body-util.workspace = true
 mdns-sd.workspace = true
 ring = "0.17"
 rmp-serde.workspace = true
-branches.workspace = true
-turso.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde-value.workspace = true
 serde_json.workspace = true
@@ -29,6 +28,7 @@ tonic.workspace = true
 tonic-web = "0.14"
 tower-http = {version = "0.6", features=["cors"]}
 tower.workspace = true
+turso.workspace = true
 url.workspace = true
 uuid = { workspace = true, features = ["serde", "v4"] }
 

@@ -1288,23 +1288,30 @@ impl Value {
             .collect::<Result<Vec<_>, String>>()?;
         Ok((values, unit.unwrap_or(Unit::Number)))
     }
-    pub fn vec2(&self) -> Result<Vec2, String> {
+    pub fn fixed_vector<const N: usize>(&self) -> Result<([f64; N], Unit), String> {
         let values = self.list()?;
-        if values.len() != 2 {
+        if values.len() != N {
             return Err(format!(
-                "expected a numeric List of length 2, found {} items",
+                "expected a numeric List of length {N}, found {} items",
                 values.len()
             ));
         }
-        let x = values[0].number()?;
-        let y = values[1].number()?;
-        if x.unit != y.unit {
-            return Err("coordinate List components must have matching units".into());
+        let mut out = [0.0; N];
+        let mut unit = Unit::Number;
+        for (i, item) in values.iter().enumerate() {
+            let n = item.number()?;
+            if i == 0 {
+                unit = n.unit;
+            } else if n.unit != unit {
+                return Err("coordinate List components must have matching units".into());
+            }
+            out[i] = crate::math::to_f64(n.value)?;
         }
-        Ok(Vec2 {
-            values: [crate::math::to_f64(x.value)?, crate::math::to_f64(y.value)?],
-            unit: x.unit,
-        })
+        Ok((out, unit))
+    }
+    pub fn vec2(&self) -> Result<Vec2, String> {
+        let (values, unit) = self.fixed_vector::<2>()?;
+        Ok(Vec2 { values, unit })
     }
     pub fn from_vector(values: Vec<f64>, unit: Unit) -> Result<Self, String> {
         let values = values

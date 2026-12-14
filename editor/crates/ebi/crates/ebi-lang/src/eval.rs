@@ -69,9 +69,7 @@ impl<'a> CacheDependency<'a> {
     }
 }
 
-fn span_key(span: Span) -> (usize, usize) {
-    (span.start, span.end)
-}
+use crate::ast::span_key;
 fn zero_hold_plan() -> Arc<ebi_core::plan::Animation> {
     Arc::new(ebi_core::plan::Animation::new(ebi_core::plan::Node::Hold(
         Some(Fraction::from(0)),
@@ -642,6 +640,9 @@ impl<'a, 's> Runtime<'a, 's> {
             .map(|ty| ty.substitute(&self.type_bindings))
             .ok_or_else(|| self.error("S301", missing, span))
     }
+    pub(super) fn fail<T>(&self, code: &str, msg: impl Into<String>, span: Span) -> Result<T, Diagnostic> {
+        Err(self.error(code, msg, span))
+    }
     pub(super) fn err<M: Into<String>>(
         &self,
         code: &'static str,
@@ -853,7 +854,7 @@ impl<'a, 's> Runtime<'a, 's> {
             self.report_evaluation(Some(span));
         }
         if self.cp.logical_operations > self.limits.max_operations {
-            return Err(self.error("S303",format!("preparation exceeded {} operations. All loops are bounded, but their combined work is too large; reduce counts or move invariant work out of loops.",self.limits.max_operations),span));
+            return self.fail("S303",format!("preparation exceeded {} operations. All loops are bounded, but their combined work is too large; reduce counts or move invariant work out of loops.",self.limits.max_operations),span);
         }
         Ok(())
     }
@@ -866,7 +867,7 @@ impl<'a, 's> Runtime<'a, 's> {
         self.statistics.native_work = self.statistics.native_work.saturating_add(amount);
         self.statistics.operations = self.statistics.operations.saturating_add(amount);
         if self.cp.logical_native_work > self.limits.max_native_work {
-            return Err(self.error("S303", format!("preparation exceeded its native work budget: {} work units, limit {}. Reduce native samples, resolution, or repeated computation; the host can configure max_native_work independently of the DSL operation limit.", self.cp.logical_native_work, self.limits.max_native_work),span));
+            return self.fail("S303", format!("preparation exceeded its native work budget: {} work units, limit {}. Reduce native samples, resolution, or repeated computation; the host can configure max_native_work independently of the DSL operation limit.", self.cp.logical_native_work, self.limits.max_native_work),span);
         }
         Ok(())
     }
@@ -1123,11 +1124,11 @@ impl<'a, 's> Runtime<'a, 's> {
                     }
                 }
                 _ => {
-                    return Err(self.error(
+                    return self.fail(
                         "S301",
                         "definition in executable block",
                         statement.span,
-                    ));
+                    );
                 }
             }
             let count = self.statistics.interpreted_operations - before;
@@ -1154,14 +1155,14 @@ impl<'a, 's> Runtime<'a, 's> {
         scope_for: impl Fn(usize) -> Env,
     ) -> Result<Option<Value>, Diagnostic> {
         if count > self.limits.max_iterations {
-            return Err(self.error(
+            return self.fail(
                 "S303",
                 format!(
                     "{tag} count {count} exceeds iteration limit {}",
                     self.limits.max_iterations
                 ),
                 span,
-            ));
+            );
         }
         let site = self.instance_site(span);
         for index in 0..count {
@@ -1265,7 +1266,7 @@ impl<'a, 's> Runtime<'a, 's> {
         self.statistics.evaluated_expressions += 1;
         self.depth += 1;
         if self.depth > self.limits.max_call_depth * 4 {
-            return Err(self.error("S303", "expression evaluation depth exceeded", expr.span));
+            return self.fail("S303", "expression evaluation depth exceeded", expr.span);
         }
         let result = self.expression_inner(expr, env);
         self.depth -= 1;
@@ -1427,11 +1428,11 @@ impl<'a, 's> Runtime<'a, 's> {
                         )
                         .is_some()
                     {
-                        return Err(self.error(
+                        return self.fail(
                             "S305",
                             format!("duplicate dictionary key {name:?}"),
                             key.span,
-                        ));
+                        );
                     }
                 }
                 Ok(Value::Dict(out))
@@ -1662,7 +1663,7 @@ impl<'a, 's> Runtime<'a, 's> {
                                 .name
                                 .clone();
                             if crate::charts::fixed_axes(&name) && self.signal_in(base, env) {
-                                return Err(self.error("S140", "plot geometry uses fixed axes; bind the axes with let and animate the data, viewport, or camera", base.span));
+                                return self.fail("S140", "plot geometry uses fixed axes; bind the axes with let and animate the data, viewport, or camera", base.span);
                             }
                             receiver = Some(self.expression(base, env)?);
                             Some(name)
@@ -1742,7 +1743,7 @@ impl<'a, 's> Runtime<'a, 's> {
                     .last()
                     .map(|(_, scope)| scope.sampled);
                 let Value::Function { key, .. } = self.expression(callee, env)? else {
-                    return Err(self.error("S305", "expected callable function", expr.span));
+                    return self.fail("S305", "expected callable function", expr.span);
                 };
 
                 let result = self.with_reactive_scope(|rt| {
@@ -1876,14 +1877,14 @@ impl<'a, 's> Runtime<'a, 's> {
         self.observe_bound_signals(&group.bound);
         let active_key = group.definition.as_deref().unwrap_or(key);
         if self.active_calls.iter().any(|active| active == active_key) {
-            return Err(self.error(
+            return self.fail(
                 "S111",
                 format!("recursive call to '{key}' is forbidden; use bounded for/repeat"),
                 span,
-            ));
+            );
         }
         if self.depth >= self.limits.max_call_depth {
-            return Err(self.error("S303", "bounded function call depth exceeded", span));
+            return self.fail("S303", "bounded function call depth exceeded", span);
         }
         let mut ordered = order_values(
             evaluated,

@@ -33,16 +33,25 @@ impl Op {
         Self::PathPoint,
     ];
 
+    pub const AXIS_METHODS: &'static [(&'static str, Self)] = &[
+        ("Axes.c2p", Self::ToPlane),
+        ("Axes.coords_to_point", Self::ToPlane),
+        ("Axes.n2p", Self::ToPlane),
+        ("Axes.p2c", Self::FromPlane),
+        ("Axes.point_to_coords", Self::FromPlane),
+        ("Axes.p2n", Self::FromPlane),
+        ("Axes.polar_to_point", Self::FromPolar),
+        ("Axes.point_to_polar", Self::ToPolar),
+        ("ThreeDAxes.coords_to_point", Self::ToWorld),
+        ("ThreeDAxes.c2p", Self::ToWorld),
+        ("ThreeDAxes.point_to_coords", Self::FromWorld),
+        ("ThreeDAxes.p2c", Self::FromWorld),
+    ];
+
     pub fn from_method(name: &str) -> Option<Self> {
-        Some(match name {
-            "Axes.c2p" | "Axes.coords_to_point" | "Axes.n2p" => Self::ToPlane,
-            "Axes.p2c" | "Axes.point_to_coords" | "Axes.p2n" => Self::FromPlane,
-            "Axes.polar_to_point" => Self::FromPolar,
-            "Axes.point_to_polar" => Self::ToPolar,
-            "ThreeDAxes.coords_to_point" | "ThreeDAxes.c2p" => Self::ToWorld,
-            "ThreeDAxes.point_to_coords" | "ThreeDAxes.p2c" => Self::FromWorld,
-            _ => return None,
-        })
+        Self::AXIS_METHODS
+            .iter()
+            .find_map(|&(candidate, op)| (candidate == name).then_some(op))
     }
 
     pub fn declaration(self) -> (&'static str, &'static str) {

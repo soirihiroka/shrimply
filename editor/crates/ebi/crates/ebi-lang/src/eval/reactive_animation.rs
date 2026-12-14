@@ -44,7 +44,7 @@ impl Runtime<'_, '_> {
         self.refresh_cell(id, span)?;
         if !self.animation.reactive.has_cell(id) {
             let Some(Stored::Cell(cell)) = self.cp.reactive.nodes.get(&id) else {
-                return Err(self.error("S140", "animation target must be a mutable cell", span));
+                return self.fail("S140", "animation target must be a mutable cell", span);
             };
             self.animation
                 .reactive
@@ -81,18 +81,18 @@ impl Runtime<'_, '_> {
             };
             if name == builtin.parameters[0].name {
                 let ExprKind::Name(name) = &expression.kind else {
-                    return Err(self.error(
+                    return self.fail(
                         "S140",
                         "animate target must name a mutable binding",
                         expression.span,
-                    ));
+                    );
                 };
                 let Some(Binding::Reactive(id)) = env.get(name) else {
-                    return Err(self.error(
+                    return self.fail(
                         "S140",
                         format!("animate target '{name}' must be declared with mut"),
                         expression.span,
-                    ));
+                    );
                 };
                 self.ensure_animated_cell(*id, span)?;
                 target = Some(*id);
@@ -104,11 +104,11 @@ impl Runtime<'_, '_> {
         let curve = match values.remove("curve") {
             Some(Value::Curve(curve)) => Some(curve),
             Some(_) => {
-                return Err(self.error(
+                return self.fail(
                     "S140",
                     "animate curve must be a typed Curve(keys=...)",
                     span,
-                ));
+                );
             }
             None => None,
         };
@@ -121,7 +121,7 @@ impl Runtime<'_, '_> {
                 )
             })?;
             if values.contains_key("ease") {
-                return Err(self.error("S140", "keyframed curves define their own time handles; remove ease= or adjust Keyframe handles", span));
+                return self.fail("S140", "keyframed curves define their own time handles; remove ease= or adjust Keyframe handles", span);
             }
             Some(d)
         } else {
@@ -238,7 +238,7 @@ impl Runtime<'_, '_> {
                     && !matches!(expr.kind, ExprKind::List(_))
                     && (self.signal_in(expr, env) || !observed.is_empty())
                 {
-                    return Err(self.error("S140", "Plot requires fixed children; animate the signals that position or draw the children", expr.span));
+                    return self.fail("S140", "Plot requires fixed children; animate the signals that position or draw the children", expr.span);
                 }
                 if name != "Plot" && self.bind_list_children(element, expr, env)? {
                     continue;
@@ -255,7 +255,7 @@ impl Runtime<'_, '_> {
                                     .and_then(|method| prelude::builtin(&method.name)),
                             }.is_some_and(|builtin| builtin.result == Type::Element));
                         if !native && self.signal_in(child, env) {
-                            return Err(self.error("S140","reactive child topology is unsupported; animate properties of a fixed child, or snapshot the child choice with let before placing it in children",child.span));
+                            return self.fail("S140","reactive child topology is unsupported; animate properties of a fixed child, or snapshot the child choice with let before placing it in children",child.span);
                         }
                     }
                     continue;
@@ -274,11 +274,11 @@ impl Runtime<'_, '_> {
                     "text" | "font" | "font_size" | "font_weight" | "color" | "display"
                 )
             {
-                return Err(self.error(
+                return self.fail(
                     "S140",
                     format!("Tex {label} needs a fixed value; snapshot the input with let and use .edit() to animate formula changes"),
                     expr.span,
-                ));
+                );
             }
             if matches!(name, "Axes.plot" | "FunctionGraph") && label == "parameter" {
                 let function =
@@ -460,105 +460,109 @@ impl Runtime<'_, '_> {
         depth: usize,
     ) -> Result<NodeId, Diagnostic> {
         if depth > self.limits.max_call_depth {
-            return Err(self.error(
-                "S303",
-                "retained signal expression exceeds the bounded call-depth limit",
-                expr.span,
-            ));
+            return self.fail("S303", "retained signal expression exceeds the bounded call-depth limit", expr.span);
         }
         if let Some(signal) = self.observed_signal(expr) {
             return self.lower_reactive(signal.id, expr.span, depth + 1);
         }
+        let span = expr.span;
+        let sub = |rt: &mut Self, e: &Expr| rt.lower_expression(e, env, locals, depth + 1);
         match &expr.kind {
             ExprKind::List(values) => {
-                let values = values.iter().map(|value| self.lower_expression(value, env, locals, depth + 1)).collect::<Result<Vec<_>, _>>()?;
-                self.graph_node(Node::List { values }, expr.span)
+                let values = values.iter().map(|v| sub(self, v)).collect::<Result<Vec<_>, _>>()?;
+                self.graph_node(Node::List { values }, span)
             }
             ExprKind::Record(fields) => {
-                let fields = fields.iter().map(|(name, value)| self.lower_expression(value, env, locals, depth + 1).map(|node| (name.clone(), node))).collect::<Result<BTreeMap<_, _>, _>>()?;
-                self.graph_node(Node::Record { fields }, expr.span)
+                let fields = fields.iter().map(|(k, v)| Ok((k.clone(), sub(self, v)?))).collect::<Result<BTreeMap<_, _>, Diagnostic>>()?;
+                self.graph_node(Node::Record { fields }, span)
             }
             ExprKind::Template(parts) => {
-                let parts = templates::map_parts(parts, |e| self.lower_expression(e, env, locals, depth + 1))?;
-                self.graph_node(Node::Template { parts: parts.into() }, expr.span)
+                let parts = templates::map_parts(parts, |e| sub(self, e))?;
+                self.graph_node(Node::Template { parts: parts.into() }, span)
             }
-            ExprKind::Name(name)=>{
-                if let Some(node)=locals.get(name){return Ok(*node);}
-                if let Some(declaration)=prelude::values().get(name.as_str()){return self.graph_node(Node::Constant(declaration.value.clone()),expr.span);}
-                let binding=env.get(name).cloned().ok_or_else(||self.error("S120",format!("unknown retained expression name '{name}'"),expr.span))?;
-                self.lower_binding(&binding,expr.span,depth)
+            ExprKind::Name(name) => {
+                if let Some(&node) = locals.get(name) {
+                    return Ok(node);
+                }
+                if let Some(decl) = prelude::values().get(name.as_str()) {
+                    return self.graph_node(Node::Constant(decl.value.clone()), span);
+                }
+                let binding = env.get(name).cloned().ok_or_else(|| self.error("S120", format!("unknown retained expression name '{name}'"), span))?;
+                self.lower_binding(&binding, span, depth)
             }
-            ExprKind::Unary(op,value)=>{let value=self.lower_expression(value,env,locals,depth+1)?;self.graph_node(Node::Unary{op:op.clone(),value},expr.span)},
-            ExprKind::Binary(op,left,right)=>{let left=self.lower_expression(left,env,locals,depth+1)?;let right=self.lower_expression(right,env,locals,depth+1)?;self.graph_node(Node::Binary{op:op.clone(),left,right},expr.span)},
+            ExprKind::Unary(op, v) => {
+                let value = sub(self, v)?;
+                self.graph_node(Node::Unary { op: op.clone(), value }, span)
+            }
+            ExprKind::Binary(op, l, r) => {
+                let (left, right) = (sub(self, l)?, sub(self, r)?);
+                self.graph_node(Node::Binary { op: op.clone(), left, right }, span)
+            }
             ExprKind::Conditional { condition, yes, no } => {
-                let condition = self.lower_expression(condition, env, locals, depth + 1)?;
-                let yes = self.lower_expression(yes, env, locals, depth + 1)?;
-                let no = self.lower_expression(no, env, locals, depth + 1)?;
-                self.graph_node(Node::Conditional { condition, yes, no }, expr.span)
+                let (condition, yes, no) = (sub(self, condition)?, sub(self, yes)?, sub(self, no)?);
+                self.graph_node(Node::Conditional { condition, yes, no }, span)
             }
-            ExprKind::Index(base,index)=>{
-                let index=crate::list_functions::constant_count(Some(index),None).ok_or_else(||self.error("S140","retained List indexing requires a constant nonnegative index",index.span))?;
-                let list=self.lower_expression(base,env,locals,depth+1)?;
-                self.graph_node(Node::Index{list,index},expr.span)
+            ExprKind::Index(base, index) => {
+                let index = crate::list_functions::constant_count(Some(index), None)
+                    .ok_or_else(|| self.error("S140", "retained List indexing requires a constant nonnegative index", index.span))?;
+                let list = sub(self, base)?;
+                self.graph_node(Node::Index { list, index }, span)
             }
-            ExprKind::Member(base,name)=>{
+            ExprKind::Member(base, name) => {
                 if references_any(base, locals) {
-                    let record = self.lower_expression(base, env, locals, depth + 1)?;
-                    return self.graph_node(Node::Field { record, name: name.clone() }, expr.span);
+                    let record = sub(self, base)?;
+                    return self.graph_node(Node::Field { record, name: name.clone() }, span);
                 }
-                if let ExprKind::Name(alias)=&base.kind && let Some(Binding::Module(module))=env.get(alias){let binding=self.globals.get(module).and_then(|scope|scope.get(name)).cloned().ok_or_else(||self.error("S120",format!("module '{alias}' has no export '{name}'"),expr.span))?;return self.lower_binding(&binding,expr.span,depth);}
-                match self.expression(base,env)? {
-                    Value::Record(fields) if !self.signal_in(base,env)=>{
-                        let value=fields.get(name).cloned().ok_or_else(||self.error("S140",format!("unknown record field '{name}'"),expr.span))?;self.graph_node(Node::Constant(value),expr.span)
+                if let ExprKind::Name(alias) = &base.kind && let Some(Binding::Module(module)) = env.get(alias) {
+                    let binding = self.globals.get(module).and_then(|s| s.get(name)).cloned()
+                        .ok_or_else(|| self.error("S120", format!("module '{alias}' has no export '{name}'"), span))?;
+                    return self.lower_binding(&binding, span, depth);
+                }
+                match self.expression(base, env)? {
+                    Value::Record(fields) if !self.signal_in(base, env) => {
+                        let value = fields.get(name).cloned().ok_or_else(|| self.error("S140", format!("unknown record field '{name}'"), span))?;
+                        self.graph_node(Node::Constant(value), span)
                     }
-                    Value::Record(_)=>{
-                        let record=self.lower_expression(base,env,locals,depth+1)?;
-                        self.graph_node(Node::Field{record,name:name.clone()},expr.span)
+                    Value::Record(_) => {
+                        let record = sub(self, base)?;
+                        self.graph_node(Node::Field { record, name: name.clone() }, span)
                     }
-                    Value::Element(element)=>{
-                        let property=Property::from_name(name).ok_or_else(||self.error("S140","unsupported retained element property",expr.span))?;
-                        self.animation.reactive.binding(&element.id,property).ok_or_else(||self.error("S140","retaining an element's ordinary motion property is unsupported; derive both properties from the same mut input, or snapshot this getter with let",expr.span))
+                    Value::Element(element) => {
+                        let property = Property::from_name(name).ok_or_else(|| self.error("S140", "unsupported retained element property", span))?;
+                        self.animation.reactive.binding(&element.id, property).ok_or_else(|| self.error("S140", "retaining an element's ordinary motion property is unsupported; derive both properties from the same mut input, or snapshot this getter with let", span))
                     }
-                    _ if !self.signal_in(base,env)=>{let value=self.expression(expr,env)?;self.graph_node(Node::Constant(value),expr.span)},
-                    _=>Err(self.error("S140","retained structured field access requires scalar/List inputs; snapshot the record with let or expose its components as scalar cells",expr.span)),
+                    _ if !self.signal_in(base, env) => {
+                        let value = self.expression(expr, env)?;
+                        self.graph_node(Node::Constant(value), span)
+                    }
+                    _ => self.fail("S140", "retained structured field access requires scalar/List inputs; snapshot the record with let or expose its components as scalar cells", span),
                 }
             }
-            ExprKind::Call{callee,args,..}=>{
+            ExprKind::Call { callee, args, .. } => {
                 let args = self.call_arguments(&self.module, expr, args);
-                let native_call = self
-                    .current_module()
-                    .and_then(|module| crate::timing::builtin_call(callee, args, &module.checked.native_methods));
-                if let Some(call) = native_call {
+                if let Some(call) = self.current_module().and_then(|m| crate::timing::builtin_call(callee, args, &m.checked.native_methods)) {
                     let name = call.builtin.name;
-                    let supplied = call.builtin.parameters.iter().enumerate().filter_map(|(index, parameter)| {
-                        call.argument(index).map(|value| (parameter.name, value))
-                    });
+                    let supplied = call.builtin.parameters.iter().enumerate().filter_map(|(i, p)| call.argument(i).map(|v| (p.name, v)));
                     if let Some(operation) = ebi_core::code::values::Native::from_name(name) {
                         let mut arguments = BTreeMap::new();
-                        for (name, value) in supplied {
-                            if let Some(stage) = crate::textures::ShaderTarget::mesh_parameter(call.builtin.name, name) {
+                        for (arg_name, value) in supplied {
+                            if let Some(stage) = crate::textures::ShaderTarget::mesh_parameter(name, arg_name) {
                                 let fields = self.lower_shader_arguments(crate::textures::ShaderTarget::Mesh(stage), value, env, locals, depth)?;
-                                let node = self.graph_node(Node::NativeConfig {
-                                    operation: ebi_core::code::values::Native::MeshShader(stage), arguments: fields,
-                                }, expr.span)?;
-                                arguments.insert(name.into(), node);
+                                let node = self.graph_node(Node::NativeConfig { operation: ebi_core::code::values::Native::MeshShader(stage), arguments: fields }, span)?;
+                                arguments.insert(arg_name.into(), node);
                             } else if let prelude::Execution::Shader { target } = call.builtin.execute
-                                && target != crate::textures::ShaderTarget::Source
-                                && name == "shader"
+                                && target != crate::textures::ShaderTarget::Source && arg_name == "shader"
                             {
                                 arguments.extend(self.lower_shader_arguments(target, value, env, locals, depth)?);
                             } else {
-                                arguments.insert(name.to_owned(), self.lower_expression(value, env, locals, depth + 1)?);
+                                arguments.insert(arg_name.to_owned(), sub(self, value)?);
                             }
                         }
-                        return self.graph_node(Node::NativeConfig { operation, arguments }, expr.span);
+                        return self.graph_node(Node::NativeConfig { operation, arguments }, span);
                     }
                     if name == "str" && args.len() == 1 {
-                        let value = call.argument(0).expect("checked str value");
-                        let value = self.lower_expression(value, env, locals, depth + 1)?;
-                        return self.graph_node(Node::Template { parts: vec![
-                            ebi_core::TemplatePart::Hole { value, format: None, conversion: None },
-                        ].into() }, expr.span);
+                        let value = sub(self, call.argument(0).expect("checked str value"))?;
+                        return self.graph_node(Node::Template { parts: vec![ebi_core::TemplatePart::Hole { value, format: None, conversion: None }].into() }, span);
                     }
                     if math::functions::function(name).is_none()
                         && math::linear::list_function(name).is_none()
@@ -566,27 +570,25 @@ impl Runtime<'_, '_> {
                     {
                         let mut names = BTreeSet::new();
                         dependencies(expr, &mut names);
-                        if !self.has_live_observation(expr) && names.iter().all(|name| {
-                            !locals.contains_key(name) && !env.get(name).is_some_and(Binding::is_dynamic)
-                        }) {
+                        if !self.has_live_observation(expr) && names.iter().all(|n| !locals.contains_key(n) && !env.get(n).is_some_and(Binding::is_dynamic)) {
                             let value = self.expression(expr, env)?;
-                            return self.graph_node(Node::Constant(value), expr.span);
+                            return self.graph_node(Node::Constant(value), span);
                         }
                     }
-                    let args = supplied.map(|(_, value)| self.lower_expression(value, env, locals, depth + 1))
-                        .collect::<Result<_, _>>()?;
-                    return self.graph_node(Node::Math { name: name.to_owned(), args }, expr.span);
+                    let args = supplied.map(|(_, v)| sub(self, v)).collect::<Result<_, _>>()?;
+                    return self.graph_node(Node::Math { name: name.to_owned(), args }, span);
                 }
                 let Value::Function { key, .. } = self.expression(callee, env)? else {
-                    return Err(self.error("S140", "retained signals require direct pure helper calls", expr.span));
+                    return self.fail("S140", "retained signals require direct pure helper calls", span);
                 };
-                let arguments = args.iter().map(|(name, value)| Ok((
-                    name.clone(), self.lower_expression(value, env, locals, depth + 1)?,
-                ))).collect::<Result<Vec<_>, Diagnostic>>()?;
-                self.lower_function(&key, arguments, expr.span, depth)
+                let arguments = args.iter().map(|(n, v)| Ok((n.clone(), sub(self, v)?))).collect::<Result<Vec<_>, Diagnostic>>()?;
+                self.lower_function(&key, arguments, span, depth)
             }
-            ExprKind::Number(_)|ExprKind::String(_)|ExprKind::Bool(_)=>{let value=self.expression(expr,env)?;self.graph_node(Node::Constant(value),expr.span)},
-            _=>Err(self.error("S140","this signal operation cannot be retained for native playback; use scalar math, numeric Lists, colors, and straight-line pure helpers, or snapshot it with let",expr.span)),
+            ExprKind::Number(_) | ExprKind::String(_) | ExprKind::Bool(_) => {
+                let value = self.expression(expr, env)?;
+                self.graph_node(Node::Constant(value), span)
+            }
+            _ => self.fail("S140", "this signal operation cannot be retained for native playback; use scalar math, numeric Lists, colors, and straight-line pure helpers, or snapshot it with let", span),
         }
     }
     fn lower_shader_arguments(
@@ -650,11 +652,11 @@ impl Runtime<'_, '_> {
             })
             .collect::<Result<BTreeMap<_, _>, Diagnostic>>()?;
         if !live_inputs.is_empty() {
-            return Err(self.error(
+            return self.fail(
                 "S140",
                 "bind live shader arguments directly on the shader function",
                 value.span,
-            ));
+            );
         }
         arguments.insert(
             "inputs".into(),
@@ -678,7 +680,7 @@ impl Runtime<'_, '_> {
             )
         })?;
         if group.clauses.len() != 1 {
-            return Err(self.error("S140","retained animated helpers require one straight-line clause; snapshot a guarded helper call with let before retaining it",span));
+            return self.fail("S140","retained animated helpers require one straight-line clause; snapshot a guarded helper call with let before retaining it",span);
         }
         // Lowering observes code even when the initial value sample short-circuits it.
         self.record_function(key, &group);
@@ -748,14 +750,14 @@ impl Runtime<'_, '_> {
     ) -> Result<(), Diagnostic> {
         use ebi_core::math::projection::Plot;
         let Some(Plot::Plane(plane)) = element.layout.plot.as_deref() else {
-            return Err(self.error(
+            return self.fail(
                 "S140",
                 "retained function plot requires Cartesian coordinates",
                 function.span,
-            ));
+            );
         };
         let Value::Function { key, .. } = self.expression(function, env)? else {
-            return Err(self.error("S140", "expected a plotting function", function.span));
+            return self.fail("S140", "expected a plotting function", function.span);
         };
         let mut values = Vec::with_capacity(plane.points.len());
         for &[x, _] in plane.points.iter() {

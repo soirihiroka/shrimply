@@ -5,15 +5,31 @@ use ::image::{
     imageops::{self, FilterType},
 };
 use panko::{Color as FloatColor, LayerBlendMode};
-pub(super) const FILTERS: [(&str, FilterType); 5] = [
-    ("nearest", FilterType::Nearest),
-    ("triangle", FilterType::Triangle),
-    ("catmull-rom", FilterType::CatmullRom),
-    ("gaussian", FilterType::Gaussian),
-    ("lanczos3", FilterType::Lanczos3),
-];
-pub(super) const FLIP_AXES: [&str; 3] = ["x", "y", "xy"];
-pub(super) const MASK_CHANNELS: [&str; 2] = ["alpha", "luma"];
+define_string_enum! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum ResizeFilter ("texture resize filter") {
+        Nearest => "nearest", Triangle => "triangle", CatmullRom => "catmull-rom", Gaussian => "gaussian", Lanczos3 => "lanczos3",
+    }
+}
+impl ResizeFilter {
+    pub(super) fn into_filter(self) -> FilterType {
+        match self {
+            Self::Nearest => FilterType::Nearest,
+            Self::Triangle => FilterType::Triangle,
+            Self::CatmullRom => FilterType::CatmullRom,
+            Self::Gaussian => FilterType::Gaussian,
+            Self::Lanczos3 => FilterType::Lanczos3,
+        }
+    }
+}
+define_string_enum! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum FlipAxes ("texture flip axes") { X => "x", Y => "y", Xy => "xy" }
+}
+define_string_enum! {
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum MaskChannel ("texture mask channel") { Alpha => "alpha", Luma => "luma" }
+}
 type View<'a> = ImageBuffer<Rgba<u8>, &'a [u8]>;
 fn view(t: &Texture) -> View<'_> {
     ImageBuffer::from_raw(t.width(), t.height(), t.pixels().as_ref())
@@ -96,18 +112,7 @@ pub(super) fn sample(texture: &Texture, [u, v]: [f64; 2], repeat_x: bool) -> [f3
     };
     bilerp(ys.map(|y| xs.map(|x| load(x, y))), tx, ty)
 }
-pub(super) fn filter(args: &Args<'_>, default: &str) -> Result<FilterType, String> {
-    let name = args.str_or("filter", default)?;
-    FILTERS
-        .into_iter()
-        .find_map(|(k, v)| (k == name).then_some(v))
-        .ok_or_else(|| {
-            format!(
-                "unknown texture resize filter '{name}'; choose {}",
-                FILTERS.map(|(n, _)| n).join(", ")
-            )
-        })
-}
+
 pub(super) fn rotated_size(size: [u32; 2], angle: f64, expand: bool) -> Result<[u32; 2], String> {
     if !angle.is_finite() {
         return Err("texture rotation angle must be finite".into());

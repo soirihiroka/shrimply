@@ -91,11 +91,11 @@ impl Checker<'_> {
         };
         if self.interface.is_some() && signature.capabilities.contains(ebi_core::FnCapability::Sig)
         {
-            return Err(self.error(
+            return self.fail(
                 "S141",
                 "signals are unavailable in expressions",
                 statement.span,
-            ));
+            );
         }
         let prev_fn = self.function.replace(name.clone());
         let prev_caps = self.function_capabilities.replace(signature.capabilities);
@@ -129,11 +129,11 @@ impl Checker<'_> {
                     self.check_and_expect(default, &expected, Some(CastContext::Units))?;
                 } else {
                     if saw_default {
-                        return Err(self.error(
+                        return self.fail(
                             "S124",
                             "required parameters must precede parameters with defaults",
                             statement.span,
-                        ));
+                        );
                     }
                 }
             }
@@ -154,14 +154,14 @@ impl Checker<'_> {
                 c.block(body)
             })?;
             if !(*signature.result == Type::Unit || returns) {
-                return Err(self.error(
+                return self.fail(
                     "S110",
                     format!(
                         "function '{name}' must return {:?} on every path",
                         signature.result
                     ),
                     statement.span,
-                ));
+                );
             }
             Ok(())
         })();
@@ -180,7 +180,7 @@ impl Checker<'_> {
             |f| expr.visit(f),
             |node| {
                 if matches!(node.kind, ExprKind::Reflect { .. }) || self.call_state_effect(node) {
-                    return Err(self.error("S131", "sig captures must be pure: compute scheduling, mutation, assertions and reflected defaults into a let binding before capturing the result", node.span));
+                    return self.fail("S131", "sig captures must be pure: compute scheduling, mutation, assertions and reflected defaults into a let binding before capturing the result", node.span);
                 }
                 Ok(())
             },

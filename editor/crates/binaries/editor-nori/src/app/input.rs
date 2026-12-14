@@ -201,6 +201,7 @@ impl App {
 
     pub(super) fn motion(&mut self, position: Vec2) {
         let previous = self.ui.pointer.position.replace(position);
+        self.ui.controls.motion(position);
         let pressed = self.ui.pointer.pressed;
         if let Some(list) = self.scroll_target(None) {
             if pressed {
@@ -1180,34 +1181,124 @@ impl App {
         }
     }
 
-    pub(super) fn magnify(&mut self, delta: f64) {
-        if !self.ui.no_overlay() || self.graph_magnify(delta) {
+    fn pinch_target(&self, point: Vec2) -> Option<PinchTarget> {
+        if let Some(i) = self.graph_at(point) {
+            return Some(PinchTarget::Graph(i));
+        }
+        let layout = self.layout()?;
+        if layout.tracks.is_some_and(|tracks| tracks.contains(point))
+            || layout.timeline.is_some_and(|t| t.trailing.contains(point))
+        {
+            Some(PinchTarget::Timeline)
+        } else if layout.preview_contains(point) {
+            Some(PinchTarget::Preview)
+        } else {
+            None
+        }
+    }
+
+    fn apply_pinch(&mut self, target: PinchTarget, point: Vec2, delta: f64) {
+        if !delta.is_finite() || delta == 0.0 {
             return;
         }
-        let Some(point) = self.ui.pointer.position else {
+        match target {
+            PinchTarget::Graph(i) => {
+                self.graph_magnify_at(i, point, delta);
+            }
+            PinchTarget::Timeline => {
+                let Some(tracks) = self.layout().and_then(|l| l.tracks) else {
+                    return;
+                };
+                let clamped = point.clamp(tracks.min, tracks.max);
+                if let Screen::Editor(editor) = &mut self.screen {
+                    editor.timeline.event(TimelineEvent::Magnify {
+                        delta,
+                        pointer: clamped - tracks.min,
+                    });
+                }
+            }
+            PinchTarget::Preview => {
+                let Some(layout) = self.layout() else {
+                    return;
+                };
+                let clamped = point.clamp(layout.preview.min, layout.preview.max);
+                if let Screen::Editor(editor) = &mut self.screen
+                    && let Err(error) = editor.preview_event(
+                        layout.preview.size(),
+                        PreviewInput::Magnify {
+                            delta,
+                            pointer: clamped - layout.preview.min,
+                        },
+                    )
+                {
+                    self.status = error;
+                }
+            }
+        }
+    }
+
+    pub(super) fn magnify(&mut self, delta: f64, phase: TouchPhase) {
+        if !self.ui.no_overlay() {
+            if matches!(self.ui.gesture, Gesture::Pinch { .. }) {
+                self.ui.gesture = Gesture::None;
+            }
             return;
-        };
-        let Some(layout) = self.layout() else {
-            return;
-        };
-        let Screen::Editor(editor) = &mut self.screen else {
-            return;
-        };
-        if let Some(tracks) = layout.tracks.filter(|tracks| tracks.contains(point)) {
-            editor.timeline.event(TimelineEvent::Magnify {
-                delta,
-                pointer: point - tracks.min,
-            });
-        } else if layout.preview_contains(point)
-            && let Err(error) = editor.preview_event(
-                layout.preview.size(),
-                PreviewInput::Magnify {
-                    delta,
-                    pointer: point - layout.preview.min,
-                },
-            )
-        {
-            self.status = error;
+        }
+        match phase {
+            TouchPhase::Started => {
+                self.ui.trackpad = None;
+                self.cancel_touch_scroll();
+                if let Some(point) = self.ui.pointer.position
+                    && let Some(target) = self.pinch_target(point)
+                {
+                    self.ui.gesture = Gesture::Pinch {
+                        target,
+                        anchor: point,
+                    };
+                    self.apply_pinch(target, point, delta);
+                }
+            }
+            TouchPhase::Moved => {
+                let (target, point) = match self.ui.gesture {
+                    Gesture::Pinch { target, anchor } => {
+                        let point = self.ui.pointer.position.unwrap_or(anchor);
+                        self.ui.gesture = Gesture::Pinch {
+                            target,
+                            anchor: point,
+                        };
+                        (target, point)
+                    }
+                    _ => {
+                        let Some(point) = self.ui.pointer.position else {
+                            return;
+                        };
+                        let Some(target) = self.pinch_target(point) else {
+                            return;
+                        };
+                        self.ui.trackpad = None;
+                        self.cancel_touch_scroll();
+                        self.ui.gesture = Gesture::Pinch {
+                            target,
+                            anchor: point,
+                        };
+                        (target, point)
+                    }
+                };
+                self.apply_pinch(target, point, delta);
+            }
+            TouchPhase::Ended | TouchPhase::Cancelled => {
+                if let Gesture::Pinch { target, anchor } = std::mem::take(&mut self.ui.gesture) {
+                    if phase == TouchPhase::Ended {
+                        let point = self.ui.pointer.position.unwrap_or(anchor);
+                        self.apply_pinch(target, point, delta);
+                    }
+                    if matches!(target, PinchTarget::Timeline)
+                        && let Screen::Editor(editor) = &mut self.screen
+                    {
+                        editor.timeline.event(TimelineEvent::FinishZoom);
+                    }
+                }
+            }
         }
     }
 
@@ -1239,6 +1330,9 @@ impl App {
     }
 
     pub(super) fn scroll_gesture(&mut self, delta: MouseScrollDelta, phase: TouchPhase) {
+        if matches!(self.ui.gesture, Gesture::Pinch { .. }) {
+            return;
+        }
         self.cancel_touch_scroll();
         if let MouseScrollDelta::PixelDelta(pixels) = delta {
             if phase == TouchPhase::Started {

@@ -261,62 +261,33 @@ pub fn evaluate(name: &str, values: &[Number]) -> Result<Number, String> {
     let function = function(name).ok_or_else(|| format!("unknown math function '{name}'"))?;
     let unit = function.result_unit(values.iter().map(|n| Ok(n.unit)))?;
     let first = values[0];
-    if name == "pow" {
-        return Ok(Number {
-            value: power(first.value, values[1].value)?,
-            unit: Unit::Number,
-        });
-    }
-    if matches!(
-        name,
-        "abs" | "min" | "max" | "clamp" | "floor" | "ceil" | "round" | "trunc" | "fract" | "sign"
-    ) {
-        let arg = |i: usize| {
-            values
-                .get(i)
-                .map(|n| n.value)
-                .ok_or_else(|| format!("{name} is missing numeric argument {i}"))
-        };
-        let value = match name {
-            "abs" => {
-                if first.value < Fraction::zero() {
-                    -first.value
-                } else {
-                    first.value
-                }
+    let arg = |i: usize| {
+        values
+            .get(i)
+            .map(|n| n.value)
+            .ok_or_else(|| format!("{name} is missing numeric argument {i}"))
+    };
+    let exact = match name {
+        "pow" => Some(power(first.value, values[1].value)?),
+        "abs" => Some(if first.value < Fraction::zero() { -first.value } else { first.value }),
+        "min" => Some(first.value.min(arg(1)?)),
+        "max" => Some(first.value.max(arg(1)?)),
+        "clamp" => {
+            let (lo, hi) = (arg(1)?, arg(2)?);
+            if lo > hi {
+                return Err("clamp low must not exceed high".into());
             }
-            "min" => first.value.min(arg(1)?),
-            "max" => first.value.max(arg(1)?),
-            "clamp" => {
-                let (lo, hi) = (arg(1)?, arg(2)?);
-                if lo > hi {
-                    return Err("clamp low must not exceed high".into());
-                }
-                first.value.max(lo).min(hi)
-            }
-            "floor" => first.value.floor(),
-            "ceil" => first.value.ceil(),
-            "round" => first.value.round(),
-            "trunc" => first.value.trunc(),
-            "fract" => {
-                first
-                    .binary(
-                        "-",
-                        Number {
-                            value: first.value.floor(),
-                            unit,
-                        },
-                    )?
-                    .value
-            }
-            _ => Fraction::from(if first.value.is_zero() {
-                0
-            } else if first.value < Fraction::zero() {
-                -1
-            } else {
-                1
-            }),
-        };
+            Some(first.value.max(lo).min(hi))
+        }
+        "floor" => Some(first.value.floor()),
+        "ceil" => Some(first.value.ceil()),
+        "round" => Some(first.value.round()),
+        "trunc" => Some(first.value.trunc()),
+        "fract" => Some(first.binary("-", Number { value: first.value.floor(), unit })?.value),
+        "sign" => Some(Fraction::from(if first.value.is_zero() { 0 } else if first.value < Fraction::zero() { -1 } else { 1 })),
+        _ => None,
+    };
+    if let Some(value) = exact {
         return Ok(Number { value, unit });
     }
     let raw = to_f64(first.value)?;

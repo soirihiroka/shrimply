@@ -6,7 +6,6 @@ use ebi_core::math::projection::{
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Op3D {
     Frame,
-    Transform,
     SurfaceHeight,
     ParamSurface,
     Curve,
@@ -26,10 +25,6 @@ macro_rules! ops3d {
 
 ops3d! {
     "ThreeDAxes.frame"                     => Frame,         "Draw three coordinate axes and their ticks.";
-    "ThreeDAxes.c2p"                       => Transform,     "Convert [x, y, z] into world lengths.";
-    "ThreeDAxes.coords_to_point"           => Transform,     "Convert [x, y, z] into world lengths.";
-    "ThreeDAxes.p2c"                       => Transform,     "Convert world lengths into [x, y, z].";
-    "ThreeDAxes.point_to_coords"           => Transform,     "Convert world lengths into [x, y, z].";
     "ThreeDAxes.plot_surface"              => SurfaceHeight, "Sample z = f(x, y) on three-dimensional axes.";
     "ThreeDAxes.plot_parametric_surface"   => ParamSurface,  "Sample [x(u,v), y(u,v), z(u,v)] on three-dimensional axes.";
     "ThreeDAxes.plot_parametric_curve"     => Curve,         "Sample a curve defined by [x(t), y(t), z(t)].";
@@ -104,9 +99,6 @@ pub(super) fn owns(name: &str) -> bool {
 }
 
 fn operation(&(name, doc, op): &(&'static str, &'static str, Op3D)) -> Builtin {
-    if let Some(builtin) = projection_builtin(name, doc) {
-        return builtin;
-    }
     let (num, len) = (Type::number(), Type::length());
     let mut ps = Vec::new();
     if name.contains('.') {
@@ -147,7 +139,6 @@ fn operation(&(name, doc, op): &(&'static str, &'static str, Op3D)) -> Builtin {
             return builtin;
         }
         Op3D::Wireframe => ps.extend(params!["surface": Series::input_type()]),
-        Op3D::Transform => unreachable!("handled by projection_builtin"),
     }
     if op.callback().is_some() {
         ps.extend(params![?"samples": num.clone()]);

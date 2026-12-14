@@ -6,7 +6,9 @@ use shrimply_resource_pipeline::fingerprint::digest_bytes;
 use shrimply_rpc::project::{RevisionInfo, RevisionList};
 use turso::{Connection, Row};
 
-use crate::store::{Document, Failure, decode_document, has_project_column, query_optional};
+use crate::store::{
+    Document, Failure, decode_document, has_project_column, query_optional, write_tx,
+};
 
 const PAGE_ENTRIES: usize = 64;
 const INLINE_BYTES: usize = 128;
@@ -78,7 +80,7 @@ impl Objects {
 
     pub(super) async fn write(self, db: &Connection, project: &str) -> Result<(), Failure> {
         let mut stmt = db
-            .prepare_cached("INSERT OR IGNORE INTO project_objects VALUES (?1, ?2, ?3)")
+            .prepare("INSERT OR IGNORE INTO project_objects VALUES (?1, ?2, ?3)")
             .await?;
         for (digest, bytes) in self.0 {
             stmt.execute((project, &digest[..], bytes)).await?;
@@ -228,10 +230,7 @@ impl<'a> Reader<'a> {
                     "SELECT object FROM project_objects WHERE project = ?1 AND digest = ?2",
                 )
                 .await?;
-            let bytes: Vec<u8> = stmt
-                .query_row((self.project, &digest[..]))
-                .await?
-                .get(0)?;
+            let bytes: Vec<u8> = stmt.query_row((self.project, &digest[..])).await?.get(0)?;
             if digest_bytes(&bytes) != digest {
                 return Err(Failure::storage("project history object checksum mismatch"));
             }
@@ -307,52 +306,52 @@ impl<'a> Reader<'a> {
 }
 
 pub(super) async fn migrate(db: &mut Connection) -> Result<(), Failure> {
-    let db = db.transaction().await?;
-    db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS project_objects (
-             project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-             digest BLOB NOT NULL,
-             object BLOB NOT NULL,
-             PRIMARY KEY (project, digest)
-         ) WITHOUT ROWID;
-         CREATE TABLE IF NOT EXISTS project_revisions (
-             project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
-             revision INTEGER NOT NULL,
-             root BLOB NOT NULL,
-             created_at INTEGER,
-             label TEXT NOT NULL,
-             name TEXT,
-             PRIMARY KEY (project, revision),
-             FOREIGN KEY (project, root) REFERENCES project_objects(project, digest)
-         ) WITHOUT ROWID;",
-    )
-    .await?;
-    if has_project_column(&db, "document").await? {
-        let mut query = db
-            .query("SELECT id, revision, document FROM projects", ())
-            .await?;
-        let mut rows = Vec::new();
-        while let Some(r) = query.next().await? {
-            rows.push((
-                r.get::<String>(0)?,
-                r.get::<i64>(1)?,
-                r.get::<Vec<u8>>(2)?,
-            ));
+    write_tx(db, async |db| {
+        db.execute_batch(
+            "CREATE TABLE IF NOT EXISTS project_objects (
+                 project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                 digest BLOB NOT NULL,
+                 object BLOB NOT NULL,
+                 PRIMARY KEY (project, digest)
+             );
+             CREATE TABLE IF NOT EXISTS project_revisions (
+                 project TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+                 revision INTEGER NOT NULL,
+                 root BLOB NOT NULL,
+                 created_at INTEGER,
+                 label TEXT NOT NULL,
+                 name TEXT,
+                 PRIMARY KEY (project, revision),
+                 FOREIGN KEY (project, root) REFERENCES project_objects(project, digest)
+             );",
+        )
+        .await?;
+        if has_project_column(db, "document").await? {
+            let rows = {
+                let mut query = db
+                    .query("SELECT id, revision, document FROM projects", ())
+                    .await?;
+                let mut rows = Vec::new();
+                while let Some(r) = query.next().await? {
+                    rows.push((r.get::<String>(0)?, r.get::<i64>(1)?, r.get::<Vec<u8>>(2)?));
+                }
+                rows
+            };
+            for (id, revision, bytes) in rows {
+                let (root, objects) = Objects::pack(&decode_document(&bytes)?, None).await?;
+                objects.write(db, &id).await?;
+                db.execute(
+                    "INSERT INTO project_revisions (project, revision, root, label) VALUES (?1, ?2, ?3, 'History started')",
+                    (id.as_str(), revision, &root[..]),
+                )
+                .await?;
+            }
+            db.execute("ALTER TABLE projects DROP COLUMN document", ())
+                .await?;
         }
-        for (id, revision, bytes) in rows {
-            let (root, objects) = Objects::pack(&decode_document(&bytes)?, None).await?;
-            objects.write(&db, &id).await?;
-            db.execute(
-                "INSERT INTO project_revisions (project, revision, root, label) VALUES (?1, ?2, ?3, 'History started')",
-                (id.as_str(), revision, &root[..]),
-            )
-            .await?;
-        }
-        db.execute("ALTER TABLE projects DROP COLUMN document", ())
-            .await?;
-    }
-    db.commit().await?;
-    Ok(())
+        Ok(())
+    })
+    .await
 }
 
 pub(super) async fn record(
@@ -407,10 +406,12 @@ pub(super) async fn list(
         .map(sql_revision)
         .transpose()?
         .map_or(i64::MAX, |b| b - 1);
-    let mut stmt = db
-        .prepare_cached("SELECT revision, created_at, label, name FROM project_revisions WHERE project = ?1 AND revision <= ?2 ORDER BY revision DESC LIMIT ?3")
+    let mut rows = db
+        .query(
+            "SELECT revision, created_at, label, name FROM project_revisions WHERE project = ?1 AND revision <= ?2 ORDER BY revision DESC LIMIT ?3",
+            (project, max_rev, limit + 1),
+        )
         .await?;
-    let mut rows = stmt.query((project, max_rev, limit + 1)).await?;
     let mut revisions = Vec::new();
     while let Some(row) = rows.next().await? {
         revisions.push(info(&row)?);
@@ -460,7 +461,7 @@ pub(super) fn sql_revision(revision: u64) -> Result<i64, Failure> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::{open_memory, query_one};
+    use crate::store::query_one;
 
     async fn object_bytes(db: &Connection) -> i64 {
         query_one(db, "SELECT sum(length(object)) FROM project_objects", ())
@@ -472,7 +473,7 @@ mod tests {
 
     #[tokio::test]
     async fn migration_keeps_the_real_revision_and_reuses_unchanged_content() {
-        let database = open_memory().await.unwrap();
+        let database = turso::Builder::new_local(":memory:").build().await.unwrap();
         let mut db = database.connect().unwrap();
         db.pragma_update("foreign_keys", "ON").await.unwrap();
         db.execute(

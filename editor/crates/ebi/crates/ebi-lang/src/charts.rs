@@ -633,22 +633,23 @@ pub(crate) fn evaluate(
                 parse_scale(a.req("x_scale")?)?,
                 parse_scale(a.req("y_scale")?)?,
             );
-            let rows = a.req("data")?.list()?;
-            if rows.len() + 1 > chart.max_elements {
+            let points = plots::map_points(&plots::rows(a)?, xs, ys)
+                .map_err(|e| format!("Scatter {e}"))?;
+            if points.len() + 1 > chart.max_elements {
                 return Err(format!(
                     "Scatter has {} samples; element limit is {}",
-                    rows.len(),
+                    points.len(),
                     chart.max_elements
                 ));
             }
             let radius = math::from_f64(a.positive_f64("radius", 2.)?)?;
             let point_opacity = Value::approx(a.f64_or("point_opacity", 1.)?, Unit::Number)?;
             let keys = a.opt("keys").map(Value::list).transpose()?;
-            if keys.is_some_and(|v| v.len() != rows.len()) {
+            if keys.is_some_and(|v| v.len() != points.len()) {
                 return Err("Scatter keys must have one unique String per data row".into());
             }
             let mut seen = BTreeSet::new();
-            for (index, row) in rows.iter().enumerate() {
+            for (index, point) in points.into_iter().enumerate() {
                 let key = keys
                     .map(|v| v[index].string().map(str::to_owned))
                     .transpose()?
@@ -658,11 +659,6 @@ pub(crate) fn evaluate(
                         "Scatter sample {index} has an empty or duplicate key '{key}'"
                     ));
                 }
-                let point = (|| -> Result<[f64; 2], String> {
-                    let r = Args::new(row.fields()?);
-                    Ok([xs.map(r.f64("x")?)?, ys.map(r.f64("y")?)?])
-                })()
-                .map_err(|e| format!("Scatter row {}: {e}", index + 1))?;
                 chart.shape(
                     "Path",
                     &format!("point/{key}"),

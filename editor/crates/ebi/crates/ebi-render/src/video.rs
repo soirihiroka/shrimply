@@ -167,41 +167,62 @@ impl Playback {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Playback {
     pub fn begin_frame(&mut self) {
         self.textures.retain(|_, t| t.strong_count() != 0);
-        self.ready
-            .store(false, std::sync::atomic::Ordering::Release);
-        if let Some(decoder) = &self.decoder {
-            decoder.begin_frame();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.ready.store(false, std::sync::atomic::Ordering::Release);
+            if let Some(decoder) = &self.decoder {
+                decoder.begin_frame();
+            }
         }
+        #[cfg(target_arch = "wasm32")]
+        self.decoder.begin_frame();
     }
     pub fn end_frame(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
         if let Some(decoder) = &self.decoder {
             decoder.end_frame();
         }
+        #[cfg(target_arch = "wasm32")]
+        self.decoder.end_frame();
     }
     pub fn pending(&self) -> bool {
-        self.decoder
-            .as_ref()
-            .is_some_and(ika::video::Decoder::pending)
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.decoder.as_ref().is_some_and(ika::video::Decoder::pending);
+        #[cfg(target_arch = "wasm32")]
+        self.decoder.pending()
     }
     pub fn changed(&self) -> bool {
-        self.ready.load(std::sync::atomic::Ordering::Acquire)
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.ready.load(std::sync::atomic::Ordering::Acquire);
+        #[cfg(target_arch = "wasm32")]
+        self.pending()
     }
     pub fn clear(&mut self) {
         self.textures.clear();
-        self.decoder = None;
-        self.ready
-            .store(false, std::sync::atomic::Ordering::Release);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.decoder = None;
+            self.ready.store(false, std::sync::atomic::Ordering::Release);
+        }
+        #[cfg(target_arch = "wasm32")]
+        self.decoder.clear();
     }
-    pub fn set_waker(&mut self, wake: Option<Wake>) {
-        self.wake = wake;
-        if let Some(decoder) = &self.decoder {
-            decoder.set_waker(Some(self.notification()));
+    pub fn set_waker(&mut self, _wake: Option<Wake>) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.wake = _wake;
+            if let Some(decoder) = &self.decoder {
+                decoder.set_waker(Some(self.notification()));
+            }
         }
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Playback {
     pub fn set_backend(&mut self, backend: ika::video::DecoderBackend) {
         self.backend = Some(backend);
         self.clear();
@@ -219,24 +240,6 @@ impl Playback {
 
 #[cfg(target_arch = "wasm32")]
 impl Playback {
-    pub fn begin_frame(&mut self) {
-        self.textures.retain(|_, t| t.strong_count() != 0);
-        self.decoder.begin_frame();
-    }
-    pub fn end_frame(&mut self) {
-        self.decoder.end_frame();
-    }
-    pub fn pending(&self) -> bool {
-        self.decoder.pending()
-    }
-    pub fn changed(&self) -> bool {
-        self.pending()
-    }
-    pub fn clear(&mut self) {
-        self.textures.clear();
-        self.decoder.clear();
-    }
-    pub fn set_waker(&mut self, _: Option<Wake>) {}
     pub fn set_webgpu(&mut self, device: wgpu::Device, queue: wgpu::Queue, enable_prores: bool) {
         self.decoder.set_webgpu(device, queue, enable_prores);
     }

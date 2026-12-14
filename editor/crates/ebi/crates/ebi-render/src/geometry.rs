@@ -1,6 +1,10 @@
 use ebi_core::{math::to_f64, *};
 use ika::draw::{Corners, Path, Point, box_path};
 pub(crate) use ika::draw::{Mesh, Rect, rect, rect_size, rounded_rect};
+
+pub(crate) fn f32_frac(v: Fraction) -> Result<f32, String> {
+    to_f64(v).map(|x| x as f32)
+}
 use lyon_path::{PathEvent, iterator::PathIterator, math::point};
 use std::{
     any::Any,

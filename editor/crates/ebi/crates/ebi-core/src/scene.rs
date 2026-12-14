@@ -601,6 +601,28 @@ impl Animation {
 }
 
 impl Element {
+    pub fn new(id: impl Into<String>, geometry: impl Into<Arc<Geometry>>) -> Self {
+        Self {
+            id: id.into(),
+            geometry: geometry.into(),
+            position: Vec2::zero(crate::Unit::Length),
+            rotation: 0.into(),
+            scale: 1.into(),
+            opacity: 1.into(),
+            fill: crate::Color::transparent().into(),
+            stroke: None,
+            reveal: Reveal::default(),
+            horizontal: HorizontalTransform::default(),
+            layout: Layout::default(),
+        }
+    }
+
+    pub fn reset_transform(&mut self) {
+        self.position = Vec2::zero(crate::Unit::Length);
+        self.rotation = 0.into();
+        self.scale = 1.into();
+        self.horizontal = HorizontalTransform::default();
+    }
     pub(crate) fn visit_ids<'a>(&'a self, visit: &mut impl FnMut(&'a str)) {
         visit(&self.id);
         if let Some(children) = self.geometry.children() {
@@ -1077,50 +1099,15 @@ impl Element {
                     *segments = Arc::new(next);
                 }
             }
-            Property::Rotation => {
-                self.rotation = checked_number(
-                    &value,
-                    crate::Unit::Angle,
-                    None,
-                    None,
-                    "rotation requires a finite Angle",
-                )?
-            }
-            Property::Scale => {
-                self.scale = checked_number(
-                    &value,
-                    crate::Unit::Number,
-                    Some(0.into()),
-                    None,
-                    "scale requires a finite nonnegative Number",
-                )?
-            }
-            Property::StretchX => {
-                self.horizontal.scale = checked_number(
-                    &value,
-                    crate::Unit::Number,
-                    Some(0.into()),
-                    None,
-                    "horizontal scale must be a finite nonnegative Number",
-                )?
-            }
-            Property::Opacity => {
-                self.opacity = checked_number(
-                    &value,
-                    crate::Unit::Number,
-                    Some(0.into()),
-                    Some(1.into()),
-                    "opacity requires a finite Number in [0,1]",
-                )?
-            }
-            Property::Reveal => {
-                self.reveal.progress = checked_number(
-                    &value,
-                    crate::Unit::Number,
-                    Some(0.into()),
-                    Some(1.into()),
-                    "reveal progress must be a finite Number in [0,1]",
-                )?
+            Property::Rotation | Property::Scale | Property::StretchX | Property::Opacity | Property::Reveal => {
+                let (dst, unit, min, max, msg) = match property {
+                    Property::Rotation => (&mut self.rotation, crate::Unit::Angle, None, None, "rotation requires a finite Angle"),
+                    Property::Scale => (&mut self.scale, crate::Unit::Number, Some(0.into()), None, "scale requires a finite nonnegative Number"),
+                    Property::StretchX => (&mut self.horizontal.scale, crate::Unit::Number, Some(0.into()), None, "horizontal scale must be a finite nonnegative Number"),
+                    Property::Opacity => (&mut self.opacity, crate::Unit::Number, Some(0.into()), Some(1.into()), "opacity requires a finite Number in [0,1]"),
+                    _ => (&mut self.reveal.progress, crate::Unit::Number, Some(0.into()), Some(1.into()), "reveal progress must be a finite Number in [0,1]"),
+                };
+                *dst = checked_number(&value, unit, min, max, msg)?;
             }
             Property::Fill => self.fill = crate::Paint::from_value(&value)?,
             Property::Radius
@@ -2023,25 +2010,12 @@ fn lerp_value(
                     math::operations::scalar_unit(&a.element_type).expect("checked numeric List"),
                 )
             };
-            let mut values = a.values.clone();
-            for (i, (f, t)) in a.values.iter().zip(&b.values).enumerate() {
-                let (fn_, tn) = (f.number()?, t.number()?);
+            a.try_map_values(inner, |i, f| {
+                let (fn_, tn) = (f.number()?, b[i].number()?);
                 let v = num_lerp(fn_.value, tn.value, p)?;
-                let changed = if fraction {
-                    Value::Fraction(v)
-                } else {
-                    Value::num(v, fn_.unit)
-                };
-                if changed != a[i] {
-                    values.set(i, changed);
-                }
-            }
-            let inner = if inner == *a.element_type {
-                a.element_type.clone()
-            } else {
-                Arc::new(inner)
-            };
-            Ok(Value::List(crate::List::from_values(inner, values)))
+                Ok(if fraction { Value::Fraction(v) } else { Value::num(v, fn_.unit) })
+            })
+            .map(Value::List)
         }
         // Variable-length data channels commit atomically at their endpoint;
         // equal-length numeric lists were interpolated by the branch above.

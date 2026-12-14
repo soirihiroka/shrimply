@@ -7,18 +7,9 @@ static CACHE: SharedCache<String, Texture> = SharedCache::new(MAX_BYTES, 1024);
 static HITS: AtomicU64 = AtomicU64::new(0);
 static RASTERIZATIONS: AtomicU64 = AtomicU64::new(0);
 
-pub(super) fn stream_digest(value: &impl Serialize, label: &str) -> Result<String, String> {
-    let mut writer = shrimply_resource_pipeline::fingerprint::Writer::default();
-    serde_json::to_writer(&mut writer, value).map_err(|e| format!("{label}: {e}"))?;
-    Ok(writer.finish())
-}
-
 pub(super) fn key(operation: Op, args: &Arguments) -> Result<String, String> {
     let value = Value::Record(args.clone());
-    stream_digest(
-        &(operation, crate::value_key::ValueKey(&value)),
-        "texture cache key",
-    )
+    crate::digest_json(&(operation, crate::value_key::ValueKey(&value)), "texture cache key")
 }
 
 pub(super) fn get(key: &String) -> Option<Arc<Texture>> {

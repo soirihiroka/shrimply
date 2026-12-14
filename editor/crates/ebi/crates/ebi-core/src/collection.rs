@@ -162,6 +162,25 @@ impl List {
     pub fn typed(element_type: Type, values: Vec<Value>) -> Self {
         Self::from_values(Arc::new(element_type), values.into())
     }
+    pub fn try_map_values(
+        &self,
+        inner: Type,
+        mut apply: impl FnMut(usize, &Value) -> Result<Value, String>,
+    ) -> Result<Self, String> {
+        let mut values = self.values.clone();
+        for (i, orig) in self.values.iter().enumerate() {
+            let v = apply(i, orig)?;
+            if v != *orig {
+                values.set(i, v);
+            }
+        }
+        let element_type = if inner == *self.element_type {
+            self.element_type.clone()
+        } else {
+            Arc::new(inner)
+        };
+        Ok(Self::from_values(element_type, values))
+    }
 }
 impl std::ops::Deref for List {
     type Target = Values;

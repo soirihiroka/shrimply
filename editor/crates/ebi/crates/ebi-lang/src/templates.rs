@@ -1,7 +1,6 @@
 use crate::{
     native::Context,
-    native_types,
-    prelude::{Builtin, Execution, Parameter},
+    prelude::{ArgMap, Builtin, register_builtins},
 };
 use ebi_core::{Type, Value};
 use std::sync::Arc;
@@ -16,44 +15,12 @@ pub(crate) fn expected(ty: Option<&Type>) -> bool {
     }
 }
 pub(crate) fn register(output: &mut Vec<Builtin>) {
-    for (name, documentation, parameter, ty, result) in [
-        (
-            "Sql",
-            "Build a SQL query from a template with bound values.",
-            "template",
-            Type::Template,
-            Type::Sql,
-        ),
-        (
-            "SqlIdent",
-            "Quote an identifier for safe insertion as a SQL identifier.",
-            "name",
-            Type::String,
-            Type::SqlIdent,
-        ),
-    ] {
-        output.push(Builtin {
-            name,
-            documentation,
-            parameters: vec![Parameter {
-                name: parameter,
-                ty,
-                required: true,
-            }],
-            result,
-            state_effect: false,
-            timing: Default::default(),
-            content: Default::default(),
-            execute: Execution::Access(execute),
-            check: native_types::fixed,
-        });
+    register_builtins! { output;
+        access "Sql"("template": Type::Template) -> Type::Sql, execute, "Build a SQL query from a template with bound values.";
+        access "SqlIdent"("name": Type::String) -> Type::SqlIdent, execute, "Quote an identifier for safe insertion as a SQL identifier.";
     }
 }
-fn execute(
-    name: &str,
-    args: &imbl::OrdMap<String, Value>,
-    context: Context<'_>,
-) -> Result<Value, String> {
+fn execute(name: &str, args: &ArgMap, context: Context<'_>) -> Result<Value, String> {
     match name {
         "Sql" => {
             let Some(Value::Template(template)) = args.get("template") else {

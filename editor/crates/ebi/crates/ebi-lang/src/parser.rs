@@ -42,6 +42,8 @@ pub fn parse(source: &str, text: &str, max_steps: usize) -> Result<Module, Diagn
 }
 
 /// The ordinary grammar emits layout directly only when source formatting is requested.
+const REFLECTION_REMOVED: &str = "reflection declarations have been removed; write let name = reflect(default_value, label=\"Display Name\") instead";
+
 pub(crate) fn format(
     source: &str,
     text: &str,
@@ -1349,10 +1351,7 @@ impl Parser<'_> {
         } else {
             let value = self.expr(0)?;
             if matches!(value.kind, ExprKind::Reflect { .. }) && self.name_start() {
-                return Err(self.error_at(
-                    "reflection declarations have been removed; write let name = reflect(default_value, label=\"Display Name\") instead",
-                    span,
-                ));
+                return Err(self.error_at(REFLECTION_REMOVED, span));
             }
             if self.line_break() {
                 let saved = self.mark();
@@ -1928,10 +1927,7 @@ impl Parser<'_> {
             }))
         } else if self.eat_kw(Keyword::Reflect) {
             if !self.eat("(") {
-                return Err(self.error_at(
-                    "reflection declarations have been removed; write let name = reflect(default_value, label=\"Display Name\") instead",
-                    span,
-                ));
+                return Err(self.error_at(REFLECTION_REMOVED, span));
             }
             let args = self.arguments(None)?;
             let full_span = self.span_now(span);

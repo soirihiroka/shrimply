@@ -50,7 +50,7 @@ fn layout_work(elements: &[Element]) -> usize {
 
 pub(crate) fn execute(
     name: &str,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     _context: Context<'_>,
 ) -> Result<Value, String> {
     let builtin = crate::prelude::builtin(name).expect("registered scrolling operation");
@@ -66,7 +66,7 @@ pub(crate) fn execute(
 
 pub(crate) fn execute_effect(
     _name: &str,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     mut context: Context<'_>,
 ) -> Result<Value, String> {
     let a = Args::new(args);

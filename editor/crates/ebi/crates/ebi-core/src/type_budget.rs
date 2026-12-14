@@ -6,6 +6,20 @@ pub fn charge(ty: &Type, remaining: &mut usize) -> Result<(), String> {
     charge_substitution(ty, &BTreeMap::new(), remaining)
 }
 
+pub fn charge_map(
+    map: &BTreeMap<String, Type>,
+    remaining: &mut usize,
+    overflow: &str,
+) -> Result<(), String> {
+    for (name, ty) in map {
+        charge(ty, remaining)?;
+        *remaining = remaining
+            .checked_sub(name.len() + size_of::<String>())
+            .ok_or(overflow)?;
+    }
+    Ok(())
+}
+
 pub fn charge_substitution(
     ty: &Type,
     bindings: &BTreeMap<String, Type>,

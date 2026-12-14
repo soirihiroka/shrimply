@@ -94,6 +94,7 @@ pub(crate) fn tooltip_bounds(viewport: Rect, anchor: Rect, size: Vec2) -> Rect {
 /// slop, the pointer selects the destination end of the switch instead.
 pub(crate) struct SwitchDrag {
     origin: f32,
+    last_x: f32,
     track: Rect,
     dragging: bool,
 }
@@ -102,6 +103,7 @@ impl SwitchDrag {
     pub fn new(origin: f32, track: Rect) -> Self {
         Self {
             origin,
+            last_x: origin,
             track,
             dragging: false,
         }
@@ -109,10 +111,15 @@ impl SwitchDrag {
 
     pub fn update(&mut self, x: f32) -> Option<f32> {
         const TAP_SLOP: f32 = 3.;
+        self.last_x = x;
         self.dragging |= (x - self.origin).abs() >= TAP_SLOP;
+        self.fraction()
+    }
+
+    pub fn fraction(&self) -> Option<f32> {
         self.dragging.then(|| {
             let travel = (self.track.width() - self.track.height()).max(1.);
-            (0.5 + (x - self.track.center().x) / travel).clamp(0., 1.)
+            (0.5 + (self.last_x - self.track.center().x) / travel).clamp(0., 1.)
         })
     }
 }

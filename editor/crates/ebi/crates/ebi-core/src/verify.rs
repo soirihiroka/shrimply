@@ -180,31 +180,41 @@ pub fn evaluate_with(
         };
         Ok((a, b))
     };
-    if !predicate.continuous {
-        return match at(time) {
-            Ok((a, b)) => match test(predicate.relation, a, b, gap) {
-                None => result(
-                    Evidence::Unknown,
-                    format!("{describe}; relationship arithmetic overflow"),
-                    Some(time),
-                ),
-                Some(ok) => result(
-                    if ok {
-                        Evidence::Proved
-                    } else {
-                        Evidence::Refuted
-                    },
-                    format!(
-                        "{describe}; found left={a:?}, right={b:?} at {time}s. Adjust positions, sizes, or assertion timing."
-                    ),
-                    Some(time),
-                ),
-            },
-            Err(e) => result(
+    let mut check_at = |t: Fraction, single: bool| -> Result<(Bounds, Bounds), Verification> {
+        let (a, b) = at(t).map_err(|e| {
+            let msg = if single {
+                format!("{describe}; cannot verify: {e}")
+            } else {
+                format!("{describe}; {e}")
+            };
+            result(Evidence::Unknown, msg, Some(t))
+        })?;
+        match test(predicate.relation, a, b, gap) {
+            None => Err(result(
                 Evidence::Unknown,
-                format!("{describe}; cannot verify: {e}"),
+                format!("{describe}; relationship arithmetic overflow"),
+                Some(t),
+            )),
+            Some(true) => Ok((a, b)),
+            Some(false) => Err(result(
+                Evidence::Refuted,
+                if single {
+                    format!("{describe}; found left={a:?}, right={b:?} at {t}s. Adjust positions, sizes, or assertion timing.")
+                } else {
+                    format!("{describe}; counterexample at {t}s: left={a:?}, right={b:?}")
+                },
+                Some(t),
+            )),
+        }
+    };
+    if !predicate.continuous {
+        return match check_at(time, true) {
+            Ok((a, b)) => result(
+                Evidence::Proved,
+                format!("{describe}; found left={a:?}, right={b:?} at {time}s. Adjust positions, sizes, or assertion timing."),
                 Some(time),
             ),
+            Err(v) => v,
         };
     }
     let targets = || std::iter::once(&predicate.left).chain(predicate.right.iter());
@@ -269,25 +279,9 @@ pub fn evaluate_with(
     times.dedup();
     let mut samples = Vec::new();
     for t in times {
-        match at(t) {
-            Ok((a, b)) => match test(predicate.relation, a, b, gap) {
-                None => {
-                    return result(
-                        Evidence::Unknown,
-                        format!("{describe}; relationship arithmetic overflow"),
-                        Some(t),
-                    );
-                }
-                Some(false) => {
-                    return result(
-                        Evidence::Refuted,
-                        format!("{describe}; counterexample at {t}s: left={a:?}, right={b:?}"),
-                        Some(t),
-                    );
-                }
-                Some(true) => samples.push((a, b)),
-            },
-            Err(e) => return result(Evidence::Unknown, format!("{describe}; {e}"), Some(t)),
+        match check_at(t, false) {
+            Ok(pair) => samples.push(pair),
+            Err(v) => return v,
         }
     }
     for pair in samples.windows(2) {

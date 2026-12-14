@@ -148,13 +148,7 @@ fn endpoint(
         + std::mem::size_of::<Artifact>()
         + prepared.rows.capacity() * std::mem::size_of::<super::SourceRow>()
         + key.len()
-        + options.spans.len() * std::mem::size_of::<ebi_core::code::view::Override>()
-        + options
-            .theme
-            .styles
-            .iter()
-            .map(|(name, style)| name.len() + std::mem::size_of_val(style))
-            .sum::<usize>();
+        + options.metadata_bytes();
     let extra_values = [
         Value::Code(document.clone()),
         Value::Code(snapshot.document.clone()),
@@ -213,18 +207,7 @@ pub fn range_bounds(
     )?
     .pop()
     .expect("one requested source range");
-    let folded: Vec<_> = endpoint
-        .document
-        .scopes
-        .iter()
-        .filter(|scope| snapshot.folded.contains(&scope.id))
-        .map(|scope| {
-            Ok((
-                scope.start_line,
-                scope.hidden_end_line(&endpoint.document.text)?,
-            ))
-        })
-        .collect::<Result<_, String>>()?;
+    let folded = endpoint.document.folded_line_ranges(&snapshot.folded)?;
     let visible = |position: (usize, usize), end: bool| {
         folded
             .iter()

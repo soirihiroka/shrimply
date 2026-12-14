@@ -3,7 +3,7 @@ use super::*;
 
 pub(super) fn apply(
     original: &ebi_core::code::Document,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     owner: &str,
 ) -> Result<ebi_core::code::Document, String> {
     let bounds = selected_bytes(original, args, owner)?;
@@ -44,7 +44,7 @@ pub(super) fn apply(
 
 pub(super) fn selected_bytes(
     original: &ebi_core::code::Document,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     owner: &str,
 ) -> Result<Option<std::ops::Range<usize>>, String> {
     args.get("range")

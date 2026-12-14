@@ -85,9 +85,7 @@ impl Checked {
     }
 }
 
-pub(super) fn span_key(span: Span) -> (usize, usize) {
-    (span.start, span.end)
-}
+pub(super) pub(crate) use crate::ast::span_key;
 pub(super) fn strip_signal(ty: &Type) -> &Type {
     match ty {
         Type::Signal(inner) => inner,
@@ -542,6 +540,9 @@ impl<'a> Checker<'a> {
     fn error(&self, code: &str, message: impl Into<String>, span: Span) -> Diagnostic {
         Diagnostic::new(code, message, self.source, span)
     }
+    pub(super) fn fail<T>(&self, code: &str, message: impl Into<String>, span: Span) -> Result<T, Diagnostic> {
+        Err(self.error(code, message, span))
+    }
     pub(super) fn err<M: Into<String>>(
         &self,
         code: &'static str,
@@ -584,7 +585,7 @@ impl<'a> Checker<'a> {
     }
     fn check_expression_type(&self, ty: &Type, span: Span) -> Result<(), Diagnostic> {
         if self.interface.is_some() && !crate::expression::allows_type(ty) {
-            return Err(self.error("S141", format!("{ty} is unavailable in expressions"), span));
+            return self.fail("S141", format!("{ty} is unavailable in expressions"), span);
         }
         Ok(())
     }
@@ -624,11 +625,11 @@ impl<'a> Checker<'a> {
     }
     fn writable(&mut self, name: &str, span: Span) -> Result<Type, Diagnostic> {
         if prelude::protected(name) {
-            return Err(self.error(
+            return self.fail(
                 "S101",
                 format!("'{name}' is a protected Ebi name and cannot be assigned"),
                 span,
-            ));
+            );
         }
         let ty = self.env.get(name).cloned().ok_or_else(|| {
             self.error(
@@ -640,8 +641,8 @@ impl<'a> Checker<'a> {
         let binding = self.lookup_binding(name).cloned();
         match binding.as_ref().map(|b| b.kind) {
             Some(BindingKind::Mut) => {}
-            Some(BindingKind::Sig) => return Err(self.error("S130", format!("signal '{name}' is read-only; assign one of its mut dependencies instead"), span)),
-            _ => return Err(self.error("S130", format!("binding '{name}' is immutable; declare it with mut {name} = value if it needs reassignment. let bindings and function parameters are snapshots."), span)),
+            Some(BindingKind::Sig) => return self.fail("S130", format!("signal '{name}' is read-only; assign one of its mut dependencies instead"), span),
+            _ => return self.fail("S130", format!("binding '{name}' is immutable; declare it with mut {name} = value if it needs reassignment. let bindings and function parameters are snapshots."), span),
         }
         if let Some(function) = &self.function
             && binding.is_some_and(|b| b.function.as_ref() != Some(function))
@@ -661,24 +662,24 @@ impl<'a> Checker<'a> {
                 .interface
                 .is_some_and(|i| i.functions.contains_key(name))
         {
-            return Err(self.error(
+            return self.fail(
                 "S101",
                 format!(
                     "'{name}' is a protected Ebi name and cannot be redefined, including in parameters. Choose a different name, for example '{}_value'.",
                     name.to_ascii_lowercase()
                 ),
                 span,
-            ));
+            );
         }
         if self.env.contains_key(name)
             || self.aliases.contains_key(name)
             || self.checked.schemas.contains_key(name)
         {
-            return Err(self.error(
+            return self.fail(
                 "S102",
                 format!("'{name}' is already defined; shadowing is forbidden. Choose a distinct binding name."),
                 span,
-            ));
+            );
         }
         Ok(())
     }
@@ -691,11 +692,11 @@ impl<'a> Checker<'a> {
         label: &str,
     ) -> Result<(), Diagnostic> {
         if !bound.accepts(actual) {
-            return Err(self.error(
+            return self.fail(
                 "S106",
                 format!("{label} {actual} does not satisfy constraint {bound:?} for '{name}'"),
                 span,
-            ));
+            );
         }
         Ok(())
     }
@@ -711,11 +712,11 @@ impl<'a> Checker<'a> {
         for parameter in parameters {
             self.fresh(&parameter.name, span)?;
             if !seen.insert(&parameter.name) {
-                return Err(self.error(
+                return self.fail(
                     "S103",
                     format!("duplicate type parameter '{}'", parameter.name),
                     span,
-                ));
+                );
             }
             let constraint = parameter
                 .constraint
@@ -725,11 +726,11 @@ impl<'a> Checker<'a> {
                         && let Some(prelude::TypeDefinition::Bound(bound)) = prelude_type_def(name)
                     {
                         if !args.is_empty() {
-                            return Err(self.error(
+                            return self.fail(
                                 "S105",
                                 "constraints take no type arguments",
                                 span,
-                            ));
+                            );
                         }
                         return Ok(bound.clone());
                     }
@@ -743,11 +744,11 @@ impl<'a> Checker<'a> {
                 .map(|ty| self.resolve_in(ty, &variables, 0, span))
                 .transpose()?;
             if default_seen && default.is_none() {
-                return Err(self.error(
+                return self.fail(
                     "S123",
                     "generic parameters without defaults must precede parameters with defaults",
                     span,
-                ));
+                );
             }
             default_seen |= default.is_some();
             if let (Some(bound), Some(ty)) = (&constraint, &default) {
@@ -788,7 +789,7 @@ impl<'a> Checker<'a> {
         template: bool,
     ) -> Result<Option<Type>, Diagnostic> {
         if depth > 64 {
-            return Err(self.error("S105", "type expansion limit exceeded", span));
+            return self.fail("S105", "type expansion limit exceeded", span);
         }
         self.charge_type_bytes(
             std::mem::size_of::<Type>(),
@@ -797,7 +798,7 @@ impl<'a> Checker<'a> {
         )?;
         let ty = match expr {
             TypeExpr::NumericArgument(_) | TypeExpr::NamedArgument(..) => {
-                return Err(self.error("S105", "expected a type, found a type argument", span));
+                return self.fail("S105", "expected a type, found a type argument", span);
             }
             TypeExpr::Refined(inner, op, bound) => {
                 let Some(base) = self.resolve_type(inner, variables, depth + 1, span, template)?
@@ -950,7 +951,7 @@ impl<'a> Checker<'a> {
                         || self.aliases.contains_key(name)
                         || self.checked.schemas.contains_key(name))
                     {
-                        return Err(self.error("S105", format!("unknown type '{name}'"), span));
+                        return self.fail("S105", format!("unknown type '{name}'"), span);
                     }
                     if self
                         .resolve_all(
@@ -995,14 +996,14 @@ impl<'a> Checker<'a> {
                         } else if let Some(default) = &param.default {
                             self.substitute(default, &vars, span)?
                         } else {
-                            return Err(self.error(
+                            return self.fail(
                                 "S105",
                                 format!(
                                     "type '{name}' requires a type argument for '{}'",
                                     param.name
                                 ),
                                 span,
-                            ));
+                            );
                         };
                         if let Some(bound) = &param.constraint {
                             self.check_constraint(
@@ -1017,7 +1018,7 @@ impl<'a> Checker<'a> {
                     }
                     self.resolve_in(&alias.body, &vars, depth + 1, span)?
                 } else {
-                    return Err(self.error("S105", format!("unknown type '{name}'"), span));
+                    return self.fail("S105", format!("unknown type '{name}'"), span);
                 }
             }
         };
@@ -1026,7 +1027,7 @@ impl<'a> Checker<'a> {
             _ => ty.contains_signal(),
         };
         if nested {
-            return Err(self.error("S106", "containers hold value snapshots; place sig around the entire value type, such as sig List<Number>, rather than inside a container", span));
+            return self.fail("S106", "containers hold value snapshots; place sig around the entire value type, such as sig List<Number>, rather than inside a container", span);
         }
         self.check_expression_type(&ty, span)?;
         Ok(Some(ty))
@@ -1038,7 +1039,7 @@ impl<'a> Checker<'a> {
         span: Span,
     ) -> Result<(), Diagnostic> {
         if !expected.accepts(actual) {
-            return Err(self.error("S106", format!("type mismatch: expected {expected}, found {actual}. Units and record fields must match; no lossy conversion is applied."), span));
+            return self.fail("S106", format!("type mismatch: expected {expected}, found {actual}. Units and record fields must match; no lossy conversion is applied."), span);
         }
         Ok(())
     }
@@ -1178,11 +1179,11 @@ impl<'a> Checker<'a> {
         let mut returned = false;
         for statement in body {
             if returned {
-                return Err(self.error(
+                return self.fail(
                     "S112",
                     "unreachable statement after return",
                     statement.span,
-                ));
+                );
             }
             match &statement.kind {
                 StatementKind::Bind {
@@ -1192,11 +1193,11 @@ impl<'a> Checker<'a> {
                     value,
                 } => {
                     if self.interface.is_some() && *kind == BindingKind::Sig {
-                        return Err(self.error(
+                        return self.fail(
                             "S141",
                             "signals are unavailable in expressions",
                             statement.span,
-                        ));
+                        );
                     }
                     self.fresh(name, statement.span)?;
                     let expected = annotation
@@ -1204,7 +1205,7 @@ impl<'a> Checker<'a> {
                         .map(|t| self.resolve(t, statement.span))
                         .transpose()?;
                     if *kind != BindingKind::Let && matches!(expected, Some(Type::Signal(_))) {
-                        return Err(self.error("S106", "sig and mut declarations already choose their binding mode; use sig name:Number or mut name:Number without repeating sig in the type", statement.span));
+                        return self.fail("S106", "sig and mut declarations already choose their binding mode; use sig name:Number or mut name:Number without repeating sig in the type", statement.span);
                     }
                     let mut ty = self.expression(value, expected.as_ref().map(strip_signal))?;
                     if *kind == BindingKind::Let
@@ -1243,17 +1244,17 @@ impl<'a> Checker<'a> {
                         }
                     });
                     if ty.contains_signal() && !matches!(ty, Type::Signal(_)) {
-                        return Err(self.error("S106", "containers hold value snapshots; put sig around the entire value type instead, for example sig List<Number>", statement.span));
+                        return self.fail("S106", "containers hold value snapshots; put sig around the entire value type instead, for example sig List<Number>", statement.span);
                     }
                     if ty.unresolved() {
-                        return Err(self.error("S107", format!("cannot infer a complete static type for '{name}'; add an annotation, for example let {name}: List<Number> = [] or let {name}: Option<Number> = None"), statement.span));
+                        return self.fail("S107", format!("cannot infer a complete static type for '{name}'; add an annotation, for example let {name}: List<Number> = [] or let {name}: Option<Number> = None"), statement.span);
                     }
                     if ty.contains_function() && *kind != BindingKind::Let {
-                        return Err(self.error(
+                        return self.fail(
                             "S111",
                             "function values require an immutable let binding",
                             statement.span,
-                        ));
+                        );
                     }
                     let copied = self.copy_type(&ty, statement.span)?;
                     self.checked
@@ -1278,7 +1279,7 @@ impl<'a> Checker<'a> {
                     let expected = self.writable(name, statement.span)?;
                     self.check_and_expect(value, &expected, Some(CastContext::Units))?;
                     if self.checked.mode == ModuleMode::Import && self.function.is_none() {
-                        return Err(self.error("S115", "imported modules may initialize mutable cells but cannot reassign them while importing; perform the edit in a helper called from the root script", statement.span));
+                        return self.fail("S115", "imported modules may initialize mutable cells but cannot reassign them while importing; perform the edit in a helper called from the root script", statement.span);
                     }
                 }
                 StatementKind::Expr(expr)
@@ -1302,7 +1303,7 @@ impl<'a> Checker<'a> {
                                 && self.function.is_none()
                                 && self.binding_scopes.len() == 1)
                         {
-                            return Err(self.error("S114", format!("unused {ty} value; bind it with let or return it from a function"), expr.span));
+                            return self.fail("S114", format!("unused {ty} value; bind it with let or return it from a function"), expr.span);
                         }
                     }
                 }
@@ -1331,11 +1332,11 @@ impl<'a> Checker<'a> {
                     let inner = match self.expression(iterable, None)? {
                         Type::List(t, _) | Type::Array(t) => *t,
                         _ => {
-                            return Err(self.error(
+                            return self.fail(
                                 "S116",
                                 "for requires a finite List or Array",
                                 iterable.span,
-                            ));
+                            );
                         }
                     };
                     self.in_scope(statement.span, |c| {
@@ -1352,11 +1353,11 @@ impl<'a> Checker<'a> {
                     returned = self.check_match(value, cases, statement.span)?;
                 }
                 _ => {
-                    return Err(self.error(
+                    return self.fail(
                         "S118",
                         "definitions and imports are only valid at module scope",
                         statement.span,
-                    ));
+                    );
                 }
             }
         }
@@ -1374,18 +1375,18 @@ impl<'a> Checker<'a> {
             Type::Enum { variants, .. } => Some(variants),
             _ if Type::String.accepts(&ty) => None,
             _ => {
-                return Err(self.error(
+                return self.fail(
                     "S117",
                     "match requires an enum or string value",
                     value.span,
-                ));
+                );
             }
         };
         let literals = ty.string_literals();
         let (mut covered, mut wildcard, mut all) = (BTreeSet::new(), false, true);
         for case in cases {
             if wildcard {
-                return Err(self.error("S117", "case after wildcard is unreachable", case.span));
+                return self.fail("S117", "case after wildcard is unreachable", case.span);
             }
             let (name, fields): (Option<&str>, &[Type]) = match &case.pattern {
                 Pattern::Wildcard => {
@@ -1397,11 +1398,11 @@ impl<'a> Checker<'a> {
                         .as_ref()
                         .is_some_and(|c| !c.contains(&literal.as_str()))
                     {
-                        return Err(self.error(
+                        return self.fail(
                             "S117",
                             format!("case {literal:?} cannot match {ty}"),
                             case.span,
-                        ));
+                        );
                     }
                     (Some(literal), &[])
                 }
@@ -1417,23 +1418,23 @@ impl<'a> Checker<'a> {
                     (Some(tag), fields)
                 }
                 _ => {
-                    return Err(self.error(
+                    return self.fail(
                         "S117",
                         format!("case pattern does not match {ty}"),
                         case.span,
-                    ));
+                    );
                 }
             };
             if let Some(name) = name {
                 if !covered.insert(name) {
-                    return Err(self.error("S117", format!("duplicate case '{name}'"), case.span));
+                    return self.fail("S117", format!("duplicate case '{name}'"), case.span);
                 }
                 if fields.len() != case.bindings.len() {
-                    return Err(self.error(
+                    return self.fail(
                         "S117",
                         format!("case '{name}' requires {} bindings", fields.len()),
                         case.span,
-                    ));
+                    );
                 }
             }
             all &= self.in_scope(span, |c| {
@@ -1471,11 +1472,11 @@ impl<'a> Checker<'a> {
                 .collect::<Vec<_>>()
                 .join(", ");
             if !missing.is_empty() {
-                return Err(self.error(
+                return self.fail(
                     "S117",
                     format!("non-exhaustive match; add cases for {missing}"),
                     value.span,
-                ));
+                );
             }
         }
         Ok(all)
@@ -1536,11 +1537,11 @@ impl<'a> Checker<'a> {
             }
             ExprKind::Reflect { value, options } => {
                 if self.interface.is_some() {
-                    return Err(self.error(
+                    return self.fail(
                         "S141",
                         "reflection is unavailable in expressions",
                         expr.span,
-                    ));
+                    );
                 }
                 let actual = self.expression(value, expected)?;
                 let actual = if let Some(expected) = expected {
@@ -1559,10 +1560,10 @@ impl<'a> Checker<'a> {
                     .cloned()
                     .unwrap_or_else(|| actual.editable_schema());
                 if !crate::reflection::concrete_schema(&ty) {
-                    return Err(self.error("S113", "cannot infer a concrete static type for this reflected default; symbolic generic parameters and untyped empty values cannot be exposed. Add a concrete annotation or explicit generic arguments, for example let optional:Option<Number>=reflect(None)", expr.span));
+                    return self.fail("S113", "cannot infer a concrete static type for this reflected default; symbolic generic parameters and untyped empty values cannot be exposed. Add a concrete annotation or explicit generic arguments, for example let optional:Option<Number>=reflect(None)", expr.span);
                 }
                 if !ty.reflectable() {
-                    return Err(self.error("S113", format!("{ty} cannot be exposed as an editable input; reflect a concrete data value such as Color, String, Number, a list, or a record"), expr.span));
+                    return self.fail("S113", format!("{ty} cannot be exposed as an editable input; reflect a concrete data value such as Color, String, Number, a list, or a record"), expr.span);
                 }
                 let name = self.reflection_names.get(&expr.span.start).ok_or_else(|| {
                     self.error("S113", "reflect(...) must execute exactly once at module scope; bind the input above the function, loop, or branch", expr.span)
@@ -1750,11 +1751,11 @@ impl<'a> Checker<'a> {
                         self.expect_coerced(&Type::String, idx, index.span, CastContext::Argument)?;
                     } else {
                         if !(Type::String.accepts(&idx) || idx == Type::number()) {
-                            return Err(self.error(
+                            return self.fail(
                                 "S122",
                                 "Data keys must be String or array indices must be Number",
                                 index.span,
-                            ));
+                            );
                         }
                     }
                     return Ok(Type::Data);
@@ -1794,19 +1795,19 @@ impl<'a> Checker<'a> {
         for (name, value) in args.iter() {
             if let Some(name) = name {
                 if !names.insert(name.as_str()) {
-                    return Err(self.error(
+                    return self.fail(
                         "S124",
                         format!("argument '{name}' supplied twice"),
                         value.span,
-                    ));
+                    );
                 }
             } else {
                 if !names.is_empty() {
-                    return Err(self.error(
+                    return self.fail(
                         "S124",
                         "positional arguments must precede named arguments",
                         value.span,
-                    ));
+                    );
                 }
             }
         }
@@ -1833,18 +1834,18 @@ impl<'a> Checker<'a> {
             if crate::animations::definition(name).is_some()
                 && !matches!(&receiver, Type::Record(f) if f.contains_key(name))
             {
-                return Err(self.error("S123", format!("{name} is an animation method for Element or List<Element>; this receiver has type {receiver}"), base.span));
+                return self.fail("S123", format!("{name} is an animation method for Element or List<Element>; this receiver has type {receiver}"), base.span);
             }
             if receiver == Type::Element
                 && let Some(builtin) =
                     prelude::builtin(name).filter(|v| v.result == Type::Predicate)
             {
                 if !types.is_empty() {
-                    return Err(self.error(
+                    return self.fail(
                         "S123",
                         "relationship methods take no type arguments",
                         expr.span,
-                    ));
+                    );
                 }
                 return self.native(expr, builtin.name, Some(base), expected);
             }
@@ -1856,7 +1857,7 @@ impl<'a> Checker<'a> {
         }
         let ty = self.expression(callee, None)?;
         let Some(first_signature) = ty.signatures().first() else {
-            return Err(self.error("S123", format!("cannot call {ty:?}"), callee.span));
+            return self.fail("S123", format!("cannot call {ty:?}"), callee.span);
         };
         let mut signature = first_signature.clone();
         let overloaded = ty.signatures().len() > 1;
@@ -2043,11 +2044,11 @@ impl<'a> Checker<'a> {
         let ordered: Vec<_> = slots.into_iter().map(|s| s.map(|i| &args[i].1)).collect();
         for ((name, required), value) in parameters.iter().zip(&ordered) {
             if *required && value.is_none() {
-                return Err(self.error(
+                return self.fail(
                     "S124",
                     format!("missing required argument '{name}'"),
                     span,
-                ));
+                );
             }
         }
         Ok(ordered)
@@ -2067,11 +2068,11 @@ impl<'a> Checker<'a> {
             _ => {
                 let ty = self.expression(expr, None)?;
                 if !ty.data_convertible() {
-                    return Err(self.error(
+                    return self.fail(
                         "S106",
                         format!("{ty} cannot be converted to unstructured data"),
                         expr.span,
-                    ));
+                    );
                 }
                 Ok(())
             }
@@ -2086,7 +2087,7 @@ impl<'a> Checker<'a> {
     ) -> Result<(), Diagnostic> {
         try_visit(visit, |expr| {
             if self.call_state_effect(expr) {
-                return Err(self.error(code, message, expr.span));
+                return self.fail(code, message, expr.span);
             }
             Ok(())
         })
@@ -2118,14 +2119,14 @@ impl<'a> Checker<'a> {
         span: Span,
     ) -> Result<(), Diagnostic> {
         if !args.is_empty() {
-            return Err(self.error("S105", format!("type '{name}' takes no arguments"), span));
+            return self.fail("S105", format!("type '{name}' takes no arguments"), span);
         }
         Ok(())
     }
 
     fn unique_field(&self, duplicate: bool, name: &str, span: Span) -> Result<(), Diagnostic> {
         if duplicate {
-            return Err(self.error("S103", format!("duplicate field '{name}'"), span));
+            return self.fail("S103", format!("duplicate field '{name}'"), span);
         }
         Ok(())
     }

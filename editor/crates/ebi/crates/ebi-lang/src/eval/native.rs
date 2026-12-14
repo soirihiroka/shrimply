@@ -47,11 +47,11 @@ impl Runtime<'_, '_> {
         self.list_edit = None;
         let builtin = prelude::builtin(name).expect("checked builtin");
         if self.host.is_some() && !crate::expression::allows_builtin(builtin) {
-            return Err(self.error(
+            return self.fail(
                 "S141",
                 format!("'{name}' is unavailable in expressions"),
                 span,
-            ));
+            );
         }
         let mut value = self.native_inner(builtin, args, span)?;
         if let Value::Animation(plan) = &mut value {
@@ -155,7 +155,7 @@ impl Runtime<'_, '_> {
     ) -> Result<Value, Diagnostic> {
         let name = builtin.name;
         if builtin.state_effect && !self.root_active {
-            return Err(self.error("S115", "imported modules cannot mutate external state or register visual assertions while being imported; call a helper from the root script instead", span));
+            return self.fail("S115", "imported modules cannot mutate external state or register visual assertions while being imported; call a helper from the root script instead", span);
         }
         self.inject_native_resources(builtin, &mut args, span)?;
         if let Some(request) =
@@ -236,7 +236,7 @@ impl Runtime<'_, '_> {
                 match condition {
                     Value::Bool(value) => {
                         if args.contains_key("at") {
-                            return Err(self.error("S305", "at applies to visual relationships; boolean assertions validate immediately", span));
+                            return self.fail("S305", "at applies to visual relationships; boolean assertions validate immediately", span);
                         }
                         let msg =
                             message.unwrap_or_else(|| "boolean assertion must be true".into());
@@ -268,11 +268,11 @@ impl Runtime<'_, '_> {
                         })
                     }
                     _ => {
-                        return Err(self.error(
+                        return self.fail(
                             "S305",
                             "assert/check requires a boolean or relationship",
                             span,
-                        ));
+                        );
                     }
                 }
                 return Ok(Value::Unit);

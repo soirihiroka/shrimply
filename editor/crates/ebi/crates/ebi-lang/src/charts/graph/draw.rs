@@ -310,7 +310,7 @@ pub(super) fn evaluate(
                 )?;
             }
         }
-        Op::Frame | Op::XAxis | Op::YAxis | Op::Transform | Op::Origin => unreachable!(),
+        Op::Frame | Op::XAxis | Op::YAxis | Op::Origin => unreachable!(),
     }
     chart.finish()
 }

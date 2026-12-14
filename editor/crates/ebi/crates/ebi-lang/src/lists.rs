@@ -161,7 +161,7 @@ fn check(builtin: &Builtin, actuals: &[Type]) -> Result<Type, String> {
 
 pub(crate) fn execute(
     name: &str,
-    args: &imbl::OrdMap<String, Value>,
+    args: &crate::prelude::ArgMap,
     context: Context<'_>,
 ) -> Result<Value, String> {
     let a = Args::new(args);

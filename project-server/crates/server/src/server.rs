@@ -290,21 +290,24 @@ impl ProjectRpc {
             .ok_or_else(|| Status::unimplemented("Remote maintenance is disabled"))
     }
 
-    async fn reader(&self) -> Result<turso::Connection, Status> {
-        let db = self.0.db.connect().map_err(Failure::from)?;
+    async fn read<T>(
+        &self,
+        f: impl AsyncFnOnce(&turso::Connection) -> Result<T, Failure>,
+    ) -> Result<T, Status> {
+        let mut db = self.0.db.connect().map_err(Failure::from)?;
         db.busy_timeout(DB_BUSY_TIMEOUT).map_err(Failure::from)?;
         db.pragma_update("query_only", 1)
             .await
             .map_err(Failure::from)?;
-        Ok(db)
+        let tx = db.transaction().await.map_err(Failure::from)?;
+        let result = f(&tx).await;
+        let _ = tx.rollback().await;
+        Ok(result?)
     }
 
     async fn load_history(&self, id: Uuid, revision: u64) -> Result<PreparedDocument, Status> {
-        let mut db = self.reader().await?;
-        let tx = db.transaction().await.map_err(Failure::from)?;
-        let result = PreparedDocument::history(&tx, id, revision).await;
-        let _ = tx.rollback().await;
-        Ok(result?)
+        self.read(async |tx| PreparedDocument::history(tx, id, revision).await)
+            .await
     }
 
     async fn commit_publish(
@@ -368,7 +371,8 @@ impl ProjectRpc {
             upload.digest.clone(),
             upload.length,
         );
-        let receipt = blocking(move || blobs.append(project, &digest, offset, length, &bytes)).await?;
+        let receipt =
+            blocking(move || blobs.append(project, &digest, offset, length, &bytes)).await?;
         if receipt.complete {
             self.0
                 .store
@@ -524,14 +528,7 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
         let project = uuid(&req.project)?;
         validate_payload_size(&req.document)?;
         let prepared = PreparedDocument::parse(&req.document, None).await?;
-        document_reply(
-            self.0
-                .store
-                .lock()
-                .await
-                .create(project, prepared)
-                .await?,
-        )
+        document_reply(self.0.store.lock().await.create(project, prepared).await?)
     }
 
     async fn get(&self, request: Request<rpc::ProjectId>) -> Reply<rpc::Document> {
@@ -574,8 +571,20 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
     async fn delete(&self, request: Request<rpc::ProjectId>) -> Reply<rpc::Empty> {
         let project = uuid(&request.into_inner().project)?;
         let _guard = self.0.media_lifecycle.write().await;
-        self.0.store.lock().await.delete(project).await?;
+        let unreferenced = self.0.store.lock().await.delete(project).await?;
         self.0.live.remove_project(project);
+        let blobs = self.0.blobs.clone();
+        let _ = tokio::task::spawn_blocking(move || {
+            for digest in unreferenced {
+                if let Err(error) = blobs.remove_blob(&digest) {
+                    eprintln!("Could not remove unreferenced media {digest}: {error:?}");
+                }
+            }
+            if let Err(error) = blobs.remove_uploads(project) {
+                eprintln!("Could not remove uploads for deleted project {project}: {error:?}");
+            }
+        })
+        .await;
         empty()
     }
 
@@ -592,30 +601,24 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
         if label.len() > 256 || label.chars().any(char::is_control) {
             return Err(Status::invalid_argument("invalid project edit label"));
         }
-        let (previous, root) = self
-            .0
-            .store
-            .lock()
-            .await
-            .publication_base(project)
-            .await?;
-        let mut db = self.reader().await?;
-        let tx = db.transaction().await.map_err(Failure::from)?;
+        let (previous, root) = self.0.store.lock().await.publication_base(project).await?;
         let id = project.to_string();
-        let next = PreparedDocument::parse(
-            &req.document,
-            Some((
-                history::Reader {
-                    db: &tx,
-                    project: &id,
-                },
-                &previous,
-                root,
-            )),
-        )
-        .await;
-        let _ = tx.rollback().await;
-        let next = next?;
+        let next = self
+            .read(async |tx| {
+                PreparedDocument::parse(
+                    &req.document,
+                    Some((
+                        history::Reader {
+                            db: tx,
+                            project: &id,
+                        },
+                        &previous,
+                        root,
+                    )),
+                )
+                .await
+            })
+            .await?;
         let publication = PublishRequest {
             operation_id,
             operation_digest: req.operation_digest,
@@ -637,25 +640,23 @@ impl rpc::project_service_server::ProjectService for ProjectRpc {
     ) -> Reply<rpc::RevisionList> {
         let req = request.into_inner();
         let id = uuid(&req.project)?;
-        let mut db = self.reader().await?;
-        let tx = db.transaction().await.map_err(Failure::from)?;
         let key = id.to_string();
-        let page = async {
-            let exists: bool = query_one(
-                &tx,
-                "SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?1)",
-                [key.as_str()],
-            )
-            .await?
-            .get(0)?;
-            if !exists {
-                return Err(Failure::Missing);
-            }
-            history::list(&tx, &key, req.before, req.limit).await
-        }
-        .await;
-        let _ = tx.rollback().await;
-        Ok(Response::new(page?))
+        let page = self
+            .read(async |tx| {
+                let exists: bool = query_one(
+                    tx,
+                    "SELECT EXISTS(SELECT 1 FROM projects WHERE id = ?1)",
+                    [key.as_str()],
+                )
+                .await?
+                .get(0)?;
+                if !exists {
+                    return Err(Failure::Missing);
+                }
+                history::list(tx, &key, req.before, req.limit).await
+            })
+            .await?;
+        Ok(Response::new(page))
     }
 
     async fn get_revision(&self, request: Request<rpc::RevisionId>) -> Reply<rpc::Document> {

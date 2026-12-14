@@ -549,14 +549,8 @@ impl App {
         })
     }
 
-    pub(super) fn graph_magnify(&mut self, delta: f64) -> bool {
-        if let Some(point) = self.ui.pointer.position
-            && let Some(i) = self.graph_at(point)
-        {
-            self.graph_input(i, |core, plot| core.magnify(delta, position(plot, point)));
-            return true;
-        }
-        false
+    pub(super) fn graph_magnify_at(&mut self, i: usize, point: Vec2, delta: f64) {
+        self.graph_input(i, |core, plot| core.magnify(delta, position(plot, point)));
     }
 
     pub(super) fn graph_touch(&mut self, mut change: TouchChange) -> bool {

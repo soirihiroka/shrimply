@@ -54,114 +54,59 @@ impl Eq for SyntaxArtifact {}
 pub const MAX_CODE_BYTES: usize = 1024 * 1024;
 pub const MAX_CODE_LINES: usize = 16_384;
 
-#[derive(
-    Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
-)]
-pub enum Language {
-    #[default]
-    Auto,
-    Plain,
-    Ebi,
-    Python,
-    Rust,
-    JavaScript,
-    TypeScript,
-    Tsx,
-    Bash,
-    Toml,
-    Yaml,
-    C,
-    Cpp,
-    Json,
-    Sql,
-}
-impl Language {
-    const ALIASES: [(&'static str, Self); 11] = [
-        ("py", Self::Python),
-        ("rs", Self::Rust),
-        ("jsx", Self::JavaScript),
-        ("js", Self::JavaScript),
-        ("ts", Self::TypeScript),
-        ("c++", Self::Cpp),
-        ("shell", Self::Bash),
-        ("zsh", Self::Bash),
-        ("sh", Self::Bash),
-        ("yml", Self::Yaml),
-        ("text", Self::Plain),
-    ];
-
-    pub const ALL: &'static [(&'static str, Self)] = &[
-        ("Auto", Self::Auto),
-        ("Plain", Self::Plain),
-        ("Ebi", Self::Ebi),
-        ("Python", Self::Python),
-        ("Rust", Self::Rust),
-        ("JavaScript", Self::JavaScript),
-        ("TypeScript", Self::TypeScript),
-        ("Tsx", Self::Tsx),
-        ("Bash", Self::Bash),
-        ("Toml", Self::Toml),
-        ("Yaml", Self::Yaml),
-        ("C", Self::C),
-        ("Cpp", Self::Cpp),
-        ("Json", Self::Json),
-        ("Sql", Self::Sql),
-    ];
-
-    pub fn ty() -> crate::Type {
-        crate::Type::string_choices(
-            Self::ALL
-                .iter()
-                .flat_map(|(name, _)| [name.to_ascii_lowercase(), (*name).into()])
-                .chain(Self::ALIASES.map(|(alias, _)| alias.to_owned())),
-        )
-    }
-
-    pub fn parse(name: &str) -> Result<Self, String> {
-        Self::ALL
-            .iter()
-            .chain(&Self::ALIASES)
-            .find(|(registered, _)| registered.eq_ignore_ascii_case(name.trim()))
-            .map(|(_, language)| *language)
-            .ok_or_else(|| format!("unknown code language '{name}'; use auto, python, ebi, rust, javascript, typescript, tsx, c, cpp, json, yaml, toml, bash, sql, or plain"))
-    }
-
-    pub fn name(self) -> &'static str {
-        Self::ALL
-            .iter()
-            .find(|(_, language)| *language == self)
-            .expect("registered code language")
-            .0
-    }
-
-    pub fn detect(path: &str) -> Self {
-        let path = path
-            .strip_suffix(".patch")
-            .or_else(|| path.strip_suffix(".diff"))
-            .unwrap_or(path);
-        match Path::new(path)
-            .extension()
-            .and_then(|v| v.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase()
-            .as_str()
-        {
-            "ebi" => Self::Ebi,
-            "py" | "pyi" => Self::Python,
-            "rs" => Self::Rust,
-            "js" | "jsx" | "mjs" | "cjs" => Self::JavaScript,
-            "ts" | "mts" | "cts" => Self::TypeScript,
-            "tsx" => Self::Tsx,
-            "sh" | "bash" | "zsh" => Self::Bash,
-            "toml" => Self::Toml,
-            "yaml" | "yml" => Self::Yaml,
-            "c" | "h" => Self::C,
-            "cpp" | "cc" | "cxx" | "hpp" => Self::Cpp,
-            "json" => Self::Json,
-            "sql" => Self::Sql,
-            _ => Self::Plain,
+macro_rules! define_languages {
+    ($( $(#[$meta:meta])* $variant:ident => ($name:literal, [$($alias:literal),*], [$($ext:literal),*]) ),+ $(,)?) => {
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+        pub enum Language { $( $(#[$meta])* $variant ),+ }
+        impl Language {
+            pub const ALL: &'static [(&'static str, Self)] = &[$(($name, Self::$variant)),+];
+            const ALIASES: &'static [(&'static str, Self)] = &[$( $(($alias, Self::$variant),)* )+];
+            pub fn ty() -> crate::Type {
+                crate::Type::string_choices(
+                    Self::ALL
+                        .iter()
+                        .flat_map(|(n, _)| [n.to_ascii_lowercase(), (*n).into()])
+                        .chain(Self::ALIASES.iter().map(|(a, _)| (*a).to_owned())),
+                )
+            }
+            pub fn parse(name: &str) -> Result<Self, String> {
+                Self::ALL
+                    .iter()
+                    .chain(Self::ALIASES)
+                    .find(|(r, _)| r.eq_ignore_ascii_case(name.trim()))
+                    .map(|(_, l)| *l)
+                    .ok_or_else(|| format!("unknown code language '{name}'; use auto, python, ebi, rust, javascript, typescript, tsx, c, cpp, json, yaml, toml, bash, sql, or plain"))
+            }
+            pub const fn name(self) -> &'static str {
+                match self { $( Self::$variant => $name ),+ }
+            }
+            pub fn detect(path: &str) -> Self {
+                let path = path.strip_suffix(".patch").or_else(|| path.strip_suffix(".diff")).unwrap_or(path);
+                let ext = Path::new(path).extension().and_then(|v| v.to_str()).unwrap_or("").to_ascii_lowercase();
+                match ext.as_str() {
+                    $( $( $ext => Self::$variant, )* )+
+                    _ => Self::Plain,
+                }
+            }
         }
-    }
+    };
+}
+define_languages! {
+    #[default] Auto => ("Auto", [], []),
+    Plain => ("Plain", ["text"], []),
+    Ebi => ("Ebi", [], ["ebi"]),
+    Python => ("Python", ["py"], ["py", "pyi"]),
+    Rust => ("Rust", ["rs"], ["rs"]),
+    JavaScript => ("JavaScript", ["jsx", "js"], ["js", "jsx", "mjs", "cjs"]),
+    TypeScript => ("TypeScript", ["ts"], ["ts", "mts", "cts"]),
+    Tsx => ("Tsx", [], ["tsx"]),
+    Bash => ("Bash", ["shell", "zsh", "sh"], ["sh", "bash", "zsh"]),
+    Toml => ("Toml", [], ["toml"]),
+    Yaml => ("Yaml", ["yml"], ["yaml", "yml"]),
+    C => ("C", [], ["c", "h"]),
+    Cpp => ("Cpp", ["c++"], ["cpp", "cc", "cxx", "hpp"]),
+    Json => ("Json", [], ["json"]),
+    Sql => ("Sql", [], ["sql"]),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -279,6 +224,19 @@ pub struct Document {
     pub syntax: SyntaxArtifact,
 }
 impl Document {
+    pub fn folded_line_ranges(
+        &self,
+        folded: &imbl::OrdSet<Arc<str>>,
+    ) -> Result<Vec<(usize, usize)>, String> {
+        let mut ranges: Vec<_> = self
+            .scopes
+            .iter()
+            .filter(|s| folded.contains(&s.id))
+            .map(|s| Ok((s.start_line, s.hidden_end_line(&self.text)?)))
+            .collect::<Result<_, String>>()?;
+        ranges.sort_unstable();
+        Ok(ranges)
+    }
     /// Source and syntax evidence that affect native layout. Paths, diagnostics,
     /// and opaque parser trees do not change the rendered document.
     pub fn visual_recipe(&self) -> impl Serialize + '_ {
