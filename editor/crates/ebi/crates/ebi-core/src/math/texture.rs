@@ -77,11 +77,7 @@ impl Op {
             Self::Crop => vec![("min", p.clone(), true), ("size", p.clone(), true)],
             Self::Resize => vec![
                 ("size", p.clone(), true),
-                (
-                    "filter",
-                    image::ResizeFilter::ty(),
-                    false,
-                ),
+                ("filter", image::ResizeFilter::ty(), false),
             ],
             Self::Flip => vec![("axes", image::FlipAxes::ty(), false)],
             Self::Rotate => vec![

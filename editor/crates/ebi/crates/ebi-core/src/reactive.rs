@@ -111,16 +111,52 @@ impl Node {
             (Self::Conditional { .. }, Self::Conditional { .. })
             | (Self::Seconds(_), Self::Seconds(_)) => true,
             (Self::Index { index: a, .. }, Self::Index { index: b, .. }) => a == b,
-            (Self::Coerce { expected: a, context: c, .. }, Self::Coerce { expected: b, context: d, .. }) => a == b && c == d,
-            (Self::Math { name: a, args: x }, Self::Math { name: b, args: y }) => a == b && x.len() == y.len(),
+            (
+                Self::Coerce {
+                    expected: a,
+                    context: c,
+                    ..
+                },
+                Self::Coerce {
+                    expected: b,
+                    context: d,
+                    ..
+                },
+            ) => a == b && c == d,
+            (Self::Math { name: a, args: x }, Self::Math { name: b, args: y }) => {
+                a == b && x.len() == y.len()
+            }
             (Self::List { values: a }, Self::List { values: b }) => a.len() == b.len(),
             (Self::Record { fields: a }, Self::Record { fields: b }) => a.keys().eq(b.keys()),
-            (Self::NativeConfig { operation: a, arguments: x }, Self::NativeConfig { operation: b, arguments: y }) => a == b && x.keys().eq(y.keys()),
-            (Self::Template { parts: a }, Self::Template { parts: b }) => a.len() == b.len() && a.iter().zip(b.iter()).all(|pair| match pair {
-                (Text(a), Text(b)) => a == b,
-                (Hole { format: x, conversion: u, .. }, Hole { format: y, conversion: v, .. }) => x.is_some() == y.is_some() && u == v,
-                _ => false,
-            }),
+            (
+                Self::NativeConfig {
+                    operation: a,
+                    arguments: x,
+                },
+                Self::NativeConfig {
+                    operation: b,
+                    arguments: y,
+                },
+            ) => a == b && x.keys().eq(y.keys()),
+            (Self::Template { parts: a }, Self::Template { parts: b }) => {
+                a.len() == b.len()
+                    && a.iter().zip(b.iter()).all(|pair| match pair {
+                        (Text(a), Text(b)) => a == b,
+                        (
+                            Hole {
+                                format: x,
+                                conversion: u,
+                                ..
+                            },
+                            Hole {
+                                format: y,
+                                conversion: v,
+                                ..
+                            },
+                        ) => x.is_some() == y.is_some() && u == v,
+                        _ => false,
+                    })
+            }
             _ => false,
         }
     }
@@ -931,11 +967,13 @@ impl ReactiveGraph {
         mut visit: impl FnMut(&str, Property, Fraction),
     ) {
         let mut memo = std::collections::HashMap::new();
-        for id in timeline_diff::keys(&self.bindings, &next.bindings) {
+        for id in timeline_diff::keys(self.bindings.keys(), next.bindings.keys()) {
             let Some(birth) = birth(id) else { continue };
             let (a, b) = (self.bindings.get(id), next.bindings.get(id));
             let empty = OrdMap::new();
-            for property in timeline_diff::keys(a.unwrap_or(&empty), b.unwrap_or(&empty)) {
+            for property in
+                timeline_diff::keys(a.unwrap_or(&empty).keys(), b.unwrap_or(&empty).keys())
+            {
                 let changed = match (
                     a.and_then(|p| p.get(property)),
                     b.and_then(|p| p.get(property)),

@@ -162,7 +162,11 @@ pub fn annotation(checked: &CheckedModule, ty: &Type) -> Option<String> {
                     ))
                 })
                 .collect::<Option<Vec<_>>>()?;
-            Some(format!("fn({}): {}", params.join(", "), inner(&sig.result)?))
+            Some(format!(
+                "fn({}): {}",
+                params.join(", "),
+                inner(&sig.result)?
+            ))
         }
         Type::Function(_) => None,
         Type::Numeric(_) | Type::RefinedNumeric(_) => {
@@ -171,16 +175,26 @@ pub fn annotation(checked: &CheckedModule, ty: &Type) -> Option<String> {
                     .then(|| (*name).into())
             })
         }
-        Type::Union(types) => Some(types.iter().map(inner).collect::<Option<Vec<_>>>()?.join(" | ")),
+        Type::Union(types) => Some(
+            types
+                .iter()
+                .map(inner)
+                .collect::<Option<Vec<_>>>()?
+                .join(" | "),
+        ),
         Type::Record(fields) => Some(format!(
             "{{ {} }}",
             fields
                 .iter()
                 .map(|(name, ty)| {
                     let mut chars = name.chars();
-                    let valid = chars.next().is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+                    let valid = chars
+                        .next()
+                        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
                         && chars.all(super::is_ident_char);
-                    valid.then(|| inner(ty).map(|t| format!("{name}: {t}"))).flatten()
+                    valid
+                        .then(|| inner(ty).map(|t| format!("{name}: {t}")))
+                        .flatten()
                 })
                 .collect::<Option<Vec<_>>>()?
                 .join(", ")

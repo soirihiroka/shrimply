@@ -15,11 +15,11 @@ pub use text::{Document as TextDocument, uri as file_uri};
 
 pub type RuntimeQuery<'a> = &'a mut dyn FnMut(&std::path::Path) -> Result<Value, String>;
 
-const ERR_NOT_INITIALIZED: i32 = -32002;
-const ERR_INVALID_REQUEST: i32 = -32600;
-const ERR_METHOD_NOT_FOUND: i32 = -32601;
-const ERR_INVALID_PARAMS: i32 = -32602;
-const ERR_INTERNAL: i32 = -32603;
+const NOT_INIT: i32 = -32002;
+const BAD_REQ: i32 = -32600;
+const NO_METHOD: i32 = -32601;
+const BAD_PARAMS: i32 = -32602;
+const INTERNAL: i32 = -32603;
 
 #[derive(Default)]
 struct Server<'a> {
@@ -75,18 +75,23 @@ fn check_source_len(text: &str) -> Result<(), String> {
         .then_some(())
         .ok_or_else(|| "document exceeds Ebi's source-byte limit".into())
 }
+fn doc_uri(params: &Value) -> Result<&str, String> {
+    params["textDocument"]["uri"]
+        .as_str()
+        .ok_or_else(|| "request requires textDocument.uri".into())
+}
 
 impl Server<'_> {
     fn handle(&mut self, message: Value) -> Vec<Value> {
         let req_id = || message.get("id").cloned().unwrap_or(Value::Null);
         if message["jsonrpc"] != "2.0" {
-            return vec![error(req_id(), ERR_INVALID_REQUEST, "expected a JSON-RPC 2.0 message")];
+            return vec![error(req_id(), BAD_REQ, "expected a JSON-RPC 2.0 message")];
         }
         let Some(method) = message["method"].as_str() else {
             return if message.get("result").is_some() || message.get("error").is_some() {
                 Vec::new()
             } else {
-                vec![error(req_id(), ERR_INVALID_REQUEST, "request requires method")]
+                vec![error(req_id(), BAD_REQ, "request requires method")]
             };
         };
         let (id, params) = (message.get("id").cloned(), &message["params"]);
@@ -95,12 +100,12 @@ impl Server<'_> {
         }
         if !self.initialized {
             return id.map_or_else(Vec::new, |id| {
-                vec![error(id, ERR_NOT_INITIALIZED, "server is not initialized")]
+                vec![error(id, NOT_INIT, "server is not initialized")]
             });
         }
         if self.shutdown {
             return id.map_or_else(Vec::new, |id| {
-                vec![error(id, ERR_INVALID_REQUEST, "server has shut down; send exit")]
+                vec![error(id, BAD_REQ, "server has shut down; send exit")]
             });
         }
         match method {
@@ -109,17 +114,19 @@ impl Server<'_> {
             | "textDocument/didChange"
             | "textDocument/didSave"
             | "textDocument/didClose" => self
-                .handle_doc_notification(method, params)
+                .handle_doc_notification(&method[13..], params)
                 .unwrap_or_else(|msg| vec![log(msg)]),
-            "workspace/didChangeWatchedFiles" => params["changes"]
-                .as_array()
-                .into_iter()
-                .flatten()
-                .filter_map(|c| c["uri"].as_str().map(str::to_owned))
-                .collect::<Vec<_>>()
-                .into_iter()
-                .flat_map(|uri| self.workspace.refresh(Some(&uri)))
-                .collect(),
+            "workspace/didChangeWatchedFiles" => {
+                let uris: Vec<_> = params["changes"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|c| c["uri"].as_str().map(str::to_owned))
+                    .collect();
+                uris.into_iter()
+                    .flat_map(|u| self.workspace.refresh(Some(&u)))
+                    .collect()
+            }
             _ => id.map_or_else(Vec::new, |id| self.handle_request(id, method, params)),
         }
     }
@@ -129,7 +136,7 @@ impl Server<'_> {
             return vec![log("initialize requires a request ID")];
         };
         if self.initialized {
-            return vec![error(id, ERR_INVALID_REQUEST, "server was already initialized")];
+            return vec![error(id, BAD_REQ, "server was already initialized")];
         }
         let roots: Vec<_> = params["workspaceFolders"]
             .as_array()
@@ -138,7 +145,7 @@ impl Server<'_> {
         for uri in roots {
             match text::path(uri).and_then(|p| p.canonicalize().map_err(|e| e.to_string())) {
                 Ok(root) => self.workspace.roots.push(root),
-                Err(msg) => return vec![error(id, ERR_INVALID_PARAMS, format!("workspace root: {msg}"))],
+                Err(msg) => return vec![error(id, BAD_PARAMS, format!("workspace root: {msg}"))],
             }
         }
         self.workspace.snippet_support = params["capabilities"]["textDocument"]["completion"]
@@ -166,26 +173,26 @@ impl Server<'_> {
 
     fn handle_doc_notification(
         &mut self,
-        method: &str,
+        action: &str,
         params: &Value,
     ) -> Result<Vec<Value>, String> {
         let doc = &params["textDocument"];
         let uri = doc["uri"]
             .as_str()
-            .ok_or_else(|| format!("{} requires URI", &method[13..]))?;
-        match method {
-            "textDocument/didOpen" => {
+            .ok_or_else(|| format!("{action} requires URI"))?;
+        let ver = || {
+            doc["version"]
+                .as_i64()
+                .ok_or_else(|| format!("{action} requires integer version"))
+        };
+        match action {
+            "didOpen" => {
                 let text = doc["text"].as_str().ok_or("didOpen requires text")?;
-                let version = doc["version"]
-                    .as_i64()
-                    .ok_or("didOpen requires integer version")?;
                 check_source_len(text)?;
-                self.workspace.open(uri, text.into(), version)?;
+                self.workspace.open(uri, text.into(), ver()?)?;
             }
-            "textDocument/didChange" => {
-                let version = doc["version"]
-                    .as_i64()
-                    .ok_or("didChange requires integer version")?;
+            "didChange" => {
+                let v = ver()?;
                 let changes = params["contentChanges"]
                     .as_array()
                     .ok_or("didChange requires contentChanges")?;
@@ -194,14 +201,14 @@ impl Server<'_> {
                     .documents
                     .get_mut(uri)
                     .ok_or("changed document is not open")?;
-                if version <= opened.document.version {
+                if v <= opened.document.version {
                     return Ok(Vec::new());
                 }
-                let changed = opened.document.changed(version, changes)?;
+                let changed = opened.document.changed(v, changes)?;
                 check_source_len(&changed.text)?;
                 opened.document = changed;
             }
-            "textDocument/didSave" => {
+            "didSave" => {
                 if let Some(text) = params["text"].as_str()
                     && let Some(opened) = self.workspace.documents.get_mut(uri)
                 {
@@ -214,71 +221,65 @@ impl Server<'_> {
     }
 
     fn handle_request(&mut self, id: Value, method: &str, params: &Value) -> Vec<Value> {
-        let uri = || {
-            params["textDocument"]["uri"]
-                .as_str()
-                .ok_or_else(|| "request requires textDocument.uri".to_owned())
-        };
-        let pos = &params["position"];
         match method {
             "ebi/stdlib" => vec![response(id, json!(stdlib::content()))],
             "ebi/runtime" => {
                 let Some(query) = self.runtime.as_mut() else {
-                    return vec![error(id, ERR_METHOD_NOT_FOUND, "Runtime queries require shrimply ebi lsp")];
+                    return vec![error(
+                        id,
+                        NO_METHOD,
+                        "Runtime queries require shrimply ebi lsp",
+                    )];
                 };
-                let result = uri()
+                let r = doc_uri(params)
                     .and_then(|u| self.workspace.open_doc(u))
-                    .and_then(|opened| query(&opened.path));
-                reply(id, ERR_INTERNAL, result)
+                    .and_then(|o| query(&o.path));
+                reply(id, INTERNAL, r)
             }
             "shutdown" => {
                 self.shutdown = true;
                 vec![response(id, Value::Null)]
             }
-            _ => {
-                let result = match method {
-                    "textDocument/completion" => uri().and_then(|u| {
-                        features::completion(
-                            &self.workspace,
-                            u,
-                            pos,
-                            params["context"]["triggerCharacter"].as_str(),
-                        )
-                    }),
-                    "textDocument/hover" => uri().and_then(|u| {
-                        let mut hover = features::hover(&self.workspace, u, pos)?;
-                        features::animation_hover(&mut self.workspace, u, pos, &mut hover);
+            "textDocument/completion"
+            | "textDocument/hover"
+            | "textDocument/definition"
+            | "textDocument/signatureHelp"
+            | "textDocument/documentSymbol"
+            | "textDocument/inlayHint"
+            | "textDocument/formatting"
+            | "textDocument/semanticTokens/full" => {
+                let pos = &params["position"];
+                let r = doc_uri(params).and_then(|uri| match &method[13..] {
+                    "completion" => features::completion(
+                        &self.workspace,
+                        uri,
+                        pos,
+                        params["context"]["triggerCharacter"].as_str(),
+                    ),
+                    "hover" => {
+                        let mut hover = features::hover(&self.workspace, uri, pos)?;
+                        features::animation_hover(&mut self.workspace, uri, pos, &mut hover);
                         if let Some(query) = self.runtime.as_mut() {
-                            runtime::hover(&self.workspace, u, pos, &mut hover, &mut **query);
+                            runtime::hover(&self.workspace, uri, pos, &mut hover, &mut **query);
                         }
                         Ok(hover)
-                    }),
-                    "textDocument/definition" => {
-                        uri().and_then(|u| features::definition(&self.workspace, u, pos))
                     }
-                    "textDocument/signatureHelp" => {
-                        uri().and_then(|u| features::signature(&self.workspace, u, pos))
+                    "definition" => features::definition(&self.workspace, uri, pos),
+                    "signatureHelp" => features::signature(&self.workspace, uri, pos),
+                    "inlayHint" => {
+                        features::inlay_hints(&mut self.workspace, uri, &params["range"])
                     }
-                    "textDocument/inlayHint" => uri()
-                        .and_then(|u| features::inlay_hints(&mut self.workspace, u, &params["range"])),
-                    "textDocument/formatting" => uri()
-                        .and_then(|u| features::formatting(&self.workspace, u, &params["options"])),
-                    "textDocument/semanticTokens/full" => {
-                        uri().and_then(|u| features::semantic_tokens(&self.workspace, u))
-                    }
-                    "textDocument/documentSymbol" => {
-                        uri().and_then(|u| features::document_symbols(&self.workspace, u))
-                    }
-                    _ => {
-                        return vec![error(
-                            id,
-                            ERR_METHOD_NOT_FOUND,
-                            format!("method '{method}' is not implemented"),
-                        )];
-                    }
-                };
-                reply(id, ERR_INVALID_PARAMS, result)
+                    "formatting" => features::formatting(&self.workspace, uri, &params["options"]),
+                    "semanticTokens/full" => features::semantic_tokens(&self.workspace, uri),
+                    _ => features::document_symbols(&self.workspace, uri),
+                });
+                reply(id, BAD_PARAMS, r)
             }
+            _ => vec![error(
+                id,
+                NO_METHOD,
+                format!("method '{method}' is not implemented"),
+            )],
         }
     }
 }

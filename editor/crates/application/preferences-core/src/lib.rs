@@ -1,13 +1,12 @@
 use panko::Color;
 use panko_core::{Fraction, Time};
 #[cfg(not(target_arch = "wasm32"))]
-use rusqlite::{Connection, OptionalExtension, params};
+use shrimply_rpc::db::{self, DbConnection as Connection, params};
 use shrimply_project_document::project::{DEFAULT_TEXT_FONT_FAMILY, FontFamily};
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_recent_projects::settings_db_path;
 use std::cell::RefCell;
-#[cfg(not(target_arch = "wasm32"))]
-use std::fs;
+
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::str::FromStr;
@@ -516,33 +515,22 @@ impl PreferencesStore {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn open_with_defaults() -> SharedPreferences {
     let path = settings_db_path();
-    let dir = path
-        .parent()
-        .expect("settings database should have a parent directory");
-    if let Err(error) = fs::create_dir_all(dir) {
-        tracing::warn!(
-            "Could not create preferences dir {}: {error}",
-            dir.display()
-        );
-    }
-    let conn = Connection::open(&path)
-        .inspect_err(|e| tracing::warn!("Could not open preferences DB at {}: {e}", path.display()))
-        .ok()
-        .filter(|conn| {
-            conn.execute(
-                "CREATE TABLE IF NOT EXISTS key_values (
-                    key TEXT PRIMARY KEY,
-                    value TEXT NOT NULL,
-                    updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-                )",
-                [],
-            )
-            .inspect_err(|e| tracing::warn!("Could not initialize preferences DB: {e}"))
-            .is_ok()
-        });
-    if let Some(conn) = &conn {
+    let conn = db::run(async {
+        let conn = db::open(&path)
+            .await
+            .map_err(|e| format!("Could not open preferences DB at {}: {e}", path.display()))?;
+        conn.execute(
+            "CREATE TABLE IF NOT EXISTS key_values (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL,
+                updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+            )",
+            (),
+        )
+        .await
+        .map_err(|e| format!("Could not initialize preferences DB: {e}"))?;
         // The old key stored Geomini even when no font had been chosen.
-        let _ = conn
+        if let Err(error) = conn
             .execute(
                 "INSERT OR IGNORE INTO key_values (key, value)
                  SELECT ?1, value FROM key_values WHERE key = ?2 AND value != ?3",
@@ -552,10 +540,14 @@ pub fn open_with_defaults() -> SharedPreferences {
                     "google_fonts\tGeomini"
                 ],
             )
-            .inspect_err(|e| {
-                tracing::warn!("Could not migrate the default text font preference: {e}")
-            });
-    }
+            .await
+        {
+            tracing::warn!("Could not migrate the default text font preference: {error}");
+        }
+        Ok(conn)
+    })
+    .inspect_err(|error| tracing::warn!("{error}"))
+    .ok();
     Rc::new(RefCell::new(PreferencesStore::new_with_conn(conn)))
 }
 
@@ -903,6 +895,38 @@ fn parse_u32(value: &str) -> Option<u32> {
     })
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) async fn read_raw_async(
+    conn: &db::Connection,
+    key: &str,
+) -> Result<Option<String>, String> {
+    db::query_optional(
+        conn,
+        "SELECT CAST(value AS TEXT) FROM key_values WHERE key = ?1",
+        params![key],
+    )
+    .await
+    .map_err(|e| e.to_string())?
+    .map(|row| row.get::<String>(0).map_err(|e| e.to_string()))
+    .transpose()
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) async fn write_string_async(
+    conn: &db::Connection,
+    key: &str,
+    value: &str,
+) -> Result<(), String> {
+    conn.execute(
+        "INSERT INTO key_values (key, value) VALUES (?1, ?2)
+        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP",
+        params![key, value],
+    )
+    .await
+    .map(|_| ())
+    .map_err(|e| e.to_string())
+}
+
 fn read_raw(conn: &Connection, key: &str) -> Result<Option<String>, String> {
     #[cfg(target_arch = "wasm32")]
     {
@@ -911,13 +935,7 @@ fn read_raw(conn: &Connection, key: &str) -> Result<Option<String>, String> {
     }
     #[cfg(not(target_arch = "wasm32"))]
     {
-        conn.query_row(
-            "SELECT CAST(value AS TEXT) FROM key_values WHERE key = ?1",
-            params![key],
-            |row| row.get::<_, String>(0),
-        )
-        .optional()
-        .map_err(|e| e.to_string())
+        db::run(read_raw_async(conn, key))
     }
 }
 
@@ -948,10 +966,6 @@ fn write_string(conn: &Connection, key: &str, value: &str) -> Result<(), String>
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn write_string(conn: &Connection, key: &str, value: &str) -> rusqlite::Result<usize> {
-    conn.execute(
-        "INSERT INTO key_values (key, value) VALUES (?1, ?2)
-        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP",
-        params![key, value],
-    )
+fn write_string(conn: &Connection, key: &str, value: &str) -> Result<(), String> {
+    db::run(write_string_async(conn, key, value))
 }

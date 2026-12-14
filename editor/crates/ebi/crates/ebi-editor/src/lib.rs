@@ -11,7 +11,7 @@ use ebi_lang::{
     core::code::Highlight,
     editing::{
         Completion, CompletionCandidate, CompletionScope, closing_delimiter, expression_completion,
-        function_hover, parse_source,
+        function_hover, is_ident_char, parse_source,
     },
     formatter::{FormatOptions, format_editor_source, newline_edit, tag_indent_edit},
     parser::Recovery,
@@ -196,15 +196,12 @@ impl TextCore {
     pub(crate) fn selection(&self) -> Range<usize> {
         self.anchor.min(self.caret)..self.anchor.max(self.caret)
     }
-
     pub(crate) fn selected_text(&self) -> &str {
         &self.source[self.selection()]
     }
-
     pub(crate) fn anchor_utf16(&self) -> usize {
         utf16_at_byte(&self.source, self.anchor)
     }
-
     pub(crate) fn caret_utf16(&self) -> usize {
         utf16_at_byte(&self.source, self.caret)
     }
@@ -239,8 +236,7 @@ impl TextCore {
     }
 
     pub(crate) fn select_bytes(&mut self, anchor: usize, caret: usize) {
-        self.anchor = anchor;
-        self.caret = caret;
+        (self.anchor, self.caret) = (anchor, caret);
     }
 
     pub(crate) fn move_utf16(&mut self, offset: usize, extend: bool) {
@@ -296,11 +292,15 @@ impl TextCore {
         true
     }
 
-    #[cfg(feature = "surface")]
-    pub(crate) fn replace_utf16(&mut self, range: Option<Range<usize>>, value: &str) {
+    pub(crate) fn replace_utf16(
+        &mut self,
+        range: Option<Range<usize>>,
+        value: &str,
+    ) -> (Range<usize>, usize, bool) {
         let (value, range, before) = self.resolve_edit(range, value);
+        let (replaced, len) = (range.clone(), value.len());
         self.replace_raw(range, &value);
-        self.record(before);
+        (replaced, len, self.record(before))
     }
 
     #[cfg(feature = "surface")]
@@ -308,28 +308,24 @@ impl TextCore {
         self.replace_utf16(None, value);
     }
 
-    fn finish_compose(&mut self, start: usize, value: &str, before: Text, selection: Range<usize>) {
-        self.composition = Some(Composition {
-            before,
-            range: start..start + value.len(),
-        });
-        self.select_bytes(
-            start + byte_at_utf16(value, selection.start),
-            start + byte_at_utf16(value, selection.end),
-        );
-    }
-
-    #[cfg(feature = "surface")]
     pub(crate) fn compose_utf16(
         &mut self,
         range: Option<Range<usize>>,
         value: &str,
         selection: Range<usize>,
-    ) {
+    ) -> (Range<usize>, usize) {
         let (value, range, before) = self.resolve_edit(range, value);
-        let start = range.start;
+        let (replaced, len) = (range.clone(), value.len());
         self.replace_raw(range, &value);
-        self.finish_compose(start, &value, before, selection);
+        self.composition = Some(Composition {
+            before,
+            range: replaced.start..replaced.start + len,
+        });
+        self.select_bytes(
+            replaced.start + byte_at_utf16(&value, selection.start),
+            replaced.start + byte_at_utf16(&value, selection.end),
+        );
+        (replaced, len)
     }
 
     pub(crate) fn commit_composition(&mut self) -> bool {
@@ -410,21 +406,16 @@ impl TextCore {
         }
     }
 
-    fn step_horizontal(&self, forward: bool, extend: bool, by_word: bool) -> usize {
-        let sel = self.selection();
-        if !extend && !sel.is_empty() {
-            if forward { sel.end } else { sel.start }
+    fn delete_range(&self, forward: bool, by_word: bool) -> Range<usize> {
+        let range = self.selection();
+        if range.is_empty() {
+            let neighbor = self.neighbor(forward, by_word);
+            range.start.min(neighbor)..range.start.max(neighbor)
         } else {
-            self.neighbor(forward, by_word)
+            range
         }
     }
 
-    fn line_edge(&self, home: bool) -> usize {
-        let line = line_at(&self.source, self.caret);
-        if home { line.start } else { line.end }
-    }
-
-    #[cfg(feature = "surface")]
     pub(crate) fn basic_command(&mut self, command: Command, extend: bool, by_word: bool) -> bool {
         use Command::*;
         self.commit_composition();
@@ -433,17 +424,26 @@ impl TextCore {
             Undo | Redo => {
                 self.undo_or_redo(matches!(command, Undo));
             }
-            Left | Right => self.set_caret(
-                self.step_horizontal(matches!(command, Right), extend, by_word),
-                extend,
-            ),
-            Home | End => self.set_caret(self.line_edge(matches!(command, Home)), extend),
+            Left | Right => {
+                let (forward, sel) = (matches!(command, Right), self.selection());
+                let caret = if !extend && !sel.is_empty() {
+                    if forward { sel.end } else { sel.start }
+                } else {
+                    self.neighbor(forward, by_word)
+                };
+                self.set_caret(caret, extend);
+            }
+            Home | End => {
+                let l = line_at(&self.source, self.caret);
+                let edge = if matches!(command, Home) {
+                    l.start
+                } else {
+                    l.end
+                };
+                self.set_caret(edge, extend);
+            }
             Backspace | Delete => {
-                let mut range = self.selection();
-                if range.is_empty() {
-                    let neighbor = self.neighbor(matches!(command, Delete), by_word);
-                    range = range.start.min(neighbor)..range.start.max(neighbor);
-                }
+                let range = self.delete_range(matches!(command, Delete), by_word);
                 let before = self.snapshot();
                 self.replace_raw(range, "");
                 self.record(before);
@@ -471,6 +471,12 @@ pub struct EditorBuffer {
     preview_error: Option<DiagnosticMark>,
     pending_source: Option<String>,
     pub(crate) pointer: pointer::PointerState,
+}
+
+macro_rules! forward_core {
+    ($(pub fn $name:ident(&self) -> $ret:ty;)*) => {
+        $(pub fn $name(&self) -> $ret { self.core.$name() })*
+    };
 }
 
 impl EditorBuffer {
@@ -517,27 +523,24 @@ impl EditorBuffer {
     pub fn caret_byte(&self) -> usize {
         self.core.caret
     }
-    pub fn anchor_utf16(&self) -> usize {
-        self.core.anchor_utf16()
-    }
-    pub fn caret_utf16(&self) -> usize {
-        self.core.caret_utf16()
-    }
-    pub fn selected_text(&self) -> &str {
-        self.core.selected_text()
-    }
-    pub fn selection_utf16(&self) -> Range<usize> {
-        self.core.selection_utf16()
-    }
-    pub fn composition_utf16(&self) -> Option<Range<usize>> {
-        self.core.composition_utf16()
-    }
     pub fn changed(&mut self) -> bool {
         std::mem::take(&mut self.core.dirty)
     }
     pub fn insert(&mut self, value: &str) {
         self.replace_utf16(None, value);
     }
+    pub fn hover_display_utf16(&mut self, offset: usize) -> Option<Hover<'_>> {
+        self.hover_at(offset, true)
+    }
+
+    forward_core! {
+        pub fn anchor_utf16(&self) -> usize;
+        pub fn caret_utf16(&self) -> usize;
+        pub fn selected_text(&self) -> &str;
+        pub fn selection_utf16(&self) -> Range<usize>;
+        pub fn composition_utf16(&self) -> Option<Range<usize>>;
+    }
+
     pub fn move_utf16(&mut self, offset: usize, extend: bool) {
         self.core.move_utf16(offset, extend);
         self.completion = None;
@@ -545,9 +548,6 @@ impl EditorBuffer {
     pub fn select_utf16(&mut self, anchor: usize, caret: usize) {
         self.core.select_utf16(anchor, caret);
         self.completion = None;
-    }
-    pub fn hover_display_utf16(&mut self, offset: usize) -> Option<Hover<'_>> {
-        self.hover_at(offset, true)
     }
 
     pub fn synchronize(&mut self, source: String) {
@@ -671,9 +671,11 @@ impl EditorBuffer {
     }
 
     pub fn replace_utf16(&mut self, range: Option<Range<usize>>, value: &str) {
-        let (value, range, before) = self.core.resolve_edit(range, value);
-        self.replace(range, &value);
-        self.record(before);
+        let (replaced, len, recorded) = self.core.replace_utf16(range, value);
+        self.after_replace(replaced, len);
+        if recorded {
+            self.pending_source = None;
+        }
         self.request_completion(true);
     }
 
@@ -683,10 +685,8 @@ impl EditorBuffer {
         value: &str,
         selection: Range<usize>,
     ) {
-        let (value, range, before) = self.core.resolve_edit(range, value);
-        let start = range.start;
-        self.replace(range, &value);
-        self.core.finish_compose(start, &value, before, selection);
+        let (replaced, len) = self.core.compose_utf16(range, value, selection);
+        self.after_replace(replaced, len);
         self.completion = None;
     }
 
@@ -737,16 +737,23 @@ impl EditorBuffer {
         self.commit_composition();
         match command {
             Find | FindNext | FindPrevious => {
-                self.find_action(FindAction::from_command(command).expect("find command"));
+                self.find_action(
+                    FindAction::for_command(command, false, false, false).expect("find command"),
+                );
             }
             Complete => self.request_completion(false),
             ToggleWordWrap => self.word_wrap = !self.word_wrap,
             Fold | Unfold => return self.fold(matches!(command, Fold)),
             Format => self.format_buffer(),
             Dismiss => return false,
-            SelectAll => self.select_bytes(0, self.source().len()),
+            SelectAll | Home | End => {
+                self.core.basic_command(command, extend, by_word);
+                self.completion = None;
+            }
             Undo | Redo => {
-                if self.core.undo_or_redo(matches!(command, Undo)) {
+                let rev = self.core.revision;
+                self.core.basic_command(command, extend, by_word);
+                if self.core.revision != rev {
                     self.pending_source = None;
                     self.invalidate_syntax();
                 }
@@ -754,44 +761,40 @@ impl EditorBuffer {
             }
             Left | Right => {
                 let forward = matches!(command, Right);
-                let caret = self.core.step_horizontal(forward, extend, by_word);
-                let caret = self
-                    .folds
-                    .iter()
-                    .find(|f| f.contains(&caret))
-                    .map_or(caret, |f| if forward { f.end } else { f.start });
-                self.set_caret(caret, extend);
+                self.core.basic_command(command, extend, by_word);
+                if let Some(f) = self.folds.iter().find(|f| f.contains(&self.core.caret)) {
+                    self.core
+                        .set_caret(if forward { f.end } else { f.start }, extend);
+                }
+                self.completion = None;
             }
             Up | Down => {
                 if let Some(offset) = vertical {
                     self.move_utf16(offset, extend);
                 }
             }
-            Home | End => self.set_caret(self.core.line_edge(matches!(command, Home)), extend),
             Backspace | Delete => {
-                let mut range = self.core.selection();
-                if range.is_empty() {
-                    let forward = matches!(command, Delete);
-                    if self
+                let forward = matches!(command, Delete);
+                let sel = self.core.selection();
+                if sel.is_empty()
+                    && self
                         .folds
                         .iter()
-                        .any(|f| range.start == if forward { f.start } else { f.end })
-                    {
-                        return self.fold(false);
-                    }
-                    let caret = range.start;
-                    let neighbor = self.core.neighbor(forward, by_word);
-                    range = caret.min(neighbor)..caret.max(neighbor);
-                    if !forward
-                        && !by_word
-                        && let (Some(open), Some(close)) = (
-                            self.source()[..caret].chars().next_back(),
-                            self.source()[caret..].chars().next(),
-                        )
-                        && closing_delimiter(open) == Some(close)
-                    {
-                        range.end += close.len_utf8();
-                    }
+                        .any(|f| sel.start == if forward { f.start } else { f.end })
+                {
+                    return self.fold(false);
+                }
+                let mut range = self.core.delete_range(forward, by_word);
+                if sel.is_empty()
+                    && !forward
+                    && !by_word
+                    && let (Some(open), Some(close)) = (
+                        self.source()[..sel.start].chars().next_back(),
+                        self.source()[sel.start..].chars().next(),
+                    )
+                    && closing_delimiter(open) == Some(close)
+                {
+                    range.end += close.len_utf8();
                 }
                 self.commit_replace(range, "");
                 self.request_completion(true);
@@ -942,20 +945,24 @@ impl EditorBuffer {
         }
     }
 
-    fn replace(&mut self, range: Range<usize>, value: &str) {
+    fn after_replace(&mut self, range: Range<usize>, value_len: usize) {
         let mut folds = std::mem::take(&mut self.folds);
         folds.retain_mut(|fold| {
             if range.end <= fold.start {
-                let shift = |o: usize| o - range.len() + value.len();
+                let shift = |o: usize| o - range.len() + value_len;
                 *fold = shift(fold.start)..shift(fold.end);
                 true
             } else {
                 range.start >= fold.end
             }
         });
-        self.core.replace_raw(range, value);
         self.invalidate_syntax();
         self.restore_folds(folds);
+    }
+
+    fn replace(&mut self, range: Range<usize>, value: &str) {
+        self.core.replace_raw(range.clone(), value);
+        self.after_replace(range, value.len());
     }
 
     fn invalidate_syntax(&mut self) {
@@ -1015,38 +1022,35 @@ impl EditorBuffer {
     fn toggle_comment(&mut self) {
         const PREFIX: &str = "# ";
         const TAB_COLUMNS: usize = 4;
-        let selection = self.core.selection();
-        let source = self.source();
-        let start = line_at(source, selection.start).start;
-        let last = selection.end
-            - usize::from(!selection.is_empty() && source[..selection.end].ends_with('\n'));
-        let end = line_at(source, last).end;
-        let lines = source[start..end].split('\n').map(|line| {
-            let body = line.trim_start_matches([' ', '\t']);
-            (line, line.len() - body.len(), matches!(body, "" | "\r"))
-        });
-        let mut content = lines.clone().filter(|(_, _, blank)| !blank).peekable();
-        let only_blank = content.peek().is_none();
-        let uncomment =
-            !only_blank && content.all(|(line, indent, _)| line[indent..].starts_with('#'));
+        let sel = self.core.selection();
+        let src = self.source();
+        let start = line_at(src, sel.start).start;
+        let last = sel.end - usize::from(!sel.is_empty() && src[..sel.end].ends_with('\n'));
+        let end = line_at(src, last).end;
+        let lines: Vec<_> = src[start..end]
+            .split('\n')
+            .map(|line| {
+                let body = line.trim_start_matches([' ', '\t']);
+                (line, line.len() - body.len(), matches!(body, "" | "\r"))
+            })
+            .collect();
+        let only_blank = lines.iter().all(|&(_, _, blank)| blank);
+        let uncomment = !only_blank && lines.iter().all(|&(l, i, b)| b || l[i..].starts_with('#'));
         let cols = |b| if b == b'\t' { TAB_COLUMNS } else { 1 };
-        let common_indent = if uncomment {
+        let common = if uncomment {
             0
         } else {
             let min = lines
-                .clone()
-                .filter(|(_, _, blank)| only_blank || !blank)
-                .map(|(line, indent, _)| line[..indent].bytes().map(cols).sum::<usize>())
+                .iter()
+                .filter(|&&(_, _, blank)| only_blank || !blank)
+                .map(|&(line, indent, _)| line[..indent].bytes().map(cols).sum::<usize>())
                 .min()
                 .unwrap_or(0);
             min - min % FormatOptions::EDITOR.indent_width
         };
-        let (mut code, mut first, mut last) = (
-            String::with_capacity(end - start),
-            selection.start,
-            selection.end,
-        );
-        for (row, (line, indent, blank)) in lines.enumerate() {
+        let (mut code, mut first, mut last) =
+            (String::with_capacity(end - start), sel.start, sel.end);
+        for (row, &(line, indent, blank)) in lines.iter().enumerate() {
             if row != 0 {
                 code.push('\n');
             }
@@ -1061,13 +1065,13 @@ impl EditorBuffer {
                     "",
                 )
             } else {
+                let mut width = 0;
                 let offset = line[..indent]
                     .bytes()
-                    .scan(0, |c, b| {
-                        *c += cols(b);
-                        Some(*c)
+                    .take_while(|&b| {
+                        width += cols(b);
+                        width <= common
                     })
-                    .take_while(|&c| c <= common_indent)
                     .count();
                 (offset, 0, PREFIX)
             };
@@ -1079,20 +1083,20 @@ impl EditorBuffer {
                     o
                 }
             };
-            (first, last) = (track(first, true), track(last, selection.is_empty()));
+            (first, last) = (track(first, true), track(last, sel.is_empty()));
             code.push_str(&line[..offset]);
             code.push_str(inserted);
             code.push_str(&line[offset + removed..]);
         }
         let before = self.core.snapshot();
         self.replace(start..end, &code);
-        if before.anchor <= before.caret {
-            self.core.select_bytes(first, last);
+        let (anchor, caret) = if before.anchor <= before.caret {
+            (first, last)
         } else {
-            self.core.select_bytes(last, first);
-        }
+            (last, first)
+        };
+        self.select_bytes(anchor, caret);
         self.record(before);
-        self.completion = None;
     }
 }
 
@@ -1142,10 +1146,6 @@ fn line_at(source: &str, offset: usize) -> Range<usize> {
         .find('\n')
         .map_or(source.len(), |i| offset + i);
     start..end
-}
-
-pub(crate) fn is_ident_char(ch: char) -> bool {
-    ch == '_' || ch.is_alphanumeric()
 }
 
 fn identifier(grapheme: &str) -> bool {

@@ -8,7 +8,7 @@ use panko_geometry::{
     InterpolatedCameraMotion, NormalizedCameraPose, interpolate_camera_motion,
     relative_camera_poses, vertical_fov_degrees_from_focal_length,
 };
-use rusqlite::params;
+use shrimply_rpc::db::{self, params};
 use serde::{Deserialize, Serialize};
 use shrimply_3dgs_core::{
     COLMAP_TRACKING_MODEL, ColmapCameraModel, ColmapQuality, Projection, TrackingCameraSource,
@@ -708,27 +708,29 @@ fn validate_sample(sample: TrackSample) -> Result<TrackSample, String> {
 
 fn load_database() -> Result<HashMap<Uuid, CachedTrack>, String> {
     let conn = open_cache_db("camera-reconstruction.sqlite", true, SCHEMA)?;
-    let mut stmt = conn
-        .prepare(
-            "SELECT camera_item_id, source_track_id, settings_json, cache_version, samples_json
-             FROM camera_analyses_v6",
-        )
-        .map_err(|e| format!("could not read camera cache schema: {e}"))?;
-    let rows = stmt
-        .query_map([], |row| {
+    let rows = db::run(db::query_all(
+        &conn,
+        "SELECT camera_item_id, source_track_id, settings_json, cache_version, samples_json
+         FROM camera_analyses_v6",
+        (),
+        |row| {
             Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, i64>(3)?,
-                row.get::<_, String>(4)?,
+                row.get::<String>(0)
+                    .map_err(|e| format!("could not decode camera cache metadata: {e}"))?,
+                row.get::<String>(1)
+                    .map_err(|e| format!("could not decode camera cache metadata: {e}"))?,
+                row.get::<String>(2)
+                    .map_err(|e| format!("could not decode camera cache metadata: {e}"))?,
+                row.get::<i64>(3)
+                    .map_err(|e| format!("could not decode camera cache metadata: {e}"))?,
+                row.get::<String>(4)
+                    .map_err(|e| format!("could not decode camera cache metadata: {e}"))?,
             ))
-        })
-        .map_err(|e| format!("could not query camera cache: {e}"))?;
+        },
+    ))
+    .map_err(|e| format!("could not query camera cache: {e}"))?;
     let mut tracks = HashMap::new();
-    for row in rows {
-        let (camera_id, source_id, settings, cache_version, samples_json) =
-            row.map_err(|e| format!("could not decode camera cache metadata: {e}"))?;
+    for (camera_id, source_id, settings, cache_version, samples_json) in rows {
         let camera_item_id =
             Uuid::parse_str(&camera_id).map_err(|e| format!("invalid camera UUID: {e}"))?;
         let source = TrackingCameraSource {
@@ -794,18 +796,21 @@ fn store_track(camera_item_id: Uuid, track: &CachedTrack) -> Result<(), String> 
         .collect();
     let samples_json = serde_json::to_string(&stored)
         .map_err(|e| format!("could not encode camera samples: {e}"))?;
-    conn.execute(
-        "INSERT OR REPLACE INTO camera_analyses_v6
-         (camera_item_id, source_track_id, settings_json, cache_version, samples_json, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, CURRENT_TIMESTAMP)",
-        params![
-            camera_item_id.to_string(),
-            track.source.track_id.to_string(),
-            settings,
-            track.cache_version,
-            samples_json,
-        ],
-    )
-    .map_err(|e| format!("could not store camera cache: {e}"))?;
-    Ok(())
+    db::run(async {
+        conn.execute(
+            "INSERT OR REPLACE INTO camera_analyses_v6
+             (camera_item_id, source_track_id, settings_json, cache_version, samples_json, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, CURRENT_TIMESTAMP)",
+            params![
+                camera_item_id.to_string(),
+                track.source.track_id.to_string(),
+                settings,
+                track.cache_version,
+                samples_json,
+            ],
+        )
+        .await
+        .map(|_| ())
+        .map_err(|e| format!("could not store camera cache: {e}"))
+    })
 }

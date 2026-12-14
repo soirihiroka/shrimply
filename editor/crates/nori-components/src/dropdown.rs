@@ -300,6 +300,7 @@ pub struct Dropdown<'a, A> {
     stable_labels: bool,
     elapsed: Duration,
     exit_elapsed: Option<Duration>,
+    back_preview: Option<crate::modal::BackPreview>,
     search: Option<(&'a str, A, A)>,
 }
 
@@ -323,6 +324,7 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
             stable_labels: false,
             elapsed: Duration::MAX,
             exit_elapsed: None,
+            back_preview: None,
             search: None,
         }
     }
@@ -332,7 +334,7 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
         /// DropdownState::reset_results when replacing or filtering the model.
         stable_labels
     );
-    crate::setters!(exit_elapsed: Option<Duration>);
+    crate::setters!(exit_elapsed: Option<Duration>, back_preview: Option<crate::modal::BackPreview>);
 
     /// Anchor a command menu at the pointer and prefer a side that fits the whole list.
     pub fn context_menu(mut self) -> Self {
@@ -636,6 +638,7 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
                     .opening_elapsed(self.elapsed)
                     .exit_elapsed(self.exit_elapsed)
                     .bottom_sheet(pull)
+                    .back_preview(self.back_preview)
                     .show(frame, parent, frame.pointer, |frame, panel| {
                         let capacity = (panel.height() - header - 2. * style.padding).max(0.);
                         self.layout_rows(&style, state, list_extent, capacity);
@@ -690,14 +693,20 @@ impl<'a, A: Copy + Eq + Hash> Dropdown<'a, A> {
             },
         );
         frame.controls.animating |= animating;
+        let base_transform = panko::Affine2::from_scale_angle_translation(
+            Vec2::splat(scale),
+            0.0,
+            pivot * (1.0 - scale),
+        );
+        let back_transform = self.back_preview.map_or(panko::Affine2::IDENTITY, |b| {
+            b.main_container_transform(panel)
+        });
         let mut paint = |frame: &mut Frame<'_, A, T>| {
             frame.with_input(self.exit_elapsed.is_none(), |frame| {
-                frame.show_overlay_shell(
+                frame.show_overlay_shell_transform(
                     native.is_none().then_some(parent),
                     progress,
-                    scale,
-                    pivot,
-                    0.,
+                    back_transform * base_transform,
                     |frame| {
                         frame.popover_surface(panel, native);
                         if let Some(arrow) = arrow(panel) {

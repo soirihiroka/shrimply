@@ -21,11 +21,10 @@ uuid = { workspace = true, features = ["v4"] }
 windows = { workspace = true, features = ["Win32_System_SystemInformation", "Win32_System_Threading"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-rusqlite = { workspace = true, features = ["bundled"] }
 shrimply-asset.workspace = true
 shrimply-blender-core = { workspace = true }
 shrimply-recent-projects = { workspace = true }
-shrimply-rpc.workspace = true
+shrimply-rpc = { workspace = true, features = ["db"] }
 tokio.workspace = true
 shrimply-trust-core.workspace = true
 

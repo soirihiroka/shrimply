@@ -255,13 +255,61 @@ impl NavigationSlide {
         self.0 = Transition::new(f64::from(detail as u8));
     }
 
+    /// Seed the slide transition from a predictive back preview so invoking back continues smoothly.
+    pub fn seed_back(&mut self, back: crate::modal::BackPreview) {
+        let p = back.interpolated();
+        self.0 = Transition::new(f64::from((1.0 - 0.18 * p).clamp(0.0, 1.0)));
+    }
+
     pub fn show<A: Copy + Eq + Hash, T: Theme>(
         &mut self,
         ui: &mut Frame<'_, A, T>,
         bounds: Rect,
         detail: bool,
+        draw: impl FnMut(&mut Frame<'_, A, T>, bool),
+    ) -> bool {
+        self.show_with_back(ui, bounds, detail, None, draw)
+    }
+
+    pub fn show_with_back<A: Copy + Eq + Hash, T: Theme>(
+        &mut self,
+        ui: &mut Frame<'_, A, T>,
+        bounds: Rect,
+        detail: bool,
+        back: Option<crate::modal::BackPreview>,
         mut draw: impl FnMut(&mut Frame<'_, A, T>, bool),
     ) -> bool {
+        if detail
+            && let Some(preview) = back
+            && preview.progress > 0.0
+        {
+            // AOSP CrossActivityBackAnimation.kt + MaterialMainContainerBackHelper.java:
+            // reveal the previous page underneath while shrinking and shifting the detail page.
+            let p = preview.interpolated();
+            let dir = if preview.swipe_edge == 0 { 1.0 } else { -1.0 };
+            let under_shift = vec2(-dir * bounds.width() * 0.08 * (1.0 - p), 0.0);
+            ui.with_modal_transform(panko::Affine2::from_translation(under_shift), |ui| {
+                ui.with_clip(bounds.translated(-under_shift), |ui| {
+                    ui.with_input(false, |ui| draw(ui, false));
+                });
+            });
+            ui.painter.rect_filled(
+                bounds,
+                0.0,
+                Color::<f32>::BLACK.alpha_multiply(0.18 * (1.0 - p)),
+            );
+            let mut transform = preview.main_container_transform(bounds);
+            transform.translation.x += dir * bounds.width() * 0.08 * p;
+            let corner = (24.0 * p).min(bounds.size().min_element() * 0.5);
+            ui.with_modal_transform(transform, |ui| {
+                ui.with_rounded_clip(bounds, corner, |ui| {
+                    ui.painter
+                        .rect_filled(bounds, corner, ui.colors().background);
+                    ui.with_input(false, |ui| draw(ui, true));
+                });
+            });
+            return true;
+        }
         let active = self.0.advance(
             Instant::now(),
             f64::from(detail as u8),

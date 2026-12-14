@@ -192,10 +192,10 @@ fn proof(element: &Arc<Element>) -> Result<Arc<Proof>, String> {
                 .bytes
                 .checked_add(MAX_BYTES - model_bytes)
                 .ok_or("Texture.draw model byte overflow")?;
-            let key = crate::digest_json(
-                &crate::value_key::ValueKey(&Value::Element(element.clone())),
-                "Texture.draw content proof",
-            )?;
+            let key = crate::digest_json(&crate::value_key::ValueKey(&Value::Element(
+                element.clone(),
+            )))
+            .map_err(|e| format!("Texture.draw content proof: {e}"))?;
             let size = std::mem::size_of::<Proof>() + std::mem::size_of::<Element>() + key.len();
             Ok((
                 Proof {
@@ -220,9 +220,7 @@ pub(super) fn key(args: &Arguments) -> Result<Option<String>, String> {
     } else {
         String::new()
     };
-    crate::digest_json(
-        &(Op::Draw, source.revision(), &proof.key, epoch),
-        "Texture.draw cache proof",
-    )
-    .map(Some)
+    crate::digest_json(&(Op::Draw, source.revision(), &proof.key, epoch))
+        .map_err(|e| format!("Texture.draw cache proof: {e}"))
+        .map(Some)
 }

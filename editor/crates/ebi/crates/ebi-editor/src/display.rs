@@ -17,8 +17,8 @@ pub struct DisplayText {
     pub(super) diagnostics: Vec<DiagnosticMark>,
     pub(super) gutter: OnceLock<Vec<crate::GutterLine>>,
     edits: Vec<Projection>,
-    source_utf16: Utf16Index,
-    display_utf16: Utf16Index,
+    pub(crate) source_utf16: Utf16Index,
+    pub(crate) display_utf16: Utf16Index,
 }
 
 struct Projection {
@@ -27,17 +27,28 @@ struct Projection {
     ty: Option<Type>,
 }
 
-fn project(edits: &[Projection], offset: usize, after: bool) -> usize {
-    let index =
-        edits.partition_point(|e| e.source.start < offset || after && e.source.start == offset);
+fn map_offset(
+    edits: &[Projection],
+    offset: usize,
+    after: bool,
+    ranges: impl Fn(&Projection) -> (&Range<usize>, &Range<usize>),
+) -> usize {
+    let index = edits.partition_point(|e| {
+        let start = ranges(e).0.start;
+        start < offset || after && start == offset
+    });
     index.checked_sub(1).map_or(offset, |i| {
-        let e = &edits[i];
-        if offset < e.source.end {
-            e.display.start
+        let (from, to) = ranges(&edits[i]);
+        if offset < from.end {
+            to.start
         } else {
-            e.display.end + offset - e.source.end
+            to.end + offset - from.end
         }
     })
+}
+
+fn project(edits: &[Projection], offset: usize, after: bool) -> usize {
+    map_offset(edits, offset, after, |e| (&e.source, &e.display))
 }
 
 impl DisplayText {
@@ -49,32 +60,26 @@ impl DisplayText {
         }
     }
 
-    fn preceding_edit(&self, byte: usize) -> Option<&Projection> {
-        let index = self.edits.partition_point(|e| e.display.start <= byte);
-        self.edits.get(index.checked_sub(1)?)
+    fn edit_at_display(&self, byte: usize) -> Option<&Projection> {
+        let index = self
+            .edits
+            .partition_point(|e| e.display.start <= byte)
+            .checked_sub(1)?;
+        self.edits.get(index).filter(|e| e.display.contains(&byte))
     }
 
     pub(super) fn inlay_type_byte(&self, byte: usize) -> Option<&Type> {
-        self.preceding_edit(byte)
-            .filter(|e| e.display.contains(&byte))?
-            .ty
-            .as_ref()
+        self.edit_at_display(byte)?.ty.as_ref()
     }
 
     pub(super) fn glyph_source_byte(&self, byte: usize) -> Option<usize> {
-        self.preceding_edit(byte)
-            .is_none_or(|e| !e.display.contains(&byte))
+        self.edit_at_display(byte)
+            .is_none()
             .then(|| self.source_byte(byte))
     }
 
     pub(super) fn source_byte(&self, byte: usize) -> usize {
-        self.preceding_edit(byte).map_or(byte, |e| {
-            if byte < e.display.end {
-                e.source.start
-            } else {
-                e.source.end + byte - e.display.end
-            }
-        })
+        map_offset(&self.edits, byte, true, |e| (&e.display, &e.source))
     }
 
     pub(super) fn offset_bytes(&self, byte: usize, after: bool) -> usize {
@@ -92,21 +97,6 @@ impl DisplayText {
 
     pub(super) fn display_utf16_to_byte(&self, utf16: usize) -> usize {
         self.display_utf16.byte_at_utf16(&self.text, utf16)
-    }
-
-    pub(super) fn display_range_utf16(&self, bytes: Range<usize>) -> Range<usize> {
-        self.display_utf16.utf16_at_byte(bytes.start)..self.display_utf16.utf16_at_byte(bytes.end)
-    }
-
-    #[cfg(feature = "surface")]
-    pub(super) fn display_byte_to_utf16(&self, byte: usize) -> usize {
-        self.display_utf16.utf16_at_byte(byte)
-    }
-
-    #[cfg(feature = "surface")]
-    pub(super) fn source_utf16_at_display_byte(&self, byte: usize) -> usize {
-        self.source_utf16
-            .utf16_at_byte(self.source_byte(byte.min(self.text.len())))
     }
 
     pub fn source_offset(&self, offset: usize) -> usize {

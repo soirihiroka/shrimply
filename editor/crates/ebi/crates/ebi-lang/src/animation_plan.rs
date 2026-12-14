@@ -107,9 +107,7 @@ pub(crate) fn methods() -> &'static [Builtin] {
 pub(crate) fn element_plan(element: Arc<ebi_core::Element>) -> Arc<plan::Animation> {
     Arc::new(plan::Animation::new(Node::Element(element)))
 }
-fn children(
-    args: &crate::prelude::ArgMap,
-) -> Result<imbl::Vector<Arc<plan::Animation>>, String> {
+fn children(args: &crate::prelude::ArgMap) -> Result<imbl::Vector<Arc<plan::Animation>>, String> {
     let Some(value) = args.get("children") else {
         return Ok(Default::default());
     };

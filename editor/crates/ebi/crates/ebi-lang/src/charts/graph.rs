@@ -214,9 +214,13 @@ pub(crate) fn methods() -> &'static [Builtin] {
             .filter(|(n, _, _)| n.contains('.'))
             .map(operation)
             .chain(spatial::methods())
-            .chain(math::projection::native::Op::AXIS_METHODS.iter().map(|&(name, op)| {
-                op_builtin(name, op.declaration().1, op.signature(), evaluate)
-            }))
+            .chain(
+                math::projection::native::Op::AXIS_METHODS
+                    .iter()
+                    .map(|&(name, op)| {
+                        op_builtin(name, op.declaration().1, op.signature(), evaluate)
+                    }),
+            )
             .collect()
     })
 }

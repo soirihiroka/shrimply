@@ -108,7 +108,10 @@ impl EditorCanvas {
             return;
         };
         self.canvas().stroke(
-            &draw::polyline(&[Vec2::new(x, y), Vec2::new(mx, my), Vec2::new(ex, ey)], false),
+            &draw::polyline(
+                &[Vec2::new(x, y), Vec2::new(mx, my), Vec2::new(ex, ey)],
+                false,
+            ),
             color(rgba),
             StrokeOptions::default().with_line_width(1.25),
         );

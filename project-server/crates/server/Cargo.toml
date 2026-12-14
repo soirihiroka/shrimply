@@ -20,7 +20,7 @@ shrimply-media-info.workspace = true
 shrimply-project-document.workspace = true
 shrimply-project-protocol.workspace = true
 shrimply-project-types.workspace = true
-shrimply-rpc.workspace = true
+shrimply-rpc = { workspace = true, features = ["db"] }
 shrimply-resource-pipeline.workspace = true
 tokio = { workspace = true, features = ["fs", "io-util", "net", "sync", "time"] }
 tokio-util = { workspace = true, features = ["io", "rt"] }

@@ -386,11 +386,7 @@ impl Runtime<'_, '_> {
                     } else {
                         "matches multiple clauses after implicit conversion; use float(...) or str(...) to select the intended clause"
                     };
-                    return self.fail(
-                        "S140",
-                        format!("function '{}' {message}", first.name),
-                        span,
-                    );
+                    return self.fail("S140", format!("function '{}' {message}", first.name), span);
                 }
                 return Ok(selected);
             }

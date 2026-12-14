@@ -38,7 +38,7 @@ impl<A: Copy + Eq + Hash, T: Theme + Copy + PartialEq, P: PartialEq + Clone> Tre
     pub fn motion(&mut self, position: Option<Vec2>) {
         self.pointer.position = position;
         if let Some(point) = position {
-            self.controls.motion(point);
+            self.controls.motion(point, false);
         }
     }
     pub fn dispatch(&mut self, event: ControlEvent<A>) -> Dispatch<A> {

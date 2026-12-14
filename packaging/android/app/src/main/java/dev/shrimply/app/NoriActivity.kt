@@ -62,7 +62,7 @@ open class NoriActivity : NativeActivity() {
     )
 
     private external fun requestBack()
-    private external fun backProgress(progress: Float, swipeEdge: Int)
+    private external fun backProgress(progress: Float, swipeEdge: Int, touchY: Float)
     private external fun backCancel()
     private external fun setSafeInsets(left: Int, top: Int, right: Int, bottom: Int)
 
@@ -72,9 +72,9 @@ open class NoriActivity : NativeActivity() {
             val callback = if (Build.VERSION.SDK_INT >= 34) {
                 object : OnBackAnimationCallback {
                     override fun onBackStarted(event: BackEvent) =
-                        backProgress(event.progress, event.swipeEdge)
+                        backProgress(event.progress, event.swipeEdge, event.touchY)
                     override fun onBackProgressed(event: BackEvent) =
-                        backProgress(event.progress, event.swipeEdge)
+                        backProgress(event.progress, event.swipeEdge, event.touchY)
                     override fun onBackCancelled() = backCancel()
                     override fun onBackInvoked() = requestBack()
                 }

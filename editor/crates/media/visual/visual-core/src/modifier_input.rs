@@ -1,7 +1,6 @@
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet, hash_map::DefaultHasher},
-    fs,
     hash::{Hash, Hasher},
     io,
     path::{Path, PathBuf},
@@ -12,7 +11,7 @@ use std::{
 
 use cached::{Cached, stores::LruCache};
 use panko_core::Fraction;
-use rusqlite::{Connection, params};
+use shrimply_rpc::db::{self, Connection, DbConnection, params};
 use shrimply_path_core::project_cache_directory;
 use shrimply_project_document::project::{ItemAddress, Project, Time, TrackMut, VideoItem};
 use shrimply_visual_modifiers::{ModifierEffect, RasterModifierEffect};
@@ -138,25 +137,20 @@ pub(crate) fn render_input_hash(
     hasher.finish()
 }
 
-pub(crate) fn open_cache_db(filename: &str, wal: bool, schema: &str) -> Result<Connection, String> {
+pub(crate) fn open_cache_db(
+    filename: &str,
+    wal: bool,
+    schema: &str,
+) -> Result<DbConnection, String> {
     open_cache_db_at(&project_cache_directory().join(filename), wal, schema)
 }
 
-pub(crate) fn open_cache_db_at(path: &Path, wal: bool, schema: &str) -> Result<Connection, String> {
-    fs::create_dir_all(path.parent().unwrap_or_else(|| Path::new(".")))
-        .map_err(|e| format!("create cache directory: {e}"))?;
-    let conn = Connection::open(path).map_err(|e| format!("open cache {}: {e}", path.display()))?;
-    conn.busy_timeout(Duration::from_secs(5))
-        .map_err(|e| format!("configure cache timeout: {e}"))?;
-    if wal {
-        conn.execute_batch("PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;")
-            .map_err(|e| format!("configure cache WAL: {e}"))?;
-    }
-    if !schema.is_empty() {
-        conn.execute_batch(schema)
-            .map_err(|e| format!("initialize cache schema: {e}"))?;
-    }
-    Ok(conn)
+pub(crate) fn open_cache_db_at(
+    path: &Path,
+    wal: bool,
+    schema: &str,
+) -> Result<DbConnection, String> {
+    db::run(db::open_cache(path, wal, schema))
 }
 
 pub(crate) fn rgba_byte_len(width: u32, height: u32) -> Result<usize, String> {
@@ -268,7 +262,7 @@ pub(crate) fn for_each_raster_modifier<T>(
 
 pub(crate) struct MaskStore<T> {
     pub memory: LruCache<(String, i64), Arc<[T]>>,
-    pub connection: Connection,
+    pub connection: DbConnection,
 }
 
 pub(crate) struct MaskCache<T> {
@@ -337,15 +331,19 @@ impl<T> MaskCache<T> {
     pub fn clear_key(&self, key: &str, label: &str) -> Result<(), String> {
         self.with_store(|store| {
             store.memory.retain(|(stored, _), _| stored != key);
-            let tx = store
-                .connection
-                .transaction()
-                .map_err(|e| format!("begin {label} cache reset: {e}"))?;
-            tx.execute("DELETE FROM analyses WHERE cache_key = ?1", params![key])
-                .and_then(|_| tx.execute("DELETE FROM masks WHERE cache_key = ?1", params![key]))
-                .map_err(|e| format!("reset {label} mask cache: {e}"))?;
-            tx.commit()
-                .map_err(|e| format!("commit {label} cache reset: {e}"))
+            db::run(db::write_tx(
+                &mut store.connection,
+                |e| format!("reset {label} cache: {e}"),
+                async |tx| {
+                    tx.execute("DELETE FROM analyses WHERE cache_key = ?1", params![key])
+                        .await
+                        .map_err(|e| format!("reset {label} mask cache: {e}"))?;
+                    tx.execute("DELETE FROM masks WHERE cache_key = ?1", params![key])
+                        .await
+                        .map_err(|e| format!("reset {label} mask cache: {e}"))?;
+                    Ok(())
+                },
+            ))
         })
     }
 
@@ -361,21 +359,22 @@ impl<T> MaskCache<T> {
             return Ok(());
         }
         self.with_store(|store| {
-            let tx = store
-                .connection
-                .transaction()
-                .map_err(|e| format!("begin {label} write: {e}"))?;
-            {
-                let mut stmt = tx
-                    .prepare_cached(sql)
-                    .map_err(|e| format!("prepare {label} write: {e}"))?;
-                for (frame, data) in batch {
-                    stmt.execute(params![key, frame, data, version])
-                        .map_err(|e| format!("write {label} cache: {e}"))?;
-                }
-            }
-            tx.commit()
-                .map_err(|e| format!("commit {label} write: {e}"))
+            db::run(db::write_tx(
+                &mut store.connection,
+                |e| format!("write {label} cache: {e}"),
+                async |tx| {
+                    let mut stmt = tx
+                        .prepare(sql)
+                        .await
+                        .map_err(|e| format!("prepare {label} write: {e}"))?;
+                    for (frame, data) in batch {
+                        stmt.execute(params![key, *frame, data.as_slice(), version])
+                            .await
+                            .map_err(|e| format!("write {label} cache: {e}"))?;
+                    }
+                    Ok(())
+                },
+            ))
         })
     }
 }

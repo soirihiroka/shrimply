@@ -9,7 +9,8 @@ static RASTERIZATIONS: AtomicU64 = AtomicU64::new(0);
 
 pub(super) fn key(operation: Op, args: &Arguments) -> Result<String, String> {
     let value = Value::Record(args.clone());
-    crate::digest_json(&(operation, crate::value_key::ValueKey(&value)), "texture cache key")
+    crate::digest_json(&(operation, crate::value_key::ValueKey(&value)))
+        .map_err(|e| format!("texture cache key: {e}"))
 }
 
 pub(super) fn get(key: &String) -> Option<Arc<Texture>> {

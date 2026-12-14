@@ -7,29 +7,6 @@ use wasm_bindgen::prelude::*;
 #[wasm_bindgen]
 pub struct CodeEditor(EditorBuffer);
 
-macro_rules! pointer_methods {
-    (mut: $($m:ident),*; ref: $($r:ident),*;) => {
-        #[wasm_bindgen]
-        impl CodeEditor {
-            $(
-                pub fn $m(&mut self, json: &str) -> Result<bool, JsError> {
-                    Ok(self.0.$m(ptr(json)?))
-                }
-            )*
-            $(
-                pub fn $r(&self, json: &str) -> Result<bool, JsError> {
-                    Ok(self.0.$r(ptr(json)?))
-                }
-            )*
-        }
-    };
-}
-
-pointer_methods! {
-    mut: pointer_down, pointer_up, pointer_long_press;
-    ref: pointer_is_tap;
-}
-
 #[wasm_bindgen]
 impl CodeEditor {
     #[wasm_bindgen(constructor)]
@@ -162,6 +139,10 @@ impl CodeEditor {
         self.0.move_utf16(offset, extend);
     }
 
+    pub fn pointer_down(&mut self, json: &str) -> Result<bool, JsError> {
+        Ok(self.0.pointer_down(ptr(json)?))
+    }
+
     pub fn pointer_move(&mut self, json: &str) -> Result<bool, JsError> {
         Ok(matches!(
             self.0.pointer_move(ptr(json)?),
@@ -169,9 +150,21 @@ impl CodeEditor {
         ))
     }
 
+    pub fn pointer_up(&mut self, json: &str) -> Result<bool, JsError> {
+        Ok(self.0.pointer_up(ptr(json)?))
+    }
+
+    pub fn pointer_is_tap(&self, json: &str) -> Result<bool, JsError> {
+        Ok(self.0.pointer_is_tap(ptr(json)?))
+    }
+
     pub fn pointer_cancel(&mut self, json: &str) -> Result<(), JsError> {
         self.0.pointer_cancel(ptr(json)?);
         Ok(())
+    }
+
+    pub fn pointer_long_press(&mut self, json: &str) -> Result<bool, JsError> {
+        Ok(self.0.pointer_long_press(ptr(json)?))
     }
 
     pub fn clipboard(&mut self, event: web_sys::ClipboardEvent) {

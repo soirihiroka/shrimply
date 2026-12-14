@@ -131,8 +131,6 @@ impl<'a> Args<'a> {
         Ok(value)
     }
 
-
-
     pub fn usize_in(
         &self,
         name: &str,
@@ -173,8 +171,6 @@ impl<'a> Args<'a> {
         Ok(out)
     }
 
-
-
     pub fn element(&self, name: &str) -> Result<&'a Arc<Element>, String> {
         self.req(name)?.element()
     }
@@ -190,8 +186,6 @@ impl<'a> Args<'a> {
     pub fn fields(&self, name: &str) -> Result<&'a OrdMap<String, Value>, String> {
         self.req(name)?.fields()
     }
-
-
 
     pub fn arc_str(&self, name: &str) -> Result<Arc<str>, String> {
         match self.req(name)? {

@@ -298,7 +298,11 @@ impl Native {
             Self::CodeLines => {
                 let a = Args::named(args, "CodeLines");
                 let start = integer(a.req("start")?, "CodeLines start")?;
-                let end = a.get("end").map(|v| integer(v, "CodeLines end")).transpose()?.unwrap_or(start);
+                let end = a
+                    .get("end")
+                    .map(|v| integer(v, "CodeLines end"))
+                    .transpose()?
+                    .unwrap_or(start);
                 let r = Range {
                     start_line: start,
                     start_column: 1,

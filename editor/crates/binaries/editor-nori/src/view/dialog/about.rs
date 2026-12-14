@@ -56,14 +56,20 @@ pub(super) fn draw(
         + version_height()
         + 24.
         + actions;
+    let detail = page != About::Overview;
+    let detail_back = detail.then_some(dialog.back_preview).flatten();
+    let modal_back = detail_back
+        .is_none()
+        .then_some(dialog.back_preview)
+        .flatten();
     modal(dialog, vec2(360., height))
+        .back_preview(modal_back)
         .background(ui.colors().background)
         .show(ui, body, pointer, |ui, panel| {
             dialog.modal_bounds = Some(ui.surface_bounds(panel));
             let mut slide = std::mem::take(&mut dialog.slide);
             let mut previous = dialog.previous_page.take();
-            let detail = page != About::Overview;
-            let running = slide.show(ui, panel, detail, |ui, front| {
+            let running = slide.show_with_back(ui, panel, detail, detail_back, |ui, front| {
                 let current = if front == detail {
                     &mut *dialog
                 } else if let Some(other) = previous.as_deref_mut() {

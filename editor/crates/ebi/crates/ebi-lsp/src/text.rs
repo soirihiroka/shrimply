@@ -118,6 +118,17 @@ impl Document {
         json!({"start":self.position(span.start),"end":self.position(span.end.max(span.start))})
     }
 
+    pub(crate) fn range_offsets(
+        &self,
+        range: &Value,
+        label: &str,
+    ) -> Result<(usize, usize), String> {
+        let (start, end) = (self.offset(&range["start"])?, self.offset(&range["end"])?);
+        (end >= start)
+            .then_some((start, end))
+            .ok_or_else(|| format!("{label} range ends before it starts"))
+    }
+
     pub fn changed(&self, version: i64, changes: &[Value]) -> Result<Self, String> {
         if version <= self.version {
             return Err("ignored out-of-order document version".into());
@@ -128,13 +139,7 @@ impl Document {
                 .as_str()
                 .ok_or("content change requires text")?;
             if let Some(range) = change.get("range") {
-                let (start, end) = (
-                    document.offset(&range["start"])?,
-                    document.offset(&range["end"])?,
-                );
-                if end < start {
-                    return Err("change range ends before it starts".into());
-                }
+                let (start, end) = document.range_offsets(range, "change")?;
                 if let Some(length) = change.get("rangeLength").and_then(Value::as_u64)
                     && document.utf16_len(start, end) != length
                 {

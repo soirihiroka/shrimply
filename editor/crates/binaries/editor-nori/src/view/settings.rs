@@ -248,7 +248,15 @@ pub(crate) fn draw(
     // footer row there. It must not remain in the scroll or tab order.
     let footer_action = form && matches!(style.dismiss, nori_ui::theme::DismissPlacement::Footer);
     let size = modal_size(panel, ui.theme, parent, appearance, form, footer_action);
+    let detail_back = (!standalone && dialog.navigation == nori_ui::NavigationPage::Detail)
+        .then_some(dialog.back_preview)
+        .flatten();
+    let modal_back = detail_back
+        .is_none()
+        .then_some(dialog.back_preview)
+        .flatten();
     super::dialog::modal(dialog, size)
+        .back_preview(modal_back)
         .margin(style.margin)
         .background(ui.colors().background)
         .show(ui, parent, pointer, |ui, bounds| {
@@ -287,9 +295,16 @@ pub(crate) fn draw(
                 let minimum = sp(category::SIDEBAR_MIN).ceil();
                 nori_ui::SplitView::new(minimum, sp(category::COLLAPSE_WIDTH) - minimum)
                     .width(sidebar_width.min(sp(category::SIDEBAR_MAX).ceil()))
-                    .navigate(ui, bounds, &mut page, &mut slide, |ui, sidebar, detail| {
-                        navigation(dialog, ui, bounds, sidebar, detail, appearance);
-                    });
+                    .navigate_with_back(
+                        ui,
+                        bounds,
+                        &mut page,
+                        &mut slide,
+                        detail_back,
+                        |ui, sidebar, detail| {
+                            navigation(dialog, ui, bounds, sidebar, detail, appearance);
+                        },
+                    );
                 dialog.slide = slide;
                 dialog.navigation = page;
                 match page {
@@ -533,10 +548,9 @@ fn draw_sidebar(
             }
             for (index, slot) in cells {
                 let item = &results[index];
-                Button::new(&item.label, Action::SettingsSearchResult(index)).draw_with(
-                    ui,
-                    slot,
-                    |painter, bounds, color| {
+                Button::new(&item.label, Action::SettingsSearchResult(index))
+                    .radius(Radius::Fixed(theme.radius.min(8.0)))
+                    .draw_with(ui, slot, |painter, bounds, color| {
                         let [icon, label] = row(
                             bounds,
                             8.0,
@@ -548,8 +562,7 @@ fn draw_sidebar(
                         Label::new(&item.label)
                             .subtitle(&item.context)
                             .paint(painter, label, color);
-                    },
-                );
+                    });
             }
             return;
         }

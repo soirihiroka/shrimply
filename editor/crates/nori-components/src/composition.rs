@@ -117,12 +117,19 @@ impl Drop for ButtonRecord {
     }
 }
 
+#[derive(Clone, Copy)]
+enum RippleAction {
+    Start(Vec2),
+    End,
+    Cancel,
+}
+
 impl ButtonRecord {
-    fn ripple(&mut self, start: Option<Vec2>) {
-        if let Some(point) = start {
-            self.animation.begin_ripple(point);
-        } else {
-            self.animation.end_ripple();
+    fn ripple(&mut self, action: RippleAction) {
+        match action {
+            RippleAction::Start(offset) => self.animation.begin_ripple(offset),
+            RippleAction::End => self.animation.end_ripple(),
+            RippleAction::Cancel => self.animation.cancel_ripple(),
         }
         if let Some(owner) = self.owner.upgrade() {
             owner.mark();
@@ -372,7 +379,7 @@ impl<A: Copy + Eq + Hash> Controls<A> {
             self.input.reconcile(&self.hit_targets);
         }
         if previous_capture != self.captured() {
-            self.release_capture(previous_capture, self.previous_depth);
+            self.release_capture(previous_capture, self.previous_depth, true);
         }
         if !self.hit_targets.finish() && self.previous_depth == self.depth {
             return;
@@ -420,9 +427,30 @@ impl<A: Copy + Eq + Hash> Controls<A> {
         next
     }
 
-    pub fn motion(&mut self, position: Vec2) {
+    pub fn motion(&mut self, position: Vec2, touch: bool) {
         if let Some(switch) = &mut self.switch {
             switch.update(position.x);
+            return;
+        }
+        // AOSP View.java:18236 (ViewConfiguration.TOUCH_SLOP = 8dp): dragging a touch
+        // outside a pressed button/row cancels its press and ripple once without re-triggering.
+        const TOUCH_SLOP: f32 = 8.0;
+        if touch
+            && let Some(action) = self.captured()
+            && let Some(target) = self.find_target(action)
+            && target.slider.is_none()
+            && !matches!(
+                target.role,
+                crate::Role::Slider
+                    | crate::Role::TextInput
+                    | crate::Role::MultilineTextInput
+                    | crate::Role::SearchInput
+                    | crate::Role::PasswordInput
+                    | crate::Role::GraphicsObject
+            )
+            && !target.bounds.expand(TOUCH_SLOP).contains(position)
+        {
+            self.dispatch(ControlEvent::Cancel);
         }
     }
 
@@ -436,11 +464,15 @@ impl<A: Copy + Eq + Hash> Controls<A> {
             .map(|t| t.hover_bounds)
     }
 
-    fn release_capture(&mut self, previous: Option<A>, depth: usize) {
+    fn release_capture(&mut self, previous: Option<A>, depth: usize, cancel: bool) {
         self.slider = None;
         self.switch = None;
         if let Some(button) = previous.and_then(|action| self.button_mut(depth, action)) {
-            button.ripple(None);
+            button.ripple(if cancel {
+                RippleAction::Cancel
+            } else {
+                RippleAction::End
+            });
         }
     }
 
@@ -466,32 +498,42 @@ impl<A: Copy + Eq + Hash> Controls<A> {
                         Dispatch::Handled
                     };
                 }
-                self.release_capture(previous_capture, self.depth);
+                self.release_capture(previous_capture, self.depth, false);
             }
             ControlEvent::Press(point) => {
                 self.keyboard_focus = false;
-                self.release_capture(previous_capture, self.depth);
+                let same_capture =
+                    previous_capture.is_some() && previous_capture == self.captured();
+                if !same_capture {
+                    self.release_capture(previous_capture, self.depth, true);
+                }
                 self.switch = self
                     .switch_at(point)
                     .map(|bounds| crate::math::SwitchDrag::new(point.x, bounds));
-                if let Some(button) = self
-                    .captured()
-                    .and_then(|action| self.button_mut(self.depth, action))
-                {
-                    button.ripple(Some(point));
+                if !same_capture {
+                    let offset = self
+                        .captured()
+                        .and_then(|action| self.find_target(action))
+                        .map(|target| point - target.bounds.center())
+                        .unwrap_or(Vec2::ZERO);
+                    if let Some(button) = self
+                        .captured()
+                        .and_then(|action| self.button_mut(self.depth, action))
+                    {
+                        button.ripple(RippleAction::Start(offset));
+                    }
                 }
             }
-            ControlEvent::Cancel => self.release_capture(previous_capture, self.depth),
+            ControlEvent::Cancel => self.release_capture(previous_capture, self.depth, true),
             ControlEvent::FocusNext { .. } | ControlEvent::GroupNext { .. } => {
                 self.keyboard_focus = true;
             }
             _ => {}
         }
         if let Dispatch::Activate(action) = result
-            && let Some((is_selected_radio, center, handler)) = self.find_target(action).map(|t| {
+            && let Some((is_selected_radio, handler)) = self.find_target(action).map(|t| {
                 (
                     t.role == crate::Role::RadioButton && t.selected,
-                    t.bounds.center(),
                     t.on_activate.clone(),
                 )
             })
@@ -504,8 +546,8 @@ impl<A: Copy + Eq + Hash> Controls<A> {
                 ControlEvent::Activate(_) | ControlEvent::GroupNext { .. }
             ) && let Some(button) = self.button_mut(self.depth, action)
             {
-                button.ripple(Some(center));
-                button.ripple(None);
+                button.ripple(RippleAction::Start(Vec2::ZERO));
+                button.ripple(RippleAction::End);
             }
             if let Some(handler) = handler {
                 handler();

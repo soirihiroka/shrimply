@@ -40,36 +40,6 @@ pub fn body(size: Vec2, height: f32) -> Rect {
     Rect::from_xywh(0.0, height, size.x, (size.y - height).max(0.0))
 }
 
-#[cfg(target_os = "android")]
-fn with_predictive_back(
-    canvas: &Canvas,
-    bounds: Rect,
-    gesture: Option<(f32, u8)>,
-    draw: impl FnOnce(),
-) {
-    if let Some((progress, swipe_edge)) = gesture {
-        let p = progress.clamp(0.0, 1.0);
-        let scale = 1.0 - 0.05 * p;
-        let dir = if swipe_edge == 0 { 1.0 } else { -1.0 };
-        let offset = bounds.center() * (1.0 - scale) + vec2(dir * 24.0 * p, 0.0);
-        canvas.save();
-        canvas.transform(Affine2::from_scale_angle_translation(
-            Vec2::splat(scale),
-            0.0,
-            offset,
-        ));
-        draw();
-        canvas.restore();
-    } else {
-        draw();
-    }
-}
-
-#[cfg(not(target_os = "android"))]
-fn with_predictive_back(_: &Canvas, _: Rect, _: Option<(f32, u8)>, draw: impl FnOnce()) {
-    draw();
-}
-
 pub fn draw(
     event_loop: &winit::event_loop::ActiveEventLoop,
     app: &mut App,
@@ -139,9 +109,18 @@ pub fn draw(
         .as_ref()
         .expect("active Nori preferences");
     #[cfg(target_os = "android")]
-    let back_gesture = app.ui.back_gesture;
+    let back_gesture = {
+        let preview = app
+            .ui
+            .back_gesture
+            .and_then(crate::app::BackGesture::preview);
+        if preview.is_none() {
+            app.ui.back_gesture = None;
+        }
+        preview
+    };
     #[cfg(not(target_os = "android"))]
-    let back_gesture = None;
+    let back_gesture: Option<nori_ui::BackPreview> = None;
     app.ui.controls.window_active = window.active();
     app.ui.controls.cursor_blink = prefs.blink;
     app.ui.controls.begin();
@@ -374,17 +353,16 @@ pub fn draw(
             for parent in &mut app.ui.modal_parents {
                 show_dialog(parent, &mut app.screen, &mut ui, Default::default(), None);
             }
-            let back_preview = back_gesture
+            dialog.back_preview = back_gesture
                 .filter(|_| app.ui.dropdown.as_ref().is_none_or(|p| p.closed.is_some()));
-            with_predictive_back(&canvas, content_bounds, back_preview, || {
-                show_dialog(
-                    dialog,
-                    &mut app.screen,
-                    &mut ui,
-                    app.ui.pointer,
-                    Some(&mut app.ui.nodes),
-                );
-            });
+            show_dialog(
+                dialog,
+                &mut app.screen,
+                &mut ui,
+                app.ui.pointer,
+                Some(&mut app.ui.nodes),
+            );
+            dialog.back_preview = None;
         }
         if !ready {
             app.ui.exiting_dialog = None;
@@ -536,10 +514,8 @@ pub fn draw(
                         menu.show(&mut ui, content_bounds, state);
                     }
                 } else {
-                    let back_preview = back_gesture.filter(|_| popup.closed.is_none());
-                    with_predictive_back(&canvas, content_bounds, back_preview, || {
-                        menu.show(&mut ui, content_bounds, state)
-                    });
+                    menu.back_preview(back_gesture.filter(|_| popup.closed.is_none()))
+                        .show(&mut ui, content_bounds, state);
                 }
                 #[cfg(target_arch = "wasm32")]
                 menu.show(&mut ui, content_bounds, state);

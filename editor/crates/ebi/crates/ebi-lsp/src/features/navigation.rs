@@ -25,10 +25,9 @@ pub(crate) fn definition(
             offset,
             &syntax.declarations,
             reference.is_some(),
-            false,
         )
         .into_iter()
-        .map(|span| location_json(uri, document, span))
+        .map(|(span, _)| location_json(uri, document, span))
         .collect();
         if !targets.is_empty() {
             return targets;
@@ -111,9 +110,10 @@ fn imported(
     };
     let doc = Document::new(source, 0);
     if let Some(name) = member {
-        definition_spans(imported, doc.text.len(), name, doc.text.len(), &[], false, true)
+        definition_spans(imported, doc.text.len(), name, doc.text.len(), &[], false)
             .into_iter()
-            .map(|span| location_json(&uri, &doc, span))
+            .filter(|&(_, root)| root)
+            .map(|(span, _)| location_json(&uri, &doc, span))
             .collect()
     } else {
         vec![location_json(&uri, &doc, Span::default())]
@@ -143,8 +143,7 @@ fn definition_spans(
     offset: usize,
     declarations: &[ebi_lang::parser::Declaration],
     type_context: bool,
-    root_only: bool,
-) -> Vec<Span> {
+) -> Vec<(Span, bool)> {
     use ebi_lang::parser::DeclarationKind;
     let qualified = name.rsplit_once('.');
     let extra: Vec<_> = declarations
@@ -201,17 +200,10 @@ fn definition_spans(
         .is_some_and(|ty| ty.signatures().len() > 1)
     {
         all.iter()
-            .filter(|c| {
-                c.kind == SymbolKind::Function
-                    && c.name == name
-                    && c.scope == symbol.scope
-                    && (!root_only || c.root)
-            })
-            .map(|c| c.selection)
+            .filter(|c| c.kind == SymbolKind::Function && c.name == name && c.scope == symbol.scope)
+            .map(|c| (c.selection, c.root))
             .collect()
-    } else if !root_only || symbol.root {
-        vec![symbol.selection]
     } else {
-        Vec::new()
+        vec![(symbol.selection, symbol.root)]
     }
 }

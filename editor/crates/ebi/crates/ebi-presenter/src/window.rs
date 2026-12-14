@@ -1,4 +1,4 @@
-use crate::{Player, WINDOW_SIZE};
+use crate::Player;
 use ika::{
     compositing::wgpu_util::texture_view_2d,
     draw,
@@ -18,6 +18,8 @@ use winit::{
     keyboard::{Key, ModifiersState, NamedKey},
     window::{Fullscreen, Window, WindowId},
 };
+
+const WINDOW_SIZE: (i32, i32) = (960, 540);
 
 struct Stage {
     window: Arc<Window>,

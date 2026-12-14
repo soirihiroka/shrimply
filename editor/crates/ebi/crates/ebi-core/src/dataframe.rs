@@ -696,14 +696,31 @@ impl Series {
             let (left, a) = frame.expression(&left)?;
             let (right, b) = frame.expression(&right)?;
             let ty = binary_type(op, &a, &b)?;
-            let op = if op == "+" && Type::String.accepts(nonnullable(&a)) { "concat" } else { op };
-            Ok((Expression::Binary { op: op.into(), left: Arc::new(left), right: Arc::new(right) }, ty))
+            let op = if op == "+" && Type::String.accepts(nonnullable(&a)) {
+                "concat"
+            } else {
+                op
+            };
+            Ok((
+                Expression::Binary {
+                    op: op.into(),
+                    left: Arc::new(left),
+                    right: Arc::new(right),
+                },
+                ty,
+            ))
         })
     }
     pub fn unary(&self, op: &str) -> Result<Self, String> {
         let ty = unary_type(op, &self.ty)?;
         Self::derived(self.frame.clone(), Some(self), &[], 0, |_| {
-            Ok((Expression::Unary { op: op.into(), value: self.expression.clone() }, ty))
+            Ok((
+                Expression::Unary {
+                    op: op.into(),
+                    value: self.expression.clone(),
+                },
+                ty,
+            ))
         })
     }
     pub fn isna(&self) -> Result<Self, String> {
@@ -718,32 +735,40 @@ impl Series {
             if !inner.accepts(&ty) {
                 return Err(format!("fillna replacement must be {inner}, found {ty}"));
             }
-            Ok((Expression::FillNull { value: self.expression.clone(), replacement: Arc::new(replacement) }, inner.clone()))
+            Ok((
+                Expression::FillNull {
+                    value: self.expression.clone(),
+                    replacement: Arc::new(replacement),
+                },
+                inner.clone(),
+            ))
         })
     }
 }
 
 fn schema_bytes(schema: &BTreeMap<String, Type>) -> Result<usize, String> {
     let mut remaining = usize::MAX;
-    crate::type_budget::charge_map(schema, &mut remaining, "DataFrame schema byte size overflow")?;
+    crate::type_budget::charge_map(
+        schema,
+        &mut remaining,
+        "DataFrame schema byte size overflow",
+    )?;
     Ok(usize::MAX - remaining)
 }
 fn expression_size(base: Option<&Series>, values: &[&Value]) -> Result<(usize, usize), String> {
     let init = base.map_or((0usize, 1usize), |s| (s.depth, s.nodes.saturating_add(1)));
-    let (depth, nodes) = values
-        .iter()
-        .try_fold(init, |(depth, nodes), value| {
-            let (d, n) = match value {
-                Value::Series(series) => (series.depth, series.nodes),
-                _ => (1, 1),
-            };
-            Ok::<_, String>((
-                depth.max(d),
-                nodes
-                    .checked_add(n)
-                    .ok_or("Series expression size overflow")?,
-            ))
-        })?;
+    let (depth, nodes) = values.iter().try_fold(init, |(depth, nodes), value| {
+        let (d, n) = match value {
+            Value::Series(series) => (series.depth, series.nodes),
+            _ => (1, 1),
+        };
+        Ok::<_, String>((
+            depth.max(d),
+            nodes
+                .checked_add(n)
+                .ok_or("Series expression size overflow")?,
+        ))
+    })?;
     let depth = depth + 1;
     if depth > MAX_PLAN_DEPTH || nodes > MAX_PLAN_NODES {
         return Err(format!(

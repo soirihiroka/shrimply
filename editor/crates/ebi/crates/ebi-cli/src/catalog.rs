@@ -68,10 +68,10 @@ pub(crate) fn needs_output(command: &str) -> bool {
 }
 
 pub(crate) fn options_for(command: &str) -> impl Iterator<Item = &'static OptionDefinition> {
-    OPTIONS.iter().filter(move |option| match (command, option.name) {
+    OPTIONS.iter().filter(move |o| match (command, o.name) {
         ("repl", _) => false,
-        ("run", name) => matches!(
-            name,
+        ("run", n) => matches!(
+            n,
             "json"
                 | "progress"
                 | "set"
@@ -103,23 +103,22 @@ pub fn schema(command: &str) -> Result<Value, String> {
         .ok_or_else(|| format!("unknown Ebi command '{command}'"))?;
     let properties: serde_json::Map<_, _> = options_for(command)
         .map(|o| {
-            (
-                o.name.replace('-', "_"),
-                json!({
-                    "type": o.kind, "description": o.summary, "flag": format!("--{}", o.name),
-                    "repeatable": o.name == "set"
-                }),
-            )
+            let entry = json!({
+                "type": o.kind, "description": o.summary, "flag": format!("--{}", o.name),
+                "repeatable": o.name == "set",
+            });
+            (o.name.replace('-', "_"), entry)
         })
         .collect();
+    let file_desc = if command == "run" {
+        "Ebi entry file or - for stdin; resources resolve relative to the file or current directory"
+    } else {
+        "Ebi entry file; resources resolve relative to its directory"
+    };
     let positional = if command == "repl" {
         json!({})
     } else {
-        json!({"file": {"type": "string", "required": true, "description": if command == "run" {
-            "Ebi entry file or - for stdin; resources resolve relative to the file or current directory"
-        } else {
-            "Ebi entry file; resources resolve relative to its directory"
-        }}})
+        json!({"file": {"type": "string", "required": true, "description": file_desc}})
     };
     let output_required = needs_output(command);
     Ok(json!({
@@ -146,13 +145,12 @@ pub(crate) fn help() -> String {
     }
     text.push_str("\nOptions:\n");
     for o in OPTIONS {
-        let suffix = if o.kind == "boolean" { "" } else { " VALUE" };
-        let _ = writeln!(
-            text,
-            "  {:<27} {}",
-            format!("--{}{suffix}", o.name),
-            o.summary
+        let flag = format!(
+            "--{}{}",
+            o.name,
+            if o.kind == "boolean" { "" } else { " VALUE" }
         );
+        let _ = writeln!(text, "  {flag:<27} {}", o.summary);
     }
     text
 }

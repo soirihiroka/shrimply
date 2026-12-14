@@ -230,7 +230,10 @@ impl Surface {
         Ok(Some(Self::BuiltIn(
             render::materials::Ripple {
                 tint: panko::Color::from(ripple.tint.srgba()?),
-                origin: [geometry::f32_frac(ripple.origin[0])?, geometry::f32_frac(ripple.origin[1])?],
+                origin: [
+                    geometry::f32_frac(ripple.origin[0])?,
+                    geometry::f32_frac(ripple.origin[1])?,
+                ],
                 progress: geometry::f32_frac(ripple.phase)?,
                 elapsed_ms: (to_f64(ripple.elapsed)? * 1000.) as f32,
                 grain: geometry::f32_frac(ripple.grain)?,
@@ -274,7 +277,10 @@ impl Image {
                 premultiplied: false,
             },
             #[cfg(target_arch = "wasm32")]
-            Self::WebVideo { frame, depth: false } if let Some(texture) = frame.external_texture() => {
+            Self::WebVideo {
+                frame,
+                depth: false,
+            } if let Some(texture) = frame.external_texture() => {
                 render::Image::ExternalVideo(texture, render::ImageSampling::Linear)
             }
             #[cfg(target_arch = "wasm32")]
@@ -284,7 +290,10 @@ impl Image {
                     id: frame.id(),
                     sampling: render::ImageSampling::Linear,
                 },
-                ika::video::BrowserVideo::Texture { view, premultiplied } => render::Image::Texture {
+                ika::video::BrowserVideo::Texture {
+                    view,
+                    premultiplied,
+                } => render::Image::Texture {
                     view,
                     sampling: render::ImageSampling::Linear,
                     premultiplied: *premultiplied,
@@ -1210,7 +1219,11 @@ impl<'a> Drawing<'a> {
                         let trace = trace_path.as_ref().unwrap_or(fill_path);
                         for (p, a, kind) in [
                             (fill_path, alpha * fill_alpha, PathKind::Fill(&fill, None)),
-                            (trace, alpha * trace_alpha, PathKind::Stroke(&fill, draw::stroke_options(1.))),
+                            (
+                                trace,
+                                alpha * trace_alpha,
+                                PathKind::Stroke(&fill, draw::stroke_options(1.)),
+                            ),
                         ] {
                             drawing.paint_path(&clipped, bounds, p, a, Some(hit.clone()), kind)?;
                         }
@@ -1234,7 +1247,10 @@ impl<'a> Drawing<'a> {
             paint(self, PathKind::Surface(surface))?;
         }
         if let Some(stroke) = &element.stroke {
-            let opts = stroke_opts(geometry::f32_frac(stroke.width)?, element.layout.stroke_style);
+            let opts = stroke_opts(
+                geometry::f32_frac(stroke.width)?,
+                element.layout.stroke_style,
+            );
             paint(self, PathKind::Stroke(&stroke.paint, opts))?;
         }
         Ok(())

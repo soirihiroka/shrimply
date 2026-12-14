@@ -179,7 +179,7 @@ pub enum Event {
     #[cfg(target_os = "android")]
     Back,
     #[cfg(target_os = "android")]
-    BackProgress(f32, u8),
+    BackProgress(f32, u8, f32),
     #[cfg(target_os = "android")]
     BackCancel,
     #[cfg(target_os = "android")]
@@ -456,6 +456,7 @@ pub struct Dialog {
     pub(crate) search_results: Vec<settings::SettingsSearchResult>,
     pub(crate) search_query: String,
     pub(crate) search_scroll: nori::virtual_list::VirtualList,
+    pub(crate) back_preview: Option<nori_ui::BackPreview>,
     settings_return: Option<settings::Page>,
     cancel: bool,
 }
@@ -509,6 +510,7 @@ impl Dialog {
             search_results: Vec::new(),
             search_query: String::new(),
             search_scroll: Default::default(),
+            back_preview: None,
             settings_return: None,
             cancel: false,
         }
@@ -763,11 +765,49 @@ pub(crate) struct WindowState {
     last_press: Option<(Instant, Vec2)>,
     entry_press: Option<(Instant, Vec2, u8)>,
     #[cfg(target_os = "android")]
-    pub(crate) back_gesture: Option<(f32, u8)>,
+    pub(crate) back_gesture: Option<BackGesture>,
     #[cfg(target_os = "android")]
     android_back_intercept: Option<bool>,
     #[cfg(target_os = "android")]
     android_system_bars_dark: Option<bool>,
+}
+
+#[cfg(target_os = "android")]
+#[derive(Clone, Copy)]
+pub(crate) struct BackGesture {
+    progress: f32,
+    swipe_edge: u8,
+    initial_y: f32,
+    touch_y: f32,
+    cancel: Option<(Instant, f32)>,
+}
+
+#[cfg(target_os = "android")]
+impl BackGesture {
+    // AOSP MaterialBackAnimationHelper.CANCEL_DURATION_DEFAULT = 100ms
+    const CANCEL_DURATION: Duration = Duration::from_millis(100);
+
+    pub(crate) fn preview(self) -> Option<nori_ui::BackPreview> {
+        let progress = if let Some((started, from)) = self.cancel {
+            let t = started.elapsed().div_duration_f64(Self::CANCEL_DURATION) as f32;
+            if t >= 1.0 {
+                return None;
+            }
+            let eased = panko_interpolation::cubic_bezier(t, 0.4, 0.0, 0.2, 1.0);
+            from * (1.0 - eased)
+        } else {
+            self.progress
+        };
+        Some(nori_ui::BackPreview {
+            progress: progress.clamp(0.0, 1.0),
+            swipe_edge: self.swipe_edge,
+            delta_y: self.touch_y - self.initial_y,
+        })
+    }
+
+    pub(crate) fn animating(&self) -> bool {
+        self.cancel.is_some()
+    }
 }
 
 impl WindowState {
@@ -1456,8 +1496,14 @@ impl App {
         {
             redraw |= self.poll_catalog();
         }
-        redraw |=
-            self.repeat_step(event_loop) || self.ui.controls.animating || self.ui.retry_present;
+        #[cfg(target_os = "android")]
+        let back_animating = self.ui.back_gesture.is_some_and(|g| g.animating());
+        #[cfg(not(target_os = "android"))]
+        let back_animating = false;
+        redraw |= self.repeat_step(event_loop)
+            || self.ui.controls.animating
+            || self.ui.retry_present
+            || back_animating;
         if let Screen::Launcher(launcher) = &mut self.screen
             && launcher.poll_search()
         {
@@ -1607,7 +1653,8 @@ impl App {
             || (!self.ui.occluded
                 && (self.ui.controls.animating
                     || self.ui.gesture.auto_scroll().is_some()
-                    || self.ui.touch_scroll.animating()));
+                    || self.ui.touch_scroll.animating()
+                    || back_animating));
         let scheduled = [
             (!self.ui.occluded).then_some(deadline).flatten(),
             child_deadline,
@@ -1820,12 +1867,42 @@ impl ApplicationHandler<Event> for App {
             #[cfg(target_os = "android")]
             Event::Back => self.navigate_back(event_loop),
             #[cfg(target_os = "android")]
-            Event::BackProgress(progress, swipe_edge) => {
-                self.ui.back_gesture = Some((progress, swipe_edge));
+            Event::BackProgress(progress, swipe_edge, touch_y) => {
+                let scale = self.window().scale_factor() as f32;
+                let logical_y = if scale > 0.0 {
+                    touch_y / scale
+                } else {
+                    touch_y
+                };
+                let starting = self.ui.back_gesture.is_none_or(|g| g.cancel.is_some());
+                if starting {
+                    self.cancel_touch_scroll();
+                    self.ui.cancel_controls();
+                }
+                let initial_y = self
+                    .ui
+                    .back_gesture
+                    .filter(|g| g.cancel.is_none())
+                    .map_or(logical_y, |g| g.initial_y);
+                self.ui.back_gesture = Some(BackGesture {
+                    progress,
+                    swipe_edge,
+                    initial_y,
+                    touch_y: logical_y,
+                    cancel: None,
+                });
             }
             #[cfg(target_os = "android")]
             Event::BackCancel => {
-                self.ui.back_gesture = None;
+                if let Some(gesture) = &mut self.ui.back_gesture
+                    && gesture.cancel.is_none()
+                {
+                    if gesture.progress <= 0.0 {
+                        self.ui.back_gesture = None;
+                    } else {
+                        gesture.cancel = Some((Instant::now(), gesture.progress));
+                    }
+                }
             }
             #[cfg(target_os = "android")]
             Event::SafeInsets(insets) => {
@@ -2171,17 +2248,26 @@ impl App {
 
     #[cfg(target_os = "android")]
     fn navigate_back(&mut self, event_loop: &ActiveEventLoop) {
-        self.ui.back_gesture = None;
+        let preview = self.ui.back_gesture.take().and_then(BackGesture::preview);
         if self.close_dropdown() {
             return;
         }
-        if self
-            .ui
-            .dialog
-            .as_ref()
-            .is_some_and(|d| d.navigation == nori_ui::NavigationPage::Detail)
+        if let Some(dialog) = &mut self.ui.dialog
+            && dialog.navigation == nori_ui::NavigationPage::Detail
         {
+            if let Some(preview) = preview {
+                dialog.slide.seed_back(preview);
+            }
             self.activate(Action::SettingsBack, event_loop);
+            return;
+        }
+        if let Some(dialog) = &mut self.ui.dialog
+            && dialog.about.is_some_and(|page| page != About::Overview)
+        {
+            if let Some(preview) = preview {
+                dialog.slide.seed_back(preview);
+            }
+            self.activate(Action::Choice(0), event_loop);
             return;
         }
         if self.ui.dialog.is_some() {

@@ -18,6 +18,7 @@ impl WindowState {
             .next_redraw()
             .into_iter()
             .chain(self.gesture.step_deadline())
+            .chain(self.touch_scroll.tap_deadline())
             .min()
     }
 }

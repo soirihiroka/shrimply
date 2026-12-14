@@ -8,7 +8,7 @@ pub use ika_fonts::catalog::FontAxis;
 use ika_fonts::catalog::{self, FontFace};
 use reqwest::Url;
 #[cfg(not(target_arch = "wasm32"))]
-use rusqlite::{Connection, OptionalExtension, params};
+use shrimply_rpc::db::{self, DbConnection, Row, params};
 use shrimply_project_document::project::{
     FontFamily as ProjectFontFamily, Project, VideoItemContent,
 };
@@ -303,57 +303,61 @@ mod installed {
         .map_err(|e| format!("could not download {} preview: {e}", family.name))?
     }
 
-    fn query_list<T, P: rusqlite::Params>(
-        conn: &Connection,
-        sql: &str,
-        params: P,
-        map: impl FnMut(&rusqlite::Row<'_>) -> rusqlite::Result<T>,
-    ) -> Result<Vec<T>, String> {
-        let mut stmt = conn.prepare(sql).map_err(database_error)?;
-        let rows = stmt.query_map(params, map).map_err(database_error)?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(database_error)
-    }
-
-    fn google_family_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<FontFamily> {
+    fn google_family_row(r: &Row) -> Result<FontFamily, String> {
         Ok(FontFamily {
-            name: r.get(0)?,
+            name: r.get(0).map_err(database_error)?,
             source: FontSource::Google,
-            revision: r.get(1)?,
+            revision: r.get(1).map_err(database_error)?,
         })
     }
 
     pub fn cached_google_families() -> Result<Vec<FontFamily>, String> {
-        query_list(
-            &connection()?,
-            "SELECT name, revision FROM families ORDER BY name COLLATE NOCASE",
-            [],
-            google_family_row,
-        )
+        db::run(async {
+            let conn = connection().await?;
+            db::query_all(
+                &conn,
+                "SELECT name, revision FROM families ORDER BY name COLLATE NOCASE",
+                (),
+                google_family_row,
+            )
+            .await
+            .map_err(database_error)
+        })
     }
 
     pub fn cached_family(name: &str) -> Result<Option<FontFamily>, String> {
-        connection()?
-            .query_row(
+        db::run(async {
+            let conn = connection().await?;
+            db::query_optional(
+                &conn,
                 "SELECT name, revision FROM families WHERE name = ?1 COLLATE NOCASE",
                 [name],
-                google_family_row,
             )
-            .optional()
-            .map_err(database_error)
+            .await
+            .map_err(database_error)?
+            .map(|row| google_family_row(&row))
+            .transpose()
+        })
     }
 
     fn cached_preview_face(name: &str) -> Result<FontFace, String> {
-        query_list(
-            &connection()?,
-            "SELECT data FROM font_files WHERE family = ?1 COLLATE NOCASE \
-             ORDER BY CASE style WHEN 'normal' THEN 0 ELSE 1 END, ABS(weight - 400), filename",
-            [name],
-            |r| r.get::<_, Vec<u8>>(0),
-        )?
-        .into_iter()
-        .filter_map(|data| FontFace::new(data, 0, MAX_RESPONSE_BYTES).ok())
-        .find(|face| face.covers('A'))
-        .ok_or_else(|| format!("cached font {name} has no usable Latin preview face"))
+        let blobs = db::run(async {
+            let conn = connection().await?;
+            db::query_all(
+                &conn,
+                "SELECT data FROM font_files WHERE family = ?1 COLLATE NOCASE \
+                 ORDER BY CASE style WHEN 'normal' THEN 0 ELSE 1 END, ABS(weight - 400), filename",
+                [name],
+                |r| r.get::<Vec<u8>>(0).map_err(database_error),
+            )
+            .await
+            .map_err(database_error)
+        })?;
+        blobs
+            .into_iter()
+            .filter_map(|data| FontFace::new(data, 0, MAX_RESPONSE_BYTES).ok())
+            .find(|face| face.covers('A'))
+            .ok_or_else(|| format!("cached font {name} has no usable Latin preview face"))
     }
 
     pub fn preview_face(
@@ -374,20 +378,25 @@ mod installed {
     }
 
     pub fn cached_capabilities(name: &str) -> Result<FontCapabilities, String> {
-        let axes = query_list(
-            &connection()?,
-            "SELECT tag, MIN(minimum), AVG(default_value), MAX(maximum) \
-             FROM font_axes WHERE family = ?1 COLLATE NOCASE GROUP BY tag ORDER BY tag",
-            [name],
-            |r| {
-                Ok(FontAxis {
-                    tag: r.get(0)?,
-                    minimum: r.get(1)?,
-                    default: r.get(2)?,
-                    maximum: r.get(3)?,
-                })
-            },
-        )?;
+        let axes = db::run(async {
+            let conn = connection().await?;
+            db::query_all(
+                &conn,
+                "SELECT tag, MIN(minimum), AVG(default_value), MAX(maximum) \
+                 FROM font_axes WHERE family = ?1 COLLATE NOCASE GROUP BY tag ORDER BY tag",
+                [name],
+                |r| {
+                    Ok(FontAxis {
+                        tag: r.get(0).map_err(database_error)?,
+                        minimum: r.get::<f64>(1).map_err(database_error)? as f32,
+                        default: r.get::<f64>(2).map_err(database_error)? as f32,
+                        maximum: r.get::<f64>(3).map_err(database_error)? as f32,
+                    })
+                },
+            )
+            .await
+            .map_err(database_error)
+        })?;
         Ok(FontCapabilities { axes })
     }
 
@@ -413,20 +422,33 @@ mod installed {
     }
 
     pub fn materialize_family(name: &str) -> Result<MaterializedFamily, String> {
-        let conn = connection()?;
-        let canonical: String = conn
-            .query_row(
+        let (canonical, files) = db::run(async {
+            let conn = connection().await?;
+            let canonical: String = db::query_optional(
+                &conn,
                 "SELECT name FROM families WHERE name = ?1 COLLATE NOCASE",
                 [name],
-                |r| r.get(0),
             )
+            .await
+            .map_err(database_error)?
+            .ok_or_else(|| database_error(db::Error::QueryReturnedNoRows))?
+            .get(0)
             .map_err(database_error)?;
-        let files = query_list(
-            &conn,
-            "SELECT filename, data FROM font_files WHERE family = ?1 ORDER BY filename",
-            [&canonical],
-            |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)),
-        )?;
+            let files = db::query_all(
+                &conn,
+                "SELECT filename, data FROM font_files WHERE family = ?1 ORDER BY filename",
+                [canonical.as_str()],
+                |r| {
+                    Ok((
+                        r.get::<String>(0).map_err(database_error)?,
+                        r.get::<Vec<u8>>(1).map_err(database_error)?,
+                    ))
+                },
+            )
+            .await
+            .map_err(database_error)?;
+            Ok((canonical, files))
+        })?;
         let directory = tempfile::Builder::new()
             .prefix("shrimply-fonts-")
             .tempdir_in(runtime_font_temp_root()?)
@@ -479,42 +501,69 @@ mod installed {
     }
 
     fn store_family(family: &GoogleFamily, faces: &[DownloadedFace]) -> Result<FontFamily, String> {
-        let mut conn = connection()?;
-        let tx = conn.transaction().map_err(database_error)?;
-        let revision = tx
-            .query_row(
-                "SELECT revision FROM families WHERE name = ?1 COLLATE NOCASE",
-                [&family.name],
-                |r| r.get::<_, i64>(0),
-            )
-            .optional()
-            .map_err(database_error)?
-            .unwrap_or(0)
-            + 1;
-        tx.execute(
-            "INSERT INTO families(name, repository_path, revision) VALUES(?1, ?2, ?3) \
-             ON CONFLICT(name) DO UPDATE SET repository_path = excluded.repository_path, revision = excluded.revision",
-            params![family.name, family.repository_path, revision],
-        ).map_err(database_error)?;
-        for sql in [
-            "DELETE FROM font_files WHERE family = ?1 COLLATE NOCASE",
-            "DELETE FROM font_axes WHERE family = ?1 COLLATE NOCASE",
-        ] {
-            tx.execute(sql, [&family.name]).map_err(database_error)?;
-        }
-        for face in faces {
-            tx.execute(
-                "INSERT INTO font_files(family, filename, style, weight, source_url, data) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-                params![family.name, face.metadata.filename, face.metadata.style, face.metadata.weight, face.source_url, face.data],
-            ).map_err(database_error)?;
-            for axis in &face.axes {
+        let revision = db::run(async {
+            let mut conn = connection().await?;
+            db::write_tx(&mut conn, database_error, async |tx| {
+                let revision = db::query_optional(
+                    tx,
+                    "SELECT revision FROM families WHERE name = ?1 COLLATE NOCASE",
+                    [family.name.as_str()],
+                )
+                .await
+                .map_err(database_error)?
+                .map(|r| r.get::<i64>(0).map_err(database_error))
+                .transpose()?
+                .unwrap_or(0)
+                    + 1;
                 tx.execute(
-                    "INSERT INTO font_axes(family, filename, tag, minimum, default_value, maximum) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![family.name, face.metadata.filename, axis.tag, axis.minimum, axis.default, axis.maximum],
-                ).map_err(database_error)?;
-            }
-        }
-        tx.commit().map_err(database_error)?;
+                    "INSERT INTO families(name, repository_path, revision) VALUES(?1, ?2, ?3) \
+                     ON CONFLICT(name) DO UPDATE SET repository_path = excluded.repository_path, revision = excluded.revision",
+                    params![family.name.as_str(), family.repository_path.as_str(), revision],
+                )
+                .await
+                .map_err(database_error)?;
+                for sql in [
+                    "DELETE FROM font_files WHERE family = ?1 COLLATE NOCASE",
+                    "DELETE FROM font_axes WHERE family = ?1 COLLATE NOCASE",
+                ] {
+                    tx.execute(sql, [family.name.as_str()])
+                        .await
+                        .map_err(database_error)?;
+                }
+                for face in faces {
+                    tx.execute(
+                        "INSERT INTO font_files(family, filename, style, weight, source_url, data) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                        params![
+                            family.name.as_str(),
+                            face.metadata.filename.as_str(),
+                            face.metadata.style.as_str(),
+                            i64::from(face.metadata.weight),
+                            face.source_url.as_str(),
+                            face.data.as_slice(),
+                        ],
+                    )
+                    .await
+                    .map_err(database_error)?;
+                    for axis in &face.axes {
+                        tx.execute(
+                            "INSERT INTO font_axes(family, filename, tag, minimum, default_value, maximum) VALUES(?1, ?2, ?3, ?4, ?5, ?6)",
+                            params![
+                                family.name.as_str(),
+                                face.metadata.filename.as_str(),
+                                axis.tag.as_str(),
+                                f64::from(axis.minimum),
+                                f64::from(axis.default),
+                                f64::from(axis.maximum),
+                            ],
+                        )
+                        .await
+                        .map_err(database_error)?;
+                    }
+                }
+                Ok(revision)
+            })
+            .await
+        })?;
         if let Some(cache) = GOOGLE_FAMILY_CATALOG.get() {
             cache
                 .lock()
@@ -528,27 +577,28 @@ mod installed {
         })
     }
 
-    fn connection() -> Result<Connection, String> {
+    async fn connection() -> Result<DbConnection, String> {
         let path = shrimply_path_core::cache_directory()?.join(CACHE_DATABASE_NAME);
-        if let Some(parent) = path.parent() {
-            fs::create_dir_all(parent)
-                .map_err(|e| format!("could not create font cache directory: {e}"))?;
-        }
-        let conn = Connection::open(&path)
+        let conn = db::open(&path)
+            .await
             .map_err(|e| format!("could not open font cache {}: {e}", path.display()))?;
-        conn.busy_timeout(Duration::from_secs(5))
-            .map_err(database_error)?;
         conn.execute_batch(
             "PRAGMA foreign_keys = ON;
              CREATE TABLE IF NOT EXISTS families(name TEXT PRIMARY KEY COLLATE NOCASE, repository_path TEXT NOT NULL, revision INTEGER NOT NULL);
              CREATE TABLE IF NOT EXISTS font_files(family TEXT NOT NULL REFERENCES families(name) ON DELETE CASCADE, filename TEXT NOT NULL, style TEXT NOT NULL, weight INTEGER NOT NULL, source_url TEXT NOT NULL, data BLOB NOT NULL, PRIMARY KEY(family, filename));
              CREATE TABLE IF NOT EXISTS font_axes(family TEXT NOT NULL, filename TEXT NOT NULL, tag TEXT NOT NULL, minimum REAL NOT NULL, default_value REAL NOT NULL, maximum REAL NOT NULL, PRIMARY KEY(family, filename, tag), FOREIGN KEY(family, filename) REFERENCES font_files(family, filename) ON DELETE CASCADE);",
-        ).map_err(database_error)?;
-        let version: i64 = conn
-            .pragma_query_value(None, "user_version", |r| r.get(0))
-            .map_err(database_error)?;
+        )
+        .await
+        .map_err(database_error)?;
+        let version: i64 = db::query_optional(&conn, "PRAGMA user_version", ())
+            .await
+            .map_err(database_error)?
+            .map(|r| r.get::<i64>(0).map_err(database_error))
+            .transpose()?
+            .unwrap_or(0);
         if version == 0 {
-            conn.pragma_update(None, "user_version", DATABASE_VERSION)
+            conn.pragma_update("user_version", DATABASE_VERSION)
+                .await
                 .map_err(database_error)?;
         } else if version != DATABASE_VERSION {
             return Err(format!("unsupported Google font cache version {version}"));
@@ -655,7 +705,7 @@ mod installed {
         })
     }
 
-    fn database_error(error: rusqlite::Error) -> String {
+    fn database_error(error: impl std::fmt::Display) -> String {
         format!("Google font cache error: {error}")
     }
 }

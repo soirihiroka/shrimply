@@ -85,7 +85,7 @@ impl Checked {
     }
 }
 
-pub(super) pub(crate) use crate::ast::span_key;
+pub(crate) use crate::ast::span_key;
 pub(super) fn strip_signal(ty: &Type) -> &Type {
     match ty {
         Type::Signal(inner) => inner,
@@ -540,7 +540,12 @@ impl<'a> Checker<'a> {
     fn error(&self, code: &str, message: impl Into<String>, span: Span) -> Diagnostic {
         Diagnostic::new(code, message, self.source, span)
     }
-    pub(super) fn fail<T>(&self, code: &str, message: impl Into<String>, span: Span) -> Result<T, Diagnostic> {
+    pub(super) fn fail<T>(
+        &self,
+        code: &str,
+        message: impl Into<String>,
+        span: Span,
+    ) -> Result<T, Diagnostic> {
         Err(self.error(code, message, span))
     }
     pub(super) fn err<M: Into<String>>(
@@ -726,11 +731,7 @@ impl<'a> Checker<'a> {
                         && let Some(prelude::TypeDefinition::Bound(bound)) = prelude_type_def(name)
                     {
                         if !args.is_empty() {
-                            return self.fail(
-                                "S105",
-                                "constraints take no type arguments",
-                                span,
-                            );
+                            return self.fail("S105", "constraints take no type arguments", span);
                         }
                         return Ok(bound.clone());
                     }
@@ -1179,11 +1180,7 @@ impl<'a> Checker<'a> {
         let mut returned = false;
         for statement in body {
             if returned {
-                return self.fail(
-                    "S112",
-                    "unreachable statement after return",
-                    statement.span,
-                );
+                return self.fail("S112", "unreachable statement after return", statement.span);
             }
             match &statement.kind {
                 StatementKind::Bind {
@@ -1375,11 +1372,7 @@ impl<'a> Checker<'a> {
             Type::Enum { variants, .. } => Some(variants),
             _ if Type::String.accepts(&ty) => None,
             _ => {
-                return self.fail(
-                    "S117",
-                    "match requires an enum or string value",
-                    value.span,
-                );
+                return self.fail("S117", "match requires an enum or string value", value.span);
             }
         };
         let literals = ty.string_literals();
@@ -2044,11 +2037,7 @@ impl<'a> Checker<'a> {
         let ordered: Vec<_> = slots.into_iter().map(|s| s.map(|i| &args[i].1)).collect();
         for ((name, required), value) in parameters.iter().zip(&ordered) {
             if *required && value.is_none() {
-                return self.fail(
-                    "S124",
-                    format!("missing required argument '{name}'"),
-                    span,
-                );
+                return self.fail("S124", format!("missing required argument '{name}'"), span);
             }
         }
         Ok(ordered)

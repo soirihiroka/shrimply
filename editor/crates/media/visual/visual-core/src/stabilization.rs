@@ -4,7 +4,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use hashbrown::HashMap;
-use rusqlite::{Connection, OptionalExtension, params};
+use shrimply_rpc::db::{self, Connection, DbConnection, params};
 use shrimply_asset::AssetSnapshot;
 use shrimply_path_core::project_cache_directory;
 use shrimply_project_document::project::{
@@ -40,7 +40,7 @@ static JOBS: LazyLock<AnalysisRegistry<CacheKey, Option<String>>> =
     LazyLock::new(AnalysisRegistry::new);
 static MEMORY: LazyLock<Mutex<HashMap<CacheKey, Arc<StabilizationChunk>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-static DBS: LazyLock<Mutex<HashMap<PathBuf, Connection>>> =
+static DBS: LazyLock<Mutex<HashMap<PathBuf, DbConnection>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static GENERATION_LOCK: Mutex<()> = Mutex::new(());
 
@@ -229,12 +229,15 @@ pub fn rebuild(item: &VideoItem, source_position: Time) {
     lock_memory().remove(&key);
     JOBS.remove_terminal(&key);
     if let Err(error) = with_db(|conn| {
-        conn.execute(
-            "DELETE FROM stabilization_chunks WHERE cache_key = ?1",
-            params![database_key(&key)],
-        )
-        .map(|_| ())
-        .map_err(|e| e.to_string())
+        db::run(async {
+            conn.execute(
+                "DELETE FROM stabilization_chunks WHERE cache_key = ?1",
+                params![database_key(&key)],
+            )
+            .await
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        })
     }) {
         tracing::warn!("Could not remove video stabilization cache chunk: {error}");
     }
@@ -454,27 +457,34 @@ fn source_stamp(source: &AssetSnapshot) -> (i64, i64) {
 
 fn db_load(conn: &Connection, key: &CacheKey) -> Result<Option<StabilizationChunk>, String> {
     let (file_size, modified_ns) = source_stamp(&key.base.source);
-    let Some((first_frame, num, den, bytes)) = conn
-        .query_row(
+    let Some((first_frame, num, den, bytes)) = db::run(async {
+        db::query_optional(
+            conn,
             "SELECT first_frame, frame_rate_numerator, frame_rate_denominator, source_transforms
              FROM stabilization_chunks
              WHERE cache_key = ?1 AND file_size = ?2 AND modified_ns = ?3 AND cache_version = ?4",
             params![database_key(key), file_size, modified_ns, CACHE_VERSION],
-            |row| {
-                Ok((
-                    row.get::<_, i64>(0)?,
-                    row.get::<_, u32>(1)?,
-                    row.get::<_, u32>(2)?,
-                    row.get::<_, Vec<u8>>(3)?,
-                ))
-            },
         )
-        .optional()
+        .await
         .map_err(|e| e.to_string())?
+        .map(|row| {
+            Ok((
+                row.get::<i64>(0).map_err(|e| e.to_string())?,
+                row.get::<i64>(1).map_err(|e| e.to_string())?,
+                row.get::<i64>(2).map_err(|e| e.to_string())?,
+                row.get::<Vec<u8>>(3).map_err(|e| e.to_string())?,
+            ))
+        })
+        .transpose()
+    })?
     else {
         return Ok(None);
     };
-    let Ok(first_frame) = u64::try_from(first_frame) else {
+    let (Ok(first_frame), Ok(num), Ok(den)) = (
+        u64::try_from(first_frame),
+        u32::try_from(num),
+        u32::try_from(den),
+    ) else {
         return Ok(None);
     };
     let read_f32 = |s: &[u8]| f32::from_le_bytes(s.try_into().expect("4-byte f32"));
@@ -556,27 +566,30 @@ fn db_store(conn: &Connection, key: &CacheKey, chunk: &StabilizationChunk) -> Re
         }
     };
     let (file_size, modified_ns) = source_stamp(&key.base.source);
-    conn.execute(
-        "INSERT OR REPLACE INTO stabilization_chunks
-         (cache_key, file_path, track_id, file_size, modified_ns, cache_version,
-          chunk_index, first_frame, frame_rate_numerator, frame_rate_denominator, source_transforms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
-        params![
-            database_key(key),
-            key.base.source.path().to_string_lossy(),
-            key.base.track_id,
-            file_size,
-            modified_ns,
-            CACHE_VERSION,
-            key.chunk_index.min(i64::MAX as u64) as i64,
-            first_frame.min(i64::MAX as u64) as i64,
-            num,
-            den,
-            bytes,
-        ],
-    )
-    .map_err(|e| e.to_string())?;
-    Ok(())
+    db::run(async {
+        conn.execute(
+            "INSERT OR REPLACE INTO stabilization_chunks
+             (cache_key, file_path, track_id, file_size, modified_ns, cache_version,
+              chunk_index, first_frame, frame_rate_numerator, frame_rate_denominator, source_transforms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                database_key(key),
+                key.base.source.path().to_string_lossy().into_owned(),
+                i64::from(key.base.track_id),
+                file_size,
+                modified_ns,
+                CACHE_VERSION,
+                key.chunk_index.min(i64::MAX as u64) as i64,
+                first_frame.min(i64::MAX as u64) as i64,
+                i64::from(num),
+                i64::from(den),
+                bytes,
+            ],
+        )
+        .await
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+    })
 }
 
 fn database_key(key: &CacheKey) -> String {

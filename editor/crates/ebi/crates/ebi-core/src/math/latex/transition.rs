@@ -1,13 +1,12 @@
 //! Keep unchanged formula fragments together while their layout changes.
 use crate::{
-    Element, Fraction, Geometry, Number, Paint, TextSegment, Unit, cache::WeakPairCache, math,
+    Element, Fraction, Geometry, Number, Paint, TextSegment, Unit,
+    cache::{WeakPairCache, WeakPairEntry},
+    math,
     verify::Bounds,
 };
 use imbl::Vector;
-use std::{
-    collections::BTreeMap,
-    sync::{Arc, Weak},
-};
+use std::{collections::BTreeMap, sync::Arc};
 
 fn identity(shape: &Element) -> &str {
     let key = shape.id.rsplit('/').nth(2).unwrap_or(&shape.id);
@@ -87,7 +86,7 @@ fn correspondence(
     to: &Arc<Geometry>,
     old: &Vector<Element>,
     new: &Vector<Element>,
-) -> Arc<(Weak<Geometry>, Weak<Geometry>, Vec<Option<usize>>)> {
+) -> Arc<WeakPairEntry<Geometry, Geometry, Vec<Option<usize>>>> {
     static CACHE: WeakPairCache<Geometry, Geometry, Vec<Option<usize>>> =
         WeakPairCache::new(2 * 1024 * 1024, 128);
     CACHE

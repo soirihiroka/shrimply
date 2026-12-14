@@ -128,6 +128,10 @@ impl Lifecycle {
         }
     }
 
+    pub fn visible(&self) -> bool {
+        self.drag.is_some() || self.fade_at.is_some()
+    }
+
     pub fn fade_deadline(&self) -> Option<Instant> {
         self.fade_at.filter(|_| !self.was_over && !self.fading)
     }
@@ -394,7 +398,7 @@ pub fn hover(bar: Scrollbar, pointer: Option<Vec2>) -> (bool, bool) {
 }
 
 pub fn hit_size(layout: scrollbar::ScrollbarLayout) -> f32 {
-    scrollbar::HOVER_HIT_SIZE.max(layout.thickness[1] + layout.edge_inset[1])
+    layout.thickness[1] + layout.edge_inset[1]
 }
 
 pub fn hit_rect(scrollbar: Scrollbar) -> Rect {

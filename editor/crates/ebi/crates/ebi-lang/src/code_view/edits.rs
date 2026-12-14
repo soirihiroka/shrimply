@@ -96,9 +96,8 @@ pub(super) fn execute(
     }
     if name == "Code.style"
         && let Some(argument) = args.keys().find(|arg| {
-            Property::from_name(arg).is_some_and(|p| {
-                p.code_input_type().is_some() && context.is_reactive(&view.id, p)
-            })
+            Property::from_name(arg)
+                .is_some_and(|p| p.code_input_type().is_some() && context.is_reactive(&view.id, p))
         })
     {
         return Err(format!(

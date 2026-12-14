@@ -706,7 +706,21 @@ impl TextEntry {
     }
 
     pub fn press(&mut self, entry: Rect, position: Vec2, clicks: u8, shift: bool) {
-        if self.with_multiline_scroll(|list| list.begin_local_drag(position)) {
+        self.press_at(entry, position, clicks, shift, true);
+    }
+
+    pub fn press_at(
+        &mut self,
+        entry: Rect,
+        position: Vec2,
+        clicks: u8,
+        shift: bool,
+        allow_scrollbar: bool,
+    ) {
+        if allow_scrollbar
+            && self
+                .with_multiline_scroll(|list| list.hit(position) && list.begin_local_drag(position))
+        {
             return;
         }
         if self.preedit.take().is_some() {

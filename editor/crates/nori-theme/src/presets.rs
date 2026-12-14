@@ -226,13 +226,16 @@ pub(crate) const MATERIAL_EXPRESSIVE: StyleSpec = StyleSpec {
     },
     stepper: StepperStyle::STANDARD,
     scrollbar_layout: ScrollbarLayout {
-        // AndroidX Compose Material3 InteractiveScrollbarDefaults.
-        thickness: [8.0; 2],
+        // AOSP ViewConfiguration: SCROLL_BAR_SIZE=4dp, DEFAULT_DELAY=300ms, FADE_DURATION=250ms.
+        thickness: [4.0, 8.0],
         edge_inset: [2.0; 2],
         end_inset: 2.0,
         min_thumb: 24.0,
         max_thumb_fraction: 0.9,
-        fade: None,
+        fade: Some(ScrollbarFade {
+            delay: Duration::from_millis(300),
+            duration: Duration::from_millis(250),
+        }),
     },
     dropdown: DropdownStyle {
         trigger_padding: None,

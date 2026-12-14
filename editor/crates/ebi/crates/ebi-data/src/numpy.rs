@@ -292,12 +292,20 @@ impl Parsed<'_> {
                 (Fraction::from(signed), serde_json::Value::from(signed))
             }
             b'f' => {
-                let float = if width == 4 { f32::from_bits(bits as u32) as f64 } else { f64::from_bits(bits) };
-                let num = serde_json::Number::from_f64(float).ok_or("NPY contains non-finite value")?;
+                let float = if width == 4 {
+                    f32::from_bits(bits as u32) as f64
+                } else {
+                    f64::from_bits(bits)
+                };
+                let num =
+                    serde_json::Number::from_f64(float).ok_or("NPY contains non-finite value")?;
                 if *inner == Type::Data {
                     return Ok(Value::Data(serde_json::Value::Number(num).into()));
                 }
-                (ebi_core::math::from_f64(float)?, serde_json::Value::Number(num))
+                (
+                    ebi_core::math::from_f64(float)?,
+                    serde_json::Value::Number(num),
+                )
             }
             _ => return Err("unsupported NPY kind".into()),
         };

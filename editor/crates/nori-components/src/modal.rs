@@ -59,6 +59,68 @@ impl SheetSwipe {
     }
 }
 
+/// Predictive back progress forwarded from Android's OnBackAnimationCallback.
+#[derive(Clone, Copy, Debug)]
+pub struct BackPreview {
+    pub progress: f32,
+    pub swipe_edge: u8,
+    pub delta_y: f32,
+}
+
+impl BackPreview {
+    /// AOSP MaterialBackAnimationHelper.java: PathInterpolator(0.1, 0.1, 0, 1).
+    pub fn interpolated(self) -> f32 {
+        nori::animation::cubic_bezier(self.progress.clamp(0.0, 1.0), 0.1, 0.1, 0.0, 1.0)
+    }
+
+    /// AOSP MaterialMainContainerBackHelper.java + dimens.xml (MIN_SCALE=0.9, minEdgeGap=8dp, maxTranslationY=24dp).
+    pub fn main_container_transform(self, surface: Rect) -> Affine2 {
+        const MIN_SCALE: f32 = 0.9;
+        const MIN_EDGE_GAP: f32 = 8.0;
+        const MAX_TRANSLATION_Y: f32 = 24.0;
+        let p = self.interpolated();
+        let w = surface.width();
+        let h = surface.height();
+        if w <= 0.0 || h <= 0.0 {
+            return Affine2::IDENTITY;
+        }
+        let scale = lerp(1.0, MIN_SCALE, p);
+        let avail_x = ((w - MIN_SCALE * w) * 0.5 - MIN_EDGE_GAP).max(0.0);
+        let dir = if self.swipe_edge == 0 { 1.0 } else { -1.0 };
+        let tx = avail_x * p * dir;
+        let avail_y = ((h - scale * h) * 0.5 - MIN_EDGE_GAP)
+            .max(0.0)
+            .min(MAX_TRANSLATION_Y);
+        let y_progress = (self.delta_y.abs() / h).min(1.0);
+        let ty = avail_y * y_progress * self.delta_y.signum();
+        Affine2::from_scale_angle_translation(
+            Vec2::splat(scale),
+            0.0,
+            surface.center() * (1.0 - scale) + vec2(tx, ty),
+        )
+    }
+
+    /// AOSP MaterialBottomContainerBackHelper.java + dimens.xml (48dp X, 24dp Y, bottom pivot).
+    pub fn bottom_sheet_transform(self, surface: Rect) -> Affine2 {
+        const MAX_SCALE_X_DISTANCE: f32 = 48.0;
+        const MAX_SCALE_Y_DISTANCE: f32 = 24.0;
+        let p = self.interpolated();
+        let w = surface.width();
+        let h = surface.height();
+        if w <= 0.0 || h <= 0.0 {
+            return Affine2::IDENTITY;
+        }
+        let scale_x = (1.0 - (MAX_SCALE_X_DISTANCE / w) * p).max(0.5);
+        let scale_y = (1.0 - (MAX_SCALE_Y_DISTANCE / h) * p).max(0.5);
+        let pivot = vec2(surface.center().x, surface.bottom());
+        Affine2::from_scale_angle_translation(
+            vec2(scale_x, scale_y),
+            0.0,
+            vec2(pivot.x * (1.0 - scale_x), pivot.y * (1.0 - scale_y)),
+        )
+    }
+}
+
 /// An overlay that draws and receives input inside its parent window.
 #[must_use]
 pub struct Modal {
@@ -69,6 +131,7 @@ pub struct Modal {
     background: Option<Color>,
     elapsed: Option<Duration>,
     exit_elapsed: Option<Duration>,
+    back_preview: Option<BackPreview>,
 }
 
 impl Modal {
@@ -81,10 +144,11 @@ impl Modal {
             background: None,
             elapsed: None,
             exit_elapsed: None,
+            back_preview: None,
         }
     }
 
-    crate::setters!(exit_elapsed: Option<Duration>);
+    crate::setters!(exit_elapsed: Option<Duration>, back_preview: Option<BackPreview>);
     crate::setters!(some background: Color);
 
     /// Alerts stay floating even when a navigation sheet would fill the window.
@@ -155,10 +219,13 @@ impl Modal {
         let opacity = progress.clamp(0.0, 1.0);
         frame.controls.animating |= animating;
         frame.pointer = pointer;
+        let back_scrim = self
+            .back_preview
+            .map_or(1.0, |b| 1.0 - 0.15 * b.interpolated());
         frame.painter.rect_filled(
             parent,
             0.0,
-            Color::<f32>::BLACK.alpha_multiply(style.scrim_opacity * opacity),
+            Color::<f32>::BLACK.alpha_multiply(style.scrim_opacity * opacity * back_scrim),
         );
         let palette = frame.colors();
         let radius = self.alert_radius.unwrap_or(palette.dialog_radius);
@@ -173,12 +240,22 @@ impl Modal {
                 ModalTransition::ZoomIn(from) => (lerp(from, 1., opened as f32), 0.),
             }
         };
-        frame.show_overlay_shell(
+        let base_transform = Affine2::from_scale_angle_translation(
+            Vec2::splat(scale),
+            0.0,
+            surface.center() * (1.0 - scale) + vec2(0.0, slide),
+        );
+        let back_transform = self.back_preview.map_or(Affine2::IDENTITY, |b| {
+            if compact {
+                b.bottom_sheet_transform(surface)
+            } else {
+                b.main_container_transform(surface)
+            }
+        });
+        frame.show_overlay_shell_transform(
             Some(parent),
             opacity,
-            scale,
-            surface.center(),
-            slide,
+            back_transform * base_transform,
             |frame| {
                 let shell = if compact {
                     Rect::from_min_max(surface.min, surface.max + vec2(0.0, radius))
@@ -225,20 +302,13 @@ impl Modal {
 }
 
 impl<A: Copy + Eq + Hash, T: Theme> Frame<'_, A, T> {
-    pub(crate) fn show_overlay_shell(
+    pub(crate) fn show_overlay_shell_transform(
         &mut self,
         clip: Option<Rect>,
         opacity: f32,
-        scale: f32,
-        pivot: Vec2,
-        slide: f32,
+        transform: Affine2,
         draw: impl FnOnce(&mut Self),
     ) {
-        let transform = Affine2::from_scale_angle_translation(
-            Vec2::splat(scale),
-            0.0,
-            pivot * (1.0 - scale) + vec2(0.0, slide),
-        );
         self.controls.modal();
         self.with_opacity_layer(clip, opacity, |frame| {
             frame.with_modal_transform(transform, draw);

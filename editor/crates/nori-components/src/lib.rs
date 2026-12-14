@@ -59,7 +59,7 @@ pub use composition::{
 pub use dropdown::{Dropdown, DropdownItems, DropdownOption, DropdownState};
 pub use label::{Label, Readout};
 pub use list_item::ListItem;
-pub use modal::Modal;
+pub use modal::{BackPreview, Modal};
 pub use nori::input::drag;
 pub use nori::virtual_list::{RecyclePool, VariableHeights, VirtualList};
 pub use nori_frame as frame;

@@ -116,7 +116,11 @@ pub fn source_diagnostics(source: &str, recovery: &Recovery) -> Vec<crate::LintD
     diagnostics
 }
 
-pub fn highlight_at(highlights: &[Highlight], offset: usize, inclusive: bool) -> Option<&Highlight> {
+pub fn highlight_at(
+    highlights: &[Highlight],
+    offset: usize,
+    inclusive: bool,
+) -> Option<&Highlight> {
     let span = highlights.get(
         highlights
             .partition_point(|s| s.start <= offset)
@@ -438,11 +442,17 @@ fn native_parameter_hover(
         .documentation
         .lines()
         .find_map(|line| {
-            let (name, help) = line.trim().strip_prefix("@param ")?.split_once(char::is_whitespace)?;
+            let (name, help) = line
+                .trim()
+                .strip_prefix("@param ")?
+                .split_once(char::is_whitespace)?;
             (name == parameter.name).then(|| help.trim())
         })
         .unwrap_or_else(|| builtin_summary(builtin));
-    (parameter_hint(parameter.name, &parameter.ty, !parameter.required), doc)
+    (
+        parameter_hint(parameter.name, &parameter.ty, !parameter.required),
+        doc,
+    )
 }
 
 fn local_parameter_hover(

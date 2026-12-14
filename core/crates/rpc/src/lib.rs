@@ -25,6 +25,9 @@ mod shrimply {
     }
 }
 
+#[cfg(feature = "db")]
+pub mod db;
+
 pub use shrimply::{editing::v2 as editing, project::v4 as project, waveform};
 
 pub mod project_maintenance {

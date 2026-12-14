@@ -27,6 +27,7 @@ macro_rules! define_string_enum {
         }
         impl $name {
             pub const $values: &'static [(&'static str, Self)] = &[$(($str, Self::$variant)),+];
+            #[allow(dead_code)]
             pub const fn name(self) -> &'static str {
                 match self {
                     $( Self::$variant => $str ),+

@@ -633,8 +633,8 @@ pub(crate) fn evaluate(
                 parse_scale(a.req("x_scale")?)?,
                 parse_scale(a.req("y_scale")?)?,
             );
-            let points = plots::map_points(&plots::rows(a)?, xs, ys)
-                .map_err(|e| format!("Scatter {e}"))?;
+            let points =
+                plots::map_points(&plots::rows(a)?, xs, ys).map_err(|e| format!("Scatter {e}"))?;
             if points.len() + 1 > chart.max_elements {
                 return Err(format!(
                     "Scatter has {} samples; element limit is {}",

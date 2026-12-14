@@ -20,10 +20,11 @@ pub fn request_back() {
     send(app::Event::Back);
 }
 
-pub fn back_progress(progress: f32, swipe_edge: i32) {
+pub fn back_progress(progress: f32, swipe_edge: i32, touch_y: f32) {
     send(app::Event::BackProgress(
         progress.clamp(0.0, 1.0),
         swipe_edge as u8,
+        touch_y,
     ));
 }
 

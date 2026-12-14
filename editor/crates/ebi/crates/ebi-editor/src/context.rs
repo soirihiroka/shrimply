@@ -51,7 +51,7 @@ pub(super) struct Context {
 }
 
 impl EditorBuffer {
-    fn context(&mut self) -> &Context {
+    pub(super) fn context(&mut self) -> &Context {
         self.parse_if_needed();
         let (source, names) = (&self.core.source, &self.names);
         let (recovery, highlights) = self.parsed.as_ref().expect("editor syntax");
@@ -59,22 +59,26 @@ impl EditorBuffer {
             .get_or_insert_with(|| Context::new(source, recovery, highlights, names))
     }
 
+    fn definition_at_display(&mut self, byte: usize) -> Option<(Range<usize>, usize)> {
+        let source_byte = self.display().glyph_source_byte(byte)?;
+        self.definition_byte(source_byte)
+    }
+
     pub fn definition_link(&mut self, displayed: usize) -> Option<Range<usize>> {
         let byte = self.display().display_utf16_to_byte(displayed);
         let range = self.definition_source_range(byte)?;
-        let display = self.display();
-        Some(display.display_range_utf16(display.range_bytes(range)))
+        let d = self.display();
+        let b = d.range_bytes(range);
+        Some(d.display_utf16.utf16_at_byte(b.start)..d.display_utf16.utf16_at_byte(b.end))
     }
 
-    pub(super) fn definition_source_range(&mut self, display_byte: usize) -> Option<Range<usize>> {
-        let source_byte = self.display().glyph_source_byte(display_byte)?;
-        self.definition_byte(source_byte).map(|(range, _)| range)
+    pub(crate) fn definition_source_range(&mut self, byte: usize) -> Option<Range<usize>> {
+        self.definition_at_display(byte).map(|(r, _)| r)
     }
 
-    pub(super) fn definition_at_glyph_utf16(&mut self, displayed_utf16: usize) -> Option<usize> {
-        let display_byte = self.display().display_utf16_to_byte(displayed_utf16);
-        let source_byte = self.display().glyph_source_byte(display_byte)?;
-        self.definition_byte(source_byte).map(|(_, target)| target)
+    pub(super) fn definition_at_glyph_utf16(&mut self, utf16: usize) -> Option<usize> {
+        let byte = self.display().display_utf16_to_byte(utf16);
+        self.definition_at_display(byte).map(|(_, target)| target)
     }
 
     fn definition_byte(&mut self, byte: usize) -> Option<(Range<usize>, usize)> {
@@ -237,7 +241,7 @@ impl EditorBuffer {
         let brackets = group_at(&ctx.bracket_index, caret)
             .map(|(_, i)| &ctx.brackets[*i])
             .or_else(|| {
-                ctx.brackets[..ctx.code_brackets]
+                ctx.code_brackets()
                     .iter()
                     .filter(|[o, c]| o.end <= caret && caret <= c.start)
                     .min_by_key(|[o, c]| c.end - o.start)
@@ -284,6 +288,9 @@ impl EditorBuffer {
 }
 
 impl Context {
+    pub(super) fn code_brackets(&self) -> &[[Range<usize>; 2]] {
+        &self.brackets[..self.code_brackets]
+    }
     fn new(source: &str, recovery: &Recovery, highlights: &[Highlight], names: &[String]) -> Self {
         let mut brackets: Vec<_> = delimiter_pairs(source, highlights)
             .into_iter()
@@ -363,7 +370,7 @@ fn group_at(index: &[(Range<usize>, usize)], caret: usize) -> Option<&(Range<usi
     index.get(pos).filter(|(r, _)| caret <= r.end)
 }
 
-pub(super) fn delimiter_pairs(source: &str, highlights: &[Highlight]) -> Vec<[usize; 2]> {
+fn delimiter_pairs(source: &str, highlights: &[Highlight]) -> Vec<[usize; 2]> {
     let (mut pairs, mut openings, mut spans) =
         (Vec::new(), Vec::new(), highlights.iter().peekable());
     for (index, ch) in source.char_indices() {

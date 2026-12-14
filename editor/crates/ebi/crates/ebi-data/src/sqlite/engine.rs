@@ -219,13 +219,29 @@ fn read_only(sql: &str, limits: Limits) -> Result<Cmd, String> {
                     };
                     let name = String::from_utf8_lossy(name).to_ascii_lowercase();
                     const FORBIDDEN: &[&str] = &[
-                        "random", "randomblob", "load_extension", "date", "time", "datetime",
-                        "julianday", "unixepoch", "strftime", "timediff", "uuid", "uuid4",
-                        "uuid4_str", "uuid7", "uuid7_str", "gen_random_uuid", "attach", "detach",
-                        "zeroblob", "printf", "format",
+                        "random",
+                        "randomblob",
+                        "load_extension",
+                        "date",
+                        "time",
+                        "datetime",
+                        "julianday",
+                        "unixepoch",
+                        "strftime",
+                        "timediff",
+                        "uuid",
+                        "uuid4",
+                        "uuid4_str",
+                        "uuid7",
+                        "uuid7_str",
+                        "gen_random_uuid",
+                        "attach",
+                        "detach",
+                        "zeroblob",
+                        "printf",
+                        "format",
                     ];
-                    if name.starts_with("pragma_") || FORBIDDEN.contains(&name.as_str())
-                    {
+                    if name.starts_with("pragma_") || FORBIDDEN.contains(&name.as_str()) {
                         return Err(format!(
                             "SQL function '{name}' is unavailable in read-only queries"
                         ));
@@ -239,11 +255,7 @@ fn read_only(sql: &str, limits: Limits) -> Result<Cmd, String> {
     }
     let mut parser = Parser::new(sql.as_bytes());
     let cmd = parser.next_cmd().map_err(err_str)?;
-    if parser
-        .next_cmd()
-        .map_err(err_str)?
-        .is_some()
-    {
+    if parser.next_cmd().map_err(err_str)?.is_some() {
         return Err("SQL queries do not accept multiple statements".into());
     }
     match cmd {
@@ -391,9 +403,7 @@ impl Database {
             }
         }
         run("COMMIT")?;
-        let mut page_count = db
-            .prepare("PRAGMA page_count")
-            .map_err(err_str)?;
+        let mut page_count = db.prepare("PRAGMA page_count").map_err(err_str)?;
         let pages = page_count
             .run_one_step_blocking(|| Ok(()), || Ok(()))
             .map_err(err_str)?
@@ -444,10 +454,8 @@ impl Database {
         let steps = &self.steps;
         let prepared = (|| -> Result<Value, String> {
             let template_parameters = matches!(parameters,Some(Value::Record(fields)) if fields.keys().any(|name|name.starts_with(ebi_core::sql::PARAMETER_PREFIX)));
-            let query = read_only(sql, limits).and_then(|cmd| {
-                db.prepare_translated_cmd(cmd, sql)
-                    .map_err(err_str)
-            });
+            let query = read_only(sql, limits)
+                .and_then(|cmd| db.prepare_translated_cmd(cmd, sql).map_err(err_str));
             let mut statement = query.map_err(|error|if template_parameters{format!("SQL: {error}. Interpolation holes bind scalar values; use SqlIdent(name) for table/column names, and place value holes outside SQL quotes and comments")}else{format!("SQL: {error}")})?;
             check_columns(statement.num_columns(), limits, || {
                 "SQL result column budget exceeded".into()
@@ -486,9 +494,7 @@ impl Database {
                     .and_then(|name| name.strip_prefix(':').map(str::to_owned))
                     .ok_or("SQL parameters must use :name, not positional ? parameters")?;
                 let value = parameters.get(&name).ok_or_else(|| format!("missing SQL parameter :{name}; use {{value}} interpolation in a Template instead of a separate params argument"))?;
-                statement
-                    .bind_at(index, value.clone())
-                    .map_err(err_str)?;
+                statement.bind_at(index, value.clone()).map_err(err_str)?;
                 bound.insert(name);
             }
             if parameters.keys().any(|k| !bound.contains(k)) {

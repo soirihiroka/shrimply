@@ -269,7 +269,11 @@ pub fn evaluate(name: &str, values: &[Number]) -> Result<Number, String> {
     };
     let exact = match name {
         "pow" => Some(power(first.value, values[1].value)?),
-        "abs" => Some(if first.value < Fraction::zero() { -first.value } else { first.value }),
+        "abs" => Some(if first.value < Fraction::zero() {
+            -first.value
+        } else {
+            first.value
+        }),
         "min" => Some(first.value.min(arg(1)?)),
         "max" => Some(first.value.max(arg(1)?)),
         "clamp" => {
@@ -283,8 +287,24 @@ pub fn evaluate(name: &str, values: &[Number]) -> Result<Number, String> {
         "ceil" => Some(first.value.ceil()),
         "round" => Some(first.value.round()),
         "trunc" => Some(first.value.trunc()),
-        "fract" => Some(first.binary("-", Number { value: first.value.floor(), unit })?.value),
-        "sign" => Some(Fraction::from(if first.value.is_zero() { 0 } else if first.value < Fraction::zero() { -1 } else { 1 })),
+        "fract" => Some(
+            first
+                .binary(
+                    "-",
+                    Number {
+                        value: first.value.floor(),
+                        unit,
+                    },
+                )?
+                .value,
+        ),
+        "sign" => Some(Fraction::from(if first.value.is_zero() {
+            0
+        } else if first.value < Fraction::zero() {
+            -1
+        } else {
+            1
+        })),
         _ => None,
     };
     if let Some(value) = exact {

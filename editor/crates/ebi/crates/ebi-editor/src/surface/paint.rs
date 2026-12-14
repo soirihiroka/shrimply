@@ -29,6 +29,27 @@ const MAX_VISIBLE_SUGGESTIONS: usize = 5;
 const ROUNDING: f32 = 6.0;
 const OUTLINE_BUDGET: usize = 8 * 1024 * 1024;
 
+struct CanvasGuard<'a>(&'a Canvas);
+impl Drop for CanvasGuard<'_> {
+    fn drop(&mut self) {
+        self.0.restore();
+    }
+}
+fn save(
+    canvas: &Canvas,
+    clip: Option<(draw::Rect, Corners)>,
+    offset: Option<Vec2>,
+) -> CanvasGuard<'_> {
+    canvas.save();
+    if let Some((rect, corners)) = clip {
+        canvas.clip_rect(rect, corners);
+    }
+    if let Some(offset) = offset {
+        canvas.translate(offset);
+    }
+    CanvasGuard(canvas)
+}
+
 fn box_rect(b: Rect) -> draw::Rect {
     draw::rect([b.left(), b.top(), b.right(), b.bottom()])
 }
@@ -71,20 +92,6 @@ fn fill_boxes(canvas: &Canvas, boxes: impl Iterator<Item = Rect>, color: Color) 
         fill(canvas, rect, color);
     }
 }
-fn draw_selection_and_caret(
-    canvas: &Canvas,
-    layout: &Layout<Color>,
-    selection: Range<usize>,
-    caret: Option<(usize, Color)>,
-    sel_color: Color,
-) {
-    if !selection.is_empty() {
-        fill_boxes(canvas, byte_boxes(layout, selection), sel_color);
-    }
-    if let Some((byte, color)) = caret {
-        fill(canvas, caret_box(layout, byte, CARET_WIDTH), color);
-    }
-}
 
 fn draw_context(
     canvas: &Canvas,
@@ -93,15 +100,13 @@ fn draw_context(
     highlights: ByteHighlights<'_>,
     theme: Theme,
 ) {
-    let line_at = |source, after| {
-        let byte = display.offset_bytes(source, after);
+    let line_at = |source| {
+        let byte = display.offset_bytes(source, true);
         layout.lines().find(|l| l.text_range().contains(&byte))
     };
     for (index, guide) in highlights.guides.iter().enumerate() {
-        let (Some(first), Some(last)) = (
-            line_at(guide.body.start, true),
-            line_at(guide.body.end - 1, true),
-        ) else {
+        let (Some(first), Some(last)) = (line_at(guide.body.start), line_at(guide.body.end - 1))
+        else {
             continue;
         };
         let x = range_boxes(layout, display, guide.indent.clone())
@@ -207,17 +212,16 @@ fn draw_layout(
     ika::portable_text::PreparedParagraph::draw_styled(canvas, layout, visible_y, OUTLINE_BUDGET)
 }
 
-fn draw_translated(
+fn draw_label(
     canvas: &Canvas,
-    offset: Vec2,
-    layout: &Layout<Color>,
-    visible_y: Option<[f32; 2]>,
+    text: &str,
+    color: Color,
+    theme: Theme,
+    pos: impl FnOnce(&Layout<Color>) -> Vec2,
 ) -> Result<(), String> {
-    canvas.save();
-    canvas.translate(offset);
-    let result = draw_layout(canvas, layout, visible_y);
-    canvas.restore();
-    result
+    let label = label_layout(text, color, theme);
+    let _g = save(canvas, None, Some(pos(&label)));
+    draw_layout(canvas, &label, None)
 }
 
 impl Editor {
@@ -226,6 +230,13 @@ impl Editor {
     }
     fn code_inset(&self) -> f32 {
         if self.is_script() { 0.0 } else { INSET }
+    }
+    fn vbar_width(&self, overflows: bool) -> f32 {
+        if !self.is_script() || overflows {
+            HOVER_HIT_SIZE
+        } else {
+            0.0
+        }
     }
     fn code_origin(&self) -> Vec2 {
         Vec2::new(self.gutter_width + self.code_inset(), self.code_inset())
@@ -237,9 +248,7 @@ impl Editor {
         let height = (height - self.find_panel_height()).max(0.);
         let resized = self.width != width || self.height != height;
         if self.width != width || self.palette != palette || (resized && self.is_script()) {
-            self.width = width;
-            self.palette = palette;
-            self.layout = None;
+            (self.width, self.palette, self.layout) = (width, palette, None);
         }
         self.height = height;
         if resized && self.focused() && width > 0.0 && height > 0.0 {
@@ -270,11 +279,9 @@ impl Editor {
     }
 
     pub fn draw_with_inline(&mut self, canvas: &Canvas, ghost: Option<&str>) -> Result<(), String> {
-        canvas.save();
-        canvas.translate(Vec2::new(0., self.find_panel_height()));
-        let result = self.draw_code(canvas, ghost);
-        canvas.restore();
-        result?;
+        let guard = save(canvas, None, Some(Vec2::new(0., self.find_panel_height())));
+        self.draw_code(canvas, ghost)?;
+        drop(guard);
         if self.buffer.find_visible() {
             self.draw_find(canvas)?;
         }
@@ -290,14 +297,13 @@ impl Editor {
                 theme.view_bg,
             );
         }
-        let (selection, composition) = (
-            self.buffer.core.selection(),
-            self.buffer
-                .core
-                .composition
-                .as_ref()
-                .map(|c| c.range.clone()),
-        );
+        let selection = self.buffer.core.selection();
+        let composition = self
+            .buffer
+            .core
+            .composition
+            .as_ref()
+            .map(|c| c.range.clone());
         let (viewport, _) = self.scroll_extents();
         let origin = self.code_origin();
         let caret = (self.focused() && !self.find_focus).then(|| self.code_caret_rect());
@@ -306,8 +312,11 @@ impl Editor {
             .filter(|p| p.modifiers.control)
             .and_then(|p| self.display_glyph_byte_at(p.x, p.y))
             .and_then(|byte| self.buffer.definition_source_range(byte));
-        canvas.save();
-        canvas.clip_rect(draw::rect_size(viewport), Corners::SQUARE);
+        let vp_guard = save(
+            canvas,
+            Some((draw::rect_size(viewport), Corners::SQUARE)),
+            None,
+        );
         if let Some(caret) = caret {
             fill(
                 canvas,
@@ -315,45 +324,35 @@ impl Editor {
                 theme.view_fg.alpha_multiply(0.045),
             );
         }
-        canvas.save();
-        canvas.clip_rect(
-            draw::rect([
-                self.gutter_width.min(viewport[0]),
-                0.,
-                viewport[0],
-                viewport[1],
-            ]),
-            Corners::SQUARE,
-        );
-        canvas.save();
-        canvas.translate(origin);
+        let code_clip = draw::rect([
+            self.gutter_width.min(viewport[0]),
+            0.,
+            viewport[0],
+            viewport[1],
+        ]);
+        let code_guard = save(canvas, Some((code_clip, Corners::SQUARE)), None);
+        let origin_guard = save(canvas, None, Some(origin));
         let marks: Vec<_> = self
             .buffer
             .presentation()
             .2
-            .filter_map(|m| {
-                let color = match m.severity {
-                    LintSeverity::Error => theme.error,
-                    LintSeverity::Warning => theme.warning,
-                    LintSeverity::Unused => return None,
-                };
-                Some((m.bytes.clone(), color))
+            .filter_map(|m| match m.severity {
+                LintSeverity::Error => Some((m.bytes.clone(), theme.error)),
+                LintSeverity::Warning => Some((m.bytes.clone(), theme.warning)),
+                LintSeverity::Unused => None,
             })
             .collect();
         let layout = self.layout.as_ref().expect("editor layout");
         let matches = if self.buffer.find_visible() {
             let display = self.buffer.display();
             let mut lines = layout.lines().filter(|l| {
-                l.metrics().block_max_coord + origin.y >= 0.
-                    && l.metrics().block_min_coord + origin.y <= viewport[1]
+                let m = l.metrics();
+                m.block_max_coord + origin.y >= 0. && m.block_min_coord + origin.y <= viewport[1]
             });
-            let visible = lines.next().map(|first| {
-                let last = lines.next_back().unwrap_or(first);
-                let len = display.text.len();
-                display.source_byte(first.text_range().start.min(len))
-                    ..display.source_byte(last.text_range().end.min(len))
-            });
-            visible.map_or_else(Vec::new, |range| {
+            lines.next().map_or_else(Vec::new, |first| {
+                let (last, len) = (lines.next_back().unwrap_or(first), display.text.len());
+                let range = display.source_byte(first.text_range().start.min(len))
+                    ..display.source_byte(last.text_range().end.min(len));
                 self.buffer.find_marks_bytes(range).collect()
             })
         } else {
@@ -361,12 +360,10 @@ impl Editor {
         };
         let (display, highlights) = self.buffer.display_context();
         draw_context(canvas, layout, display, highlights, theme);
-        if !matches.iter().any(|(r, active)| *active && *r == selection) {
-            draw_selection_and_caret(
+        if !selection.is_empty() && !matches.iter().any(|(r, active)| *active && *r == selection) {
+            fill_boxes(
                 canvas,
-                layout,
-                display.range_bytes(selection),
-                None,
+                range_boxes(layout, display, selection),
                 theme.accent_bg.alpha_multiply(0.32),
             );
         }
@@ -385,12 +382,13 @@ impl Editor {
                 fill_boxes(canvas, range_boxes(layout, display, range), color);
             }
         }
-        let drawn = draw_layout(canvas, layout, Some([-origin.y, viewport[1] - origin.y]));
-        let underlines = marks
-            .into_iter()
-            .chain(definition.map(|r| (r, theme.accent_blue_standalone)))
-            .chain(composition.map(|r| (r, theme.accent_blue_standalone)));
-        for (range, color) in underlines {
+        draw_layout(canvas, layout, Some([-origin.y, viewport[1] - origin.y]))?;
+        for (range, color) in marks.into_iter().chain(
+            definition
+                .into_iter()
+                .chain(composition)
+                .map(|r| (r, theme.accent_blue_standalone)),
+        ) {
             for rect in range_boxes(layout, display, range) {
                 fill(
                     canvas,
@@ -399,8 +397,7 @@ impl Editor {
                 );
             }
         }
-        canvas.restore();
-        let mut inline_drawn = Ok(());
+        drop(origin_guard);
         if let Some(caret) = caret {
             if let Some(ghost) = ghost {
                 let (first, rest) = ghost.split_once('\n').unwrap_or((ghost, ""));
@@ -410,16 +407,12 @@ impl Editor {
                     (rest, Vec2::new(origin.x, caret.bottom())),
                 ] {
                     if !text.is_empty() {
-                        let label = label_layout(text, color, theme);
-                        inline_drawn = draw_translated(
+                        let _g = save(canvas, None, Some(offset));
+                        draw_layout(
                             canvas,
-                            offset,
-                            &label,
+                            &label_layout(text, color, theme),
                             Some([-offset.y, viewport[1] - offset.y]),
-                        );
-                        if inline_drawn.is_err() {
-                            break;
-                        }
+                        )?;
                     }
                 }
             }
@@ -429,18 +422,15 @@ impl Editor {
                 theme.view_fg.alpha_multiply(self.caret_alpha),
             );
         }
-        canvas.restore();
-        let gutter_drawn = self.draw_gutter(
+        drop(code_guard);
+        self.draw_gutter(
             canvas,
             origin.y,
             viewport[1],
             theme,
             caret.map(|r| r.center().y),
-        );
-        canvas.restore();
-        drawn?;
-        inline_drawn?;
-        gutter_drawn?;
+        )?;
+        drop(vp_guard);
         for (bar, indicator) in self.scrollbars().into_iter().zip(&self.indicators) {
             if let Some(bar) = bar {
                 nori::scrollbar::draw_indicator(bar, indicator, |shape| canvas.rounded_rect(shape));
@@ -462,9 +452,7 @@ impl Editor {
         let (corners, bounds) = (Corners::Round(ROUNDING), box_rect(popup));
         canvas.rect(bounds, corners, theme.popover_bg);
         fill_outline(canvas, popup, ROUNDING, theme.sidebar_border);
-        canvas.save();
-        canvas.clip_rect(bounds, corners);
-        let mut result = Ok(());
+        let _guard = save(canvas, Some((bounds, corners)), None);
         for (row, candidate) in candidates[first..first + count].iter().enumerate() {
             let top = popup.top() + row as f32 * SUGGESTION_HEIGHT;
             let fg = if first + row == selected {
@@ -477,18 +465,14 @@ impl Editor {
             } else {
                 theme.popover_fg
             };
-            let label = label_layout(&candidate.name, fg, theme);
-            let pos = Vec2::new(
-                popup.left() + INSET,
-                top + (SUGGESTION_HEIGHT - label.height()) / 2.,
-            );
-            result = draw_translated(canvas, pos, &label, None);
-            if result.is_err() {
-                break;
-            }
+            draw_label(canvas, &candidate.name, fg, theme, |l| {
+                Vec2::new(
+                    popup.left() + INSET,
+                    top + (SUGGESTION_HEIGHT - l.height()) / 2.,
+                )
+            })?;
         }
-        canvas.restore();
-        result
+        Ok(())
     }
 
     fn draw_gutter(
@@ -524,25 +508,23 @@ impl Editor {
             } else {
                 0.48
             };
-            let label = label_layout(
+            draw_label(
+                canvas,
                 &row.number.to_string(),
                 theme.view_fg.alpha_multiply(alpha),
                 theme,
-            );
-            let baseline = label
-                .lines()
-                .next()
-                .expect("line number layout")
-                .metrics()
-                .baseline;
-            draw_translated(
-                canvas,
-                Vec2::new(
-                    label_right - label.full_width(),
-                    m.baseline + origin_y - baseline,
-                ),
-                &label,
-                None,
+                |l| {
+                    let baseline = l
+                        .lines()
+                        .next()
+                        .expect("line number layout")
+                        .metrics()
+                        .baseline;
+                    Vec2::new(
+                        label_right - l.full_width(),
+                        m.baseline + origin_y - baseline,
+                    )
+                },
             )?;
             if let Some(folded) = row.folded {
                 let center = Vec2::new(self.gutter_width - FOLD_WIDTH / 2., (top + bottom) / 2.);
@@ -583,12 +565,10 @@ impl Editor {
     }
 
     fn find_query_bounds(&self) -> Rect {
-        let (_, [x, y, w, h]) = self
+        let [x, y, w, h] = self
             .buffer
-            .find_panel(self.width.into())
-            .first()
-            .copied()
-            .unwrap_or((FindControl::Query, [0.; 4]));
+            .find_panel_layout(self.width.into())
+            .map_or([0.; 4], |a| a[0].1);
         Rect::from_xywh(x as f32, y as f32, w as f32, h as f32)
     }
 
@@ -622,35 +602,43 @@ impl Editor {
             Rect::from_xywh(0., 0., self.width, self.find_panel_height()),
             theme.popover_bg,
         );
-        for (control, [x, y, w, h]) in self.buffer.find_panel(self.width.into()) {
+        for (control, [x, y, w, h]) in self
+            .buffer
+            .find_panel_layout(self.width.into())
+            .into_iter()
+            .flatten()
+        {
             let bounds = Rect::from_xywh(x as f32, y as f32, w as f32, h as f32);
             if matches!(control, FindControl::Query) {
                 canvas.rect(box_rect(bounds), rounded, theme.view_bg);
                 let (layout, origin) = self.query_layout(bounds);
-                canvas.save();
-                canvas.clip_rect(box_rect(bounds), rounded);
-                canvas.translate(origin);
+                let guard = save(canvas, Some((box_rect(bounds), rounded)), Some(origin));
                 if self.find_focus && self.focused() {
                     let field = self.buffer.find_field();
-                    draw_selection_and_caret(
+                    let sel = field.selection();
+                    if !sel.is_empty() {
+                        fill_boxes(
+                            canvas,
+                            byte_boxes(&layout, sel),
+                            theme.accent_bg.alpha_multiply(0.38),
+                        );
+                    }
+                    fill(
                         canvas,
-                        &layout,
-                        field.selection(),
-                        Some((field.caret, theme.view_fg.alpha_multiply(self.caret_alpha))),
-                        theme.accent_bg.alpha_multiply(0.38),
+                        caret_box(&layout, field.caret, CARET_WIDTH),
+                        theme.view_fg.alpha_multiply(self.caret_alpha),
                     );
                 }
-                let result = if state.query.is_empty() {
+                if state.query.is_empty() {
                     draw_layout(
                         canvas,
                         &label_layout(control.label(), theme.view_fg.alpha_multiply(0.55), theme),
                         None,
-                    )
+                    )?;
                 } else {
-                    draw_layout(canvas, &layout, None)
-                };
-                canvas.restore();
-                result?;
+                    draw_layout(canvas, &layout, None)?;
+                }
+                drop(guard);
                 if state.invalid_pattern || self.find_focus && self.focused() {
                     fill_outline(
                         canvas,
@@ -689,16 +677,13 @@ impl Editor {
                         .alpha_multiply(if control.enabled(&state) { 1. } else { 0.35 }),
                 )
             };
-            let label = label_layout(text, color, theme);
-            canvas.save();
-            canvas.clip_rect(box_rect(bounds), rounded);
-            let pos = Vec2::new(
-                bounds.left() + ((bounds.width() - label.width()) / 2.).max(0.),
-                bounds.top() + (bounds.height() - label.height()) / 2.,
-            );
-            let result = draw_translated(canvas, pos, &label, None);
-            canvas.restore();
-            result?;
+            let _clip = save(canvas, Some((box_rect(bounds), rounded)), None);
+            draw_label(canvas, text, color, theme, |l| {
+                Vec2::new(
+                    bounds.left() + ((bounds.width() - l.width()) / 2.).max(0.),
+                    bounds.top() + (bounds.height() - l.height()) / 2.,
+                )
+            })?;
         }
         Ok(())
     }
@@ -715,8 +700,10 @@ impl Editor {
 
     pub(super) fn code_caret_rect(&mut self) -> Rect {
         self.layout();
-        let caret = self.buffer.core.caret;
-        let byte = self.buffer.display().offset_bytes(caret, false);
+        let byte = self
+            .buffer
+            .display()
+            .offset_bytes(self.buffer.core.caret, false);
         caret_box(
             self.layout.as_ref().expect("editor layout"),
             byte,
@@ -734,7 +721,10 @@ impl Editor {
             point.y.max(0.),
         )
         .index();
-        self.buffer.display().source_utf16_at_display_byte(byte)
+        let display = self.buffer.display();
+        display
+            .source_utf16
+            .utf16_at_byte(display.source_byte(byte.min(display.text.len())))
     }
 
     fn display_glyph_byte_at(&mut self, x: f32, y: f32) -> Option<usize> {
@@ -752,7 +742,7 @@ impl Editor {
 
     pub(super) fn display_glyph_offset_at_utf16(&mut self, x: f32, y: f32) -> Option<usize> {
         let byte = self.display_glyph_byte_at(x, y)?;
-        Some(self.buffer.display().display_byte_to_utf16(byte))
+        Some(self.buffer.display().display_utf16.utf16_at_byte(byte))
     }
 
     pub(super) fn layout(&mut self) -> &Layout<Color> {
@@ -770,24 +760,21 @@ impl Editor {
             self.gutter_width =
                 FOLD_WIDTH + code_layout(&digits, &[], None, palette).full_width() + INSET * 2.;
             let width = self.width - self.gutter_width;
+            let initial_bar = self.vbar_width(false);
             let display = self.buffer.display();
-            let make = |gutter: f32| {
+            let make = |bar: f32| {
                 code_layout(
                     &display.text,
                     &display.highlights,
-                    wrap.then(|| (width - gutter - inset).max(1.0)),
+                    wrap.then(|| (width - bar - inset).max(1.0)),
                     palette,
                 )
             };
-            self.layout = Some(if script {
-                let full = make(0.0);
-                if wrap && full.height().ceil() > self.height {
-                    make(HOVER_HIT_SIZE)
-                } else {
-                    full
-                }
-            } else {
+            let full = make(initial_bar);
+            self.layout = Some(if script && wrap && full.height().ceil() > self.height {
                 make(HOVER_HIT_SIZE)
+            } else {
+                full
             });
             self.layout_revision = revision;
         }
@@ -815,11 +802,7 @@ impl Editor {
         } else {
             height
         };
-        let vp_w = if !script || content_height > h_no_vbar {
-            (width - HOVER_HIT_SIZE).max(0.0)
-        } else {
-            width
-        };
+        let vp_w = (width - self.vbar_width(content_height > h_no_vbar)).max(0.0);
         let content_width = if wrap { vp_w } else { content_width };
         let vp_h = if content_width > vp_w {
             h_with_bar

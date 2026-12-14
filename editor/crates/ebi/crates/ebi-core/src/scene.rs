@@ -609,7 +609,7 @@ impl Element {
             rotation: 0.into(),
             scale: 1.into(),
             opacity: 1.into(),
-            fill: crate::Color::transparent().into(),
+            fill: crate::Color::from([0.into(); 4]).into(),
             stroke: None,
             reveal: Reveal::default(),
             horizontal: HorizontalTransform::default(),
@@ -1099,13 +1099,47 @@ impl Element {
                     *segments = Arc::new(next);
                 }
             }
-            Property::Rotation | Property::Scale | Property::StretchX | Property::Opacity | Property::Reveal => {
+            Property::Rotation
+            | Property::Scale
+            | Property::StretchX
+            | Property::Opacity
+            | Property::Reveal => {
                 let (dst, unit, min, max, msg) = match property {
-                    Property::Rotation => (&mut self.rotation, crate::Unit::Angle, None, None, "rotation requires a finite Angle"),
-                    Property::Scale => (&mut self.scale, crate::Unit::Number, Some(0.into()), None, "scale requires a finite nonnegative Number"),
-                    Property::StretchX => (&mut self.horizontal.scale, crate::Unit::Number, Some(0.into()), None, "horizontal scale must be a finite nonnegative Number"),
-                    Property::Opacity => (&mut self.opacity, crate::Unit::Number, Some(0.into()), Some(1.into()), "opacity requires a finite Number in [0,1]"),
-                    _ => (&mut self.reveal.progress, crate::Unit::Number, Some(0.into()), Some(1.into()), "reveal progress must be a finite Number in [0,1]"),
+                    Property::Rotation => (
+                        &mut self.rotation,
+                        crate::Unit::Angle,
+                        None,
+                        None,
+                        "rotation requires a finite Angle",
+                    ),
+                    Property::Scale => (
+                        &mut self.scale,
+                        crate::Unit::Number,
+                        Some(0.into()),
+                        None,
+                        "scale requires a finite nonnegative Number",
+                    ),
+                    Property::StretchX => (
+                        &mut self.horizontal.scale,
+                        crate::Unit::Number,
+                        Some(0.into()),
+                        None,
+                        "horizontal scale must be a finite nonnegative Number",
+                    ),
+                    Property::Opacity => (
+                        &mut self.opacity,
+                        crate::Unit::Number,
+                        Some(0.into()),
+                        Some(1.into()),
+                        "opacity requires a finite Number in [0,1]",
+                    ),
+                    _ => (
+                        &mut self.reveal.progress,
+                        crate::Unit::Number,
+                        Some(0.into()),
+                        Some(1.into()),
+                        "reveal progress must be a finite Number in [0,1]",
+                    ),
                 };
                 *dst = checked_number(&value, unit, min, max, msg)?;
             }
@@ -2013,7 +2047,11 @@ fn lerp_value(
             a.try_map_values(inner, |i, f| {
                 let (fn_, tn) = (f.number()?, b[i].number()?);
                 let v = num_lerp(fn_.value, tn.value, p)?;
-                Ok(if fraction { Value::Fraction(v) } else { Value::num(v, fn_.unit) })
+                Ok(if fraction {
+                    Value::Fraction(v)
+                } else {
+                    Value::num(v, fn_.unit)
+                })
             })
             .map(Value::List)
         }

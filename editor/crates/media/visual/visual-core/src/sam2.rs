@@ -4,7 +4,7 @@ use std::{
     sync::{Arc, LazyLock, Mutex},
 };
 
-use rusqlite::{OptionalExtension, params};
+use shrimply_rpc::db::{self, params};
 use shrimply_project_document::project::{ItemAddress, Project, Time, VideoItem};
 use shrimply_visual_modifiers::{RasterModifierEffect, sam2::Sam2Modifier};
 use uuid::Uuid;
@@ -30,11 +30,11 @@ CREATE TABLE IF NOT EXISTS masks (
     cache_version INTEGER NOT NULL,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (cache_key, frame)
-) WITHOUT ROWID;
+);
 CREATE TABLE IF NOT EXISTS analyses (
     cache_key TEXT PRIMARY KEY,
     completed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-) WITHOUT ROWID;";
+);";
 
 pub struct ResolvedMask {
     pub target: analysis::AnalysisTarget,
@@ -135,15 +135,18 @@ impl Sam2MaskCache {
     pub fn get(&self, key: &str, frame: i64) -> Option<Arc<[i8]>> {
         self.0
             .get_or_load(key, frame, |conn| {
-                let bytes = conn
-                    .query_row(
+                let bytes = db::run(async {
+                    db::query_optional(
+                        conn,
                         "SELECT masks.mask FROM masks INNER JOIN analyses USING (cache_key)
                          WHERE masks.cache_key = ?1 AND frame = ?2 AND cache_version = ?3",
                         params![key, frame, MASK_CACHE_VERSION],
-                        |row| row.get::<_, Vec<u8>>(0),
                     )
-                    .optional()
-                    .expect("read SAM2 mask cache");
+                    .await
+                    .map_err(|e| e.to_string())?
+                    .map(|row| row.get::<Vec<u8>>(0).map_err(|e| e.to_string()))
+                    .transpose()
+                })?;
                 Ok(bytes
                     .filter(|b| b.len() == MASK_PIXELS)
                     .map(|b| b.into_iter().map(|v| v as i8).collect::<Arc<[i8]>>()))
@@ -181,13 +184,18 @@ impl Sam2MaskCache {
 
     pub fn complete_analysis(&self, key: &str) {
         self.0.with_store(|store| {
-            store
-                .connection
-                .execute(
-                    "INSERT OR REPLACE INTO analyses (cache_key, completed_at) VALUES (?1, CURRENT_TIMESTAMP)",
-                    params![key],
-                )
-                .expect("write SAM2 analysis completion");
+            db::run(async {
+                store
+                    .connection
+                    .execute(
+                        "INSERT OR REPLACE INTO analyses (cache_key, completed_at) VALUES (?1, CURRENT_TIMESTAMP)",
+                        params![key],
+                    )
+                    .await
+                    .map(|_| ())
+                    .map_err(|e| e.to_string())
+            })
+            .expect("write SAM2 analysis completion");
         });
     }
 
@@ -196,18 +204,19 @@ impl Sam2MaskCache {
             return false;
         };
         self.0.with_store(|store| {
-            store
-                .connection
-                .query_row(
+            db::run(async {
+                db::query_optional(
+                    &store.connection,
                     "SELECT 1 FROM analyses WHERE cache_key = ?1
                        AND (SELECT COUNT(*) FROM masks WHERE masks.cache_key = analyses.cache_key) = ?3
                        AND (SELECT COUNT(*) FROM masks WHERE masks.cache_key = analyses.cache_key AND masks.cache_version = ?2) = ?3",
                     params![key, MASK_CACHE_VERSION, frame_count],
-                    |_| Ok(()),
                 )
-                .optional()
-                .expect("read SAM2 analysis completion")
-                .is_some()
+                .await
+                .map(|row| row.is_some())
+                .map_err(|e| e.to_string())
+            })
+            .expect("read SAM2 analysis completion")
         })
     }
 }

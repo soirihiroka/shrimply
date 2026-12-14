@@ -14,6 +14,7 @@ fn modal_timing(dialog: &Dialog, modal: Modal) -> Modal {
     modal
         .opening_elapsed(dialog.opened_at.elapsed())
         .exit_elapsed(dialog.closed_at.map(|closed| closed.elapsed()))
+        .back_preview(dialog.back_preview)
 }
 
 pub(super) fn draw(

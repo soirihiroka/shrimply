@@ -1,5 +1,6 @@
 use crate::{Command, EditorBuffer, KeyInput, TextCore};
 use ebi_core::text::Utf16Index;
+use ebi_lang::editing::is_ident_char;
 use regex::{Regex, RegexBuilder};
 use serde::{Deserialize, Serialize};
 use std::ops::Range;
@@ -27,34 +28,17 @@ pub enum FindControl {
 
 impl FindControl {
     fn spec(self) -> (&'static str, &'static str, Option<FindAction>) {
-        use FindControl::*;
+        use {FindAction as A, FindControl::*, FindOption as O};
+        let t = |option| Some(A::Toggle { option });
         match self {
             Query => ("Find", "", None),
             Status => ("", "", None),
-            CaseSensitive => (
-                "Match case",
-                "Aa",
-                Some(FindAction::Toggle {
-                    option: FindOption::CaseSensitive,
-                }),
-            ),
-            WholeWord => (
-                "Match whole word",
-                "Ab",
-                Some(FindAction::Toggle {
-                    option: FindOption::WholeWord,
-                }),
-            ),
-            Regex => (
-                "Use regular expression",
-                ".*",
-                Some(FindAction::Toggle {
-                    option: FindOption::Regex,
-                }),
-            ),
-            Previous => ("Previous match", "↑", Some(FindAction::Previous)),
-            Next => ("Next match", "↓", Some(FindAction::Next)),
-            Close => ("Close find", "×", Some(FindAction::Close)),
+            CaseSensitive => ("Match case", "Aa", t(O::CaseSensitive)),
+            WholeWord => ("Match whole word", "Ab", t(O::WholeWord)),
+            Regex => ("Use regular expression", ".*", t(O::Regex)),
+            Previous => ("Previous match", "↑", Some(A::Previous)),
+            Next => ("Next match", "↓", Some(A::Next)),
+            Close => ("Close find", "×", Some(A::Close)),
         }
     }
 
@@ -105,11 +89,18 @@ pub enum FindAction {
 }
 
 impl FindAction {
-    pub(super) fn from_command(command: Command) -> Option<Self> {
+    pub(super) fn for_command(
+        command: Command,
+        visible: bool,
+        in_field: bool,
+        reverse: bool,
+    ) -> Option<Self> {
         match command {
             Command::Find => Some(Self::Open),
             Command::FindNext => Some(Self::Next),
             Command::FindPrevious => Some(Self::Previous),
+            Command::Dismiss if visible => Some(Self::Close),
+            Command::Newline if in_field => Some(if reverse { Self::Previous } else { Self::Next }),
             _ => None,
         }
     }
@@ -164,6 +155,10 @@ impl Default for Find {
     }
 }
 
+pub(crate) fn is_escape(key: &str) -> bool {
+    matches!(key, "Escape" | "Esc" | "\u{1b}")
+}
+
 fn step_index(index: usize, count: usize, backwards: bool, advance_forward: bool) -> usize {
     if backwards {
         index.checked_sub(1).unwrap_or(count - 1)
@@ -208,11 +203,11 @@ impl Find {
                 && (core.source[..bytes.start]
                     .chars()
                     .next_back()
-                    .is_some_and(crate::is_ident_char)
+                    .is_some_and(is_ident_char)
                     || core.source[bytes.end..]
                         .chars()
                         .next()
-                        .is_some_and(crate::is_ident_char))
+                        .is_some_and(is_ident_char))
             {
                 continue;
             }
@@ -225,8 +220,12 @@ impl Find {
     fn near(&self, offset: usize, backwards: bool) -> Option<usize> {
         let count = self.matches.len();
         (count != 0).then(|| {
-            let index = self.matches.partition_point(|item| item.start < offset);
-            step_index(index, count, backwards, false)
+            step_index(
+                self.matches.partition_point(|item| item.start < offset),
+                count,
+                backwards,
+                false,
+            )
         })
     }
 
@@ -245,21 +244,17 @@ impl Find {
         if m.alt {
             return None;
         }
-        if let Some(action) = shortcut(input).and_then(FindAction::from_command) {
-            return Some(action);
-        }
-        if primary {
-            return None;
-        }
-        match input.key.as_str() {
-            "Escape" | "Esc" | "\u{1b}" if self.visible => Some(FindAction::Close),
-            "Enter" | "Return" | "\r" | "\n" if in_field => Some(if m.shift {
-                FindAction::Previous
-            } else {
-                FindAction::Next
-            }),
-            _ => None,
-        }
+        let command = shortcut(input).or_else(|| {
+            if primary {
+                return None;
+            }
+            match input.key.as_str() {
+                k if is_escape(k) => Some(Command::Dismiss),
+                "Enter" | "Return" | "\r" | "\n" => Some(Command::Newline),
+                _ => None,
+            }
+        })?;
+        FindAction::for_command(command, self.visible, in_field, m.shift)
     }
 }
 
@@ -305,10 +300,10 @@ impl EditorBuffer {
         result
     }
 
-    pub fn find_panel(&self, width: f64) -> Vec<(FindControl, [f64; 4])> {
+    pub(crate) fn find_panel_layout(&self, width: f64) -> Option<[(FindControl, [f64; 4]); 8]> {
         use FindControl::*;
         if !width.is_finite() || width <= 0. {
-            return Vec::new();
+            return None;
         }
         const PAD: f64 = 4.;
         const GAP: f64 = 3.;
@@ -342,15 +337,16 @@ impl EditorBuffer {
             }
         }
         let (mut x, y) = (PAD, (Self::FIND_PANEL_HEIGHT - ITEM_H) / 2.);
-        controls
-            .into_iter()
-            .zip(widths)
-            .map(|(control, w)| {
-                let bounds = [x, y, w, ITEM_H];
-                x += w + GAP;
-                (control, bounds)
-            })
-            .collect()
+        Some(std::array::from_fn(|i| {
+            let bounds = [x, y, widths[i], ITEM_H];
+            x += widths[i] + GAP;
+            (controls[i], bounds)
+        }))
+    }
+
+    pub fn find_panel(&self, width: f64) -> Vec<(FindControl, [f64; 4])> {
+        self.find_panel_layout(width)
+            .map_or_else(Vec::new, Vec::from)
     }
 
     pub fn find_state(&self) -> FindState {

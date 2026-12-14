@@ -3,10 +3,11 @@
 mod process;
 pub use process::Child;
 
-use rusqlite::{Connection, params};
+use shrimply_rpc::db::{self, DbConnection, params};
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::{LazyLock, Mutex, OnceLock, mpsc};
+use std::sync::{LazyLock, OnceLock, mpsc};
+use tokio::sync::Mutex;
 
 pub const EXPLANATION: &str = "Blender and Manim files can run code with your account's permissions, including code they import. Only trust sources you control or whose authors you trust. File trust includes future edits and replacements. Folder trust includes all current and future files and subfolders.";
 
@@ -61,46 +62,45 @@ pub struct Review {
     pub folders: Vec<PathBuf>,
 }
 
-static STORE: LazyLock<Result<Mutex<Connection>, String>> = LazyLock::new(|| {
-    let directory = shrimply_path_core::config_directory();
-    std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
-    let conn = Connection::open(directory.join("settings.sqlite"))
-        .map_err(|error| format!("Could not open trust database: {error}"))?;
-    conn.execute_batch(
-        "CREATE TABLE IF NOT EXISTS trusted_sources (
-            path BLOB NOT NULL,
-            folder INTEGER NOT NULL CHECK (folder IN (0, 1)),
-            PRIMARY KEY (path, folder)
-        );",
-    )
-    .map_err(|error| format!("Could not initialize trust database: {error}"))?;
-    Ok(Mutex::new(conn))
+static STORE: LazyLock<Result<Mutex<DbConnection>, String>> = LazyLock::new(|| {
+    db::run(async {
+        let path = shrimply_path_core::config_directory().join("settings.sqlite");
+        let conn = db::open(&path)
+            .await
+            .map_err(|error| format!("Could not open trust database: {error}"))?;
+        conn.execute_batch(
+            "CREATE TABLE IF NOT EXISTS trusted_sources (
+                path BLOB NOT NULL,
+                folder INTEGER NOT NULL CHECK (folder IN (0, 1)),
+                PRIMARY KEY (path, folder)
+            );",
+        )
+        .await
+        .map_err(|error| format!("Could not initialize trust database: {error}"))?;
+        Ok(Mutex::new(conn))
+    })
 });
 
 pub fn entries() -> Result<Vec<Entry>, String> {
-    let conn = STORE
-        .as_ref()
-        .map_err(Clone::clone)?
-        .lock()
-        .expect("trust database poisoned");
-    let mut statement = conn
-        .prepare("SELECT path, folder FROM trusted_sources ORDER BY path, folder")
-        .map_err(|error| format!("Could not read trusted locations: {error}"))?;
-    statement
-        .query_map([], |row| {
-            let path: Vec<u8> = row.get(0)?;
-            Ok(Entry {
-                path: bytes_to_path(path)?,
-                kind: if row.get::<_, bool>(1)? {
-                    Kind::Folder
-                } else {
-                    Kind::File
-                },
-            })
-        })
-        .map_err(|error| error.to_string())?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| error.to_string())
+    let store = STORE.as_ref().map_err(Clone::clone)?;
+    db::run(async move {
+        let conn = store.lock().await;
+        db::query_all(
+            &conn,
+            "SELECT path, folder FROM trusted_sources ORDER BY path, folder",
+            (),
+            |row| {
+                let path: Vec<u8> = row.get(0).map_err(|error| error.to_string())?;
+                let folder: i64 = row.get(1).map_err(|error| error.to_string())?;
+                Ok(Entry {
+                    path: bytes_to_path(path)?,
+                    kind: if folder != 0 { Kind::Folder } else { Kind::File },
+                })
+            },
+        )
+        .await
+        .map_err(|error| format!("Could not read trusted locations: {error}"))
+    })
 }
 
 fn covers(entries: &[Entry], path: &Path) -> bool {
@@ -213,23 +213,24 @@ impl Review {
                 }
             }
         }
-        let mut conn = STORE
-            .as_ref()
-            .map_err(Clone::clone)?
-            .lock()
-            .expect("trust database poisoned");
-        let transaction = conn.transaction().map_err(|error| error.to_string())?;
-        for path in paths {
-            transaction
-                .execute(
-                    "INSERT OR IGNORE INTO trusted_sources (path, folder) VALUES (?1, ?2)",
-                    params![path_to_bytes(path), kind == Kind::Folder],
-                )
-                .map_err(|error| format!("Could not save trust: {error}"))?;
-        }
-        transaction
-            .commit()
+        let store = STORE.as_ref().map_err(Clone::clone)?;
+        let encoded: Vec<Vec<u8>> = paths.iter().map(|path| path_to_bytes(path)).collect();
+        let is_folder = i64::from(kind == Kind::Folder);
+        db::run(async move {
+            let mut conn = store.lock().await;
+            db::write_tx(&mut conn, db::Error::from, async |tx| {
+                for bytes in encoded {
+                    tx.execute(
+                        "INSERT OR IGNORE INTO trusted_sources (path, folder) VALUES (?1, ?2)",
+                        params![bytes, is_folder],
+                    )
+                    .await?;
+                }
+                Ok::<(), db::Error>(())
+            })
+            .await
             .map_err(|error| format!("Could not save trust: {error}"))
+        })
     }
 }
 
@@ -244,17 +245,19 @@ pub fn approve_source(path: &Path, kind: Kind) -> Result<(), String> {
 }
 
 pub fn remove(entry: &Entry) -> Result<(), String> {
-    let conn = STORE
-        .as_ref()
-        .map_err(Clone::clone)?
-        .lock()
-        .expect("trust database poisoned");
-    conn.execute(
-        "DELETE FROM trusted_sources WHERE path = ?1 AND folder = ?2",
-        params![path_to_bytes(&entry.path), entry.kind == Kind::Folder],
-    )
-    .map_err(|error| format!("Could not remove trust: {error}"))?;
-    Ok(())
+    let store = STORE.as_ref().map_err(Clone::clone)?;
+    let bytes = path_to_bytes(&entry.path);
+    let is_folder = i64::from(entry.kind == Kind::Folder);
+    db::run(async move {
+        let conn = store.lock().await;
+        conn.execute(
+            "DELETE FROM trusted_sources WHERE path = ?1 AND folder = ?2",
+            params![bytes, is_folder],
+        )
+        .await
+        .map_err(|error| format!("Could not remove trust: {error}"))?;
+        Ok(())
+    })
 }
 
 #[cfg(unix)]
@@ -264,7 +267,7 @@ fn path_to_bytes(path: &Path) -> Vec<u8> {
 }
 
 #[cfg(unix)]
-fn bytes_to_path(bytes: Vec<u8>) -> rusqlite::Result<PathBuf> {
+fn bytes_to_path(bytes: Vec<u8>) -> Result<PathBuf, String> {
     use std::os::unix::ffi::OsStringExt;
     Ok(std::ffi::OsString::from_vec(bytes).into())
 }
@@ -279,10 +282,10 @@ fn path_to_bytes(path: &Path) -> Vec<u8> {
 }
 
 #[cfg(windows)]
-fn bytes_to_path(bytes: Vec<u8>) -> rusqlite::Result<PathBuf> {
+fn bytes_to_path(bytes: Vec<u8>) -> Result<PathBuf, String> {
     use std::os::windows::ffi::OsStringExt;
     if !bytes.len().is_multiple_of(2) {
-        return Err(rusqlite::Error::InvalidQuery);
+        return Err("invalid UTF-16 trusted path".into());
     }
     let wide = bytes
         .as_chunks::<2>()

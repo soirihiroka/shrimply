@@ -97,9 +97,11 @@ pub fn weak_matches<T: ?Sized>(weak: &Weak<T>, owner: &Arc<T>) -> bool {
     weak.upgrade().is_some_and(|live| Arc::ptr_eq(&live, owner))
 }
 
+pub struct WeakPairEntry<A: ?Sized, B: ?Sized, V>(Weak<A>, Weak<B>, pub V);
+
 /// Pointer-pair weak-guarded memo cache checking `Weak::ptr_eq` on both keys.
 pub struct WeakPairCache<A: ?Sized, B: ?Sized, V> {
-    cache: SharedCache<(usize, usize), (Weak<A>, Weak<B>, V)>,
+    cache: SharedCache<(usize, usize), WeakPairEntry<A, B, V>>,
 }
 
 impl<A: ?Sized, B: ?Sized, V> WeakPairCache<A, B, V> {
@@ -114,7 +116,7 @@ impl<A: ?Sized, B: ?Sized, V> WeakPairCache<A, B, V> {
         a: &Arc<A>,
         b: &Arc<B>,
         build: impl FnOnce() -> Result<(V, usize), E>,
-    ) -> Result<Arc<(Weak<A>, Weak<B>, V)>, E> {
+    ) -> Result<Arc<WeakPairEntry<A, B, V>>, E> {
         let key = (
             Arc::as_ptr(a) as *const () as usize,
             Arc::as_ptr(b) as *const () as usize,
@@ -127,7 +129,7 @@ impl<A: ?Sized, B: ?Sized, V> WeakPairCache<A, B, V> {
             return Ok(entry);
         }
         let (value, bytes) = build()?;
-        let entry = Arc::new((wa, wb, value));
+        let entry = Arc::new(WeakPairEntry(wa, wb, value));
         self.cache.lock().insert(key, entry.clone(), bytes);
         Ok(entry)
     }

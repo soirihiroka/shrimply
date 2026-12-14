@@ -42,7 +42,7 @@ cached.workspace = true
 tracing.workspace = true
 shrimply-path-core.workspace = true
 shrimply-compute-client = { workspace = true }
-shrimply-rpc.workspace = true
+shrimply-rpc = { workspace = true, features = ["db"] }
 shrimply-text-3d = { workspace = true, features = ["mesh"] }
 shrimply-shape-3d = { workspace = true }
 shrimply-render-3d-core = { workspace = true }
@@ -54,6 +54,5 @@ serde = { workspace = true, features = ["derive"] }
 vtracer.workspace = true
 hashbrown.workspace = true
 num-traits.workspace = true
-rusqlite = { workspace = true, features = ["bundled"] }
 png.workspace = true
 tempfile.workspace = true

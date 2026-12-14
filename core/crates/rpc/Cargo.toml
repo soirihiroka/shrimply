@@ -3,13 +3,18 @@ name = "shrimply-rpc"
 version.workspace = true
 edition = "2024"
 
+[features]
+db = ["dep:turso", "dep:branches", "tokio/fs"]
+
 [dependencies]
+branches = { version = "0.4", features = ["std"], default-features = false, optional = true }
 prost.workspace = true
 rmp-serde.workspace = true
 serde.workspace = true
 tokio.workspace = true
 tonic.workspace = true
 tonic-prost.workspace = true
+turso = { version = "0.8", default-features = false, optional = true }
 
 [build-dependencies]
 protoc-bin-vendored.workspace = true

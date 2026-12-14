@@ -455,17 +455,19 @@ impl App {
                     .continues_click(now.duration_since(*time), *point - position)
             })
             .map_or(1, |(_, _, clicks)| clicks + 1);
+        let allow_scrollbar = self.ui.touch_pointer.is_none();
         let Some(field) = self.input_field() else {
             return false;
         };
         let Some(geometry) = field.geometry() else {
             return false;
         };
-        field.press(
+        field.press_at(
             geometry.content,
             geometry.transform.inverse().transform_point2(position),
             clicks,
             shift,
+            allow_scrollbar,
         );
         self.ui.entry_press = (clicks < 3).then_some((now, position, clicks));
         true

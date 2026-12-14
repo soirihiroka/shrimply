@@ -198,14 +198,36 @@ fn serialize_catalog<'a>(
         .collect()
 }
 
+type ChannelKey<'a> = (Vec<&'a str>, Vec<TransitionKey<'a>>);
+type TransitionKey<'a> = (
+    Fraction,
+    Fraction,
+    Easing,
+    Option<(&'static str, usize, usize, Option<&'a str>)>,
+    Option<Vec<&'a str>>,
+);
+type CodeEventKey = (
+    Fraction,
+    Fraction,
+    Option<math::cycle::Cycle>,
+    Option<(Fraction, Fraction)>,
+    Easing,
+    crate::code::view::PatchAnimation,
+    String,
+    String,
+);
+
 fn serialize_channels<'a>(
     lists: &'a ListViews,
     cells: &'a BTreeSet<u64>,
-) -> Result<BTreeMap<u64, (Vec<&'a str>, Vec<(Fraction, Fraction, Easing, Option<(&'static str, usize, usize, Option<&'a str>)>, Option<Vec<&'a str>>)>)>, String> {
+) -> Result<BTreeMap<u64, ChannelKey<'a>>, String> {
     cells
         .iter()
         .map(|&cell| {
-            let ch = lists.channels.get(&cell).ok_or("live view references missing channel")?;
+            let ch = lists
+                .channels
+                .get(&cell)
+                .ok_or("live view references missing channel")?;
             let transitions = ch
                 .transitions
                 .iter()
@@ -225,7 +247,7 @@ fn serialize_channels<'a>(
 fn serialize_code_events<'a>(
     anim: &'a Animation,
     signatures: &'a Signatures,
-) -> Result<BTreeMap<&'a str, Vec<(Fraction, Fraction, Option<math::cycle::Cycle>, Option<(Fraction, Fraction)>, Easing, crate::code::view::PatchAnimation, String, String)>>, String> {
+) -> Result<BTreeMap<&'a str, Vec<CodeEventKey>>, String> {
     anim.code_views
         .iter()
         .filter(|(id, state)| anim.find(id).is_some() && !state.events.is_empty())
@@ -235,8 +257,14 @@ fn serialize_code_events<'a>(
                 .values()
                 .map(|e| {
                     Ok((
-                        e.start, e.end, e.cycle, e.interpolation, e.easing, e.animation,
-                        signatures.snapshot(&e.from)?, signatures.snapshot(&e.to)?,
+                        e.start,
+                        e.end,
+                        e.cycle,
+                        e.interpolation,
+                        e.easing,
+                        e.animation,
+                        signatures.snapshot(&e.from)?,
+                        signatures.snapshot(&e.to)?,
                     ))
                 })
                 .collect::<Result<Vec<_>, String>>()?;

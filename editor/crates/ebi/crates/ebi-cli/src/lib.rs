@@ -1,4 +1,4 @@
-use ebi_core::{Fraction, Number, Viewport};
+use ebi_core::{Fraction, Number, Unit, Viewport};
 use ebi_lang::{Engine, FileSources, Limits, Prepared, formatter::FormatOptions};
 use ebi_render::{Options, Renderer, Scene};
 use serde_json::{Value, json};
@@ -64,19 +64,18 @@ pub fn run_with_video_export(
         return 0;
     }
     let json = argv.iter().any(|v| v == "--json");
-    match parse(argv) {
-        Ok(args) => match execute(args, video_export) {
-            Ok(status) => status,
-            Err(error) => {
-                emit_error(&error, json);
-                1
-            }
-        },
-        Err(error) => {
-            emit_error(&error, json);
-            2
-        }
-    }
+    let (result, fail_code) = match parse(argv) {
+        Ok(args) => (execute(args, video_export), 1),
+        Err(error) => (Err(error), 2),
+    };
+    result.unwrap_or_else(|error| {
+        emit_error(&error, json);
+        fail_code
+    })
+}
+
+pub(crate) fn ensure(ok: bool, msg: &str) -> Result<(), String> {
+    if ok { Ok(()) } else { Err(msg.into()) }
 }
 
 fn emit_error(error: &str, as_json: bool) {
@@ -86,8 +85,8 @@ fn emit_error(error: &str, as_json: bool) {
     }
     let diag = match serde_json::from_str::<Value>(error) {
         Ok(mut value) => {
-            if let Some(object) = value.as_object_mut() {
-                object.insert("severity".into(), "error".into());
+            if let Some(obj) = value.as_object_mut() {
+                obj.insert("severity".into(), "error".into());
             }
             value
         }
@@ -102,9 +101,7 @@ fn parse_number(
     err: &str,
 ) -> Result<Fraction, String> {
     let parsed = Number::parse(value)?;
-    if !valid(&parsed) {
-        return Err(err.into());
-    }
+    ensure(valid(&parsed), err)?;
     Ok(parsed.value)
 }
 
@@ -138,23 +135,16 @@ fn parse(argv: Vec<String>) -> Result<Args, String> {
         if option.name != "set" && !seen.insert(option.name) {
             return Err(format!("{name} may only be specified once"));
         }
-        if option.kind == "boolean" {
-            match option.name {
-                "json" => args.json = true,
-                "progress" => args.progress = true,
-                "deny-warnings" => args.deny_warnings = true,
-                "check" => args.format_check = true,
-                "write" => args.write = true,
-                "check-format" => args.check_format = true,
-                "tabs" => (args.format.use_tabs, args.format_set) = (true, true),
-                _ => return Err(format!("unsupported boolean option '{name}'")),
-            }
+        let value = if option.kind == "boolean" {
             i += 1;
-            continue;
-        }
-        let value = argv
-            .get(i + 1)
-            .ok_or_else(|| format!("{name} needs a value"))?;
+            ""
+        } else {
+            let v = argv
+                .get(i + 1)
+                .ok_or_else(|| format!("{name} needs a value"))?;
+            i += 2;
+            v.as_str()
+        };
         let int = || {
             value
                 .parse::<u64>()
@@ -162,6 +152,13 @@ fn parse(argv: Vec<String>) -> Result<Args, String> {
         };
         let dim = || u32::try_from(int()?).map_err(|_| format!("{name} exceeds u32"));
         match option.name {
+            "json" => args.json = true,
+            "progress" => args.progress = true,
+            "deny-warnings" => args.deny_warnings = true,
+            "check" => args.format_check = true,
+            "write" => args.write = true,
+            "check-format" => args.check_format = true,
+            "tabs" => (args.format.use_tabs, args.format_set) = (true, true),
             "set" => {
                 let (key, raw) = value.split_once('=').ok_or("--set requires name=JSON")?;
                 let parsed = serde_json::from_str(raw).map_err(|e| format!("--set {key}: {e}"))?;
@@ -169,20 +166,20 @@ fn parse(argv: Vec<String>) -> Result<Args, String> {
                     return Err(format!("--set repeats '{key}'"));
                 }
             }
-            "output" => args.output = Some(PathBuf::from(value)),
-            "ffmpeg" => args.ffmpeg = Some(PathBuf::from(value)),
+            "output" => args.output = Some(value.into()),
+            "ffmpeg" => args.ffmpeg = Some(value.into()),
             "frame" => args.frame = int()?,
             "time" => {
                 args.time = Some(parse_number(
                     value,
-                    |n| n.unit == ebi_core::Unit::Duration,
+                    |n| n.unit == Unit::Duration,
                     "--time requires a duration, such as 1m2s or 500ms",
-                )?);
+                )?)
             }
             "duration" => {
                 let d = parse_number(
                     value,
-                    |n| n.unit == ebi_core::Unit::Duration && n.value > Fraction::from(0),
+                    |n| n.unit == Unit::Duration && n.value > Fraction::from(0),
                     "--duration requires a positive finite time, such as 10s",
                 )?;
                 ebi_core::math::temporal::viewport(d)?;
@@ -191,9 +188,9 @@ fn parse(argv: Vec<String>) -> Result<Args, String> {
             "fps" => {
                 args.viewport.rate = parse_number(
                     value,
-                    |n| matches!(n.unit, ebi_core::Unit::Number | ebi_core::Unit::Rate),
+                    |n| matches!(n.unit, Unit::Number | Unit::Rate),
                     "--fps requires a numeric rate, for example 30 or 30000/1001",
-                )?;
+                )?
             }
             "width" => args.viewport.width = dim()?,
             "height" => args.viewport.height = dim()?,
@@ -205,64 +202,43 @@ fn parse(argv: Vec<String>) -> Result<Args, String> {
             "warn-prepare-ms" => {
                 args.limits.warn_prepare_micros = int()?
                     .checked_mul(1000)
-                    .ok_or("--warn-prepare-ms exceeds the supported range")?;
+                    .ok_or("--warn-prepare-ms exceeds the supported range")?
             }
             "indent-width" => (args.format.indent_width, args.format_set) = (dim()? as usize, true),
             "line-width" => (args.format.line_width, args.format_set) = (dim()? as usize, true),
             _ => return Err(format!("unknown option '{name}'")),
         }
-        i += 2;
     }
-    if catalog::needs_output(&args.command) && args.output.is_none() {
-        return Err("render/video/watch requires --output PATH".into());
-    }
-    if args.cycles == Some(0) {
-        return Err("--cycles must be positive".into());
-    }
+    ensure(
+        !catalog::needs_output(&args.command) || args.output.is_some(),
+        "render/video/watch requires --output PATH",
+    )?;
+    ensure(args.cycles != Some(0), "--cycles must be positive")?;
     if args
         .samples
         .is_some_and(|s| s == 0 || s > profile::MAX_SAMPLES)
     {
         return Err(format!("--samples requires 1..={}", profile::MAX_SAMPLES));
     }
-    if args.time.is_some() && seen.contains("frame") {
-        return Err("--time and --frame select the same output; specify one".into());
-    }
-    if args.format_check && args.write {
-        return Err("--check and --write are mutually exclusive".into());
-    }
-    if args.write && args.path == Path::new("-") {
-        return Err("--write requires an existing .ebi file; stdin cannot be replaced".into());
-    }
-    if args.command != "fmt" && !args.check_format && args.format_set {
-        return Err("formatting options on lint/check require --check-format".into());
-    }
+    ensure(
+        !(args.time.is_some() && seen.contains("frame")),
+        "--time and --frame select the same output; specify one",
+    )?;
+    ensure(
+        !(args.format_check && args.write),
+        "--check and --write are mutually exclusive",
+    )?;
+    ensure(
+        !(args.write && args.path == Path::new("-")),
+        "--write requires an existing .ebi file; stdin cannot be replaced",
+    )?;
+    ensure(
+        args.command == "fmt" || args.check_format || !args.format_set,
+        "formatting options on lint/check require --check-format",
+    )?;
     args.format.validate()?;
     args.viewport.validate()?;
     Ok(args)
-}
-
-fn emit_report(
-    args: &Args,
-    lint: &ebi_lang::LintReport,
-    perf: &[ebi_lang::PerformanceWarning],
-    stats: Option<&ebi_lang::Statistics>,
-    payload: impl FnOnce(bool) -> Result<Value, String>,
-    text: impl FnOnce() -> String,
-) -> Result<u8, String> {
-    let accepted = !args.warnings_denied(lint, perf);
-    if args.json {
-        let value = payload(accepted)?;
-        let out = match stats {
-            Some(s) => attach_report(value, s, perf, &lint.diagnostics),
-            None => value,
-        };
-        println!("{out}");
-    } else {
-        println!("{}", text());
-        print_warnings(&lint.diagnostics, perf);
-    }
-    Ok(u8::from(!accepted))
 }
 
 fn execute(args: Args, video_export: Option<NativeExport>) -> Result<u8, String> {
@@ -282,71 +258,67 @@ fn execute(args: Args, video_export: Option<NativeExport>) -> Result<u8, String>
         "watch" => return watch(&args, entry, &sources),
         _ => {}
     }
+    let diag = |e: ebi_core::Diagnostic| diagnostic(&e, args.json);
     let mut engine = args.engine();
-    let mut lint = engine
-        .lint(entry, &sources)
-        .map_err(|e| diagnostic(&e, args.json))?;
+    let mut lint = engine.lint(entry, &sources).map_err(diag)?;
     if args.check_format {
         source_format::check_lint(&args, entry, &sources, &mut lint)?;
     }
     if args.command == "lint" {
-        return emit_report(
-            &args,
-            &lint,
-            &[],
-            None,
-            |accepted| {
-                let mut value = serde_json::to_value(&lint).map_err(|e| e.to_string())?;
-                (value["ok"], value["warning_count"]) =
-                    (accepted.into(), lint.warning_count().into());
-                Ok(value)
-            },
-            || {
-                format!(
-                    "Ebi lint: {} warning(s); source and imports type-check",
-                    lint.warning_count()
-                )
-            },
-        );
+        let ok = !args.warnings_denied(&lint, &[]);
+        if args.json {
+            let mut value = serde_json::to_value(&lint).map_err(|e| e.to_string())?;
+            (value["ok"], value["warning_count"]) = (ok.into(), lint.warning_count().into());
+            println!("{value}");
+        } else {
+            println!(
+                "Ebi lint: {} warning(s); source and imports type-check",
+                lint.warning_count()
+            );
+            print_warnings(&lint.diagnostics, &[]);
+        }
+        return Ok(u8::from(!ok));
     }
     if args.command == "duration" {
-        let report = engine
+        let r = engine
             .duration_json(entry, &sources, &args.sets)
-            .map_err(|e| diagnostic(&e, args.json))?;
-        return emit_report(
-            &args,
-            &lint,
-            &report.performance,
-            Some(&report.statistics),
-            |accepted| {
-                Ok(json!({
-                    "ok": accepted, "seconds": report.duration.to_string(),
-                    "indefinite": report.indefinite, "frames": report.frames,
-                    "viewport": report.viewport, "dependencies": report.dependencies,
-                }))
-            },
-            || {
-                if report.indefinite {
-                    format!(
-                        "forever ({}s compiled prefix, {} frames)",
-                        report.duration, report.frames
-                    )
-                } else {
-                    format!("{}s ({} frames)", report.duration, report.frames)
-                }
-            },
-        );
+            .map_err(diag)?;
+        let ok = !args.warnings_denied(&lint, &r.performance);
+        if args.json {
+            println!(
+                "{}",
+                attach_report(
+                    json!({"ok": ok, "seconds": r.duration.to_string(), "indefinite": r.indefinite, "frames": r.frames, "viewport": r.viewport, "dependencies": r.dependencies}),
+                    &r.statistics,
+                    &r.performance,
+                    &lint.diagnostics,
+                )
+            );
+        } else {
+            if r.indefinite {
+                println!(
+                    "forever ({}s compiled prefix, {} frames)",
+                    r.duration, r.frames
+                );
+            } else {
+                println!("{}s ({} frames)", r.duration, r.frames);
+            }
+            print_warnings(&lint.diagnostics, &r.performance);
+        }
+        return Ok(u8::from(!ok));
     }
 
     let prepared = engine
         .prepare_json(entry, &sources, &args.sets)
-        .map_err(|e| diagnostic(&e, args.json))?;
+        .map_err(diag)?;
     if args.command == "check" {
-        let render_err = |msg: String| {
-            diagnostic(
-                &ebi_core::Diagnostic::new("R001", msg, entry, Default::default()),
-                args.json,
-            )
+        let render_err = |msg| {
+            diag(ebi_core::Diagnostic::new(
+                "R001",
+                msg,
+                entry,
+                Default::default(),
+            ))
         };
         let mut renderer = Renderer::default();
         let scene = renderer
@@ -445,12 +417,11 @@ fn watch(args: &Args, entry: &str, sources: &FileSources) -> Result<u8, String> 
             if state.revision == revision && !recovered {
                 continue;
             }
-            let lint = match lint_engine.lint(entry, sources) {
-                Ok(lint) => lint,
-                Err(error) => {
-                    emit_failed(json!(error), last_good);
-                    continue;
-                }
+            let Ok(lint) = lint_engine
+                .lint(entry, sources)
+                .inspect_err(|e| emit_failed(json!(e), last_good))
+            else {
+                continue;
             };
             if args.warnings_denied(&lint, &prepared.performance) {
                 println!(
@@ -590,10 +561,9 @@ fn diagnostic(error: &ebi_core::Diagnostic, as_json: bool) -> String {
 fn render(prepared: &Prepared, args: &Args, renderer: &mut Renderer) -> Result<u64, String> {
     let started = Instant::now();
     let (scene, options) = prepare_scene(prepared, renderer)?;
-    let time = match args.time {
-        Some(time) => time,
-        None => scene.animation().frame_time(args.frame)?,
-    };
+    let time = args
+        .time
+        .map_or_else(|| scene.animation().frame_time(args.frame), Ok)?;
     if !scene.animation().indefinite && time > scene.animation().duration {
         return Err(format!(
             "requested time {time}s exceeds animation duration {}s",
@@ -627,8 +597,7 @@ impl Args {
     }
     pub(crate) fn engine(&self) -> Engine {
         let mut engine = Engine::new(self.viewport.clone());
-        engine.limits = self.limits.clone();
-        engine.available_duration = self.duration;
+        (engine.limits, engine.available_duration) = (self.limits.clone(), self.duration);
         if matches!(self.command.as_str(), "render" | "video" | "profile") {
             engine.preparation = ebi_lang::Preparation::Demand;
         }

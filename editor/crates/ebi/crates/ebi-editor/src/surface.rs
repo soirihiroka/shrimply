@@ -73,6 +73,25 @@ impl DerefMut for Editor {
     }
 }
 
+macro_rules! forward_active {
+    ($(pub fn $name:ident(&self) -> $ret:ty;)*) => {
+        $(pub fn $name(&self) -> $ret { self.active_core().$name() })*
+    };
+}
+
+macro_rules! edit_active {
+    ($(pub fn $name:ident(&mut self $(, $arg:ident: $ty:ty)*) => $find:ident, $code:ident;)*) => {
+        $(pub fn $name(&mut self $(, $arg: $ty)*) {
+            if self.find_focus {
+                self.buffer.edit_find_field(|f| { f.$find($($arg),*); });
+            } else {
+                self.buffer.$code($($arg),*);
+            }
+            self.reveal_caret();
+        })*
+    };
+}
+
 impl Editor {
     pub fn new(source: String, names: Vec<String>) -> Self {
         Self::with_buffer(EditorBuffer::new(source, names))
@@ -111,17 +130,20 @@ impl Editor {
         }
     }
 
-    fn edit_active(
-        &mut self,
-        find: impl FnOnce(&mut TextCore),
-        code: impl FnOnce(&mut EditorBuffer),
-    ) {
+    fn active_composition(&mut self, commit: bool) {
         if self.find_focus {
-            self.buffer.edit_find_field(find);
+            self.buffer.edit_find_field(|f| {
+                if commit {
+                    f.commit_composition()
+                } else {
+                    f.cancel_composition()
+                }
+            });
+        } else if commit {
+            self.buffer.commit_composition();
         } else {
-            code(&mut self.buffer);
+            self.buffer.cancel_composition();
         }
-        self.reveal_caret();
     }
 
     fn reset_scroll_if_changed(&mut self, update: impl FnOnce(&mut EditorBuffer)) {
@@ -136,24 +158,26 @@ impl Editor {
         self.reset_scroll_if_changed(|b| b.synchronize(source));
     }
 
-    pub fn focus(&mut self, focused: bool) {
+    fn clear_pointer(&mut self, clear_find: bool, clear_drag: bool) {
         self.scroll_press = None;
-        if !focused {
+        self.hover_pointer = None;
+        if clear_drag {
             self.selection_drag = None;
-            self.hover_pointer = None;
+        }
+        if clear_find {
             self.find_drag = false;
             self.find_press = false;
-            self.commit_active_composition();
         }
-        self.reset_scroll_if_changed(|b| b.focus(focused));
     }
 
-    fn commit_active_composition(&mut self) {
-        if self.find_focus {
-            self.buffer.edit_find_field(TextCore::commit_composition);
+    pub fn focus(&mut self, focused: bool) {
+        if focused {
+            self.scroll_press = None;
         } else {
-            self.buffer.commit_composition();
+            self.clear_pointer(true, true);
+            self.active_composition(true);
         }
+        self.reset_scroll_if_changed(|b| b.focus(focused));
     }
 
     pub fn input_stamp(&self) -> Option<InputStamp> {
@@ -169,57 +193,24 @@ impl Editor {
     pub fn input_text(&self) -> &str {
         &self.active_core().source
     }
-    pub fn anchor_utf16(&self) -> usize {
-        self.active_core().anchor_utf16()
-    }
-    pub fn caret_utf16(&self) -> usize {
-        self.active_core().caret_utf16()
-    }
-    pub fn selection_utf16(&self) -> Range<usize> {
-        self.active_core().selection_utf16()
-    }
-    pub fn composition_utf16(&self) -> Option<Range<usize>> {
-        self.active_core().composition_utf16()
-    }
-    pub fn selected_text(&self) -> &str {
-        self.active_core().selected_text()
+    pub fn cancel_composition(&mut self) {
+        self.active_composition(false);
     }
 
-    pub fn select_utf16(&mut self, anchor: usize, caret: usize) {
-        self.edit_active(
-            |f| f.select_utf16(anchor, caret),
-            |b| b.select_utf16(anchor, caret),
-        );
+    forward_active! {
+        pub fn anchor_utf16(&self) -> usize;
+        pub fn caret_utf16(&self) -> usize;
+        pub fn selection_utf16(&self) -> Range<usize>;
+        pub fn composition_utf16(&self) -> Option<Range<usize>>;
+        pub fn selected_text(&self) -> &str;
     }
-    pub fn insert(&mut self, value: &str) {
-        self.edit_active(|f| f.insert(value), |b| b.insert(value));
-    }
-    pub fn replace_utf16(&mut self, range: Option<Range<usize>>, value: &str) {
-        self.edit_active(
-            |f| f.replace_utf16(range.clone(), value),
-            |b| b.replace_utf16(range.clone(), value),
-        );
-    }
-    pub fn compose_utf16(
-        &mut self,
-        range: Option<Range<usize>>,
-        value: &str,
-        selection: Range<usize>,
-    ) {
-        self.edit_active(
-            |f| f.compose_utf16(range.clone(), value, selection.clone()),
-            |b| b.compose_utf16(range.clone(), value, selection.clone()),
-        );
-    }
-    pub fn cancel_composition(&mut self) {
-        if self.find_focus {
-            self.buffer.edit_find_field(TextCore::cancel_composition);
-        } else {
-            self.buffer.cancel_composition();
-        }
-    }
-    pub fn type_text(&mut self, value: &str) {
-        self.edit_active(|f| f.insert(value), |b| b.type_text(value));
+
+    edit_active! {
+        pub fn select_utf16(&mut self, anchor: usize, caret: usize) => select_utf16, select_utf16;
+        pub fn insert(&mut self, value: &str) => insert, insert;
+        pub fn replace_utf16(&mut self, range: Option<Range<usize>>, value: &str) => replace_utf16, replace_utf16;
+        pub fn compose_utf16(&mut self, range: Option<Range<usize>>, value: &str, selection: Range<usize>) => compose_utf16, compose_utf16;
+        pub fn type_text(&mut self, value: &str) => insert, type_text;
     }
 
     pub fn command(&mut self, command: Command, extend: bool, by_word: bool) -> bool {
@@ -228,16 +219,9 @@ impl Editor {
             self.cancel_composition();
             return true;
         }
-        let find = FindAction::from_command(command).or_else(|| match command {
-            Dismiss if self.buffer.find_visible() => Some(FindAction::Close),
-            Newline if self.find_focus => Some(if extend {
-                FindAction::Previous
-            } else {
-                FindAction::Next
-            }),
-            _ => None,
-        });
-        if let Some(find) = find {
+        if let Some(find) =
+            FindAction::for_command(command, self.buffer.find_visible(), self.find_focus, extend)
+        {
             return self.find_action(find);
         }
         if self.find_focus {
@@ -275,9 +259,7 @@ impl Editor {
     }
 
     pub fn shortcut(&mut self, input: &KeyInput) -> bool {
-        if matches!(input.key.as_str(), "Escape" | "Esc" | "\u{1b}")
-            && self.composition_utf16().is_some()
-        {
+        if crate::find::is_escape(&input.key) && self.composition_utf16().is_some() {
             return self.command(Command::Dismiss, false, false);
         }
         self.find_action(FindAction::Key {
@@ -313,7 +295,7 @@ impl Editor {
 
     fn set_find_focus(&mut self, focus: bool) {
         if focus != self.find_focus {
-            self.commit_active_composition();
+            self.active_composition(true);
             self.find_focus = focus;
         }
     }
@@ -336,8 +318,9 @@ impl Editor {
         let [x, y] = [f64::from(pointer.x), f64::from(pointer.y)];
         let hit = self
             .buffer
-            .find_panel(self.width.into())
+            .find_panel_layout(self.width.into())
             .into_iter()
+            .flatten()
             .find_map(|(c, [l, t, w, h])| {
                 ((l..l + w).contains(&x) && (t..t + h).contains(&y)).then_some(c)
             });
@@ -358,9 +341,7 @@ impl Editor {
     }
 
     pub fn pointer_down(&mut self, mut pointer: Pointer) {
-        self.scroll_press = None;
-        self.selection_drag = None;
-        self.hover_pointer = None;
+        self.clear_pointer(false, true);
         if self.find_pointer_down(pointer) {
             return;
         }
@@ -497,13 +478,8 @@ impl Editor {
     }
 
     pub fn pointer_cancel(&mut self, pointer: Pointer) {
-        self.find_press = false;
-        self.find_drag = false;
-        self.scroll_press = None;
-        self.hover_pointer = None;
-        if !pointer.touch && self.buffer.pointer.mouse == Some(pointer.id) {
-            self.selection_drag = None;
-        }
+        let same_mouse = !pointer.touch && self.buffer.pointer.mouse == Some(pointer.id);
+        self.clear_pointer(true, same_mouse);
         self.buffer.pointer_cancel(pointer);
     }
 

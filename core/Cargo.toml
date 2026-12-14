@@ -73,7 +73,8 @@ protoc-bin-vendored = "3"
 rayon = "1"
 reqwest = { version = "0.13", default-features = false }
 rmp-serde = "1"
-rusqlite = "0.43"
+branches = { version = "0.4", features = ["std"], default-features = false }
+turso = { version = "0.8", default-features = false }
 rust-i18n = "4"
 schemars = "1"
 serde = "1"

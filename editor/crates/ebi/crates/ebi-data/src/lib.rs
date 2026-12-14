@@ -244,8 +244,12 @@ impl Decoder {
             }
             ty if let Some(unit) = ty.numeric_unit() => {
                 let n = match value {
-                    Json::Number(v) => ebi_core::math::cast::parse_number(&v.to_string())
-                        .map(|value| Number { value, unit: Unit::Number }),
+                    Json::Number(v) => {
+                        ebi_core::math::cast::parse_number(&v.to_string()).map(|value| Number {
+                            value,
+                            unit: Unit::Number,
+                        })
+                    }
                     Json::String(v) => Number::parse(v),
                     _ => return Err(bad()),
                 }
@@ -484,4 +488,3 @@ pub fn to_json(value: &Value) -> Result<Json, String> {
         }
     })
 }
-

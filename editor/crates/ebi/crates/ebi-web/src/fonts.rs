@@ -90,11 +90,13 @@ impl WebSources {
         let remaining = budget
             .checked_sub(overhead)
             .ok_or_else(|| JsError::new("Ebi resources exceed the browser download budget"))?;
-        let reply: Response =
-            await_js(request(&window, &path)?, &format!("could not fetch '{path}'"))
-                .await?
-                .dyn_into()
-                .map_err(|e| js_error("invalid Ebi resource response", e))?;
+        let reply: Response = await_js(
+            request(&window, &path)?,
+            &format!("could not fetch '{path}'"),
+        )
+        .await?
+        .dyn_into()
+        .map_err(|e| js_error("invalid Ebi resource response", e))?;
         if reply.status() == 404 && is_google_font_resource(&path) {
             if is_catalog(&path) && !reply.url().is_empty() {
                 let _ = save_font(&path, 404, &[]).await;
@@ -328,7 +330,10 @@ async fn read_response(url: &str, response: Response, budget: usize) -> Result<V
         return Ok(Vec::new());
     };
     let err = |e| js_error(&context, e);
-    let reader: ReadableStreamDefaultReader = body.get_reader().dyn_into().map_err(err)?;
+    let reader: ReadableStreamDefaultReader = body
+        .get_reader()
+        .dyn_into()
+        .map_err(|e| js_error(&context, e))?;
     let mut bytes = Vec::new();
     loop {
         let chunk = await_js(reader.read(), &context).await?;

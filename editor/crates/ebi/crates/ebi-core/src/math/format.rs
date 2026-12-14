@@ -162,7 +162,11 @@ pub fn value(value: &Value, format: &str, conversion: Option<&str>) -> Result<St
                 Value::String(text) => quote(text, conv == "a")?,
                 _ => {
                     let text = plain(value)?;
-                    if conv == "a" { escape_ascii(&text)? } else { text }
+                    if conv == "a" {
+                        escape_ascii(&text)?
+                    } else {
+                        text
+                    }
                 }
             },
             _ => unreachable!("validated conversion"),
@@ -274,7 +278,11 @@ fn quote(text: &str, ascii: bool) -> Result<String, String> {
 fn escape_ascii(text: &str) -> Result<String, String> {
     let mut out = String::with_capacity(text.len());
     for c in text.chars() {
-        if c.is_ascii() { out.push(c); } else { unicode_escape(&mut out, c); }
+        if c.is_ascii() {
+            out.push(c);
+        } else {
+            unicode_escape(&mut out, c);
+        }
         if out.len() > MAX_OUTPUT_BYTES {
             return Err("ascii conversion exceeds the output byte limit".into());
         }

@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, LazyLock, Mutex},
 };
 
-use rusqlite::{OptionalExtension, params};
+use shrimply_rpc::db::{self, params};
 use shrimply_project_document::project::{
     ItemAddress, Project, Time, VideoItem, VideoItemContent, video_source_time_at,
 };
@@ -93,14 +93,14 @@ impl TransparentFillMaskCache {
                  png BLOB NOT NULL,
                  cache_version INTEGER NOT NULL,
                  PRIMARY KEY (cache_key, frame)
-             ) WITHOUT ROWID;
+             );
              CREATE TABLE IF NOT EXISTS analyses (
                  cache_key TEXT PRIMARY KEY,
                  width INTEGER NOT NULL,
                  height INTEGER NOT NULL,
                  frame_count INTEGER NOT NULL,
                  completed_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
-             ) WITHOUT ROWID;
+             );
              DELETE FROM analyses WHERE cache_key NOT LIKE '3:%' OR cache_key LIKE '%:run:%';
              DELETE FROM masks WHERE cache_version != 3 OR cache_key LIKE '%:run:%';
              DELETE FROM analyses
@@ -131,16 +131,22 @@ impl TransparentFillMaskCache {
         height: u32,
     ) -> Result<Option<Arc<[u8]>>, String> {
         self.0.get_or_load(key, frame, |conn| {
-            let Some(encoded) = conn
-                .query_row(
+            let Some(encoded) = db::run(async {
+                db::query_optional(
+                    conn,
                     "SELECT masks.png FROM masks INNER JOIN analyses USING (cache_key)
                      WHERE masks.cache_key = ?1 AND frame = ?2 AND cache_version = ?3
                        AND width = ?4 AND height = ?5",
-                    params![key, frame, CACHE_VERSION, width, height],
-                    |row| row.get::<_, Vec<u8>>(0),
+                    params![key, frame, CACHE_VERSION, i64::from(width), i64::from(height)],
                 )
-                .optional()
+                .await
                 .map_err(|e| format!("read transparent fill mask cache: {e}"))?
+                .map(|row| {
+                    row.get::<Vec<u8>>(0)
+                        .map_err(|e| format!("read transparent fill mask cache: {e}"))
+                })
+                .transpose()
+            })?
             else {
                 return Ok(None);
             };
@@ -177,28 +183,32 @@ impl TransparentFillMaskCache {
             .map_err(|_| "transparent fill frame count is too large".to_string())?;
         self.0.with_store(|store| {
             store.memory.retain(|(stored, _), _| stored != key);
-            let tx = store
-                .connection
-                .transaction()
-                .map_err(|e| format!("begin transparent fill cache completion: {e}"))?;
-            tx.execute("DELETE FROM analyses WHERE cache_key = ?1", params![key])
-                .and_then(|_| tx.execute("DELETE FROM masks WHERE cache_key = ?1", params![key]))
-                .and_then(|_| {
+            db::run(db::write_tx(
+                &mut store.connection,
+                |e| format!("complete transparent fill mask cache: {e}"),
+                async |tx| {
+                    tx.execute("DELETE FROM analyses WHERE cache_key = ?1", params![key])
+                        .await
+                        .map_err(|e| format!("complete transparent fill mask cache: {e}"))?;
+                    tx.execute("DELETE FROM masks WHERE cache_key = ?1", params![key])
+                        .await
+                        .map_err(|e| format!("complete transparent fill mask cache: {e}"))?;
                     tx.execute(
                         "UPDATE masks SET cache_key = ?1 WHERE cache_key = ?2",
                         params![key, staging_key],
                     )
-                })
-                .and_then(|_| {
+                    .await
+                    .map_err(|e| format!("complete transparent fill mask cache: {e}"))?;
                     tx.execute(
                         "INSERT INTO analyses (cache_key, width, height, frame_count, completed_at)
                          VALUES (?1, ?2, ?3, ?4, CURRENT_TIMESTAMP)",
-                        params![key, width, height, frame_count],
+                        params![key, i64::from(width), i64::from(height), frame_count],
                     )
-                })
-                .map_err(|e| format!("complete transparent fill mask cache: {e}"))?;
-            tx.commit()
-                .map_err(|e| format!("commit transparent fill mask cache: {e}"))
+                    .await
+                    .map_err(|e| format!("complete transparent fill mask cache: {e}"))?;
+                    Ok(())
+                },
+            ))
         })
     }
 
@@ -207,17 +217,19 @@ impl TransparentFillMaskCache {
             return false;
         };
         self.0.with_store(|store| {
-            store
-                .connection
-                .query_row(
+            db::run(async {
+                db::query_optional(
+                    &store.connection,
                     "SELECT 1 FROM analyses
                      WHERE cache_key = ?1 AND width = ?2 AND height = ?3 AND frame_count = ?4
                        AND (SELECT COUNT(*) FROM masks WHERE masks.cache_key = analyses.cache_key) = ?4",
-                    params![key, width, height, frame_count],
-                    |_| Ok(()),
+                    params![key, i64::from(width), i64::from(height), frame_count],
                 )
-                .optional()
-                .is_ok_and(|v| v.is_some())
+                .await
+                .map(|row| row.is_some())
+                .map_err(|e| e.to_string())
+            })
+            .unwrap_or(false)
         })
     }
 }

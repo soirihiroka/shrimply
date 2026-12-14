@@ -1,13 +1,10 @@
 //! Background preparation and dependency watching, independent of any editor.
-#[path = "pending.rs"]
-mod pending;
 #[path = "watcher.rs"]
 mod watcher;
 
 use super::{Progress, Reload, Session, State};
 use ebi_core::{Diagnostic, Viewport};
 use ebi_lang::{Limits, Prepared, Sources};
-use pending::{FONTS, Pending, REFRESH, SOURCE, STOP};
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
@@ -21,6 +18,13 @@ use std::{
 use watcher::WatchedSources;
 
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(50);
+const DEBOUNCE_WINDOW: Duration = Duration::from_millis(100);
+const DEBOUNCE_SLICE: Duration = Duration::from_millis(25);
+
+const SOURCE: u8 = 1 << 0;
+const REFRESH: u8 = 1 << 1;
+const FONTS: u8 = 1 << 2;
+const STOP: u8 = 1 << 3;
 
 #[derive(Clone, Default)]
 pub struct Snapshot {
@@ -46,6 +50,120 @@ struct Configuration {
     project_sources: Option<shrimply_asset::ProjectSources>,
 }
 
+#[derive(Default)]
+struct Batch {
+    flags: u8,
+    error: Option<String>,
+    configuration: Option<(u64, Configuration)>,
+}
+
+impl Batch {
+    fn has(&self, flag: u8) -> bool {
+        self.flags & flag != 0
+    }
+    fn is_empty(&self) -> bool {
+        self.flags == 0 && self.error.is_none()
+    }
+    fn merge(&mut self, next: Self) {
+        self.flags |= next.flags;
+        if next.error.is_some() {
+            self.error = next.error;
+        }
+        if next.configuration.is_some() {
+            self.configuration = next.configuration;
+        }
+    }
+}
+
+struct PendingState {
+    configuration: Configuration,
+    serial: u64,
+    changes: Batch,
+}
+
+struct Pending {
+    state: Mutex<PendingState>,
+    wake: Condvar,
+}
+
+impl Pending {
+    fn new(configuration: Configuration) -> Self {
+        Self {
+            state: Mutex::new(PendingState {
+                configuration,
+                serial: 0,
+                changes: Batch {
+                    flags: SOURCE,
+                    ..Default::default()
+                },
+            }),
+            wake: Condvar::new(),
+        }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, PendingState> {
+        self.state.lock().expect("Ebi pending state poisoned")
+    }
+
+    fn mark(&self, flags: u8) {
+        self.lock().changes.flags |= flags;
+        self.wake.notify_one();
+    }
+
+    fn fail(&self, error: String) {
+        self.lock().changes.error = Some(error);
+        self.wake.notify_one();
+    }
+
+    fn configure(
+        &self,
+        stopping: &AtomicBool,
+        change: impl FnOnce(&mut Configuration) -> bool,
+        on_change: impl FnOnce(u64),
+    ) -> Result<(), String> {
+        let mut pending = self.lock();
+        if stopping.load(Ordering::Acquire) {
+            return Err("Ebi runtime stopped".into());
+        }
+        if !change(&mut pending.configuration) {
+            return Ok(());
+        }
+        pending.serial = pending
+            .serial
+            .checked_add(1)
+            .expect("Ebi input generation overflow");
+        on_change(pending.serial);
+        drop(pending);
+        self.wake.notify_one();
+        Ok(())
+    }
+
+    fn take(&self, serial: u64, timeout: Option<Duration>) -> Option<Batch> {
+        let state = self.lock();
+        let idle = |s: &mut PendingState| s.changes.is_empty() && s.serial <= serial;
+        let mut state = match timeout {
+            Some(t) => {
+                self.wake
+                    .wait_timeout_while(state, t, idle)
+                    .expect("Ebi pending state poisoned")
+                    .0
+            }
+            None => self
+                .wake
+                .wait_while(state, idle)
+                .expect("Ebi pending state poisoned"),
+        };
+        if state.changes.is_empty() && state.serial <= serial {
+            return None;
+        }
+        let mut batch = std::mem::take(&mut state.changes);
+        if state.serial > serial {
+            batch.configuration = Some((state.serial, state.configuration.clone()));
+        }
+        Some(batch)
+    }
+}
+
 pub type Wake = Arc<dyn Fn() + Send + Sync>;
 type Shared = Arc<(Mutex<Snapshot>, Condvar)>;
 
@@ -57,9 +175,19 @@ struct Hub {
 }
 
 impl Hub {
-    fn lock(&self) -> MutexGuard<'_, Snapshot> {
-        self.shared.0.lock().expect("Ebi runtime state poisoned")
+    fn new(configuration: Configuration, snapshot: Snapshot, stopping: bool) -> Arc<Self> {
+        Arc::new(Self {
+            pending: Pending::new(configuration),
+            shared: Arc::new((Mutex::new(snapshot), Condvar::new())),
+            waker: Mutex::new(None),
+            stopping: AtomicBool::new(stopping),
+        })
     }
+
+    fn lock(&self) -> MutexGuard<'_, Snapshot> {
+        lock_shared(&self.shared)
+    }
+
     fn wake(&self) {
         let wake = self
             .waker
@@ -70,19 +198,27 @@ impl Hub {
             wake();
         }
     }
-    fn publish(&self, update: impl FnOnce(&mut Snapshot)) {
-        let mut state = self.lock();
-        update(&mut state);
-        state.generation += 1;
-        self.shared.1.notify_all();
-        drop(state);
-        self.wake();
+
+    fn update_snapshot(&self, update: impl FnOnce(&mut Snapshot) -> bool) {
+        let notify = {
+            let mut state = self.lock();
+            let notify = update(&mut state);
+            if notify {
+                state.generation += 1;
+                self.shared.1.notify_all();
+            }
+            notify
+        };
+        if notify {
+            self.wake();
+        }
     }
 }
 
 fn elapsed_micros(started: Instant) -> u64 {
     started.elapsed().as_micros().try_into().unwrap_or(u64::MAX)
 }
+
 fn set_if_changed<T: PartialEq>(slot: &mut T, next: T) -> bool {
     let changed = *slot != next;
     if changed {
@@ -91,18 +227,22 @@ fn set_if_changed<T: PartialEq>(slot: &mut T, next: T) -> bool {
     changed
 }
 
+fn is_indefinite(prepared: &Prepared) -> bool {
+    prepared.natural_extent() == ebi_core::plan::Extent::Infinite
+}
+
 /// Read-only published state with no worker ownership or blocking shutdown on drop.
 #[derive(Clone)]
 pub struct Observation {
     shared: Shared,
 }
+fn lock_shared(shared: &Shared) -> MutexGuard<'_, Snapshot> {
+    shared.0.lock().expect("Ebi runtime state poisoned")
+}
+
 impl Observation {
     pub fn snapshot(&self) -> Snapshot {
-        self.shared
-            .0
-            .lock()
-            .expect("Ebi runtime state poisoned")
-            .clone()
+        lock_shared(&self.shared).clone()
     }
 }
 
@@ -123,12 +263,7 @@ impl Runtime {
             ..Snapshot::default()
         };
         Self {
-            hub: Arc::new(Hub {
-                pending: Pending::new(Configuration::default()),
-                shared: Arc::new((Mutex::new(snapshot), Condvar::new())),
-                waker: Mutex::new(None),
-                stopping: AtomicBool::new(true),
-            }),
+            hub: Hub::new(Configuration::default(), snapshot, true),
             worker: None,
             _font_changes: None,
         }
@@ -199,22 +334,15 @@ impl Runtime {
         limits: Limits,
     ) -> Result<Self, String> {
         configuration.viewport.validate()?;
-        let hub = Arc::new(Hub {
-            pending: Pending::new(configuration.clone()),
-            shared: Arc::new((
-                Mutex::new(Snapshot {
-                    preparing: true,
-                    progress: Progress {
-                        resource: Some(entry.clone()),
-                        ..Progress::default()
-                    },
-                    ..Snapshot::default()
-                }),
-                Condvar::new(),
-            )),
-            waker: Mutex::new(None),
-            stopping: AtomicBool::new(false),
-        });
+        let snapshot = Snapshot {
+            preparing: true,
+            progress: Progress {
+                resource: Some(entry.clone()),
+                ..Progress::default()
+            },
+            ..Snapshot::default()
+        };
+        let hub = Hub::new(configuration.clone(), snapshot, false);
         let font_changes = ebi_data::font::subscribe(Arc::new({
             let hub = hub.clone();
             move || hub.pending.mark(FONTS)
@@ -291,32 +419,17 @@ impl Runtime {
     }
 
     fn configure(&self, change: impl FnOnce(&mut Configuration) -> bool) -> Result<(), String> {
-        let mut pending = self
-            .hub
+        self.hub
             .pending
-            .state
-            .lock()
-            .expect("Ebi pending state poisoned");
-        if self.hub.stopping.load(Ordering::Acquire) {
-            return Err("Ebi runtime stopped".into());
-        }
-        if !change(&mut pending.configuration) {
-            return Ok(());
-        }
-        pending.serial = pending
-            .serial
-            .checked_add(1)
-            .expect("Ebi input generation overflow");
-        {
-            let mut state = self.hub.lock();
-            state.requested_inputs = pending.serial;
-            state.preparing = true;
-            state.progress.state = State::Running;
-            state.reloading = state.prepared.is_some();
-        }
-        drop(pending);
-        self.hub.pending.wake.notify_one();
-        Ok(())
+            .configure(&self.hub.stopping, change, |serial| {
+                self.hub.update_snapshot(|state| {
+                    state.requested_inputs = serial;
+                    state.preparing = true;
+                    state.progress.state = State::Running;
+                    state.reloading = state.prepared.is_some();
+                    false
+                });
+            })
     }
 
     pub fn wait_for_change(&self, generation: u64, timeout: Duration) -> Snapshot {
@@ -359,22 +472,18 @@ fn run_worker(
             .pending
             .take(input_serial, None)
             .expect("blocking pending receive");
-        if watched.is_some()
-            && !batch.has(STOP)
-            && batch.error.is_none()
-            && batch.has(SOURCE)
-            && batch.configuration.is_none()
-        {
-            let limit = Instant::now() + Duration::from_millis(100);
+        let urgent = |b: &Batch| b.has(STOP) || b.error.is_some() || b.configuration.is_some();
+        if watched.is_some() && batch.has(SOURCE) && !urgent(&batch) {
+            let limit = Instant::now() + DEBOUNCE_WINDOW;
             while let Some(timeout) =
-                Some(Duration::from_millis(25).min(limit.saturating_duration_since(Instant::now())))
+                Some(DEBOUNCE_SLICE.min(limit.saturating_duration_since(Instant::now())))
                     .filter(|t| !t.is_zero())
             {
                 let Some(next) = hub.pending.take(input_serial, Some(timeout)) else {
                     break;
                 };
                 batch.merge(next);
-                if batch.has(STOP) || batch.error.is_some() || batch.configuration.is_some() {
+                if urgent(&batch) {
                     break;
                 }
             }
@@ -384,7 +493,7 @@ fn run_worker(
         }
         if let Some(error) = batch.error {
             hub.stopping.store(true, Ordering::Release);
-            hub.publish(|s| {
+            hub.update_snapshot(|s| {
                 s.preparing = false;
                 s.progress.state = State::Failed;
                 s.diagnostic = Some(Diagnostic::new(
@@ -393,6 +502,7 @@ fn run_worker(
                     &entry,
                     Default::default(),
                 ));
+                true
             });
             return;
         }
@@ -444,17 +554,10 @@ fn run_worker(
                     *last = Some(Instant::now());
                 }
                 drop(last);
-                {
-                    let mut s = hub.lock();
+                hub.update_snapshot(|s| {
                     (s.preparing, s.progress, s.reloading) = (true, progress, s.prepared.is_some());
-                    if notify {
-                        s.generation += 1;
-                        hub.shared.1.notify_all();
-                    }
-                }
-                if notify {
-                    hub.wake();
-                }
+                    notify
+                });
             }
         })));
         let inputs_changed =
@@ -476,9 +579,7 @@ fn run_worker(
                 None => watched.as_ref().expect("filesystem runtime has a watcher"),
             };
             session.poll_with_duration(sources, |duration| {
-                if hub.lock().planned_duration != Some(duration) {
-                    hub.publish(|s| s.planned_duration = Some(duration));
-                }
+                hub.update_snapshot(|s| set_if_changed(&mut s.planned_duration, Some(duration)));
             })
         };
         applied = raw.clone();
@@ -507,75 +608,148 @@ impl Hub {
         (input_serial, started, observed): (u64, Instant, bool),
         (prev_progress, prev_reloading, prev_generation): (Progress, bool, u64),
     ) {
-        let mut s = self.lock();
-        let (changed, update_progress, failed) = match outcome {
-            Reload::Updated {
-                revision,
-                prepared,
-                changed_elements,
-            } => {
-                s.planned_duration = Some(prepared.animation.duration);
-                s.indefinite = prepared.natural_extent() == ebi_core::plan::Extent::Infinite;
-                s.revision = revision;
-                s.prepared = Some(prepared);
-                s.diagnostic = session.last_error().cloned();
-                s.changed_elements = changed_elements.into();
-                (true, true, false)
-            }
-            Reload::Failed { mut diagnostic, .. } => {
-                if diagnostic.source.is_empty() {
-                    diagnostic.source = entry.to_owned();
+        self.update_snapshot(|s| {
+            let (changed, update_progress, failed) = match outcome {
+                Reload::Updated {
+                    revision,
+                    prepared,
+                    changed_elements,
+                } => {
+                    s.planned_duration = Some(prepared.animation.duration);
+                    s.indefinite = is_indefinite(&prepared);
+                    s.revision = revision;
+                    s.prepared = Some(prepared);
+                    s.diagnostic = session.last_error().cloned();
+                    s.changed_elements = changed_elements.into();
+                    (true, true, false)
                 }
-                s.diagnostic = Some(diagnostic);
-                (true, true, true)
-            }
-            Reload::Unchanged => {
-                let diagnostic = session.last_error().cloned();
-                let duration = if diagnostic.is_none() {
-                    session.current().map(|p| p.animation.duration)
-                } else {
-                    s.planned_duration
-                };
-                let changed = s.diagnostic != diagnostic
-                    || s.applied_inputs != input_serial
-                    || s.planned_duration != duration
-                    || s.generation != prev_generation
-                    || observed;
-                s.diagnostic = diagnostic;
-                s.planned_duration = duration;
-                if s.diagnostic.is_none() {
-                    s.indefinite = session
-                        .current()
-                        .is_some_and(|p| p.natural_extent() == ebi_core::plan::Extent::Infinite);
-                    s.prepared = session.current().cloned();
+                Reload::Failed { mut diagnostic, .. } => {
+                    if diagnostic.source.is_empty() {
+                        diagnostic.source = entry.to_owned();
+                    }
+                    s.diagnostic = Some(diagnostic);
+                    (true, true, true)
                 }
-                s.changed_elements = Arc::from([]);
-                (changed, observed, s.diagnostic.is_some())
-            }
-        };
-        s.applied_inputs = input_serial;
-        s.preparing = input_serial < s.requested_inputs;
-        if update_progress {
-            s.progress.state = if s.preparing {
-                State::Running
-            } else if failed {
-                State::Failed
-            } else {
-                State::Ready
+                Reload::Unchanged => {
+                    let diagnostic = session.last_error().cloned();
+                    let duration = if diagnostic.is_none() {
+                        session.current().map(|p| p.animation.duration)
+                    } else {
+                        s.planned_duration
+                    };
+                    let changed = s.diagnostic != diagnostic
+                        || s.applied_inputs != input_serial
+                        || s.planned_duration != duration
+                        || s.generation != prev_generation
+                        || observed;
+                    s.diagnostic = diagnostic;
+                    s.planned_duration = duration;
+                    if s.diagnostic.is_none() {
+                        s.indefinite = session.current().is_some_and(|p| is_indefinite(p.as_ref()));
+                        s.prepared = session.current().cloned();
+                    }
+                    s.changed_elements = Arc::from([]);
+                    (changed, observed, s.diagnostic.is_some())
+                }
             };
-            s.progress.elapsed_micros = elapsed_micros(started);
-            s.reloading = s.prepared.is_some() && (s.preparing || failed);
-        } else {
-            s.progress = prev_progress;
-            s.reloading = prev_reloading;
+            s.applied_inputs = input_serial;
+            s.preparing = input_serial < s.requested_inputs;
+            if update_progress {
+                s.progress.state = if s.preparing {
+                    State::Running
+                } else if failed {
+                    State::Failed
+                } else {
+                    State::Ready
+                };
+                s.progress.elapsed_micros = elapsed_micros(started);
+                s.reloading = s.prepared.is_some() && (s.preparing || failed);
+            } else {
+                s.progress = prev_progress;
+                s.reloading = prev_reloading;
+            }
+            changed
+        });
+    }
+}
+
+#[cfg(test)]
+mod pending_tests {
+    use super::*;
+    use std::time::Instant;
+
+    #[test]
+    fn source_and_failure_flags_survive_coalesced_configuration_bursts() {
+        let pending = Pending::new(Configuration::default());
+        pending.take(0, Some(Duration::ZERO)).unwrap();
+        for serial in 1..=10_000 {
+            let mut state = pending.state.lock().unwrap();
+            state.serial = serial;
+            state.configuration.available_duration = Some(serial.into());
+            drop(state);
+            pending.mark(SOURCE);
         }
-        if changed {
-            s.generation += 1;
-            self.shared.1.notify_all();
+        pending.mark(FONTS);
+        pending.mark(REFRESH);
+        pending.fail("watch failed".into());
+        let batch = pending.take(0, Some(Duration::ZERO)).unwrap();
+        assert!(batch.has(SOURCE) && batch.has(FONTS) && batch.has(REFRESH));
+        assert_eq!(batch.error.as_deref(), Some("watch failed"));
+        let (serial, configuration) = batch.configuration.unwrap();
+        assert_eq!(serial, 10_000);
+        assert_eq!(configuration.available_duration, Some(10_000.into()));
+        assert!(pending.take(serial, Some(Duration::ZERO)).is_none());
+        // A notification during preparation belongs to the next batch, even
+        // when there is no subsequent configuration or filesystem event.
+        pending.mark(SOURCE);
+        let next = pending.take(serial, Some(Duration::ZERO)).unwrap();
+        assert!(next.has(SOURCE));
+        assert!(next.configuration.is_none());
+    }
+
+    #[test]
+    fn configuration_batches_share_large_input_snapshots() {
+        let inputs = std::sync::Arc::new(std::collections::BTreeMap::from([(
+            "data".into(),
+            serde_json::json!((0..32_768).collect::<Vec<_>>()),
+        )]));
+        let pending = Pending::new(Configuration {
+            inputs: inputs.clone(),
+            ..Default::default()
+        });
+        for serial in 1..=128 {
+            let mut state = pending.state.lock().unwrap();
+            state.serial = serial;
+            state.configuration.available_duration = Some(serial.into());
+            drop(state);
+            let batch = pending.take(serial - 1, Some(Duration::ZERO)).unwrap();
+            assert!(std::sync::Arc::ptr_eq(
+                &inputs,
+                &batch.configuration.unwrap().1.inputs
+            ));
         }
-        drop(s);
-        if changed {
-            self.wake();
+        assert_eq!(std::sync::Arc::strong_count(&inputs), 2);
+    }
+
+    #[test]
+    #[ignore = "release coalesced runtime notification benchmark"]
+    fn pending_event_benchmark() {
+        const EVENTS: u64 = 100_000;
+        let pending = Pending::new(Configuration::default());
+        let started = Instant::now();
+        for serial in 1..=EVENTS {
+            let mut state = pending.state.lock().unwrap();
+            state.serial = serial;
+            state.configuration.available_duration = Some(serial.into());
+            drop(state);
+            pending.mark(SOURCE);
         }
+        let batch = pending.take(0, Some(Duration::ZERO)).unwrap();
+        assert!(batch.has(SOURCE));
+        assert_eq!(batch.configuration.unwrap().0, EVENTS);
+        println!(
+            "{EVENTS} sticky source/configuration updates coalesced into one batch in {}us",
+            started.elapsed().as_micros()
+        );
     }
 }

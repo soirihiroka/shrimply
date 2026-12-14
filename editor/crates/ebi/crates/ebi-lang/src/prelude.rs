@@ -347,7 +347,10 @@ fn build_builtins() -> Vec<Builtin> {
         );
     }
     let common = element_parameters;
-    use ebi_core::{math::path, paint::StrokeStyle};
+    use ebi_core::{
+        math::path,
+        paint::{LineCap, LineJoin},
+    };
     let mut path_params =
         params!["start": path::point_type(), "segments": path::segments_type(), ..common()];
     path_params

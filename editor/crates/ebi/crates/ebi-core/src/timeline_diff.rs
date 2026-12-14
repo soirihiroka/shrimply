@@ -110,7 +110,7 @@ pub struct TimeRange {
     pub end: Option<Fraction>,
 }
 
-fn keys<'a, K: Ord>(
+pub(crate) fn keys<'a, K: Ord>(
     a: impl Iterator<Item = &'a K>,
     b: impl Iterator<Item = &'a K>,
 ) -> BTreeSet<&'a K> {

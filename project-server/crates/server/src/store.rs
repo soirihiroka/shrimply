@@ -14,8 +14,8 @@ use shrimply_project_protocol::{
     LEGACY_CHECKPOINT_FIELD, LivePlaybackClaim, LivePlaybackOwner, ProjectSummary, ProjectVersion,
     PublishRequest, SyncResponse, blob_digest, valid_digest,
 };
-use shrimply_rpc::{decode, project as rpc};
-use turso::{Builder, Connection, Database, IntoParams, Row, transaction::{DropBehavior, TransactionBehavior}};
+use shrimply_rpc::{db, decode, project as rpc};
+use turso::{Connection, Database, IntoParams, Row};
 use uuid::Uuid;
 
 use crate::{
@@ -73,59 +73,22 @@ impl From<turso::Error> for Failure {
 }
 
 async fn open_database(path: &Path) -> Result<Database, Failure> {
-    let path = path
-        .to_str()
-        .ok_or_else(|| Failure::Storage("database path must be UTF-8".into()))?;
-    #[cfg(target_os = "linux")]
-    if path != ":memory:" {
-        match Builder::new_local(path)
-            .with_io(turso::IoBackend::IoUring)
-            .build()
-            .await
-        {
-            Ok(db) => return Ok(db),
-            Err(error) => {
-                eprintln!("Turso io_uring unavailable ({error}); falling back to syscall I/O");
-            }
-        }
-    }
-    Ok(Builder::new_local(path).build().await?)
+    db::open_database(path).await.map_err(Failure::Storage)
 }
 
 pub(super) async fn write_tx<T>(
     conn: &mut Connection,
     f: impl AsyncFnOnce(&Connection) -> Result<T, Failure>,
 ) -> Result<T, Failure> {
-    let mut tx = conn
-        .transaction_with_behavior(TransactionBehavior::Immediate)
-        .await?;
-    match f(&tx).await {
-        Ok(value) => {
-            tx.commit().await?;
-            Ok(value)
-        }
-        Err(error) => {
-            if tx.is_autocommit().unwrap_or(false) {
-                tx.set_drop_behavior(DropBehavior::Ignore);
-            } else {
-                let _ = tx.rollback().await;
-            }
-            Err(error)
-        }
-    }
+    db::write_tx(conn, Failure::from, f).await
 }
 
 pub(super) async fn query_optional(
-    db: &Connection,
+    conn: &Connection,
     sql: &str,
     params: impl IntoParams,
 ) -> Result<Option<Row>, Failure> {
-    let mut rows = db.query(sql, params).await?;
-    let row = rows.next().await?;
-    if row.is_some() {
-        while rows.next().await?.is_some() {}
-    }
-    Ok(row)
+    Ok(db::query_optional(conn, sql, params).await?)
 }
 
 pub(super) async fn query_one(
@@ -628,7 +591,8 @@ impl Store {
         let display_name = filename
             .and_then(|n| Path::new(n).file_stem()?.to_str())
             .unwrap_or(digest);
-        let length = i64::try_from(length).map_err(|_| Failure::BadRequest("invalid media length".into()))?;
+        let length = i64::try_from(length)
+            .map_err(|_| Failure::BadRequest("invalid media length".into()))?;
         let project = project.to_string();
         write_tx(&mut self.connection, async |tx| {
             tx.execute(
@@ -977,7 +941,8 @@ impl Store {
             .get(0)?;
             let (project, root) =
                 history::load(&self.connection, &key, history::sql_revision(revision)?).await?;
-            self.sessions.insert(id, Session::new(revision, project, root));
+            self.sessions
+                .insert(id, Session::new(revision, project, root));
         }
         Ok(self.sessions.get_mut(&id).expect("session was loaded"))
     }
@@ -1085,5 +1050,3 @@ fn project_name(project: &Document) -> &str {
         _ => "",
     }
 }
-
-

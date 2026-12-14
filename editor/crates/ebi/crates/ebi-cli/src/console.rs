@@ -168,6 +168,21 @@ pub(crate) fn repl() -> Result<u8, String> {
 
 struct Printable<'a>(&'a Node);
 
+fn write_joined<T>(
+    f: &mut Formatter<'_>,
+    items: &[T],
+    sep: &str,
+    mut write_item: impl FnMut(&mut Formatter<'_>, &T) -> fmt::Result,
+) -> fmt::Result {
+    for (i, item) in items.iter().enumerate() {
+        if i != 0 {
+            f.write_str(sep)?;
+        }
+        write_item(f, item)?;
+    }
+    Ok(())
+}
+
 impl Display for Printable<'_> {
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self.0 {
@@ -184,14 +199,9 @@ impl Display for Printable<'_> {
                 omitted,
             } => {
                 write!(f, "{label} {{")?;
-                for (i, (key, value)) in entries.iter().enumerate() {
-                    write!(
-                        f,
-                        "{}{key:?}: {}",
-                        if i == 0 { "" } else { ", " },
-                        Printable(value)
-                    )?;
-                }
+                write_joined(f, entries, ", ", |f, (k, v)| {
+                    write!(f, "{k:?}: {}", Printable(v))
+                })?;
                 if *omitted != 0 {
                     write!(f, ", … {omitted} more")?;
                 }
@@ -202,18 +212,11 @@ impl Display for Printable<'_> {
                 rows,
                 truncated,
             } => {
-                for (i, name) in columns.iter().enumerate() {
-                    write!(f, "{}{name:?}", if i == 0 { "" } else { "\t" })?;
-                }
+                write_joined(f, columns, "\t", |f, name| write!(f, "{name:?}"))?;
                 writeln!(f)?;
-                for (r, row) in rows.iter().enumerate() {
-                    if r != 0 {
-                        writeln!(f)?;
-                    }
-                    for (i, cell) in row.iter().enumerate() {
-                        write!(f, "{}{}", if i == 0 { "" } else { "\t" }, Printable(cell))?;
-                    }
-                }
+                write_joined(f, rows, "\n", |f, row| {
+                    write_joined(f, row, "\t", |f, cell| write!(f, "{}", Printable(cell)))
+                })?;
                 if *truncated {
                     f.write_str("\n…")?;
                 }

@@ -152,7 +152,9 @@ pub(crate) fn member(ty: Type, name: &str) -> Result<Type, String> {
         Type::Record(fields) => Type::Record(fields).record_field(name),
         Type::Fraction if matches!(name, "numerator" | "denominator") => Ok(Type::number()),
         Type::Element => {
-            if let Some(ty) = ebi_core::Property::from_name(name).and_then(ebi_core::Property::code_input_type) {
+            if let Some(ty) =
+                ebi_core::Property::from_name(name).and_then(ebi_core::Property::code_input_type)
+            {
                 return Ok(ty);
             }
             match name {

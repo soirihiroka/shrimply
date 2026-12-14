@@ -640,7 +640,12 @@ impl<'a, 's> Runtime<'a, 's> {
             .map(|ty| ty.substitute(&self.type_bindings))
             .ok_or_else(|| self.error("S301", missing, span))
     }
-    pub(super) fn fail<T>(&self, code: &str, msg: impl Into<String>, span: Span) -> Result<T, Diagnostic> {
+    pub(super) fn fail<T>(
+        &self,
+        code: &str,
+        msg: impl Into<String>,
+        span: Span,
+    ) -> Result<T, Diagnostic> {
         Err(self.error(code, msg, span))
     }
     pub(super) fn err<M: Into<String>>(
@@ -1124,11 +1129,7 @@ impl<'a, 's> Runtime<'a, 's> {
                     }
                 }
                 _ => {
-                    return self.fail(
-                        "S301",
-                        "definition in executable block",
-                        statement.span,
-                    );
+                    return self.fail("S301", "definition in executable block", statement.span);
                 }
             }
             let count = self.statistics.interpreted_operations - before;

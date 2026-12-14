@@ -5,8 +5,13 @@ use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::{
     collections::{BTreeMap, BTreeSet},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex, MutexGuard, OnceLock},
 };
+
+const MAX_RESOURCE_CACHE_BYTES: usize = 128 * 1024 * 1024;
+const MAX_RESOURCE_CACHE_ENTRIES: usize = 4096;
+const MAX_WATCHED_RESOURCES: usize = 16_384;
+type ResourceSnapshot = Result<(Arc<Vec<u8>>, String), String>;
 
 pub(crate) struct WatchedSources {
     root: PathBuf,
@@ -20,15 +25,13 @@ pub(crate) struct WatchedSources {
     #[cfg(test)]
     hashed_bytes: std::sync::atomic::AtomicUsize,
 }
-const MAX_RESOURCE_CACHE_BYTES: usize = 128 * 1024 * 1024;
-const MAX_RESOURCE_CACHE_ENTRIES: usize = 4096;
-const MAX_WATCHED_RESOURCES: usize = 16_384;
-type ResourceSnapshot = Result<(Arc<Vec<u8>>, String), String>;
+
 struct Dependency {
     paths: BTreeSet<PathBuf>,
     present: bool,
     version: u64,
 }
+
 struct WatchState {
     dependencies: BTreeMap<String, Dependency>,
     aliases: BTreeMap<PathBuf, BTreeSet<String>>,
@@ -36,6 +39,7 @@ struct WatchState {
     next_version: u64,
     remote: BTreeSet<String>,
 }
+
 impl WatchState {
     fn new() -> Self {
         Self {
@@ -46,6 +50,7 @@ impl WatchState {
             remote: BTreeSet::new(),
         }
     }
+
     fn version(&mut self) -> u64 {
         self.next_version = self
             .next_version
@@ -53,6 +58,7 @@ impl WatchState {
             .expect("Ebi resource generation overflow");
         self.next_version
     }
+
     fn check_budget(&self, already_tracked: bool) -> Result<(), String> {
         if !already_tracked && self.dependencies.len() + self.remote.len() >= MAX_WATCHED_RESOURCES
         {
@@ -62,6 +68,7 @@ impl WatchState {
         }
         Ok(())
     }
+
     fn remove_dependency(&mut self, path: &str) {
         if let Some(old) = self.dependencies.remove(path) {
             for alias in &old.paths {
@@ -75,6 +82,7 @@ impl WatchState {
         }
         self.cache.remove(&path.to_owned());
     }
+
     fn register(
         &mut self,
         path: &str,
@@ -107,6 +115,7 @@ impl WatchState {
         );
         Ok(())
     }
+
     fn affected(&self, event: &Path) -> BTreeSet<String> {
         self.aliases
             .range(event.to_owned()..)
@@ -114,6 +123,7 @@ impl WatchState {
             .flat_map(|(_, names)| names.iter().cloned())
             .collect()
     }
+
     fn invalidate(&mut self, paths: impl IntoIterator<Item = String>) {
         for path in paths {
             self.cache.remove(&path);
@@ -123,10 +133,42 @@ impl WatchState {
             }
         }
     }
+
     fn clear(&mut self) {
         let paths: Vec<_> = self.dependencies.keys().cloned().collect();
         self.invalidate(paths);
     }
+
+    fn handle_event(&mut self, event: &notify::Event) -> bool {
+        if event.need_rescan() {
+            self.clear();
+            return true;
+        }
+        let metadata = matches!(
+            event.kind,
+            notify::EventKind::Modify(notify::event::ModifyKind::Metadata(_))
+        );
+        let mut recheck = false;
+        let affected: BTreeSet<_> = event
+            .paths
+            .iter()
+            .filter(|p| {
+                if metadata && p.is_dir() {
+                    recheck |= !self.affected(p).is_empty();
+                    false
+                } else {
+                    true
+                }
+            })
+            .flat_map(|p| self.affected(p))
+            .collect();
+        if affected.is_empty() && !recheck {
+            return false;
+        }
+        self.invalidate(affected);
+        true
+    }
+
     fn retain(&mut self, active: &BTreeSet<String>) {
         self.remote.retain(|path| active.contains(path));
         for path in self
@@ -139,6 +181,10 @@ impl WatchState {
             self.remove_dependency(&path);
         }
     }
+}
+
+fn lock_state(state: &Mutex<WatchState>) -> MutexGuard<'_, WatchState> {
+    state.lock().expect("Ebi watch dependencies poisoned")
 }
 
 #[cfg(unix)]
@@ -159,11 +205,18 @@ fn directory_identity(path: &Path) -> Result<DirectoryIdentity, String> {
     }
 }
 
-impl WatchedSources {
-    fn lock_state(&self) -> std::sync::MutexGuard<'_, WatchState> {
-        self.state.lock().expect("Ebi watch dependencies poisoned")
+fn directory_replaced(old: &DirectoryIdentity, current: &DirectoryIdentity) -> bool {
+    #[cfg(unix)]
+    {
+        old.0 != current.0 || old.1 != current.1
     }
+    #[cfg(not(unix))]
+    {
+        old != current
+    }
+}
 
+impl WatchedSources {
     pub fn new(
         root: PathBuf,
         entry: &str,
@@ -171,7 +224,7 @@ impl WatchedSources {
     ) -> Result<Self, String> {
         let state = Arc::new(Mutex::new(WatchState::new()));
         let entry_path = root.join(entry);
-        state.lock().expect("Ebi watch state poisoned").register(
+        lock_state(&state).register(
             entry,
             BTreeSet::from([entry_path.clone()]),
             entry_path.exists(),
@@ -179,46 +232,15 @@ impl WatchedSources {
         let dependencies = state.clone();
         let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
             let error = match event {
+                Ok(event) if matches!(event.kind, notify::EventKind::Access(_)) => return,
                 Ok(event) => {
-                    if matches!(event.kind, notify::EventKind::Access(_)) {
+                    if !lock_state(&dependencies).handle_event(&event) {
                         return;
-                    }
-                    let mut state = dependencies
-                        .lock()
-                        .expect("Ebi watch dependencies poisoned");
-                    if event.need_rescan() {
-                        state.clear();
-                    } else {
-                        let metadata = matches!(
-                            event.kind,
-                            notify::EventKind::Modify(notify::event::ModifyKind::Metadata(_))
-                        );
-                        let mut recheck = false;
-                        let affected: BTreeSet<_> = event
-                            .paths
-                            .iter()
-                            .filter(|p| {
-                                if metadata && p.is_dir() {
-                                    recheck |= !state.affected(p).is_empty();
-                                    false
-                                } else {
-                                    true
-                                }
-                            })
-                            .flat_map(|p| state.affected(p))
-                            .collect();
-                        if affected.is_empty() && !recheck {
-                            return;
-                        }
-                        state.invalidate(affected);
                     }
                     None
                 }
                 Err(error) => {
-                    dependencies
-                        .lock()
-                        .expect("Ebi watch dependencies poisoned")
-                        .clear();
+                    lock_state(&dependencies).clear();
                     Some(error.to_string())
                 }
             };
@@ -264,7 +286,7 @@ impl WatchedSources {
             paths.insert(canonical);
         }
         let (watcher, watched) = &mut *self.watches.lock().expect("Ebi watcher poisoned");
-        self.lock_state().register(path, paths.clone(), present)?;
+        lock_state(&self.state).register(path, paths.clone(), present)?;
         let mut directories: BTreeSet<_> = paths
             .iter()
             .filter_map(|p| p.parent().map(Path::to_owned))
@@ -279,29 +301,27 @@ impl WatchedSources {
                 }
             }
             let identity = directory_identity(&dir)?;
-            if watched.get(&dir) != Some(&identity) {
-                if watched
-                    .get(&dir)
-                    .is_some_and(|old| directory_replaced(old, &identity))
-                {
-                    let mut state = self.lock_state();
+            if let Some(old) = watched.get(&dir) {
+                if old == &identity {
+                    continue;
+                }
+                if directory_replaced(old, &identity) {
+                    let mut state = lock_state(&self.state);
                     let affected = state.affected(&dir);
                     state.invalidate(affected);
                 }
-                if watched.contains_key(&dir) {
-                    let _ = watcher.unwatch(&dir);
-                }
-                watcher
-                    .watch(&dir, RecursiveMode::NonRecursive)
-                    .map_err(|e| format!("Ebi cannot watch {}: {e}", dir.display()))?;
-                watched.insert(dir, identity);
+                let _ = watcher.unwatch(&dir);
             }
+            watcher
+                .watch(&dir, RecursiveMode::NonRecursive)
+                .map_err(|e| format!("Ebi cannot watch {}: {e}", dir.display()))?;
+            watched.insert(dir, identity);
         }
         Ok(())
     }
 
     pub fn invalidate_all(&self) {
-        self.lock_state().clear();
+        lock_state(&self.state).clear();
         if let Some(sources) = self.sources.get() {
             sources.clear_downloads();
         }
@@ -312,7 +332,7 @@ impl WatchedSources {
             .map(|p| ebi_lang::source::dependency_path(p.as_ref()).to_owned())
             .collect();
         let paths = {
-            let mut state = self.lock_state();
+            let mut state = lock_state(&self.state);
             state.retain(&active);
             state.aliases.keys().cloned().collect::<BTreeSet<_>>()
         };
@@ -333,7 +353,7 @@ impl WatchedSources {
         if !ebi_lang::source::is_remote(path) {
             return self.watch(path);
         }
-        let mut state = self.lock_state();
+        let mut state = lock_state(&self.state);
         state.check_budget(state.remote.contains(path))?;
         state.remote.insert(path.to_owned());
         Ok(())
@@ -361,7 +381,7 @@ impl Sources for WatchedSources {
         }
         let key = path.to_owned();
         let version = {
-            let mut state = self.lock_state();
+            let mut state = lock_state(&self.state);
             if let Some(snapshot) = state.cache.get(&key) {
                 return snapshot.as_ref().clone();
             }
@@ -384,7 +404,7 @@ impl Sources for WatchedSources {
                 Ok((b, f)) => b.len() + f.len(),
                 Err(e) => e.len(),
             };
-        let mut state = self.lock_state();
+        let mut state = lock_state(&self.state);
         if state
             .dependencies
             .get(&key)
@@ -393,17 +413,6 @@ impl Sources for WatchedSources {
             state.cache.insert(key, Arc::new(snapshot.clone()), bytes);
         }
         snapshot
-    }
-}
-
-fn directory_replaced(old: &DirectoryIdentity, current: &DirectoryIdentity) -> bool {
-    #[cfg(unix)]
-    {
-        old.0 != current.0 || old.1 != current.1
-    }
-    #[cfg(not(unix))]
-    {
-        old != current
     }
 }
 

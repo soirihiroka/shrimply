@@ -172,7 +172,8 @@ impl Playback {
         self.textures.retain(|_, t| t.strong_count() != 0);
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.ready.store(false, std::sync::atomic::Ordering::Release);
+            self.ready
+                .store(false, std::sync::atomic::Ordering::Release);
             if let Some(decoder) = &self.decoder {
                 decoder.begin_frame();
             }
@@ -190,7 +191,10 @@ impl Playback {
     }
     pub fn pending(&self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
-        return self.decoder.as_ref().is_some_and(ika::video::Decoder::pending);
+        return self
+            .decoder
+            .as_ref()
+            .is_some_and(ika::video::Decoder::pending);
         #[cfg(target_arch = "wasm32")]
         self.decoder.pending()
     }
@@ -205,7 +209,8 @@ impl Playback {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.decoder = None;
-            self.ready.store(false, std::sync::atomic::Ordering::Release);
+            self.ready
+                .store(false, std::sync::atomic::Ordering::Release);
         }
         #[cfg(target_arch = "wasm32")]
         self.decoder.clear();

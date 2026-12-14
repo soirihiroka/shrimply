@@ -7,8 +7,7 @@ use super::chart::{
 use super::mesh_shader::{self, Generator, Model, Program, Stage};
 use crate::args::Args;
 use crate::{
-    Element, Fraction, Geometry, HorizontalTransform, Layout, Number, Paint, Reveal, Type, Unit,
-    Value, Vec2, code::values::NativeCost,
+    Element, Fraction, Geometry, Number, Paint, Type, Unit, Value, Vec2, code::values::NativeCost,
 };
 use imbl::{OrdMap, Vector};
 use panko::{DVec2, DVec3};
@@ -207,7 +206,10 @@ impl Camera {
             ("elevation", Value::approx(elevation, Unit::Angle)?),
             ("roll", Value::approx(roll, Unit::Angle)?),
             ("zoom", Value::approx(self.zoom, Unit::Number)?),
-            ("focal_distance", Value::approx(self.focal_distance, Unit::Length)?),
+            (
+                "focal_distance",
+                Value::approx(self.focal_distance, Unit::Length)?,
+            ),
             ("perspective", Value::Bool(self.perspective)),
             ("target", output_vector(self.target, Unit::Length)?),
         ]))

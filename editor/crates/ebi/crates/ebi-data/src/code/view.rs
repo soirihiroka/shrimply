@@ -373,7 +373,10 @@ fn prepare_with_cursors(
     let glyph = make_glyph(revision);
     let mut collapses = BTreeMap::new();
     for (start, end) in document.folded_line_ranges(folded)? {
-        collapses.entry(start).and_modify(|last: &mut usize| *last = (*last).max(end)).or_insert(end);
+        collapses
+            .entry(start)
+            .and_modify(|last: &mut usize| *last = (*last).max(end))
+            .or_insert(end);
     }
     struct RunMeta {
         start: usize,

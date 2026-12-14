@@ -1,18 +1,29 @@
 //! Syntax-only formatting and explicitly requested atomic source replacement.
-use crate::{Args, atomic_file, diagnostic, read_path_bounded};
+use crate::{Args, atomic_file, diagnostic, ensure, read_path_bounded};
 use ebi_lang::{Sources, formatter::format_source, is_source_extension};
 use std::io::Write;
 
+fn format_utf8<'a>(
+    args: &Args,
+    source: &str,
+    bytes: &'a [u8],
+) -> Result<(&'a str, String), String> {
+    let original = std::str::from_utf8(bytes).map_err(|e| format!("source must be UTF-8: {e}"))?;
+    let formatted = format_source(source, original, args.format, args.limits.max_parse_steps)
+        .map_err(|e| diagnostic(&e, args.json))?;
+    Ok((original, formatted))
+}
+
 pub(crate) fn run(args: &Args) -> Result<u8, String> {
-    if args.write
-        && !args
-            .path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(is_source_extension)
-    {
-        return Err("--write only replaces .ebi source files".into());
-    }
+    let is_ebi = args
+        .path
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(is_source_extension);
+    ensure(
+        !args.write || is_ebi,
+        "--write only replaces .ebi source files",
+    )?;
     let limit = args.limits.max_source_bytes;
     let bytes = read_path_bounded(&args.path, limit)?;
     if bytes.len() > limit {
@@ -20,17 +31,16 @@ pub(crate) fn run(args: &Args) -> Result<u8, String> {
             "source exceeds the {limit}-byte formatting input limit"
         ));
     }
-    let original = String::from_utf8(bytes).map_err(|e| format!("source must be UTF-8: {e}"))?;
     let source = args.path.to_str().ok_or("source path must be UTF-8")?;
-    let formatted = format_source(source, &original, args.format, args.limits.max_parse_steps)
-        .map_err(|e| diagnostic(&e, args.json))?;
+    let (original, formatted) = format_utf8(args, source, &bytes)?;
     let changed = formatted != original;
     if args.write && changed {
         let target = args.path.canonicalize().map_err(|e| e.to_string())?;
         let metadata = std::fs::metadata(&target).map_err(|e| e.to_string())?;
-        if !metadata.is_file() || metadata.permissions().readonly() {
-            return Err("source is not a writable regular file".into());
-        }
+        ensure(
+            metadata.is_file() && !metadata.permissions().readonly(),
+            "source is not a writable regular file",
+        )?;
         atomic_file(&target, ".ebi-fmt-", "", |temp| {
             temp.write_all(formatted.as_bytes())
                 .map_err(|e| e.to_string())?;
@@ -38,12 +48,10 @@ pub(crate) fn run(args: &Args) -> Result<u8, String> {
                 .set_permissions(metadata.permissions())
                 .map_err(|e| e.to_string())?;
             temp.as_file().sync_all().map_err(|e| e.to_string())?;
-            if read_path_bounded(&target, limit)? != original.as_bytes() {
-                return Err(
-                    "source changed while formatting; retry after the current edit is saved".into(),
-                );
-            }
-            Ok(())
+            ensure(
+                read_path_bounded(&target, limit)? == original.as_bytes(),
+                "source changed while formatting; retry after the current edit is saved",
+            )
         })
         .map_err(|e| format!("cannot publish formatted source: {e}"))?;
     }
@@ -76,9 +84,7 @@ pub(crate) fn check_lint(
     lint: &mut ebi_lang::LintReport,
 ) -> Result<(), String> {
     let bytes = sources.read(entry)?;
-    let original = std::str::from_utf8(&bytes).map_err(|e| format!("source must be UTF-8: {e}"))?;
-    let formatted = format_source(entry, original, args.format, args.limits.max_parse_steps)
-        .map_err(|e| diagnostic(&e, args.json))?;
+    let (original, formatted) = format_utf8(args, entry, &bytes)?;
     if formatted != original {
         lint.diagnostics.push(ebi_lang::LintDiagnostic {
             severity: ebi_lang::LintSeverity::Warning,

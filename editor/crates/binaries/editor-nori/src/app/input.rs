@@ -201,7 +201,9 @@ impl App {
 
     pub(super) fn motion(&mut self, position: Vec2) {
         let previous = self.ui.pointer.position.replace(position);
-        self.ui.controls.motion(position);
+        self.ui
+            .controls
+            .motion(position, self.ui.touch_pointer.is_some());
         let pressed = self.ui.pointer.pressed;
         if let Some(list) = self.scroll_target(None) {
             if pressed {
@@ -450,9 +452,16 @@ impl App {
         }
     }
 
-    fn cancel_touch_scroll(&mut self) {
+    pub(super) fn cancel_touch_scroll(&mut self) {
         if let Some(popup) = &mut self.ui.dropdown {
             popup.state.swipe.end(true, 0.);
+        }
+        if self.ui.touch_scroll.take_pressed() {
+            self.ui.pointer.pressed = false;
+            self.ui.cancel_controls();
+            if self.ui.touch_pointer.is_none() {
+                self.ui.pointer.position = None;
+            }
         }
         self.ui.touch_scroll = Default::default();
     }
@@ -576,12 +585,14 @@ impl App {
             self.stop_auto_scroll(Some(position));
             return;
         }
+        // AOSP View.handleScrollBarDragging: only real mouse primary presses drag visible scrollbars.
         if primary
+            && (!press || native)
             && self
                 .scroll_target(press.then_some(position))
                 .is_some_and(|list| {
                     if press {
-                        list.begin_drag(position)
+                        list.hit(position) && list.begin_drag(position)
                     } else {
                         list.end_drag()
                     }
@@ -1043,7 +1054,14 @@ impl App {
     }
 
     pub(super) fn advance_scroll(&mut self) -> bool {
-        if let Some((origin, delta)) = self.ui.touch_scroll.advance(Instant::now()) {
+        let now = Instant::now();
+        if let Some(origin) = self.ui.touch_scroll.poll_press(now) {
+            self.ui.pointer.position = Some(origin);
+            self.ui.pointer.pressed = true;
+            self.ui.controls.dispatch(ControlEvent::Press(origin));
+            return true;
+        }
+        if let Some((origin, delta)) = self.ui.touch_scroll.advance(now) {
             if self.scroll_axes(origin).is_none() {
                 self.cancel_touch_scroll();
                 return false;
@@ -1431,11 +1449,18 @@ impl App {
                                 property::numeric(control.kind) && control.value_editable()
                             })))
                     {
+                        let _ = self.ui.touch_scroll.take_pressed();
+                        self.ui.touch_scroll = Default::default();
                         self.ui.touch_pointer = Some(id);
                         self.motion(origin);
                         self.mouse(event_loop, MouseButton::Left, true, false);
                         self.motion(point);
                     } else if let Some((origin, delta)) = self.ui.touch_scroll.motion(point, now) {
+                        if self.ui.touch_scroll.take_pressed() {
+                            self.ui.pointer.pressed = false;
+                            self.ui.cancel_controls();
+                            self.leave();
+                        }
                         if let Some(popup) = &mut self.ui.dropdown
                             && let Some(bounds) = popup.state.bounds
                             && popup.state.swipe.drag(point - origin, bounds.height())
@@ -1457,6 +1482,7 @@ impl App {
                         .dropdown
                         .as_mut()
                         .and_then(|popup| popup.state.swipe.end(cancelled, velocity.y));
+                    let had_press = self.ui.touch_scroll.take_pressed();
                     let tap = self
                         .ui
                         .touch_scroll
@@ -1467,12 +1493,17 @@ impl App {
                     self.end_pull(cancelled);
                     if let Some(origin) = tap {
                         // Scroll arbitration deferred this contact until release.
-                        // Preserve its source during the whole activation.
+                        // Preserve its source during the whole activation; Press keeps
+                        // any already-running CheckForTap ripple without restarting it.
                         self.ui.touch_pointer = Some(id);
                         self.motion(origin);
                         self.mouse(event_loop, MouseButton::Left, true, false);
                         self.mouse(event_loop, MouseButton::Left, false, false);
                         self.ui.touch_pointer = None;
+                        self.leave();
+                    } else if had_press {
+                        self.ui.pointer.pressed = false;
+                        self.ui.cancel_controls();
                         self.leave();
                     }
                 }
@@ -1535,14 +1566,9 @@ impl App {
                     )
                 )
                 && self.text_hit(point).is_none_or(|action| {
-                    self.text_field_for(Some(action)).is_some_and(|field| {
-                        (field.is_read_only() || field.is_multiline())
-                            && !field.scrollbar_hit(point)
-                    })
+                    self.text_field_for(Some(action))
+                        .is_some_and(|field| field.is_read_only() || field.is_multiline())
                 })
-                && !self
-                    .scroll_target(Some(point))
-                    .is_some_and(|list| list.hit(point))
             {
                 if let Some(popup) = &mut self.ui.dropdown {
                     popup

@@ -359,14 +359,46 @@ pub(crate) fn math_function(
 }
 
 pub(crate) const RELATIONS: &[(&str, Relation, &str)] = &[
-    ("above", Relation::Above, "Build a layout predicate requiring one element to lie above another with the optional gap."),
-    ("below", Relation::Below, "Build a layout predicate requiring one element to lie below another with the optional gap."),
-    ("left_of", Relation::LeftOf, "Build a layout predicate requiring one element to lie left of another with the optional gap."),
-    ("right_of", Relation::RightOf, "Build a layout predicate requiring one element to lie right of another with the optional gap."),
-    ("overlaps", Relation::Overlaps, "Build a layout predicate requiring two elements' bounds to intersect."),
-    ("disjoint", Relation::Disjoint, "Build a layout predicate requiring two elements to remain separated."),
-    ("contains", Relation::Contains, "Build a layout predicate requiring the first element to enclose the second with the optional inset."),
-    ("touches", Relation::Touches, "Build a layout predicate requiring two bounds to touch within the specified tolerance."),
+    (
+        "above",
+        Relation::Above,
+        "Build a layout predicate requiring one element to lie above another with the optional gap.",
+    ),
+    (
+        "below",
+        Relation::Below,
+        "Build a layout predicate requiring one element to lie below another with the optional gap.",
+    ),
+    (
+        "left_of",
+        Relation::LeftOf,
+        "Build a layout predicate requiring one element to lie left of another with the optional gap.",
+    ),
+    (
+        "right_of",
+        Relation::RightOf,
+        "Build a layout predicate requiring one element to lie right of another with the optional gap.",
+    ),
+    (
+        "overlaps",
+        Relation::Overlaps,
+        "Build a layout predicate requiring two elements' bounds to intersect.",
+    ),
+    (
+        "disjoint",
+        Relation::Disjoint,
+        "Build a layout predicate requiring two elements to remain separated.",
+    ),
+    (
+        "contains",
+        Relation::Contains,
+        "Build a layout predicate requiring the first element to enclose the second with the optional inset.",
+    ),
+    (
+        "touches",
+        Relation::Touches,
+        "Build a layout predicate requiring two bounds to touch within the specified tolerance.",
+    ),
 ];
 
 pub(crate) fn relationship(

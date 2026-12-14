@@ -27,24 +27,6 @@ pub(crate) fn js_pair(a: &str, b: &str) -> js_sys::Array {
     js_sys::Array::of2(&JsValue::from_str(a), &JsValue::from_str(b))
 }
 
-macro_rules! wait_video {
-    ($ready:expr, $timeout:expr) => {{
-        let mut ready = false;
-        for _ in 0..VIDEO_WAIT_ATTEMPTS {
-            if $ready {
-                ready = true;
-                break;
-            }
-            wait_for_video_progress().await?;
-        }
-        if ready {
-            Ok(())
-        } else {
-            Err(JsError::new($timeout))
-        }
-    }};
-}
-
 #[wasm_bindgen]
 pub fn configure_video_worker(url: String) -> Result<(), JsError> {
     ika::video::configure_worker(url).map_err(js_err)
@@ -115,7 +97,7 @@ impl WebGpuSurface {
         let (w, h) = (canvas.width().max(1), canvas.height().max(1));
         let surface = instance
             .create_surface(wgpu::SurfaceTarget::Canvas(canvas))
-            .map_err(|e| JsError::new(&format!("Create Ebi WebGPU canvas: {e}")))?;
+            .map_err(|e| js_err(format_args!("Create Ebi WebGPU canvas: {e}")))?;
         let mut config = surface
             .get_default_config(adapter, w, h)
             .ok_or_else(|| JsError::new("WebGPU cannot present to this canvas"))?;
@@ -126,7 +108,7 @@ impl WebGpuSurface {
     pub(crate) fn validate(device: &wgpu::Device, width: u32, height: u32) -> Result<(), JsError> {
         let max = device.limits().max_texture_dimension_2d;
         if width == 0 || height == 0 || width.max(height) > max {
-            return Err(JsError::new(&format!(
+            return Err(js_err(format_args!(
                 "Ebi canvas dimensions must be between 1 and {max} pixels"
             )));
         }
@@ -161,26 +143,20 @@ impl WebGpuSurface {
         render: impl FnOnce(&mut GpuRenderer, &wgpu::TextureView) -> Result<T, String>,
     ) -> Result<Option<T>, JsError> {
         graphics.playback.ready()?;
+        use wgpu::CurrentSurfaceTexture as SurfaceTex;
         let texture = match self.surface.get_current_texture() {
-            wgpu::CurrentSurfaceTexture::Success(frame)
-            | wgpu::CurrentSurfaceTexture::Suboptimal(frame) => frame,
-            wgpu::CurrentSurfaceTexture::Outdated => {
+            SurfaceTex::Success(frame) | SurfaceTex::Suboptimal(frame) => frame,
+            SurfaceTex::Outdated => {
                 self.surface.configure(&graphics.device, &self.config);
                 return Ok(None);
             }
-            wgpu::CurrentSurfaceTexture::Timeout | wgpu::CurrentSurfaceTexture::Occluded => {
-                return Ok(None);
-            }
-            wgpu::CurrentSurfaceTexture::Lost => {
+            SurfaceTex::Timeout | SurfaceTex::Occluded => return Ok(None),
+            SurfaceTex::Lost => {
                 let message = "Ebi WebGPU canvas was lost";
                 graphics.playback.fail(message.into(), true);
                 return Err(JsError::new(message));
             }
-            other => {
-                return Err(JsError::new(&format!(
-                    "Acquire Ebi WebGPU canvas: {other:?}"
-                )));
-            }
+            other => return Err(js_err(format_args!("Acquire Ebi WebGPU canvas: {other:?}"))),
         };
         let view = texture.texture.create_view(&Default::default());
         let output = render(&mut graphics.gpu, &view).map_err(js_err)?;
@@ -245,10 +221,7 @@ impl Player {
 
     /// Prepare first-use material pipelines and initial video samples.
     pub async fn prepare_playback(&mut self, milliseconds: Option<f64>) -> Result<(), JsError> {
-        let scene = self
-            .scene
-            .as_ref()
-            .ok_or_else(|| JsError::new("Load an Ebi module before preparing playback"))?;
+        let scene = self.scene("Load an Ebi module before preparing playback")?;
         if self
             .graphics
             .gpu
@@ -268,13 +241,14 @@ impl Player {
             return self.graphics.playback.ready();
         };
         let time = playback_time(scene.animation(), milliseconds)?;
-        wait_video!(
-            {
-                self.graphics.playback.ready()?;
-                self.renderer.prepare_video_start(scene, time)
-            },
-            "timed out preparing Ebi video"
-        )
+        for _ in 0..VIDEO_WAIT_ATTEMPTS {
+            self.graphics.playback.ready()?;
+            if self.renderer.prepare_video_start(scene, time) {
+                return Ok(());
+            }
+            wait_for_video_progress().await?;
+        }
+        Err(JsError::new("timed out preparing Ebi video"))
     }
 
     /// Paint the visible text runs of a read-only inspector onto this canvas.
@@ -327,12 +301,14 @@ impl Player {
         if !wait_for_frame {
             return self.draw_with_bakes(time, mode).await;
         }
-        wait_video!(
-            self.draw_with_bakes(time, mode).await?,
-            "timed out presenting an Ebi frame"
-        )?;
-        self.graphics.playback.wait_for_pending(0).await?;
-        Ok(true)
+        for _ in 0..VIDEO_WAIT_ATTEMPTS {
+            if self.draw_with_bakes(time, mode).await? {
+                self.graphics.playback.wait_for_pending(0).await?;
+                return Ok(true);
+            }
+            wait_for_video_progress().await?;
+        }
+        Err(JsError::new("timed out presenting an Ebi frame"))
     }
 
     #[wasm_bindgen(getter)]
@@ -387,11 +363,12 @@ async fn wait_for_video_progress() -> Result<(), JsError> {
 }
 
 impl Player {
+    fn scene(&self, message: &str) -> Result<&Scene, JsError> {
+        self.scene.as_ref().ok_or_else(|| JsError::new(message))
+    }
+
     fn animation(&self) -> Result<&Animation, JsError> {
-        self.scene
-            .as_ref()
-            .map(Scene::animation)
-            .ok_or_else(|| JsError::new("Load an Ebi module before drawing"))
+        Ok(self.scene("Load an Ebi module before drawing")?.animation())
     }
 
     async fn draw_with_bakes(&mut self, time: Fraction, mode: VideoMode) -> Result<bool, JsError> {
@@ -436,10 +413,7 @@ impl Player {
         mode: VideoMode,
     ) -> Result<Option<Arc<Recording>>, JsError> {
         self.graphics.playback.ready()?;
-        let scene = self
-            .scene
-            .as_ref()
-            .ok_or_else(|| JsError::new("Load an Ebi module before drawing"))?;
+        let scene = self.scene("Load an Ebi module before drawing")?;
         let options = Options {
             width: self.surface.config.width,
             height: self.surface.config.height,
@@ -529,7 +503,7 @@ impl Graphics {
                 ..Default::default()
             })
             .await
-            .map_err(|e| JsError::new(&format!("Create Ebi WebGPU device: {e}")))?;
+            .map_err(|e| js_err(format_args!("Create Ebi WebGPU device: {e}")))?;
         if let Some((w, h)) = raw_size {
             WebGpuSurface::validate(&device, w, h)?;
         }
@@ -549,7 +523,7 @@ impl Graphics {
             instance,
         };
         if let Some(error) = validation.pop().await {
-            return Err(JsError::new(&format!(
+            return Err(js_err(format_args!(
                 "Configure Ebi WebGPU renderer: {error}"
             )));
         }

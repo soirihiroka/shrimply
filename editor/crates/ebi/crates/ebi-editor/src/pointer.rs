@@ -1,5 +1,5 @@
-use super::{EditorBuffer, byte_at_utf16, context, identifier, line_at};
-use ebi_lang::core::code::Highlight;
+use super::{EditorBuffer, byte_at_utf16, identifier, line_at};
+use ebi_lang::{core::code::Highlight, editing::highlight_at};
 use serde::Deserialize;
 use std::{ops::Range, time::Duration};
 use unicode_segmentation::UnicodeSegmentation;
@@ -42,11 +42,9 @@ impl Pointer {
     pub fn from_json(json: &str) -> Result<Self, serde_json::Error> {
         serde_json::from_str(json)
     }
-
     pub fn time(self) -> Duration {
         Duration::try_from_secs_f64(self.time / 1000.0).unwrap_or_default()
     }
-
     fn position(self) -> [f32; 2] {
         [self.x, self.y]
     }
@@ -85,11 +83,9 @@ impl Touch {
     fn moved(&self, pointer: Pointer) -> bool {
         (pointer.x - self.down.x).hypot(pointer.y - self.down.y) >= TOUCH_SLOP
     }
-
     fn can_select(&self, pointer: Pointer) -> bool {
         self.down.id == pointer.id && !self.scrolling && !self.moved(pointer)
     }
-
     fn held(&self, pointer: Pointer) -> bool {
         pointer.time().saturating_sub(self.down.time()) >= TOUCH_HOLD
     }
@@ -106,20 +102,14 @@ impl PointerState {
     pub(crate) fn clear_press(&mut self) {
         self.press = None;
     }
-
     pub(crate) fn clear(&mut self) {
-        self.press = None;
-        self.mouse = None;
-        self.touch = None;
+        *self = Self::default();
     }
-
     pub(crate) fn active(&self) -> bool {
         self.mouse.is_some() || self.touch.is_some()
     }
-
     fn take_touch(&mut self, id: i32) -> Option<Touch> {
-        self.touch.as_ref().filter(|t| t.down.id == id)?;
-        self.touch.take()
+        self.touch.take_if(|t| t.down.id == id)
     }
 }
 
@@ -188,17 +178,16 @@ impl EditorBuffer {
 
     pub fn pointer_up(&mut self, pointer: Pointer) -> bool {
         if !pointer.touch {
-            if self.pointer.mouse == Some(pointer.id) {
-                self.pointer.mouse = None;
-            }
+            self.pointer.mouse.take_if(|&mut id| id == pointer.id);
             return false;
         }
-        let Some(touch) = self.pointer.take_touch(pointer.id) else {
+        let Some(touch) = self
+            .pointer
+            .take_touch(pointer.id)
+            .filter(|t| t.can_select(pointer))
+        else {
             return false;
         };
-        if !touch.can_select(pointer) {
-            return false;
-        }
         if touch.held(pointer) {
             self.pointer_hold(pointer.offset);
         } else {
@@ -312,14 +301,18 @@ impl EditorBuffer {
         if count == 3 {
             let mut line = line_at(self.source(), offset);
             line.end += usize::from(line.end < self.source().len());
-            line
-        } else {
-            self.parse_if_needed();
-            let source = &self.core.source;
-            let highlights = &self.parsed.as_ref().expect("editor syntax").1;
-            delimiter_contents(source, highlights, offset)
-                .unwrap_or_else(|| code_word(source, offset))
+            return line;
         }
+        self.context();
+        let source = &self.core.source;
+        let highlights = &self.parsed.as_ref().expect("editor syntax").1;
+        let brackets = self
+            .context
+            .as_ref()
+            .expect("editor context")
+            .code_brackets();
+        delimiter_contents(source, highlights, brackets, offset)
+            .unwrap_or_else(|| code_word(source, offset))
     }
 }
 
@@ -347,41 +340,38 @@ fn code_word(source: &str, offset: usize) -> Range<usize> {
 fn delimiter_contents(
     source: &str,
     highlights: &[Highlight],
+    brackets: &[[Range<usize>; 2]],
     offset: usize,
 ) -> Option<Range<usize>> {
     let bytes = source.as_bytes();
     let before = offset.checked_sub(1).and_then(|at| bytes.get(at)).copied();
     let after = bytes.get(offset).copied();
-    if matches!(before, Some(b'\'' | b'"')) || matches!(after, Some(b'\'' | b'"')) {
-        for span in highlights.iter().filter(|span| {
-            span.kind.as_ref() == "string" && span.start <= offset && offset <= span.end
-        }) {
-            let value = &source[span.start..span.end];
-            let Some(quote) = value.find(['\'', '"']) else {
-                continue;
-            };
-            let rest = &value[quote..];
-            let length = if rest.starts_with("\"\"\"") || rest.starts_with("'''") {
-                3
-            } else {
-                1
-            };
-            if rest.len() < length * 2 || !rest.ends_with(&rest[..length]) {
-                continue;
-            }
+    if (matches!(before, Some(b'\'' | b'"')) || matches!(after, Some(b'\'' | b'"')))
+        && let Some(span) =
+            highlight_at(highlights, offset, false).filter(|s| s.kind.as_ref() == "string")
+        && let Some(quote) = source[span.start..span.end].find(['\'', '"'])
+    {
+        let rest = &source[span.start + quote..span.end];
+        let length = if rest.starts_with("\"\"\"") || rest.starts_with("'''") {
+            3
+        } else {
+            1
+        };
+        if rest.len() >= length * 2 && rest.ends_with(&rest[..length]) {
             let range = span.start + quote + length..span.end - length;
             if offset == range.start || offset == range.end {
                 return Some(range);
             }
         }
     }
-    if !matches!(before, Some(b'(' | b'[' | b'{')) && !matches!(after, Some(b')' | b']' | b'}')) {
-        return None;
-    }
-    context::delimiter_pairs(source, highlights)
-        .into_iter()
-        .find(|[start, end]| start + 1 == offset || *end == offset)
-        .map(|[start, end]| start + 1..end)
+    (matches!(before, Some(b'(' | b'[' | b'{')) || matches!(after, Some(b')' | b']' | b'}')))
+        .then(|| {
+            brackets
+                .iter()
+                .find(|[open, close]| open.end == offset || close.start == offset)
+                .map(|[open, close]| open.end..close.start)
+        })
+        .flatten()
 }
 
 #[cfg(test)]

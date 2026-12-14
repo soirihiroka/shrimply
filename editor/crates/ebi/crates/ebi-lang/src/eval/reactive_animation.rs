@@ -460,7 +460,11 @@ impl Runtime<'_, '_> {
         depth: usize,
     ) -> Result<NodeId, Diagnostic> {
         if depth > self.limits.max_call_depth {
-            return self.fail("S303", "retained signal expression exceeds the bounded call-depth limit", expr.span);
+            return self.fail(
+                "S303",
+                "retained signal expression exceeds the bounded call-depth limit",
+                expr.span,
+            );
         }
         if let Some(signal) = self.observed_signal(expr) {
             return self.lower_reactive(signal.id, expr.span, depth + 1);

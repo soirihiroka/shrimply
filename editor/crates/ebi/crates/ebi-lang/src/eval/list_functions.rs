@@ -216,10 +216,24 @@ impl Runtime<'_, '_> {
         let source = self.module.clone();
         let mut append = |value: Value| -> Result<(), Diagnostic> {
             if output.len() >= max_values {
-                return Err(Diagnostic::new("S303", format!("{} output exceeds the list item limit {max_values}", builtin.name), &source, span));
+                return Err(Diagnostic::new(
+                    "S303",
+                    format!(
+                        "{} output exceeds the list item limit {max_values}",
+                        builtin.name
+                    ),
+                    &source,
+                    span,
+                ));
             }
-            ebi_core::value_budget::charge_with_budget(&value, &mut bytes, &mut values, max_depth, &mut shared)
-                .map_err(|e| Diagnostic::new("S303", e, &source, span))?;
+            ebi_core::value_budget::charge_with_budget(
+                &value,
+                &mut bytes,
+                &mut values,
+                max_depth,
+                &mut shared,
+            )
+            .map_err(|e| Diagnostic::new("S303", e, &source, span))?;
             output.push_back(value);
             Ok(())
         };
@@ -302,8 +316,7 @@ impl Runtime<'_, '_> {
                 Reduce | Fold | Scan => {
                     accumulator = called;
                     if definition.operation == Scan {
-                        append(accumulator.as_ref().expect("callback accumulator").clone())
-                            ?;
+                        append(accumulator.as_ref().expect("callback accumulator").clone())?;
                     }
                 }
                 Any | All | Find | Position => {
@@ -324,13 +337,11 @@ impl Runtime<'_, '_> {
                 Enumerate => append(Value::record([
                     ("index", Value::scalar(position as u64)),
                     ("value", item.clone()),
-                ]))
-                ?,
+                ]))?,
                 Zip => append(Value::record([
                     ("left", item.clone()),
                     ("right", other.expect("zip input")[position].clone()),
-                ]))
-                ?,
+                ]))?,
                 Sort | Unique => {
                     let key = Key::new(called.as_ref().unwrap_or(item)).map_err(|r| {
                         self.error("S305", format!("{} key: {r}", builtin.name), span)

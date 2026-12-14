@@ -9,9 +9,9 @@ use std::{
     sync::Arc,
 };
 
-const SEVERITY_ERROR: u8 = 1;
-const SEVERITY_WARNING: u8 = 2;
-const SEVERITY_HINT: u8 = 4;
+const SEV_ERROR: u8 = 1;
+const SEV_WARN: u8 = 2;
+const SEV_HINT: u8 = 4;
 const STATIC_LAYOUT_BYTES: usize = 8 * 1024 * 1024;
 const STATIC_LAYOUT_ENTRIES: usize = 64;
 const STATIC_LAYOUT_OPERATIONS: u64 = 10_000;
@@ -107,13 +107,12 @@ impl Sources for WorkspaceSources<'_> {
 }
 
 fn open_by_path<'a>(
-    documents: &'a BTreeMap<String, OpenDocument>,
+    docs: &'a BTreeMap<String, OpenDocument>,
     canonical_path: &Path,
 ) -> Option<(&'a str, &'a OpenDocument)> {
-    documents
-        .iter()
+    docs.iter()
         .find(|(_, d)| d.path == canonical_path)
-        .map(|(uri, doc)| (uri.as_str(), doc))
+        .map(|(u, d)| (u.as_str(), d))
 }
 
 fn dependency_paths<V>(root: &Path, dependencies: &BTreeMap<String, V>) -> BTreeSet<PathBuf> {
@@ -148,13 +147,9 @@ impl Workspace {
             .ok_or_else(|| "document is not open".into())
     }
 
-    pub(crate) fn doc_at(
-        &self,
-        uri: &str,
-        position: &Value,
-    ) -> Result<(&OpenDocument, usize), String> {
+    pub(crate) fn doc_at(&self, uri: &str, pos: &Value) -> Result<(&OpenDocument, usize), String> {
         let opened = self.open_doc(uri)?;
-        Ok((opened, opened.document.offset(position)?))
+        Ok((opened, opened.document.offset(pos)?))
     }
 
     pub fn root(&self, path: &Path) -> PathBuf {
@@ -195,7 +190,7 @@ impl Workspace {
     pub fn refresh(&mut self, changed: Option<&str>) -> Vec<Value> {
         let changed_paths = changed
             .and_then(|uri| text::path(uri).ok())
-            .map(|path| BTreeSet::from([canonical(&path), path]))
+            .map(|p| BTreeSet::from([canonical(&p), p]))
             .unwrap_or_default();
         let affected: Vec<_> = self
             .documents
@@ -211,17 +206,20 @@ impl Workspace {
             .collect();
         for uri in affected {
             self.layouts.remove(&uri);
-            if let Err(error) = self.analyze(&uri) {
+            if let Err(err) = self.analyze(&uri) {
                 let doc = &self.documents[&uri];
-                let range = doc.document.range(Default::default());
+                let d = diagnostic_json(
+                    doc.document.range(Default::default()),
+                    SEV_ERROR,
+                    "LSP001",
+                    &err,
+                    false,
+                );
                 self.analyses.insert(
                     uri.clone(),
                     Analysis {
                         root: self.root(&doc.path),
-                        diagnostics: BTreeMap::from([(
-                            uri,
-                            vec![diagnostic_json(range, SEVERITY_ERROR, "LSP001", &error, false)],
-                        )]),
+                        diagnostics: BTreeMap::from([(uri, vec![d])]),
                         failed: true,
                         ..Default::default()
                     },
@@ -230,9 +228,9 @@ impl Workspace {
         }
         let mut combined: BTreeMap<String, Vec<Value>> = BTreeMap::new();
         for analysis in self.analyses.values() {
-            for (uri, diagnostics) in &analysis.diagnostics {
+            for (uri, diags) in &analysis.diagnostics {
                 let target = combined.entry(uri.clone()).or_default();
-                for d in diagnostics {
+                for d in diags {
                     if !target.contains(d) {
                         target.push(d.clone());
                     }
@@ -269,7 +267,7 @@ impl Workspace {
             .map_err(|e| e.to_string())?
             .to_str()
             .ok_or("document path must be UTF-8")?
-            .replace('\', "/");
+            .replace('\\', "/");
         let mut sources = WorkspaceSources {
             files: FileSources::new(&root)?,
             root: &root,
@@ -288,36 +286,31 @@ impl Workspace {
             ..Default::default()
         };
         let mut closed = BTreeMap::new();
-        let mut push_diag = |source: &str,
-                             span,
-                             severity,
-                             code: &str,
-                             msg: &str,
-                             unnecessary|
-         -> Result<(), String> {
-            let diag_uri = self.uri_for_path(&root.join(source))?;
-            let range = self.diagnostic_range(&diag_uri, span, &mut closed);
-            analysis
-                .diagnostics
-                .entry(diag_uri)
-                .or_default()
-                .push(diagnostic_json(range, severity, code, msg, unnecessary));
-            Ok(())
-        };
+        let mut push_diag =
+            |source: &str, span, sev, code: &str, msg: &str, unnecessary| -> Result<(), String> {
+                let diag_uri = self.uri_for_path(&root.join(source))?;
+                let range = self.diagnostic_range(&diag_uri, span, &mut closed);
+                analysis
+                    .diagnostics
+                    .entry(diag_uri)
+                    .or_default()
+                    .push(diagnostic_json(range, sev, code, msg, unnecessary));
+                Ok(())
+            };
         match result {
             Ok(report) => {
                 analysis.modules = report.modules;
                 analysis.dependencies = dependency_paths(&root, &report.dependencies);
                 for d in report.diagnostics {
-                    let severity = match d.severity {
-                        LintSeverity::Error => SEVERITY_ERROR,
-                        LintSeverity::Warning => SEVERITY_WARNING,
-                        LintSeverity::Unused => SEVERITY_HINT,
+                    let sev = match d.severity {
+                        LintSeverity::Error => SEV_ERROR,
+                        LintSeverity::Warning => SEV_WARN,
+                        LintSeverity::Unused => SEV_HINT,
                     };
                     push_diag(
                         &d.source,
                         d.span,
-                        severity,
+                        sev,
                         &d.code,
                         &d.message,
                         d.is_unnecessary(),
@@ -329,7 +322,7 @@ impl Workspace {
                 push_diag(
                     &d.source,
                     d.span,
-                    SEVERITY_ERROR,
+                    SEV_ERROR,
                     &d.code,
                     &d.message,
                     d.code == "S112",
@@ -347,7 +340,6 @@ impl Workspace {
                             .ok()
                     })
                     .flatten();
-                drop(sources);
                 analysis.pending_calls = recovery.pending_calls;
                 if let Some(report) = recovered {
                     analysis.modules = report.modules;
@@ -357,7 +349,7 @@ impl Workspace {
                     analysis.dependencies = dependency_paths(&root, &report.dependencies);
                 } else {
                     analysis.modules.insert(
-                        entry,
+                        analysis.entry.clone(),
                         AnalyzedModule {
                             ast: Arc::new(recovery.module),
                             checked: Arc::default(),
@@ -529,23 +521,21 @@ fn collect_utility_diagnostics(
                 }
             }
             for (prev, keys, redundant) in replaced.into_values() {
+                let kind = if redundant { "repeated" } else { "overridden" };
+                let msg = format!(
+                    "utility '{}' is {kind} by later '{}' for {}; remove the unnecessary setting",
+                    prev.name,
+                    attr.name,
+                    keys.join(", ")
+                );
                 let mut item = diagnostic_json(
                     document.document.range(prev.span),
-                    SEVERITY_WARNING,
+                    SEV_WARN,
                     "U001",
-                    &format!(
-                        "utility '{}' is {} by later '{}' for {}; remove the unnecessary setting",
-                        prev.name,
-                        if redundant { "repeated" } else { "overridden" },
-                        attr.name,
-                        keys.join(", ")
-                    ),
+                    &msg,
                     false,
                 );
-                item["relatedInformation"] = json!([{
-                    "location": {"uri": uri, "range": document.document.range(attr.span)},
-                    "message": "Later utility takes precedence here"
-                }]);
+                item["relatedInformation"] = json!([{"location":{"uri":uri,"range":document.document.range(attr.span)},"message":"Later utility takes precedence here"}]);
                 diagnostics.entry(uri.into()).or_default().push(item);
             }
         }

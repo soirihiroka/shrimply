@@ -7,7 +7,6 @@ compile_error!("Ebi Presenter supports Linux and macOS");
 use player::Player;
 use std::{path::Path, process::ExitCode};
 
-const WINDOW_SIZE: (i32, i32) = (960, 540);
 const USAGE: &str = "Usage: ebi-presenter <deck.ebi>";
 
 fn run() -> Result<(), String> {
@@ -16,15 +15,15 @@ fn run() -> Result<(), String> {
     if args.next().is_some() {
         return Err(USAGE.into());
     }
-    if arg == "--help" || arg == "-h" {
-        println!(
+    match arg.to_str() {
+        Some("--help" | "-h") => println!(
             "{USAGE}\nRight, Page Down, or Space go forward. Left or Page Up go back. F11 toggles fullscreen."
-        );
-    } else if arg == "--version" || arg == "-V" {
-        println!("ebi-presenter {}", env!("CARGO_PKG_VERSION"));
-    } else {
-        let (name, player) = Player::open(Path::new(&arg))?;
-        window::run(&format!("{name} — Ebi Presenter"), player)?;
+        ),
+        Some("--version" | "-V") => println!("ebi-presenter {}", env!("CARGO_PKG_VERSION")),
+        _ => {
+            let (name, player) = Player::open(Path::new(&arg))?;
+            window::run(&format!("{name} — Ebi Presenter"), player)?;
+        }
     }
     Ok(())
 }

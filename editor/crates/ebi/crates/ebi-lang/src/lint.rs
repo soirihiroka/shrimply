@@ -160,7 +160,11 @@ fn expensive(expression: &Expr, checked: &crate::CheckedModule) -> Option<&'stat
     let ExprKind::Call { callee, args, .. } = &expression.kind else {
         return None;
     };
-    if checked.native_methods.get(&crate::ast::span_key(callee.span)).is_some_and(|m| m.materializes) {
+    if checked
+        .native_methods
+        .get(&crate::ast::span_key(callee.span))
+        .is_some_and(|m| m.materializes)
+    {
         return Some("SQLite DataFrame/Series materialization");
     }
     let builtin = crate::timing::builtin_call(callee, args, &checked.native_methods)?.builtin;

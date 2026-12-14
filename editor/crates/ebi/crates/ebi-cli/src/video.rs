@@ -1,5 +1,5 @@
 //! Exact-time Ebi video export with the host GPU encoder or standalone FFmpeg.
-use crate::{Args, atomic_file, elapsed_micros, parent_dir, prepare_scene, read_bounded};
+use crate::{Args, atomic_file, elapsed_micros, ensure, parent_dir, prepare_scene, read_bounded};
 use ebi_lang::Prepared;
 use ebi_render::Renderer;
 use serde_json::{Value, json};
@@ -22,7 +22,11 @@ pub struct VideoExport<'a> {
     pub prepared: Prepared,
 }
 
-type HardwareEncoder = (&'static str, &'static [&'static str], &'static [&'static str]);
+type HardwareEncoder = (
+    &'static str,
+    &'static [&'static str],
+    &'static [&'static str],
+);
 
 const ENCODERS: &[HardwareEncoder] = &[
     ("h264_nvenc", &[], &["-pix_fmt", "yuv420p"]),
@@ -43,19 +47,18 @@ pub(super) fn render(
     args: &Args,
     native: Option<NativeExport>,
 ) -> Result<Value, String> {
-    if args.time.is_some() || args.frame != 0 {
-        return Err(
-            "video renders the whole timeline; --time and --frame select a single PNG with render"
-                .into(),
-        );
-    }
+    ensure(
+        args.time.is_none() && args.frame == 0,
+        "video renders the whole timeline; --time and --frame select a single PNG with render",
+    )?;
     let output = args
         .output
         .as_deref()
         .ok_or("video requires --output PATH.mp4")?;
-    if output.extension().and_then(|s| s.to_str()) != Some("mp4") {
-        return Err("video supports H.264 MP4; use an .mp4 output path".into());
-    }
+    ensure(
+        output.extension().and_then(|s| s.to_str()) == Some("mp4"),
+        "video supports H.264 MP4; use an .mp4 output path",
+    )?;
     if let Ok(canon) = output.canonicalize() {
         let root = parent_dir(&args.path);
         if prepared.dependencies.keys().any(|dep| {
@@ -71,9 +74,10 @@ pub(super) fn render(
     }
     let animation = &prepared.animation;
     let (rate, width, height) = (animation.rate, animation.width, animation.height);
-    if width < 2 || height < 2 || !width.is_multiple_of(2) || !height.is_multiple_of(2) {
-        return Err("H.264 yuv420p requires even width and height, each at least 2 pixels".into());
-    }
+    ensure(
+        width >= 2 && height >= 2 && width.is_multiple_of(2) && height.is_multiple_of(2),
+        "H.264 yuv420p requires even width and height, each at least 2 pixels",
+    )?;
     let duration = args
         .duration
         .or_else(|| (!animation.indefinite).then_some(animation.duration))
@@ -85,9 +89,10 @@ pub(super) fn render(
         ));
     }
     let (encoder, started) = if let Some(export) = native {
-        if args.ffmpeg.is_some() {
-            return Err("--ffmpeg is available in the standalone ebi executable".into());
-        }
+        ensure(
+            args.ffmpeg.is_none(),
+            "--ffmpeg is available in the standalone ebi executable",
+        )?;
         let started = Instant::now();
         (
             export(VideoExport {
@@ -124,8 +129,8 @@ fn ffmpeg(
         let bundled = std::env::current_exe().ok().map(|app| {
             app.with_file_name(format!("shrimply-ffmpeg{}", std::env::consts::EXE_SUFFIX))
         });
-        let dev = std::env::var_os("FFMPEG_DIR").map(|prefix| {
-            PathBuf::from(prefix).join(if cfg!(windows) {
+        let dev = std::env::var_os("FFMPEG_DIR").map(|p| {
+            PathBuf::from(p).join(if cfg!(windows) {
                 "tools/ffmpeg/ffmpeg.exe"
             } else {
                 "bin/ffmpeg"
@@ -241,8 +246,11 @@ fn encode(
         let result = (|| {
             let mut input = encoder.stdin.take().ok_or("FFmpeg stdin unavailable")?;
             for index in 0..frames {
-                let frame =
-                    renderer.render_opaque(&scene, scene.animation().frame_time(index)?, &options)?;
+                let frame = renderer.render_opaque(
+                    &scene,
+                    scene.animation().frame_time(index)?,
+                    &options,
+                )?;
                 input
                     .write_all(&frame.rgba)
                     .map_err(|e| format!("FFmpeg frame {index}: {e}"))?;

@@ -199,7 +199,9 @@ pub fn evaluate_with(
             Some(false) => Err(result(
                 Evidence::Refuted,
                 if single {
-                    format!("{describe}; found left={a:?}, right={b:?} at {t}s. Adjust positions, sizes, or assertion timing.")
+                    format!(
+                        "{describe}; found left={a:?}, right={b:?} at {t}s. Adjust positions, sizes, or assertion timing."
+                    )
                 } else {
                     format!("{describe}; counterexample at {t}s: left={a:?}, right={b:?}")
                 },
@@ -211,7 +213,9 @@ pub fn evaluate_with(
         return match check_at(time, true) {
             Ok((a, b)) => result(
                 Evidence::Proved,
-                format!("{describe}; found left={a:?}, right={b:?} at {time}s. Adjust positions, sizes, or assertion timing."),
+                format!(
+                    "{describe}; found left={a:?}, right={b:?} at {time}s. Adjust positions, sizes, or assertion timing."
+                ),
                 Some(time),
             ),
             Err(v) => v,

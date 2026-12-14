@@ -22,8 +22,9 @@ pub extern "system" fn Java_dev_shrimply_app_NoriActivity_backProgress(
     _: JObject<'_>,
     progress: f32,
     swipe_edge: i32,
+    touch_y: f32,
 ) {
-    shrimply_editor_nori::back_progress(progress, swipe_edge);
+    shrimply_editor_nori::back_progress(progress, swipe_edge, touch_y);
 }
 
 #[unsafe(no_mangle)]

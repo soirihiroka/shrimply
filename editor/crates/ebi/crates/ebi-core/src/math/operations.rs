@@ -163,10 +163,10 @@ pub fn unary_type(op: &str, ty: &Type) -> Result<Type, String> {
 
 fn map_list(
     list: crate::List,
-    inner: Box<Type>,
+    inner: Type,
     apply: impl FnMut(usize, &Value) -> Result<Value, String>,
 ) -> Result<Value, String> {
-    list.try_map_values(*inner, apply).map(Value::List)
+    list.try_map_values(inner, apply).map(Value::List)
 }
 
 pub fn unary(op: &str, value: Value) -> Result<Value, String> {
@@ -185,7 +185,7 @@ pub fn unary(op: &str, value: Value) -> Result<Value, String> {
                 return Ok(value);
             }
             if let (Value::List(list), Type::List(inner, _)) = (value, ty) {
-                return map_list(list, inner, |_, v| unary(op, v.clone()));
+                return map_list(list, *inner, |_, v| unary(op, v.clone()));
             }
             Err("unsupported unary operand".into())
         }
@@ -301,13 +301,13 @@ pub fn binary(op: &str, a: Value, b: Value) -> Result<Value, String> {
                     b.len()
                 ));
             }
-            map_list(a, inner, |i, left| binary(op, left.clone(), b[i].clone()))
+            map_list(a, *inner, |i, left| binary(op, left.clone(), b[i].clone()))
         }
         (Value::List(list), scalar) | (scalar, Value::List(list)) => {
             let Type::List(inner, _) = ty else {
                 unreachable!("checked List result")
             };
-            map_list(list, inner, |_, v| binary(op, v.clone(), scalar.clone()))
+            map_list(list, *inner, |_, v| binary(op, v.clone(), scalar.clone()))
         }
         _ => Err("unsupported arithmetic operands".into()),
     }

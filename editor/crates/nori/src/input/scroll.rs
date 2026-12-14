@@ -4,6 +4,9 @@ use super::{Instant, Vec2, touch_dragged};
 use crate::math::fling;
 use std::time::Duration;
 
+// AOSP ViewConfiguration.TAP_TIMEOUT (100ms): delay pressed feedback inside scrolling containers.
+const TAP_TIMEOUT: Duration = Duration::from_millis(100);
+
 #[derive(Default)]
 pub struct TouchScroll {
     contact: Option<Contact>,
@@ -13,6 +16,8 @@ struct Contact {
     id: u64,
     last: Vec2,
     dragging: bool,
+    pressed: bool,
+    started_at: Instant,
     motion: Motion,
 }
 struct Motion {
@@ -28,6 +33,8 @@ impl TouchScroll {
             id,
             last: origin,
             dragging: false,
+            pressed: false,
+            started_at: now,
             motion: Motion {
                 origin,
                 velocity: Vec2::ZERO,
@@ -37,6 +44,26 @@ impl TouchScroll {
     }
     pub fn owner(&self) -> Option<u64> {
         self.contact.as_ref().map(|c| c.id)
+    }
+    /// Next wake deadline for AOSP View.CheckForTap delayed press feedback.
+    pub fn tap_deadline(&self) -> Option<Instant> {
+        let contact = self.contact.as_ref()?;
+        (!contact.dragging && !contact.pressed).then_some(contact.started_at + TAP_TIMEOUT)
+    }
+    /// Fires once after TAP_TIMEOUT if the finger stayed inside touch slop.
+    pub fn poll_press(&mut self, now: Instant) -> Option<Vec2> {
+        let contact = self.contact.as_mut()?;
+        if !contact.dragging && !contact.pressed && now >= contact.started_at + TAP_TIMEOUT {
+            contact.pressed = true;
+            return Some(contact.motion.origin);
+        }
+        None
+    }
+    /// Returns true if delayed pressed feedback had already been shown and clears it.
+    pub fn take_pressed(&mut self) -> bool {
+        self.contact
+            .as_mut()
+            .is_some_and(|c| std::mem::take(&mut c.pressed))
     }
     /// Before vertical scrolling wins, let a horizontal child claim the
     /// gesture on its first movement outside the tap threshold.

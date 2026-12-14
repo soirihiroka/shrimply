@@ -121,9 +121,10 @@ impl VirtualList {
     }
 
     pub fn hit(&self, point: Vec2) -> bool {
-        self.overlay
-            .bar
-            .is_some_and(|bar| slider::hit_test(bar, self.local(point)))
+        self.overlay.bar.is_some_and(|bar| {
+            (bar.layout.fade.is_none() || self.overlay.slider.visible())
+                && slider::hit_test(bar, self.local(point))
+        })
     }
 
     pub fn begin_drag(&mut self, point: Vec2) -> bool {

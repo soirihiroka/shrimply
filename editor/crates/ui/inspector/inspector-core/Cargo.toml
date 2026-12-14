@@ -48,9 +48,8 @@ uuid = { workspace = true, features = ["v4"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 shrimply-preview-render-vulkan.workspace = true
-shrimply-rpc.workspace = true
+shrimply-rpc = { workspace = true, features = ["db"] }
 tokio.workspace = true
-rusqlite.workspace = true
 shrimply-trust-core.workspace = true
 shrimply-manim-bridge = { workspace = true }
 shrimply-editing-api = { workspace = true, features = ["local"] }

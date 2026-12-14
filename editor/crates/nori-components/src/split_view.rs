@@ -41,6 +41,18 @@ impl SplitView {
         bounds: Rect,
         page: &mut NavigationPage,
         slide: &mut crate::NavigationSlide,
+        draw: impl FnMut(&mut Frame<'_, A, T>, Option<Rect>, Option<Rect>),
+    ) {
+        self.navigate_with_back(ui, bounds, page, slide, None, draw);
+    }
+
+    pub fn navigate_with_back<A: Copy + Eq + Hash, T: Theme>(
+        self,
+        ui: &mut Frame<'_, A, T>,
+        bounds: Rect,
+        page: &mut NavigationPage,
+        slide: &mut crate::NavigationSlide,
+        back: Option<crate::modal::BackPreview>,
         mut draw: impl FnMut(&mut Frame<'_, A, T>, Option<Rect>, Option<Rect>),
     ) {
         if bounds.width() > self.minimum + self.content_minimum {
@@ -54,9 +66,15 @@ impl SplitView {
             *page = NavigationPage::Detail;
             slide.settle(true);
         }
-        slide.show(ui, bounds, *page == NavigationPage::Detail, |ui, detail| {
-            draw(ui, (!detail).then_some(bounds), detail.then_some(bounds));
-        });
+        slide.show_with_back(
+            ui,
+            bounds,
+            *page == NavigationPage::Detail,
+            back,
+            |ui, detail| {
+                draw(ui, (!detail).then_some(bounds), detail.then_some(bounds));
+            },
+        );
     }
 
     pub const fn new(minimum: f32, content_minimum: f32) -> Self {

@@ -182,7 +182,6 @@ impl Recording {
     pub fn rasterize(&self, encode_png: bool) -> Result<Frame, String> {
         gpu::read_frame(self, encode_png, false)
     }
-
 }
 
 /// Independent bounds for calculated states and GPU command recordings.

@@ -483,9 +483,9 @@ impl ShortcutSettings {
         document
     }
 
-    pub fn apply(
+    fn apply_to_keymap(
         &self,
-        store: &SharedPreferences,
+        next: &mut Keymap,
         command: &crate::remote::SettingsCommand,
     ) -> Result<(), String> {
         use crate::remote::SettingsCommand as C;
@@ -500,24 +500,6 @@ impl ShortcutSettings {
                 &[("command", text(cmd.label()).into_owned())],
             )
         };
-        let save_err = |e: &dyn fmt::Display| {
-            text_args(
-                "Could not save shortcuts: %{error}",
-                &[("error", e.to_string())],
-            )
-        };
-        let mut state = store.borrow_mut();
-        let conn = state
-            .conn
-            .as_mut()
-            .ok_or_else(|| text("Shortcut settings are unavailable.").into_owned())?;
-        #[cfg(target_arch = "wasm32")]
-        let tx = conn;
-        #[cfg(not(target_arch = "wasm32"))]
-        let tx = conn
-            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
-            .map_err(|e| save_err(&e))?;
-        let mut next = Keymap::load(Some(&tx));
         match command {
             C::ShortcutSet { key, chord } => {
                 let cmd = lookup(key)?;
@@ -561,14 +543,59 @@ impl ShortcutSettings {
             C::ShortcutResetAll => next.0.clear(),
             _ => return Err(text("Unknown shortcut command").into_owned()),
         }
-        write_string(
-            &tx,
-            SETTINGS_KEY,
-            &serde_json::to_string(&next.0).expect("serialize shortcut settings"),
-        )
-        .map_err(|e| save_err(&e))?;
+        Ok(())
+    }
+
+    pub fn apply(
+        &self,
+        store: &SharedPreferences,
+        command: &crate::remote::SettingsCommand,
+    ) -> Result<(), String> {
+        let save_err = |e: &dyn fmt::Display| {
+            text_args(
+                "Could not save shortcuts: %{error}",
+                &[("error", e.to_string())],
+            )
+        };
+        let mut state = store.borrow_mut();
+        let conn = state
+            .conn
+            .as_mut()
+            .ok_or_else(|| text("Shortcut settings are unavailable.").into_owned())?;
+        #[cfg(target_arch = "wasm32")]
+        let next = {
+            let mut next = Keymap::load(Some(conn));
+            self.apply_to_keymap(&mut next, command)?;
+            write_string(
+                conn,
+                SETTINGS_KEY,
+                &serde_json::to_string(&next.0).expect("serialize shortcut settings"),
+            )
+            .map_err(|e| save_err(&e))?;
+            next
+        };
         #[cfg(not(target_arch = "wasm32"))]
-        tx.commit().map_err(|e| save_err(&e))?;
+        let next = shrimply_rpc::db::run(shrimply_rpc::db::write_tx(
+            conn,
+            |e| save_err(&e),
+            async |tx| {
+                let mut next = Keymap(
+                    crate::read_raw_async(tx, SETTINGS_KEY)
+                        .await
+                        .ok()
+                        .flatten()
+                        .and_then(|v| serde_json::from_str(&v).ok())
+                        .unwrap_or_default(),
+                );
+                self.apply_to_keymap(&mut next, command)?;
+                let encoded =
+                    serde_json::to_string(&next.0).expect("serialize shortcut settings");
+                crate::write_string_async(tx, SETTINGS_KEY, &encoded)
+                    .await
+                    .map_err(|e| save_err(&e))?;
+                Ok(next)
+            },
+        ))?;
         if next != state.snapshot.shortcuts {
             state.snapshot.shortcuts = next;
             crate::notify_listeners(state);

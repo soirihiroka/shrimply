@@ -68,8 +68,12 @@ impl Player {
         }
     }
 
+    fn video_active(&self) -> bool {
+        self.renderer.video_pending() || self.renderer.video_changed()
+    }
+
     pub fn animating(&self) -> bool {
-        self.playback.is_some() || self.renderer.video_pending() || self.renderer.video_changed()
+        self.playback.is_some() || self.video_active()
     }
 
     pub fn frame(&mut self, now: Instant) -> Result<Option<Arc<Recording>>, String> {
@@ -77,9 +81,7 @@ impl Player {
             let elapsed = Time::from_duration(now.saturating_duration_since(started));
             let stop = self.stops[next_stop].at;
             if math::temporal::end(from, elapsed.seconds)? >= stop {
-                self.position = stop;
-                self.reached = Some(next_stop);
-                self.playback = None;
+                (self.position, self.reached, self.playback) = (stop, Some(next_stop), None);
             } else {
                 let animation = self.scene.animation();
                 let frame = nonnegative_frame_index(elapsed, animation.rate)
@@ -87,8 +89,7 @@ impl Player {
                 self.position = math::temporal::end(from, animation.frame_time(frame)?)?;
             }
         }
-        if !self.renderer.video_pending()
-            && !self.renderer.video_changed()
+        if !self.video_active()
             && self
                 .displayed
                 .as_ref()

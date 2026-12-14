@@ -133,15 +133,21 @@ pub struct Button {
 }
 
 impl Button {
-    pub fn begin_ripple(&mut self, origin: Vec2) {
+    pub fn begin_ripple(&mut self, offset: Vec2) {
         if self.ripple_enabled {
-            self.ripple = Some(Ripple::new(origin));
+            self.ripple = Some(Ripple::new(offset));
         }
     }
 
     pub fn end_ripple(&mut self) {
         if let Some(ripple) = &mut self.ripple {
             ripple.release(Instant::now());
+        }
+    }
+
+    pub fn cancel_ripple(&mut self) {
+        if let Some(ripple) = &mut self.ripple {
+            ripple.cancel(Instant::now());
         }
     }
 
@@ -155,16 +161,19 @@ impl Button {
             Event::PointerLeft => self.hovered = false,
             Event::Pressed if self.hovered => {
                 self.pressed = true;
+                self.begin_ripple(Vec2::ZERO);
                 response.handled = true;
             }
             Event::Released => {
                 response.handled = self.pressed;
                 response.clicked = self.pressed && self.hovered;
                 self.pressed = false;
+                self.end_ripple();
             }
             Event::Cancelled => {
                 self.hovered = false;
                 self.pressed = false;
+                self.cancel_ripple();
             }
             Event::Pressed => {}
         }
@@ -232,9 +241,6 @@ impl Button {
             (normal_radius, false)
         };
         if appearance.ripple {
-            if pressed && self.ripple.is_none_or(|ripple| !ripple.held()) {
-                self.ripple = Some(Ripple::new(center));
-            }
             if !pressed && let Some(ripple) = &mut self.ripple {
                 ripple.release(clock());
             }

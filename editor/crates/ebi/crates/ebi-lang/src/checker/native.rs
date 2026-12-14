@@ -117,11 +117,7 @@ impl Checker<'_> {
             if let Some(target) = target {
                 let ty = self.expression(value, None)?;
                 let Type::Function(signature) = &ty else {
-                    return self.fail(
-                        "S106",
-                        "shader requires a declared function",
-                        value.span,
-                    );
+                    return self.fail("S106", "shader requires a declared function", value.span);
                 };
                 if !target.accepts(signature) {
                     return self.fail("S106", format!("expected a shader taking {} and returning {}, found {ty}; bind other parameters by name", target.context(), target.result()), value.span);
