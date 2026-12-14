@@ -239,7 +239,6 @@ anyhow = "1"
 base64 = "0.23"
 async-channel = "2"
 cached = { version = "4", default-features = false, features = ["ahash"] }
-cairo = { package = "cairo-rs", version = "0.22" }
 cpal = { version = "0.18", features = ["pipewire", "pulseaudio"] }
 shrimply-pocketsphinx = { path = "vendor/pocketsphinx" }
 shrimply-rhubarb-lip-sync = { path = "vendor/rhubarb-lip-sync" }
@@ -285,7 +284,6 @@ parley = { version = "0.14", default-features = false, features = ["std"] }
 pipewire = { version = "0.10", features = ["v0_3_44"] }
 png = "0.18"
 image = { version = "=0.25.10", default-features = false, features = ["png", "jpeg"] }
-poppler = { package = "poppler-rs", version = "0.26", features = ["v0_82"] }
 psd = "0.3"
 quick-xml = "0.42"
 roxmltree = "0.21"

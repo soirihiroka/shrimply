@@ -327,13 +327,8 @@ pub fn update_keyframes<T: TimelineValueType>(
 pub fn sort_json_keyframes(keyframes: &mut [serde_json::Value]) -> Result<(), String> {
     let mut keyed = Vec::with_capacity(keyframes.len());
     for (i, kf) in keyframes.iter().enumerate() {
-        let time: Time = kf
-            .get("time")
-            .cloned()
-            .ok_or("keyframe time is missing")
-            .and_then(|t| {
-                serde_json::from_value(t).map_err(|e| format!("invalid keyframe time: {e}"))
-            })?;
+        let time: Time = serde_json::from_value(kf.get("time").cloned().ok_or("keyframe time is missing")?)
+            .map_err(|e| format!("invalid keyframe time: {e}"))?;
         keyed.push((time, i));
     }
     keyed.sort_by_key(|&(t, _)| t);
@@ -368,42 +363,27 @@ pub(crate) trait CurveKeyframe<T: TimelineValueType> {
     fn kf_interpolation_mut(&mut self) -> &mut Interpolation;
 }
 
-macro_rules! impl_curve_keyframe {
-    ($($ty:ty => $kf:ty),+ $(,)?) => {
-        $(
-            impl CurveKeyframe<$ty> for $kf {
-                fn kf_id(&self) -> Uuid { self.id }
-                fn kf_time(&self) -> Time { self.time }
-                fn kf_value(&self) -> &$ty { &self.value }
-                fn kf_interpolation(&self) -> Interpolation { self.interpolation_to_next }
-                fn kf_interpolation_mut(&mut self) -> &mut Interpolation { &mut self.interpolation_to_next }
-            }
-        )+
+macro_rules! curve_keyframe_methods {
+    ($ty:ty) => {
+        fn kf_id(&self) -> Uuid { self.id }
+        fn kf_time(&self) -> Time { self.time }
+        fn kf_value(&self) -> &$ty { &self.value }
+        fn kf_interpolation(&self) -> Interpolation { self.interpolation_to_next }
+        fn kf_interpolation_mut(&mut self) -> &mut Interpolation { &mut self.interpolation_to_next }
     };
 }
 
 impl<T: TimelineValueType> CurveKeyframe<T> for TimelineCurveKeyframe<T> {
-    fn kf_id(&self) -> Uuid {
-        self.id
-    }
-    fn kf_time(&self) -> Time {
-        self.time
-    }
-    fn kf_value(&self) -> &T {
-        &self.value
-    }
-    fn kf_interpolation(&self) -> Interpolation {
-        self.interpolation_to_next
-    }
-    fn kf_interpolation_mut(&mut self) -> &mut Interpolation {
-        &mut self.interpolation_to_next
-    }
+    curve_keyframe_methods!(T);
 }
 
-impl_curve_keyframe!(
-    shrimply_project_document::project::PaintDrawing => shrimply_project_document::project::PaintDrawingKeyframe,
-    String => <String as TimelineValueType>::Keyframe,
-);
+impl CurveKeyframe<String> for shrimply_property_model::timeline_value::TimelineTextKeyframe {
+    curve_keyframe_methods!(String);
+}
+
+impl CurveKeyframe<shrimply_project_document::project::PaintDrawing> for shrimply_project_document::project::PaintDrawingKeyframe {
+    curve_keyframe_methods!(shrimply_project_document::project::PaintDrawing);
+}
 
 pub(crate) fn set_interpolation<T>(
     value: &mut TimelineValue<T>,

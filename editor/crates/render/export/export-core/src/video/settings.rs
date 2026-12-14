@@ -46,8 +46,7 @@ macro_rules! define_encoders {
         pub enum VideoEncoder { $( $(#[$m])* $v, )* }
         impl VideoEncoder {
             fn meta(self) -> (ExportVideoCodec, &'static str, &'static str, &'static str, EncoderKind) {
-                use {EncoderKind::*, ExportVideoCodec::*};
-                match self { $( $(#[$m])* Self::$v => ($c, $val, $lbl, $ff, $k), )* }
+                match self { $( $(#[$m])* Self::$v => (ExportVideoCodec::$c, $val, $lbl, $ff, EncoderKind::$k), )* }
             }
         }
     };

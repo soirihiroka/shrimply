@@ -8,6 +8,10 @@ ebi-cli.workspace = true
 ebi-lsp.workspace = true
 clap.workspace = true
 serde.workspace = true
+ika = { workspace = true, features = ["svg-native-text"] }
+ika-fonts = { workspace = true, features = ["system"] }
+parley.workspace = true
+panko.workspace = true
 serde_json.workspace = true
 uuid.workspace = true
 schemars.workspace = true

@@ -139,26 +139,6 @@ modules:
         commands:
           - cp RELEASE FF_VERSION
 
-  - name: poppler
-    buildsystem: cmake-ninja
-    config-opts:
-      - -DCMAKE_BUILD_TYPE=Release
-      - -DCMAKE_INSTALL_LIBDIR=lib
-      - -DENABLE_QT5=OFF
-      - -DENABLE_QT6=OFF
-      - -DENABLE_GLIB=ON
-      - -DENABLE_BOOST=OFF
-      - -DENABLE_UTILS=OFF
-      - -DENABLE_CPP=OFF
-      - -DENABLE_GOBJECT_INTROSPECTION=OFF
-      - -DBUILD_GTK_TESTS=OFF
-      - -DBUILD_CPP_TESTS=OFF
-      - -DBUILD_MANUAL_TESTS=OFF
-    sources:
-      - type: archive
-        url: https://poppler.freedesktop.org/poppler-26.08.0.tar.xz
-        sha256: dc906e68cea698109706ac6aa3d2c9d4512fcfcac42d90b8afcda486d1b9abd0
-
   - name: wl-clipboard
     buildsystem: meson
     config-opts:
@@ -223,20 +203,12 @@ modules:
         install -Dm755 -t /app/libexec/shrimply/codecs \
           target/nonfree-codec/shrimply-red-worker target/nonfree-codec/shrimply-braw-worker
         printf '%s\n' "$lockfiles" | sha256sum --check
-      # ManimPango has no Linux wheel. Build it with the SDK for the runtime Python.
       - |
         set -eu
         worker=/app/share/shrimply/editor/crates/media/visual/manim/manim-bridge/python
         uv=build-tools/uv/uv
-        SOURCE_DATE_EPOCH=315532800 "$uv" build --wheel --python /usr/bin/python3.14 --no-python-downloads --no-create-gitignore \
-          --out-dir "$worker/wheels" build-tools/manimpango/manimpango-0.7.1.tar.gz
-        set -- "$worker"/wheels/manimpango-*.whl
-        test "$#" -eq 1
-        test -f "$1"
         sed -i \
-          -e 's/^dependencies = \[/dependencies = ["manimpango", /' \
           -e "s|^manimgl = .*|manimgl = { url = \"https://github.com/3b1b/manim/archive/$SHRIMPLY_MANIM_REVISION.tar.gz\" }|" \
-          -e "/^manimgl = /a manimpango = { path = \"wheels/${1##*/}\" }" \
           "$worker/pyproject.toml"
         "$uv" lock --python /usr/bin/python3.14 --no-python-downloads --project "$worker"
         install -Dm755 "$uv" /app/bin/uv
@@ -250,7 +222,3 @@ modules:
         url: https://github.com/astral-sh/uv/releases/download/0.12.5/uv-x86_64-unknown-linux-musl.tar.gz
         sha256: a4742988791c9aeae68c78150d6cba762062ad2a47e53738c2779d2b596bfcdb
         dest: build-tools/uv
-      - type: file
-        url: https://files.pythonhosted.org/packages/13/a7/6e48da060ddf8b78765fb5ceb17deaee35a992f2805754e595340c6caccf/manimpango-0.7.1.tar.gz
-        sha256: 4b2ef45b37a091ebc6775bcc660a91221f4cbd2c5361c5e872ddeb213a5c88bb
-        dest: build-tools/manimpango

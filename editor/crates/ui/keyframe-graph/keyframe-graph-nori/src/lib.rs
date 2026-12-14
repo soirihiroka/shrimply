@@ -36,13 +36,13 @@ const SPEED_FILL_ALPHA: f32 = 0.18;
 
 pub type GraphDomain = (Time, Time);
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct KeyframePoint {
     pub time: Time,
     pub value: f64,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub struct RawSegment {
     pub owner_id: Uuid,
     pub start: Time,

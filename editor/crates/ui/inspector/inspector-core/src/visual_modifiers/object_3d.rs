@@ -96,8 +96,8 @@ pub(super) fn presentation(
         InspectorControl::new(ControlKind::ReadOnly, b.path("file"), "Model")
             .value(&filename)
             .tooltip(filename),
-    )
-    .add(action_button(
+    );
+    b.add(action_button(
         b.path("file/select"),
         "",
         if value.file.is_some() {
@@ -107,8 +107,8 @@ pub(super) fn presentation(
         },
         "folder-open-symbolic",
         InspectorControlAction::SelectObject3dModel { modifier_id },
-    ))
-    .add(
+    ));
+    b.add(
         action_button(
             b.path("file/clear"),
             "",

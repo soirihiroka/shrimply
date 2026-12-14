@@ -4,6 +4,4 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-cairo.workspace = true
-glib.workspace = true
-poppler.workspace = true
+hayro = "0.10"

@@ -17,7 +17,7 @@ use previews::*;
 pub(crate) use previews::{MovePreview, active_virtual_tracks};
 use tracks::{TrackDrawInput, draw_tracks};
 
-pub struct TimelineInput<'a, 'b> {
+pub(crate) struct TimelineInput<'a, 'b> {
     pub scratch: nori_ui::frame::FrameScratch<'a>,
     pub painter: &'a TimelinePainter<'a>,
     pub project: &'a Project,

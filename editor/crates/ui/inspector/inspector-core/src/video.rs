@@ -606,18 +606,6 @@ fn stabilization_item(item: &VideoItem) -> InspectorItem {
         .sensitive(!unavailable)
         .busy(shrimply_visual_core::stabilization::is_generating(item)),
     );
-    let mut add_num = |path, label, sub, val: f64, spec: NumberSpec, integer: bool, commit| {
-        let mut c = InspectorControl::new(ControlKind::Number, path, label)
-            .value(val.to_string())
-            .subtitle(sub)
-            .number(spec)
-            .sensitive(!unavailable)
-            .immediate_commit(commit);
-        if integer {
-            c = c.integer();
-        }
-        section.add(c);
-    };
     if method != VideoStabilizationMethod::Off {
         section.add(
             InspectorControl::new(
@@ -633,6 +621,18 @@ fn stabilization_item(item: &VideoItem) -> InspectorItem {
             .immediate_commit("video-stabilization-crop-ratio"),
         );
     }
+    let mut add_num = |path, label, sub, val: f64, spec: NumberSpec, integer: bool, commit| {
+        let mut c = InspectorControl::new(ControlKind::Number, path, label)
+            .value(val.to_string())
+            .subtitle(sub)
+            .number(spec)
+            .sensitive(!unavailable)
+            .immediate_commit(commit);
+        if integer {
+            c = c.integer();
+        }
+        section.add(c);
+    };
     if method == VideoStabilizationMethod::L1 {
         let spec = crate::present::num(0.0, 1_000.0, 1.0, 1, "");
         for (path, label, sub, val, commit) in [

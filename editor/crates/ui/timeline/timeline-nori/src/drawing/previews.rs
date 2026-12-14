@@ -95,13 +95,6 @@ impl MovePreview {
         self.ghosts.values().flatten().any(|transition| transition.pending())
     }
 
-    pub fn clear(&mut self) {
-        self.ghosts.clear();
-        self.projected_items.get_mut().clear();
-        self.placements.clear();
-        self.pointer = None;
-    }
-
     pub(super) fn capture_projected(
         &self,
         drag: &folded_sequence::FoldedDrag,

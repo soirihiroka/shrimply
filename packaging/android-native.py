@@ -6,7 +6,6 @@ import hashlib
 import os
 import re
 from pathlib import Path
-import shutil
 import subprocess
 import tomllib
 from native_sources import ffmpeg_source, source
@@ -21,16 +20,6 @@ VORBIS_VERSION = "1.3.7"
 VORBIS_SHA256 = "b33cc4934322bcbf6efcbacf49e3ca01aadbea4114ec9589d1b1e9d20f72954b"
 VPX_VERSION = "1.15.2"
 VPX_SHA256 = "26fcd3db88045dee380e581862a6ef106f49b74b6396ee95c2993a260b4636aa"
-WRAPDB_REVISION = "cc81edad31940dce5d9595905529a5899a4319b4"
-WRAPDB_SHA256 = "a1f3dbf2c7385be2f612c50b7fa949d3e1fce27752d742d1739b2081437cb1db"
-JPEG_VERSION = "3.1.2"
-JPEG_SHA256 = "560f6338b547544c4f9721b18d8b87685d433ec78b3c644c70d77adad22c55e6"
-OPENJPEG_VERSION = "2.5.3"
-OPENJPEG_SHA256 = "368fe0468228e767433c9ebdea82ad9d801a3ad1e4234421f352c8b06e7aa707"
-POPPLER_VERSION = "26.01.0"
-POPPLER_SHA256 = "1cb944a4b88847f5fb6551683bc799db59f04990f5d8be07aba2acbf38601089"
-LCMS_VERSION = "2.20"
-LCMS_SHA256 = "18ff5504fa9cc8a2b1f3591180d90ead16c8a2ea78e530523b46eab70e1ca6b9"
 X264_REVISION = "b35605ace3ddf7c1a5d67a2eb553f034aef41d55"
 X264_SHA256 = "cd71a7515b0e9a012e1ac9b1f8415bebcaf6fc97d4db32286642ac4c0fbe24f9"
 X265_VERSION = "4.3"
@@ -42,7 +31,7 @@ ABIS = {
 }
 
 
-def cmake_build(args, root, name, directory, options, required_cache=None):
+def cmake_build(args, root, name, directory, options):
     ndk, prefix, build = args.ndk.resolve(), root / "install", root / f"{name}-build"
     environment = os.environ.copy()
     environment.update(PKG_CONFIG_LIBDIR=str(prefix / "lib/pkgconfig"), PKG_CONFIG_PATH=str(prefix / "lib/pkgconfig"), PKG_CONFIG_ALLOW_CROSS="1")
@@ -57,69 +46,8 @@ def cmake_build(args, root, name, directory, options, required_cache=None):
         "-DCMAKE_POLICY_VERSION_MINIMUM=3.5", "-DPKG_CONFIG_EXECUTABLE=/usr/bin/pkg-config", "-DPKG_CONFIG_ARGN=--static",
     ]
     subprocess.run(["cmake", "-S", str(directory), "-B", str(build), "-G", "Ninja", *common, *options], env=environment, check=True)
-    if required_cache and required_cache not in (build / "CMakeCache.txt").read_text():
-        raise RuntimeError(f"Android {name} configuration is missing {required_cache}")
     subprocess.run(["cmake", "--build", str(build), "--parallel", str(args.jobs)], env=environment, check=True)
     subprocess.run(["cmake", "--install", str(build)], env=environment, check=True)
-    return build
-
-
-def build_pdf_support(args, sources, root, compiler):
-    prefix, toolchain = root / "install", compiler.parent
-    arch, profile, ndk, jobs = ABIS[args.abi][0], args.profile, args.ndk.resolve(), args.jobs
-    identity = hashlib.sha256(Path(__file__).read_bytes() + (ndk / "source.properties").read_bytes()).hexdigest()
-    stamp = root / "pdf-support.sha256"
-    if stamp.exists() and stamp.read_text() == identity and (prefix / "lib/libcairo-gobject.a").is_file() and (root / "pdf-cross.ini").is_file():
-        print(f"Android PDF support libraries are current: {prefix}", flush=True)
-        return
-    wraps = source(sources, f"wrapdb-{WRAPDB_REVISION}", f"https://codeload.github.com/mesonbuild/wrapdb/tar.gz/{WRAPDB_REVISION}", WRAPDB_SHA256)
-    # Poppler's GLib API needs Cairo and its GObject bindings.
-    directory = root / "pdf-support"
-    (directory / "subprojects").mkdir(parents=True, exist_ok=True)
-    (directory / "meson.build").write_text("""project('pdf-support', 'c', 'cpp')
-subproject('glib')
-subproject('cairo')
-""")
-    for wrap in (wraps / "subprojects").glob("*.wrap"):
-        shutil.copy2(wrap, directory / "subprojects" / wrap.name)
-    freetype_wrap = directory / "subprojects/freetype2.wrap"
-    freetype_wrap.write_text(freetype_wrap.read_text().replace("https://download.savannah.gnu.org/", "https://download-mirror.savannah.gnu.org/"))
-    shutil.copytree(wraps / "subprojects/packagefiles", directory / "subprojects/packagefiles", dirs_exist_ok=True)
-    cross = root / "pdf-cross.ini"
-    cross.write_text(f"""[binaries]
-c = '{compiler}'
-cpp = '{compiler}++'
-ar = '{toolchain}/llvm-ar'
-strip = '{toolchain}/llvm-strip'
-pkg-config = '/usr/bin/pkg-config'
-[host_machine]
-system = 'android'
-cpu_family = '{arch}'
-cpu = '{arch}'
-endian = 'little'
-[properties]
-needs_exe_wrapper = true
-pkg_config_libdir = ['{prefix}/lib/pkgconfig']
-[built-in options]
-c_args = ['-fPIC']
-cpp_args = ['-fPIC']
-c_link_args = ['-Wl,-z,max-page-size=16384']
-cpp_link_args = ['-Wl,-z,max-page-size=16384']
-""")
-    build = root / "pdf-support-build"
-    options = [
-        "-Ddefault_library=static", "-Dauto_features=disabled", "-Db_staticpic=true",
-        "-Dglib:tests=false", "-Dglib:nls=disabled", "-Dglib:libmount=disabled",
-        "-Dglib:selinux=disabled", "-Dglib:sysprof=disabled",
-        "-Dcairo:freetype=enabled", "-Dcairo:fontconfig=enabled", "-Dcairo:glib=enabled", "-Dcairo:png=enabled",
-        "-Dfreetype2:png=enabled", "-Dfreetype2:zlib=system",
-        "-Dfontconfig:xml-backend=expat", "-Dfontconfig:cache-build=disabled",
-        "-Dfontconfig:tests-external-fonts=disabled",
-    ]
-    subprocess.run(["meson", "setup", str(build), str(directory), "--reconfigure", "--cross-file", str(cross), f"--prefix={prefix}", "--libdir=lib", "--wrap-mode=default", f"--buildtype={'debug' if profile == 'debug' else 'release'}", *options], check=True)
-    subprocess.run(["meson", "compile", "-C", str(build), "-j", str(jobs)], check=True)
-    subprocess.run(["meson", "install", "-C", str(build), "--no-rebuild"], check=True)
-    stamp.write_text(identity)
 
 
 def build_audio_encoders(args, sources, root, compiler):
@@ -139,42 +67,6 @@ def build_audio_encoders(args, sources, root, compiler):
         cwd=build, env=environment, check=True)
     subprocess.run(["make", f"-j{args.jobs}"], cwd=build, env=environment, check=True)
     subprocess.run(["make", "install"], cwd=build, env=environment, check=True)
-
-
-def build_pdf(args, sources, root):
-    prefix, ndk = root / "install", args.ndk.resolve()
-    stamp = root / "pdf.sha256"
-    identity = hashlib.sha256(Path(__file__).read_bytes() + (ndk / "source.properties").read_bytes()).hexdigest()
-    if stamp.exists() and stamp.read_text() == identity and (prefix / "lib/libpoppler-glib.a").is_file():
-        print(f"Android PDF dependencies are current: {prefix}", flush=True)
-        return
-    # These existing PDF codecs used to be obtained incidentally from OpenCV.
-    # Build their pinned upstream sources directly, preserving JPEG/JPEG2000 PDF support.
-    # OpenCV built the v7 ABI; preserve it for the PDF backend.
-    jpeg = source(sources, f"libjpeg-turbo-{JPEG_VERSION}", f"https://codeload.github.com/libjpeg-turbo/libjpeg-turbo/tar.gz/refs/tags/{JPEG_VERSION}", JPEG_SHA256)
-    cmake_build(args, root, "jpeg", jpeg, ["-DENABLE_SHARED=OFF", "-DENABLE_STATIC=ON", "-DWITH_JPEG7=ON", "-DWITH_TURBOJPEG=OFF", "-DWITH_TOOLS=OFF", "-DWITH_TESTS=OFF"])
-    openjpeg = source(sources, f"openjpeg-{OPENJPEG_VERSION}", f"https://codeload.github.com/uclouvain/openjpeg/tar.gz/refs/tags/v{OPENJPEG_VERSION}", OPENJPEG_SHA256)
-    cmake_build(args, root, "openjpeg", openjpeg, ["-DBUILD_CODEC=OFF", "-DBUILD_TESTING=OFF"])
-    lcms = source(sources, f"lcms2-{LCMS_VERSION}", f"https://github.com/mm2/Little-CMS/releases/download/lcms{LCMS_VERSION}/lcms2-{LCMS_VERSION}.tar.gz", LCMS_SHA256)
-    lcms_build = root / "lcms-build"
-    subprocess.run(["meson", "setup", str(lcms_build), str(lcms), "--reconfigure", "--cross-file", str(root / "pdf-cross.ini"), f"--prefix={prefix}", "--libdir=lib", f"--buildtype={'debug' if args.profile == 'debug' else 'release'}", "-Ddefault_library=static", "-Db_staticpic=true", "-Dauto_features=disabled", "-Dtests=disabled", "-Dutils=false"], check=True)
-    subprocess.run(["meson", "compile", "-C", str(lcms_build), "-j", str(args.jobs)], check=True)
-    subprocess.run(["meson", "install", "-C", str(lcms_build), "--no-rebuild"], check=True)
-    directory = source(sources, f"poppler-{POPPLER_VERSION}", f"https://poppler.freedesktop.org/poppler-{POPPLER_VERSION}.tar.xz", POPPLER_SHA256)
-    cmake_build(args, root, "poppler", directory, [
-        "-DBUILD_MANUAL_TESTS=OFF", "-DENABLE_UTILS=OFF", "-DENABLE_CPP=OFF",
-        "-DENABLE_GLIB=ON", "-DENABLE_GOBJECT_INTROSPECTION=OFF", "-DENABLE_GTK_DOC=OFF",
-        "-DENABLE_QT5=OFF", "-DENABLE_QT6=OFF", "-DBUILD_GTK_TESTS=OFF",
-        "-DBUILD_QT5_TESTS=OFF", "-DBUILD_QT6_TESTS=OFF", "-DBUILD_CPP_TESTS=OFF",
-        "-DENABLE_BOOST=OFF", "-DENABLE_LIBCURL=OFF", "-DENABLE_LIBTIFF=OFF",
-        "-DENABLE_NSS3=OFF", "-DENABLE_GPGME=OFF", "-DCMAKE_DISABLE_FIND_PACKAGE_GTK=TRUE",
-        "-DENABLE_LIBOPENJPEG=openjpeg2", "-DENABLE_LIBJPEG=ON", "-DENABLE_LCMS=ON",
-        f"-DOpenJPEG_DIR={prefix}/lib/cmake/openjpeg-2.5",
-        f"-DJPEG_LIBRARY={prefix}/lib/libjpeg.a", f"-DJPEG_INCLUDE_DIR={prefix}/include",
-    ])
-    if not (prefix / "lib/libpoppler-glib.a").is_file():
-        raise RuntimeError("Android Poppler did not build the shared PDF crate's GLib/Cairo backend")
-    stamp.write_text(identity)
 
 
 def build_media(args, sources, root, compiler):
@@ -308,9 +200,7 @@ def main():
         sources = cache / "sources"
         sources.mkdir(exist_ok=True)
         build_media(args, sources, root, compiler)
-        build_pdf_support(args, sources, root, compiler)
         build_highs(args, sources, root)
-        build_pdf(args, sources, root)
 
 
 if __name__ == "__main__":

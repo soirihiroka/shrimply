@@ -30,7 +30,7 @@ use shrimply_project_protocol::{
 };
 use shrimply_project_service::{ProjectClient, live as mesh_live};
 use shrimply_project_types::{
-    DeviceDescriptor, DeviceFeatureValue, LiveMediaKind, LiveTelemetryMap,
+    LiveDeviceDescriptor, DeviceFeatureValue, LiveMediaKind, LiveTelemetryMap,
 };
 use shrimply_property_model::timeline_value::TimelineValue;
 use shrimply_resource_pipeline::CancelToken;
@@ -79,7 +79,7 @@ mod video_stub {
         }
     }
     #[cfg(not(target_os = "android"))]
-    pub(super) fn local_video_devices(_: &[DeviceDescriptor]) -> Vec<DeviceDescriptor> {
+    pub(super) fn local_video_devices(_: &[LiveDeviceDescriptor]) -> Vec<LiveDeviceDescriptor> {
         Vec::new()
     }
 }
@@ -176,7 +176,7 @@ fn mesh_device<'a>(
     media: LiveMediaKind,
     device: &LiveDeviceRef,
     local_only: bool,
-) -> Option<&'a DeviceDescriptor> {
+) -> Option<&'a LiveDeviceDescriptor> {
     mesh.device(
         media,
         (!local_only).then_some(device.host_id.as_deref()).flatten(),

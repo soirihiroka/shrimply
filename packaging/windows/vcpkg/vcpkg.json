@@ -24,11 +24,6 @@
         "x265",
         "zlib"
       ]
-    },
-    {
-      "name": "poppler",
-      "default-features": false,
-      "features": ["cairo", "glib", "zlib"]
     }
   ]
 }

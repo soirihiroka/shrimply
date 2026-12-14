@@ -492,8 +492,8 @@ fn visual_section(t: &Value, side: TransitionSide, cap: Capabilities) -> Inspect
             "Length timing",
             PCT_SPEC,
             Some("transition-drawing-length"),
-        )
-        .choice(
+        );
+        b.choice(
             "/drawing_fill_mode",
             "Fill",
             b.text("/drawing_fill_mode"),

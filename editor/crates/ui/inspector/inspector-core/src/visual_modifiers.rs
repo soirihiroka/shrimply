@@ -7,7 +7,7 @@ use shrimply_visual_modifiers::{
 
 use crate::{
     AnalysisControlPresentation, ControlKind, InspectorControl, InspectorControlAction,
-    InspectorController, InspectorRuntime, InspectorSection, InspectorTarget, KeyframeCommits,
+    InspectorController, InspectorRuntime, InspectorTarget, KeyframeCommits,
 };
 
 mod color_grading;

@@ -122,10 +122,12 @@ pub fn update_dragged_group(
     resolve_dragged_group(project, group, previous);
 }
 
+type PreviousPlacement = (Time, [isize; 4], Vec<(TrackKind, usize)>, bool);
+
 fn resolve_dragged_group(
     project: &Project,
     group: &mut DraggedGroup,
-    previous: Option<(Time, [isize; 4], Vec<(TrackKind, usize)>, bool)>,
+    previous: Option<PreviousPlacement>,
 ) {
     group.overwrite_indicators.clear();
     group.blocked_indicators.clear();

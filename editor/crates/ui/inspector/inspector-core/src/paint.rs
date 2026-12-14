@@ -2,7 +2,7 @@ use std::path::Path;
 
 use shrimply_project_document::project::{
     CanvasSize, PaintDrawing, PaintItem, PaintPaletteEntry, PaintStrokeOptions, PaintTaper,
-    PaintTextureOptions, PaintTransform, Time, VideoItem, VideoItemContent,
+    PaintTextureOptions, PaintTransform, Time, VideoItemContent,
 };
 use shrimply_property_model::{
     Color,
@@ -10,7 +10,7 @@ use shrimply_property_model::{
 };
 
 use crate::present::{
-    PX_INT, UNIT, action_button, json, layered_bool, layered_color, layered_scalar, layered_vec2,
+    PX_INT, UNIT, action_button, json, layered_bool, layered_color, layered_scalar,
     num,
 };
 use crate::{

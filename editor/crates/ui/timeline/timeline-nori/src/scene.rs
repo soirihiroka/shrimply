@@ -142,7 +142,7 @@ pub(super) struct PendingRequests {
 #[cfg(not(target_arch = "wasm32"))]
 #[derive(Default)]
 pub(crate) struct ExternalContentState {
-    pub(super) drop_preview: Option<drop_preview::DropPreview>,
+    drop_preview: Option<drop_preview::DropPreview>,
     pub(crate) imports: crate::import_queue::ImportQueue,
     pub(crate) downloads: std::collections::VecDeque<crate::external_content::PendingDownload>,
     pub(crate) import_events:

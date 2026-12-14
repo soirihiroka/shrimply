@@ -1,11 +1,11 @@
 use super::*;
-use shrimply_project_document::project::{ManimClipSettings, VideoItem};
+use shrimply_project_document::project::{ManimItem, VideoItem};
 
 fn manim_item<'a>(
     project: &'a Project,
     address: &shrimply_editing_api::protocol::ClipAddress,
     action: &str,
-) -> Result<(&'a VideoItem, &'a ManimClipSettings), String> {
+) -> Result<(&'a VideoItem, &'a ManimItem), String> {
     let item = project
         .video_item(address)
         .ok_or_else(|| format!("{action} requires a video clip address"))?;
@@ -19,7 +19,7 @@ struct ManimSnapshot {
     source: Asset,
     source_revision: u64,
     scene: String,
-    input_parameters: std::collections::BTreeMap<String, ManimParameterValue>,
+    input_parameters: std::collections::HashMap<String, ManimParameterValue>,
     parameters: Option<Vec<ManimParameter>>,
     error: Option<String>,
 }

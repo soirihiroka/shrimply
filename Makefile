@@ -122,7 +122,6 @@ FEDORA_PACKAGES := \
 	alsa-lib-devel \
 	pipewire-devel \
 	libglvnd-devel \
-	poppler-glib-devel \
 	freetype-devel \
 	spirv-tools
 
@@ -138,13 +137,11 @@ native-deps ebi-check: linux-ffmpeg
 endif
 native-deps:
 	@$(PKG_CONFIG) --exists libpipewire-0.3 || { echo "Missing PipeWire development files (pkg-config: libpipewire-0.3)" >&2; exit 1; }
-	@$(PKG_CONFIG) --exists poppler-glib || { echo "Missing Poppler GLib development files (pkg-config: poppler-glib)" >&2; exit 1; }
 
 windows-native-deps:
 	@test "$(HOST_OS)" = Windows_NT || { echo "Windows targets require native Windows" >&2; exit 1; }
 	@command -v cl.exe >/dev/null 2>&1 || { echo "Missing MSVC compiler (cl.exe)" >&2; exit 1; }
 	@powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File packaging/windows/verify-ffmpeg.ps1 -FfmpegRoot "$(FFMPEG_DIR)" -DevelopmentFilesOnly
-	@$(PKG_CONFIG) --exists poppler-glib || { echo "Missing vcpkg application libraries" >&2; exit 1; }
 
 ifeq ($(HOST_OS),Linux)
 dev: build

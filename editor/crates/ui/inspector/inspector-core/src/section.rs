@@ -51,7 +51,7 @@ impl ControlKind {
     }
 
     pub const fn is_modifier_menu(self) -> bool {
-        self == Self::ModifierMenu
+        matches!(self, Self::ModifierMenu)
     }
 
     pub const fn is_selector(self) -> bool {

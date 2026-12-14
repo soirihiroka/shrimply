@@ -60,11 +60,6 @@ $env:CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER = $linker
 
 & (Join-Path $PSScriptRoot "verify-ffmpeg.ps1") -FfmpegRoot $ffmpegRoot -DevelopmentFilesOnly
 
-& $pkgConfig --exists poppler-glib
-if ($LASTEXITCODE -ne 0) {
-    throw "The isolated dependency tree is missing required application libraries"
-}
-
 function Invoke-Cargo([string[]]$Arguments) {
     & cargo @Arguments
     if ($LASTEXITCODE -ne 0) {

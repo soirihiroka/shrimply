@@ -22,7 +22,7 @@ macro_rules! dispatch_step {
         use shrimply_project_document::project::{
             BackgroundKind, Curve, GradientMode, GridLineStyle, NoiseColorMode, NoiseDistribution,
             PaintTaper, PerlinMode, RainbowBands, RainbowFill, ShapeKind, ShapeRoundingStrategy,
-            TextDirection, TextFontStyle, TextHorizontalAlign, VerticalAlign, VoronoiFill,
+            TextDirection, TextFontStyle, TextHorizontalAlign, VerticalAlign as TextVerticalAlign, VoronoiFill,
             VoronoiMetric,
         };
         use shrimply_property_model::{LayerBlendMode, TextureAddressMode, VideoSampleMethod};
@@ -44,7 +44,7 @@ macro_rules! dispatch_step {
             let kind = {
                 let project = $controller.project.borrow();
                 let item = project
-                    .video_item(video_item_address($target)?)
+                    .video_item($crate::timeline::video_item_address($target)?)
                     .ok_or("background item is no longer available")?;
                 crate::background::generator(item)
                     .ok_or("background generator is no longer available")?
@@ -64,7 +64,7 @@ macro_rules! dispatch_step {
                 _ => Err(format!("unknown background step timeline: {}", $path)),
             }
         } else if $path.ends_with("/effect/effect/config/method")
-            && modifier_path_matches(
+            && $crate::timeline::modifier_path_matches(
                 &$controller.project.borrow(),
                 $target,
                 $path,
@@ -73,7 +73,7 @@ macro_rules! dispatch_step {
         {
             run!(VideoSampleMethod)
         } else if $path.ends_with("/effect/effect/config/mode")
-            && modifier_path_matches(
+            && $crate::timeline::modifier_path_matches(
                 &$controller.project.borrow(),
                 $target,
                 $path,
@@ -87,7 +87,7 @@ macro_rules! dispatch_step {
                 Shape => run!(ShapeKind),
                 Rounding => run!(ShapeRoundingStrategy),
                 HorizontalAlign => run!(TextHorizontalAlign),
-                VerticalAlign => run!(VerticalAlign),
+                VerticalAlign => run!(TextVerticalAlign),
                 Direction => run!(TextDirection),
                 FontStyle => run!(TextFontStyle),
             }
@@ -970,7 +970,7 @@ pub(crate) fn scalar_item_address(target: &InspectorTarget) -> Result<&ItemAddre
     }
 }
 
-fn modifier_path_matches(
+pub(crate) fn modifier_path_matches(
     project: &shrimply_project_document::project::Project,
     target: &InspectorTarget,
     path: &str,

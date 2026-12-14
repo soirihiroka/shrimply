@@ -349,9 +349,10 @@ impl crate::scene::Scene {
                 }
             }
         }
-        while let Some(completion) = { let next = self
-            .external.imports
-            .poll(&mut self.project.borrow_mut(), self.wake.as_ref()); next }
+        while let Some(completion) = {
+            let mut project = self.project.borrow_mut();
+            self.external.imports.poll(&mut project, self.wake.as_ref())
+        }
         {
             if completion.cancelled {
                 self.fail_external_batch(completion.batch, None);

@@ -270,13 +270,12 @@ pub(super) fn set_field(
                 }),
                 "false" => Ok(false),
                 _ => Err("Invalid LUT source".into()),
-            }?;
-            if value.use_embedded_braw_lut == next {
-                Ok(false)
-            } else {
+            };
+            next.map(|next| {
+                let changed = value.use_embedded_braw_lut != next;
                 value.use_embedded_braw_lut = next;
-                Ok(true)
-            }
+                changed
+            })
         }
         _ => unreachable!(),
     })

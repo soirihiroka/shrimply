@@ -802,11 +802,12 @@ pub(crate) fn readback_rgba(
         return Err("RGBA readback does not match the frame dimensions".into());
     }
     let mut frame = ffmpeg::frame::Video::new(Pixel::RGBA, w, h);
+    let stride = frame.stride(0);
     copy_rows(
         &bytes,
         row_bytes,
         frame.data_mut(0),
-        frame.stride(0),
+        stride,
         row_bytes,
     );
     Ok(frame)

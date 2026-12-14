@@ -356,7 +356,7 @@ impl Encoder {
                 let p = &mut *parameters.as_mut_ptr();
                 crate::set_extradata(
                     p,
-                    codec.configuration(),
+                    &codec.configuration(),
                     "Could not allocate Shrimply AAC configuration",
                 )?;
                 p.codec_type = sys::AVMediaType::AVMEDIA_TYPE_AUDIO;

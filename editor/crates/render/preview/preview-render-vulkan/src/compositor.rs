@@ -467,7 +467,7 @@ fn render_layer(
         (parameters, buffer)
     };
 
-    if let Some(scope) = scope.as_deref_mut() {
+    if let Some(scope) = scope {
         match &layer.scope_source {
             Some(ScopeSource::Current) => *scope = Some(rendered.clone()),
             Some(ScopeSource::VectorMorphEndpoint(endpoint)) => {

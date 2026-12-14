@@ -54,6 +54,8 @@ struct VisibleTrack<'a, T> {
     tiny: TinyItems<'a>,
 }
 
+type ItemVisitor<'a, T> = dyn FnMut(&T, (f64, f64, f64), bool) + 'a;
+
 #[allow(clippy::too_many_arguments)]
 fn for_visible_tracks<'a, Track, Item: TimelineItem>(
     draw: &TimelineDraw<'_>,
@@ -66,7 +68,7 @@ fn for_visible_tracks<'a, Track, Item: TimelineItem>(
     mut before_cull: impl FnMut(usize, usize),
     mut on_track: impl FnMut(
         &mut VisibleTrack<'_, Track>,
-        &mut dyn FnMut(&mut dyn FnMut(&Item, (f64, f64, f64), bool)),
+        &mut dyn FnMut(&mut ItemVisitor<'_, Item>),
     ),
 ) {
     let right = draw.timeline_x + draw.timeline_width;
@@ -97,7 +99,7 @@ fn for_visible_tracks<'a, Track, Item: TimelineItem>(
             tiny: TinyItems::new(draw.scratch, draw.timeline_x, draw.timeline_width),
         };
         let items = track_items(track);
-        let mut visit_items = |visit: &mut dyn FnMut(&Item, (f64, f64, f64), bool)| {
+        let mut visit_items = |visit: &mut ItemVisitor<'_, Item>| {
             for (item_index, item) in timeline_search::overlapping_disjoint(
                 items,
                 input.visible_times.0,

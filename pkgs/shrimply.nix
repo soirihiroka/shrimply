@@ -25,7 +25,6 @@
   openssl,
   pipewire,
   pkg-config,
-  poppler_gi,
   python3,
   rhubarbSrc,
   rustPlatform,
@@ -77,7 +76,6 @@ rustPlatform.buildRustPackage {
     nv-codec-headers-12
     openssl
     pipewire
-    poppler_gi
     shrimply-slang
     vulkan-headers
     vulkan-loader

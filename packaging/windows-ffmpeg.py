@@ -1,4 +1,4 @@
-"""Prepare the Windows FFmpeg and Poppler vcpkg overlays."""
+"""Prepare the Windows FFmpeg vcpkg overlays."""
 import json
 import os
 from pathlib import Path
@@ -13,7 +13,7 @@ def main():
     version = (FFMPEG / "RELEASE").read_text().strip()
     ports = Path(sys.argv[1]) / "ports"
     overlays = Path(sys.argv[2]).resolve()
-    for name in ("ffmpeg", "ffmpeg-bin2c", "poppler"):
+    for name in ("ffmpeg", "ffmpeg-bin2c"):
         shutil.copytree(ports / name, overlays / name, dirs_exist_ok=True)
 
     for name in ("ffmpeg", "ffmpeg-bin2c"):
@@ -57,23 +57,6 @@ def main():
 '''
         version_file = 'configure_file("${SOURCE_PATH}/RELEASE" "${SOURCE_PATH}/FF_VERSION" COPYONLY)'
         port.write_text(before + declaration + ")\n" + version_file + "\n" + build)
-
-    # The editor renders PDFs with Poppler and decodes TIFF images with Rust.
-    # Match the Android build by turning off Poppler's optional TIFF writers.
-    poppler = overlays / "poppler"
-    manifest = poppler / "vcpkg.json"
-    metadata = json.loads(manifest.read_text())
-    metadata["dependencies"] = [
-        dependency for dependency in metadata["dependencies"]
-        if (dependency if isinstance(dependency, str) else dependency["name"]) != "tiff"
-    ]
-    manifest.write_text(json.dumps(metadata, indent=2) + "\n")
-    port = poppler / "portfile.cmake"
-    port.write_text(port.read_text().replace(" libtiff-4", "").replace(
-        "-DCMAKE_REQUIRE_FIND_PACKAGE_TIFF=ON", "-DENABLE_LIBTIFF=OFF",
-    ))
-    config = poppler / "unofficial-poppler-config.cmake"
-    config.write_text(config.read_text().replace("find_dependency(TIFF)\n", ""))
 
 
 if __name__ == "__main__":

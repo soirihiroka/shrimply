@@ -17,7 +17,6 @@
   openssl,
   pkg-config,
   pipewire,
-  poppler_gi,
   python3,
   ripgrep,
   rustToolchain,
@@ -47,7 +46,6 @@ mkShell {
     openssl
     pkg-config
     pipewire
-    poppler_gi
     python3
     ripgrep
     shrimply-slang

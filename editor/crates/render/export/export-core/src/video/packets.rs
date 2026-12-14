@@ -106,8 +106,8 @@ impl PacketReader {
         }
         let mut hdr = [0u8; HDR_LEN];
         self.read_exact(&mut hdr)?;
-        let i64_at = |i| i64::from_le_bytes(hdr[i * 8..i * 8 + 8].try_into().unwrap());
-        let i32_at = |i| i32::from_le_bytes(hdr[32 + i * 4..36 + i * 4].try_into().unwrap());
+        let i64_at = |i: usize| i64::from_le_bytes(hdr[i * 8..i * 8 + 8].try_into().unwrap());
+        let i32_at = |i: usize| i32::from_le_bytes(hdr[32 + i * 4..36 + i * 4].try_into().unwrap());
         let (flags, size, side_count) = (i32_at(0), i32_at(1), i32_at(2));
         if size < 0 || side_count < 0 {
             return Err("Invalid staged packet size".into());
