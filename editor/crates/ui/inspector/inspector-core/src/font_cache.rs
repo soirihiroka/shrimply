@@ -7,11 +7,11 @@ use std::time::Duration;
 pub use ika_fonts::catalog::FontAxis;
 use ika_fonts::catalog::{self, FontFace};
 use reqwest::Url;
-#[cfg(not(target_arch = "wasm32"))]
-use shrimply_rpc::db::{self, DbConnection, Row, params};
 use shrimply_project_document::project::{
     FontFamily as ProjectFontFamily, Project, VideoItemContent,
 };
+#[cfg(not(target_arch = "wasm32"))]
+use shrimply_rpc::db::{self, DbConnection, Row, params};
 use tempfile::TempDir;
 
 #[cfg(not(target_arch = "wasm32"))]

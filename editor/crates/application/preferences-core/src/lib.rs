@@ -1,10 +1,10 @@
 use panko::Color;
 use panko_core::{Fraction, Time};
-#[cfg(not(target_arch = "wasm32"))]
-use shrimply_rpc::db::{self, DbConnection as Connection, params};
 use shrimply_project_document::project::{DEFAULT_TEXT_FONT_FAMILY, FontFamily};
 #[cfg(not(target_arch = "wasm32"))]
 use shrimply_recent_projects::settings_db_path;
+#[cfg(not(target_arch = "wasm32"))]
+use shrimply_rpc::db::{self, DbConnection as Connection, params};
 use std::cell::RefCell;
 
 use std::path::{Path, PathBuf};

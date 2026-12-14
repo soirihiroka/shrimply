@@ -94,7 +94,11 @@ pub fn entries() -> Result<Vec<Entry>, String> {
                 let folder: i64 = row.get(1).map_err(|error| error.to_string())?;
                 Ok(Entry {
                     path: bytes_to_path(path)?,
-                    kind: if folder != 0 { Kind::Folder } else { Kind::File },
+                    kind: if folder != 0 {
+                        Kind::Folder
+                    } else {
+                        Kind::File
+                    },
                 })
             },
         )

@@ -590,8 +590,7 @@ impl ShortcutSettings {
                         .unwrap_or_default(),
                 );
                 self.apply_to_keymap(&mut next, command)?;
-                let encoded =
-                    serde_json::to_string(&next.0).expect("serialize shortcut settings");
+                let encoded = serde_json::to_string(&next.0).expect("serialize shortcut settings");
                 crate::write_string_async(tx, SETTINGS_KEY, &encoded)
                     .await
                     .map_err(|e| save_err(&e))?;
