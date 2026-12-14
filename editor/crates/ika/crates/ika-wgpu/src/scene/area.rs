@@ -186,15 +186,19 @@ impl FrameData {
                 i = j;
                 let left = column * WIDTH;
                 if left < right {
-                    let gap = (left + WIDTH).min(right);
-                    if gap < right && winding.iter().any(|&v| v != 0.) {
-                        emitter.emit_solid(self, row, gap..right, winding)?;
-                    }
                     let edge_count = bin_entries
                         .iter()
                         .filter(|&&(_, packed)| packed & HAS_EDGE != 0)
                         .count();
-                    if edge_count > 0 || winding.iter().any(|&v| v != 0.) {
+                    if edge_count == 0 {
+                        if winding.iter().any(|&v| v != 0.) {
+                            emitter.emit_solid(self, row, left..right, winding)?;
+                        }
+                    } else {
+                        let gap = (left + WIDTH).min(right);
+                        if gap < right && winding.iter().any(|&v| v != 0.) {
+                            emitter.emit_solid(self, row, gap..right, winding)?;
+                        }
                         if self.edges.len() + edge_count + 1 > MAX_EDGES {
                             return Err("Ika outline exceeds frame edge budget".into());
                         }

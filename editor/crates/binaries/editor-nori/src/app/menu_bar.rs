@@ -4,6 +4,7 @@
 use super::*;
 use nori_winit::menu_bar::{MenuShortcut, NativeMenuItem};
 use shrimply_editor_state::preferences::shortcuts::{self, Command as Shortcut};
+use shrimply_preferences_core::SharedPreferences;
 use shrimply_timeline_nori::scene::KeyAction;
 use winit::keyboard::Key;
 

@@ -7,7 +7,7 @@ use std::{
 
 use ika::draw::Corners;
 use panko::Vec2;
-use shrimply_components_nori::input::{TouchAction, TouchChange, TouchInput};
+use shrimply_components_nori::input::{TouchAction, TouchChange, TouchInput, TrackpadGesture};
 pub use shrimply_paint_edit_nori::toolbar as paint_toolbar;
 pub use shrimply_preview_provider_nori::canvas::{
     Appearance as BackgroundAppearance, draw_background,
@@ -94,7 +94,7 @@ pub enum Event<'a> {
     Pointer(PointerEvent<'a>),
     Keyboard(KeyboardEvent),
     Touch(&'a [TouchChange]),
-    Trackpad(nori::input::TrackpadGesture),
+    Trackpad(TrackpadGesture),
 }
 
 impl<'a> From<PointerEvent<'a>> for Event<'a> {

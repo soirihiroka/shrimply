@@ -82,7 +82,7 @@ macro_rules! commands {
         pub enum Command { $($name,)+ }
 
         impl Command {
-            const ALL: &'static [Self] = &[$(Self::$name,)+];
+            pub const ALL: &'static [Self] = &[$(Self::$name,)+];
 
             const fn meta(self) -> (&'static str, &'static str, Scope, &'static [&'static str]) {
                 match self { $(Self::$name => ($id, $label, Scope::$scope, &[$($default),*]),)+ }
@@ -127,7 +127,7 @@ commands! {
 }
 
 impl Command {
-    const fn id(self) -> &'static str {
+    pub const fn id(self) -> &'static str {
         self.meta().0
     }
 

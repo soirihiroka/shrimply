@@ -344,15 +344,20 @@ impl Editor {
             .collect();
         let layout = self.layout.as_ref().expect("editor layout");
         let matches = if self.buffer.find_visible() {
-            let display = self.buffer.display();
-            let mut lines = layout.lines().filter(|l| {
-                let m = l.metrics();
-                m.block_max_coord + origin.y >= 0. && m.block_min_coord + origin.y <= viewport[1]
-            });
-            lines.next().map_or_else(Vec::new, |first| {
-                let (last, len) = (lines.next_back().unwrap_or(first), display.text.len());
-                let range = display.source_byte(first.text_range().start.min(len))
-                    ..display.source_byte(last.text_range().end.min(len));
+            let range = {
+                let display = self.buffer.display();
+                let mut lines = layout.lines().filter(|l| {
+                    let m = l.metrics();
+                    m.block_max_coord + origin.y >= 0.
+                        && m.block_min_coord + origin.y <= viewport[1]
+                });
+                lines.next().map(|first| {
+                    let (last, len) = (lines.next_back().unwrap_or(first), display.text.len());
+                    display.source_byte(first.text_range().start.min(len))
+                        ..display.source_byte(last.text_range().end.min(len))
+                })
+            };
+            range.map_or_else(Vec::new, |range| {
                 self.buffer.find_marks_bytes(range).collect()
             })
         } else {
@@ -700,10 +705,8 @@ impl Editor {
 
     pub(super) fn code_caret_rect(&mut self) -> Rect {
         self.layout();
-        let byte = self
-            .buffer
-            .display()
-            .offset_bytes(self.buffer.core.caret, false);
+        let caret = self.buffer.core.caret;
+        let byte = self.buffer.display().offset_bytes(caret, false);
         caret_box(
             self.layout.as_ref().expect("editor layout"),
             byte,

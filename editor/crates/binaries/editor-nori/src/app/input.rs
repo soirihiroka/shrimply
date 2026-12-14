@@ -1205,7 +1205,10 @@ impl App {
         }
         let layout = self.layout()?;
         if layout.tracks.is_some_and(|tracks| tracks.contains(point))
-            || layout.timeline.is_some_and(|t| t.trailing.contains(point))
+            || layout
+                .timeline
+                .as_ref()
+                .is_some_and(|t| t.trailing.contains(point))
         {
             Some(TrackpadTarget::Timeline)
         } else if layout.preview_contains(point) {

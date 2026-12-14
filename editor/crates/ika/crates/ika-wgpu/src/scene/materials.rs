@@ -92,7 +92,7 @@ fn blur_plan(
         return None;
     }
     let support = (3. * sigma).ceil();
-    let horizontal = scissor(Vec2::new(0., support + (support / 24.).max(1.) + 1.));
+    let horizontal = scissor(Vec2::new(0., support + (support / 24.).max(1.) + 2.));
     Some(BlurPlan {
         size: blur_size,
         scissors: [horizontal, vertical],
@@ -818,37 +818,7 @@ impl<'a> FlatFrame<'a> {
                 .map(|offset| index + 1 + offset);
             let segment_end = next_backdrop.unwrap_or(pass.draws.len());
             let draw = &pass.draws[index];
-            let filtered = match &draw.kind {
-                DrawKind::Material(material) => {
-                    self.blur_backdrop(encoder, level, &cur.view, material)
-                }
-                DrawKind::BackdropLayer {
-                    pass: child_pass,
-                    seed: child_seed,
-                    ..
-                } => {
-                    let child_seed = Draw {
-                        indices: child_seed.clone(),
-                        kind: DrawKind::Geometry {
-                            texture: cur.image_bind(|| gpu.bind_image(&gpu.sampler, &cur.view)),
-                            coverage: Coverage::Opaque,
-                        },
-                    };
-                    self.render(
-                        encoder,
-                        *child_pass,
-                        wgpu::Color::TRANSPARENT,
-                        Some(child_seed),
-                        level + 1,
-                    );
-                    None
-                }
-                #[cfg(target_arch = "wasm32")]
-                DrawKind::External { .. } => unreachable!("videos do not read the backdrop"),
-                DrawKind::Geometry { .. } | DrawKind::Stroke { .. } | DrawKind::Mesh(_) => {
-                    unreachable!("only backdrop readers split the render pass")
-                }
-            };
+            let filtered = self.prepare_backdrop(encoder, level, &cur, draw);
             let next_target = next_backdrop.map(|_| {
                 slot = 1 - slot;
                 gpu.scratch_target(scratch::Kind::Backdrop, pass.size, level * 2 + slot)
@@ -864,24 +834,13 @@ impl<'a> FlatFrame<'a> {
                 );
                 self.blit_backdrop(&mut rp, &cur);
                 let mut state = self.buffers.begin(&mut rp);
-                match &draw.kind {
-                    DrawKind::Material(material) => {
-                        self.draw_material(
-                            &mut rp,
-                            &mut state,
-                            draw,
-                            material,
-                            Some(&cur.view),
-                            filtered.as_ref().map(|target| &target.view),
-                        );
-                    }
-                    DrawKind::BackdropLayer {
-                        texture, opacity, ..
-                    } => {
-                        self.draw_backdrop_composite(&mut rp, &mut state, draw, texture, *opacity);
-                    }
-                    _ => unreachable!("only backdrop readers split the render pass"),
-                }
+                self.draw_backdrop(
+                    &mut rp,
+                    &mut state,
+                    draw,
+                    &cur.view,
+                    filtered.as_ref().map(|target| &target.view),
+                );
                 self.draw_draws(&mut rp, &mut state, &pass.draws[index + 1..segment_end]);
             }
             match (next_backdrop, next_target) {
@@ -927,57 +886,16 @@ impl<'a> FlatFrame<'a> {
             // A dependent layer reads a resolved snapshot, then blends its
             // complete result back into the preserved parent's samples.
             load = wgpu::LoadOp::Load;
-            match &draw.kind {
-                DrawKind::Material(material) => {
-                    let filtered = self.blur_backdrop(encoder, level, &backdrop.view, material);
-                    let mut effect = begin(encoder, msaa, None, load, wgpu::StoreOp::Store);
-                    let mut state = self.buffers.begin(&mut effect);
-                    self.draw_material(
-                        &mut effect,
-                        &mut state,
-                        draw,
-                        material,
-                        Some(&backdrop.view),
-                        filtered.as_ref().map(|target| &target.view),
-                    );
-                }
-                DrawKind::BackdropLayer {
-                    pass,
-                    seed,
-                    texture,
-                    opacity,
-                } => {
-                    let seed = Draw {
-                        indices: seed.clone(),
-                        kind: DrawKind::Geometry {
-                            texture: backdrop
-                                .image_bind(|| gpu.bind_image(&gpu.sampler, &backdrop.view)),
-                            coverage: Coverage::Opaque,
-                        },
-                    };
-                    self.render(
-                        encoder,
-                        *pass,
-                        wgpu::Color::TRANSPARENT,
-                        Some(seed),
-                        level + 1,
-                    );
-                    let mut composite = begin(encoder, msaa, None, load, wgpu::StoreOp::Store);
-                    let mut state = self.buffers.begin(&mut composite);
-                    self.draw_backdrop_composite(
-                        &mut composite,
-                        &mut state,
-                        draw,
-                        texture,
-                        *opacity,
-                    );
-                }
-                #[cfg(target_arch = "wasm32")]
-                DrawKind::External { .. } => unreachable!("videos do not read the backdrop"),
-                DrawKind::Geometry { .. } | DrawKind::Stroke { .. } | DrawKind::Mesh(_) => {
-                    unreachable!("only backdrop readers split the render pass")
-                }
-            }
+            let filtered = self.prepare_backdrop(encoder, level, &backdrop, draw);
+            let mut rp = begin(encoder, msaa, None, load, wgpu::StoreOp::Store);
+            let mut state = self.buffers.begin(&mut rp);
+            self.draw_backdrop(
+                &mut rp,
+                &mut state,
+                draw,
+                &backdrop.view,
+                filtered.as_ref().map(|target| &target.view),
+            );
             start = index + 1;
         }
         let mut last = begin(
@@ -990,6 +908,65 @@ impl<'a> FlatFrame<'a> {
         self.draw_segment(&mut last, seed.as_ref(), &pass.draws[start..]);
         drop(last);
         gpu.apply_filter(encoder, pass);
+    }
+
+    fn prepare_backdrop(
+        &mut self,
+        encoder: &mut wgpu::CommandEncoder,
+        level: usize,
+        backdrop: &scratch::Target,
+        draw: &Draw,
+    ) -> Option<Arc<scratch::Target>> {
+        match &draw.kind {
+            DrawKind::Material(material) => {
+                self.blur_backdrop(encoder, level, &backdrop.view, material)
+            }
+            DrawKind::BackdropLayer { pass, seed, .. } => {
+                let gpu = self.renderer;
+                let seed = Draw {
+                    indices: seed.clone(),
+                    kind: DrawKind::Geometry {
+                        texture: backdrop
+                            .image_bind(|| gpu.bind_image(&gpu.sampler, &backdrop.view)),
+                        coverage: Coverage::Opaque,
+                    },
+                };
+                self.render(
+                    encoder,
+                    *pass,
+                    wgpu::Color::TRANSPARENT,
+                    Some(seed),
+                    level + 1,
+                );
+                None
+            }
+            #[cfg(target_arch = "wasm32")]
+            DrawKind::External { .. } => unreachable!("videos do not read the backdrop"),
+            DrawKind::Geometry { .. } | DrawKind::Stroke { .. } | DrawKind::Mesh(_) => {
+                unreachable!("only backdrop readers split the render pass")
+            }
+        }
+    }
+
+    fn draw_backdrop(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        state: &mut PassState,
+        draw: &Draw,
+        backdrop: &wgpu::TextureView,
+        filtered: Option<&wgpu::TextureView>,
+    ) {
+        match &draw.kind {
+            DrawKind::Material(material) => {
+                self.draw_material(pass, state, draw, material, Some(backdrop), filtered);
+            }
+            DrawKind::BackdropLayer {
+                texture, opacity, ..
+            } => {
+                self.draw_backdrop_composite(pass, state, draw, texture, *opacity);
+            }
+            _ => unreachable!("only backdrop readers split the render pass"),
+        }
     }
 
     fn blur_backdrop(

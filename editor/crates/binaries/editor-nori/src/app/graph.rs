@@ -251,7 +251,7 @@ impl App {
         Some(&mut editor.inspector_state.graphs)
     }
 
-    fn graph_at(&self, point: Vec2) -> Option<usize> {
+    pub(super) fn graph_at(&self, point: Vec2) -> Option<usize> {
         match self.ui.controls.hit(point) {
             Some(Action::Graph(i)) if self.ui.no_overlay() => Some(i),
             _ => None,

@@ -235,7 +235,6 @@ impl FrameData {
         self.stops.clear();
         self.clips.clear();
         self.edges.clear();
-        self.area.clear();
         self.last_clips = None;
         self.passes.clear();
     }
@@ -566,7 +565,8 @@ impl GpuRenderer {
         let result = self.encode_frame(region, commands, target, clear, &mut frame);
         // Keep only TextureView bind groups referenced in this frame so transient
         // views drop promptly while steady textures reuse their BindGroup.
-        self.prev_texture_bindings = std::mem::take(&mut frame.texture_bindings);
+        self.prev_texture_bindings.clear();
+        std::mem::swap(&mut self.prev_texture_bindings, &mut frame.texture_bindings);
         frame.clear();
         self.frame = frame;
         if result.is_err() {
@@ -960,18 +960,22 @@ impl GpuRenderer {
                             sampling,
                             premultiplied,
                         }) => {
-                            let key = (view.clone(), sampling);
-                            let group = if let Some(group) = frame.texture_bindings.get(&key) {
-                                group.clone()
-                            } else {
-                                let group =
-                                    self.prev_texture_bindings.remove(&key).unwrap_or_else(|| {
-                                        Arc::new(
-                                            self.bind_image(self.image_sampler(sampling), view),
-                                        )
-                                    });
-                                frame.texture_bindings.insert(key, group.clone());
-                                group
+                            let group = match frame.texture_bindings.entry((view.clone(), sampling))
+                            {
+                                std::collections::hash_map::Entry::Occupied(entry) => {
+                                    entry.get().clone()
+                                }
+                                std::collections::hash_map::Entry::Vacant(entry) => {
+                                    let group = self
+                                        .prev_texture_bindings
+                                        .remove(entry.key())
+                                        .unwrap_or_else(|| {
+                                            Arc::new(
+                                                self.bind_image(self.image_sampler(sampling), view),
+                                            )
+                                        });
+                                    entry.insert(group).clone()
+                                }
                             };
                             (group, image_flags(sampling, premultiplied), None)
                         }
